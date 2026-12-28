@@ -55,6 +55,7 @@ pub(super) fn admitted<'a>() -> super::fencer::Admit<'a> {
 fn spdk_config() -> crate::storage::SpdkConfig {
     crate::storage::SpdkConfig {
         queue_depth: 8,
+        queue_pairs: 1,
         timeout_io_us: 1_000_000,
         timeout_admin_us: 1_000_000,
     }
@@ -2524,6 +2525,9 @@ fn reread_that_withdraws(class: Withdraws, raced: Unjudged) -> Parked {
                 ..held
             },
         };
+        if raced == Unjudged::Suffix {
+            return crate::storage::store_tests::overwrite(&writer, &read, &next);
+        }
         other.replace(&read, next).unwrap();
     });
     let lost = LostShardWrite {

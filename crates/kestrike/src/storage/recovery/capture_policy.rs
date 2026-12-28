@@ -37,7 +37,7 @@ pub struct CaptureConfig {
     pub decision_ns: u64,
     /// Removal rate the side-list reserve is sized for.
     pub max_removals_per_second: u64,
-    /// `q_cap` counts side-list entries. A capacity of `min(n_max, slot_bound)` entries covers one pass's snapshot.
+    /// `q_cap` counts side-list entries. A capacity of `min(n_max, slot_bound)` entries covers one pass's snapshot where `extent_words` holds every member's extents.
     pub q_cap: usize,
     /// Side-list capacity in extent words; at least `min(q_cap, n_max)`, one word per entry.
     pub extent_words: usize,
@@ -56,9 +56,12 @@ pub struct CapturePolicy {
     next_unit: u64,
     in_flight: bool,
     boosted: bool,
+    run_units: u32,
+    walk_slots: u32,
+    defer_blocks: u64,
 }
 impl CaptureConfig {
-    /// Whether the side list holds every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`.
+    /// Whether the side list has an entry for every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`. Members of several extents can exhaust `extent_words` first.
     pub fn covers_snapshot(&self) -> bool {
         self.q_cap >= self.n_max.min(self.slot_bound)
     }
@@ -134,7 +137,30 @@ impl CapturePolicy {
             next_unit: now,
             in_flight: false,
             boosted: false,
+            run_units: 1,
+            walk_slots: UNIT_ENTRIES as u32,
+            defer_blocks: 0,
         })
+    }
+    /// `in_runs` sets `run_units`, the most units one checkpoint-unit command of a pass carries. A policy from `new` holds 1.
+    pub fn in_runs(mut self, run_units: u32) -> Result<Self, CaptureError> {
+        if run_units == 0 {
+            return Err(CaptureError::InvalidConfig);
+        }
+        self.run_units = run_units;
+        Ok(self)
+    }
+    /// `walking` sets `walk_slots`, the slots one walk turn of a pass visits, empty slots included. A policy from `new` holds `UNIT_ENTRIES`.
+    pub fn walking(mut self, walk_slots: u32) -> Result<Self, CaptureError> {
+        if walk_slots == 0 {
+            return Err(CaptureError::InvalidConfig);
+        }
+        self.walk_slots = walk_slots;
+        Ok(self)
+    }
+    pub fn deferring(mut self, defer_blocks: u64) -> Self {
+        self.defer_blocks = defer_blocks;
+        self
     }
     /// Adds `bytes` toward `byte_trigger`, saturating. Bytes changed during a pass count toward the next one.
     pub fn changed_bytes(&mut self, bytes: u64) {
@@ -172,15 +198,23 @@ impl CapturePolicy {
     }
     /// During a pass whose `q_cap` is below `n_max`, the first call that sees `side_entries >= q_cap - reserve` latches the boost and makes a unit due at once; `started` clears the latch. With no pass in flight the result is false and the state is unchanged.
     pub fn unit_due(&mut self, now: u64, side_entries: usize) -> bool {
-        if self.in_flight
-            && !self.boosted
-            && self.config.q_cap < self.config.n_max
+        if self.config.q_cap < self.config.n_max
             && side_entries >= self.config.q_cap.saturating_sub(self.reserve)
         {
+            self.press(now);
+        }
+        self.in_flight && now >= self.next_unit
+    }
+    /// During a pass, the first `press` latches the boost and makes a unit due immediately.
+    pub fn press(&mut self, now: u64) {
+        if self.in_flight && !self.boosted {
             self.boosted = true;
             self.next_unit = self.next_unit.min(now);
         }
-        self.in_flight && now >= self.next_unit
+    }
+    pub fn unit_price(&self) -> Option<(u64, u64)> {
+        (self.in_flight && self.boosted)
+            .then_some((self.config.fast_unit_ns, self.config.paced_unit_ns))
     }
     /// `submitted` schedules the next unit one interval after the actual submission time `now`, using the fast interval once boosted and the paced interval otherwise.
     ///
@@ -190,6 +224,16 @@ impl CapturePolicy {
     /// - `NotDue` if `now` precedes the scheduled time of the next unit.
     /// - `InvalidConfig` if the next due time overflows `u64`.
     pub fn submitted(&mut self, now: u64) -> Result<(), CaptureError> {
+        self.submitted_run(now, 1)
+    }
+    /// `submitted_run` schedules the next unit `units` intervals after the submission time `now`. Boosted runs use `fast_unit_ns`; paced runs use `paced_unit_ns`.
+    ///
+    /// # Errors
+    ///
+    /// - `Idle` if no pass is in flight.
+    /// - `NotDue` if `now` precedes the scheduled time of the next unit.
+    /// - `InvalidConfig` if the next due time overflows `u64`.
+    pub fn submitted_run(&mut self, now: u64, units: u32) -> Result<(), CaptureError> {
         if !self.in_flight {
             return Err(CaptureError::Idle);
         }
@@ -201,8 +245,9 @@ impl CapturePolicy {
         } else {
             self.config.paced_unit_ns
         };
-        self.next_unit = now
-            .checked_add(interval)
+        self.next_unit = interval
+            .checked_mul(u64::from(units))
+            .and_then(|span| now.checked_add(span))
             .ok_or(CaptureError::InvalidConfig)?;
         Ok(())
     }
@@ -215,6 +260,18 @@ impl CapturePolicy {
     }
     pub fn slot_bound(&self) -> usize {
         self.config.slot_bound
+    }
+    pub fn paced_unit_ns(&self) -> u64 {
+        self.config.paced_unit_ns
+    }
+    pub fn run_units(&self) -> u32 {
+        self.run_units
+    }
+    pub fn walk_slots(&self) -> u32 {
+        self.walk_slots
+    }
+    pub fn defer_blocks(&self) -> u64 {
+        self.defer_blocks
     }
     pub fn covers_snapshot(&self) -> bool {
         self.config.covers_snapshot()

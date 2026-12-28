@@ -3,8 +3,8 @@
 //! `identify_saved_pages_fixtures`.
 //!
 //! Each fixture holds one 4,096-byte page as 256 lines of 32 hexadecimal digits, sixteen bytes a line, so
-//! line `n` holds bytes `16(n-1)` to `16n-1`. Five ranges named the volume or its attachment, and each holds
-//! fixed bytes of the same length in their place:
+//! line `n` holds bytes `16(n-1)` to `16n-1`. Five ranges of the `io2` pages and two of the `st1` page named a
+//! volume or its attachment. Equal-length replacements preserve byte offsets:
 //!
 //! | Page | Bytes | Field | Fixture holds |
 //! | --- | --- | --- | --- |
@@ -13,6 +13,8 @@
 //! | controller | 3072 to 3079 | the attachment's device name, in its field of the vendor area (bytes 3072 to 3103) | `xxxxxxxx` |
 //! | namespace | 384 to 391 | the attachment's device name, in its field of the vendor area (bytes 384 to 415) | `xxxxxxxx` |
 //! | namespace | 416 to 435 | the serial's copy in the vendor area | `vol00000000000000000` |
+//! | `st1` namespace | 384 to 391 | attachment device name (vendor field: bytes 384 to 415) | `xxxxxxxx` |
+//! | `st1` namespace | 416 to 435 | serial copy in the vendor area | `vol00000000000000000` |
 //!
 //! Every other byte is the device's, the vendor ID and the model text among them. The serial is the one
 //! asserted field in a replaced range: the eligibility check compares it with the attached identity, so
@@ -23,6 +25,11 @@
 //! No device ran: the fixtures copy saved pages with the five ranges replaced, and the case holds the
 //! decoder, the vendor fields' decoder and the derivation to these bytes alone. Whether a write of the
 //! reported unit lands whole stays outside what it shows.
+//!
+//! `st1_namespace.hex` contains the Identify Namespace page returned by one `st1` volume, with fixed bytes in
+//! the table's two `st1` ranges. The page reads NMIC 0 at byte 30. In `acceptance_tests`,
+//! `the_saved_page_of_an_st1_volume_reads_the_sharing_bit_clear_and_an_hdd_attach_accepts_single_reach`
+//! checks the page's digest and verifies that an `hdd` attach accepts single reach.
 
 use sha2::{Digest, Sha256};
 
@@ -47,7 +54,7 @@ const LIMITS: TransferLimits = TransferLimits {
 };
 
 /// The bytes a fixture's lines of hexadecimal digits hold.
-fn page(text: &str) -> Vec<u8> {
+pub(super) fn page(text: &str) -> Vec<u8> {
     let digits: String = text.lines().collect();
     (0..digits.len())
         .step_by(2)
@@ -55,7 +62,7 @@ fn page(text: &str) -> Vec<u8> {
         .collect()
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(super) fn sha256(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }

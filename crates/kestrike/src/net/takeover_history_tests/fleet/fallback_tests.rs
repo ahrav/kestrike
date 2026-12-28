@@ -3566,7 +3566,7 @@ fn control_a_clear_committed_behind_a_load_refused_for_the_clock_fails_the_monit
         panic!("{:?}", cleared.ownership);
     };
     assert_eq!(
-        (violation.rule, violation.op.0 as usize),
+        (violation.rule.text(), violation.op.0 as usize),
         (recovered, cold_at)
     );
     for cause in [Saved, Limit] {

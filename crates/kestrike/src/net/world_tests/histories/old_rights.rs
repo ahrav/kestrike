@@ -53,7 +53,7 @@ pub(super) fn judge_complete(
     bytes: &[u8],
 ) -> u64 {
     if outcome != Some(Outcome::Complete) || bytes != version_a() {
-        return fail(world, Obligation::Bytes, ENDED_SHORT);
+        return fail(world, Obligation::Bytes, rule!(ENDED_SHORT));
     }
     mark(world, "old right returned its version")
 }

@@ -16,8 +16,8 @@ use super::super::NAME;
 use super::super::bounded::{unfinished, within};
 use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, DEPTH_MAX, MIB, Point, SIZE_LEAST, Word, processors};
-use super::climb::{Bound, climbed, holds, rises};
-use super::drive::{Counts, Drive, Host};
+use super::climb::{Bound, climbed, reaches, rises};
+use super::drive::{Counts, Drive, Host, held_name};
 use super::rung::{Block, Group, Job, Load, Side, groups};
 use super::settle::{Limits, OVERWRITE_S, Overwrite, WINDOW_RUNS, overwritten};
 use super::spdk::Seats;
@@ -31,12 +31,15 @@ use crate::tools::measure_judge;
 
 const SECTOR_BYTES: u64 = 512;
 const WORKLOAD_MAX_BYTES: u64 = 1 << 20;
+const FIO_JOBS_MAX: u64 = 4_096;
+const IMAGE_MAX_BYTES: u64 = 1 << 30;
 const SLACK: Duration = Duration::from_secs(30);
 const RELEASE_WITHIN: Duration = Duration::from_secs(10);
 const RUNG_S: (u64, u64) = (2, 10);
 const LOAD_AHEAD_OF_REPEAT_S: u64 = 30;
 const _: () = assert!(3 * (RUNG_S.0 + RUNG_S.1) >= LOAD_AHEAD_OF_REPEAT_S);
 const PASS: (u64, u64) = (131_072, 32);
+const FIO_MAX_CPUS: usize = 1024;
 const OVERWRITE_QUEUES: u64 = 4;
 const OVERWRITE_DEPTH: u64 = 32;
 
@@ -63,6 +66,8 @@ struct Command<'c> {
     end: Instant,
     behind: Cell<Option<Vec<Counts>>>,
     cutoff: Cell<Option<Instant>>,
+    fio: String,
+    _fio: File,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,12 +295,29 @@ impl Command<'_> {
         }
         let largest = self.split.as_ref().map_or(0, Split::largest);
         let size = |part: &Part| part.block.one().unwrap_or(largest);
+        let each = parts.as_ref().map_or(1, Vec::len) as u64;
+        let drives = self.drives.len() as u64;
+        let jobs = each * queues * drives;
+        if jobs > FIO_JOBS_MAX {
+            return Err(format!(
+                "the point takes {jobs} jobs, and fio runs {FIO_JOBS_MAX} at most"
+            ));
+        }
         let requests = match (&parts, self.asked.point) {
             (Some(parts), Some(point)) => (parts.iter().map(size).sum(), point.depth),
             _ if word == Word::Sweep => (largest.max(MIB), DEPTH_MAX),
             _ => (0, 0),
         };
         self.buffers(requests, queues)?;
+        if self.asked.spdk.is_none() {
+            self.events(jobs * requests.1)?;
+        }
+        let steps = match self.asked.condition {
+            Condition::AsFound => 0,
+            Condition::Fresh | Condition::Preconditioned => PASS.1,
+            Condition::Sustained => PASS.1.max(OVERWRITE_DEPTH * over),
+        };
+        self.events(steps * drives)?;
         if self.asked.condition != Condition::AsFound {
             self.buffers(PASS, 1)?;
         }
@@ -321,6 +343,21 @@ impl Command<'_> {
         }
     }
 
+    fn events(&self, asked: u64) -> Result<(), String> {
+        let count = |name: &str| {
+            let text = self.host.line(&format!("proc/sys/fs/{name}"))?;
+            let read = text.parse::<u64>();
+            read.map_err(|_| format!("the kernel's {name} reads {text:?}, which is no count"))
+        };
+        let left = count("aio-max-nr")?.saturating_sub(count("aio-nr")?);
+        match asked > left {
+            true => Err(format!(
+                "fio takes {asked} events of the kernel's asynchronous I/O, and {left} are left"
+            )),
+            false => Ok(()),
+        }
+    }
+
     fn counts(&self) -> Result<Vec<Counts>, String> {
         self.drives.iter().map(Drive::counts).collect()
     }
@@ -335,7 +372,7 @@ impl Command<'_> {
 
     fn ended(&self, arguments: &[String], own: Option<Duration>) -> Result<Output, String> {
         self.going()?;
-        let mut child = measure_judge::launch(&self.asked.fio, arguments)?
+        let mut child = measure_judge::launch(&self.fio, arguments)?
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -390,7 +427,8 @@ impl Command<'_> {
         let (spent, after) = (own()?, self.counts()?);
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr);
-            let first = said.lines().next().unwrap_or_default();
+            let mut lines = said.lines().filter(|line| !line.contains("bs_unaligned"));
+            let first = lines.next().unwrap_or_default();
             return Err(format!("fio ended with {}: {first}", output.status));
         }
         self.drives
@@ -554,7 +592,7 @@ impl Command<'_> {
         allowed()?;
         let seats = self.seats.as_mut();
         let seats = seats.ok_or_else(|| "no drive takes SPDK's road".to_owned())?;
-        let groups = seats.run(&mut self.drives, &asked.fio, &jobs, buffers, allowed)?;
+        let groups = seats.run(&mut self.drives, &self.fio, &jobs, buffers, allowed)?;
         self.read(road, (point, load_s + RUNG_S.0), &jobs, &groups)
     }
 
@@ -738,19 +776,20 @@ impl Command<'_> {
         let near = climb
             .rungs
             .iter()
-            .filter(|rung| holds(held, rung.bytes_per_s));
+            .filter(|rung| reaches(held, rung.bytes_per_s));
         let mut leaner: Vec<_> = near.map(|rung| (rung.in_flight(), rung.shape)).collect();
         leaner.retain(|rung| rung.0 < flight);
         leaner.sort_unstable();
         leaner.dedup();
         for (_, shape) in leaner {
             let rate = self.again(climb, shape)?;
-            if holds(held, rate) && !rises(held, rate) {
+            if reaches(held, rate) && !rises(held, rate) {
                 return Ok(climb.rungs.len() - 1);
             }
         }
         Ok(ceiling)
     }
+
     fn swept(&self, log: &mut Log) -> Result<(), String> {
         let sizes = (0..=8).map(|double| Some(SIZE_LEAST << double));
         let sizes: Vec<_> = sizes.chain(self.split.as_ref().map(|_| None)).collect();
@@ -869,7 +908,7 @@ impl Climb {
                 let near = self
                     .rungs
                     .iter()
-                    .filter(|rung| holds(best, rung.bytes_per_s));
+                    .filter(|rung| reaches(best, rung.bytes_per_s));
                 near.map(Rung::in_flight).min()
             }),
         };
@@ -998,11 +1037,16 @@ fn admitted<'c>(
         ));
     }
     let online = processors(&host.line("sys/devices/system/cpu/online")?);
-    let online = online.ok_or("the processors online do not read")?.len();
-    if let Some(cpu) = asked.cpus.iter().find(|cpu| **cpu as usize > online) {
+    let online = online.ok_or("the processors online do not read")?;
+    let most = online.len().min(FIO_MAX_CPUS);
+    if let Some(cpu) = asked.cpus.iter().find(|cpu| **cpu as usize >= most) {
         return Err(format!(
-            "--cpus names {cpu}, and fio takes none above the count of {online} online"
+            "--cpus names {cpu}, and fio takes numbers below {}, the count online, and below {FIO_MAX_CPUS}",
+            online.len()
         ));
+    }
+    if let Some(cpu) = asked.cpus.iter().find(|cpu| !online.contains(cpu)) {
+        return Err(format!("--cpus names {cpu}, which is not online"));
     }
     let split = asked.workload.as_ref().map(|path| {
         let (named, read) = (path.clone(), host.read);
@@ -1015,11 +1059,22 @@ fn admitted<'c>(
     let drives = asked
         .drives
         .iter()
-        .map(|(path, serial)| Drive::marked(host, path, serial, end));
+        .map(|(path, serial)| Drive::marked(host, path, serial, (end, "the command's limit")));
+    let drives = drives.collect::<Result<_, _>>()?;
+    measure_judge::launch(&asked.fio, &[])?;
+    (host.program)(Path::new(&asked.fio))?;
+    let unheld = |error: io::Error| format!("--fio {:?}: {error}", asked.fio);
+    let held = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&asked.fio)
+        .map_err(unheld)?;
+    let fio = held_name(&held).map_err(unheld)?;
+    (host.program)(&fio)?;
     let mut command = Command {
         host,
         asked,
-        drives: drives.collect::<Result<_, _>>()?,
+        drives,
         queues: Vec::new(),
         split,
         seats: None,
@@ -1027,11 +1082,11 @@ fn admitted<'c>(
         end,
         behind: Cell::new(None),
         cutoff: Cell::new(None),
+        fio: fio.display().to_string(),
+        _fio: held,
     };
     command.fits(word)?;
     command.queues = command.mapped()?;
-    measure_judge::launch(&asked.fio, &[])?;
-    (host.program)(Path::new(&asked.fio))?;
     host.line("proc/self/io")?;
     if let Some(spdk) = &asked.spdk {
         let seats = Seats::admitted(host, spdk, &command.drives, &INTERRUPT)?;
@@ -1044,11 +1099,15 @@ fn admitted<'c>(
     Ok(command)
 }
 
+fn holds(path: &Path, record: &File) -> io::Result<bool> {
+    let (made, named) = (record.metadata()?, fs::symlink_metadata(path)?);
+    Ok((made.dev(), made.ino()) == (named.dev(), named.ino()))
+}
+
 fn published(record: &File, directory: &File, path: &Path) -> io::Result<()> {
     record.sync_all()?;
     directory.sync_all()?;
-    let (made, named) = (record.metadata()?, fs::symlink_metadata(path)?);
-    match (made.dev(), made.ino()) == (named.dev(), named.ino()) {
+    match holds(path, record)? {
         true => Ok(()),
         false => Err(io::Error::other(
             "the name holds another file than the one made",
@@ -1064,7 +1123,8 @@ fn done(host: &Host, word: Word, asked: &Asked, begun: Instant) -> Result<(), St
         asked,
         end.ok_or("the clock cannot hold --limit-s")?,
     )?;
-    let image = fs::read(host.root.join("proc/self/exe")).map(|image| sha256::hex(&image));
+    let image = input::file(&host.root.join("proc/self/exe"), IMAGE_MAX_BYTES);
+    let image = image.map(|image| sha256::hex(&image));
     let image = image.map_err(|error| format!("the tools' program does not read: {error}"))?;
     let boot = hardware_host::boot_id(&host.root.join("proc/sys/kernel/random/boot_id"));
     let boot = boot.as_ref().and_then(|boot| boot.to_str());
@@ -1086,8 +1146,16 @@ fn done(host: &Host, word: Word, asked: &Asked, begun: Instant) -> Result<(), St
     let name = asked.record.file_name();
     let name = name.ok_or_else(|| named(io::ErrorKind::InvalidFilename.into()))?;
     let within = format!("/proc/self/fd/{}", directory.as_raw_fd());
-    let mut record = measure_judge::fresh(&Path::new(&within).join(name), false).map_err(named)?;
-    published(&record, &directory, &asked.record).map_err(named)?;
+    let made = Path::new(&within).join(name);
+    let mut record = measure_judge::fresh(&made, false).map_err(named)?;
+    published(&record, &directory, &asked.record).map_err(|error| {
+        let removed = || fs::remove_file(&made).and_then(|()| directory.sync_all());
+        let left = match holds(&made, &record).is_ok_and(|own| own && removed().is_ok()) {
+            true => "",
+            false => ", and the empty file that the command made may stay",
+        };
+        format!("{}{left}", named(error))
+    })?;
     let mut log = Log::default();
     let worked = command.worked(word, &mut log);
     let text = command.text(&head, &log, worked.as_ref().err());

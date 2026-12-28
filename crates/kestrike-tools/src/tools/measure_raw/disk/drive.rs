@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
+use super::super::state::pinned;
 use super::asked::SIZE_LEAST;
 use super::settle::{Limits, OVERWRITE_S};
 use crate::measure::input;
@@ -20,7 +21,7 @@ use crate::process::INTERRUPT;
 use crate::tools::measure_judge::{self, DeviceHold};
 
 const TEXT_MAX_BYTES: u64 = 1 << 16;
-const LOCKED_WITHIN: Duration = Duration::from_secs(10);
+const LOCKED_WITHIN: Duration = Duration::from_secs(60);
 
 /// `root` is the parent of `sys` and `proc`. `moved` counts 512-byte sectors read and written by the
 /// command's reaped children.
@@ -91,7 +92,7 @@ pub(super) fn elf(program: &Path) -> Result<(), String> {
 
 /// udev reads a drive again when a writer closes it, unless another process holds the drive's
 /// `flock`. `locked` waits up to `LOCKED_WITHIN` for a lock that udev holds during such a read.
-fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
+fn locked(path: &str, file: &File, (end, bound): (Instant, &str)) -> Result<(), String> {
     let cutoff = end.min(Instant::now() + LOCKED_WITHIN);
     let taken = until(cutoff, &|| INTERRUPT.recorded().is_some(), || {
         match file.try_lock() {
@@ -102,7 +103,7 @@ fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
     });
     let ended = || match INTERRUPT.recorded() {
         Some(signal) => format!("signal {signal} arrived"),
-        None if cutoff == end => "the command's limit".to_owned(),
+        None if cutoff == end => bound.to_owned(),
         None => format!("{} s passed", LOCKED_WITHIN.as_secs()),
     };
     match taken.map_err(|error| format!("{path:?} takes no lock: {error}"))? {
@@ -114,8 +115,15 @@ fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
     }
 }
 
+pub(super) fn held_name(file: &File) -> io::Result<PathBuf> {
+    let own = Path::new("/proc").join(fs::read_link("/proc/self")?);
+    Ok(own.join("fd").join(file.as_raw_fd().to_string()))
+}
+
 fn numbered(name: &OsStr, ahead: &str) -> Option<u32> {
-    name.to_str()?.strip_prefix(ahead)?.parse().ok()
+    let text = name.to_str()?.strip_prefix(ahead)?;
+    let number: u32 = text.parse().ok()?;
+    (number.to_string() == text).then_some(number)
 }
 
 fn block_device(place: &Path) -> Result<u64, String> {
@@ -242,38 +250,33 @@ impl Drive {
         host: &Host,
         path: &str,
         serial: &str,
-        end: Instant,
+        end: (Instant, &str),
     ) -> Result<Drive, String> {
         let unopened = |error: io::Error| format!("{path:?} does not open: {error}");
-        let pin = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH)
-            .open(path)
-            .map_err(unopened)?;
-        let own = fs::read_link("/proc/self").map_err(unopened)?;
-        let pinned = Path::new("/proc").join(own).join("fd");
-        let pinned = pinned.join(pin.as_raw_fd().to_string());
-        let facts = Facts::of(host, path, &pinned)?;
+        let pin = fs::canonicalize(path).and_then(|place| pinned(&place));
+        let pin = pin.map_err(unopened)?;
+        let name = held_name(&pin).map_err(unopened)?;
+        let facts = Facts::of(host, path, &name)?;
         if facts.serial != serial {
             return Err(format!(
                 "{path:?} is the drive of serial {:?}, and --drive names {serial:?}",
                 facts.serial
             ));
         }
-        let held = (host.hold)(&pinned);
+        let held = (host.hold)(&name);
         let (hold, bytes) = held.map_err(|why| format!("{path:?}: {why}"))?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open(&pinned)
+            .open(&name)
             .map_err(unopened)?;
         locked(path, &file, end)?;
         let drive = Drive {
             path: path.to_owned(),
             facts,
             bytes,
-            pinned: pinned.display().to_string(),
+            pinned: name.display().to_string(),
             hold: Some((hold, file, pin)),
         };
         drive.unchanged(host).map(|()| drive)
@@ -306,7 +309,12 @@ impl Drive {
 
     /// `retake` can reacquire the same drive after its block-device name changes by matching its
     /// serial, namespace ID, and PCI address.
-    pub(super) fn retake(&mut self, host: &Host, address: &str) -> Result<(), String> {
+    pub(super) fn retake(
+        &mut self,
+        host: &Host,
+        address: &str,
+        cutoff: Instant,
+    ) -> Result<(), String> {
         let blocks = host.root.join("sys/block");
         let unread = |error: io::Error| format!("{blocks:?} does not read: {error}");
         for entry in fs::read_dir(&blocks).map_err(unread)? {
@@ -321,12 +329,8 @@ impl Drive {
             }
             let path = host.root.join("dev").join(entry.file_name());
             let path = path.to_str().ok_or(format!("{path:?} is not UTF-8"))?;
-            let now = Drive::marked(
-                host,
-                path,
-                &self.facts.serial,
-                Instant::now() + 2 * LOCKED_WITHIN,
-            )?;
+            let end = (cutoff, "the wait for its return is over");
+            let now = Drive::marked(host, path, &self.facts.serial, end)?;
             let then = Facts {
                 node: now.facts.node.clone(),
                 ..self.facts.clone()

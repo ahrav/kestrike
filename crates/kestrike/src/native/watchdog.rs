@@ -297,6 +297,42 @@ impl Watchdog {
     pub(crate) fn running(&self) -> bool {
         running(&self.shared)
     }
+
+    /// The owner alone checks the deadline. While armed, each check sees one second remaining because the clock
+    /// stays at zero.
+    #[cfg(test)]
+    pub(crate) fn standing() -> Self {
+        struct Still;
+        impl Timer for Still {
+            fn now(&self) -> Duration {
+                Duration::ZERO
+            }
+
+            fn wait<'a>(
+                &self,
+                state: MutexGuard<'a, State>,
+                wake: &Condvar,
+                _: Duration,
+            ) -> MutexGuard<'a, State> {
+                wake.wait(state).unwrap_or_else(PoisonError::into_inner)
+            }
+        }
+        let state = State {
+            armed: Some(Duration::ZERO),
+            ..State::default()
+        };
+        Self {
+            shared: Arc::new((Mutex::new(state), Condvar::new())),
+            timer: Arc::new(Still),
+            deadline: Duration::from_secs(1),
+            thread: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watched(&self) -> bool {
+        self.thread.is_some()
+    }
 }
 
 /// A watchdog worker that idles until [`begin`](Self::begin) starts its

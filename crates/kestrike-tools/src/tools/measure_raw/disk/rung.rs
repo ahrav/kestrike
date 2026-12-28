@@ -166,6 +166,13 @@ impl Job {
         options.map(|(key, value)| format!("--{key}={value}"))
     }
 
+    fn most(&self, side: usize, ran_ms: u64) -> Option<u64> {
+        let (warm, _) = self.timed?;
+        let ms = u128::from(warm) * 1000 + u128::from(ran_ms);
+        let paced = u128::from(self.rates?[side]) * ms / 1000;
+        u64::try_from(paced).ok()?.checked_add(self.depth)
+    }
+
     pub(super) fn whole(&self) -> Option<u64> {
         self.block.one().map(|block| self.region / block * block)
     }
@@ -404,7 +411,8 @@ fn served(job: &Job, entry: &Value) -> Result<Thread, String> {
         return Err("it synced, and no sync was asked".to_owned());
     }
     let (mut sides, mut all, mut beyond) = (<[Side; 3]>::default(), 0_u64, 0);
-    for ((name, share), kept) in SIDES.into_iter().zip(job.load.percents()).zip(&mut sides) {
+    let asked_sides = SIDES.into_iter().zip(job.load.percents());
+    for (at, ((name, share), kept)) in asked_sides.zip(&mut sides).enumerate() {
         let read = child(entry, name)?;
         let (issued, bytes) = (whole(read, "total_ios")?, whole(read, "io_bytes")?);
         if share == 0 {
@@ -424,6 +432,14 @@ fn served(job: &Job, entry: &Value) -> Result<Thread, String> {
         (*kept, beyond) = side(job, read, (issued, bytes))
             .map(|(side, over)| (side, over.saturating_add(beyond)))
             .map_err(|why| format!("its {name} side {why}"))?;
+        if let Some(most) = job.most(at, kept.ran_ms)
+            && kept.requests > most
+        {
+            return Err(format!(
+                "its {name} side completed {} requests, above the {most} of its rate",
+                kept.requests
+            ));
+        }
     }
     let slack = job.timed.map_or(0, |_| job.depth);
     if beyond > slack {
@@ -455,10 +471,18 @@ fn served(job: &Job, entry: &Value) -> Result<Thread, String> {
 
 fn shared(jobs: &[Job], groups: &[Group], elapsed: Duration) -> Result<(), String> {
     let sides = groups.iter().flat_map(|group| &group.sides);
-    let longest = sides.map(|side| side.ran_ms).max().unwrap_or(0);
+    let longest = sides.clone().map(|side| side.ran_ms).max().unwrap_or(0);
     if u128::from(longest) > elapsed.as_millis() {
         return Err(format!(
             "fio states a run of {longest} ms, and the command saw {}",
+            elapsed.as_millis()
+        ));
+    }
+    let bins = sides.filter_map(|side| side.bins.keys().next_back());
+    let latest = bins.max().copied().unwrap_or(0);
+    if u128::from(latest) > elapsed.as_nanos() + elapsed.as_nanos() / 64 {
+        return Err(format!(
+            "fio states a latency of {latest} ns in a run of {} ms",
             elapsed.as_millis()
         ));
     }

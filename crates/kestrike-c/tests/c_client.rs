@@ -371,11 +371,11 @@ fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
 /// text and evaluates no expression of either language. The rows hold each
 /// constant's declaration and, for a member of the record, its use.
 const STATED: &str = "\
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: #define WINDOW 4
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->window = WINDOW;
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->fetch_window = WINDOW;
-native/hosted.rs :: const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
-native/hosted.rs :: const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: #define WINDOW 16
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->window = WINDOW;
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->fetch_window = WINDOW;
+native/hosted.rs :: pub(crate) const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
+native/hosted.rs :: pub(crate) const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
 native/hosted.rs :: const BOOTSTRAP_RETRY_US: u64 = 5_000; :: c_words.h :: #define BOOTSTRAP_RETRY_US 5000
 net/session.rs :: pub const CONFIRM_REPEATS: u32 = 2; :: c_words.h :: #define CONFIRM_REPEATS 2
 native/hosted.rs :: const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2; :: c_words.h :: #define BOOTSTRAP_ATTEMPTS (CONFIRM_REPEATS + 2)
@@ -444,6 +444,35 @@ int main(int argc, char **argv)
 }
 ";
 
+/// `c_words.h` uses `fopen` to read `/proc/sys/kernel/overflowuid`.
+const OVERFLOW: &str = "#define _GNU_SOURCE
+#include <stdio.h>
+static const char *source;
+#define fopen(path, mode) fopen(source, mode)
+#include \"c_words.h\"
+int main(int argc, char **argv)
+{
+\tconst char *why;
+
+\tif (argc != 3)
+\t\treturn 2;
+\tsource = argv[1];
+\tputs(private_open(argv[2], S_IFREG, 077, &why) < 0 ? why : \"opened\");
+\treturn 0;
+}
+";
+
+fn probed(own: &Path, text: &str) -> PathBuf {
+    let (source, probe) = (own.join("probe.c"), own.join("probe"));
+    fs::write(&source, text).expect("the probe's source is written");
+    let dirs = ["include", "native"].map(|name| shipped::crate_dir().join(name));
+    let mut compile = Command::new("cc");
+    compile.args(["-std=c11", "-O2", "-I"]).arg(&dirs[0]);
+    compile.arg("-I").arg(&dirs[1]).arg(&source).arg("-o");
+    shipped::output(compile.arg(&probe));
+    probe
+}
+
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod program {
@@ -457,8 +486,8 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        OTHER, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, bound, client, entries, keyed,
-        ran, reload, scripted, served, shipped, symlink, valued,
+        OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS, bound, client, entries,
+        keyed, probed, ran, reload, scripted, served, shipped, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -812,13 +841,7 @@ mod program {
     #[test]
     fn the_arena_s_backing_pages_in_c_are_the_validator_s_for_the_same_words() {
         let scene = Scene::made();
-        let (source, probe) = (scene.own.join("probe.c"), scene.own.join("probe"));
-        fs::write(&source, PROBE).expect("the probe's source is written");
-        let dirs = ["include", "native"].map(|name| shipped::crate_dir().join(name));
-        let mut compile = Command::new("cc");
-        compile.args(["-std=c11", "-O2", "-I"]).arg(&dirs[0]);
-        compile.arg("-I").arg(&dirs[1]).arg(&source).arg("-o");
-        shipped::output(compile.arg(&probe));
+        let probe = probed(&scene.own, PROBE);
         let names =
             "read-response receive-write maintenance packet-receive packet-header reservation";
         let names = names.split(' ').collect::<Vec<_>>();
@@ -865,6 +888,23 @@ mod program {
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
+    #[test]
+    fn the_overflow_user_id_in_c_is_read_from_a_proc_file_system_alone() {
+        let scene = Scene::made();
+        let probe = probed(&scene.own, OVERFLOW);
+        let (kernel, copy) = ("/proc/sys/kernel/overflowuid", scene.own.join("copy"));
+        let bytes = fs::read(kernel).expect("the kernel's overflow file is read");
+        fs::write(&copy, bytes).expect("the copy is written");
+        let path = |path: &Path| path.to_str().expect("the path is text").to_owned();
+        let refused = "the kernel's overflow user ID gives no rule of owner";
+        for (source, printed) in [(path(&copy), refused), (kernel.to_owned(), "opened")] {
+            let run = ran(&probe, &[source.clone(), path(&scene.key)]);
+            let expected = (Some(0), format!("{printed}\n"), String::new());
+            assert_eq!(run, expected, "the overflow source {source}");
+        }
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
     /// Each value of [`STATED`] stands once in its Rust source, as the
     /// whole line the table states, and once in its C source, as the whole
     /// line that follows it: a Rust line that changes fails here until its
@@ -892,6 +932,7 @@ mod program {
     /// hosted `stop`'s rule. It ends at 0 only where the words ended at 0,
     /// a whole `ready` record named a run ahead of them and no `end` record
     /// stood, the `end` record behind them is the writer's and that run's,
+    /// its first and second counts equal the `ready` record's,
     /// its verdict is `ok=true`, and the host's free hugepages, which the
     /// case reads from the kernel's own file, are the record's first count;
     /// on a host with no free page of any pool no record passes, and the
@@ -916,6 +957,10 @@ mod program {
     /// group can write or on a
     /// file system outside the rule of owner's list. Where the host's count
     /// moved during the case, each failure says so first.
+    /// `stop` exits with status 1 if either `ready` count differs from its
+    /// counterpart in an otherwise passing `end` record.
+    /// Each row testing a later check writes `ready` counts that match the
+    /// first two `end` counts so `stop` reaches that check.
     #[test]
     fn stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count() {
         let scene = Scene::made();
@@ -942,9 +987,13 @@ mod program {
             let last = format!("backing={backing}\nshortfall={short}\nok={verdict}\n");
             format!("format=c1\nword=serve\n{facts}\n{counts}\n{last}")
         };
-        let counts = format!("first={size}:{first}\nsecond={size}:{}", first - 1);
-        let ready = format!("format=c1\nword=serve\nrun=a\n{counts}\nstart_us=5\n");
-        fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
+        let noted = |first: u64, second: u64| {
+            let counts = format!("first={size}:{first}\nsecond={size}:{second}");
+            let ready = format!("format=c1\nword=serve\nrun=a\n{counts}\nstart_us=5\n");
+            fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
+            ready
+        };
+        let ready = noted(first, first - 1);
         let stop = |script: &str| {
             let words = ["stop", "--state", state, "--", "/bin/sh", "-c", script];
             let (status, _, err) = ran(client(), &words.map(str::to_owned));
@@ -991,13 +1040,20 @@ mod program {
         let unfreed = failed("the end record reads no stop that freed");
         let stage = record("a", "3", near, 1, "false");
         runs.push((stop(&leaves(&stage)), unfreed.clone()));
+        let counts = "the ready and end records of the run disagree on their counts";
+        noted(first + 1, first - 1);
+        runs.push((stop(&leaving), failed(counts)));
         let more = record("a", "none", [first + 1, first - 1, first + 1], 1, "true");
         runs.push((stop(&leaves(&more)), other.clone()));
+        noted(first, first);
+        runs.push((stop(&leaving), failed(counts)));
         // Eleven pages left the pool over a backing of nine: one came back, and then nine.
+        noted(1024, 1013);
         let short = record("a", "none", [1024, 1013, 1014], 9, "false");
         runs.push((stop(&leaves(&short)), unfreed));
         let back = record("a", "none", [1024, 1013, 1022], 9, "true");
         runs.push((stop(&leaves(&back)), passes(1024)));
+        noted(first, first - 1);
         let none = failed("the state directory holds no whole end record");
         let unwritten = [
             whole.trim_end().to_owned(),

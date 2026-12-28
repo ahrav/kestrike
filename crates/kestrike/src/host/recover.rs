@@ -43,7 +43,7 @@
 //!   over). Such a status names no tenure, and its entry names none and holds the role `Owner` beside the fields its
 //!   end observed (NO-INVENTED-VALUES). Its phase is never `Held`, which a reader of the report takes for a device
 //!   hold and classes blocked, and never `Parked`, which states a process that still runs ([`Status::parked`]). What
-//!   the agent seals of it and credits for it is the agent's rule (REPORT-PER-PERIOD in [`agent`](super::agent)),
+//!   the agent seals of it and credits for it is the agent's rule (`Agent::seal` in [`agent`](super::agent)),
 //!   and the label it keeps where the custody's release unwinds behind its hand-over is stated with
 //!   `Announce::ended` in `incarnation`.
 //!   When the volume guard holds back the first format before `Live`, `serve::ended_short` hands over an
@@ -92,7 +92,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::Labeled;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
 use crate::storage::store::{
-    Client, Enrolled, Key, Read, Refusal as Unwritten, Store, StoreError, WatermarkLog,
+    Client, Enrolled, Key, Read, Refusal as Unwritten, Store, StoreError, Watch, WatermarkLog,
 };
 use crate::storage::{
     BufferArena, Disk, MetadataOutcome, OpenReason, Platform, Readiness, ServingAuthority,
@@ -1243,11 +1243,15 @@ where
                 }
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
                 let ran = started.map(|(_, _, takeover)| {
+                    let recovering =
+                        Status::idle(inputs.shard(), holder.volume, run, Phase::Recovering);
+                    client.watch(Some(gaining(status, recovering)));
                     let ran = contain(|| {
                         takeover.run_vetted(client, local, &mut fencer, |client, volume, shard| {
                             vet(client, role, volume, shard)
                         })
                     });
+                    client.watch(None);
                     (takeover, ran)
                 });
                 // A period that took a witness made no check of its own, so the takeover's second step is its check.
@@ -1552,7 +1556,10 @@ pub fn held_load_status(
     })
 }
 
-/// The final status of an early end (EARLY-END), for the volume of `holder` and the run `run`: phase `phase` with no
+/// The status of an end ahead of serving that carries an owner's entry with no tenure: the final status of an early
+/// end (EARLY-END), the parked status of [`uncompletable_status`] and the status that [`device_status`] builds,
+/// which sets the entry's tenure behind this call. For the volume of `holder` and the run `run`:
+/// phase `phase` with no
 /// tenure, the label of `exit`, `target`, and an entry with no tenure whose role is `Owner`, whose phase and exit
 /// label are the status's, and which holds `metadata` and the recovery part `recovery`. Every other field of the
 /// entry is absent or unavailable (NO-INVENTED-VALUES), so the entry has none of the held shapes.
@@ -1599,6 +1606,50 @@ pub(super) fn fresh_rerun_status(
         part.kind == Some(RecoveryKind::Fresh) && part.outcome == Some(RecoveryOutcome::Refused);
     let reruns = matches!(exit, Exit::Rerun(Rerun::Records | Rerun::Unactivated));
     (refused && reruns).then(|| early_end(key, (Phase::Starting, exit), None, (None, part)))
+}
+
+/// Whether `exit` parks a shared-reach restart on a shard record that no host can complete on: the restart refused
+/// the record's named checkpoint, which the volume's layout cannot hold ([`Check::Named`]), or its page cap, which
+/// lies below the encoded empty coverage page (the `PageCap` of [`Check::Coverage`]). Both are checks of
+/// [`restart::completable`], which a restart that reaches them and a takeover's first step refuse until the
+/// record is rewritten; the lineage arm judges the record of its last shard read by them again, behind its bump
+/// (LAST-READ-JUDGED in `failover::restart`): a page cap it refuses there takes the same exit and this park, and a
+/// checkpoint it refuses there ends held as the arm's confirmation, whose rerun refuses `Named` at step 2. The
+/// host knows such a refusal as a fact of the record, so the park behind the end that holds its
+/// status publishes ([`uncompletable_status`]) and ends once a read of the restart role returns a record that
+/// passes the checks of that function (ONE-EXIT in `incarnation`).
+pub(super) fn uncompletable(exit: &Exit) -> bool {
+    use FenceRefused::Fencing as Fenced;
+    let Exit::Refused(Refusal::Restart(check)) = exit else {
+        return false;
+    };
+    matches!(
+        check,
+        Check::Named | Check::Coverage(Fenced(FencingRefusal::PageCap))
+    )
+}
+
+/// The parked status of a shared-reach restart refused on a shard record that no host can complete on
+/// ([`uncompletable`]), for
+/// the volume of `holder` and the run `run`: phase `Parked` with the label of `exit`, no tenure and no target, since
+/// the status stands for no session and the park for no `(g, owner, E)`. Its entry holds the role `Owner`, as the
+/// role read gave it, and the recovery part of `recovery`, as [`recover`] left it for the
+/// incarnation that ended with `exit`: kind `restart`, outcome `refused`, the label of the refused check (`named`
+/// or `coverage`) and its next step (`stop` for the named checkpoint, `hold` for the page cap, whose refusal
+/// names its read tenure as the recovery hint), with no age, since the park publishes this one status for its
+/// life. The agent's silence rule sets this status aside while its receipt is at most `STALE_US` old, as it does
+/// every `Parked` status (`Agent::healthy`), and the park publishes it each status period; the entry gives a
+/// report the check the restart refused. `None` for every other exit.
+pub(super) fn uncompletable_status(
+    key: (&Holder, Shard, Run),
+    exit: &Exit,
+    recovery: &RecoveryStatus,
+) -> Option<Status> {
+    let part = RecoveryPart {
+        age_us: None,
+        ..recovery.recovery(0)
+    };
+    uncompletable(exit).then(|| early_end(key, (Phase::Parked, exit), None, (None, part)))
 }
 
 pub(super) fn unheld_status(
@@ -1792,6 +1843,25 @@ impl Settling {
             false => Rerun::RoleChanged,
         }
     }
+}
+
+/// A watch that publishes `status` to `cell` on the first call whose reading is at least [`STATUS_US`] after the
+/// reported begin, and then on the first call at least [`STATUS_US`] after the last accepted publication. A
+/// refusal leaves the publication due.
+pub(crate) fn gaining(cell: &StatusCell, status: Status) -> Watch {
+    let cell = cell.clone();
+    let mut due = None;
+    Box::new(move |begun_us, at_us| {
+        let due_us = match due {
+            Some((begun, due_us)) if begun == begun_us => due_us,
+            _ => begun_us.saturating_add(STATUS_US),
+        };
+        let next_us = match at_us >= due_us && cell.publish(status) {
+            true => at_us.saturating_add(STATUS_US),
+            false => due_us,
+        };
+        due = Some((begun_us, next_us));
+    })
 }
 
 /// The waiting host's publications to its status cell: the status of the last role read that succeeded, the time of

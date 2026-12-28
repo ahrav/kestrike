@@ -9,14 +9,14 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, Released, VfioPosture,
-    mappings_path, prepare_state_dir, private_state_dir, sole_member,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, OtherRecord, Released,
+    VfioPosture, mappings_path, prepare_state_dir, private_state_dir, sole_member,
 };
 use super::eni::EniError;
-use super::fake_links::{self, Link};
+use super::fake_links::{self, Address, Link};
 use super::fixture::{
-    BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture,
-    INSTANCE, LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
+    BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, FakeKernel, FakeMetadata, Fixture, INSTANCE,
+    LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
     assert_exited_children_wait, group_of, make_fifo, neighbor_entry, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
@@ -915,6 +915,18 @@ fn release_refuses_a_stale_record_or_a_device_it_did_not_bind() {
 
 pub(super) const PEERS: [Ipv4Addr; 2] = [Ipv4Addr::new(10, 0, 1, 9), Ipv4Addr::new(10, 0, 2, 7)];
 pub(super) const SECONDARY_BDF: &str = "0000:00:07.0";
+/// When `release` restores the fixture's ENI, it runs these commands in order.
+pub(super) const ENI_REPLAY: [&str; 9] = [
+    fake_links::VERSION,
+    fake_links::LINKS,
+    "ip link set dev if6 mtu 9001",
+    "ip link set dev if6 up",
+    "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
+    ROUTE_READ[0],
+    ROUTE_READ[1],
+    ROUTE_READ[2],
+    "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
+];
 
 /// Binds the fixture's ENI, with the volume when `volume` is set.
 pub(super) fn bind_eni<K: Kernel>(
@@ -1279,20 +1291,7 @@ fn release_restores_the_eni_and_its_network_state() {
         (Some("ena".into()), Some("ena".into()))
     );
     assert_eq!(observed(&fixture, BDF), (Some("nvme".into()), None));
-    assert_eq!(
-        *binder.kernel.runs.borrow(),
-        [
-            fake_links::VERSION,
-            fake_links::LINKS,
-            "ip link set dev if6 mtu 9001",
-            "ip link set dev if6 up",
-            "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
-            ROUTE_READ[0],
-            ROUTE_READ[1],
-            ROUTE_READ[2],
-            "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
-        ]
-    );
+    assert_eq!(*binder.kernel.runs.borrow(), ENI_REPLAY);
     assert!(!mappings_path(&fixture.state_dir()).exists());
 
     let fixture = Fixture::new(4096);
@@ -1738,7 +1737,7 @@ fn a_device_another_owner_records_refuses() {
         });
         let recorded_here = mappings_path(&fixture.state_dir()).exists();
         match (refused, recorded) {
-            (Err(BindError::OtherOwner { bdf, state_dir }), Some(expected))
+            (Err(BindError::OtherOwner { bdf, state_dir, .. }), Some(expected))
                 if (bdf.as_str(), &state_dir) == (expected, &others[0]) && !recorded_here => {}
             (Err(BindError::Mappings(ref error)), None) if !recorded_here && refusal(error) => {}
             (unexpected, _) => {
@@ -2052,7 +2051,7 @@ const RUNBOOK: &str = "../../docs/runbooks/failover/RB-bind-volume.md";
 
 /// The bind runbook's text with each run of whitespace as one space, so a
 /// quoted diagnostic matches across the runbook's line breaks.
-fn runbook_words() -> String {
+pub(super) fn runbook_words() -> String {
     let runbook = Path::new(env!("CARGO_MANIFEST_DIR")).join(RUNBOOK);
     let text = fs::read_to_string(&runbook)
         .unwrap_or_else(|error| panic!("{}: {error}", runbook.display()));
@@ -2229,7 +2228,7 @@ fn a_record_published_between_the_first_lookup_and_the_read_refuses_with_other_o
     drop(ahead);
     let refused = matches!(
         &result,
-        Err(BindError::OtherOwner { bdf, state_dir }) if bdf == ENI_BDF && *state_dir == other
+        Err(BindError::OtherOwner { bdf, state_dir, .. }) if bdf == ENI_BDF && *state_dir == other
     );
     let result = format!("{result:?}");
     let wrote = binder.kernel.writes.borrow().len() != writes;
@@ -2402,7 +2401,7 @@ fn an_own_state_path_re_pointed_at_a_listed_peer_ahead_of_the_consult_refuses_wi
         drop(ahead);
         let refused = matches!(
             &result,
-            Err(BindError::OtherOwner { bdf, state_dir }) if bdf == ENI_BDF && *state_dir == peer
+            Err(BindError::OtherOwner { bdf, state_dir, .. }) if bdf == ENI_BDF && *state_dir == peer
         );
         let wrote = binder.kernel.writes.borrow().len() != writes;
         let kept = bounded_record(&mappings_path(&peer)) == record;
@@ -3473,7 +3472,7 @@ fn a_contending_owner_cannot_publish_a_device_another_owner_s_bind_holds() {
             }
             let refused = owner_b.bind(&request);
             assert!(
-                matches!(&refused, Err(BindError::OtherOwner { bdf: found, state_dir }) if found == bdf && *state_dir == owner_a),
+                matches!(&refused, Err(BindError::OtherOwner { bdf: found, state_dir, .. }) if found == bdf && *state_dir == owner_a),
                 "{bdf} after A's {name}: {refused:?}"
             );
             assert!(without_effects(&owner_b), "{bdf} after A's {name}");
@@ -4010,12 +4009,14 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
             .map(io::Error::raw_os_error),
         Some(Some(libc::ENOTDIR))
     );
-    let mount = root.join("proc");
-    let inside = mount.join("state");
+    let inside = Path::new("/proc/self/cwd");
     let trusted = super::binder::Trusted::read(owner).unwrap();
-    let walked = trusted.canonical_outside_proc(&inside, std::slice::from_ref(&mount));
-    let refusal = walked.expect_err("the walk refuses an entry below a proc mount");
-    assert_eq!((refusal.path, refusal.fault), (inside, PathFault::Proc));
+    let walked = trusted.canonical_outside_proc(inside);
+    let refusal = walked.expect_err("the walk refuses an entry below /proc");
+    assert_eq!(
+        (refusal.path.as_path(), refusal.fault),
+        (inside, PathFault::Proc)
+    );
     let shown = prepare_state_dir(&file, owner).unwrap_err().to_string();
     assert_eq!(
         shown,
@@ -4103,7 +4104,7 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         (
             private_state_dir(&state, owner),
             super::binder::private_canonical(&state, owner).map(drop),
-            super::binder::private_canonical_outside_proc(&state, owner, &[]).map(drop),
+            super::binder::private_canonical_outside_proc(&state, owner).map(drop),
             prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string())),
         )
     };
@@ -4146,7 +4147,7 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
         (
             private_state_dir(slash, rooted),
             super::binder::private_canonical(slash, rooted).map(drop),
-            super::binder::private_canonical_outside_proc(slash, rooted, &[]).map(drop),
+            super::binder::private_canonical_outside_proc(slash, rooted).map(drop),
             prepare_state_dir(slash, rooted).map_err(|error| error.kind()),
         ),
         (Ok(()), Ok(()), Ok(()), Ok(())),
@@ -4215,7 +4216,7 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
         let judged = (
             private_state_dir(&base, owner),
             super::binder::private_canonical(&base, owner).map(drop),
-            super::binder::private_canonical_outside_proc(&base, owner, &[]).map(drop),
+            super::binder::private_canonical_outside_proc(&base, owner).map(drop),
             prepare_state_dir(&state, owner).map_err(|error| {
                 (
                     error.kind(),
@@ -4612,12 +4613,12 @@ fn release_refuses_a_recorded_device_whose_driver_link_it_cannot_read() {
     assert!(mappings_path(&fixture.state_dir()).exists());
 }
 
-/// A missing or zero MTU and a `brd` without a valid address
+/// A missing or zero MTU and a `broadcast` without a valid address
 /// refuse the ENI's bind before any driver write or record.
 #[test]
 fn an_unrecordable_mtu_or_broadcast_address_refuses_before_any_write() {
     type Edit = (fn(&Fixture, &FakeKernel), EniError);
-    let edits: [Edit; 3] = [
+    let edits: [Edit; 4] = [
         (
             |f, _| fs::remove_file(f.host.sys.join("class/net/ens6/mtu")).unwrap(),
             EniError::Unverifiable("mtu"),
@@ -4628,12 +4629,20 @@ fn an_unrecordable_mtu_or_broadcast_address_refuses_before_any_write() {
         ),
         (
             |_, kernel| {
-                kernel.outputs.borrow_mut().insert(
-                    "ip -4 -o addr show dev ens6".into(),
-                    Some("3: ens6    inet 10.0.1.5/24 brd 10.0.1 scope global ens6\n".into()),
-                );
+                let unparsed = Address::inet("10.0.1.5", 24, "ens6").broadcast("10.0.1");
+                fake_links::script_addresses(kernel, &fake_links::ens6(), &[unparsed]);
             },
             EniError::Unverifiable("addresses"),
+        ),
+        (
+            |_, kernel| {
+                let under = Address::inet("10.0.1.6", 24, "ens6")
+                    .broadcast("10.0.1.5")
+                    .flag("secondary");
+                let addresses = [fake_links::ens6_address(), under];
+                fake_links::script_addresses(kernel, &fake_links::ens6(), &addresses);
+            },
+            EniError::Unverifiable("broadcast"),
         ),
     ];
     for (edit, expected) in edits {
@@ -4750,7 +4759,7 @@ fn release_restores_the_recorded_mtu_first_and_keeps_the_record_on_failure() {
 }
 
 /// A host with IPv6 disabled, whose `ip` fails every IPv6 route and rule
-/// read, binds the ENI: the capture reads the link line alone.
+/// read, binds the ENI.
 #[test]
 fn a_bind_on_a_host_without_ipv6_admits_the_eni() {
     let fixture = Fixture::new(4096);
@@ -4827,37 +4836,63 @@ fn bind_eni_through(
     })
 }
 
-const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
+const SHOW_ADDR: &str = "ip -json -details -N addr show dev ens6";
 const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 
-/// The ENI's second check refuses with `Changed`, writing no driver
-/// attribute and leaving no record, when its addresses, broadcast address,
-/// routes, link state or MTU changed after the first; reordered addresses
-/// and routes, a lease countdown that moved, a route the kernel marks
-/// `linkdown` and a carrier flag that changed still bind.
+fn ens6_listing(addresses: &[Address]) -> String {
+    fake_links::addressed(&fake_links::ens6(), addresses)
+}
+
+/// The ENI's second check refuses with `Changed` and writes nothing when
+/// the addresses, their listed order, a broadcast address, the routes, the
+/// link state or the MTU changed after the first check. Reordered routes,
+/// a moved lease countdown, a `linkdown` route flag and a changed carrier
+/// flag still bind.
 #[test]
 fn the_eni_s_second_check_refuses_a_changed_network_state() {
-    let line = |address: &str, flags: &str| {
-        format!("3: ens6    inet {address}/24 scope global {flags}ens6\n")
+    let leased = fake_links::ens6_address;
+    let held = |address: &str, prefix: u32, flags: &[&str]| {
+        (flags.iter()).fold(Address::inet(address, prefix, "ens6"), |address, flag| {
+            address.flag(flag)
+        })
     };
-    let other = line("10.0.2.5", "noprefixroute ");
-    let [six, seven] = ["10.0.1.6", "10.0.1.7"].map(|address| line(address, "secondary "));
-    let two = format!("{ENS6_ADDRESS}{other}{six}{seven}");
-    // The reordering preserves each prefix's primary.
-    let two_reordered = format!(
-        "{other}{}{seven}{six}",
-        ENS6_ADDRESS.replace("3000sec", "2990sec")
-    );
-    // 10.0.2.6 replaces 10.0.2.5 as the primary of 10.0.2.0/24. Both carry `noprefixroute`, which keeps the
-    // route listing the same under either primary.
+    let other = || held("10.0.2.5", 24, &["noprefixroute"]);
+    let [six, seven] = ["10.0.1.6", "10.0.1.7"].map(|address| held(address, 24, &["secondary"]));
+    let one = || ens6_listing(&[leased()]);
+    let two = ens6_listing(&[leased(), other(), six.clone(), seven.clone()]);
+    let two_later = ens6_listing(&[
+        leased().lifetimes(2990, 2990),
+        other(),
+        six.clone(),
+        seven.clone(),
+    ]);
+    assert_ne!(two_later, two, "premise: the lease countdown moved");
+    // Each swap keeps every address, every route and each prefix's primary.
+    let primaries_swapped = ens6_listing(&[other(), leased(), six.clone(), seven.clone()]);
+    let secondaries_swapped = ens6_listing(&[leased(), other(), seven.clone(), six.clone()]);
+    let second_six = held("10.0.2.6", 24, &["secondary", "noprefixroute"]);
+    let across = [[&six, &second_six], [&second_six, &six]]
+        .map(|[first, second]| ens6_listing(&[leased(), other(), first.clone(), second.clone()]));
+    // 10.0.2.6 replaces 10.0.2.5 as the primary of 10.0.2.0/24. Both addresses carry `noprefixroute`, so the
+    // promotion preserves the recorded main-table routes. The promotion changes `src` in the local-table
+    // entries.
     let promoted = [
-        [("10.0.2.5", ""), ("10.0.2.6", "secondary ")],
-        [("10.0.2.6", ""), ("10.0.2.5", "secondary ")],
+        [("10.0.2.5", false), ("10.0.2.6", true)],
+        [("10.0.2.6", false), ("10.0.2.5", true)],
     ]
     .map(|pair| {
-        let [first, second] =
-            pair.map(|(address, role)| line(address, &format!("{role}noprefixroute ")));
-        format!("{ENS6_ADDRESS}{first}{second}")
+        let [first, second] = pair.map(|(address, secondary)| match secondary {
+            true => held(address, 24, &["secondary", "noprefixroute"]),
+            false => held(address, 24, &["noprefixroute"]),
+        });
+        ens6_listing(&[leased(), first, second])
+    });
+    // 10.0.1.0/25 shares its network address with the /24 of the leased address. The leased address stays
+    // first while the two /25 addresses exchange roles.
+    let nested = [["10.0.1.6", "10.0.1.7"], ["10.0.1.7", "10.0.1.6"]].map(|[first, second]| {
+        let first = held(first, 25, &["noprefixroute"]);
+        let second = held(second, 25, &["secondary", "noprefixroute"]);
+        ens6_listing(&[leased(), first, second])
     });
     let routes =
         "10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n10.9.0.0/16 via 10.0.1.1\n";
@@ -4877,34 +4912,43 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
         let bound = bind_eni_through(&binder, &FakeMetadata::new());
         (fixture, binder, bound)
     };
-    let (_, _, bound) = bind_seeing([two.clone(), two_reordered], routes_reordered);
+    let (_, _, bound) = bind_seeing([two.clone(), two_later], routes_reordered);
     assert!(bound.is_ok(), "{bound:?}");
     let removed = routes.lines().next().unwrap().to_owned() + "\n";
     let ip_cases = [
-        ("an added address", [ENS6_ADDRESS.into(), two], routes),
+        ("an added address", [one(), two.clone()], routes),
         (
             "a prefix's secondary promoted to its primary",
             promoted,
             routes,
         ),
         (
-            "a changed broadcast address",
-            [
-                ENS6_ADDRESS.into(),
-                ENS6_ADDRESS.replace("brd 10.0.1.255", "brd 10.0.1.254"),
-            ],
+            "a promotion in a longer prefix at the network address of the first address's prefix",
+            nested,
             routes,
         ),
         (
-            "a removed route",
-            [ENS6_ADDRESS.into(), ENS6_ADDRESS.into()],
-            removed.as_str(),
+            "the primaries of two prefixes swapped",
+            [two.clone(), primaries_swapped],
+            routes,
         ),
+        (
+            "two secondaries of one prefix swapped",
+            [two, secondaries_swapped],
+            routes,
+        ),
+        ("two secondaries of two prefixes swapped", across, routes),
+        (
+            "a changed broadcast address",
+            [one(), ens6_listing(&[leased().broadcast("10.0.1.254")])],
+            routes,
+        ),
+        ("a removed route", [one(), one()], removed.as_str()),
         (
             "the metadata's address replaced",
             [
-                ENS6_ADDRESS.into(),
-                "3: ens6    inet 10.0.1.6/24 scope global ens6\n".into(),
+                one(),
+                ens6_listing(&[Address::inet("10.0.1.6", 24, "ens6")]),
             ],
             routes,
         ),
@@ -5009,11 +5053,12 @@ fn the_eni_s_second_check_repeats_its_refusals() {
     }
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
+    let listed = ens6_listing(&[fake_links::ens6_address()]);
     binder
         .kernel
         .queued
         .borrow_mut()
-        .insert(SHOW_ADDR.into(), [Some(ENS6_ADDRESS.into()), None].into());
+        .insert(SHOW_ADDR.into(), [Some(listed), None].into());
     let refused = bind_eni_through(&binder, &FakeMetadata::new()).unwrap_err();
     assert!(
         matches!(refused, BindError::Eni(EniError::Unverifiable("ip"))),
@@ -5047,9 +5092,11 @@ fn the_eni_s_sole_metadata_address_must_be_on_its_device_and_subnet() {
         // refuse them.
         binder.kernel.outputs.borrow_mut().insert(
             SHOW_ADDR.into(),
-            Some(format!(
-                "{ENS6_ADDRESS}3: ens6    inet 10.0.1.6/24 scope global ens6\n3: ens6    inet 10.0.2.5/24 scope global ens6\n"
-            )),
+            Some(ens6_listing(&[
+                fake_links::ens6_address(),
+                Address::inet("10.0.1.6", 24, "ens6"),
+                Address::inet("10.0.2.5", 24, "ens6"),
+            ])),
         );
         let metadata = FakeMetadata::new();
         metadata
@@ -6605,7 +6652,9 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_child_un
 #[test]
 fn bind_refuses_an_override_with_edge_whitespace_before_any_write() {
     let file = format!("sys/bus/pci/devices/{BDF}/driver_override");
-    for text in [" nvme\n", "nvme \n", " \n"] {
+    let beyond = format!("{}\n", "n".repeat(65_536));
+    for text in [" nvme\n", "nvme \n", " \n", &beyond] {
+        let shown = &text[..text.len().min(8)];
         let fixture = Fixture::new(4096);
         fixture.file(&file, text);
         let binder = new_binder(&fixture);
@@ -6617,11 +6666,12 @@ fn bind_refuses_an_override_with_edge_whitespace_before_any_write() {
                     "driver_override"
                 )))
             ),
-            "{text:?}: {refused:?}"
+            "{shown:?}: {refused:?}"
         );
-        assert!(untouched(&binder), "{text:?}");
-        assert!(!mappings_path(&fixture.state_dir()).exists(), "{text:?}");
-        assert_eq!(fs::read_to_string(fixture.root.join(&file)).unwrap(), text);
+        assert!(untouched(&binder), "{shown:?}");
+        assert!(!mappings_path(&fixture.state_dir()).exists(), "{shown:?}");
+        let left = fs::read_to_string(fixture.root.join(&file)).unwrap();
+        assert!(left == text, "{shown:?}: the override's bytes changed");
     }
     let fixture = Fixture::new(4096);
     fixture.file(&file, "nvme\n");
@@ -6971,9 +7021,10 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
     let mut outputs = binder.kernel.outputs.borrow_mut();
     outputs.insert(
         SHOW_ADDR.into(),
-        Some(format!(
-            "{ENS6_ADDRESS}3: ens6    inet 10.0.3.5/24 brd 10.0.3.255 scope global ens6\\       valid_lft forever preferred_lft forever\n"
-        )),
+        Some(ens6_listing(&[
+            fake_links::ens6_address(),
+            Address::inet("10.0.3.5", 24, "ens6").broadcast("10.0.3.255"),
+        ])),
     );
     outputs.insert(SHOW_ROUTE.into(), Some(routes.to_owned()));
     drop(outputs);
@@ -7538,12 +7589,13 @@ fn each_refusal_prints_its_first_line_from_its_name() {
     let cases: Vec<(BindError, String)> = vec![
         (
             BindError::Lock(io::ErrorKind::WouldBlock.into()),
-            "Lock(Kind(WouldBlock))".to_owned(),
+            "Lock(Kind(WouldBlock)): operation would block".to_owned(),
         ),
         (
             BindError::OtherOwner {
                 bdf: BDF.to_owned(),
                 state_dir: "/run/other".into(),
+                record: OtherRecord::Running,
             },
             format!("OtherOwner {{ bdf: \"{BDF}\", state_dir: \"/run/other\" }}"),
         ),
@@ -7585,7 +7637,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
         (BindError::Host, "Host".to_owned()),
         (
             BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into())),
-            "Mappings(Io(Kind(NotFound)))".to_owned(),
+            "Mappings(Io(Kind(NotFound))): entity not found".to_owned(),
         ),
         (
             BindError::Mappings(MappingsError::Format("state directory")),
@@ -7704,9 +7756,23 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
         Err(BindError::Mappings(MappingsError::Io(error))) => Err(error.kind()),
         Err(other) => panic!("another refusal than the record's read: {other}"),
     };
+    let entries = || {
+        let listed = fs::read_dir(fixture.state_dir()).unwrap();
+        let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
     let found = kind(binder.release_found(&[]).0);
+    let unmade = entries();
     let kept = kind(binder.release_kept(&[]).0.map(Some));
     let plain = kind(binder.release(&[]).map(|()| None));
+    let locked = (kind(binder.release_found(&[]).0), entries());
+    let holder = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let beside = binder.release_found(&[]).0;
+    drop(holder);
+    let mut away = new_binder(&fixture);
+    away.state_dir = fixture.state_dir().join("away");
+    let unopened = away.release_found(&[]).0;
     let record = mappings_path(&fixture.state_dir());
     symlink(fixture.state_dir().join("absent"), &record).unwrap();
     let over_a_link = binder.release_found(&[]).0;
@@ -7723,10 +7789,44 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
         ),
         "(release_found with no record, release_kept there, release there, release_found over a bind)"
     );
+    assert_eq!(
+        (unmade, locked),
+        (Vec::new(), (Ok(None), vec![super::LOCK_NAME.into()])),
+        "(the entries behind release_found in a directory with no lock file, release_found and the \
+         entries where the lock file stands)"
+    );
     assert!(
         matches!(over_a_link, Err(BindError::Mappings(_))),
         "a link at the record's name is a refusal of the read: {over_a_link:?}"
     );
+    assert!(
+        matches!(&beside, Err(BindError::Lock(held)) if held.kind() == io::ErrorKind::WouldBlock),
+        "release_found beside a held lock in a directory with no record: {beside:?}"
+    );
+    assert!(
+        matches!(&unopened, Err(BindError::Lock(lost)) if lost.kind() == io::ErrorKind::NotFound),
+        "release_found of a state directory that does not stand: {unopened:?}"
+    );
+}
+
+/// The state directory starts empty. With either `nfs` or `unreadable_type`, `release_found` returns the owner
+/// lock's `PermissionDenied` and the directory stays empty.
+#[test]
+fn a_release_of_a_vacant_directory_on_a_refused_file_system_answers_the_lock_s_refusal() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    for reader in [nfs as super::binder::TypeReader, unreadable_type] {
+        super::binder::STAND_IN_TYPE.set(Some(reader));
+        let found = binder.release_found(&[]).0;
+        super::binder::STAND_IN_TYPE.set(None);
+        let denied = io::ErrorKind::PermissionDenied;
+        assert!(
+            matches!(&found, Err(BindError::Lock(error)) if error.kind() == denied),
+            "{found:?}"
+        );
+    }
+    let entries = fs::read_dir(fixture.state_dir()).unwrap().count();
+    assert_eq!(entries, 0, "the entries behind both refusals");
 }
 
 /// A record of an earlier boot of the fixture's instance for its volume's controller, which stands on the
@@ -8008,7 +8108,8 @@ fn a_release_by_the_build_that_wrote_the_record_keeps_each_entry_the_guard_s_lis
     fs::set_permissions(&own, fs::Permissions::from_mode(0o600)).unwrap();
     let (released, reported) = binder.release_kept(&[]);
     assert_eq!(released.ok(), Some(Released::Restored));
-    let reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
+    let mut reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
+    reported.sort();
     assert_eq!(
         reported,
         [
@@ -8143,7 +8244,7 @@ enum Ended {
     Instance,
     Version,
     OtherVersion(u32, u32),
-    OtherOwner(String, std::path::PathBuf),
+    OtherOwner(String, std::path::PathBuf, OtherRecord),
     Locked,
     Other(String),
 }
@@ -8157,7 +8258,11 @@ fn ended(result: Result<Released, BindError>) -> Ended {
         Err(BindError::Mappings(MappingsError::OtherVersion { record, build })) => {
             Ended::OtherVersion(record, build)
         }
-        Err(BindError::OtherOwner { bdf, state_dir }) => Ended::OtherOwner(bdf, state_dir),
+        Err(BindError::OtherOwner {
+            bdf,
+            state_dir,
+            record,
+        }) => Ended::OtherOwner(bdf, state_dir, record),
         Err(BindError::Lock(error)) if error.kind() == io::ErrorKind::WouldBlock => Ended::Locked,
         Err(other) => Ended::Other(format!("{other:?}")),
     }
@@ -8502,8 +8607,12 @@ fn a_clear_takes_the_locks_and_consults_the_other_owners_ahead_of_its_device_che
     let others = [other.state_dir.clone()];
     assert_eq!(
         ended(binder.release_kept(&others).0),
-        Ended::OtherOwner(BDF.to_owned(), other.state_dir.clone()),
-        "the other owner's record names the controller"
+        Ended::OtherOwner(
+            BDF.to_owned(),
+            other.state_dir.clone(),
+            OtherRecord::Running
+        ),
+        "the other owner's record names the controller at its address"
     );
     assert_eq!(
         ended(binder.release_kept(&[]).0),
@@ -8617,7 +8726,12 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
     let beside = [peer.state_dir.clone()];
     assert_eq!(
         ended(owner.release_kept(&beside).0),
-        Ended::OtherOwner(ENI_BDF.to_owned(), peer.state_dir.clone())
+        Ended::OtherOwner(
+            ENI_BDF.to_owned(),
+            peer.state_dir.clone(),
+            OtherRecord::Running
+        ),
+        "the peer's record of the running boot names the ENI at its address"
     );
     assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
     assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
@@ -8625,11 +8739,38 @@ fn another_owner_s_record_of_a_recorded_device_alone_keeps_the_record_of_an_earl
     let peers = fs::read(mappings_path(&peer.state_dir)).unwrap();
     assert_eq!(
         ended(owner.release_kept(&beside).0),
-        Ended::OtherOwner(ENI_BDF.to_owned(), peer.state_dir.clone()),
-        "the peer's record of the earlier boot names the ENI as its record of this boot did"
+        cleared(),
+        "the peer's record of the earlier boot names the ENI's ID"
     );
-    assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
     assert_eq!(fs::read(mappings_path(&peer.state_dir)).unwrap(), peers);
+    let bound = bind_beside(&owner, (false, true), &beside);
+    assert!(
+        matches!(&bound, Err(BindError::OtherOwner { bdf, record: OtherRecord::Named { at, .. }, .. })
+            if bdf == ENI_BDF && at == ENI_BDF),
+        "a bind of the ENI that the peer's record of the earlier boot names: {bound:?}"
+    );
+    put_back(&owner, &record);
+    let unformed: fn(&mut Mappings) = |record| record.boot = "an-earlier-boot".to_owned();
+    let elsewhere: fn(&mut Mappings) = |record| {
+        record.boot = BOOT.to_owned();
+        record.instance = "i-0fedcba9876543210".to_owned();
+    };
+    for (change, what) in [
+        (unformed, "a boot ID of another form"),
+        (elsewhere, "another instance's ID"),
+    ] {
+        rewritten(&peer, change);
+        assert_eq!(
+            ended(owner.release_kept(&beside).0),
+            Ended::OtherOwner(
+                ENI_BDF.to_owned(),
+                peer.state_dir.clone(),
+                OtherRecord::Other
+            ),
+            "the peer's record with {what} names the ENI's address"
+        );
+        assert_eq!(fs::read(mappings_path(&owner.state_dir)).unwrap(), record);
+    }
     fs::remove_file(mappings_path(&peer.state_dir)).unwrap();
     assert_eq!(
         ended(owner.release_kept(&beside).0),

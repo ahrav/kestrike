@@ -560,13 +560,14 @@ impl<'c> Seats<'c> {
                 }
             }
             let mut absent = String::new();
-            let back = until(Instant::now() + self.asked.grace, &|| false, || match drive
-                .retake(self.host, &seat.controller.address)
-            {
-                Ok(()) => Ok(Some(())),
-                Err(reason) => {
-                    absent = reason;
-                    Ok(None)
+            let cutoff = Instant::now() + self.asked.grace;
+            let back = until(cutoff, &|| false, || {
+                match drive.retake(self.host, &seat.controller.address, cutoff) {
+                    Ok(()) => Ok(Some(())),
+                    Err(reason) => {
+                        absent = reason;
+                        Ok(None)
+                    }
                 }
             });
             let (serial, state) = (&drive.facts.serial, &seat.state);
