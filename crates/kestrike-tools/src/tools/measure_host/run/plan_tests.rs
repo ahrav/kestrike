@@ -216,3 +216,34 @@ fn several_drives_load_longer_ahead_of_a_paced_fill() {
         "a quarter of the room of 888205 keys"
     );
 }
+
+#[test]
+fn each_bound_of_a_plan_binds_where_it_is_the_least() {
+    let kind = kind();
+    let plan = |metric, load, objects_per_s: f64, span| {
+        let asked = Asked {
+            kind: &kind,
+            sizes: &sizes(),
+            metric,
+            load,
+            burst_s: 20,
+            pairs: 10,
+            read_ops: 96,
+        };
+        let ceiling = Ceiling {
+            per_s: objects_per_s * 68_255.5,
+            drives: 1,
+            in_flight: 64,
+            queues: 2,
+            span,
+        };
+        Plan::of(&asked, &ceiling).expect("a plan")
+    };
+    let rows = plan(Metric::Hit, Load::Saturation, 800_000.0, SPAN);
+    assert_eq!(rows.saturation_s, 33, "2^25 rows at 1000000 a second");
+    assert_eq!(rows.concurrency, 64, "the ceiling's own requests in flight");
+    let room = plan(Metric::Hit, Load::Half, OBJECTS_PER_S, SPAN / 2);
+    assert_eq!(room.population, 444_102, "half of 888205 objects");
+    let keys = plan(Metric::Mixed, Load::Half, 800_000.0, SPAN);
+    assert_eq!(keys.steady_s, 22, "444103 new keys at 20000 a second");
+}

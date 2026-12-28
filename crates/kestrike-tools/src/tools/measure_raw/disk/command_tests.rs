@@ -1097,6 +1097,7 @@ fn a_start_is_read_at_the_spawn_and_one_behind_the_limit_reaches_no_drive() {
 fn a_condition_again_makes_its_last_step_alone_and_states_its_end() {
     let steps = |condition: &str| {
         let cell = Cell::new("measure-raw-again");
+        cell.write("behavior", "[ \"$1\" = --version ] || sleep 0.2\n");
         let line = format!(
             "{} --condition {condition} --again --span 2097152 {COMMON}",
             cell.drive(0)
@@ -1107,7 +1108,7 @@ fn a_condition_again_makes_its_last_step_alone_and_states_its_end() {
         let record = cell.record();
         let end = of(&record, "conditioned_us").clone();
         assert!(
-            matches!(end, Value::Integer(end) if end >= before),
+            matches!(end, Value::Integer(end) if end >= before + 200_000),
             "{end:?}"
         );
         assert_eq!(*of(&record, "condition.name"), text(condition));
