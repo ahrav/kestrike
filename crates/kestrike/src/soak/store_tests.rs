@@ -4719,18 +4719,11 @@ fn a_renewal_refuses_a_record_file_whose_record_changed_behind_the_read_that_val
         let mut left = fs::read(&record).unwrap();
         left[..change.len()].copy_from_slice(&change);
         let stood = fs::metadata(&record).unwrap().ino();
-        let changed = std::rc::Rc::new(std::cell::Cell::new(false));
-        let (at, ran) = (record.clone(), std::rc::Rc::clone(&changed));
-        let hook: Box<dyn FnOnce()> = Box::new(move || {
-            put(&at, &change);
-            ran.set(true);
-        });
+        let at = record.clone();
+        let hook: Box<dyn FnOnce()> = Box::new(move || put(&at, &change));
         let mut store = open();
         let call = |store: &mut LocalStore| match write {
-            false => {
-                let read = store.read(&key).map(|item| item.map(|item| item.value));
-                format!("{read:?}")
-            }
+            false => format!("{:?}", store.read(&key)),
             true => format!("{:?}", store.write(&key, &exact(version, b"next"))),
         };
         match write {
@@ -4738,6 +4731,7 @@ fn a_renewal_refuses_a_record_file_whose_record_changed_behind_the_read_that_val
             true => LOADED.set(Some(hook)),
         }
         let refused = call(&mut store);
+        let changed = HEADED.take().is_none() && LOADED.take().is_none();
         let unpublished = fs::metadata(&record).unwrap().ino() == stood
             && fs::read(&record).unwrap() == left
             && names(&state) == ["shard-1"];
@@ -4746,8 +4740,8 @@ fn a_renewal_refuses_a_record_file_whose_record_changed_behind_the_read_that_val
         let held = open().load(&key).unwrap().unwrap();
         remove(&state);
         assert!(
-            changed.get(),
-            "premise: the first slot changed behind the read that validated the record"
+            changed,
+            "premise: the first slot changed inside the first call, ahead of the renewal's read"
         );
         let held = (held.version.get(), String::from_utf8(held.value).unwrap());
         seen.push((refused, unpublished, again, held));
@@ -4756,23 +4750,86 @@ fn a_renewal_refuses_a_record_file_whose_record_changed_behind_the_read_that_val
         let held = (version, value.to_owned());
         (refused.to_owned(), true, again.to_owned(), held)
     };
-    let unavailable = format!("{:?}", Err::<Option<Vec<u8>>, _>(Unavailable));
-    let read = |value: &[u8]| format!("{:?}", Ok::<_, Unavailable>(Some(value.to_vec())));
+    let unavailable = format!("{:?}", Err::<Option<Item>, _>(Unavailable));
+    let read = |version: u64, value: &[u8]| {
+        let item = Item {
+            version: Version::new(version).unwrap(),
+            value: value.to_vec(),
+        };
+        format!("{:?}", Ok::<_, Unavailable>(Some(item)))
+    };
     let unsent = format!("{:?}", Outcome::NotCommitted(Refusal::Unsent));
     let condition = format!("{:?}", Outcome::NotCommitted(Refusal::Condition));
     assert_eq!(
         seen,
         [
-            row(&unavailable, &read(b"two"), 2, "two"),
+            row(&unavailable, &read(2, b"two"), 2, "two"),
             row(&unsent, &condition, 2, "two"),
-            row(&unavailable, &read(b"three"), 3, "three"),
+            row(&unavailable, &read(3, b"three"), 3, "three"),
             row(&unsent, &condition, 3, "three"),
         ],
         "a later store value's first read and first exact write of a record whose first slot takes other \
-         bytes behind the read that validated the record, the current slot of version 3 its bytes of \
-         version 1 and then the other slot under version 2 a slot of version 3: (the call; whether the \
-         record's name keeps its file with the bytes the change left and no staging entry stands; the same \
-         call again; the record a later store value loads)"
+         bytes ahead of the renewal's read, in a write behind the selecting read and in a read at the head \
+         of the second slot, behind that read's pass over the first: the current slot of version 3 its \
+         bytes of version 1, and then the other slot under version 2 a slot of version 3: (the call; \
+         whether the record's name keeps its file with the bytes the change left and no staging entry \
+         stands; the same call again; the record a later store value loads)"
+    );
+}
+
+#[test]
+fn a_renewal_refused_for_a_changed_record_file_leaves_a_staging_copy_of_the_validated_record() {
+    let state = state("renewal-refused-staging");
+    let key = Key::Shard(Shard::new(1).unwrap());
+    let (record, staging) = (state.join("shard-1"), state.join("shard-1.tmp"));
+    let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+    let exact = |expect: u64, value: &[u8]| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: value.to_vec(),
+    };
+    let second = Version::FIRST.next().unwrap();
+    let mut earlier = open();
+    let made = [
+        earlier.write(&key, &Write::Create(b"one".to_vec())),
+        earlier.write(&key, &exact(1, b"two")),
+    ];
+    drop(earlier);
+    assert_eq!(
+        made,
+        [Version::FIRST, second].map(Outcome::Committed),
+        "premise: version 2 stands in the second slot"
+    );
+    let copy = fs::read(&record).unwrap();
+    staged(&staging, &copy);
+    let kept = fs::metadata(&staging).unwrap().ino();
+    let cut = record.clone();
+    LOADED.set(Some(Box::new(move || {
+        let file = OpenOptions::new().write(true).open(&cut).unwrap();
+        file.set_len((SLOT_HEAD + 3) as u64).unwrap();
+    })));
+    let mut store = open();
+    let written = store.write(&key, &exact(2, b"next"));
+    let ran = LOADED.take().is_none();
+    drop(store);
+    let stands = fs::metadata(&staging).ok().map(|meta| meta.ino()) == Some(kept)
+        && fs::read(&staging).unwrap() == copy;
+    let names = names(&state);
+    remove(&state);
+    assert!(
+        ran,
+        "premise: the record file was cut behind the write's selection"
+    );
+    assert_eq!(
+        (written, stands, names),
+        (
+            Outcome::NotCommitted(Refusal::Unsent),
+            true,
+            vec!["shard-1".to_owned(), "shard-1.tmp".to_owned()]
+        ),
+        "an exact write whose record file is cut to its first slot behind the selection, beside a staging \
+         entry that holds the validated record: (the write; whether the staging entry stands with its \
+         bytes; the directory's names). A renewal that clears the staging name ahead of its check removes \
+         the entry"
     );
 }
 

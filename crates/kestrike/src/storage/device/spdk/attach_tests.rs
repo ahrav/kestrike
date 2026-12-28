@@ -1461,7 +1461,7 @@ fn the_soak_s_attach_of_an_nvme_or_st1_row_with_no_local_record_ends_ahead_of_th
                 Some(SpdkAttachError::Authority(AdmissionError::Record)),
                 vec![]
             ),
-            "{kind:?} on {bdf}: a soak attach that needs no local record connects, and one that refuses behind the device lock reads the lock the case holds"
+            "{kind:?} on {bdf}: a soak attach that looks for no local record, or looks for it behind the device lock, ends at the lock the case holds"
         );
         assert!(
             !authority.exists(),

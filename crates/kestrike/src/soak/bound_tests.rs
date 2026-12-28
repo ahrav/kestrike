@@ -6292,7 +6292,7 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
                 assert_eq!(
                     outcome,
                     Ok(Ok(Some(SoakFailure::NeverServing))),
-                    "{single:?}: the silent device ends no command, so the run closes short of serving"
+                    "{single:?}: the run closes short of serving inside its 200 ms"
                 );
                 let persisted = shard_record(&setup.state);
                 assert_eq!(
