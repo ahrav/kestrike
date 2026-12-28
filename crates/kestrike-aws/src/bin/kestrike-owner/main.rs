@@ -39,7 +39,8 @@
 //! cell, reads each end through the child's process descriptor and starts the next behind it, after a
 //! backoff or, behind a planned end of a run of 50 s or longer, with no wait, until it is asked to stop or a child ends with a status that waits for an operator. It opens no
 //! device. `status` reads the supervisor's record, prints its newest start with that start's latest phase,
-//! its newest end and the lines that start's child left in it, and opens no device.
+//! its newest end and the lines that start's child left in it, and behind them one line of what the host's
+//! process table shows of that start's child, and opens no device.
 
 use std::io::Write;
 use std::process::ExitCode;

@@ -214,7 +214,11 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
         &["--config", config, "more"],
     ] {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert_eq!(status(&words(line), &mut out, &mut err), 2, "{line:?}");
+        assert_eq!(
+            status(&words(line), &files, &mut out, &mut err),
+            2,
+            "{line:?}"
+        );
         assert_eq!(
             (out.as_slice(), err.as_slice()),
             (&b""[..], usage.as_bytes())
@@ -234,7 +238,7 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
         for word in ["status", "supervise"] {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let ended = match word {
-                "status" => status(&words(&["--config", file]), &mut out, &mut err),
+                "status" => status(&words(&["--config", file]), &files, &mut out, &mut err),
                 _ => own(&words(&["--config", file]), &mut err),
             };
             let said = String::from_utf8(err).expect("a line of text");
@@ -258,8 +262,9 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
 }
 
 /// `status` prints, from the record in the configuration's state directory, the newest start with its
-/// latest phase, the newest end with the withdrawal label of the last tenure that withdrew ahead of it, and
-/// the lines the newest start's child printed, and ends with status 0, beside a holder of the supervisor's
+/// latest phase, the newest end with the withdrawal label of the last tenure that withdrew ahead of it,
+/// the lines the newest start's child printed, and the `process` line, here of a table that shows no
+/// process under the newest start's ID, and ends with status 0, beside a holder of the supervisor's
 /// lock; where no record stands it ends with status 1 and one line. The record opens with an earlier boot's
 /// start and end, whose incarnation and time are the greatest of the record: the newest lines are the last
 /// ones. A `status` that took the supervisor's lock would be refused beside a running supervisor, one that
@@ -269,8 +274,9 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
 fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_stands() {
     let (files, state, config) = lab_host("supervise-status", None);
     let line = words(&["--config", config.to_str().expect("a path of text")]);
+    let table = shown(&files, "processes", &[]);
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    assert_eq!(status(&line, &mut out, &mut err), 1);
+    assert_eq!(status(&line, &table, &mut out, &mut err), 1);
     let said = String::from_utf8(err).expect("a line of text");
     let opens = "kestrike-owner: status: the supervisor's record: ";
     assert!(
@@ -289,10 +295,12 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
     let held = std::fs::File::open(&state).expect("the state directory");
     held.lock().expect("the supervisor's lock");
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    assert_eq!(status(&line, &mut out, &mut err), 0);
+    assert_eq!(status(&line, &table, &mut out, &mut err), 0);
     let printed = concat!(
         "start volume=vol-0a incarnation=1120 at_us=1130 pid=43 phase=none\n",
         "end volume=vol-0a incarnation=7 at_us=120 signal=9 label=none withdrawal=none\n",
+        "process pid=43 gone: the process table shows no such process, and the record holds no end of the \
+         newest start\n",
     );
     assert_eq!(
         (String::from_utf8(out).as_deref(), err.as_slice()),
@@ -312,17 +320,123 @@ fn status_prints_the_record_s_newest_start_and_end_and_fails_where_no_record_sta
     );
     std::fs::write(state.join(RECORD_NAME), record).expect("the record");
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    assert_eq!(status(&line, &mut out, &mut err), 0);
+    assert_eq!(status(&line, &table, &mut out, &mut err), 0);
     let printed = concat!(
         "start volume=vol-0a incarnation=1120 at_us=1130 pid=43 phase=Parked\n",
         "end volume=vol-0a incarnation=7 at_us=120 exit=5 label=deposed withdrawal=Conflict\n",
         "line volume=vol-0a incarnation=1120 at_us=1150 text=retirement volume=vol-0a request=flip\n",
+        "process pid=43 gone: the process table shows no such process, and the record holds no end of the \
+         newest start\n",
     );
     assert_eq!(
         (String::from_utf8(out).as_deref(), err.as_slice()),
         (Ok(printed), &b""[..])
     );
     drop(held);
+    removed([files, state]);
+}
+
+/// A process table under `files`, by `name`: it shows the process that runs the case and each process of
+/// `entries`, by its ID and the tick it started in, the twentieth field behind the command name of its
+/// `stat` line.
+fn shown(files: &Path, name: &str, entries: &[(u32, u64)]) -> PathBuf {
+    let table = files.join(name);
+    for (pid, tick) in [(std::process::id(), 5)].iter().chain(entries) {
+        let task = table.join(format!("{pid}/task/{pid}"));
+        std::fs::create_dir_all(&task).expect("the entry");
+        let stat = format!("{pid} (owner) S{} {tick} 0 0\n", " 0".repeat(18));
+        std::fs::write(task.join("stat"), stat).expect("the entry's line");
+    }
+    table
+}
+
+/// The last line of `status` says what stands of the newest start's child. The newest start of the first
+/// three records reached `Serving`: the record of an owner that serves, of one behind a stop of its
+/// supervisor, and of one whose supervisor ended with it and wrote no end. A `status` that printed the
+/// record's lines alone would print the first and the third alike, and `phase=Serving` for the child of the
+/// second and of the third, which run no more; one that took a missing end for a child that runs would say
+/// so of the third. The last three rows: a start with no end at all, a start whose line holds no tick,
+/// of which the table says nothing, and a record with no start, which has no `process` line.
+#[test]
+fn status_says_in_its_last_line_whether_the_newest_start_s_child_runs_ended_or_is_gone() {
+    let (files, state, config) = lab_host("supervise-process", None);
+    let line = words(&["--config", config.to_str().expect("a path of text")]);
+    let standing = shown(&files, "standing", &[(41, 9)]);
+    let empty = shown(&files, "empty", &[]);
+    let earlier = "end volume=vol-0a incarnation=3 at_us=90 exit=1 label=none\n";
+    let serving = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=owner run\n",
+        "status volume=vol-0a incarnation=7 at_us=105 phase=Serving\n",
+    );
+    let stopped = "end volume=vol-0a incarnation=7 at_us=120 exit=0 label=stopped\n";
+    let rows = [
+        (
+            [earlier, serving].concat(),
+            &standing,
+            concat!(
+                "start volume=vol-0a incarnation=7 at_us=100 pid=41 phase=Serving\n",
+                "end volume=vol-0a incarnation=3 at_us=90 exit=1 label=none withdrawal=none\n",
+                "process pid=41 runs: the process table shows the newest start's child, and the end above \
+                 is an earlier start's\n",
+            ),
+        ),
+        (
+            [earlier, serving, stopped].concat(),
+            &empty,
+            concat!(
+                "start volume=vol-0a incarnation=7 at_us=100 pid=41 phase=Serving\n",
+                "end volume=vol-0a incarnation=7 at_us=120 exit=0 label=stopped withdrawal=none\n",
+                "process pid=41 ended: the end above is the newest start's\n",
+            ),
+        ),
+        (
+            [earlier, serving].concat(),
+            &empty,
+            concat!(
+                "start volume=vol-0a incarnation=7 at_us=100 pid=41 phase=Serving\n",
+                "end volume=vol-0a incarnation=3 at_us=90 exit=1 label=none withdrawal=none\n",
+                "process pid=41 gone: the process table shows no such process, and the record holds no \
+                 end of the newest start\n",
+            ),
+        ),
+        (
+            serving.to_owned(),
+            &standing,
+            concat!(
+                "start volume=vol-0a incarnation=7 at_us=100 pid=41 phase=Serving\n",
+                "no end\n",
+                "process pid=41 runs: the process table shows the newest start's child\n",
+            ),
+        ),
+        (
+            serving.replace("started=9", "started=none"),
+            &standing,
+            concat!(
+                "start volume=vol-0a incarnation=7 at_us=100 pid=41 phase=Serving\n",
+                "no end\n",
+                "process pid=41 unread: the process table does not say whether the newest start's child \
+                 runs\n",
+            ),
+        ),
+        (
+            earlier.to_owned(),
+            &standing,
+            concat!(
+                "no start\n",
+                "end volume=vol-0a incarnation=3 at_us=90 exit=1 label=none withdrawal=none\n",
+            ),
+        ),
+    ];
+    for (record, table, printed) in rows {
+        std::fs::write(state.join(RECORD_NAME), &record).expect("the record");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(status(&line, table, &mut out, &mut err), 0, "{record}");
+        assert_eq!(
+            (String::from_utf8(out).as_deref(), err.as_slice()),
+            (Ok(printed), &b""[..]),
+            "{record}"
+        );
+    }
     removed([files, state]);
 }
 

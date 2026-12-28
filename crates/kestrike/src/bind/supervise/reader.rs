@@ -8,10 +8,10 @@
 //! - NEWEST-BY-ORDER: the record is appended to, so the newest start and the newest end are the last `start`
 //!   line and the last `end` line of the bytes, and what the reader says of a start or of an end it takes
 //!   from the lines behind or ahead of that line. The reader compares no time, and an incarnation only to
-//!   tell whose a `status` line or a `line` line is: the record holds no mark between two boots' lines, and
-//!   the times and incarnations of two lines compare only within one boot (`record`). Within one
-//!   incarnation a `line` or a `cut` line ahead of the `end` line can carry a later time than it, since the
-//!   end's time is the reading right behind the wait.
+//!   tell whose a `status` line, a `line` line or an `end` line is: the record holds no mark between two
+//!   boots' lines, and the times and incarnations of two lines compare only within one boot (`record`).
+//!   Within one incarnation a `line` or a `cut` line ahead of the `end` line can carry a later time than
+//!   it, since the end's time is the reading right behind the wait.
 //! - WHOLE-LINES-ONLY: the reader splits the record at the line feed alone. A line counts only where it ends
 //!   in its line feed, does not end in a carriage return, and reads as the record's writer writes it: the
 //!   three fields every line carries, in their order, and its kind's own. A part of a line that a write left
@@ -30,6 +30,12 @@
 //! - KEPT-LINES-OF-THE-NEWEST-START: the kept lines a reading returns are `line` lines that stand behind the
 //!   newest start and name its volume and its incarnation, the newest [`KEPT_LINES`] of them. A line of an
 //!   earlier start, and one that names another volume, is never returned.
+//! - CHILD-BY-ID-AND-TICK: the record's writer can end ahead of its child's `end` line, and a phase is the
+//!   last one a child published, so neither a phase nor a missing end says that a child runs.
+//!   [`Reading::child`] says the newest start's child ended only where the newest end stands behind that
+//!   start and names it, and says it runs only where a process table shows a process under the process ID
+//!   and the start tick of that start's line. An ID and a tick compare within one boot, as the record's
+//!   times do: the reading holds for a record that the table's host wrote in its present boot.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -37,6 +43,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use super::super::held_directory::HeldDirectory;
+use super::super::walk::leader_start_tick;
 use super::record::{LABELS, RECORD_NAME, Waited, label_form, word};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, PHASES, Phase, WITHDRAWALS, Withdrawal};
@@ -55,6 +62,24 @@ pub struct Started {
     /// The boot clock's reading at which the shell wrote the line, in microseconds.
     pub at_us: u64,
     pub pid: u32,
+    /// The clock tick since boot the child's process started in, and `None` where the line holds no tick:
+    /// the shell writes `none` where the process table did not show the child.
+    pub started: Option<u64>,
+}
+
+/// What a process table and the newest end say of the newest start's child (CHILD-BY-ID-AND-TICK).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Child {
+    /// The table shows a process under the start's process ID and start tick.
+    Runs,
+    /// The newest end stands behind the start and names it: its supervisor read the child's end.
+    Ended,
+    /// The table shows no such process, and the newest end is none of the start's: no end of the child is
+    /// recorded.
+    Gone,
+    /// The table does not say: the start's line holds no start tick, or the table does not show the process
+    /// that reads it.
+    Unread,
 }
 
 /// An `end` line: the end of the child of `incarnation`, as the wait through its descriptor returned it.
@@ -125,6 +150,8 @@ pub struct Reading {
     /// Whether a start behind the newest end reached the phase `Serving`: a `status` line of that phase
     /// stands behind that start and names it. A record with no end reads the same of its starts.
     pub served: bool,
+    /// Whether the newest end stands behind the newest start and names it: the end of that start's child.
+    pub ended: bool,
 }
 
 /// The three fields every line carries, behind its kind.
@@ -168,6 +195,7 @@ pub fn read(record: &[u8]) -> Reading {
         end: None,
         withdrawal: None,
         served: false,
+        ended: false,
     };
     let mut kept = VecDeque::with_capacity(KEPT_LINES);
     // The label of the last tenure that withdrew so far, and whether a start stands behind the last end.
@@ -196,6 +224,7 @@ pub fn read(record: &[u8]) -> Reading {
                 if let Some(start) = started(&head, own) {
                     reading.start = Some(start);
                     reading.phase = None;
+                    reading.ended = false;
                     kept.clear();
                     restarted = true;
                 }
@@ -224,6 +253,7 @@ pub fn read(record: &[u8]) -> Reading {
                 if let Some(end) = finished(&head, own) {
                     reading.end = Some(end);
                     reading.withdrawal = withdrew;
+                    reading.ended = names_start;
                     (reading.served, restarted) = (false, false);
                 }
             }
@@ -234,16 +264,18 @@ pub fn read(record: &[u8]) -> Reading {
     reading
 }
 
-/// A `start` line from its head and its own fields. The fields behind the process ID, the tick the process
-/// started in and its command line, are not read.
+/// A `start` line from its head and its own fields: the process ID, and the tick the process started in
+/// where the next word holds one. The command line behind them is not read.
 fn started(head: &Head, own: &[u8]) -> Option<Started> {
     let mut words = own.split(|byte| *byte == b' ');
     let pid = value(&mut words, "pid=")?.parse().ok()?;
+    let started = value(&mut words, "started=").and_then(|tick| tick.parse().ok());
     Some(Started {
         volume: head.volume,
         incarnation: head.incarnation,
         at_us: head.at_us,
         pid,
+        started,
     })
 }
 
@@ -281,6 +313,28 @@ fn finished(head: &Head, own: &[u8]) -> Option<Finished> {
         waited,
         label,
     })
+}
+
+impl Reading {
+    /// What `table`, the root of a process table, and the newest end say of the newest start's child, and
+    /// `None` for a record with no start (CHILD-BY-ID-AND-TICK). The start's own end is read ahead of the
+    /// table. The table is read twice at the most: for the calling process's own entry, without
+    /// which the table says nothing of another process, and for the child's. A process that has ended and
+    /// that no parent has reaped still stands in the table.
+    pub fn child(&self, table: &Path) -> Option<Child> {
+        let start = self.start.as_ref()?;
+        if self.ended {
+            return Some(Child::Ended);
+        }
+        let Some(tick) = start.started else {
+            return Some(Child::Unread);
+        };
+        if leader_start_tick(table, std::process::id()).is_none() {
+            return Some(Child::Unread);
+        }
+        let shown = leader_start_tick(table, start.pid) == Some(tick);
+        Some(if shown { Child::Runs } else { Child::Gone })
+    }
 }
 
 impl fmt::Display for Reading {

@@ -13,7 +13,8 @@
 //! - `record` is the two record files of the state directory, the supervisor's record and the open file,
 //!   and the one table of the exit labels' words ([`LABELS`]).
 //! - `reader` reads from the record's bytes the newest start with its phase and its kept lines, and the
-//!   newest end ([`read`], [`newest`]).
+//!   newest end ([`read`], [`newest`]), and says from a process table whether that start's child runs
+//!   ([`Reading::child`]).
 //!
 //! What the shell keeps to: it constructs no gate (the closed-gates rule of `gates_closed_tests`); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
@@ -33,7 +34,9 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
-pub use reader::{EndLabel, Finished, KEPT_LINES, Kept, Reading, Started, Unlisted, newest, read};
+pub use reader::{
+    Child, EndLabel, Finished, KEPT_LINES, Kept, Reading, Started, Unlisted, newest, read,
+};
 pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
 pub(crate) use record::{emptied_in_place, reset_files};
 pub use shell::{

@@ -1,11 +1,13 @@
 //! The reader's cases: records as bytes the cases state, read for their newest start with its phase and its
-//! kept lines and for their newest end with what stands ahead of it and behind it.
+//! kept lines and for their newest end with what stands ahead of it and behind it, and one case of what a
+//! process table the case lays out says of the newest start's child.
 
 use std::fs;
+use std::path::Path;
 
 use super::reader::within;
 use super::record::Record;
-use super::{EndLabel, Finished, Kept, RECORD_NAME, Reading, Started, Waited, newest, read};
+use super::{Child, EndLabel, Finished, Kept, RECORD_NAME, Reading, Started, Waited, newest, read};
 use crate::bind::fixture::temp_base;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
@@ -15,12 +17,15 @@ fn volume() -> VolumeId {
     VolumeId::new("vol-0a").unwrap()
 }
 
-fn start(incarnation: u64, at_us: u64, pid: u32) -> Started {
+/// The start of `incarnation` as its line holds it, `started` the tick of its `started=` word, `None` for
+/// the word `none`.
+fn start(incarnation: u64, at_us: u64, pid: u32, started: Option<u64>) -> Started {
     Started {
         volume: volume(),
         incarnation: Incarnation::new(incarnation).unwrap(),
         at_us,
         pid,
+        started,
     }
 }
 
@@ -35,7 +40,8 @@ fn end(incarnation: u64, at_us: u64, waited: Waited, label: Option<Ended>) -> Fi
 }
 
 /// The reading of a record whose newest start is `start` and whose newest end is `end`, with no status line
-/// and no kept line of that start, no tenure that withdrew and no start that served.
+/// and no kept line of that start, no tenure that withdrew, no start that served, and an end that is none
+/// of the newest start's.
 fn reading(start: Option<Started>, end: Option<Finished>) -> Reading {
     Reading {
         start,
@@ -44,6 +50,7 @@ fn reading(start: Option<Started>, end: Option<Finished>) -> Reading {
         end,
         withdrawal: None,
         served: false,
+        ended: false,
     }
 }
 
@@ -75,7 +82,7 @@ fn the_reader_returns_the_newest_start_and_the_newest_end_with_its_exit_label() 
     };
     let newest = Reading {
         lines: vec![kept],
-        ..reading(Some(start(1120, 1130, 43)), Some(held))
+        ..reading(Some(start(1120, 1130, 43, None)), Some(held))
     };
     assert_eq!(found, newest);
     let printed = concat!(
@@ -117,7 +124,7 @@ fn over_an_end_and_a_later_start_that_reached_serving_the_reader_says_that_start
     let whole = Reading {
         phase: Some(Phase::Serving),
         served: true,
-        ..reading(Some(start(1130, 1131, 43)), rerun.clone())
+        ..reading(Some(start(1130, 1131, 43, Some(11))), rerun.clone())
     };
     assert_eq!(served, whole);
     let printed = concat!(
@@ -142,7 +149,7 @@ fn the_reader_returns_no_end_for_a_record_that_holds_none() {
     let started = read(record.as_bytes());
     let starting = Reading {
         phase: Some(Phase::Starting),
-        ..reading(Some(start(7, 100, 41)), None)
+        ..reading(Some(start(7, 100, 41, Some(9))), None)
     };
     assert_eq!(started, starting);
     let printed = "start volume=vol-0a incarnation=7 at_us=100 pid=41 phase=Starting\nno end\n";
@@ -172,8 +179,9 @@ fn a_tenure_that_withdrew_on_a_deposing_status_leaves_its_label_beside_the_newes
     let whole = Reading {
         phase: Some(Phase::Withdrawn),
         withdrawal: Some(Withdrawal::Conflict),
+        ended: true,
         ..reading(
-            Some(start(7, 100, 41)),
+            Some(start(7, 100, 41, Some(9))),
             Some(end(7, 120, Waited::Exit(5), Some(Ended::Deposed))),
         )
     };
@@ -261,7 +269,7 @@ fn the_reader_returns_the_newest_start_s_kept_lines_alone_and_sixteen_at_the_mos
     );
     let superseded = read(format!("{earlier}{later}").as_bytes());
     assert!(superseded.lines.is_empty(), "{superseded:?}");
-    assert_eq!(superseded.start, Some(start(1130, 1131, 43)));
+    assert_eq!(superseded.start, Some(start(1130, 1131, 43, Some(11))));
 
     let others = concat!(
         "line volume=vol-0b incarnation=1130 at_us=1140 text=of another volume\n",
@@ -327,8 +335,9 @@ fn the_reader_passes_over_each_line_the_record_s_writer_does_not_write() {
     );
     let killed = Reading {
         phase: Some(Phase::Recovering),
+        ended: true,
         ..reading(
-            Some(start(7, 100, 41)),
+            Some(start(7, 100, 41, Some(9))),
             Some(end(7, 120, Waited::Signal(9), None)),
         )
     };
@@ -389,10 +398,10 @@ fn the_read_of_a_state_directory_takes_the_record_s_end_and_refuses_a_directory_
     let record = record.expect("the supervisor's lock");
     fs::write(state.join(RECORD_NAME), lines.concat()).unwrap();
     let held = end(7, 120, Waited::Exit(4), Some(Ended::Held));
-    let whole = reading(Some(start(9, 140, 45)), Some(held));
+    let whole = reading(Some(start(9, 140, 45, None)), Some(held));
     assert_eq!(newest(&state).unwrap(), whole);
     let bound = (lines[2].len() + text.len()) as u64;
-    let tail = reading(Some(start(9, 140, 45)), None);
+    let tail = reading(Some(start(9, 140, 45, None)), None);
     assert_eq!(within(&state, bound).unwrap(), tail);
     drop(record);
     fs::remove_dir_all(&state).unwrap();
@@ -426,10 +435,13 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
     ];
     for (word, label) in listed {
         let last = format!("end volume=vol-0a incarnation=2 at_us=2500 exit=0 label={word}\n");
-        let newest = reading(
-            Some(start(2, 2000, 42)),
-            Some(end(2, 2500, Waited::Exit(0), label)),
-        );
+        let newest = Reading {
+            ended: true,
+            ..reading(
+                Some(start(2, 2000, 42, Some(11))),
+                Some(end(2, 2500, Waited::Exit(0), label)),
+            )
+        };
         let reading = read(format!("{earlier}{last}").as_bytes());
         assert_eq!(reading, newest, "{word}");
         assert_eq!(reading.to_string(), shown(second, &last), "{word}");
@@ -442,7 +454,7 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
     for (word, status, waited) in unknown {
         let last = format!("end volume=vol-0a incarnation=2 at_us=2500 {status} label={word}\n");
         let reading = read(format!("{earlier}{last}").as_bytes());
-        assert_eq!(reading.start, Some(start(2, 2000, 42)), "{word}");
+        assert_eq!(reading.start, Some(start(2, 2000, 42, Some(11))), "{word}");
         assert_eq!(reading.to_string(), shown(second, &last), "{word}");
         let ended = reading.end.expect("the end of incarnation 2");
         let fields = (ended.volume, ended.incarnation.get(), ended.at_us);
@@ -457,14 +469,116 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
     let third =
         "start volume=vol-0a incarnation=3 at_us=3000 pid=43 started=12 command=/bin/owner run\n";
     let started = read(format!("{earlier}{unknown}{third}").as_bytes());
-    assert_eq!(started.start, Some(start(3, 3000, 43)));
+    assert_eq!(started.start, Some(start(3, 3000, 43, Some(12))));
     let third_shown = "start volume=vol-0a incarnation=3 at_us=3000 pid=43 phase=none\n";
     assert_eq!(started.to_string(), shown(third_shown, unknown));
     let held = "end volume=vol-0a incarnation=3 at_us=3500 exit=4 label=held\n";
     let ended = read(format!("{earlier}{unknown}{third}{held}").as_bytes());
-    let later = reading(
-        Some(start(3, 3000, 43)),
-        Some(end(3, 3500, Waited::Exit(4), Some(Ended::Held))),
-    );
+    let later = Reading {
+        ended: true,
+        ..reading(
+            Some(start(3, 3000, 43, Some(12))),
+            Some(end(3, 3500, Waited::Exit(4), Some(Ended::Held))),
+        )
+    };
     assert_eq!(ended, later);
+}
+
+/// Writes into the process table at `table` the entry of a process `pid` that started in `tick`: its `stat`
+/// line holds the ID, a command name with a space and a closing parenthesis in it, the state, eighteen
+/// fields and then the tick, the twentieth field behind the name.
+fn shown(table: &Path, pid: u32, tick: u64) {
+    let task = table.join(format!("{pid}/task/{pid}"));
+    fs::create_dir_all(&task).unwrap();
+    let stat = format!("{pid} (owner) run) S{} {tick} 0 0\n", " 0".repeat(18));
+    fs::write(task.join("stat"), stat).unwrap();
+}
+
+/// The child of the newest start runs only where the table shows a process under that start's ID and start
+/// tick, and it ended only where the newest end names the start. The first record holds no start, and the
+/// reading says nothing of a child. The newest start of every other record reached `Serving`, and but for
+/// the fifth row no end of it stands, so a reading that took the phase or the missing end for a child that
+/// runs would say `Runs` in each of those rows. The table of the third row shows another process under the
+/// child's ID, which started a tick later, so a reading that compared the ID alone would say `Runs` there.
+/// The last two rows give no ground for `Gone`: a line with no tick, and a table that does not show the
+/// reading process itself, in which no entry's absence says that a process ended. The record of the row
+/// ahead of them opens with an earlier boot's start and end under the newest start's incarnation: an end
+/// that stands ahead of the newest start is none of its own, so a reading that took an end for the newest
+/// start's by its incarnation alone would say `Ended` of a child that runs. The child's ID is the
+/// kernel's limit of process IDs, which no process holds, so no table of the case shows the reading
+/// process under it.
+#[test]
+fn the_newest_start_s_child_runs_only_under_its_id_and_tick_in_the_table_and_ended_only_by_its_end()
+{
+    const CHILD: u32 = 4_194_304;
+    let base = crate::scratch::own_dir(&temp_base(), "supervise-child", 0o700);
+    let own = std::process::id();
+    let table = |name: &str, entries: &[(u32, u64)]| {
+        let table = base.join(name);
+        for (pid, tick) in entries {
+            shown(&table, *pid, *tick);
+        }
+        table
+    };
+    let earlier = "end volume=vol-0a incarnation=3 at_us=90 exit=1 label=none\n";
+    let started = |tick: &str| {
+        format!(
+            "start volume=vol-0a incarnation=7 at_us=100 pid={CHILD} started={tick} command=owner run\n\
+             status volume=vol-0a incarnation=7 at_us=105 phase=Serving\n"
+        )
+    };
+    let (serving, untold) = (started("9"), started("none"));
+    let (serving, untold) = (serving.as_str(), untold.as_str());
+    let stopped = "end volume=vol-0a incarnation=7 at_us=120 exit=0 label=stopped\n";
+    let standing = table("standing", &[(own, 5), (CHILD, 9)]);
+    let reused = table("reused", &[(own, 5), (CHILD, 10)]);
+    let empty = table("empty", &[(own, 5)]);
+    let blind = table("blind", &[(CHILD, 9)]);
+    let rows = [
+        ("no start", earlier.to_owned(), &standing, None),
+        (
+            "shown",
+            [earlier, serving].concat(),
+            &standing,
+            Some(Child::Runs),
+        ),
+        (
+            "another process",
+            serving.to_owned(),
+            &reused,
+            Some(Child::Gone),
+        ),
+        (
+            "no process",
+            [earlier, serving].concat(),
+            &empty,
+            Some(Child::Gone),
+        ),
+        (
+            "its end",
+            [serving, stopped].concat(),
+            &standing,
+            Some(Child::Ended),
+        ),
+        (
+            "an earlier boot's end",
+            [serving, stopped, serving].concat(),
+            &standing,
+            Some(Child::Runs),
+        ),
+        ("no tick", untold.to_owned(), &standing, Some(Child::Unread)),
+        (
+            "no own entry",
+            serving.to_owned(),
+            &blind,
+            Some(Child::Unread),
+        ),
+    ];
+    for (row, record, table, child) in rows {
+        let reading = read(record.as_bytes());
+        assert_eq!(reading.child(table), child, "{row}");
+        let phase = reading.start.map(|_| Phase::Serving);
+        assert_eq!(reading.phase, phase, "{row}");
+    }
+    fs::remove_dir_all(&base).unwrap();
 }

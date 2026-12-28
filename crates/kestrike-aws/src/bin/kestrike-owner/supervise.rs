@@ -24,7 +24,12 @@
 //!   supervisor's record, the newest start with its latest phase, the newest end with the withdrawal label
 //!   of the last tenure that withdrew ahead of it, and the lines of another tag that the newest start's
 //!   child printed, the newest sixteen. It takes no lock, so it reads while a supervisor runs and
-//!   while an owner is parked.
+//!   while an owner is parked. Behind those lines it prints one line that opens with `process` and says,
+//!   from the host's process table, whether the newest start's child runs, ended with the end the record
+//!   holds, or is gone with no end recorded, as behind a supervisor that ended ahead of its child's end
+//!   line or with its host's boot; it says `unread` where the start's line holds no tick or the table does
+//!   not show the reading process. The start's phase is the last one its child published: it stands
+//!   unchanged in the line of a child that runs no more.
 //!
 //! The statuses of `supervise`, one table: [`STOPPED`] for a stop request that was carried out, with no child
 //! left; [`FAILED`] for a supervision that ended short, a second supervisor of one state directory among
@@ -82,7 +87,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use kestrike::bind::supervise::{Failed, POLICY, Program, Stopped, Supervision, newest, supervise};
+use kestrike::bind::supervise::{
+    Child, Failed, POLICY, Program, Reading, Stopped, Supervision, newest, supervise,
+};
 use kestrike::bind::{Host, Mappings, mappings_path};
 use kestrike::failover::records::VolumeId;
 use kestrike::host::config::Config;
@@ -115,6 +122,8 @@ const LINES: usize = 16;
 const LINE_BYTES: usize = 4096;
 /// How long the word's end waits for the handoff's drain thread to write what it holds.
 const DRAIN: Duration = Duration::from_secs(2);
+/// The host's process table, which `status` reads for the newest start's child.
+const PROCESSES: &str = "/proc";
 
 /// Hands `line` to `err` as the command's word to its operator, whole in one call. A stream that refuses the
 /// line changes no status.
@@ -129,7 +138,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let (word, rest) = words.split_first()?;
     let (mut out, mut err) = (io::stdout(), io::stderr());
     match word.to_str()? {
-        "status" => Some(status(rest, &mut out, &mut err)),
+        "status" => Some(status(rest, Path::new(PROCESSES), &mut out, &mut err)),
         "supervise" => Some(own(rest, &mut err)),
         _ => None,
     }
@@ -295,15 +304,23 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
 
 /// The word `status`: from the record in the configuration's state directory, the newest start with its
 /// latest phase, the newest end with the withdrawal label of the last tenure that withdrew ahead of it, and
-/// the kept lines of the newest start, on `out`. A write that `out` refuses changes no status.
-pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+/// the kept lines of the newest start, on `out`, and behind them the line of that start's child as
+/// `processes`, the root of the host's process table, shows it ([`process`]). A write that `out` refuses
+/// changes no status.
+pub(crate) fn status(
+    words: &[OsString],
+    processes: &Path,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
     let (_, config) = match configured("status", words, err) {
         Ok(configured) => configured,
         Err(status) => return status,
     };
     match newest(&config.state) {
         Ok(reading) => {
-            let _ = write!(out, "{reading}");
+            let child = process(&reading, processes).unwrap_or_default();
+            let _ = write!(out, "{reading}{child}");
             STOPPED
         }
         Err(error) => {
@@ -314,4 +331,27 @@ pub(crate) fn status(words: &[OsString], out: &mut dyn Write, err: &mut dyn Writ
             FAILED
         }
     }
+}
+
+/// The `process` line of `status`, with its line feed: the process ID of the newest start of `reading` and
+/// what `processes`, the root of a process table, and the newest end say of that start's child
+/// (`Reading::child`); `None` for a record with no start. A reader of the start's phase alone takes a child
+/// that runs no more for one in that phase, and a reader of the end beside a running child takes an earlier
+/// start's end for that child's, so the line says which holds.
+fn process(reading: &Reading, processes: &Path) -> Option<String> {
+    let (start, child) = (reading.start.as_ref()?, reading.child(processes)?);
+    let says = match (child, &reading.end) {
+        (Child::Runs, Some(_)) => {
+            "runs: the process table shows the newest start's child, and the end above is an earlier start's"
+        }
+        (Child::Runs, None) => "runs: the process table shows the newest start's child",
+        (Child::Ended, _) => "ended: the end above is the newest start's",
+        (Child::Gone, _) => {
+            "gone: the process table shows no such process, and the record holds no end of the newest start"
+        }
+        (Child::Unread, _) => {
+            "unread: the process table does not say whether the newest start's child runs"
+        }
+    };
+    Some(format!("process pid={} {says}\n", start.pid))
 }
