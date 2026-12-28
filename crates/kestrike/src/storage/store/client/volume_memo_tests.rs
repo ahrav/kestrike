@@ -101,7 +101,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             Some((kept, value)) if kept.len() == bytes.len() => Ok(value.clone()),
             _ => memo.decoded(bytes),
         };
-        let read = self.fetch(Key::Volume(volume), decode, &mut 0);
+        let none = &mut super::Resends::none();
+        let read = self.fetch(Key::Volume(volume), decode, none);
         self.volumes = memo;
         self.settle_one(read)
     }

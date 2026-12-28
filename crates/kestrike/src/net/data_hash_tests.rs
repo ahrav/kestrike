@@ -1,15 +1,15 @@
 //! At each tested length and split, both data-key hash engines must match the `polyval` crate's POLYVAL of the joined, zero-padded body, whether the slices share a buffer or occupy separate buffers.
-//!
-//! `digest_with_crc` must match the reference POLYVAL digest. Any checksum it returns must equal `bitwise_crc32c(body)`.
+//! A stream absorbed in pieces must finish to the same POLYVAL, and its checksum to the bitwise crc32c of the body.
 
 use std::ops::Range;
 
 use polyval::universal_hash::UniversalHash;
 
+use crate::storage::record::mechanisms;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{Crc32c, LinuxPlatform, Platform};
 
-use super::data_hash::DataHash;
+use super::data_hash::{Absorbed, DataHash};
 use super::frame_reference::bitwise_crc32c;
 use super::geometry::FRAGMENT_LEN;
 
@@ -150,6 +150,93 @@ fn the_pmull_engine_runs_and_matches_the_reference() {
     );
 }
 
+/// `DataHash::finish` resets `absorbed`, so a second call returns the empty stream's digest.
+fn stream_matches(key: [u8; 16], body: &[u8], cuts: &[usize], expected: ([u8; 16], u32)) {
+    for hash in [DataHash::new(key), DataHash::portable(key)] {
+        for (name, mechanism) in mechanisms() {
+            let mut absorbed = Absorbed::default();
+            let mut crc = mechanism.start();
+            let mut from = 0;
+            for &cut in cuts.iter().chain([&body.len()]) {
+                hash.absorb_and_fold(&mut absorbed, &mut crc, &body[from..cut]);
+                from = cut;
+            }
+            let context = format!(
+                "length {} cuts {cuts:?} wide {} crc {name}",
+                body.len(),
+                hash.is_wide()
+            );
+            assert_eq!(hash.finish(&mut absorbed), expected.0, "{context}");
+            assert_eq!(crc.finish(), expected.1, "{context}");
+            assert_eq!(hash.finish(&mut absorbed), [0; 16], "{context}");
+        }
+    }
+}
+
+/// Offsets 0 through 15 vary the body's starting position within the buffer. Short pieces exercise partial blocks across calls.
+///
+/// POLYVAL processes the pieces as one block sequence and pads only the final partial block. CRC32C covers every body byte.
+#[test]
+fn a_stream_in_pieces_finishes_to_the_digest_and_the_checksum_of_the_body() {
+    let mut rng = SplitMix64::new(0x00DA_7A02);
+    let lengths = (0..=2100usize).chain([
+        3071, 3072, 3073, 4095, 4096, 4097, 8043, 8044, 8045, 8191, 8192, 8193, 16_389,
+    ]);
+    for len in lengths {
+        let key: [u8; 16] = bytes(&mut rng);
+        let shift = len % 16;
+        let buffer: Vec<u8> = (0..shift + len).map(|_| rng.next_u64() as u8).collect();
+        let body = &buffer[shift..];
+        let expected = (reference(key, body), bitwise_crc32c(body));
+        stream_matches(key, body, &[], expected);
+        let splits = [0, 1, 15, 16, 17, len / 2, len.saturating_sub(1), len]
+            .into_iter()
+            .chain((0..len).step_by(97))
+            .chain([(rng.next_u64() as usize) % (len + 1)])
+            .filter(|&split| split <= len);
+        for split in splits {
+            stream_matches(key, body, &[split], expected);
+            let second = split + (rng.next_u64() as usize) % (len - split + 1);
+            stream_matches(key, body, &[split, second], expected);
+        }
+        let mut small = Vec::new();
+        let mut at = 0;
+        while at < len {
+            at = (at + (rng.next_u64() as usize) % 41).min(len);
+            small.push(at);
+        }
+        stream_matches(key, body, &small, expected);
+    }
+}
+
+#[test]
+fn a_fragment_cut_116_to_368_bytes_before_its_end_finishes_to_its_digest_and_checksum() {
+    let mut rng = SplitMix64::new(0x00DA_7A03);
+    let key: [u8; 16] = bytes(&mut rng);
+    let body: Vec<u8> = (0..8192).map(|_| rng.next_u64() as u8).collect();
+    let expected = (reference(key, &body), bitwise_crc32c(&body));
+    for second in (116..=368).step_by(4) {
+        stream_matches(key, &body, &[8192 - second], expected);
+    }
+}
+
+/// On aarch64 hosts with `neon`, `aes`, `sha3` and `crc`, the stream test exercises `Kernel::PolyvalCrc` at least once.
+#[test]
+fn the_joined_kernel_runs_and_matches_the_references() {
+    use crate::isa_witness::{Kernel, detected, runs, witness};
+    let mut joined = detected!(aarch64: "neon", "aes", "sha3", "crc");
+    joined.present &= cfg!(target_endian = "little");
+    witness(
+        "polyval-crc",
+        joined,
+        || runs(Kernel::PolyvalCrc),
+        || {
+            a_stream_in_pieces_finishes_to_the_digest_and_the_checksum_of_the_body();
+            digest_with_crc_matches_the_references_at_every_length_and_alignment();
+        },
+    );
+}
+
 /// A fragment's longest body, in bytes.
 const FRAGMENT: usize = FRAGMENT_LEN as usize;
 
@@ -168,13 +255,7 @@ fn folds_crc() -> bool {
         && crate::isa_witness::detected!(aarch64: "neon", "aes", "sha3", "crc").present
 }
 
-/// When [`folds_crc`] holds, `digest_with_crc` returns a checksum exactly when at least 1,024 bytes remain after the leading blocks.
-fn owes_crc(len: usize) -> bool {
-    let blocks = len.div_ceil(16);
-    blocks >= 64 && (len - blocks % 64 * 16) / 1024 >= 1
-}
-
-/// `digest_with_crc` returns the reference digest for each body length from 1 to 8,192 bytes at each start address from 0 to 63 modulo 64. It returns the bitwise crc32c exactly where [`folds_crc`] and [`owes_crc`] hold. The `0xA5` prefix and source suffix help expose boundary errors: the references cover only `source[..len]`. At alignment 0 the separate digest and crc32c kernels return the same references.
+/// `digest_with_crc` returns the reference digest for each body length from 1 to 8,192 bytes at each start address from 0 to 63 modulo 64. It returns the bitwise crc32c exactly where [`folds_crc`] holds. The `0xA5` prefix and source suffix help expose boundary errors: the references cover only `source[..len]`. At alignment 0 the separate digest and crc32c kernels return the same references.
 #[test]
 fn digest_with_crc_matches_the_references_at_every_length_and_alignment() {
     let mut rng = SplitMix64::new(0x00DA_7A02);
@@ -193,7 +274,7 @@ fn digest_with_crc_matches_the_references_at_every_length_and_alignment() {
             let (digest, checksum) = expected[len];
             assert_eq!(
                 hash.digest_with_crc(body),
-                (digest, (folds && owes_crc(len)).then_some(checksum)),
+                (digest, folds.then_some(checksum)),
                 "length {len} alignment {alignment}"
             );
             if alignment == 0 {
@@ -202,20 +283,6 @@ fn digest_with_crc_matches_the_references_at_every_length_and_alignment() {
             }
         }
     }
-}
-
-/// On aarch64 hosts with `neon`, `aes`, `sha3` and `crc`, `digest_with_crc` returns crc32c exactly when at least 1,024 bytes remain after the leading blocks.
-#[test]
-fn the_crc_folding_loop_runs_and_matches_the_references() {
-    use crate::isa_witness::{Kernel, detected, runs, witness};
-    let mut fold = detected!(aarch64: "neon", "aes", "sha3", "crc");
-    fold.present &= cfg!(target_endian = "little");
-    witness(
-        "polyval-crc",
-        fold,
-        || runs(Kernel::PolyvalCrc),
-        digest_with_crc_matches_the_references_at_every_length_and_alignment,
-    );
 }
 
 /// The mutation loop covers 30 leading blocks, three whole steps and a last step of 1,013 bytes. At byte `at` it flips bit `at % 8`, and the digest and, when present, the checksum must each differ from the original's.
@@ -281,7 +348,7 @@ fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
         let readable = unsafe { std::slice::from_raw_parts_mut(middle.as_ptr(), span) };
         let want = |len: usize| {
             let (digest, checksum) = expected[len];
-            (digest, (folds && owes_crc(len)).then_some(checksum))
+            (digest, folds.then_some(checksum))
         };
         for len in 1..=FRAGMENT {
             let body = &mut readable[span - len..];

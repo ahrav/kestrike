@@ -92,7 +92,7 @@ pub(super) fn played_racing(
 }
 
 /// [`played`] over the seeded fleet as `arm` leaves it.
-fn played_over(
+pub(super) fn played_over(
     config: &Config,
     script: Vec<Episode>,
     arm: impl FnOnce(&mut Fleet<'_>),
@@ -8942,7 +8942,8 @@ fn a_recovery_load_above_its_part_of_a_small_host_share_meets_a_refused_charge_a
             let boot = booted.shards[at].recoveries[0];
             let alone = (boot.host.get(), boot.share.bytes, boot.share.owners);
             assert_eq!(alone, (host, BOOT_SHARE, 1), "root {root} s{at}");
-            assert!(boot.saturated > 0, "root {root} s{at}: {boot:?}");
+            let outside = (boot.read_bytes, boot.peak_bytes, boot.saturated);
+            assert_eq!(outside, (16_384, 0, 0), "root {root} s{at}: {boot:?}");
             assert!(
                 boot.sweep
                     .is_some_and(|(of, served)| of > 0 && of == served),
@@ -14979,7 +14980,7 @@ pub(super) fn the_two_held_case_fails_when_declarations_count_on(root: u64, rule
         "{run:?}"
     );
     assert_eq!(shard_owner_changes(&run.report)[3], 0, "s3 never moves");
-    assert_eq!(taken(&run.report), [(6, H1)], "H1 takes s5 after the heal");
+    assert_eq!(taken(&run.report), [(6, H5)], "H5 takes s5 after the heal");
 }
 
 /// Three hosts that declare at once: on `small`, s3's, s4's and s5's volumes stall together, so H3, H2 and H4 each

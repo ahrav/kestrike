@@ -136,6 +136,34 @@
 //!   with no role, so this check is what keeps an owner's controller off a
 //!   client's list and out of the probe. A stage that brings its device is
 //!   held to no such rule.
+//! - The start's DMA policy is held to the host's posture ahead of the
+//!   arena. Behind the inventory's check, the caller's claim, the
+//!   reservation, the core's read and the arena configuration's
+//!   validation, a start that keeps the boot's mark reads it; behind that
+//!   read, and ahead of that mark's lay and of the arena's stage,
+//!   a start reads
+//!   two things ([`Stages::observed`]): whether the kernel's IOMMU class
+//!   lists a guest IOMMU unit, and whether VFIO runs in no-IOMMU mode. It
+//!   asks the registration's rule whether any decided address mode would
+//!   be admitted for them under its policy ([`DmaObserved::admitted`]).
+//!   Where none would, the start returns [`StartError::Dma`] with both
+//!   readings and its reservation given back, and reaches no stage:
+//!   nothing is mapped, a start that keeps the boot's mark lays none,
+//!   and the environment, whose probe maps, enables
+//!   and resets each device the inventory names, is given no address. The
+//!   read acquires nothing. Over the native binding it is a read of the
+//!   calling thread's mount table, by which no mount covers the kernel's
+//!   IOMMU class, a directory read of that class, `/sys/class/iommu`, and
+//!   a read of one byte of VFIO's module parameter
+//!   `enable_unsafe_noiommu_mode`, which calls no native library:
+//!   it opens no VFIO container, group or device and no PCI resource,
+//!   changes no driver binding and writes no entry of the host. It
+//!   refuses nothing the registration would admit, since both ask the one
+//!   rule ([`DmaMode::select`](super::dma::DmaMode::select)). It admits
+//!   what the registration can still refuse: the environment chooses the
+//!   effective address mode, and VFIO's parameter can change between the
+//!   two reads, so the registration's own check of the mode stands.
+//! - With [`MarkKeeper::Start`], `run` writes the boot mark before the arena stage maps device memory. After a successful release, `lifted` attempts removal if the report records [`ReleaseStage::PortStop`], the arena stage failed, or the environment refused the start before probing. A start that claimed the network function alone beside a recorded controller keeps its mark where the registration or the caller's attach refuses it. A retained mark blocks later starts in the same directory during the same boot.
 //!
 //! [`Stages`] binds each acquisition and release. [`Native`] binds the
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
@@ -148,14 +176,16 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use spdk_sys as sys;
+
 use super::burst::{Burst, BurstError, BurstRefusal, Port, Unproven};
 use super::dataplane::{
     Claimed, DataplaneError, StartupReport, allowed_devices, attach_port, claim, current,
     start_port, stations, stop_allowed, stop_port,
 };
-use super::dma::{DmaPolicy, DmaReport};
-use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified};
-use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
+use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
+use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified, unmarked, unreset};
+use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo};
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::pci::Command;
@@ -165,7 +195,7 @@ use super::registration::{
     Unregistered,
 };
 use super::watchdog::{Supervisor, Watchdog};
-use super::wire::{Station, Wire, WireError};
+use super::wire::{Station, Wire, WireError, stations_charge};
 use crate::bind::{BootMark, Host, Mappings, OwnerLock};
 use crate::net::{PacketPool, PacketPoolError};
 use crate::storage::{
@@ -192,6 +222,10 @@ pub struct DataplaneConfig<'a> {
     /// This host's base UDP port.
     pub port: u16,
     pub hugepage_dir: &'a Path,
+    /// The start's DMA policy. The start holds it to the host's posture
+    /// ahead of its arena, where a posture it does not admit ends the start
+    /// with [`StartError::Dma`], and hands it unchanged to the registration's
+    /// stage, which holds the environment's address mode to it.
     pub dma: DmaPolicy,
     /// The deadline of each in-place recovery of the port.
     pub recovery: Duration,
@@ -301,6 +335,16 @@ pub enum StartError<E> {
     Core,
     /// The arena's configuration is invalid; nothing was mapped.
     Config(BufferConfigError),
+    /// The start's DMA policy admits no address mode on the host's posture,
+    /// read ahead of the lay of the boot's mark and of the arena: for the two
+    /// observations this holds, the
+    /// registration's rule refuses VA and PA alike, whichever the
+    /// environment would choose. No stage ran: nothing was mapped, a start
+    /// that keeps the boot's mark laid none, the
+    /// environment was given no address, so no device was probed, and this
+    /// start gave its reservation back.
+    Dma(DmaObserved),
+    /// Under [`MarkKeeper::Start`], if `admit_boot` or `lay_boot_mark` refuses the start, `run` returns the reservation before reporting `BootMark`, before the arena stage. `BootMark` stores the refusal's display text to preserve `StartError`'s `Clone` and `Eq` implementations: `BootMarkRefusal::Step` contains an `io::Error`.
     BootMark(String),
     Arena(ArenaFailure),
     /// The environment's initialization failed. A failure behind a started
@@ -363,10 +407,11 @@ pub enum StartError<E> {
 impl<E> StartError<E> {
     /// The stage the error belongs to: `None` for a stale inventory, an
     /// inventory the caller's role refuses, a
-    /// refused claim of the caller's stage, a second start and an
-    /// unreadable core, which belong to none. An
-    /// invalid arena configuration belongs to the arena's stage, though it
-    /// is refused ahead of that stage's call.
+    /// refused claim of the caller's stage, a second start, an unreadable
+    /// core and a DMA policy that admits no address mode, which belong to
+    /// none. An invalid arena configuration belongs to the arena's stage,
+    /// though it is refused ahead of that stage's call.
+    /// `stage()` returns `None` for [`StartError::BootMark`] because boot-mark refusal precedes the arena stage.
     pub fn stage(&self) -> Option<Stage> {
         Some(match self {
             Self::Inventory(_)
@@ -374,6 +419,7 @@ impl<E> StartError<E> {
             | Self::CallerClaim(_)
             | Self::Second
             | Self::Core
+            | Self::Dma(_)
             | Self::BootMark(_) => return None,
             Self::Config(_) | Self::Arena(_) => Stage::Arena,
             Self::Environment(_) => Stage::Environment,
@@ -482,8 +528,10 @@ pub struct Held<E> {
 /// last where an arena was mapped. Empty for a start that acquired nothing:
 /// a stale inventory, an inventory the caller's role refuses, a refused
 /// claim of the caller's stage, a second
-/// start, an unreadable core, an invalid
-/// configuration, and an arena stage that failed with its rollback complete.
+/// start, an unreadable core, an invalid configuration, a DMA policy that
+/// admits no address mode, and an arena stage that failed with its rollback
+/// complete.
+/// `run` also returns an empty report with [`StartError::BootMark`], which it reports before the arena stage.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReleaseReport {
     pub stages: Vec<ReleaseStage>,
@@ -502,6 +550,12 @@ pub struct Ended<R, E> {
 }
 
 /// Who keeps the boot mark of the state directory whose lock a start borrows.
+///
+/// The lock must belong to the state directory that records the start's devices; the caller reads the start's mappings under it ([`OwnerLock::mappings`]), and `run` trusts that pairing.
+///
+/// The call borrows the lock, which blocks binds and releases of that directory while the dataplane is up. A caller whose start ends with a held release must keep the lock until its process exits: a release held before the port closes leaves the device with the port.
+///
+/// With `Start`, `run` calls `admit_boot` and `lay_boot_mark` before the arena stage. `lifted` attempts to lift the mark only if release succeeds and at least one condition holds: the report records `ReleaseStage::PortStop`, the arena stage failed, or the environment refused the start before probing. With `Caller`, the caller handles mark admission, placement, and removal.
 #[derive(Clone, Copy)]
 pub enum MarkKeeper<'l> {
     Start(&'l OwnerLock),
@@ -534,6 +588,9 @@ pub trait CallerStage<P: Platform> {
     /// The default claims nothing. A stage that claims nothing leaves the inventory's addresses on the
     /// environment's list as they are: a client's stage attaches no controller, and a stage that attaches one
     /// without this claim has its address given to the environment with no look at its pair ahead of it.
+    /// A start can end behind a claim that succeeded with neither the stage's stop nor its detach called: each
+    /// refusal between the claim and the stage's attach returns with the claim as the stage holds it, so a
+    /// stage that is given to a later start reuses what it claimed or drops it first.
     ///
     /// # Errors
     ///
@@ -722,6 +779,13 @@ pub(crate) trait Stages<P: Platform> {
     fn reserve(&mut self) -> Option<Reservation<'static>>;
     /// The calling thread's core, which owns the environment.
     fn core(&mut self) -> Option<u32>;
+    /// The host's posture as it reads ahead of the environment: whether the
+    /// kernel's IOMMU class lists a guest IOMMU unit, and whether VFIO runs
+    /// in no-IOMMU mode, each `None` where unreadable, through the readers
+    /// the registration's mode step calls. The read acquires nothing: it
+    /// opens no VFIO container, group or device and no PCI resource,
+    /// changes no driver binding and writes no entry of the host.
+    fn observed(&mut self) -> DmaObserved;
     fn arena(
         &mut self,
         config: &ValidatedBufferConfig,
@@ -893,7 +957,8 @@ pub(crate) trait Stages<P: Platform> {
     ///
     /// `NotFound` where nothing was claimed, and the error of the claim's `stop`.
     fn stop_function(&mut self) -> std::io::Result<()>;
-    /// The environment's native log of initialization, taken once, where
+    /// The environment's native log of initialization, with each line the
+    /// stages noted behind it, taken once, where
     /// the stages kept it for their caller in place of its echo to the
     /// native libraries' log stream; `None` where they echoed it there or
     /// made none, and where a sharer of their slot took it first.
@@ -963,11 +1028,12 @@ impl Custody {
 
 /// The environment's native log of one start, in the one slot the start's
 /// stages and its caller share: the environment's stage fills the slot,
-/// once a start, and whoever takes the log first has it, so a start's log
+/// once a start, the port's stage puts behind that fill each line it
+/// notes, and whoever takes the log first has it, so a start's log
 /// goes out once. The slot does not close: a take leaves it empty until
-/// the next fill. The slot's
-/// lock is held for the fill and for the take alone, never across a write
-/// of the log.
+/// the next fill or note. The slot's
+/// lock is held for the fill, for a note and for the take alone, never
+/// across a write of the log.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KeptLog(Arc<Mutex<Option<String>>>);
 
@@ -986,9 +1052,18 @@ impl KeptLog {
 
     /// Takes the log that stands in the slot out of it, so each kept log
     /// goes to one taker: `None` for a slot that holds none or an empty
-    /// one, as it does behind a take until the next [`keep`](Self::keep).
+    /// one, as it does behind a take until the next [`keep`](Self::keep)
+    /// or [`note`](Self::note).
     pub(crate) fn take(&self) -> Option<String> {
         self.slot().take().filter(|log| !log.is_empty())
+    }
+
+    /// Puts `line`, which ends with its line feed, at the end of the log
+    /// that stands in the slot, where the port's stage notes a line behind
+    /// the environment's fill. A slot that holds none, as behind a take,
+    /// holds the line alone until the next take or fill.
+    pub(crate) fn note(&self, line: &str) {
+        self.slot().get_or_insert_with(String::new).push_str(line);
     }
 
     /// The slot as it stands: a thread that unwound while it held the lock
@@ -1003,9 +1078,10 @@ impl KeptLog {
 pub(crate) struct Native {
     /// `Some` for a start that keeps the environment's native log to
     /// itself: the environment's stage puts the log in this slot and echoes
-    /// none of it to the native libraries' log stream. The slot stays with
-    /// the stages behind a take of the log, so they stay in the form that
-    /// keeps it.
+    /// none of it to the native libraries' log stream, and the port's stage
+    /// puts behind it each line it notes of the linked driver. The slot
+    /// stays with the stages behind a take of the log, so they stay in the
+    /// form that keeps it.
     log: Option<KeptLog>,
     /// What the start's caller claimed ahead of the bring-up, as a hosted start does, and what shows the start to control that function; empty for a start whose caller claimed nothing.
     custody: Custody,
@@ -1033,6 +1109,20 @@ impl Native {
         self.log.is_some()
     }
 
+    /// Puts `line` where this start puts the environment's native log: at
+    /// the end of the kept log where the start keeps one, with nothing
+    /// written, and through `write` where it keeps none. Of the starts that
+    /// keep the log, the program writes it by its own rule, and a linked
+    /// `start` and the C interface's start write no log that holds a noted
+    /// line, so a line written here would stand outside the start's rule
+    /// for its log.
+    pub(crate) fn note(&mut self, line: &str, write: impl FnOnce(&str)) {
+        match self.log.as_ref() {
+            Some(kept) => kept.note(line),
+            None => write(line),
+        }
+    }
+
     /// The slot these calls keep the environment's native log in, for a
     /// caller that shares it with them. Calls that keep no log give a slot
     /// of the caller's own, which nothing fills.
@@ -1052,6 +1142,10 @@ impl<P: Platform> Stages<P> for Native {
 
     fn core(&mut self) -> Option<u32> {
         crate::soak::current_cpu()
+    }
+
+    fn observed(&mut self) -> DmaObserved {
+        DmaObserved::read(&NativeDma)
     }
 
     fn arena(
@@ -1096,7 +1190,7 @@ impl<P: Platform> Stages<P> for Native {
         read: &mut PortReading,
     ) -> Result<EnaPort<'e>, DataplaneError> {
         let host = Host::system();
-        attach_port(
+        let port = attach_port(
             env,
             registration,
             &host,
@@ -1104,7 +1198,17 @@ impl<P: Platform> Stages<P> for Native {
             receive,
             supervisor,
             read,
-        )
+        )?;
+        // What the linked driver lacks stands behind the driver's probe log, once for the
+        // attached port.
+        let lacks = [
+            unmarked(sys::ENA_STATISTICS_MARKED, sys::ENA_STATISTICS_MARK),
+            unreset(sys::ENA_PROBE_MARKED, sys::ENA_PROBE_MARK),
+        ];
+        for line in lacks.iter().flatten() {
+            self.note(line, echo);
+        }
+        Ok(port)
     }
 
     fn map(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), RegistrationError> {
@@ -1321,6 +1425,11 @@ impl<P: Platform> Stages<P> for Native {
 /// `lines`: the environment's stage echoes it to the environment's stream
 /// on the calling thread, ahead of the port.
 ///
+/// `mark` selects the boot-mark keeper and lends the caller's state-directory lock for the call. The caller must read `mappings` under that lock and keep the lock until process exit if release is held.
+/// With [`MarkKeeper::Start`], `lifted` returns the original [`Ended`] even if `lift_boot_mark` fails. If the mark remains at its name, the directory's next start in the same boot can return [`StartError::BootMark`].
+///
+/// Under [`MarkKeeper::Start`], if the start unwinds or the process exits after `lay_boot_mark` succeeds but before `lifted` runs, the start leaves its boot mark in place.
+///
 /// The result holds the body's value and the release's outcome. A stage that
 /// refuses ends the start: the release runs for what was acquired, and the
 /// result holds that stage's [`StartError`] in the body's place. A start
@@ -1333,7 +1442,13 @@ impl<P: Platform> Stages<P> for Native {
 /// those checks and before any stage, so the environment is given no address;
 /// and a second start in
 /// the process, one that overlaps a start still under way included, returns
-/// [`StartError::Second`] before any stage.
+/// [`StartError::Second`] before any stage. A start whose DMA policy admits
+/// no address mode on the host's posture returns [`StartError::Dma`] behind
+/// those checks and before any stage, with its reservation of the process's
+/// one environment given back, so a later start in the process is no second
+/// start. A claim the caller's stage took stays with that stage: this
+/// refusal calls neither the stage's stop nor its detach.
+/// With [`MarkKeeper::Start`], a start that `admit_boot` or `lay_boot_mark` refuses returns [`StartError::BootMark`] after the arena configuration's check and before any stage.
 ///
 /// A body that unwinds runs no release stage and returns no result, and so
 /// does a caller's attach, check or `completed` that unwinds. A caller's
@@ -1444,6 +1559,8 @@ where
 /// reservation handed over is given back where the start ends ahead of its
 /// use: at a stale inventory, at the role's refusal or at a refused claim.
 ///
+/// With [`MarkKeeper::Start`], `run` uses `mark` to write the boot mark before the arena stage maps device memory. With `None`, the caller manages the boot mark.
+///
 /// `lines` is the start's writer for its port's reset log, where the
 /// caller lends one: the port the start attaches then offers each
 /// re-initialization's log to it ([`EnaPort::replay_to`]). A start that
@@ -1511,11 +1628,21 @@ where
             return unstarted(StartError::Config(error));
         }
     };
+    // THE MARK IS READ AHEAD OF THE POSTURE AND LAID BEHIND IT: a mark of the running boot refuses the start whatever the host's posture, as it refuses a hosted start, whose mark stands ahead of this call. The lay stands behind the posture's check, since no release would lift a mark that a start laid ahead of that refusal. The caller holds the lock across both.
     let boot = mappings.boot.as_str();
-    let laid = mark.map(|lock| {
-        lock.admit_boot(Some(boot))?;
-        lock.lay_boot_mark(boot).map(|laid| (lock, laid))
-    });
+    if let Some(lock) = mark
+        && let Err(refused) = lock.admit_boot(Some(boot))
+    {
+        reservation.give_back();
+        return unstarted(StartError::BootMark(refused.to_string()));
+    }
+    // THE POLICY IS HELD TO THE POSTURE AHEAD OF THE PROBE: the environment's initialization maps, enables and resets each device the inventory names, and the registration behind it is the first stage that takes the start's policy. Where the registration's rule admits neither address mode for what the host shows now, that stage would refuse whichever mode the environment chose, so the start ends here, with nothing mapped, no mark laid and its reservation given back.
+    let observed = stages.observed();
+    if !observed.admitted(config.dma) {
+        reservation.give_back();
+        return unstarted(StartError::Dma(observed));
+    }
+    let laid = mark.map(|lock| lock.lay_boot_mark(boot).map(|laid| (lock, laid)));
     let laid = match laid.transpose() {
         Ok(laid) => laid,
         Err(refused) => {
@@ -1812,7 +1939,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
             peers = table.into_boxed_slice();
             let mut staged = *budget;
             let wire = stages.wire(local, &peers, &mut staged).and_then(|wire| {
-                let table = size_of_val::<[Station]>(&peers);
+                let table = stations_charge(peers.len());
                 staged.charge(table).map_err(WireError::Budget)?;
                 Ok(wire)
             });

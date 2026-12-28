@@ -294,7 +294,7 @@ pub(super) struct Settled {
     pub(super) request: u64,
     /// The first COMPLETE or ERROR frame sent for the GET, or, for a GET
     /// its client's CANCEL ended, the cancelled ERROR the core caches and
-    /// replays to a duplicate.
+    /// replays to a duplicate or to an ACK.
     pub(super) terminal: Logical,
     /// Replays the core queued and kept for the GET after its terminal,
     /// each of which a further terminal frame answers.

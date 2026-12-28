@@ -510,6 +510,28 @@ impl KeyRing {
         Some(digest.bytes)
     }
 
+    /// Runs `run` with the keyed hash that [`data_digest`](Self::data_digest) uses for the same session. `peer`'s key keeps that data key. Returns `None` for a peer outside the ring.
+    pub(super) fn with_data_hash<R>(
+        &self,
+        peer: PeerId,
+        endpoint: u32,
+        nonces: ([u8; 16], [u8; 16]),
+        run: impl FnOnce(&DataHash) -> R,
+    ) -> Option<R> {
+        let key = self.keyed.get(usize::from(peer.0))?;
+        let kept = |data: &DataKey| (data.endpoint, data.nonces) == (endpoint, nonces);
+        if !key.data.borrow().as_ref().is_some_and(kept) {
+            let derived = key.data_key(endpoint, nonces);
+            key.install(Derived {
+                endpoint,
+                nonces,
+                key: derived,
+            });
+        }
+        let data = key.data.borrow();
+        data.as_ref().map(|data| run(&data.hash))
+    }
+
     /// When [`digest_direction`] returns `None` for the frame kind, this method returns [`mac_input_for`]'s result. When [`digest_direction`] returns `Some(travels)`, the method returns `None` if `direction != travels`, `peer` is outside the ring, or the combined payload length differs from the header's datagram body length. On success, the method writes the header session's [`data_digest`](Self::data_digest) of `payload` to `digest` and returns an input that holds `encoded[..176]` with `digest` as its covered body.
     #[inline]
     pub(super) fn mac_input<'s>(

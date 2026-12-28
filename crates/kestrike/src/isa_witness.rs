@@ -47,6 +47,7 @@ pub(crate) enum Kernel {
     HmacWide,
     /// One GET DATA body's POLYVAL through the aarch64 carry-less multiply.
     PolyvalPmull,
+    /// The aarch64 POLYVAL kernel processes whole blocks and folds their CRC32C with CRC instructions.
     PolyvalCrc,
     /// `EntropySvc` represents one `getrandom` system call issued through the aarch64 `svc` instruction.
     EntropySvc,
