@@ -579,9 +579,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let exit = records.exit();
         let alone = lost_alone(&self.bounds, records);
         if exit == Exit::Ended || alone {
-            let hold = end_hold_due(&self.bounds, records, self.loss_kept(shard, records));
+            let kept = self.loss_kept(shard, records);
+            let hold = end_hold_due(&self.bounds, records, kept);
             if !hold && self.hold_due(tick.view, records) {
-                return self.latch(gate, &receipt, budget);
+                return self.latch(gate, (&receipt, lost || kept), budget);
             }
             let ended = (&receipt, alone, hold);
             return self.conclude(gate, tick, (shard, target), ended, budget, effects);
@@ -594,7 +595,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return (verdict, None);
         }
         if self.hold_due(tick.view, records) {
-            return self.latch(gate, &receipt, budget);
+            let lost = lost || self.loss_kept(shard, records);
+            return self.latch(gate, (&receipt, lost), budget);
         }
         let admitted = evidenced(&self.bounds, tick.view, records);
         let others = match exit {
@@ -617,7 +619,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let created = self.create(
                     gate,
                     (tick.now_us, tick.surveyed_us),
-                    (shard, &receipt, beside),
+                    (shard, &receipt, beside, lost),
                     (budget, admitted, false),
                     effects,
                 );
@@ -1366,13 +1368,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 self.create(
                     gate,
                     times,
-                    (shard, receipt, 0),
+                    (shard, receipt, 0, false),
                     (budget, false, true),
                     effects,
                 )
             }
             Phase::Created(volume) => {
-                self.withdraw(gate, (shard, target), (receipt, volume, 0), budget)
+                let observed = (receipt, volume, 0);
+                self.abandon_over(gate, (shard, target), observed, (true, hold), budget)
             }
         }
     }
@@ -1401,12 +1404,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     fn latch(
         &mut self,
         gate: &StandbyGate,
-        receipt: &Receipt,
+        (receipt, lost): (&Receipt, bool),
         budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         let request = receipt.request;
         budget.spend_write();
-        match self.reconciler.latch(gate, receipt) {
+        match self.reconciler.latch_over(gate, receipt, lost) {
             Ok(read) if read.value().held => {
                 self.telemetry.events.decided(Decision::Hold(Some(request)));
                 let held = read.value();
@@ -1430,7 +1433,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         gate: &StandbyGate,
         (now_us, surveyed_us): (u64, u64),
-        (shard, receipt, others): (Shard, &Receipt, usize),
+        (shard, receipt, others, lost): (Shard, &Receipt, usize, bool),
         (budget, evidenced, ended): (&mut Budget<'_>, bool, bool),
         effects: &mut impl Provider,
     ) -> (Verdict, Option<Replaced>) {
@@ -1474,7 +1477,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             ended,
             overran: false,
         };
-        let (created, wrote) = (self.reconciler).create_planned(gate, receipt, others, &mut sent);
+        let beside = (others, lost);
+        let (created, wrote) = (self.reconciler).create_planned(gate, receipt, beside, &mut sent);
         let (reply, settled) = (sent.reply, sent.settled);
         let overran = sent.overran;
         if reply.is_none() && settled.is_none() {
@@ -2307,7 +2311,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         observed: (&Receipt, VolumeId, usize),
         budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
-        self.abandon_over(gate, at, observed, false, budget)
+        self.abandon_over(gate, at, observed, (false, false), budget)
     }
 
     fn abandon_over(
@@ -2315,7 +2319,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (shard, target): (Shard, Target),
         (observed, volume, others): (&Receipt, VolumeId, usize),
-        finishes: bool,
+        (finishes, hold): (bool, bool),
         budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
         if observed.attempt == u32::MAX {
@@ -2340,7 +2344,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(verdict) => return (verdict, None),
             },
         };
-        match (self.reconciler).abandon(gate, shard, observed, &retired, others) {
+        match (self.reconciler).abandon(gate, shard, observed, &retired, others, hold) {
             Ok(_) => {
                 self.owed.remove(&shard);
                 (Verdict::Advance, Some(Replaced::Abandoned))
@@ -2365,7 +2369,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         observed: (&Receipt, VolumeId, usize),
         budget: &mut Budget<'_>,
     ) -> (Verdict, Option<Replaced>) {
-        self.abandon_over(gate, at, observed, true, budget)
+        self.abandon_over(gate, at, observed, (true, false), budget)
     }
 
     /// The retirement of an abandon, behind the caller's receipt read: the judgment of

@@ -3161,7 +3161,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
                 Some(read) if read.value().request == request => {
                     let current = read.value();
                     let latch = hold && !current.released && !current.held;
-                    let latch = latch && current.cause == cause && self.holdable(current)?;
+                    let latch = latch
+                        && current.cause == cause
+                        && self.holdable(current, cause == Cause::Loss)?;
                     if !latch {
                         if current.layout != layout {
                             return Err(ReconcileError::Conflict);
@@ -3258,6 +3260,15 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         gate: &StandbyGate,
         request: impl Into<HoldId>,
     ) -> Result<Read<Receipt>, ReconcileError> {
+        self.latch_over(gate, request, true)
+    }
+
+    pub(crate) fn latch_over(
+        &mut self,
+        gate: &StandbyGate,
+        request: impl Into<HoldId>,
+        lost: bool,
+    ) -> Result<Read<Receipt>, ReconcileError> {
         let hold: HoldId = request.into();
         let request = hold.request;
         let read = self
@@ -3274,7 +3285,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             true => read,
             false if current.judged.is_some() => return Err(ReconcileError::SingleReach),
             false => {
-                if !self.holdable(current)? {
+                if !self.holdable(current, lost)? {
                     return Ok(read);
                 }
                 let next = Receipt {
@@ -3288,7 +3299,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(latched)
     }
 
-    fn holdable(&mut self, current: &Receipt) -> Result<bool, ReconcileError> {
+    fn holdable(&mut self, current: &Receipt, lost: bool) -> Result<bool, ReconcileError> {
         if current.cause == Cause::Loss {
             return Ok(true);
         }
@@ -3298,7 +3309,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Ok(true);
         }
         match self.page_zero(shard, tenure.value(), true)? {
-            PageZero::Unfenced | PageZero::Fenced => Ok(true),
+            PageZero::Unfenced => Ok(true),
+            PageZero::Fenced => Ok(lost),
             PageZero::Sealed => Ok(false),
             PageZero::Unjudged => Err(ReconcileError::Conflict),
         }
@@ -3454,7 +3466,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         others: usize,
         provider: &mut impl Provider,
     ) -> Result<Read<VolumeRecord>, ReconcileError> {
-        let record = self.create_at(gate, shard, others, None, provider, &mut false)?;
+        let record = self.create_at(gate, shard, (others, false), None, provider, &mut false)?;
         let volume = record.value();
         let listed = (provider.read_volume(volume.volume)).map_err(|_| ReconcileError::Unlisted)?;
         (volume.layout.check_listed(listed.units, listed.layout))
@@ -3489,7 +3501,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ) -> (Result<Read<VolumeRecord>, ReconcileError>, bool) {
         let mut wrote = false;
         let admitted = Some((request, attempt, None));
-        let created = self.create_at(gate, request.shard, others, admitted, provider, &mut wrote);
+        let beside = (others, false);
+        let created = self.create_at(gate, request.shard, beside, admitted, provider, &mut wrote);
         (created, wrote)
     }
 
@@ -3497,13 +3510,13 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         gate: &StandbyGate,
         planned: &Receipt,
-        others: usize,
+        beside: (usize, bool),
         provider: &mut impl Provider,
     ) -> (Result<Read<VolumeRecord>, ReconcileError>, bool) {
         let mut wrote = false;
         let (request, attempt) = (planned.request, planned.attempt);
         let admitted = Some((request, attempt, Some(planned.cause)));
-        let created = self.create_at(gate, request.shard, others, admitted, provider, &mut wrote);
+        let created = self.create_at(gate, request.shard, beside, admitted, provider, &mut wrote);
         (created, wrote)
     }
 
@@ -3511,7 +3524,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         &mut self,
         gate: &StandbyGate,
         shard: Shard,
-        others: usize,
+        (others, lost): (usize, bool),
         admitted: Option<(Request, u32, Option<Cause>)>,
         provider: &mut impl Provider,
         wrote: &mut bool,
@@ -3542,7 +3555,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             self.bar_created(gate, current, wrote)?;
             return Err(ReconcileError::Held);
         }
-        if others > 0 && !current.released && self.holdable(current)? {
+        if others > 0 && !current.released && self.holdable(current, lost)? {
             *wrote = true;
             let next = Receipt {
                 held: true,
@@ -3577,7 +3590,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             && (ended || settles_by_read(&*provider, &current.layout));
         let read = match current.phase {
             Phase::Issued => read,
-            _ if !due => return Err(ReconcileError::Stale),
+            _ if !due || ended => return Err(ReconcileError::Stale),
             _ => {
                 current
                     .layout
@@ -3676,6 +3689,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         observed: &Receipt,
         retired: &Retired,
         others: usize,
+        hold: bool,
     ) -> Result<Read<Receipt>, ReconcileError> {
         let created = Phase::Created(retired.volume);
         if retired.shard != shard || observed.held || observed.phase != created {
@@ -3720,7 +3734,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let next = next_attempt(current, beside)?;
         let next = match ended {
             true => Receipt {
-                held: false,
+                held: hold && current.released,
                 released: false,
                 cause: Cause::Loss,
                 ..next

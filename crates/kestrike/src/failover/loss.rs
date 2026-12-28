@@ -923,7 +923,7 @@ impl Record for Receipt {
             && (prior.cause != Cause::Loss && self.cause == Cause::Loss)
             && self.phase == Phase::Open
             && !(prior.held || self.released)
-            && (self.attempt == prior.attempt || !self.held);
+            && (!self.held || (prior.released && self.judged == prior.judged));
         let kept =
             self.cause == prior.cause && (self.released || !prior.released) && unheld == releases;
         if lowered || regressed || unmarked || unjudged || !(kept || ended) {

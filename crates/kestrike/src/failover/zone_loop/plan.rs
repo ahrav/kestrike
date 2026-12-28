@@ -4574,14 +4574,18 @@ pub(crate) fn next_generation(record: &ShardRecord, receipt: &Receipt) -> bool {
     Some(receipt.request.generation.get()) == record.generation.get().checked_add(1)
 }
 
-fn loss_beside(records: &ShardRecords, kept: bool) -> bool {
+fn loss_read(records: &ShardRecords, kept: bool) -> bool {
     if records.record.reach != Reach::Shared {
         return false;
     }
     let judged = &records.judgement;
     let lost = kept || (judged.health == Some(Health::Lost) && judged.confirmed);
     let read = matches!(records.exit(), Exit::Outside | Exit::Unfenced | Exit::Ended);
-    lost && read && judged.others > 0
+    lost && read
+}
+
+fn loss_beside(records: &ShardRecords, kept: bool) -> bool {
+    loss_read(records, kept) && records.judgement.others > 0
 }
 
 pub(crate) fn hold_due(records: &ShardRecords, kept: bool) -> bool {
@@ -4591,9 +4595,9 @@ pub(crate) fn hold_due(records: &ShardRecords, kept: bool) -> bool {
 
 pub(crate) fn end_hold_due(bounds: &ZoneBounds, records: &ShardRecords, kept: bool) -> bool {
     let released = pending(records)
-        .is_some_and(|receipt| receipt.phase == Phase::Open && !receipt.held && receipt.released);
+        .is_some_and(|receipt| receipt.phase != Phase::Issued && !receipt.held && receipt.released);
     let ends = records.exit() == Exit::Ended || lost_alone(bounds, records);
-    released && ends && loss_beside(records, kept)
+    released && ends && loss_read(records, kept)
 }
 
 /// Whether the shard's enrollment serves a fresh need, which goes first among the in-flight steps and among the
