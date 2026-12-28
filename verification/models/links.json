@@ -277,7 +277,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "OLose",
       "anchors": [
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn receive_status(&mut self, error: ReceiveError) -> Status", "digest": "0085c105ca654f398287f6e8ef789689a191d31b8e33dcc206fccb476d2f2ac5"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn receive_status(error: ReceiveError) -> Status", "digest": "6e1f8ee05d3e9e41d9dff1f539d2daed6be0d3f677267c7483ecae36f56e8a6c"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn receive_status(error: ReceiveError) -> Status", "digest": "be1dc3974fa76415e85926afb811c95e90f215f49e23543d6ebb198d0a8b4a7e"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "fn lose(&mut self)", "digest": "71c1674b13232953e705139ba43214e0d64f2218e387cd546debdb803d50276b"},
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn is_lost(&self) -> bool", "digest": "9ee39bef0724f7474579b3a01a5b62eee7a6878b6113944e59dc6807fc7192c5"},
         {"path": "crates/kestrike/src/storage/volume/tick.rs", "quote": "pub(super) fn with_arm<V, R>(mut volume: V, call: impl FnOnce(&mut V) -> R) -> R", "digest": "73a9c40e5d30344eef57276ca235824171fde15b9a00317a259d1c8cb3244d8b"},

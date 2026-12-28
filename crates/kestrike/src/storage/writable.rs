@@ -942,7 +942,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ///
     /// # Errors
     ///
-    /// `lend` returns `LengthExceeded` unless the fill qualifies under [`lends`](Self::lends), the next payload byte starts a chunk, and `piece` contains exactly that chunk's payload length. Other errors follow [`receive`](Self::receive). On any error, the caller retains `piece` and the fill consumes zero bytes.
+    /// `lend` returns `LengthExceeded` unless the fill qualifies under [`lends`](Self::lends), the next payload byte starts a chunk, and `piece` contains exactly that chunk's payload length. For a copied fragment shorter than `DERIVE_MIN` bytes, `lend` marks the fill as refuted and returns `Refuted` if the stored chunk CRC32C differs from `checksum`. Other errors follow [`receive`](Self::receive). On every error the caller retains `piece`.
     ///
     /// # Panics
     ///
@@ -1174,6 +1174,19 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         match self.receive_piece(volume, piece.bytes(), Some(Given::Stated(checksum)), budget) {
             Ok(taken) => {
                 assert_eq!(taken, len, "a fragment of the cut lies in one segment");
+                if len < DERIVE_MIN {
+                    let Some(Staging {
+                        first: First::Filling(first),
+                        ..
+                    }) = self.staging.as_ref()
+                    else {
+                        unreachable!("the header's segment is staged while a piece is owed")
+                    };
+                    if stored_chunk_crc(first.bytes(), chunk) != checksum {
+                        self.refuted = true;
+                        return Err((piece, ReceiveError::Refuted));
+                    }
+                }
                 if self.stated == self.checked {
                     self.check = chunk;
                 }
