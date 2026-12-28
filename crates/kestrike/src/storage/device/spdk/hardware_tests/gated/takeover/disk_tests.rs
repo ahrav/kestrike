@@ -1079,6 +1079,35 @@ fn a_stream_that_an_unwound_pick_ended_counts_each_terminal_that_comes_behind_it
     }
 }
 
+/// A pick that unwinds behind the stream's end has the record state what it brought. The cache can drop the driver in
+/// that unwind, and no hand-back states the count then. A disk that stated the end once, and once more behind the last
+/// terminal, would leave one terminal and three outstanding on file here.
+#[test]
+fn a_pick_that_unwinds_behind_the_stream_s_end_states_what_it_brought() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let Streaming {
+        setup,
+        inner,
+        mut disk,
+        ..
+    } = Streaming::over(&arena, true);
+    let (tokens, desk) = (inner.own(0), Rc::clone(&disk.desk));
+    inner.ends(tokens[0], CONFLICT);
+    turned(&mut disk, 8);
+    assert_eq!(standing(&setup).unwrap()["ended"]["outstanding"], json!(3));
+    inner.ends(tokens[1], LANDED);
+    inner.0.borrow_mut().pick_unwinds = true;
+    assert_eq!(unwound(|| picked(&mut disk, 8)), UNWOUND);
+    drop(disk);
+    turn(&desk);
+    let ended = json!({
+        "submitted": 4,
+        "terminals": [{"status": {"nvme": 0}, "count": 1}, {"status": {"nvme": 262}, "count": 1}],
+        "outstanding": 2,
+    });
+    assert_eq!(standing(&setup).unwrap()["ended"], ended);
+}
+
 thread_local! {
     /// The state directory that [`seeing`] reads, and the end that the record stated at each of its readings.
     static SEEN: RefCell<(PathBuf, Vec<Value>)> = RefCell::default();
