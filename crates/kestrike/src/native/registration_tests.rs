@@ -2301,3 +2301,40 @@ fn one_container_mapping_covers_an_arena_of_one_backing_page() {
 fn one_container_mapping_covers_an_arena_of_three_backing_pages() {
     mapping_covers(3);
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct Posture {
+    pub(crate) iova: super::dma::IovaMode,
+    pub(crate) guest_iommu: Option<bool>,
+    pub(crate) no_iommu: Option<bool>,
+    pub(crate) memlock: u64,
+    pub(crate) free_lists: u32,
+}
+
+impl Default for Posture {
+    fn default() -> Self {
+        Self {
+            iova: super::dma::IovaMode::Va,
+            guest_iommu: Some(true),
+            no_iommu: Some(false),
+            memlock: u64::MAX,
+            free_lists: 1,
+        }
+    }
+}
+
+pub(crate) fn postured<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+    posture: Posture,
+    policy: DmaPolicy,
+) -> Result<ArenaRegistration<'a>, RegistrationError> {
+    let fake = Fake::iommu();
+    {
+        let mut state = fake.0.borrow_mut();
+        (state.iova, state.guest_iommu, state.no_iommu) =
+            (posture.iova, posture.guest_iommu, posture.no_iommu);
+        (state.memlock, state.free_lists) = (posture.memlock, posture.free_lists);
+    }
+    register(env, arena, &fake, policy)
+}

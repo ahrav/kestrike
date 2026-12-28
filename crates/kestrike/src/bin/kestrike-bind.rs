@@ -2494,6 +2494,32 @@ mod tests {
     const VOLUME: &str = "vol-0123456789abcdef0";
 
     #[test]
+    fn morning_bind_lines() {
+        let arguments = bind_request(&["--earlier-boot"]);
+        let manifest = approving("module=vfio_pci:/lib/m.ko:abc:DEF\n");
+        let ended = [
+            BindError::Posture,
+            BindError::Host,
+            BindError::Mappings(MappingsError::Instance),
+            BindError::Identity(IdentityError::NotFound),
+            BindError::Wc(WcError::Loaded("vfio_pci".into())),
+            BindError::Wc(WcError::Module("vfio_pci".into())),
+            BindError::Wc(WcError::Kernel(KernelFault::Release {
+                running: "6.12.115-wc".into(),
+                approved: "6.1.0-wc".into(),
+            })),
+            BindError::Wc(WcError::Kernel(KernelFault::ConfigUnread {
+                release: "6.1.0-wc".into(),
+                approved: "c".into(),
+            })),
+        ];
+        for error in &ended {
+            let lines = bind_lines(error, &arguments, Some(&manifest)).join(" // ");
+            println!("ROW|bind lines|{lines}");
+        }
+    }
+
+    #[test]
     fn a_bind_that_names_no_eni_opens_no_metadata_session() {
         let opened = std::cell::Cell::new(0);
         let open = || {

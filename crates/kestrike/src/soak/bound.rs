@@ -1094,7 +1094,7 @@ fn named<N: Native>(disk: &SpdkDisk<'_, N>) -> Option<(String, u32)> {
 
 const METADATA_OPTIONS: &str = "the soak needs the instance metadata service on (HttpEndpoint enabled), its session tokens (IMDSv2) and a response hop limit that reaches this process (HttpPutResponseHopLimit)";
 
-fn unconnected(error: &std::io::Error) -> String {
+pub(super) fn unconnected(error: &std::io::Error) -> String {
     format!("instance metadata: {error}; {METADATA_OPTIONS}")
 }
 

@@ -236,6 +236,8 @@ mod mempool_forget_tests;
 mod mempool_tests;
 #[cfg(test)]
 pub(crate) mod mock;
+#[cfg(test)]
+pub(crate) mod morning_env_tests;
 mod pci;
 #[cfg(test)]
 pub(crate) mod pci_tests;

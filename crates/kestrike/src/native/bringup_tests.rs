@@ -1327,6 +1327,10 @@ pub(super) struct Process {
 }
 
 impl Process {
+    pub(super) fn shown_host(&self) -> &Host {
+        &self.stages.host.0
+    }
+
     pub(super) fn new() -> Self {
         Self::under(Box::leak(Box::new(AtomicBool::new(false))))
     }

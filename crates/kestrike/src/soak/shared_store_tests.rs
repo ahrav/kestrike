@@ -81,6 +81,17 @@ pub(super) fn run_as(
     table: &Control,
     (pair, cntlid): (Pair, u16),
 ) -> Run {
+    let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+    run_clocked(lock, device, table, (pair, cntlid), clock)
+}
+
+fn run_clocked(
+    lock: &mut OwnerLock,
+    device: &Media,
+    table: &Control,
+    (pair, cntlid): (Pair, u16),
+    physical: Box<dyn crate::storage::PhysicalClock>,
+) -> Run {
     let bound = shared();
     assert_eq!(reach(&bound), Reach::Shared);
     let Opened {
@@ -117,7 +128,7 @@ pub(super) fn run_as(
         &storage,
         &arena,
         disk,
-        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        physical,
         authority,
         DEPTH,
         TICK,
@@ -720,3 +731,5 @@ fn a_store_restored_from_an_older_copy_is_refused_until_the_copy_behind_its_last
     drop(lock);
     remove(&state);
 }
+
+mod morning;
