@@ -793,7 +793,10 @@
       "isa: polyval-pmull ran 28806 times; aarch64 neon=true aes=true sha3=true"
     ],
     "aarch64-polyval-crc": [
-      "isa: polyval-crc ran 556430 times; aarch64 neon=true aes=true sha3=true crc=true"
+      "isa: polyval-crc ran 1201632 times; aarch64 neon=true aes=true sha3=true crc=true"
+    ],
+    "aarch64-polyval-copy": [
+      "isa: polyval-copy ran 64521 times; aarch64 neon=true aes=true sha3=true crc=true"
     ],
     "aarch64-hmac-quad": [
       "isa: hmac-quad-16 ran 528 times; aarch64 sha2=true"

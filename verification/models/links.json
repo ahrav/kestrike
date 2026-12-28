@@ -554,7 +554,7 @@
     {
       "model": "tla/Identity.tla", "kind": "action", "name": "CHand",
       "anchors": [
-        {"path": "crates/kestrike/src/net/fetch.rs", "quote": "pub fn take(", "digest": "fcc618cf20b33932caf0f0a3aa1db7793497a7c4c9d9db7142a7ac147eee2f1f"}
+        {"path": "crates/kestrike/src/net/fetch.rs", "quote": "pub fn take(", "digest": "0d45ce9b48cd9d2e2d05c5afbe630eb0336d8ecbc80ad3b47a4829b8233aaf24"}
       ],
       "note": "`FetchCore::take` hands the application the next received fragment as a `FragmentLease` stamped with the board core and the request's handle and counts it in `handed`."
     },

@@ -29,6 +29,7 @@
 //! The driver holds one unchanged engine client for each endpoint. Each statement above on the client, the owner, the peer and the session holds for each endpoint by itself: its session, its generation, its policy record, its count of accepted datagrams, and the request fields its client counts.
 //!
 //! - The hub (`hub`) makes the turn's one receive on the transport and files each datagram for the endpoint the transport attributed it to; a datagram of no configured endpoint reaches no client and is counted in [`Counters::strangers`]. Each client sees its endpoint as its peer 0, and the hub holds no received lease behind a turn.
+//! - During an endpoint’s poll, the driver lends the engine a range from the destination buffer of the pending GET named by the DATA frame.
 //! - The router (`router`) offers a waiting operation to the endpoints of its slot in the configured order: to the next one only behind an endpoint that refused it with nothing sent, for no session, for no route or, where it is an invalidate, for its client's spent request numbers, or that holds its slot's fault. Nothing sent is the transport's word, and the router's module states what that leaves open for an INVALIDATE. Behind the slot's last endpoint the operation ends `OwnerUnavailable`; no frame of it reaches an endpoint of another slot. Only a get or a put that no engine admitted, refused or passed over for a fault at the place where it waited for the engine's room, revisits an earlier endpoint of its slot that now holds the slot's route, by one offer in the turn of that refusal, as the router's module states; no admitted operation is walked again and no INVALIDATE is moved back. An operation the engine admitted stays with its endpoint, so a put a send call was offered a frame of is never sent to a second endpoint: where its endpoint's session ends it, it ends `Unknown`, as possibly published.
 //! - READY is a check: an endpoint whose activating READY names another shard than its slot declares holds the slot's fault until its next activating READY and is offered no request; the slot serves through an endpoint whose READY named the declared shard, and ends its requests `OwnerUnavailable` where none serves. The check runs on every activating READY of an endpoint, the first included. An operation that passes a faulted endpoint over shows its policy an unrouted refusal, so the driver opens a session with it anew one opening time later and the fault ends once an owner of the declared shard answers there. The build holds a place of the shard route table for each declared shard, so the READY of an owner of the declared shard finds its shard's place whatever shards the endpoint announced before.
 //! - A takeover inside a slot is a route change: a standby's READY at a higher tenure raises the shared shard route, the former owner's client then refuses the slot's next request with nothing sent, and the router offers it to the standby. Where the serving endpoint of a slot of several endpoints leaves instead, the slot begins standby recovery, as the router's module states. When the policy record of an endpoint whose generation was seen holding the slot's route, or that still holds it, leaves up with no fault of its own, and no other endpoint of the slot reads up and holds the route, each other endpoint of the slot that reads up is shown an unrouted refusal, which takes it down for one opening time, one under the slot's fault and one with no active session among them, and the records of the slot's other endpoints start their backoff anew, once. Until an endpoint of the slot reads up and holds the route, each endpoint that an activating READY brings up without the route is shown the refusal again, so the driver opens a session with it one opening time later, with no request to trigger it. So a standby that takes no unusable READY, and no CHALLENGE to an earlier opening's last HELLO, meanwhile is opened within one opening time of the serving endpoint's leaving, whether its openings had failed or its record read up, and one opening time behind each READY of its that the slot cannot use, a READY to an earlier opening that it takes ahead of its hastened one among them. A recovery begins at such a leaving alone, whatever took the record from up: a refused offer, a get its session ended or a silence deadline. Idleness begins none, and neither does the leaving of an endpoint whose generation was not seen holding the route and that does not hold it, of a deposed endpoint that answers at a lower tenure or of a faulted one, which resets no one; a slot of one endpoint begins none.
@@ -44,7 +45,7 @@ use crate::records::Records;
 use crate::storage::EngineBudget;
 
 use super::auth::{EntropyError, KeyEntry};
-use super::client::{AdmissionRefusals, Client, ClientMemory, SessionState};
+use super::client::{AdmissionRefusals, Client, ClientMemory, Destinations, SessionState};
 use super::datagram::{Datagrams, PeerId};
 use super::fetch::{FetchReport, OutcomeCounts};
 
@@ -365,11 +366,21 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let mut any_activated = false;
         let mut any_withheld = false;
         let Self {
-            clients, router, ..
+            clients,
+            router,
+            operations,
+            occupied,
+            ..
         } = self;
         for at in 0..clients.len() {
             let began = clients[at].state();
-            let report = clients[at].poll(now_us);
+            let mut entries = Entries {
+                operations,
+                occupied,
+                endpoint: at,
+                last: None,
+            };
+            let report = clients[at].poll_into(now_us, &mut entries);
             failed = report.failed.or(failed);
             let heard = report.accepted;
             #[cfg(test)]
@@ -840,5 +851,41 @@ fn summed(a: FetchReport, b: FetchReport) -> FetchReport {
         gets_per_datagram: each(a.gets_per_datagram, b.gets_per_datagram),
         first_send_us: a.first_send_us.saturating_add(b.first_send_us),
         first_sends: each(a.first_sends, b.first_sends),
+    }
+}
+
+struct Entries<'a> {
+    operations: &'a mut Records<Operation>,
+    occupied: &'a Occupied,
+    endpoint: usize,
+    last: Option<u32>,
+}
+
+impl Destinations for Entries<'_> {
+    #[inline(never)]
+    fn destination(
+        &mut self,
+        request: super::requests::RequestId,
+        offset: u64,
+        len: usize,
+    ) -> Option<&mut [u8]> {
+        let endpoint = self.endpoint;
+        let held = |operations: &mut Records<Operation>, at: u32| {
+            operations
+                .slot_mut(at)
+                .is_some_and(|(_, operation)| operation.gets(endpoint, request))
+        };
+        let at = match self.last.filter(|&at| held(self.operations, at)) {
+            Some(at) => at,
+            None => {
+                let mut walk = Walk::default();
+                let at = std::iter::from_fn(|| self.occupied.next(&mut walk))
+                    .find(|&at| held(self.operations, at))?;
+                self.last = Some(at);
+                at
+            }
+        };
+        let (_, operation) = self.operations.slot_mut(at)?;
+        operation.destination(endpoint, request, offset, len)
     }
 }

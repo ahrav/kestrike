@@ -25,7 +25,8 @@ use std::sync::Arc;
 use crate::storage::{CacheVersion, Crc32c, EngineBudget, EngineBudgetExceeded, SourceRange};
 
 use super::auth::{
-    Authenticated, EntropyError, KeyEntry, KeyError, KeyRing, TAG_LEN, nonce_from, os_entropy,
+    Authenticated, BodyTargets, EntropyError, KeyEntry, KeyError, KeyRing, TAG_LEN, nonce_from,
+    os_entropy,
 };
 use super::client_namespace::{ClientRequest, ClientRequests};
 use super::datagram::{
@@ -891,18 +892,24 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     /// After a waiting HELLO or CONFIRM, the poll selects its frames in this order: the GET, ACK and CANCEL frames of the requests in request-table slot order from a cursor, wrapping, then PUT control frames, then PUT DATA frames. The frames leave in that order, except that each GET frame after the poll's first GET moves up behind it, and the poll's GET frames leave as packed GETs: datagrams of up to [`MAX_PACKED_GETS`] GET frames cut from the poll's first GET frame, each frame with its own session sequence and tag. Every other frame leaves in a datagram of its own, so a poll with fewer than two GET frames sends each frame in a datagram of its own, in the order it selected them. A packed datagram needs an owner that accepts packed datagrams: every owner this client can open a session with accepts them, and an owner that does not drops the datagram whole as `Malformed`, with no reply.
     #[inline]
     pub fn poll(&mut self, now_us: u64) -> PollReport {
+        self.poll_into(now_us, &mut NoDestinations)
+    }
+
+    /// `poll_into` asks `sink` for writable payload ranges for the turn's GET fragments.
+    #[inline]
+    pub fn poll_into(&mut self, now_us: u64, sink: &mut impl Destinations) -> PollReport {
         let mut report = PollReport::default();
-        self.turn(now_us, &mut report);
+        self.turn(now_us, &mut report, sink);
         report
     }
 
     /// The turn [`poll`](Self::poll) describes, counted into `report`. `poll` is the `#[inline]` wrapper that builds the report, so in a caller that inlines it the report lives in the caller's frame and the turn fills it there.
-    fn turn(&mut self, now_us: u64, report: &mut PollReport) {
+    fn turn(&mut self, now_us: u64, report: &mut PollReport, sink: &mut impl Destinations) {
         let decided = self.fetch.decided();
         self.fetch.begin(now_us);
         self.refused_retry_us = None;
         self.fetch.expire(&mut self.requests, now_us);
-        self.receive_batch(now_us, report);
+        self.receive_batch(now_us, report, sink);
         report.withheld = self.withhold_unrouted();
         self.fetch.tick(&mut self.requests, now_us);
         self.upload
@@ -941,7 +948,12 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.withheld
     }
 
-    fn receive_batch(&mut self, now_us: u64, report: &mut PollReport) {
+    fn receive_batch(
+        &mut self,
+        now_us: u64,
+        report: &mut PollReport,
+        sink: &mut impl Destinations,
+    ) {
         let got = match self
             .transport
             .receive(self.receive, &mut self.scratch, &mut self.meta)
@@ -1015,17 +1027,22 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 report.dropped += 1;
                 continue;
             };
+            let aim = inbox.aim(&first);
             let partner = (at < got)
                 .then(|| scratch[at].take())
                 .flatten()
                 .map(|lease| (lease, meta[at]));
             let Some((other, other_meta)) = partner else {
-                let accepted = match inbox.alone(&first) {
-                    Some(frame) => {
+                let accepted = match inbox.alone(&first, lent(sink, aim)) {
+                    Some(frame) if !frame.copied() => {
                         let taken = inbox.dispatch(&frame, now_us);
                         inbox.finish(taken, frame.header(), lease, now_us)
                     }
-                    None => false,
+                    Some(frame) => {
+                        let taken = inbox.dispatch(&frame, now_us);
+                        inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
+                    }
+                    None => refused(aim, sink),
                 };
                 report.accepted += u32::from(accepted);
                 report.dropped += u32::from(!accepted);
@@ -1034,38 +1051,57 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             at += 1;
             let Some(second) = inbox.parsed(&other, other_meta) else {
                 report.dropped += 1;
-                let accepted = match inbox.alone(&first) {
-                    Some(frame) => {
+                let accepted = match inbox.alone(&first, lent(sink, aim)) {
+                    Some(frame) if !frame.copied() => {
                         let taken = inbox.dispatch(&frame, now_us);
                         inbox.finish(taken, frame.header(), lease, now_us)
                     }
-                    None => false,
+                    Some(frame) => {
+                        let taken = inbox.dispatch(&frame, now_us);
+                        inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
+                    }
+                    None => refused(aim, sink),
                 };
                 report.accepted += u32::from(accepted);
                 report.dropped += u32::from(!accepted);
                 continue;
             };
-            let (verified_first, verified_second) = inbox.ring.authenticate_pair(
+            let beside = inbox.aim(&second).filter(|beside| {
+                aim.is_none_or(|aim| (aim.request, aim.offset) != (beside.request, beside.offset))
+            });
+            let (verified_first, verified_second) = inbox.ring.authenticate_pair_into(
                 (&first, OWNER),
                 (&second, OWNER),
                 inbox.endpoint,
                 Direction::OwnerToClient,
+                &mut Lent {
+                    sink: &mut *sink,
+                    aims: [aim, beside],
+                },
             );
             let accepted = match verified_first {
-                Ok(frame) => {
+                Ok(frame) if !frame.copied() => {
                     let taken = inbox.dispatch(&frame, now_us);
                     inbox.finish(taken, frame.header(), lease, now_us)
                 }
-                Err(_) => false,
+                Ok(frame) => {
+                    let taken = inbox.dispatch(&frame, now_us);
+                    inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
+                }
+                Err(_) => refused(aim, sink),
             };
             report.accepted += u32::from(accepted);
             report.dropped += u32::from(!accepted);
             let accepted = match verified_second {
-                Ok(frame) => {
+                Ok(frame) if !frame.copied() => {
                     let taken = inbox.dispatch(&frame, now_us);
                     inbox.finish(taken, frame.header(), other, now_us)
                 }
-                Err(_) => false,
+                Ok(frame) => {
+                    let taken = inbox.dispatch(&frame, now_us);
+                    inbox.finish_copied(taken, frame.header(), other, (beside, sink), now_us)
+                }
+                Err(_) => refused(beside, sink),
             };
             report.accepted += u32::from(accepted);
             report.dropped += u32::from(!accepted);
@@ -1468,6 +1504,70 @@ impl<D> Client<'_, D> {
     }
 }
 
+/// A [`Destinations`] implementation supplies writable payload ranges for GET fragments to [`Client::poll_into`].
+pub trait Destinations {
+    /// `destination` returns `len` writable bytes at payload `offset` for GET `request`. Returning `None` keeps the fragment in its datagram.
+    fn destination(&mut self, request: RequestId, offset: u64, len: usize) -> Option<&mut [u8]>;
+}
+
+/// `NoDestinations` keeps every fragment in its datagram.
+pub struct NoDestinations;
+
+impl Destinations for NoDestinations {
+    #[inline(always)]
+    fn destination(&mut self, _request: RequestId, _offset: u64, _len: usize) -> Option<&mut [u8]> {
+        None
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Aim {
+    request: RequestId,
+    offset: u64,
+    len: usize,
+}
+
+struct Lent<'s, S> {
+    sink: &'s mut S,
+    aims: [Option<Aim>; 2],
+}
+
+impl<S: Destinations> BodyTargets for Lent<'_, S> {
+    #[inline(always)]
+    fn target(&mut self, at: usize) -> Option<&mut [u8]> {
+        lent(self.sink, self.aims[at])
+    }
+}
+
+#[inline(always)]
+fn lent(sink: &mut impl Destinations, aim: Option<Aim>) -> Option<&mut [u8]> {
+    match aim {
+        Some(aim) => range(sink, aim),
+        None => None,
+    }
+}
+
+#[inline(never)]
+fn range(sink: &mut impl Destinations, aim: Aim) -> Option<&mut [u8]> {
+    sink.destination(aim.request, aim.offset, aim.len)
+}
+
+#[cold]
+#[inline(never)]
+fn clear(aim: Option<Aim>, sink: &mut impl Destinations) {
+    if let Some(to) = lent(sink, aim) {
+        to.fill(0);
+    }
+}
+
+#[inline(always)]
+fn refused(aim: Option<Aim>, sink: &mut impl Destinations) -> bool {
+    if aim.is_some() {
+        clear(aim, sink);
+    }
+    false
+}
+
 /// The client's receive side for one batch: the parts of the endpoint a received datagram reaches.
 struct Inbox<'c, 'm> {
     endpoint: u32,
@@ -1509,10 +1609,33 @@ impl<'m> Inbox<'_, 'm> {
     }
 
     /// One parsed datagram authenticated alone; `None` for a frame that failed to authenticate. The caller dispatches and completes it as it does each frame of a verified pair, decoding the header `finish` takes from the authenticated frame at the call site.
-    fn alone<'f, 'b>(&self, frame: &'f Frame<'b>) -> Option<Authenticated<'f, 'b>> {
+    fn alone<'f, 'b>(
+        &self,
+        frame: &'f Frame<'b>,
+        to: Option<&mut [u8]>,
+    ) -> Option<Authenticated<'f, 'b>> {
         self.ring
-            .authenticate_with_crc(frame, OWNER, self.endpoint, Direction::OwnerToClient)
+            .authenticate_with_crc(frame, OWNER, self.endpoint, Direction::OwnerToClient, to)
             .ok()
+    }
+
+    #[inline(always)]
+    fn aim(&self, frame: &Frame<'_>) -> Option<Aim> {
+        if frame.kind() != Kind::Data || frame.raw_body().len() < super::data_hash::COPIES_FROM {
+            return None;
+        }
+        self.aimed(frame)
+    }
+
+    #[inline(never)]
+    fn aimed(&self, frame: &Frame<'_>) -> Option<Aim> {
+        let header = frame.header();
+        let (request, offset) = self.fetch.destined(self.requests, OWNER, &header)?;
+        Some(Aim {
+            request,
+            offset,
+            len: frame.raw_body().len(),
+        })
     }
 
     /// Completes a dispatched datagram, handing an admitted DATA frame's lease to the fetch core under its session, and returns whether the datagram was accepted.
@@ -1532,6 +1655,36 @@ impl<'m> Inbox<'_, 'm> {
                 true
             }
         }
+    }
+
+    #[inline(never)]
+    fn finish_copied(
+        &mut self,
+        taken: Taken,
+        header: Header,
+        lease: PacketLease<'m>,
+        (aim, sink): (Option<Aim>, &mut impl Destinations),
+        now_us: u64,
+    ) -> bool {
+        let (accepted, held) = match taken {
+            Taken::Dropped => (false, false),
+            Taken::Accepted => return true,
+            Taken::Data(session, wanted) => {
+                let held = self.fetch.hold_data(
+                    self.requests,
+                    session,
+                    &header,
+                    wanted,
+                    (lease, true),
+                    now_us,
+                );
+                (true, held)
+            }
+        };
+        if !held {
+            clear(aim, sink);
+        }
+        accepted
     }
 
     /// Whether the shard route admits a response on the active session, checked for each frame before the fetch or

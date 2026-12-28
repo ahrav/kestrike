@@ -361,6 +361,7 @@ pub struct FragmentLease<'p> {
     request: u64,
     manifest: Manifest,
     index: u32,
+    copied: bool,
 }
 
 impl FragmentLease<'_> {
@@ -384,6 +385,12 @@ impl FragmentLease<'_> {
     #[inline]
     pub fn manifest(&self) -> Manifest {
         self.manifest
+    }
+
+    /// `copied` reports whether the verification pass wrote the fragment bytes to the destination lent by the request holder.
+    #[inline]
+    pub fn copied(&self) -> bool {
+        self.copied
     }
 }
 
@@ -652,6 +659,7 @@ impl Fetch {
 struct Held<'p> {
     lease: PacketLease<'p>,
     manifest: Manifest,
+    copied: bool,
 }
 
 /// Counters over the core's life.
@@ -1098,6 +1106,29 @@ impl<'p> FetchCore<'p> {
         .then_some(Wanted { request: id.wire() })
     }
 
+    /// For a DATA `header` from `peer`, the returned pair identifies the GET request and the byte offset where the fragment payload belongs.
+    #[inline]
+    pub(super) fn destined(
+        &self,
+        requests: &ClientRequests<'_>,
+        peer: PeerId,
+        header: &Header,
+    ) -> Option<(RequestId, u64)> {
+        let id = requests.route(peer, header.request, Operation::Get)?;
+        let fetch = requests.fetch(id)?;
+        let manifest = manifest_of(header);
+        let window = self.config.window;
+        (fetch.wire == header.request
+            && fetch.peer == peer
+            && fetch.epoch == header.epoch
+            && fetch.key == header.key
+            && fetch.manifest == Some(manifest)
+            && fetch.fits(header, manifest)
+            && self.held[entries(id, window).start + fetch.entry_of(header.index, window)]
+                .is_none())
+        .then_some((id, u64::from(header.index) * u64::from(FRAGMENT_LEN)))
+    }
+
     /// The request a frame names and its state, if live under `session`, read without marking anything.
     fn routed<'r>(
         &self,
@@ -1121,6 +1152,19 @@ impl<'p> FetchCore<'p> {
         lease: PacketLease<'p>,
         now_us: u64,
     ) {
+        self.hold_data(requests, session, header, wanted, (lease, false), now_us);
+    }
+
+    /// `hold_data` performs [`data`](Self::data) and returns whether the core holds the fragment. When `copied` is true, the request's destination already contains the fragment bytes.
+    pub(super) fn hold_data(
+        &mut self,
+        requests: &mut ClientRequests<'p>,
+        session: Admitted,
+        header: &Header,
+        wanted: Option<Wanted>,
+        (lease, copied): (PacketLease<'p>, bool),
+        now_us: u64,
+    ) -> bool {
         self.check_pair(requests);
         let routed = match wanted {
             Some(Wanted { request }) => {
@@ -1135,7 +1179,7 @@ impl<'p> FetchCore<'p> {
         let Some((id, fetch)) = routed else {
             self.report.dropped += 1;
             requests.answer(session, header);
-            return;
+            return false;
         };
         #[cfg(test)]
         if fetch.outcome.is_none() {
@@ -1146,11 +1190,11 @@ impl<'p> FetchCore<'p> {
         if fetch.manifest.is_none() && fetch.fits(header, manifest) {
             if fetch.first_get_due() {
                 self.report.dropped += 1;
-                return;
+                return false;
             }
             if manifest.metadata_len > fetch.metadata_cap || manifest.body_len > fetch.body_cap {
                 self.finish(requests, id, Status::TooLarge, Decider::Cancel);
-                return;
+                return false;
             }
             fetch.manifest = Some(manifest);
             fetch.get_due = false;
@@ -1165,7 +1209,7 @@ impl<'p> FetchCore<'p> {
             Hold::Held
         } else if fetch.fits(header, manifest) {
             let at = entries(id, window).start + fetch.entry_of(header.index, window);
-            hold(&mut self.held[at], lease, manifest)
+            hold(&mut self.held[at], lease, manifest, copied)
         } else {
             Hold::Dropped
         };
@@ -1180,11 +1224,11 @@ impl<'p> FetchCore<'p> {
                 } else if fetch.outcome.is_some() && fetch.cancel_due.is_none() {
                     requests.answer(session, header);
                 }
-                return;
+                return false;
             }
             Hold::Pressure => {
                 self.report.data_pressure += 1;
-                return;
+                return false;
             }
         }
         if !bound_empty {
@@ -1246,6 +1290,7 @@ impl<'p> FetchCore<'p> {
         if let Some((left, receipt)) = left {
             requests.leave_received(left, receipt, now_us.saturating_add(GAP_WAIT_US));
         }
+        true
     }
 
     /// Takes an admitted COMPLETE: success once every fragment arrived under the bound manifest.
@@ -1392,6 +1437,7 @@ impl<'p> FetchCore<'p> {
             request: id.wire(),
             manifest: held.manifest,
             index,
+            copied: held.copied,
         })
     }
 
@@ -1921,7 +1967,12 @@ enum Hold {
 }
 
 /// Places `lease` in window `entry`, holding its box as data, when the entry is empty and the pool has a data box free.
-fn hold<'p>(entry: &mut Option<Held<'p>>, mut lease: PacketLease<'p>, manifest: Manifest) -> Hold {
+fn hold<'p>(
+    entry: &mut Option<Held<'p>>,
+    mut lease: PacketLease<'p>,
+    manifest: Manifest,
+    copied: bool,
+) -> Hold {
     if entry.is_some() {
         return Hold::Dropped;
     }
@@ -1929,7 +1980,11 @@ fn hold<'p>(entry: &mut Option<Held<'p>>, mut lease: PacketLease<'p>, manifest: 
         return Hold::Pressure;
     }
     // Replacing the empty entry and forgetting the returned `None` writes the fragment without running drop code.
-    let empty = entry.replace(Held { lease, manifest });
+    let empty = entry.replace(Held {
+        lease,
+        manifest,
+        copied,
+    });
     debug_assert!(empty.is_none());
     std::mem::forget(empty);
     Hold::Held
