@@ -684,16 +684,39 @@ mod pass {
 
     #[test]
     fn the_second_sends_of_a_pass_end_once_its_reads_have_taken_half_a_tick() {
-        let mut lost = BTreeSet::new();
-        let mut zone = listed(20, move |key, _| {
-            let disk = matches!(key, Key::Volume(volume) if volume.as_str().starts_with("vol-0d"));
-            (disk && lost.insert(*key)).then_some(Fault::Transport)
-        });
-        zone.sends.borrow_mut().took_us = S;
-        let [a, b, c, d] = zone.disks[..4] else {
+        let pass = |shards: bool| {
+            let mut lost = BTreeSet::new();
+            let mut zone = listed(20, move |key, _| {
+                let disk =
+                    matches!(key, Key::Volume(volume) if volume.as_str().starts_with("vol-0d"));
+                let shard = shards && matches!(key, Key::Shard(_));
+                ((disk || shard) && lost.insert(*key)).then_some(Fault::Transport)
+            });
+            zone.sends.borrow_mut().took_us = S;
+            let reads = zone.reads();
+            (reads, zone.zone.resent(), zone.disks.clone())
+        };
+        let (reads, resent, disks) = pass(false);
+        let [a, b, c, d, e, f] = disks[..6] else {
             panic!("twenty listed disks");
         };
-        assert_eq!(zone.reads(), [a, a, b, b, c, c, d]);
-        assert_eq!(zone.zone.resent(), 3);
+        assert_eq!(
+            reads,
+            [a, a, b, b, c, c, d, d, e, e, f],
+            "each send takes 1 s and the tick's seven other reads lose none: the pass's fifth second send brings \
+             the second sends to 5 s of a tick of 10 s, and the sixth disk is sent once"
+        );
+        assert_eq!(resent, 5);
+        let (reads, resent, _) = pass(true);
+        assert_eq!(
+            reads,
+            [a, a, b, b, c, c, d],
+            "the second sends of the tick's two shard records count in the same sum, so the pass's third second \
+             send brings it to 5 s; a pass with a sum of its own sends five"
+        );
+        assert_eq!(
+            resent, 5,
+            "two second sends of the shard records and three of the pass, in one count"
+        );
     }
 }

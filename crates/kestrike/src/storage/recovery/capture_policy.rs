@@ -237,6 +237,9 @@ impl CapturePolicy {
     pub fn slot_bound(&self) -> usize {
         self.config.slot_bound
     }
+    pub fn paced_unit_ns(&self) -> u64 {
+        self.config.paced_unit_ns
+    }
     pub fn run_units(&self) -> u32 {
         self.run_units
     }

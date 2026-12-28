@@ -2421,15 +2421,18 @@ fn a_walk_over_a_fixture_sleeps_behind_its_closing_pass_only_where_the_entry_is_
             let fixture = Fixture::new(4096);
             refuse(libc::SYS_clock_nanosleep, libc::EPERM);
             refuse(libc::SYS_nanosleep, libc::EPERM);
+            let planted = fixture.host.proc.join(PLANTED_ENTRY);
             assert_eq!(
-                fixture.host.opened(|_| true),
-                Some(Vec::new()),
-                "the walk over a fixture with no planted entry, whose sleep calls fail"
+                fixture.host.opened_through(|_| true, true),
+                Ok(Vec::new()),
+                "the walk over a fixture whose sleep calls fail; an entry at {} reads {}",
+                planted.display(),
+                planted.exists()
             );
             fixture.file(&format!("proc/{PLANTED_ENTRY}"), "");
             assert_eq!(
-                fixture.host.opened(|_| true),
-                None,
+                fixture.host.opened_through(|_| true, true),
+                Err(Unanswered::Unread),
                 "the same walk behind the planted entry"
             );
         },

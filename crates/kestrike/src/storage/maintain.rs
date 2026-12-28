@@ -342,6 +342,8 @@ pub struct DomainReport {
     pub used_units: u64,
     /// Object slots of the volume.
     pub slots: usize,
+    /// True when the volume's tables select eviction victims by place.
+    pub ordered: bool,
     /// The clean reserve `R`, which every claim leaves free.
     pub reserve_units: u64,
     /// Units above the clean reserve and the escrow of units promised to
@@ -393,9 +395,10 @@ impl DomainReport {
     /// When `policy_keeps_runs` returns true, `low_short` uses `placeable_units` as its free-unit baseline.
     fn policy_keeps_runs(&self) -> bool {
         let payload_units = self.used_units + self.free_units;
-        self.slots > PASS
-            && self.members as u64 * self.charge_units <= 8 * self.used_units
-            && self.free_units <= (2 * self.low_units).max(payload_units / 32)
+        self.ordered
+            || (self.slots > PASS
+                && self.members as u64 * self.charge_units <= 8 * self.used_units
+                && self.free_units <= (2 * self.low_units).max(payload_units / 32))
     }
 
     /// Both thresholds count units that in-flight evictions will return. The free-unit threshold treats units
@@ -1101,9 +1104,10 @@ impl<P: Platform> Storage<P> {
                     let clock = self.pool.insert_step.load(Ordering::Relaxed);
                     met_step.store(clock, Ordering::Relaxed);
                 }
-                let stands = read.kept_run != 0 && read.longest_run >= read.kept_run;
-                if stands || read.policy_keeps_runs() {
+                if read.kept_run != 0 && read.longest_run >= read.kept_run {
                     self.maintain.window().end();
+                } else if read.policy_keeps_runs() {
+                    self.maintain.window().leave();
                 }
                 let admit = read.admit();
                 report.domain = Some(read);
@@ -1331,6 +1335,7 @@ impl<P: Platform> Storage<P> {
             charge_units,
             used_units: payload_units - free_units,
             slots: self.pool.records().len(),
+            ordered: tables.places() != 0,
             reserve_units,
             claimable_units: super::reserve::claimable(free_units, reserve_units, escrow_units),
             escrow_units,

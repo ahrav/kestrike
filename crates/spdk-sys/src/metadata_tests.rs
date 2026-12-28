@@ -20,9 +20,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::vec::Vec;
 
 use crate::metadata::{
-    Answers, LinkPlan, SPDK_VERSION, answers, check_archive_members, check_doorbell_request,
-    check_ena_metrics_result, check_ena_queue_release, check_env_init_log, check_kept_controllers,
-    check_sigbus_chain, check_spdk_version, link_plan, modules_link_from,
+    Answers, ENA_PROBE_MARK, ENA_STATISTICS_MARK, LinkPlan, SPDK_VERSION, answers,
+    check_archive_members, check_doorbell_request, check_ena_metrics_result,
+    check_ena_queue_release, check_env_init_log, check_kept_controllers, check_sigbus_chain,
+    check_spdk_version, ena_marked, link_plan, modules_link_from,
 };
 
 /// libdpdk's static libs in the installed shape: the whole-archive scope,
@@ -618,6 +619,64 @@ fn an_environment_archive_that_names_err_print_errors_fp_is_refused() {
         check_env_init_log(archive, &std::format!("{env}{undefined}")),
         Err("/opt/spdk/lib/libspdk_env_dpdk.a defines no spdk_env_init".to_string())
     );
+}
+
+/// The listing of the ENA driver's archive is read as marked only where a record defines the
+/// mark asked for, for each of the patch set's two marks. The fixtures are lines of
+/// `nm --format=posix` over `librte_net_ena.a`: the three records of an install of an earlier
+/// patch set, whose reads are local symbols under the names the patched reads keep, and the
+/// record of the mark as an install built from this tree's patches lists it. A listing with the
+/// earlier records alone is unmarked, and so is one in which a member only refers to the mark,
+/// by a plain reference or by a weak one, as `nm` lists each for an object that names the symbol
+/// and defines none, one that defines a longer name that opens with the mark's, and one that
+/// defines the other mark alone. The fixtures spell each mark's name out, so a constant of
+/// another name reads its own fixture as unmarked. A reading that took any mention of the name,
+/// a weak reference among them, every archive, or either mark for the other, as marked fails
+/// here.
+#[test]
+fn an_ena_archive_is_marked_only_where_a_record_defines_the_mark_asked_for() {
+    const STATISTICS: &str = "ena_xstats_return_failed_command";
+    const PROBE: &str = "ena_probe_reset_before_free";
+    let member = |name: &str, records: &str| {
+        std::format!("/opt/spdk/lib/librte_net_ena.a[{name}]:\n{records}")
+    };
+    let reads = "ena_copy_customer_metrics t 4510 4d8\nena_xstats_get t 4be8 2e4\n\
+                 ena_xstats_get_by_id t 49e8 200\n";
+    let earlier = member("net_ena_ena_ethdev.c.o", reads);
+    for (mark, name, other) in [
+        (ENA_STATISTICS_MARK, STATISTICS, PROBE),
+        (ENA_PROBE_MARK, PROBE, STATISTICS),
+    ] {
+        let defining = |name: &str| {
+            member(
+                "net_ena_ena_ethdev.c.o",
+                &std::format!("{reads}{name} R 8e8 2\n"),
+            )
+        };
+        let marked = defining(name);
+        let referring = |kind: &str| {
+            member(
+                "net_ena_ena_rss.c.o",
+                &std::format!("{name} {kind}         \n"),
+            )
+        };
+        assert!(ena_marked(&marked, mark), "{marked}");
+        assert!(
+            ena_marked(&std::format!("{}{marked}", referring("U")), mark),
+            "a definition of {name} behind a reference"
+        );
+        for unmarked in [
+            String::new(),
+            earlier.clone(),
+            std::format!("{earlier}{}", referring("U")),
+            std::format!("{earlier}{}", referring("w")),
+            std::format!("{earlier}{}", referring("v")),
+            defining(&std::format!("{name}_of_old")),
+            defining(other),
+        ] {
+            assert!(!ena_marked(&unmarked, mark), "{name}: {unmarked}");
+        }
+    }
 }
 
 /// The fixtures use `nm --format=posix` output for `libspdk_env_dpdk.a`.
