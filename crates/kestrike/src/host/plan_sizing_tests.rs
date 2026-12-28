@@ -842,11 +842,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
         shaped.maintain, 1,
         "a turn's maintenance call is funded with the storage's least work, as on the other kinds"
     );
+    let marked = |object: u64| {
+        let config = configured(GIB, 1024, object, ENGINE_BYTES).unwrap();
+        let plan =
+            Plan::of(&config, CpuSet::empty(), Some(&entry)).expect("the object plans on nvme");
+        let marks = plan.storage.volume().maintenance;
+        marks.expect("the plan's watermarks").low_units
+    };
+    assert_eq!(marked(253_888), nvme.2);
+    assert!(
+        marked(4096) < nvme.2,
+        "a smaller largest object lowers the mark"
+    );
     page.states(&format!(
-        "Its low-unit mark is {} units where the mark of an owner of {} puts is {}",
+        "Its low-unit mark is {} units where the mark of an owner of {} puts is {}, both under an \
+         `object_bytes` of {}. The mark falls with `object_bytes`",
         grouped(nvme.2),
         ebs.0.0,
-        grouped(ebs.2)
+        grouped(ebs.2),
+        grouped(253_888)
     ));
     let lowered = |queue: u32| {
         let driver = crate::storage::DriverGrant {
@@ -1500,9 +1514,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let most = u64::from(sized(volumes[0].0, keys[0], 4096).layout.entries);
     let ((small, few), (large, many)) = (read(131_072), read(most));
     assert_eq!((few, many), (51, 700));
+    assert!(
+        Sizing::of(volumes[0].0, keys[0] + 1, 4096, 2 * ENGINE_BYTES).is_ok(),
+        "a larger engine budget admits a key more"
+    );
     page.states(&format!(
         "so a checkpoint of 131,072 objects is {} bytes in {few} commands, and one of {} objects, the most \
-         a plan admits, is {} bytes in {many} commands.",
+         that the first table plans for, is {} bytes in {many} commands. A larger `engine_bytes` admits more",
         grouped(small),
         grouped(most),
         grouped(large)
