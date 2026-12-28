@@ -3788,21 +3788,6 @@ on that level under "Tooling" in `docs/DECISIONS.md` gives the cold builds taken
 a host of 16 CPUs. The lanes `preflight`, `fuzz` and `fuzz-smoke`
 started no tool before these reads, so each pays the build in such a checkout.
 
-The tool `lane-probe` runs `COMMAND` with its standard output at the null device, copies its standard
-error to its own as it arrives, and exits 0 where the command exited with `STATUS` and the first line of
-its standard error that starts with `PREFIX` is `LINE`, whole and by its bytes; an empty `PREFIX` takes
-the first line, and a last line with no line feed counts where it holds a byte. With the word `pair`
-ahead of `STATUS`, `LINE` is that line's opening, by its bytes, and behind it the line holds, to its end,
-a pair of digests, `{"install":H,"commit":H}` with no space, each `H` 64 lowercase hexadecimal digits in
-double quotes or `null` in the first one's place; the tool holds the pair to that form and to no digest's
-value. It reads that line from the command's pipe and from no file. Every other ending exits 1 with one
-line that names each fault, 120 where that line cannot be written, and 2 with the usage for words it
-cannot read. It starts `COMMAND` with its own environment, unchanged, through the standard library's own
-start, so a `COMMAND` named without a `/` is searched along the tool's `PATH`; the list of
-`crates/kestrike-tools/tests/git_starts.rs` holds that start among those of its kind. It sets no limit:
-its caller runs it under one, and a process that holds the command's standard error open behind the
-command's exit holds the tool until that limit.
-
 ### Fuzz credit and the scan summaries
 
 `fuzz-credit control LOG CODE` judges the fuzz lane's wrong-byte control: it exits 0 where `CODE`, read
