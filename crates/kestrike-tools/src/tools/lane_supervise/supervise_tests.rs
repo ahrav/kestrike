@@ -3366,7 +3366,10 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
             while !go.exists() && began.elapsed() < STALL {
                 thread::sleep(Duration::from_millis(1));
             }
-            File::create_new(path)
+            let file = File::create_new(path)?;
+            file.lock()?;
+            File::create_new(path.with_extension("held"))?;
+            Ok(file)
         },
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
@@ -3396,8 +3399,14 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     assert!(!prepared.get(), "the run prepared a launch");
     File::create_new(end.with_extension("go")).expect("the late create goes on");
     let landing = Instant::now();
-    while !end.exists() {
+    while !end.with_extension("held").exists() {
         assert!(landing.elapsed() < PROMPT, "the late create made no file");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let made = File::open(&end).expect("the end file of the late create opens");
+    while made.try_lock_shared().is_err() {
+        let waited = landing.elapsed();
+        assert!(waited < PROMPT, "the late create's thread holds its file");
         thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(end_text(&end), "", "the end file of the late create");

@@ -246,6 +246,68 @@ pub enum Alarm {
     Namespace,
 }
 
+/// The client retries [`ReadFailure::Lost`] once when `left > 0` and `took_us < bound_us`.
+pub(crate) struct Resends<'a> {
+    left: u32,
+    took_us: u64,
+    bound_us: u64,
+    tick_us: u64,
+    /// The caller supplies clock readings in microseconds.
+    clock: Option<&'a mut dyn FnMut() -> Option<u64>>,
+}
+
+impl<'a> Resends<'a> {
+    pub(crate) fn none() -> Self {
+        Self {
+            left: 0,
+            took_us: 0,
+            bound_us: 0,
+            tick_us: 0,
+            clock: None,
+        }
+    }
+
+    pub(crate) fn timed(
+        left: u32,
+        (took_us, tick_us): (u64, u64),
+        clock: &'a mut dyn FnMut() -> Option<u64>,
+    ) -> Self {
+        Self {
+            left,
+            took_us,
+            bound_us: tick_us / 2,
+            tick_us,
+            clock: Some(clock),
+        }
+    }
+
+    pub(crate) fn left(&self) -> u32 {
+        self.left
+    }
+
+    pub(crate) fn took_us(&self) -> u64 {
+        self.took_us
+    }
+
+    /// `sends` holds the clock's readings at the start and at the end of the first send. When `sends` is `Some` and
+    /// the first send ended before `tick_us`, `take` requires a retry of the first send's duration to finish before
+    /// `tick_us`, measured from the first send's end. A first send that ended at or after `tick_us`, and `None`,
+    /// satisfy this timing check automatically.
+    fn take(&mut self, sends: Option<(u64, u64)>) -> bool {
+        let fits = sends.is_none_or(|(first_us, second_us)| {
+            let first_took_us = second_us.saturating_sub(first_us);
+            second_us >= self.tick_us || second_us.saturating_add(first_took_us) < self.tick_us
+        });
+        let left = self.left.checked_sub(1);
+        let left = left.filter(|_| fits && self.took_us < self.bound_us);
+        left.map(|left| self.left = left).is_some()
+    }
+
+    fn now_us(&mut self) -> Option<u64> {
+        self.clock.as_mut().and_then(|clock| clock())
+    }
+}
+
 /// A record value at a version: one the client read, or one its own acknowledged create or exact-version write
 /// committed.
 /// Only the client makes one, so every exact-version write the client issues conditions on a value it knows was
@@ -931,8 +993,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(read)
     }
 
-    /// Reads `key` as [`Client::read`] does. If the first send returns [`ReadFailure::Lost`] and `*resends > 0`,
-    /// the client decrements `*resends` and sends the read once more (RESEND).
+    /// Reads `key` as [`Client::read`] does and retries [`ReadFailure::Lost`] once when `resends` permits.
     ///
     /// # Errors
     ///
@@ -940,7 +1001,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub(crate) fn read_resent<R: Tracked>(
         &mut self,
         key: Key,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<Read<R>, StoreError> {
         let read = self.fetch(key, R::decoded, resends);
         self.settle_one(read)
@@ -994,10 +1055,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// client withdraws and replaces every `Ok` result whose key is among the raised keys with [`StoreError::Log`],
     /// including a read of a repeated key that raised nothing itself.
     pub fn read_all<R: Tracked>(&mut self, keys: &[Key]) -> Vec<Result<Read<R>, StoreError>> {
-        self.read_until(keys, |_| false)
+        self.read_until(keys, usize::MAX, |_| false)
     }
 
-    /// `read_until` reads `keys` and shows each result to `refuses` in key order, ahead of the log write. The first
+    /// `read_until` reads records of at most `bytes` bytes by key and passes each result to `refuses` in key order
+    /// before the log write. The first
     /// result for which `refuses` answers `true` ends the reads. One log write then makes every mark raised by
     /// those reads durable, including the refused result's mark,
     /// and none is made where they raised no mark; the results of the keys read return after it, in key order, the
@@ -1015,15 +1077,17 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub(in crate::storage) fn read_until<R: Tracked>(
         &mut self,
         keys: &[Key],
+        bytes: usize,
         mut refuses: impl FnMut(Result<&R, StoreError>) -> bool,
     ) -> Vec<Result<Read<R>, StoreError>> {
         let results = self.batch(|client| {
             let mut results = Vec::with_capacity(keys.len());
             let mut ended = false;
             let mut rest = keys;
+            let width = client.width(bytes);
             while !rest.is_empty() {
                 // The loop judges each read of a key before it issues another read of that key.
-                let most = rest.len().min(AT_ONCE);
+                let most = rest.len().min(width);
                 let repeat = (1..most).find(|&at| rest[..at].contains(&rest[at]));
                 let (group, later) = rest.split_at(repeat.unwrap_or(most));
                 rest = later;
@@ -1065,14 +1129,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         key: Key,
         memo: &Option<Census>,
     ) -> Result<Read<Census>, StoreError> {
-        self.read_census_resent(key, memo, &mut 0)
+        self.read_census_resent(key, memo, &mut Resends::none())
     }
 
     pub(crate) fn read_census_resent(
         &mut self,
         key: Key,
         memo: &Option<Census>,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<Read<Census>, StoreError> {
         let read = self.fetch(key, |bytes| Census::decode_like(bytes, memo), resends);
         self.settle_one(read)
@@ -1088,7 +1152,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// The errors of [`Client::read`].
     pub fn read_volume(&mut self, volume: VolumeId) -> Result<Read<VolumeRecord>, StoreError> {
         let mut memo = std::mem::take(&mut self.volumes);
-        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes), &mut 0);
+        let none = &mut Resends::none();
+        let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes), none);
         self.volumes = memo;
         self.settle_one(read)
     }
@@ -1148,7 +1213,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     fn read_one<R: Tracked>(&mut self, key: Key) -> Result<(Read<R>, bool), StoreError> {
-        self.fetch(key, R::decoded, &mut 0)
+        self.fetch(key, R::decoded, &mut Resends::none())
     }
 
     /// Reads `key` as [`Client::read`] does, decoding the store's bytes with `decode`, and returns the read and
@@ -1157,7 +1222,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         key: Key,
         decode: impl FnOnce(Vec<u8>) -> Result<R, CodecError>,
-        resends: &mut u32,
+        resends: &mut Resends<'_>,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
         let read = self.sent(&key, resends);
@@ -1281,7 +1346,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// checked as a read checks it, an absent page regresses under any mark, and a page that does not decode
     /// regresses at or below the mark's version, since every mark was raised over bytes that decoded.
     fn unwritten(&mut self, key: Key) -> Result<bool, StoreError> {
-        let held = self.read_store(&key, &mut 0)?;
+        let held = self.read_store(&key, &mut Resends::none())?;
         let Some(Item { version, value }) = held else {
             self.mark
                 .absent(key)
@@ -1320,9 +1385,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(written)
     }
 
-    /// The client checks each `(read, next)` pair as [`Client::replace`] does, submits the writes that pass in one
-    /// [`Store::write_all`] call and judges the outcomes in order. One log write after the call makes every mark
-    /// the acknowledged writes raised durable; the results return after that write completes.
+    /// The client checks each `(read, next)` pair as [`Client::replace`] does, submits the writes that pass in groups
+    /// of at most `Client::width` distinct keys, one [`Store::write_all`] call each, and judges the outcomes in order. One
+    /// log write after the last call makes every mark the acknowledged writes raised durable; the results return
+    /// after that write completes.
     /// A pair checked after a withdrawal returns [`StoreError::Withdrawn`] at the client. Once a result withdraws
     /// the client, the client reports [`StoreError::Unknown`] for each later commit or unknown outcome.
     /// A step that unwinds, the iteration of `writes` included, withdraws the client before the unwind leaves the
@@ -1338,7 +1404,16 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<Read<R>, StoreError>> {
-        let results = self.batch(|client| client.exact_all(writes));
+        self.replace_within(usize::MAX, writes)
+    }
+
+    /// `replace_within` sizes store calls for records of at most `bytes` bytes.
+    pub(in crate::storage) fn replace_within<'r, R: Tracked + 'r>(
+        &mut self,
+        bytes: usize,
+        writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let results = self.batch(|client| client.exact_all(bytes, writes));
         self.settle(results)
     }
 
@@ -1346,13 +1421,15 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// the settle step.
     fn exact_all<'r, R: Tracked + 'r>(
         &mut self,
+        bytes: usize,
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<(Read<R>, bool), StoreError>> {
         let mut writes = writes.into_iter().peekable();
         let mut results = Vec::with_capacity(writes.size_hint().0);
+        let width = self.width(bytes);
         let (mut issued, mut passed) = (Vec::with_capacity(AT_ONCE), Vec::with_capacity(AT_ONCE));
         loop {
-            while issued.len() < AT_ONCE
+            while issued.len() < width
                 && let Some((read, mut next)) =
                     writes.next_if(|(read, _)| !issued.iter().any(|(key, _)| *key == read.key))
             {
@@ -1415,7 +1492,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the checks of
     /// `next`'s namespace and of `read`'s store instance (NAMESPACE) and [`Tracked::lend`], and leaves raised marks
-    /// in memory for the settle step to persist. Every exact-version write goes through it, so no writer conditions
+    /// in memory for the settle step to persist. Every exact-version write goes through it or through
+    /// [`Client::exact_all`], which makes the same checks, so no writer conditions
     /// a write to this client's store on a read of another store instance. The read's check refuses what the
     /// value's check passes: a value that names no namespace, and one of a store whose namespace is one value for
     /// many instances.
@@ -1728,6 +1806,13 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             .ok_or(StoreError::Withdrawn)
     }
 
+    /// Each [`Store::read_all`] or [`Store::write_all`] call for records of at most `bytes` bytes handles at most
+    /// `width(bytes)` records.
+    fn width(&self, bytes: usize) -> usize {
+        let within = self.store.call_bytes() / bytes.max(1);
+        self.store.at_once().min(within).max(AT_ONCE)
+    }
+
     /// Withdraws the client when `value` names another store instance than the store's (NAMESPACE).
     fn namespaced<R: Tracked>(&mut self, value: &R) -> Result<(), StoreError> {
         if value
@@ -1751,19 +1836,34 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Reads `key` from the store for every client read; a store read error counts as unavailable under the key's
     /// record class. `resends` is the caller's count of second sends (RESEND).
-    fn read_store(&mut self, key: &Key, resends: &mut u32) -> Result<Option<Item>, StoreError> {
+    fn read_store(
+        &mut self,
+        key: &Key,
+        resends: &mut Resends<'_>,
+    ) -> Result<Option<Item>, StoreError> {
         let read = self.sent(key, resends);
         self.available(key, read)
     }
 
-    fn sent(&mut self, key: &Key, resends: &mut u32) -> Result<Option<Item>, Unavailable> {
+    fn sent(&mut self, key: &Key, resends: &mut Resends<'_>) -> Result<Option<Item>, Unavailable> {
+        let first_us = resends.now_us();
         let mut read = self.store.read_cause(key);
-        if read == Err(ReadFailure::Lost)
-            && let Some(left) = resends.checked_sub(1)
-        {
-            *resends = left;
+        if read != Err(ReadFailure::Lost) {
+            return read.map_err(|_| Unavailable);
+        }
+        let second_us = resends.now_us();
+        if resends.take(first_us.zip(second_us)) {
             self.tally.add(key, Tallied::Unavailable);
             read = self.store.read_cause(key);
+            // A read lost at both sends adds the time of both to `took_us`; any other second send adds its own.
+            let from_us = match read {
+                Err(ReadFailure::Lost) => first_us,
+                _ => second_us,
+            };
+            if let Some((from_us, after_us)) = from_us.zip(resends.now_us()) {
+                let took_us = after_us.saturating_sub(from_us);
+                resends.took_us = resends.took_us.saturating_add(took_us);
+            }
         }
         read.map_err(|_| Unavailable)
     }

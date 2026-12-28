@@ -75,7 +75,7 @@ pub(in crate::storage::volume) const SUFFIX_LIMITS: SuffixLimits = SuffixLimits 
 
 /// A cold tenure of the predecessor's session over fresh media whose suffix never opened, attached under an
 /// authority that carries [`layout`], which the attach binds.
-pub(in crate::storage::volume) fn cold<'s, 'a>(
+pub(crate) fn cold<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
 ) -> Device<'s, 'a> {
@@ -781,7 +781,7 @@ fn tenure_on(
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     if STATES_PAIR.get() {
         cut.key(storage.index_key_pair().expect("an indexed storage"));
     }

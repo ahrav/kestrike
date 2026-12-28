@@ -18,9 +18,12 @@
 //!   judged plan alone, by one call (`Plan::dataplane`), and the endpoint's caps by no other road than
 //!   `Plan::owner`.
 //! - BUDGETS-HELD: the start checks the host's available memory after planning and before initializing the
-//!   storage, its first budgeted allocation. A failed reading, or a reading below `plan::budgets`, ends the
+//!   storage, its first budgeted allocation. A failed reading, or a reading below `Plan::budgets`, ends the
 //!   run with `End::Failed` before storage initialization. For a low reading, the diagnostic reports the
-//!   available and required byte counts. The check covers this owner alone.
+//!   available and required byte counts. That check covers this owner alone. The start then enters
+//!   `Plan::budgets` under its configuration's path in the host's table of owner budgets
+//!   (`OwnerBudgets::enter`) and keeps the entry until the run returns. A refused entry ends the run with
+//!   `End::Failed`.
 //! - NAMESPACE-BEFORE-STORAGE: After accepting the plan, the run checks the host time namespace before calling
 //!   `plan.storage`. On refusal, the run ends with `End::Failed` and the line
 //!   `the time namespace is refused: {refused}`.
@@ -37,8 +40,9 @@
 //! - MARK-BEFORE-MEMORY: the start takes the state directory's owner lock first and reads the mark of the
 //!   boot under it (`OwnerLock::admit_boot`), ahead of the bring-up, which takes the first memory of the
 //!   dataplane, its arena's hugepages, and whose environment stage is the first step that sets a
-//!   function's bus mastering. A mark the admission refuses ends the run with its own status, with no
-//!   memory of the dataplane taken, no environment started and no claim of the device. The plan's storage
+//!   function's bus mastering. A mark the admission refuses, or a state directory it cannot list for one,
+//!   ends the run with its own status, with no memory of the dataplane taken, no environment started and no
+//!   claim of the device. The plan's storage
 //!   stands initialized, mapped and populated, ahead of the lock, since the endpoint's caps are judged
 //!   over it ahead of the lock: it is the engine's memory, which no device is given, and a refused start
 //!   has paid for its initialization. Where the plan's DMA policy admits a host without an IOMMU, the start
@@ -71,17 +75,21 @@
 //!   where standard error still takes a line, and by its status, but for the three ends that keep their
 //!   own (`lines::written`).
 
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::fmt::{self, Display};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::RawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{BootMarkRefusal, FreshRecords, Host, Metadata, OwnerLock};
+use kestrike::bind::{
+    BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NvmeBinding,
+    OwnerBudgets, OwnerLock, mappings_path,
+};
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::identity::Key;
@@ -96,7 +104,7 @@ use kestrike::host::link::Incarnation;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
-use kestrike::native::{Ended, bring_up};
+use kestrike::native::{Ended, MarkKeeper, bring_up};
 use kestrike::net::OwnerConfig;
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
@@ -204,8 +212,13 @@ pub(crate) struct Start<'a> {
     pub(crate) metadata: &'a dyn Metadata,
     /// The recovery CPUs and the owner's CPU they leave out (ONE-CPU), or the words of a sample that failed.
     pub(crate) cpus: &'a dyn Fn() -> Result<(CpuSet, u32), String>,
+    /// `mapped` reads the NVMe binding from the mappings file under `config.state`.
+    pub(crate) mapped: &'a dyn Fn(&Config) -> Result<NvmeBinding, String>,
     /// `memory` returns the host's available memory in bytes or an error message (BUDGETS-HELD).
     pub(crate) memory: &'a dyn Fn() -> Result<u64, String>,
+    /// `entered` records the owner's byte budget under its configuration path in the host's table of owner
+    /// budgets, or returns the refusal message.
+    pub(crate) entered: &'a dyn Fn(&Path, u64) -> Result<(), String>,
     pub(crate) err: &'a mut dyn Write,
     pub(crate) lines: &'a dyn Fn() -> io::Result<Lines>,
 }
@@ -226,7 +239,10 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     }
     quiet_panics();
     let host = Host::system();
-    let run = || on(&host, words, &mut io::stderr(), &Lines::standard);
+    let run = || {
+        let locks = Path::new(DEVICE_LOCKS);
+        on(&host, locks, words, &mut io::stderr(), &Lines::standard)
+    };
     match catch_unwind(AssertUnwindSafe(run)) {
         Ok(status) => Some(status),
         Err(unwound) => {
@@ -263,20 +279,35 @@ pub(crate) fn permits_format(content: Content) -> Result<(), String> {
 /// would then remove a mark it is to refuse over.
 pub(crate) fn on(
     host: &Host,
+    locks: &Path,
     words: &[OsString],
     err: &mut dyn Write,
     lines: &dyn Fn() -> io::Result<Lines>,
 ) -> u8 {
+    let entry = OnceCell::new();
     let start = Start {
         host,
         identity: &|| host.shown_instance_and_boot(),
         metadata: &crate::lab::Service,
         cpus: &plan::recovery_cpus,
+        mapped: &|config| mapped(&config.state),
         memory: &|| host.available_memory().map_err(|error| error.to_string()),
+        entered: &|owner, budgets| match OwnerBudgets::enter(host, locks, owner, budgets) {
+            Ok(made) => entry
+                .set(made)
+                .map_err(|_| "the run holds an entry of the host's table".to_owned()),
+            Err(refused) => Err(refused.to_string()),
+        },
         err,
         lines,
     };
     start.run(words)
+}
+
+pub(crate) fn mapped(state: &Path) -> Result<NvmeBinding, String> {
+    let mappings = Mappings::read(&mappings_path(state));
+    let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    (mappings.nvme).ok_or_else(|| "the mappings record no volume".to_owned())
 }
 
 /// `Unheld` identifies why an owner fails the startup memory check (BUDGETS-HELD).
@@ -304,8 +335,7 @@ impl Display for Unheld {
 }
 
 /// `held` checks the host's available memory against the budgets of a single owner (BUDGETS-HELD).
-pub(crate) fn held(reading: Result<u64, String>) -> Result<(), Unheld> {
-    let budgets = plan::budgets();
+pub(crate) fn held(reading: Result<u64, String>, budgets: u64) -> Result<(), Unheld> {
     match reading {
         Err(failed) => Err(Unheld::Unread(failed)),
         Ok(available) if available < budgets => Err(Unheld::Short { available, budgets }),
@@ -418,6 +448,8 @@ struct Planned<'p> {
     config: &'p Config,
     keys: &'p PrincipalKeys,
     plan: &'p Plan,
+    /// Startup proceeds only if the binding read under the owner lock matches the binding used to build `plan`.
+    mapped: &'p NvmeBinding,
     storage: &'p Storage<LinuxPlatform>,
     /// The endpoint's caps, which the plan gave over `storage`.
     caps: OwnerConfig,
@@ -435,6 +467,28 @@ impl Start<'_> {
     fn ended(&mut self, end: End, line: impl Display) -> u8 {
         let _ = writeln!(self.err, "kestrike-owner: run: {line}");
         end.status()
+    }
+
+    /// Returns the mapped NVMe binding together with the plan built for that binding.
+    pub(crate) fn plan(
+        &mut self,
+        config: &Config,
+        recovery: CpuSet,
+    ) -> Result<(NvmeBinding, Plan), u8> {
+        let mapped = match (self.mapped)(config) {
+            Ok(entry) => entry,
+            Err(failed) => return Err(self.ended(End::Failed, failed)),
+        };
+        match Plan::starting(config, recovery, Some(&mapped)) {
+            Ok(plan) => Ok((mapped, plan)),
+            Err(refused) => {
+                let line = format!(
+                    "the configuration is refused for the mapped {} device {}: {refused}",
+                    mapped.kind, mapped.bdf
+                );
+                Err(self.ended(End::Refused, line))
+            }
+        }
     }
 
     /// Runs the command line `words` to the run's status (REFUSE-BEFORE-ACCESS, DRAINED).
@@ -470,20 +524,20 @@ impl Start<'_> {
             Ok(sampled) => sampled,
             Err(failed) => return self.ended(End::Failed, failed),
         };
-        let plan = match Plan::of(&config, cpus.0, None) {
-            Ok(plan) => plan,
-            Err(refused) => {
-                let line = format!("the configuration is refused: {refused}");
-                return self.ended(End::Refused, line);
-            }
+        let (mapped, plan) = match self.plan(&config, cpus.0) {
+            Ok(planned) => planned,
+            Err(status) => return status,
         };
         if let Err(refused) = time_namespace::check(&Source::host()) {
             let line = format!("the time namespace is refused: {refused}");
             return self.ended(End::Failed, line);
         }
         // BUDGETS-HELD: storage initialization makes the first budgeted allocation.
-        if let Err(unheld) = held((self.memory)()) {
+        if let Err(unheld) = held((self.memory)(), plan.budgets()) {
             return self.ended(End::Failed, unheld);
+        }
+        if let Err(refused) = (self.entered)(words.config.as_path(), plan.budgets()) {
+            return self.ended(End::Failed, refused);
         }
         let storage = match plan.storage(LinuxPlatform) {
             Ok(storage) => storage,
@@ -513,6 +567,7 @@ impl Start<'_> {
             config: &config,
             keys: &keys,
             plan: &plan,
+            mapped: &mapped,
             storage: &storage,
             caps,
             cpus,
@@ -538,6 +593,7 @@ impl Start<'_> {
             config,
             keys,
             plan,
+            mapped,
             storage,
             caps,
             cpus: (cpus, owner),
@@ -591,6 +647,13 @@ impl Start<'_> {
             let Some(nvme) = mappings.nvme.clone() else {
                 return short("the mappings record no volume".to_owned());
             };
+            if nvme != *mapped {
+                return short(format!(
+                    "the mappings record another device entry under the owner lock than the plan was made \
+                     on: {} of kind {} against {} of kind {}",
+                    nvme.bdf, nvme.kind, mapped.bdf, mapped.kind
+                ));
+            }
             // The assignment verifies under the host key of the locked state directory, and its admission
             // holds it to the running host's instance and to the mappings' volume: the qualification is of
             // that assignment.
@@ -635,7 +698,7 @@ impl Start<'_> {
                 key: Key::attachment(assignment.fields().incarnation),
             };
             let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
-            let mut budget = EngineBudget::new(plan::BUDGET);
+            let mut budget = EngineBudget::new(plan.allowance());
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {
@@ -662,7 +725,7 @@ impl Start<'_> {
                     bring_up(
                         &dataplane,
                         &mappings,
-                        lock,
+                        MarkKeeper::Caller(lock),
                         Arc::new(Parked),
                         &lines.err,
                         LinuxPlatform,

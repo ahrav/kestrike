@@ -105,10 +105,10 @@ fn only_a_retain_sets_visited() {
 }
 
 /// No production code outside the word module names the visited bit
-/// except eviction's selection, which reads it and clears it, and the
-/// extent's return, which clears it with every flag; the retain sets it
-/// through the word's transition. Any new line that names it fails here
-/// and must be judged.
+/// except eviction's selection, which reads it and clears it and on an
+/// ordered volume masks it from each visit, and the extent's return, which
+/// clears it with every flag; the retain sets it through the word's
+/// transition. Any new line that names it fails here and must be judged.
 #[test]
 fn only_eviction_and_the_return_name_the_visited_bit() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/storage");
@@ -147,8 +147,9 @@ fn only_eviction_and_the_return_name_the_visited_bit() {
             "evict.rs: 1 if current & VISITED != 0 => Visit::Clear,",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == SlotState::Resident.bits()",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == set",
-            "evict.rs: if candidate(current & !VISITED) && visits >= 2 && tables.queue().members_len() >= 2 {",
+            "evict.rs: if current & VISITED != 0 && candidate(current & !VISITED) && visits >= 2 && others {",
             "evict.rs: if current & VISITED != 0 {",
+            "evict.rs: if ordered { !VISITED } else { u64::MAX }",
             "evict.rs: let set = SlotState::Resident.bits() | VISITED;",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",

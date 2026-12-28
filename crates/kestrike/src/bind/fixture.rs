@@ -1537,14 +1537,6 @@ pub(super) fn lock_requests(locks: &Path) -> Vec<(String, bool)> {
     requests.collect()
 }
 
-/// `None` for every path. A ring reading opens each record itself, as
-/// [`Host::regular`] opens a file, which refuses a FIFO at the record's
-/// path.
-#[cfg(test)]
-pub(super) fn piped_record(_record: &Path) -> Option<io::Result<File>> {
-    None
-}
-
 /// Holds one read end of each FIFO that appears at `fifos` until
 /// `finished` answers true, so a writer that opens one of them after the
 /// check has ended, or makes it again, still opens. A path that names no
@@ -1596,14 +1588,6 @@ pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &'static s
     }
     entry.line()
 }
-
-/// The fixture ENI's address line as `ip -4 -o addr show dev ens6` prints it.
-#[cfg(test)]
-pub(super) const ENS6_ADDRESS: &str = "3: ens6    inet 10.0.1.5/24 metric 1003 brd 10.0.1.255 scope global dynamic ens6\\       valid_lft 3000sec preferred_lft 3000sec\n";
-
-/// The fixture ENI's link line as `ip -o link show dev ens6` prints it.
-#[cfg(test)]
-pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 9001 qdisc mq state UP mode DEFAULT group default qlen 1000\\    link/ether 0a:11:22:33:44:55 brd ff:ff:ff:ff:ff:ff\n";
 
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
@@ -1782,10 +1766,6 @@ impl FakeKernel {
                 Some(fake_links::VERSION_LINE.to_owned()),
             ),
             (
-                "ip -4 -o addr show dev ens6".to_owned(),
-                Some(ENS6_ADDRESS.to_owned()),
-            ),
-            (
                 "ip -4 -o route show table all dev ens6".to_owned(),
                 Some("10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003\n".to_owned()),
             ),
@@ -1803,24 +1783,18 @@ impl FakeKernel {
                 Some(LOOPBACK6_LOCAL.to_owned()),
             ),
             (
-                "ip -4 -o link show dev ens6".to_owned(),
-                Some(ENS6_LINK.to_owned()),
+                fake_links::address_listing("ens6"),
+                Some(fake_links::addressed(
+                    &fake_links::ens6(),
+                    &[fake_links::ens6_address()],
+                )),
             ),
             (
-                "ip -4 -o link show dev ens7".to_owned(),
-                Some(ENS6_LINK.replace("3: ens6", "4: ens7")),
-            ),
-            (
-                "ip -6 -o link show dev ens6".to_owned(),
-                Some(ENS6_LINK.to_owned()),
-            ),
-            (
-                "ip -6 -o link show dev ens7".to_owned(),
-                Some(ENS6_LINK.replace("3: ens6", "4: ens7")),
-            ),
-            (
-                "ip -4 -o addr show dev ens7".to_owned(),
-                Some("4: ens7    inet 10.0.1.7/24 brd 10.0.1.255 scope global ens7\n".to_owned()),
+                fake_links::address_listing("ens7"),
+                Some(fake_links::addressed(
+                    &fake_links::Link::ether(4, "ens7", ENI_MAC),
+                    &[fake_links::Address::inet("10.0.1.7", 24, "ens7").broadcast("10.0.1.255")],
+                )),
             ),
             // The rules a host holds until one is added or deleted.
             (
@@ -2791,4 +2765,4 @@ pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnM
 
 #[cfg(test)]
 #[path = "fixture_base_tests.rs"]
-mod base_tests;
+pub(super) mod base_tests;

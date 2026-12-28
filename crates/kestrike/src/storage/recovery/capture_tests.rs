@@ -159,6 +159,25 @@ pub(crate) fn pass_standing<R>(
         }
     }
 }
+/// `during` sees the capture before the walk begins. The side list has room for all `members` one-extent members and contains the first `removed`.
+pub(crate) fn pass_removed<R>(
+    members: u8,
+    removed: u8,
+    during: impl FnOnce(&Storage<TestPlatform>, u32) -> R,
+) -> R {
+    let slots = usize::from(members);
+    let s = storage(slots, &index_config(&[slots], (1, 1), 2));
+    let ids: Vec<_> = (0..members)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let counter = s.start_capture(slots, true, slots).unwrap();
+    for n in 0..removed {
+        s.remove(&key(n), ids[usize::from(n)], TRIES, &mut budget())
+            .unwrap();
+    }
+    assert_eq!(s.capture_side_len(counter), Ok(usize::from(removed)));
+    during(&s, counter)
+}
 /// When a snapshot member is removed before the cursor reaches it, the checkpoint preserves its pre-removal ownership and disjoint member extents across unit reuse and reload.
 #[test]
 fn removed_entry_unit_reuse_crash() {

@@ -34,7 +34,7 @@ pub const CI_RUN: [&str; 2] = ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"];
 pub const HOST_RUN: &str = "QUINT_HOST_RUN";
 /// The minutes `scripts/rust-lane.sh` gives a shard's runner. [`check_start`] admits a start
 /// through this many minutes behind a host run's second, plus [`HOST_CLOCK_SLACK_MINUTES`].
-pub const SHARD_DEADLINE_MINUTES: i64 = 360;
+pub const SHARD_DEADLINE_MINUTES: i64 = 410;
 /// The minutes by which the clock of a host that runs a shard may differ from the clock of the
 /// host that minted the run's name.
 pub const HOST_CLOCK_SLACK_MINUTES: i64 = 5;
@@ -147,7 +147,7 @@ fn numbered(value: Option<&Text>) -> Option<String> {
 ///
 /// The whole name matches `host-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}`. Its digits are a second of the
 /// calendar: year 0001 to 9999, a day of its month, hour to 23, minute and second to 59. Its
-/// second lies from `0001-01-01T00:05:00` through `9999-12-31T17:54:59`, so both ends of its
+/// second lies from `0001-01-01T00:05:00` through `9999-12-31T17:04:59`, so both ends of its
 /// window are seconds of the calendar.
 pub fn minted(name: &Text) -> Option<i64> {
     parsed(name).map(|(_, second)| second)
@@ -247,7 +247,7 @@ pub fn shard_name(index: usize, run: &Run) -> String {
 ///
 /// `host_run_name` returns `None` outside the years 1000 through 9999, so each name it returns
 /// spells its year in exactly four decimal digits. A name for a second past
-/// `9999-12-31T17:54:59` is one [`minted`] refuses, since its window passes the calendar's end.
+/// `9999-12-31T17:04:59` is one [`minted`] refuses, since its window passes the calendar's end.
 pub fn host_run_name(second: i64, random: [u8; 4]) -> Option<String> {
     let (year, month, day) = civil_from_days(second.div_euclid(DAY));
     let of_day = second.rem_euclid(DAY);

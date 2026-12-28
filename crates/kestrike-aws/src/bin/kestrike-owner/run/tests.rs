@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{Host, Metadata, OwnerLock};
+use kestrike::bind::{DeviceKind, Host, Metadata, NvmeBinding, OwnerLock};
 use kestrike::failover::assignment::Content;
 use kestrike::failover::records::{CoveragePage, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
@@ -55,9 +55,13 @@ use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics};
-use super::start::{Custody, Start, Words, closed, finished, guarded, left, on, permits_format};
+use super::start::{
+    Custody, Start, Words, closed, finished, guarded, left, mapped, on, permits_format,
+};
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
-use crate::lab_tests::{identity_host, lab_host, locking, snapshot, spawning, verified};
+use crate::lab_tests::{
+    identity_host, lab_host, locking, mapping, record, snapshot, spawning, verified,
+};
 
 /// The usage text, whole.
 const USAGE: &str = concat!(
@@ -86,9 +90,10 @@ const USAGE: &str = concat!(
     "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as ",
     "behind any panic the process contained; the next start follows a reset\n",
     "  10  the mark of the boot in the state directory refused the start, with no memory of the dataplane ",
-    "taken and no device touched: a mark of this boot stands that no proven stop lifted, or the mark ",
-    "cannot be read, told stale or removed; the run's line says which refusal it is, and names the reboot ",
-    "where one is asked\n",
+    "taken and no device touched: a mark of this boot stands that no proven stop lifted, at its name or ",
+    "where a removal set it aside, or the mark cannot be read, told stale or removed, or the directory ",
+    "cannot be listed for it; the run's line says which refusal it is, and names the reboot where one is ",
+    "asked\n",
     "  11  the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that ",
     "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  behind a start or a stop that leaves a device unproven the process does not end: it keeps its ",
@@ -304,7 +309,9 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             identity: &identity,
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
+            mapped: &|config| mapped(&config.state),
             memory: &|| Ok(BUDGETS),
+            entered: &|_, _| Ok(()),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -531,11 +538,20 @@ fn a_refused_configuration_key_file_or_port_ends_with_status_2_ahead_of_the_owne
     // The owner's source ports run from its base port, and none lies past 65535.
     let unwired = changed(&config, "unwired.conf", "port=4000\n", "port=65535\n");
     let (status, lines) = kept(dirs, &line(&unwired, "1", "none"));
-    let refused = "kestrike-owner: run: the configuration is refused: the values of port, client are refused: ";
+    let refused = "kestrike-owner: run: the configuration is refused for the mapped ebs device 0000:00:1f.0: the values of port, client are refused: ";
     assert!(
         status == 2 && lines.starts_with(refused),
         "{status}: {lines}"
     );
+    let rates = "port=4000\nvolume_iops=16000\nvolume_bytes_per_sec=4194304000\n";
+    let rated = changed(&config, "rated.conf", "port=4000\n", rates);
+    let stated = "kestrike-owner: run: the configuration is refused for the mapped ebs device 0000:00:1f.0: the \
+                  values of volume_iops, volume_bytes_per_sec are refused: no owner starts from a stated rate of \
+                  its volume: the table a rate derives waits for the stop that ends an owner's open writes ahead \
+                  of the disable, and for its runs on a device; take both keys out of the configuration, and the \
+                  owner starts with the shape of its kind\n";
+    let refused = kept(dirs, &line(&rated, "1", "none"));
+    assert_eq!(refused, (2, stated.to_owned()));
     let held = OwnerLock::acquire(&state).expect("the case holds the owner lock");
     let locked = "kestrike-owner: run: refused: the state directory's lock is held\n";
     let accepted = kept(dirs, &line(&config, "7", "rerun"));
@@ -598,7 +614,9 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
             metadata: &Unread,
             cpus: &|| sample.clone(),
+            mapped: &|config| mapped(&config.state),
             memory: &|| Ok(BUDGETS),
+            entered: &|_, _| Ok(()),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -665,7 +683,9 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
                 metadata: &Unread,
                 cpus: &plan::recovery_cpus,
+                mapped: &|config| mapped(&config.state),
                 memory: &memory,
+                entered: &|_, _| Ok(()),
                 err: &mut direct,
                 lines: &handoffs,
             };
@@ -718,7 +738,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
     assert_eq!(snapshot([&files, &state]), before);
     let unwired = changed(&config, "unwired.conf", "port=4000\n", "port=65535\n");
     let (status, direct, _, counts) = given(&unwired, Ok(0));
-    let refused = "kestrike-owner: run: the configuration is refused: the values of port, client are refused: ";
+    let refused = "kestrike-owner: run: the configuration is refused for the mapped ebs device 0000:00:1f.0: the values of port, client are refused: ";
     assert!(
         status == 2 && direct.starts_with(refused),
         "a start that reads the host's memory ahead of its plan ends this run with status 1: {status}: {direct}"
@@ -733,7 +753,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             let mut direct = Vec::new();
             let handoffs = || patient(Kept::default(), Kept::default());
             let line = words(&line(&config, "1", "none"));
-            let status = on(&host, &line, &mut direct, &handoffs);
+            let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
             (
                 status,
                 String::from_utf8(direct).expect("the lines are text"),
@@ -762,19 +782,158 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         "a process's own run that reads no meminfo of its host goes on, and one that takes the kernel's \
          count for bytes names 2359295"
     );
+    let over = format!(
+        "the host reports 2415918080 bytes of memory, fewer than the 2415919104 bytes the budgets of its \
+         owners admit: this start's {} 2415919104 bytes",
+        config.display()
+    );
+    assert_eq!(
+        own(Some(
+            "MemTotal:        2359295 kB\nMemAvailable:    2359296 kB\n"
+        )),
+        (1, said(&over)),
+        "a process's own run that enters no budgets in its host's table goes on"
+    );
+    removed([files, state]);
+}
+
+/// Runs `config` on a host that reports `available` bytes of memory. With `Some(binding)`, `planned_run`
+/// supplies `binding` to the planner; with `None`, it reads the mapping from `config.state`. Returns the
+/// status, the lines of standard error and the count of memory readings.
+fn planned_run(config: &Path, stub: Option<NvmeBinding>, available: u64) -> (u8, String, u32) {
+    let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+    let run = || {
+        let (host, mut direct) = (Host::system(), Vec::new());
+        let (out, err) = (Kept::default(), Kept::default());
+        let readings = Cell::new(0u32);
+        let memory = || {
+            readings.set(readings.get() + 1);
+            Ok(available)
+        };
+        let read = |config: &Config| match &stub {
+            Some(entry) => Ok(entry.clone()),
+            None => mapped(&config.state),
+        };
+        let handoffs = || patient(out.clone(), err.clone());
+        let start = Start {
+            host: &host,
+            identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
+            metadata: &Unread,
+            cpus: &plan::recovery_cpus,
+            mapped: &read,
+            memory: &memory,
+            entered: &|_, _| Ok(()),
+            err: &mut direct,
+            lines: &handoffs,
+        };
+        let status = start.run(&words(&line(config, "1", "none")));
+        let direct = String::from_utf8(direct).expect("the lines are text");
+        (status, format!("{direct}{}", err.text()), readings.get())
+    };
+    std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+}
+
+#[test]
+fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records() {
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-kind");
+    let host = Host::system();
+    let loaded = kestrike::host::lab::lab_provision(&config, &host);
+    let (_, loaded) = loaded.expect("the lab configuration loads");
+    let recovery = CpuSet::current().expect("the thread's affinity mask");
+    let asked = |kind: DeviceKind, device: u16| {
+        record(&state, Some(&mapping(kind, device)));
+        let mut direct = Vec::new();
+        let planned = {
+            let mut start = Start {
+                host: &host,
+                identity: &|| None,
+                metadata: &Unread,
+                cpus: &plan::recovery_cpus,
+                mapped: &|config| mapped(&config.state),
+                memory: &|| Ok(BUDGETS),
+                entered: &|_, _| Ok(()),
+                err: &mut direct,
+                lines: &|| Err(io::Error::other("no handoff")),
+            };
+            start.plan(&loaded, recovery)
+        };
+        let (binding, planned) = planned.unwrap_or_else(|status| {
+            let lines = String::from_utf8_lossy(&direct);
+            panic!("{kind}: status {status}: {lines}")
+        });
+        assert_eq!(binding, mapping(kind, device));
+        let asked = planned.spdk();
+        (asked.queue_pairs, asked.queue_depth)
+    };
+    let ebs = asked(DeviceKind::Ebs, 0x8061);
+    let nvme = asked(DeviceKind::Nvme, 0xcd01);
+    let hdd = asked(DeviceKind::Hdd, 0x8061);
+    assert_eq!(
+        (ebs, hdd),
+        ((1, 16), (1, 16)),
+        "one queue pair and a table of sixteen commands"
+    );
+    assert_eq!(
+        nvme.0, 2,
+        "a start that plans on no binding asks an nvme drive for the one queue pair of ebs"
+    );
+    assert!(
+        nvme.1 > 16,
+        "{nvme:?}: the table of an nvme drive holds more commands than the sixteen of ebs"
+    );
+    removed([files, state]);
+}
+
+#[test]
+fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_status_1_by_name() {
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-mapped");
+    std::fs::remove_file(state.join("mappings")).expect("the case's own file");
+    let (status, lines, readings) = planned_run(&config, None, BUDGETS);
+    let unread = "kestrike-owner: run: the mappings: Io(";
+    assert!(
+        status == 1 && lines.starts_with(unread) && lines.ends_with(")\n"),
+        "{status}: {lines}"
+    );
+    assert_eq!(lines.lines().count(), 1, "{lines}");
+    assert_eq!(
+        readings, 0,
+        "a run that plans ahead of its mappings reads memory"
+    );
+    record(&state, None);
+    let unbound = "kestrike-owner: run: the mappings record no volume\n";
+    assert_eq!(
+        planned_run(&config, None, BUDGETS),
+        (1, unbound.to_owned(), 0)
+    );
+    record(&state, Some(&mapping(DeviceKind::Ebs, 0x8061)));
+    let planned = mapping(DeviceKind::Nvme, 0xcd01);
+    let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
+    let other = "kestrike-owner: run: the mappings record another device entry under the owner lock than \
+                 the plan was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of kind nvme\n";
+    assert_eq!(
+        (status, lines.as_str()),
+        (1, other),
+        "a run that holds its plan to no binding goes on to the assignment's read"
+    );
     removed([files, state]);
 }
 
 /// MARK-BEFORE-MEMORY through a whole run. A mark of the running boot ends the run with status 10 and the
 /// admission's line: the mark stands, no other entry changes, and the owner lock is free behind the run. So
-/// does every mark where the host's boot does not read. A mark of another boot is removed, and the run goes
+/// does every mark where the host's boot does not read, and so does a mark of the running boot that stands at
+/// a process's aside name alone, where a removal set it aside, in a line that names that entry. A mark of
+/// another boot is removed, and the run goes
 /// on to its next steps under the mark. A run whose boot does not read ends with status 1 ahead of them: on a
 /// host its configuration lists as one that may run without an IOMMU, since it can lay no mark, and on an
 /// unlisted one, since its mappings are held to no boot. So ends a run on a host whose boot is another than
 /// the one the mappings name. Behind a start that ended ahead of its dataplane the listed run leaves no mark.
-/// A run that reads no mark, one that starts a listed host with no boot id, and one that goes on, on an
-/// unlisted host, over a boot id it could not read or over another boot's mappings each fail it: the line of
-/// the assignment's read would stand where the start's does.
+/// A run that reads no mark, one that reads the mark's name alone, and one that goes on, on an unlisted
+/// host, over a boot id it could not read or over another boot's mappings each fail it: the line of the
+/// assignment's read would stand where the start's does. So does one that starts a listed host with no boot
+/// id: where it still holds the mappings to the boot, the line of the mappings held to no boot would stand
+/// where the line of the mark that is not laid does.
 #[test]
 fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up() {
     let _locks = locking();
@@ -797,6 +956,17 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     assert_eq!(run(&config, None), (10, unread.to_owned()));
     assert_eq!(snapshot([&files, &state]), before);
     drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
+
+    let aside = state.join("cell-unstopped.4242.aside");
+    std::fs::rename(&mark, &aside).expect("the mark at a process's aside name alone");
+    let before = snapshot([&files, &state]);
+    let set_aside = "kestrike-owner: run: cell-unstopped.4242.aside holds this boot's id: a process may have \
+                     taken this state directory's device in this boot, and no stop of it was proven; reboot \
+                     the host before the next start\n";
+    assert_eq!(run(&config, Some(BOOT)), (10, set_aside.to_owned()));
+    assert_eq!(snapshot([&files, &state]), before);
+    drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
+    std::fs::remove_file(&aside).expect("the entry at the aside name");
 
     std::fs::write(&mark, EARLIER).expect("a mark of another boot");
     let (status, lines) = run(&config, Some(BOOT));
@@ -850,7 +1020,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         let (out, err) = (Kept::default(), Kept::default());
         let handoffs = || patient(out.clone(), err.clone());
         let line = words(&line(&config, "1", "none"));
-        let status = on(&host, &line, &mut direct, &handoffs);
+        let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
         let direct = String::from_utf8(direct).expect("the lines are text");
         (status, format!("{direct}{}", err.text()))
     };
@@ -2330,7 +2500,9 @@ fn termed() {
         identity: &|| Some(("i-0123456789abcdef0".to_owned(), BOOT.to_owned())),
         metadata: &Unread,
         cpus: &plan::recovery_cpus,
+        mapped: &|config| mapped(&config.state),
         memory: &|| Ok(BUDGETS),
+        entered: &|_, _| Ok(()),
         err: &mut direct,
         lines: &handoffs,
     };

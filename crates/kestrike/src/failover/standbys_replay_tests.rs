@@ -998,6 +998,7 @@ impl Replay<'_> {
                         shard,
                         held,
                         |_, _, host| lost(host),
+                        |_, _, _| false,
                     ) {
                         Ok(true) => "listed".into(),
                         Ok(false) => "unlisted".into(),
@@ -1514,6 +1515,7 @@ impl Replay<'_> {
                 .release_attach(
                     &StandbyGate::qualified(),
                     &tenure,
+                    tenure.standby,
                     &witness,
                     &listings,
                     Settle {

@@ -50,13 +50,13 @@ fn bind_with(attribute: Option<&Attribute>) -> Outcome {
         .answers
         .borrow_mut()
         .insert(Ipv4Addr::new(10, 0, 1, 1), "0a:00:00:00:01:01");
-    let planted = attribute.map_or(&[][..], |attribute| attribute.outputs);
+    let planted = attribute.map_or_else(Vec::new, Attribute::planted);
     for (command, output) in planted {
         binder
             .kernel
             .outputs
             .borrow_mut()
-            .insert((*command).into(), Some((*output).into()));
+            .insert(command, Some(output));
     }
     let line = attribute
         .and_then(|attribute| attribute.inet6)

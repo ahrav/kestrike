@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use super::NAME;
+use super::answer::words;
 use super::apply::applied;
 use super::cleared::cleared;
 use super::digest::answered;
@@ -16,7 +17,8 @@ use super::sums::{archives, patches};
 use crate::tools::json_field::document::{Stop, finish};
 
 pub const USAGE: &str = "\
-usage: native-install apply ROOT COPY TREE
+usage: native-install answer METADATA ARGUMENT [ARGUMENT ...]
+       native-install apply ROOT COPY TREE
        native-install archives LIBDIR
        native-install arm-part FILE
        native-install cleared -- COMMAND [ARGUMENT ...]
@@ -41,6 +43,7 @@ pub fn answer(args: &[OsString]) -> Result<String, Stop> {
         .and_then(|word| word.to_str())
         .unwrap_or_default();
     match (word, &args[1.min(args.len())..]) {
+        ("answer", [metadata, query @ ..]) if !query.is_empty() => words(metadata, query),
         ("apply", [root, copy, tree]) => applied(root, copy, tree),
         ("archives", [libdir]) => archives(libdir),
         ("arm-part", [file]) => arm_part(file),

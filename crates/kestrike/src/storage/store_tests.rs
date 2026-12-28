@@ -11,7 +11,7 @@ use super::store::{
     AT_ONCE, Bumped, Client, Item, Key, Outcome, ReadFailure, Refusal, Regression, Store,
     StoreError, Tallied, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
-use super::store::{Enrolled, Read};
+use super::store::{Enrolled, Read, Resends};
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::records::{
     ATTEMPTS_MAX, Ancestry, CodecError, CoveragePage, CreationSource, Host, Layout, Lineage,
@@ -1889,15 +1889,14 @@ fn a_lost_read_takes_one_second_send_from_the_caller_s_count_and_each_failed_sen
         let created = client.create(key, record()).unwrap();
         let failed = faults.len() as u64;
         table.0.borrow_mut().faults = faults.iter().cloned().collect();
-        let mut resends = before;
-        let result = client.read_resent::<ShardRecord>(key, &mut resends);
+        let (result, left) = read_resent(&mut client, key, before);
         let expected = if read {
             Ok(created)
         } else {
             Err(StoreError::Unavailable)
         };
         assert_eq!(result, expected, "{faults:?} at {before}");
-        assert_eq!(resends, behind, "{faults:?} at {before}");
+        assert_eq!(left, behind, "{faults:?} at {before}");
         assert_eq!(table.0.borrow().gets, sends, "{faults:?} at {before}");
         let tallied = client.outcomes().total(Tallied::Unavailable);
         assert_eq!(tallied, failed, "{faults:?} at {before}");
@@ -1917,20 +1916,27 @@ fn a_lost_read_keeps_its_cause_across_another_client_s_refused_read_inside_its_s
         let mut table = table.0.borrow_mut();
         table.faults = [Fault::Transport, throttled].into();
         table.nested = Some(Box::new(move || {
-            let mut resends = 1;
-            let read = second.read_resent::<ShardRecord>(key, &mut resends);
-            *seen.borrow_mut() = Some((read, resends));
+            *seen.borrow_mut() = Some(read_resent(&mut second, key, 1));
         }));
     }
-    let mut resends = 1;
-    let read = first.read_resent::<ShardRecord>(key, &mut resends);
-    assert_eq!((read, resends), (Ok(created), 0));
+    assert_eq!(read_resent(&mut first, key, 1), (Ok(created), 0));
     let refused = (Err(StoreError::Unavailable), 1);
     assert_eq!(inside.borrow_mut().take(), Some(refused));
     assert_eq!(table.0.borrow().gets, 3);
 }
 
 type OverDynamo = Client<Dynamo<TableExchange>, MemLog>;
+
+fn read_resent(
+    client: &mut OverDynamo,
+    key: Key,
+    left: u32,
+) -> (Result<Read<ShardRecord>, StoreError>, u32) {
+    let mut unread = || None;
+    let mut resends = Resends::timed(left, (0, 2), &mut unread);
+    let read = client.read_resent::<ShardRecord>(key, &mut resends);
+    (read, resends.left())
+}
 
 /// A client over the production class and a fresh table, with handles on the table and on the client's log.
 fn over_dynamo() -> (OverDynamo, TableExchange, MemLog) {
@@ -3861,9 +3867,10 @@ fn a_read_group_that_is_not_sent_counts_no_unavailable_read() {
     owner.read::<CoveragePage>(keys[0]).unwrap();
     store.schedule(Arm::StaleCurrentRead);
     let asked = store.0.borrow().requests(&keys[1]);
-    let results = owner.read_until::<CoveragePage>(&[keys[0], keys[0], keys[1]], |read| {
-        matches!(read, Err(StoreError::Withdrawn))
-    });
+    let results =
+        owner.read_until::<CoveragePage>(&[keys[0], keys[0], keys[1]], usize::MAX, |read| {
+            matches!(read, Err(StoreError::Withdrawn))
+        });
     let results: Vec<Result<(), StoreError>> =
         results.into_iter().map(|result| result.map(drop)).collect();
     let regression = Err(StoreError::Regression(Regression::Value(keys[0])));
@@ -4110,7 +4117,7 @@ fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_l
         }
         log.log.fail.set(fails);
         let mut shown = 0;
-        let results = owner.read_until::<CoveragePage>(&keys, |read| {
+        let results = owner.read_until::<CoveragePage>(&keys, usize::MAX, |read| {
             shown += 1;
             read.is_err() || shown == 3
         });
@@ -5426,7 +5433,7 @@ fn a_read_step_whose_caller_unwinds_after_a_raise_withdraws_the_client() {
                 assert!(read.is_ok() && !unwinds, "the caller unwinds");
                 false
             };
-            reader.read_until(&keys, shown).len()
+            reader.read_until(&keys, usize::MAX, shown).len()
         }));
         let later = reader.read::<CoveragePage>(keys[0]).map(drop);
         if !unwinds {

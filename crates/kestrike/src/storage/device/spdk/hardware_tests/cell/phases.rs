@@ -9,11 +9,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::clocked::{Clocked, Clocks};
 use super::measure::StepEnds;
-use super::ops::{Drained, Local, STAGED_LIMIT, Written, overstaged};
+use super::ops::{Drained, Local, Pool, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
-    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
-    open, stop, warm_reads_peak, zero, zero_held,
+    Attach, CellRig, Cut, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle, open, stop,
+    warm_reads_peak, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
@@ -59,6 +60,7 @@ pub(crate) struct Ran {
     pub(crate) restart_wait_us: Option<u64>,
     /// `busy` records, in execution order, each phase whose closing succeeded and whose span `samples.spanned` returned.
     pub(crate) busy: Vec<(&'static str, Busy)>,
+    pub(crate) concurrency: u32,
     pub(crate) cut: Option<Cut>,
 }
 
@@ -185,6 +187,29 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     written: Vec<(&'static str, Written)>,
     restart_wait_us: Option<u64>,
     busy: Vec<(&'static str, Busy)>,
+    pool: Option<&'r Pool>,
+    end: End,
+    clocks: Option<&'r Clocks>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum End {
+    Refill,
+    Saturation,
+}
+
+impl End {
+    pub(crate) const VARIABLE: &'static str = "ENDS";
+    pub(crate) const RULE: &'static str = "saturation";
+
+    pub(crate) fn named(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Self, String> {
+        use super::inputs::Reader;
+        match Reader(var).set(Self::VARIABLE)?.as_deref() {
+            None => Ok(Self::Refill),
+            Some("saturation") => Ok(Self::Saturation),
+            Some(other) => Err(Reader::refused(Self::VARIABLE, other, Self::RULE)),
+        }
+    }
 }
 
 /// `Place::Held` names a descriptor that the bench keeps open on the admitted directory. Zeroings and opens resolve names through that descriptor.
@@ -687,8 +712,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         if self.step.is_none() {
             return Ok(tenure);
         }
-        let mut out = Vec::with_capacity(EVENTS);
         let (volume, _) = tenure.parts();
+        let mut out = Vec::with_capacity(super::binding::events(volume));
         let waited = self.waited(word, &mut || idle(rig, volume, &mut out));
         live(rig, tenure, waited).map(|(tenure, _)| tenure)
     }
@@ -718,6 +743,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let cut = record.cut.clone();
         let unproven = record.unproven;
         let stopped = (record.stop.as_deref()).map_or(Ok(()), |stop| Err(Cut::new(stop)));
+        if let Some(clocks) = self.clocks {
+            let records = tenure
+                .as_ref()
+                .map(|_| rig.records().map(|records| &*records));
+            clocks.noted(records.map(super::binding::label));
+        }
         self.peaks.push(warm_reads_peak(&record, tenure.as_ref()));
         self.opens.push(record);
         match (tenure, command) {
@@ -759,6 +790,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let Some(mut ops) = Local::new(rig, &mut tenure, seed, &shape.classes) else {
             return Err(halt(rig, tenure, Cut::new("reader")));
         };
+        ops.pool = self.pool;
+        ops.timed = span.phase == "saturation";
         let limit_us = self.plan.limit_us;
         let (cut_us, cut) = match span.cap_us {
             Some(cap_us) if cap_us < limit_us => (cap_us, "refill-cap"),
@@ -785,13 +818,17 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let [cpu_ns, owner_cpu_ns] = spent(ahead, processor());
         let drained = ops.drained();
         let written = ops.written();
+        let counted = ops.pool.map(|_| ops.compared());
         drop(ops);
         self.drained.push((span.phase, drained));
         self.written.push((span.phase, written));
         let ended = match ran {
             Ok((end_us, turns)) => {
-                let closed = match span.phase {
-                    "saturation" => samples.end_compared(end_us, &|key| compared(tape, plan, key)),
+                let closed = match (span.phase, counted) {
+                    ("saturation", Some(counted)) => samples.end_counted(end_us, counted),
+                    ("saturation", None) => {
+                        samples.end_compared(end_us, &|key| compared(tape, plan, key))
+                    }
                     _ => samples.end(end_us),
                 };
                 if let (Ok(()), Some(spanned)) = (&closed, samples.spanned(span.phase)) {
@@ -803,11 +840,19 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                     };
                     self.busy.push((span.phase, busy));
                 }
+                if let Some(clocks) = self.clocks {
+                    clocks.read(tenure.volume(), closed.is_ok());
+                }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
             // A cut tries to write the phase's staged rows and leaves the phase open either way, so the samples
             // text ends with that phase's opening line followed by any rows already written.
-            Err(cut) => Err(unwritten(cut, samples.rows())),
+            Err(cut) => {
+                if let Some(clocks) = self.clocks {
+                    clocks.read(tenure.volume(), false);
+                }
+                Err(unwritten(cut, samples.rows()))
+            }
         };
         live(rig, tenure, ended).map(|(tenure, ())| tenure)
     }
@@ -923,6 +968,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         )?;
         clean_stop(rig, tenure, &mut admitting(&mut self.clock, plan.limit_us))?;
         drop(storages);
+        if self.end == End::Saturation {
+            return Ok(());
+        }
 
         let stopped_us = self.waited("restart", &mut || {})?;
         let begin_us = self.now()?;
@@ -969,11 +1017,22 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         rig: &mut R,
         stretch: Stretch,
     ) -> Result<(), Cut> {
+        let Some(clocks) = self.clocks else {
+            return self.carried(rig, stretch);
+        };
+        self.carried(&mut Clocked::over(rig, clocks), stretch)
+    }
+
+    fn carried<'a, R: CellRig<'a>>(&mut self, rig: &mut R, stretch: Stretch) -> Result<(), Cut> {
         match stretch {
             Stretch::Zero => self.zeroed(rig),
             Stretch::Serve => self.served(rig),
             Stretch::Refill => self.refilled(rig),
         }
+    }
+
+    fn readers(&self, opens: usize) -> Result<(), Cut> {
+        self.clocks.map_or(Ok(()), |clocks| clocks.draw(opens))
     }
 }
 
@@ -1005,9 +1064,17 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     };
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
+    run.readers(match run.end {
+        End::Refill => SERVE_OPENS,
+        End::Saturation => 1,
+    })?;
     bench.over(run, Stretch::Serve)?;
+    if run.end == End::Saturation {
+        return Ok(());
+    }
     bench.over(run, Stretch::Zero)?;
     bench.draw(REFILL_OPENS)?;
+    run.readers(REFILL_OPENS)?;
     bench.over(run, Stretch::Refill)
 }
 
@@ -1024,6 +1091,7 @@ pub(crate) fn five_phases<'a, B: Bench<'a>>(
 }
 
 /// `gated` is [`five_phases`] with a gate: where `step` is given, the run waits through [`released`] at each word of [`PHASES`]. The load's wait stands behind the first zeroing and its draw, ahead of the open; the steady's and the saturation's ahead of their opening readings with the tenure open; the restart's behind the clean stop ahead of its first reading; the refill's behind the second zeroing and its draw, ahead of its first reading. Behind the last stretch or the cut, `gated` calls [`Step::end`] and adds its error to `Ran.cut`.
+#[cfg(test)]
 pub(crate) fn gated<'a, B: Bench<'a>>(
     bench: &mut B,
     dir: &Path,
@@ -1031,6 +1099,26 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
     tape: &Tape,
     clock: impl FnMut() -> Option<u64>,
     step: Option<&mut Step>,
+) -> Ran {
+    gated_pooled(
+        bench,
+        dir,
+        plan,
+        tape,
+        clock,
+        step,
+        (None, End::Refill, None),
+    )
+}
+
+pub(crate) fn gated_pooled<'a, B: Bench<'a>>(
+    bench: &mut B,
+    dir: &Path,
+    plan: &Plan,
+    tape: &Tape,
+    clock: impl FnMut() -> Option<u64>,
+    step: Option<&mut Step>,
+    (pool, end, clocks): (Option<&Pool>, End, Option<&Clocks>),
 ) -> Ran {
     let samples = Samples::bounded(plan.samples_limit);
     let opens = Vec::new();
@@ -1043,6 +1131,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
             written: Vec::new(),
             restart_wait_us: None,
             busy: Vec::new(),
+            concurrency: plan.shape.concurrency,
             cut: Some(Cut::new("concurrency").behind(step.map_or(Ok(()), Step::end))),
         };
     };
@@ -1060,6 +1149,9 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         written: Vec::new(),
         restart_wait_us: None,
         busy: Vec::new(),
+        pool,
+        end,
+        clocks,
     };
     let cut = (runner.samples.header(tape.header(), &plan.run))
         .and_then(|()| ordered(bench, &mut runner))
@@ -1077,6 +1169,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         written: runner.written,
         restart_wait_us: runner.restart_wait_us,
         busy: runner.busy,
+        concurrency: plan.shape.concurrency,
         cut,
     }
 }
