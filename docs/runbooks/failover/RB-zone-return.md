@@ -422,12 +422,16 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     the shard, and step 2 has not passed for it. With `source` `Store`, open the store guide at its row
     `store-unread` ([RB-route-store](RB-route-store.md)).
     With `source` `Directory` or `Succession`, the loop admitted no directory file: open
-    [RB-control-plane](RB-control-plane.md), whose step 1 reads the refusal;
-    where the refused file is step 1's own edit, [RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag)
-    restores the content from before that edit, in which `zone_hold` reads as it did before step 1 set it, or
-    keeps the hold set where the read that its Rollback asks ahead of a restore that writes `false` requires
-    it. So a repaired file can leave the hold cleared, and while a file is refused the document reports the
-    hold of the directory the loop last admitted (`survey` in `failover/zone_loop/plan.rs`).
+    [RB-control-plane](RB-control-plane.md), whose step 1 reads the refusal; take no repair of the directory
+    file from that runbook where the file that the loop refused is this run's own edit of the hold through step
+    1 of RB-zone-hold or is itself a restore of that edit that the Rollback of step 1 of RB-zone-hold orders:
+    follow that step's Deviation and Rollback, and for such a restore nothing more of this step's directory
+    refusal route applies; where the refused file is step 1's own edit,
+    [RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag) restores the content from before that edit, in
+    which `zone_hold` reads as it did before step 1 set it, or keeps the hold set where the read that its
+    Rollback asks ahead of a restore that writes `false` requires it. So a repaired file can leave the hold
+    cleared, and while a file is refused the document reports the hold of the directory the loop last admitted
+    (`survey` in `failover/zone_loop/plan.rs`).
     After the repair, read `holds.operator` on a fresh admitted tick and follow step 1 on that sample. Once an
     admitted sample reads true without calling for another read under the lock, run step 2 again, and where a
     row read `Unobserved`, on a tick that read that row's shard.
