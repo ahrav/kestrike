@@ -250,10 +250,13 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const SHARED_FLUSH_NS: u64 = Self::suffix_flush_ns(DeviceKind::Ebs);
+
     pub(crate) const fn suffix_flush_ns(kind: DeviceKind) -> u64 {
         match kind {
             DeviceKind::Nvme => 250_000,
-            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+            DeviceKind::Ebs => 1_000_000,
+            DeviceKind::Hdd => 1,
         }
     }
 

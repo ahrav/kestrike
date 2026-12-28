@@ -781,7 +781,7 @@ impl Plan {
         let shape = mapped.map_or(AttachShape::EBS, |entry| {
             AttachShape::expected(entry.kind, CHUNK)
         });
-        let flush_ns = mapped.map_or(SUFFIX.limits.flush_ns, |entry| {
+        let flush_ns = mapped.map_or(AttachShape::SHARED_FLUSH_NS, |entry| {
             AttachShape::suffix_flush_ns(entry.kind)
         });
         let uncertified = mapped.map_or(SUFFIX.limits.uncertified, |entry| {
