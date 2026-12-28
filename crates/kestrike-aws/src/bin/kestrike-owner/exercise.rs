@@ -104,7 +104,9 @@ pub(crate) const STATUSES: [(u8, &str); 6] = [
     (DONE, "the word did what its form states"),
     (
         FAILED,
-        "the word ended short behind a configuration it accepted; a kill that ends so sent no signal",
+        "the word ended short behind a configuration it accepted; a kill that ends so sent no signal, and \
+         a start whose report of the bind was refused ends so with the unit not asked for, whatever the \
+         bind's status was",
     ),
     (
         REFUSED,

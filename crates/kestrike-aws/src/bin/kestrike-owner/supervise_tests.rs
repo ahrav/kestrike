@@ -788,7 +788,7 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
     let statuses = concat!(
         "\nstatuses:\n",
         "  0  the word did what its form states\n",
-        "  1  the word ended short behind a configuration it accepted; a kill that ends so sent no signal\n",
+        "  1  the word ended short behind a configuration it accepted; a kill that ends so sent no signal, and a start whose report of the bind was refused ends so with the unit not asked for, whatever the bind's status was\n",
         "  2  the command line or the configuration is refused, and nothing was run\n",
         "  3  start: the bind command's status was not 0, and the unit was not asked for\n",
         "  4  stop: the unit reads failed, or did not read inactive in 360 looks a quarter of a second apart\n",
