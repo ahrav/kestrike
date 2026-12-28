@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::thread::LocalKey;
 use std::time::{Duration, Instant};
 
@@ -350,9 +350,11 @@ pub(super) struct Pace {
 
 impl Pace {
     pub(super) fn read(&self, clock: u64, cap: u64) -> u64 {
-        if !self.begun.swap(true, Ordering::AcqRel) {
+        if !self.begun.load(Ordering::Acquire) {
             self.first.store(clock, Ordering::Release);
             self.last.store(clock, Ordering::Release);
+            // The release store to `begun` publishes the initialized `last` to a `spent` whose acquire load reads `true`.
+            self.begun.store(true, Ordering::Release);
         }
         let was = self.last.swap(clock, Ordering::AcqRel);
         let counted = self.counted.load(Ordering::Acquire);
@@ -664,6 +666,30 @@ fn a_pace_spends_its_capped_advances_and_the_whole_span_since_its_last_reading()
     assert_eq!((pace.spent(1_250), pace.spent(1_254)), (10, 14));
     assert_eq!(pace.spent(1_200), 10, "a clock below the last reading");
     assert_eq!(pace.read(1_254, 10), 1_014, "an advance below the cap");
+}
+
+/// `spent(CLOCK)` returns 0 before the first `read` and 0 after `read(CLOCK, _)`, so a concurrent call during
+/// that `read` returns 0.
+#[test]
+fn a_thread_beside_a_pace_s_first_reading_reads_nothing_spent_at_that_reading_s_clock() {
+    const CLOCK: u64 = 1 << 40;
+    let paces: Vec<Pace> = (0..1 << 18).map(|_| Pace::default()).collect();
+    let read = AtomicUsize::new(0);
+    let most = std::thread::scope(|threads| {
+        let beside = threads.spawn(|| {
+            let mut most = 0;
+            while let Some(pace) = paces.get(read.load(Ordering::Acquire)) {
+                most = most.max(pace.spent(CLOCK));
+            }
+            most
+        });
+        for (index, pace) in paces.iter().enumerate() {
+            pace.read(CLOCK, PACE_US);
+            read.store(index + 1, Ordering::Release);
+        }
+        beside.join().unwrap()
+    });
+    assert_eq!(most, 0, "the most a thread beside a first reading read");
 }
 
 struct Counted(BootClock, Rc<Cell<u32>>);
@@ -6020,6 +6046,135 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
         start.get("first_publish"),
         Some(&serde_json::Value::Null),
         "{start}"
+    );
+}
+
+/// What a tenure's end takes for its committed first Publish, by the pointer the store names there. The tenure
+/// is stopped at its first serving turn, behind its accepted open and ahead of any Publish of its own, and the
+/// hook at the lane's end, which runs ahead of the end's read of the shard record, writes a pointer into that
+/// record through the file store. A pointer of the tenure's session that names no unit is one no Publish
+/// submits, so the start's record states no first Publish; under the session's comparison alone the record
+/// states one, with the turn of the end's reading. A pointer of another session is another tenure's. A pointer
+/// of the tenure's session with one unit reads as a Publish of the tenure leaves it, so the first pointer is
+/// refused for its units and for no session the case states wrongly. Each start's record must hold the member
+/// `first_publish`: a record without it fails the case and does not read as one that states none. The
+/// values are compared whole, the third with the turn its own record states, which must be a number.
+///
+/// A fourth tenure is not stopped at its first turn and runs to its first Publish. A serving turn sees that
+/// Publish and hands the open to the writer, whose first update of the start record the case refuses once; the
+/// tenure ends on that, and the hook then lays the pointer of the tenure's session with no unit over the record
+/// that names the Publish. The end's read answers that no first Publish stands there, and the start's record
+/// still states the one the turn saw, as the object the refused update held, with that turn: the end writes the
+/// record again from the turn's observation. An end that takes its read alone for the answer leaves the member
+/// null for a Publish the tenure saw committed.
+#[test]
+fn a_pointer_of_the_tenure_s_session_that_names_no_unit_is_no_committed_first_publish() {
+    use crate::failover::records::{NamedCheckpoint, Record};
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut stated, mut refusals) = (Vec::new(), Vec::new());
+    let rows = [
+        (true, 0, false),
+        (false, 1, false),
+        (true, 1, false),
+        (true, 0, true),
+    ];
+    for (own, units, seen) in rows {
+        let what = format!(
+            "a pointer of the tenure's session {own} with {units} units, behind a Publish a turn saw {seen}"
+        );
+        let setup = Rc::new(owner_setup());
+        let (mut rig, _) = rig(&arena);
+        let stop = Rc::new(AtomicBool::new(false));
+        let raised = Rc::clone(&stop);
+        if !seen {
+            super::owner::DOMAIN.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |_| raised.store(true, Ordering::Release)));
+            });
+        }
+        let named_ahead = Rc::new(Cell::new(None));
+        let (held, ahead) = (Rc::clone(&setup), Rc::clone(&named_ahead));
+        super::owner::LANE_ENDS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let read = shard_read(&held);
+                let record = *read.value();
+                ahead.set(Some(record.checkpoint));
+                let attempts = record.attempts + u32::from(!own);
+                let named = NamedCheckpoint {
+                    slot: 0,
+                    session: crate::net::ownership::session_of(
+                        record.generation.get() as u32,
+                        attempts * 2,
+                    ),
+                    capture: record.checkpoint.map_or(1, |named| named.capture + 1),
+                    units,
+                };
+                let written = ShardRecord {
+                    checkpoint: Some(named),
+                    ..record
+                };
+                let key = Key::Shard(record.shard);
+                crate::soak::planted(&held.lock, key, read.version(), written.encode());
+            }));
+        });
+        // The writer's first update of the start record that names a Publish is refused where a turn saw one,
+        // and what it stated is kept.
+        let refused = std::sync::Mutex::new(None);
+        let publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+            let mut refused = refused.lock().unwrap();
+            if seen && refused.is_none() && names_a_publish(name, bytes) {
+                let start: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                *refused = Some(start["first_publish"].clone());
+                return Err(io::Error::other("the writer's first update"));
+            }
+            put(dir, name, bytes, form)
+        };
+        let run = Run {
+            stop: Some(&stop),
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        super::owner::DOMAIN.with(|hook| drop(hook.borrow_mut().take()));
+        super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
+        let published = (named_ahead.get())
+            .map(|named| named.is_some_and(|named: NamedCheckpoint| named.units != 0));
+        assert_eq!(
+            published,
+            Some(seen),
+            "premise: the lane ended once, over a record that named a Publish where a turn saw one and no \
+             checkpoint else: {tenured:?}"
+        );
+        assert_eq!(
+            shard_record(&setup).checkpoint.map(|named| named.units),
+            Some(units),
+            "premise: the store names the written pointer: {what}"
+        );
+        assert_eq!(tenured.open, Opened::Refused, "{what}: {tenured:?}");
+        let start = record(&setup, "cell-gated.1");
+        let Some(first) = start.get("first_publish") else {
+            panic!("{what}: the record lacks the member: {start}");
+        };
+        stated.push(first.clone());
+        refusals.push(refused.into_inner().unwrap());
+    }
+    let turn = stated[2]["turn_us"].clone();
+    assert!(turn.is_u64(), "the turn of the end's reading: {stated:?}");
+    let object = serde_json::json!({"cause": "cold-open", "turn_us": turn});
+    let seen = refusals.pop().flatten();
+    let seen = seen.expect("premise: the writer's first update of the fourth start was refused");
+    assert!(
+        seen["turn_us"].is_u64(),
+        "the turn that saw the Publish: {seen}"
+    );
+    assert_eq!(
+        stated,
+        [
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            object,
+            seen
+        ],
+        "the first publish each start's record states, by the pointer written"
     );
 }
 

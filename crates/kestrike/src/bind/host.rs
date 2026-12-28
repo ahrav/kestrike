@@ -1288,12 +1288,73 @@ impl Host {
         self.meminfo_field("MemTotal")
     }
 
+    /// `contiguous_memory` returns the kernel's contiguous memory areas (CMA) together, in bytes: the `CmaTotal`
+    /// field of `meminfo`, and 0 where the whole text holds no line of the areas, whose names start with `Cma`, as
+    /// under a kernel built without them. The kernel writes `Hugepagesize` behind those lines, so a text that ends
+    /// ahead of their place shows no absence.
+    ///
+    /// # Errors
+    ///
+    /// `contiguous_memory` returns an error of kind `Other` where a mount covers `meminfo` or the mount table
+    /// cannot be read or fails its check. It propagates open and read errors of `meminfo`, and returns
+    /// `InvalidData` when the text exceeds [`STATUS_BYTES`] bytes, when it holds a line of the areas and no single
+    /// well-formed `CmaTotal` line, and when it holds neither a line of the areas nor a single well-formed
+    /// `Hugepagesize` line.
+    pub(crate) fn contiguous_memory(&self) -> io::Result<u64> {
+        self.kernel(&self.proc.join("meminfo"))?;
+        let text = self.meminfo()?;
+        if text.lines().any(|line| line.starts_with("Cma")) {
+            return Self::field_of(&text, "CmaTotal");
+        }
+        Self::field_of(&text, "Hugepagesize").map(|_| 0)
+    }
+
+    /// Whether the kernel offlines a page with many corrected memory errors by itself, which moves what the page
+    /// holds: the switch `vm.enable_soft_offline`, 1 or 0. `None` where the kernel does so and has no such
+    /// switch: it has `vm.memory_failure_recovery`, which every kernel built with the handling of memory
+    /// failures has. A kernel with neither file is built without that handling and offlines no page, which reads
+    /// `Some(false)`.
+    ///
+    /// # Errors
+    ///
+    /// `soft_offline` returns an error of kind `Other` where a mount covers either file it asks for or the mount
+    /// table cannot be read or fails its check, and `InvalidData` for a switch that reads neither 0 nor 1. It
+    /// propagates every other open or read error but the absence of a file.
+    pub(crate) fn soft_offline(&self) -> io::Result<Option<bool>> {
+        let setting = |name: &str| {
+            let entry = self.proc.join("sys/vm").join(name);
+            // An absent entry is the kernel's own absence only where no mount covers its place.
+            self.kernel(&entry)?;
+            match self.shown_text(&entry, ATTRIBUTE_BYTES) {
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(None),
+                text => text.map(Some),
+            }
+        };
+        match setting("enable_soft_offline")?.as_deref() {
+            Some("0") => Ok(Some(false)),
+            Some("1") => Ok(Some(true)),
+            Some(_) => Err(io::ErrorKind::InvalidData.into()),
+            None if setting("memory_failure_recovery")?.is_some() => Ok(None),
+            None => Ok(Some(false)),
+        }
+    }
+
     fn meminfo_field(&self, name: &str) -> io::Result<u64> {
-        let unread = |what: String| io::Error::new(io::ErrorKind::InvalidData, what);
-        let text = Self::fitting(Self::regular(&self.proc.join("meminfo"))?, STATUS_BYTES)?
-            .ok_or_else(|| unread(format!("meminfo holds more than {STATUS_BYTES} bytes")))?;
-        Self::meminfo_bytes(&text, name)
-            .ok_or_else(|| unread(format!("meminfo holds no single well-formed {name} line")))
+        Self::field_of(&self.meminfo()?, name)
+    }
+
+    fn meminfo(&self) -> io::Result<String> {
+        Self::fitting(Self::regular(&self.proc.join("meminfo"))?, STATUS_BYTES)?.ok_or_else(|| {
+            let long = format!("meminfo holds more than {STATUS_BYTES} bytes");
+            io::Error::new(io::ErrorKind::InvalidData, long)
+        })
+    }
+
+    fn field_of(meminfo: &str, name: &str) -> io::Result<u64> {
+        Self::meminfo_bytes(meminfo, name).ok_or_else(|| {
+            let unread = format!("meminfo holds no single well-formed {name} line");
+            io::Error::new(io::ErrorKind::InvalidData, unread)
+        })
     }
 
     /// The host path of `absolute` under [`root`](Self::root).

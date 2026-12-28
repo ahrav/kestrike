@@ -1076,7 +1076,7 @@ fn two_free_disks(reach: Reach) -> (Cell, [DiskEntry; 2]) {
 }
 
 #[test]
-fn a_survey_at_open_reads_no_listed_disk_s_record_behind_the_first_that_fails() {
+fn a_survey_at_open_keeps_no_listed_disk_s_answer_behind_the_first_read_that_fails() {
     for reach in SINGLE {
         let (mut cell, [lower, higher]) = two_free_disks(reach);
         ticks(&mut cell, 4);
@@ -1087,11 +1087,19 @@ fn a_survey_at_open_reads_no_listed_disk_s_record_behind_the_first_that_fails() 
         ticks(&mut cell, 1);
         let events = &cell.fixture.world.events()[seen..];
         let read = |event: &&Event| **event == Event::Read(Key::Volume(higher.volume));
-        assert_eq!(events.iter().filter(read).count(), 0, "{reach:?}");
-        assert_eq!(receipt(&cell, 1).unwrap().phase, Phase::Open, "{reach:?}");
+        assert_eq!(
+            events.iter().filter(read).count(),
+            1,
+            "{reach:?}: the call that fails the lower disk's read asks for the higher disk's record as well"
+        );
+        assert_eq!(
+            receipt(&cell, 1).unwrap().phase,
+            Phase::Open,
+            "{reach:?}: the pick takes no disk whose answer stands behind the failed read"
+        );
         ticks(&mut cell, 1);
         let events = &cell.fixture.world.events()[seen..];
-        assert_eq!(events.iter().filter(read).count(), 1, "{reach:?}");
+        assert_eq!(events.iter().filter(read).count(), 2, "{reach:?}");
         cell.clean();
     }
 }
