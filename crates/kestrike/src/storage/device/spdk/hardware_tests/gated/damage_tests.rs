@@ -136,6 +136,25 @@ impl Laid {
         (tenured, done)
     }
 
+    /// `killed` runs the tenure of start `ordinal` over the medium with `commands` beside it and a kill behind them,
+    /// and writes no end record.
+    fn killed<T: Send>(
+        &mut self,
+        of: (u64, &Given),
+        commands: impl FnOnce() -> T + Send,
+    ) -> (Tenured, T) {
+        let arena = self.cycle.shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::new(&arena, self.cycle.shape.bytes);
+        rig.media = Rc::clone(&self.media);
+        let over = (&mut rig, &mut self.doubled);
+        let (tenured, done, _) = tenure(&self.cycle, over, of, |kill| {
+            let done = commands();
+            kill.store(true, std::sync::atomic::Ordering::Release);
+            done
+        });
+        (tenured, done)
+    }
+
     /// `tenured` runs the tenure of start `ordinal` over the medium up to its open, where it stops, with `publish`
     /// as the publisher of its records.
     fn tenured(&mut self, (ordinal, given): (u64, &Given), publish: &Publisher<'_>) -> Tenured {
@@ -800,6 +819,45 @@ fn a_checkpoint_unit_s_record_names_no_key_that_its_reader_lost_from_an_intact_u
     assert_eq!(named, on);
 }
 
+/// A run whose reader loses the entries of both data units behind the write of one: the other unit is damaged between
+/// the reader's two passes, where the run lodges its trace. The record names the keys of the unit that the run wrote
+/// and none of the other's.
+#[test]
+fn a_run_whose_reader_loses_the_keys_of_two_units_records_those_of_the_unit_it_wrote_alone() {
+    let mut laid = Laid::wide();
+    let given = given(Kind::UnitChunk);
+    let exercise = laid.cycle.exercise.clone();
+    assert_eq!(laid.start((1, &given), |_| fill(&exercise, &given)).1.0, 0);
+    assert_eq!(laid.start((2, &given), |_| ()).0.open, Opened::Warm);
+    // A first run gives the place of the unit. Its record is removed and the volume file is made again.
+    let chunk = (Kind::UnitChunk, MARKER);
+    let path = laid.volume(&marker(MARKER));
+    assert_eq!(laid.damage(&path, chunk, &mut idle()).0, 0);
+    let at = usize::try_from(laid.record(2).unwrap().offset).unwrap();
+    std::fs::remove_file(laid.cycle.dir().join(record_name("damage", 2))).unwrap();
+    let path = laid.volume(&marker(MARKER));
+    let ahead = laid.bytes(&path);
+    let unit = |at: usize| &ahead[at..at + IO_UNIT];
+    // The data unit ahead of the last one.
+    let other = at - IO_UNIT;
+    let [wrote, beside] = [at, other].map(|at| keys_in(unit(at), exercise.keys));
+    assert_eq!((wrote.len(), beside.len()), (3, 41), "premise");
+    assert!(wrote.is_disjoint(&beside), "premise");
+    let (volume, mut failing) = (path.clone(), unit(other).to_vec());
+    failing[116] ^= 0xff;
+    state::PLACING.set(Some(Box::new(move || {
+        let file = std::fs::OpenOptions::new().write(true).open(volume);
+        file.unwrap().write_all_at(&failing, other as u64).unwrap();
+    })));
+    assert_eq!(laid.damage(&path, chunk, &mut idle()).0, 0);
+    assert_eq!(laid.record(2).unwrap().keys, Vec::from_iter(wrote));
+    // Premise: the product's load of that volume fails both units and keeps no entry.
+    laid.land(&path);
+    assert_eq!(laid.start((3, &given), |_| ()).0.open, Opened::Refused);
+    let counts = laid.account(3).counts.unwrap();
+    assert_eq!((counts.installed, counts.failed_units), (0, 2));
+}
+
 /// `ruled` holds the `RESULT` of a `check` that exits 0 to `ok`, the kind of its open and its reason code.
 fn ruled((exit, out): (i32, String), (ok, open): (bool, &str), code: &str) {
     let result = tagged(&out, "RESULT").unwrap_or_default();
@@ -904,6 +962,166 @@ fn a_damaged_data_unit_gives_a_warm_open_whose_misses_pass_named_and_fail_unname
         ruled(check(&exercise), (false, "warm"), UNACCOUNTED);
     });
     assert_eq!(refilled.0.open, Opened::Warm);
+}
+
+/// `owing_a_miss` runs the first two tenures of a cycle. Start 1 fills and is killed with every act owed, and the reuse
+/// of start 2 records a miss of one filled key, which the owner serves from then on. Start 2 stops clean.
+fn owing_a_miss(laid: &mut Laid, given: &Given) {
+    let exercise = laid.cycle.exercise.clone();
+    let (_, sent) = laid.killed((1, given), || fill(&exercise, given));
+    assert_eq!(sent, (0, String::new()));
+    let key = *laid.filled().first().unwrap();
+    let missing = |_: &AtomicBool| super::crash_tests::reuse_missing(&exercise, Some(key));
+    let (second, reused) = laid.start((2, given), missing);
+    assert_eq!((second.open, reused), (Opened::Warm, 0));
+    let tally = Reused::read(&exercise, 2).unwrap().unwrap();
+    assert_eq!((tally.earlier, tally.missed), (Some(1), vec![key]));
+}
+
+/// `missed_ahead` holds `judged`, a `check` of start `ordinal` behind an open of the kind `open`, to a failure on the
+/// one carried miss, which its report counts, and returns the report's member `damage`.
+fn missed_ahead(exercise: &Exercise, ordinal: u64, judged: (i32, String), open: &str) -> Value {
+    ruled(judged, (false, open), "check:missed-fill");
+    let text = state::read(&exercise.base.state, &record_name("check", ordinal)).unwrap();
+    let report: Value = serde_json::from_str(text.unwrap().trim_end()).unwrap();
+    let stated = [&report["missed_carried"], &report["no_result"]];
+    assert_eq!(stated, [&json!(1), &Value::Null], "{report}");
+    assert_eq!(report["result"]["reason_code"], "check:missed-fill");
+    report["damage"].clone()
+}
+
+/// The owner behind the damage serves every key once the lost ones are filled again, so the standing check prints a
+/// verdict that holds, and no record of the damage gives a cause to a miss of the recovery ahead of it. The cycle
+/// fails on that miss, in a cycle of an event as well, a served invalidation stands ahead of it, and the same recorded
+/// miss fails no cycle where start 1 owed no act. The reuse record is of the start that the damage stands behind, and a
+/// `reuse` behind the damage leaves it.
+#[test]
+fn a_miss_that_the_recovery_ahead_of_the_damage_owed_fails_a_check_that_holds() {
+    let mut laid = Laid::wide();
+    let given = given(Kind::UnitChunk);
+    let exercise = laid.cycle.exercise.clone();
+    owing_a_miss(&mut laid, &given);
+    laid.damaged(Kind::UnitChunk);
+    let dir = exercise.base.state.clone();
+    let recorded = || std::fs::read(dir.join(record_name("reuse", 2))).unwrap();
+    let stood = recorded();
+    assert_eq!(super::crash_tests::reuse_missing(&exercise, None), 1);
+    assert!(recorded() == stood, "a record written behind the damage");
+    let acts = laid.cycle.acts.clone();
+    let gone = (0..acts.keys).find(|key| acts.fate(*key) == Fate::Invalidated);
+    let gone = gone.expect("a key that the pattern leaves invalidated");
+    let answer = super::instants::Record::read(&dir, &exercise.base, 1);
+    let mut unowed = answer.unwrap().expect("the answer to the fill's ask");
+    unowed.owed = 0;
+    let named = laid.record(2).unwrap().keys;
+    let (third, ()) = laid.start((3, &given), |_| {
+        refill(&exercise, &acts, &named);
+        let damage = missed_ahead(&exercise, 3, check(&exercise), "warm");
+        let lost = [&damage["named"], &damage["unnamed"]];
+        assert_eq!(lost, [&json!([]), &json!([])], "premise: no key misses");
+        let mut cut = exercise.clone();
+        cut.event = Event::Cut;
+        missed_ahead(&exercise, 3, check(&cut), "warm");
+        let intact = check_hitting(&exercise, gone, acts.content(gone, acts.issued(gone)));
+        ruled(intact, (false, "warm"), "check:2");
+        std::fs::write(dir.join(record_name("instant", 1)), line(&unowed)).unwrap();
+        ruled(check(&exercise), (true, "warm"), "opened warm");
+    });
+    assert_eq!(third.open, Opened::Warm);
+}
+
+/// The records of the damage lift the standing check's failure on the keys that the damage lost, by their names behind
+/// a warm open and by the account behind a refused one. The cycle fails on the miss of the recovery ahead of the damage
+/// there too.
+#[test]
+fn a_miss_that_a_recovery_ahead_of_the_damage_owed_fails_a_check_whose_failure_the_damage_lifts() {
+    let given = given(Kind::UnitChunk);
+    let mut laid = Laid::wide();
+    let exercise = laid.cycle.exercise.clone();
+    owing_a_miss(&mut laid, &given);
+    // The journal of start 2 holds its refills. Behind one more clean stop the checkpoint alone holds them.
+    assert_eq!(laid.start((3, &given), |_| ()).0.open, Opened::Warm);
+    laid.damaged(Kind::UnitChunk);
+    let judged = laid.start((4, &given), |_| check(&exercise)).1;
+    let damage = missed_ahead(&exercise, 4, judged, "warm");
+    let named = laid.record(3).unwrap().keys;
+    assert!(!named.is_empty(), "premise: the damage costs a key");
+    assert_eq!(damage["named"], json!(named));
+    let mut laid = Laid::small();
+    let exercise = laid.cycle.exercise.clone();
+    owing_a_miss(&mut laid, &given);
+    laid.damaged(Kind::UnitChunk);
+    assert_eq!(laid.start((3, &given), |_| ()).0.open, Opened::Refused);
+    let damage = missed_ahead(&exercise, 3, check(&exercise), "refused");
+    assert_eq!(damage["account"]["counts"]["failed-units"], 1);
+}
+
+/// The reuse of the start next behind the damage names as missed the keys that the damage lost. No later check judges
+/// those misses: the cycle is no result, also where the owner of the judged start serves every key again.
+#[test]
+fn a_miss_that_the_reuse_next_behind_the_damage_recorded_gives_no_result() {
+    let mut laid = Laid::wide();
+    let given = given(Kind::UnitChunk);
+    let exercise = laid.cycle.exercise.clone();
+    assert_eq!(laid.start((1, &given), |_| fill(&exercise, &given)).1.0, 0);
+    assert_eq!(laid.start((2, &given), |_| ()).0.open, Opened::Warm);
+    assert_eq!(laid.killed((3, &given), || ()).0.open, Opened::Warm);
+    laid.damaged(Kind::UnitChunk);
+    let (named, acts) = (laid.record(3).unwrap().keys, laid.cycle.acts.clone());
+    let (fourth, reused) = laid.start((4, &given), |_| {
+        let reused = super::crash_tests::reuse_missing(&exercise, None);
+        refill(&exercise, &acts, &named);
+        reused
+    });
+    assert_eq!((fourth.open, reused), (Opened::Warm, 0));
+    let missed = Reused::read(&exercise, 4).unwrap().unwrap().missed;
+    let missed = Vec::from_iter(BTreeSet::from_iter(missed));
+    assert!(!missed.is_empty() && missed == named, "premise: {missed:?}");
+    let judged = laid.start((5, &given), |_| check(&exercise)).1;
+    assert_eq!(judged, none());
+    let why = laid.cycle.report(5)["no_result"].clone();
+    let stated = |record| why.as_str().is_some_and(|why| why.contains(record));
+    assert!(stated("cell-reuse.4") && stated("cell-damage.3"), "{why}");
+}
+
+/// Behind a damage a start that was given an instant of a crash and stands behind no interrupted start gives no result,
+/// as it gives none in a cycle with no damage, and a changed byte stands ahead of that. A start that was given a kind of
+/// damage leaves no armed record and is judged.
+#[test]
+fn a_start_that_was_given_an_instant_of_a_crash_gives_no_result_behind_a_damage() {
+    use super::instants::Instant::{PayloadWrite, Streaming, SuffixWrite};
+    let mut laid = Laid::wide();
+    let plain = Given::default();
+    let exercise = laid.cycle.exercise.clone();
+    assert_eq!(laid.start((1, &plain), |_| fill(&exercise, &plain)).1.0, 0);
+    assert_eq!(laid.start((2, &plain), |_| ()).0.open, Opened::Warm);
+    laid.damaged(Kind::UnitChunk);
+    let (filled, named) = (laid.filled(), laid.record(2).unwrap().keys);
+    let served = *filled.iter().find(|key| !named.contains(key)).unwrap();
+    let given_at = |instant| Given {
+        instant: Some(instant),
+        ..plain
+    };
+    // The tenure is given the first instant. The armed record of each takes the place of the last one's: the owner of a
+    // streaming start needs more bytes than the volume has.
+    let (third, ()) = laid.start((3, &given_at(PayloadWrite)), |_| {
+        for instant in [PayloadWrite, SuffixWrite, Streaming] {
+            std::fs::remove_file(exercise.base.state.join(record_name("armed", 3))).unwrap();
+            assert_eq!(super::commands::armed(&exercise, &given_at(instant)), 0);
+            let changed = check_hitting(&exercise, served, vec![0]);
+            ruled(changed, (false, "warm"), "check:1");
+            assert_eq!(check(&exercise), none(), "{instant:?}");
+            let text = state::read(&exercise.base.state, &record_name("check", 3)).unwrap();
+            let report: Value = serde_json::from_str(text.unwrap().trim_end()).unwrap();
+            assert_eq!(report.get("result"), Some(&Value::Null), "{report}");
+            let why = report["no_result"].as_str().unwrap();
+            assert!(why.contains(instant.word()), "{why}");
+        }
+    });
+    assert_eq!(third.open, Opened::Warm);
+    let kinded = given(Kind::UnitChunk);
+    let judged = laid.start((4, &kinded), |_| check(&exercise)).1;
+    ruled(judged, (true, "warm"), "opened warm");
 }
 
 /// An owner of no start, which answers every request with a miss.

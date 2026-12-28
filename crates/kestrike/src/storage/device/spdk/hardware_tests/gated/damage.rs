@@ -197,7 +197,7 @@ pub(crate) struct Damage {
     form: u64,
     run: String,
     cycle: u64,
-    ordinal: u64,
+    pub(crate) ordinal: u64,
     pub(crate) kind: Kind,
     /// The byte of the volume that the written unit starts at, or the first of several.
     pub(crate) offset: u64,
