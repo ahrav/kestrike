@@ -24706,6 +24706,7 @@
         "storage::recovery::sealed_tests::constructed_first_sectors_are_torn_on_a_sealed_area_and_whole_foreign_roots_keep_their_refusals",
         "storage::recovery::sealed_tests::the_area_admits_a_unit_below_4096_bytes_only_as_sealed_blocks",
         "storage::device::acceptance_tests::a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_bytes",
+        "storage::device::acceptance_tests::a_single_reach_disk_below_524288_bytes_refuses_s2_and_ends_the_attach_unsupplied",
         "storage::recovery::sealed_tests::area_refusal_sealed_unit_refuses_the_sealed_verdict_on_a_unit_of_4096_bytes_or_more",
         "storage::volume::sealed_sim_tests::after_each_seeded_landing_of_a_sealed_block_the_attach_opens_and_the_block_reads_old_new_or_its_row",
         "storage::volume::sealed_sim_tests::the_one_block_facts_under_the_atomic_verdict_refuse_unit_below_io_unit",

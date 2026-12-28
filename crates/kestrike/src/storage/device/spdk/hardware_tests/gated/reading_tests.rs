@@ -11588,5 +11588,29 @@ fn the_check_of_the_reading_and_a_later_start_take_a_cycle_by_the_variable_that_
         assert_eq!(own, later, "armed by a point: {pointed}");
         let refused = other.unwrap_err();
         assert!(refused.contains("both starts of a cycle"), "{refused}");
+        let (armer, command) = match pointed {
+            true => ("KESTRIKE_CELL_POINT", "KESTRIKE_CELL_INSTANT"),
+            false => ("KESTRIKE_CELL_INSTANT", "KESTRIKE_CELL_POINT"),
+        };
+        assert!(
+            refused.starts_with(&format!("{command}: ")),
+            "the variable this command names: {refused}"
+        );
+        let (armed, base) = (Armed::Later(instant, 1), base(dir));
+        let read = super::commands::read_first(armed, &base, 2);
+        assert_eq!(read, Ok(armed), "control: the report of the start 2");
+        let held = super::commands::written(armed, &base);
+        assert_eq!(held, Ok(armed), "control: both records of the start 1");
+        let unread = super::commands::read_first(armed, &base, 3);
+        std::fs::remove_file(dir.join(record_name("tenure", 1))).unwrap();
+        let by_owner = super::commands::earlier(armed, &base, 2);
+        for refused in [unread, by_owner, super::commands::written(armed, &base)] {
+            let refused =
+                refused.expect_err("no report of the start 3, no tenure record of the start 1");
+            assert!(
+                refused.starts_with(&format!("{armer}: ")),
+                "armed by a point: {pointed}: {refused}"
+            );
+        }
     }
 }

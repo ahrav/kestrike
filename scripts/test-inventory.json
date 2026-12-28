@@ -7484,6 +7484,7 @@
             "storage::coverage_hull_tests::a_hull_only_the_page_makes_blocks_fills_before_its_write_is_issued",
             "storage::device::acceptance_tests::a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_bytes",
             "storage::device::acceptance_tests::a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_unsupplied",
+            "storage::device::acceptance_tests::a_single_reach_disk_below_524288_bytes_refuses_s2_and_ends_the_attach_unsupplied",
             "storage::device::acceptance_tests::form_over_writes_the_kind_s_read_share_into_the_facts_it_returns",
             "storage::device::acceptance_tests::form_over_writes_the_s2_verdict_into_the_facts_it_returns",
             "storage::device::acceptance_tests::hdd_on_ebs_holds_for_the_hdd_row_of_the_ebs_controller_alone",

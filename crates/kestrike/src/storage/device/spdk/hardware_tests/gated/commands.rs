@@ -785,7 +785,8 @@ pub(super) fn read_first(
         };
         reading::tied(&base.state, &by).map_err(|why| {
             let rule = unread(ordinal, &why);
-            instant::refused(&format!("{rule}: this owner issues no device command"))
+            let rule = format!("{rule}: this owner issues no device command");
+            unarmed(point_armed(base), &rule)
         })?;
     }
     Ok(armed)
@@ -836,14 +837,18 @@ pub(super) fn written(armed: hold::Armed, base: &Base) -> Result<hold::Armed, St
         Ok(false) => "its tenure record does not stand".to_owned(),
         Err(why) => why,
     };
-    Err(unwritten(writer, &why))
+    Err(unwritten(base, writer, &why))
 }
 
-fn unwritten(writer: u64, why: &str) -> String {
+fn unwritten(base: &Base, writer: u64, why: &str) -> String {
     let rule = format!(
         "{WRITES} states the start {writer}, no earlier start that entered its tenure: {why}"
     );
-    instant::refused(&rule)
+    unarmed(point_armed(base), &rule)
+}
+
+fn point_armed(base: &Base) -> bool {
+    matches!(hold::pointing(&base.state), Ok(Some(true)))
 }
 
 /// `unpreceded` holds a command that would begin the writes record to the cycle's first tenure: no start below
@@ -909,7 +914,7 @@ pub(super) fn earlier(
     match written(armed, base)? {
         hold::Armed::Later(_, writer) if writer >= ordinal => {
             let why = format!("this owner is of the start {ordinal}");
-            Err(unwritten(writer, &why))
+            Err(unwritten(base, writer, &why))
         }
         armed => Ok(armed),
     }
