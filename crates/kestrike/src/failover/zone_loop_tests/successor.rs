@@ -2842,6 +2842,7 @@ fn a_failed_report_read_counts_no_time_and_names_no_stalled_standby() {
 }
 
 mod kept_attach;
+mod lost_owner;
 mod quiet_host;
 mod run_ends;
 mod share;
