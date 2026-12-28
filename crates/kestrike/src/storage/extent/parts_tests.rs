@@ -19,8 +19,10 @@ use super::{
 
 const GIB: u64 = (1 << 30) / IO_UNIT as u64;
 const UNITS: u64 = 48 * GIB;
-/// A payload that eight parts do not divide: a share is 1,763,037 units and the stride 27 steps, 1,769,472 units.
-const UNEVEN_UNITS: u64 = 14_104_296;
+/// A payload that eight does not divide, five units past eight shares of 1,763,037 units; a share is no whole
+/// number of steps, and the stride is 27 steps, 1,769,472 units.
+const UNEVEN_UNITS: u64 = 14_104_301;
+const _: () = assert!(UNEVEN_UNITS % 8 == 5 && UNEVEN_UNITS / 8 == 1_763_037);
 /// Units from one part's begin to the next on the payload of 48 GiB: a share of 6 GiB and one step of 256 MiB.
 const STRIDE: u64 = 1_638_400;
 /// The first unit of part 1.

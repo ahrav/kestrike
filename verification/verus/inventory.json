@@ -29,7 +29,7 @@
     "crates/kestrike/src/storage/extent/allocator_tests.rs": "7e8026d2893adc2944eb8b07f969184668762575dd5d67f08d86638ad8e931ef",
     "crates/kestrike/src/storage/extent/ordered_tests.rs": "f124ab2a3a07fb5dcf617ea43a426e8e6eff6933c882e54b147b59c268c177f6",
     "crates/kestrike/src/storage/extent/parts.rs": "ce213957563681150214edaa670e2f9075c37056d82b2b80d53d1431f94e3041",
-    "crates/kestrike/src/storage/extent/parts_tests.rs": "a02aab9e5e838c54e4a09df1da9fdac70f9c4721f6ea6940f56d329a2625d861",
+    "crates/kestrike/src/storage/extent/parts_tests.rs": "17747d064a0b6c723292a060c597a8eb629c937a03da7c061e4fb2e564be3dec",
     "crates/kestrike/src/storage/device/table.rs": "6340963dd40421ccec47371f7cfbdcea27f41a7c63ed9660df162cc0b0dfc7cd",
     "crates/kestrike/src/storage/device/pool.rs": "2aa5cea76618b5ae470f7f64d9972d721a769d88673bb9ad971e84ce58a5f72b",
     "crates/kestrike/src/storage/device/disk.rs": "9ea2389a3a99ecfddcb070daded680f25e93148c6bd490c58b1ac9f68e0ce25a",
