@@ -123,7 +123,10 @@ impl Clocks {
             let wait_us = waited.ok_or_else(|| Cut::new("clock"))? / 1_000;
             readers.push_back((clock, wait_us));
         }
-        Ok(())
+        match (self.late)() {
+            true => Err(Cut::new("limit")),
+            false => Ok(()),
+        }
     }
 
     pub(crate) fn noted(&self, label: Option<&'static str>) {
@@ -131,11 +134,14 @@ impl Clocks {
         self.notes.borrow_mut().push(Note { wait_us, label });
     }
 
-    pub(crate) fn read<D: Disk>(&self, volume: &RigVolume<'_, '_, D>) {
+    pub(crate) fn read<D: Disk>(&self, volume: &RigVolume<'_, '_, D>, closed: bool) {
         if !self.shipped() {
             return;
         }
         let read = binding::clock_said(&volume.report().clock);
+        if read.is_ok() && !closed {
+            return;
+        }
         let mut said = self.said.borrow_mut();
         *said = match said.take() {
             Some(Err(first)) => Some(Err(first)),

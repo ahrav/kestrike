@@ -418,7 +418,7 @@ fn a_draw_opens_no_reader_behind_the_command_s_limit_and_hands_each_opener_the_l
 }
 
 #[test]
-fn the_input_check_takes_the_product_s_shape_and_its_read_operations_where_no_record_is_named() {
+fn the_input_check_takes_the_product_s_shape_and_the_workload_s_count_where_no_record_is_named() {
     use super::inputs_tests::{admitted, given};
     use super::measure::cell_checked;
     use super::measure_tests::on_low_cpus;
@@ -439,13 +439,21 @@ fn the_input_check_takes_the_product_s_shape_and_its_read_operations_where_no_re
 
     let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
     assert_ne!(kinded, made);
-    std::fs::write(&path, kinded).unwrap();
+    std::fs::write(&path, &kinded).unwrap();
     let read = checked(&[]).unwrap();
     let selected = Record::selected("ebs").unwrap().expect("the product's shape");
     assert_eq!(read.plan.shape.record.as_ref(), Some(&selected));
-    assert_eq!(read.plan.shape.concurrency, selected.values().read_ops);
-    assert_ne!(asked, selected.values().read_ops, "the fixture asks another count");
+    assert_eq!(read.plan.shape.concurrency, asked, "the workload's own count");
+    assert!(asked < selected.values().read_ops);
     assert_eq!(read.shape, None, "no file was read");
+    let asking = format!("\"concurrency\":{asked}");
+    let above = selected.values().read_ops + 1;
+    let more = kinded.replace(&asking, &format!("\"concurrency\":{above}"));
+    assert_ne!(more, kinded);
+    std::fs::write(&path, more).unwrap();
+    let refused = checked(&[]).err().expect("more in flight than the shape reads");
+    let named = format!("read_ops {} is below rates.concurrency {above}", above - 1);
+    assert!(refused.ends_with(&named), "{refused}");
 }
 
 #[test]
@@ -467,5 +475,77 @@ fn a_sealed_class_under_an_untrusted_provider_is_refused_ahead_of_its_judge() {
     let judged = "        let judge = || {\n            clock_held(&inputs.class, clocks.word(), \
                   clocks.cause().as_deref())?;\n            if end == End::Saturation {";
     assert_eq!(source.matches(judged).count(), 1, "the judge's first line");
+}
+
+#[test]
+fn a_provider_that_fails_to_open_cuts_the_draw_and_an_undrawn_attach_is_refused() {
+    use super::clocked::{Clocked, UNDRAWN};
+    use super::owner::CellRig;
+    let failing: Opener = Box::new(|_| Err("the segment's descriptor".to_owned()));
+    let clocks = Clocks::over(failing, stepping_ticks());
+    let cut = clocks.draw(1).expect_err("the opener failed");
+    assert_eq!(cut.what, "clock-provider: the segment's descriptor");
+
+    let plan = plan();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let undrawn = Clocks::over(scripted_openers(&Rc::default()), stepping_ticks());
+    let mut rig = Clocked::over(&mut sim, &undrawn);
+    let storage = plan.shape.storage(false).unwrap();
+    let authority = rig.authority().unwrap();
+    let refused = rig.try_attach(&storage, authority).err().expect("no reader was drawn");
+    assert_eq!(refused.code, "clock-provider");
+    assert_eq!(refused.reason.as_deref(), Some(UNDRAWN));
+    assert_eq!(undrawn.selected(), None, "no attach was judged");
+}
+
+#[test]
+fn a_run_cut_inside_its_first_phase_reads_segment_untrusted_and_a_refused_open_states_no_wait() {
+    let mut plan = planned(200_000);
+    plan.limit_us = FIRST_US + 40 * STEP_US;
+    let now = Rc::new(Cell::new(FIRST_US));
+    let scripts = Rc::new(RefCell::new(Vec::new()));
+    let clocks = Clocks::over(scripted_openers(&scripts), stepping_ticks());
+    let ran = run_taped(&plan, WARM_TAPE, Some(&clocks), &now, &|_| ()).ran;
+    assert_eq!(cut_of(&ran), Some("limit"));
+    assert!(ran.busy.is_empty(), "no phase closed: {:?}", ran.busy);
+    assert_eq!(clocks.word(), "segment-untrusted");
+    assert_eq!(clocks.cause().as_deref(), Some("unread"));
+
+    let waited = Clocks::over(scripted_openers(&Rc::default()), stepping_ticks());
+    waited.draw(1).unwrap();
+    let plan = planned(200_000);
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let mut rig = super::clocked::Clocked::over(&mut sim, &waited);
+    let storage = super::owner::CellRig::contracted(&rig, plan.shape.storage(false).unwrap());
+    let authority = super::owner::CellRig::authority(&mut rig).unwrap();
+    let volume = super::owner::CellRig::try_attach(&mut rig, &storage, authority);
+    let Ok(volume) = volume else {
+        panic!("the drawn reader attaches");
+    };
+    waited.noted(None);
+    let notes = waited.notes();
+    assert_eq!((notes.len(), notes[0].wait_us, notes[0].label), (1, None, None));
+    crate::storage::warm_cycle::Rig::close(&mut rig, volume);
+}
+
+#[test]
+fn a_draw_whose_last_opener_returned_behind_the_limit_is_cut() {
+    let passed = Rc::new(Cell::new(false));
+    let open: Opener = {
+        let passed = passed.clone();
+        Box::new(move |_| {
+            passed.set(true);
+            Ok(ScriptedClock::trusted())
+        })
+    };
+    let late: Box<dyn Fn() -> bool> = {
+        let passed = passed.clone();
+        Box::new(move || passed.get())
+    };
+    let clocks = Clocks::over(open, stepping_ticks()).until(late);
+    let cut = clocks.draw(1).expect_err("the limit passed inside the first opening");
+    assert_eq!(cut.what, "limit");
 }
 }

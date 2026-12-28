@@ -3036,18 +3036,6 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         (None, Arena::Stand) => None,
     };
-    if let (None, Some(selected)) = (&inputs.shape, &plan.shape.record) {
-        let slots = selected.values().read_ops;
-        let sizes = plan.shape.classes.iter().map(super::ops::Class::staged);
-        if let Some(largest) = super::ops::overstaged(slots as usize, sizes) {
-            let rule = format!(
-                "a shape record: the selected shape's {slots} requests in flight stage fills of {largest} bytes above the owner's bound of {}",
-                super::ops::STAGED_LIMIT
-            );
-            return Err(Reader::refused("SHAPE", "", &rule));
-        }
-        plan.shape.concurrency = slots;
-    }
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
@@ -3361,7 +3349,12 @@ pub(crate) fn short_held(mismatched: u64) -> Result<Vec<String>, String> {
     }
 }
 
-pub(crate) fn pooled(compare: Compare, seed: u64, plan: &Plan) -> Result<Option<Pool>, String> {
+pub(crate) fn pooled(
+    compare: Compare,
+    seed: u64,
+    plan: &Plan,
+    run: usize,
+) -> Result<Option<Pool>, String> {
     match compare {
         Compare::Whole => Ok(None),
         Compare::Edges => {
@@ -3370,7 +3363,7 @@ pub(crate) fn pooled(compare: Compare, seed: u64, plan: &Plan) -> Result<Option<
             if shortest.is_some_and(|shortest| shortest < 2 * super::ops::BLOCK) {
                 return Err(POOL_SHORT.to_owned());
             }
-            let pool = Pool::drawn(seed, longest).ok_or(POOL_REFUSED)?;
+            let pool = Pool::drawn(seed, longest, run).ok_or(POOL_REFUSED)?;
             Ok(Some(pool))
         }
     }
@@ -3482,6 +3475,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         }
     };
     let mut cycle = Some(cycle);
+    let mut pool_bytes = None;
     // Subsequent state-directory operations use the directory held by the admission lock.
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -3544,8 +3538,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let budget = binding::attach_budget(&workload.kind);
                 super::shape::dry_checked(&plan.shape, budget, Arena::Cell)
                     .map_err(Untenured::refused)?;
-                let pool =
-                    pooled(compare, tape.header().seed, &plan).map_err(Untenured::refused)?;
+                let pool = pooled(compare, tape.header().seed, &plan, super::ops::RUN_BYTES)
+                    .map_err(Untenured::refused)?;
+                pool_bytes = pool.as_ref().map(Pool::run_bytes);
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -3628,6 +3623,8 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             clock_cause: clocks.cause(),
             shape_selected: clocks.selected(),
             notes: clocks.notes(),
+            pool_bytes,
+            concurrency: plan.shape.concurrency,
         },
     );
     let locked = sealing.is_some();
