@@ -2,7 +2,8 @@
 //! a tenure that serves nothing and then under INVALIDATEs; a process that stands still past the number of
 //! `owner-report-stale`, behind a tenure that recorded no cause and behind one that recorded a cause; and a
 //! device that stalls in each of two forms, one that ends no command and one that fails each Report with a
-//! status that neither aborts nor deposes, with a read sent once the device answers again.
+//! status that neither aborts nor deposes, with a block that waits when the stall starts and with a read sent
+//! once the device answers again.
 //!
 //! C takes the shard over and serves it under the production serving duties with a link, as the parent module's
 //! sixth history does. The tenure's serving window is 10 s, the largest a configuration of the tree holds, its
@@ -208,6 +209,15 @@ impl Tenure<'_, '_> {
         self.due = self.serving.now.get();
         let whole = get.bytes == content(get.n, first(get.n));
         (ended.outcome, ended.decided_by, whole)
+    }
+
+    /// A block takes its first record from an INVALIDATE, and the device stalls silent ahead of the block's
+    /// write for the status periods the row's number holds and [`PAST`] more. Returns the entries of the stall's
+    /// statuses.
+    fn waits(&mut self) -> Vec<VolumeEntry> {
+        self.invalidate();
+        self.set_stall(Some(Stall::Silent));
+        self.statuses(number() / STATUS_US + PAST)
     }
 }
 
@@ -551,6 +561,28 @@ fn a_block_that_waits_when_a_silent_stall_starts_tickets_beside_the_page() {
     assert_eq!(fired_over(&shipped, &driver, through), QUIET);
     assert_eq!(fired_over(&shipped, &driver, through + 1), [STALE, LAG]);
     assert_eq!(listed(&driver.fired(&shipped)), [STALE, LAG]);
+}
+
+/// The lag of a block that waits is one status period older on each status. Each status of the stall reads one
+/// block pending, and from the stall's first status through the statuses behind the row's number its lag stands
+/// exactly one status period above the lag of the status before it. Rejects a lag that stays inside one Report
+/// period below the Report's age on every status and counts short of the log's clock.
+#[test]
+fn a_waiting_block_s_lag_is_one_status_period_older_on_each_status() {
+    let (_, stalled) = tenure(4, |tenure| {
+        tenure.opened();
+        tenure.waits()
+    });
+    let lags: Vec<u64> = (stalled.iter())
+        .map(|entry| {
+            assert_eq!(entry.suffix.blocks, Gauge::known(1, 8), "{entry:?}");
+            entry.suffix.flush_lag_us.expect("a lag")
+        })
+        .collect();
+    assert_eq!(lags.len() as u64, number() / STATUS_US + PAST);
+    for (at, pair) in lags.windows(2).enumerate() {
+        assert_eq!(pair[1], pair[0] + STATUS_US, "status {}", at + 1);
+    }
 }
 
 /// The first status behind a stop over a device that answers is built on the round that submits the next Report,
