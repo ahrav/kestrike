@@ -3161,12 +3161,14 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
             let limit = u32::try_from(sink.remaining())
                 .unwrap_or(u32::MAX)
                 .min(self.limits.depth);
+            self.staging().poll(Some(pair));
             // SAFETY: the qpair is live and polled only on this thread; callbacks reach only the staging cell.
             let rc = unsafe { N::process_completions(self.pairs[pair].as_ptr(), limit) };
+            self.staging().poll(None);
             // SAFETY: reads the controller's failure flag, which only a successful poll consults.
             let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
             self.latch_staged_event();
-            let healthy = certify::certifies(rc, failed);
+            let healthy = certify::certifies(rc, failed) && self.staging().crossed == 0;
             if healthy {
                 self.staging().certify();
             } else {

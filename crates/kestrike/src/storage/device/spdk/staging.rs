@@ -43,6 +43,11 @@ pub(crate) struct Staging {
     out: Box<[u32]>,
     ranges: Box<[(u64, u64)]>,
     commands: u32,
+    /// `polled` identifies the active completion poll's qpair.
+    polled: Option<usize>,
+    /// `crossed` counts terminals staged during an active completion poll whose qpair differs from the terminal
+    /// record's qpair in `placed`.
+    pub(crate) crossed: u64,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
     pub(crate) strays: u64,
@@ -90,6 +95,8 @@ impl Slots {
             out: vec![0; pairs as usize].into_boxed_slice(),
             ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
             commands,
+            polled: None,
+            crossed: 0,
             strays: 0,
             timeouts: 0,
             last_timeout: None,
@@ -208,6 +215,10 @@ impl Staging {
         self.out[pair]
     }
 
+    pub(crate) fn poll(&mut self, pair: Option<usize>) {
+        self.polled = pair;
+    }
+
     /// Returns a record whose submission the native layer refused.
     pub(crate) fn refuse(&mut self, index: u32) {
         if matches!(self.records[index as usize], Record::Accepted { .. }) {
@@ -230,6 +241,7 @@ impl Staging {
         *record = staged;
         self.ranges[index as usize] = NO_READ;
         let pair = self.placed[index as usize] as usize;
+        self.crossed += u64::from(self.polled.is_some_and(|polled| polled != pair));
         self.out[pair] = self.out[pair].saturating_sub(1);
         if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
             self.note_event(status);
