@@ -1272,6 +1272,18 @@ fn a_member_that_no_unit_states_reads_unstated_and_one_that_one_unit_lacks_is_un
             });
         }
     }
+    refused("unlike", SECOND, "in concurrency", |case| {
+        case.units[1]
+            .record
+            .retain(|(name, _)| *name != "concurrency");
+    });
+    let mut case = Case::new();
+    case.units[1]
+        .record
+        .retain(|(name, _)| *name != "pool_bytes");
+    case.write();
+    let (code, _, err, _) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
 }
 
 fn ahead_of<'a>(phase: &str, samples: &'a str) -> &'a str {
