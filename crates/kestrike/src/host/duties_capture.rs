@@ -1287,7 +1287,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                         self.reopen(Open::Viewing);
                     } else {
                         self.settling = Some(slot);
-                        self.view_at = 0;
+                        if error.may_commit() {
+                            self.view_at = 0;
+                        }
                     }
                 } else {
                     self.open_again = open_again;
