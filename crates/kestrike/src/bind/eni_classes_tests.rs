@@ -1289,7 +1289,7 @@ fn the_capture_and_the_classes_read_the_address_line_of_an_interface_named_inet(
     let address = lines
         .iter()
         .find(|(command, _)| *command == renamed(DEVICE));
-    let named = fake_links::Link::ether(3, "inet", ENI_MAC);
+    let named = fake_links::Link::ether(6, "inet", ENI_MAC);
     let listing = fake_links::addressed(&named, &[fake_links::ens6_address().label("inet")]);
     assert_eq!(
         address.and_then(|(_, output)| output.as_deref()),
