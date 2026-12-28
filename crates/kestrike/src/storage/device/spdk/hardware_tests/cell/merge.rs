@@ -75,7 +75,7 @@ staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
-merge's twenty-three keys, in at most 1048576 bytes, of the merge's form, whose compared keys other than form
+merge's twenty-four keys, in at most 1048576 bytes, of the merge's form, whose compared keys other than form
 are null
 where units lists no unit and, where it lists one, of the type and the form the merge admits in a unit's record: a
 run of 1 to 64 letters, digits, ., _ or -, a kind of 1 to 32 lowercase letters, digits or -, a class of baseline,
@@ -83,8 +83,8 @@ noise, characterization or candidate, a seed under 16777216, a commit of 40 lowe
 workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, segment or
 segment-untrusted, a compare of whole or
 edges, with edges beside the class characterization alone, a pool_bytes of null beside whole and of a count
-above 0 beside edges, a concurrency and a fills_in_flight above 0, a journal of closed or open, and a shape
-that is
+above 0 beside edges, a concurrency and a fills_in_flight above 0, a volume_rates of null or of an operations
+and a bytes_per_s above 0, a journal of closed or open, and a shape that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the ten members the record lists for a unit, of their types, each with a
@@ -170,6 +170,7 @@ share_ppm at or above the bound; a clock other than scripted, segment or
 segment-untrusted, a compare other than whole or
 edges, the edges compare or the clock segment-untrusted beside a class other than characterization, a
 pool_bytes beside the whole compare or none beside edges, a concurrency or a fills_in_flight of 0, a
+volume_rates with a rate of 0, a
 clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
 phases other than the five in order, which a unit that ended
 behind its saturation states, or the five phases beside no restart or refill key of
@@ -189,7 +190,8 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
-in clock, compare, pool_bytes, concurrency, fills_in_flight or journal,
+in volume_rates, the two rates a run states of its volume, in clock, compare, pool_bytes, concurrency,
+fills_in_flight or journal,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -210,6 +212,8 @@ hit_bytes (gets that hit) and
 fill_bytes (fills acknowledged), with their sums; bound_ppm; the merged file's samples_sha256; refusal; and exit.
 It holds no serving: the merge reads a unit's serving for its form alone and writes none, so a merged record
 without it says nothing of the owner that ran, and each unit's own cell-record shows which owner did.
+It holds no shape_scope either: a unit's shape_selected, shape_run and shape_product cover that unit's attach
+alone, as the unit's own cell-record says under shape_scope.
 The merge reads no boot and no device: the operator hands it the directories of one run and keeps them stable
 from the units' runs to the merge, and the merge holds no defence against a directory replaced in between. Every
 unit ran on one host in one boot and read one monotonic clock; the operator holds the units to that, and the
@@ -248,7 +252,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 17] = [
+pub(crate) const COMPARED: [&str; 18] = [
     "form",
     "run",
     "cycle",
@@ -259,6 +263,7 @@ pub(crate) const COMPARED: [&str; 17] = [
     "executable_sha256",
     "tools_sha256",
     "workload_sha256",
+    "volume_rates",
     "shape",
     "clock",
     "compare",
@@ -542,6 +547,7 @@ fn unitless(mut record: Value) -> Value {
     }
     fields.entry("pool_bytes").or_insert(Value::Null);
     fields.entry("concurrency").or_insert(Value::Null);
+    fields.entry("volume_rates").or_insert(Value::Null);
     fields.entry("fills_in_flight").or_insert(Value::Null);
     record
 }
@@ -831,6 +837,19 @@ struct Served {
     start_gap_us_max: u64,
 }
 
+/// The member `volume_rates` of a record whose run stated the two rates of its volume.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rated {
+    operations: u64,
+    bytes_per_s: u64,
+}
+
+/// A run states both rates above 0, or none.
+fn rated(rates: Option<&Keyed<Rated>>) -> bool {
+    rates.is_none_or(|Keyed(rates)| rates.operations > 0 && rates.bytes_per_s > 0)
+}
+
 fn hex(text: &str, digits: usize) -> bool {
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     text.len() == digits && text.bytes().all(hex)
@@ -880,10 +899,13 @@ struct Record {
     clock_cause: Option<String>,
     #[serde(deserialize_with = "stated")]
     shape_selected: Option<bool>,
+    shape_scope: String,
     #[serde(rename = "shape_run", deserialize_with = "stated")]
     _shape_run: Option<Map<String, Value>>,
     #[serde(rename = "shape_product", deserialize_with = "stated")]
     _shape_product: Option<Map<String, Value>>,
+    #[serde(deserialize_with = "stated")]
+    volume_rates: Option<Keyed<Rated>>,
     compare: String,
     #[serde(deserialize_with = "stated")]
     pool_bytes: Option<u64>,
@@ -1029,6 +1051,8 @@ struct Merged {
     #[serde(deserialize_with = "stated")]
     concurrency: Option<u32>,
     #[serde(deserialize_with = "stated")]
+    volume_rates: Option<Keyed<Rated>>,
+    #[serde(deserialize_with = "stated")]
     fills_in_flight: Option<u32>,
     #[serde(deserialize_with = "stated")]
     journal: Option<String>,
@@ -1092,6 +1116,7 @@ impl Merged {
                 self.compare.is_none(),
                 self.pool_bytes.is_none(),
                 self.concurrency.is_none(),
+                self.volume_rates.is_none(),
                 self.fills_in_flight.is_none(),
                 self.journal.is_none(),
             ];
@@ -1105,6 +1130,7 @@ impl Merged {
             && sealed.is_some_and(|(class, clock)| trusted(class, clock))
             && (self.compare.as_deref()).is_some_and(|compare| drawn(compare, self.pool_bytes))
             && self.concurrency.is_some_and(|slots| slots > 0)
+            && rated(self.volume_rates.as_ref())
             && self.fills_in_flight.is_some_and(|fills| fills > 0)
             && self.journal.as_deref().is_some_and(journaled);
         if !owned {
@@ -1508,6 +1534,7 @@ impl Record {
             && trusted(&self.class, &self.clock)
             && drawn(&self.compare, self.pool_bytes)
             && self.concurrency.is_some_and(|slots| slots > 0)
+            && rated(self.volume_rates.as_ref())
             && self.fills_in_flight.is_some_and(|fills| fills > 0)
             && caused(
                 self.clock == "segment-untrusted",

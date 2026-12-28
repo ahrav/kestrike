@@ -228,7 +228,7 @@ fn under_the_shipped_provider_the_storage_s_tick_and_the_poll_s_time_rise_and_un
 fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
     use super::shape::{Record, Values};
     let of = |word: &str| {
-        Record::selected(word)
+        Record::selected(word, None)
             .unwrap()
             .map(|record| record.values())
     };
@@ -242,7 +242,7 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
     assert_ne!(nvme, ebs);
     assert_eq!(of("made"), None);
     for word in ["nvme", "ebs", "hdd"] {
-        let members = binding::selected(word).expect(word);
+        let members = binding::selected(word, None).unwrap().expect(word);
         let parsed = Record::parse(members.to_string().as_bytes()).unwrap();
         assert_eq!(serde_json::json!(parsed.values()), strip(members), "{word}");
     }
@@ -256,9 +256,9 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
         assert_eq!(cut_of(&ran), None);
         clocks.selected()
     };
-    let product = Record::selected("ebs").unwrap();
+    let product = Record::selected("ebs", None).unwrap();
     assert_eq!(selected(product.clone()), Some(true));
-    let members = binding::selected("ebs").unwrap();
+    let members = binding::selected("ebs", None).unwrap().unwrap();
     for (member, other) in [("read_commands", 9), ("read_ahead", 1), ("table_depth", 17)] {
         let mut changed = members.clone();
         changed[member] = other.into();
@@ -272,8 +272,9 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
 fn a_measure_with_no_shape_record_holds_the_shape_of_the_plan_for_each_kind() {
     for word in ["ebs", "nvme", "hdd"] {
         let (kind, planned) = crate::host::plan::planned_shape(word);
-        assert_eq!(binding::shape_of(kind), planned, "{word}");
-        let members = binding::selected(word).expect("a kind of the product");
+        assert_eq!(binding::shape_of(kind, None), Ok(planned), "{word}");
+        let members = binding::selected(word, None).unwrap();
+        let members = members.expect("a kind of the product");
         assert_eq!(members, binding::members_of(&planned), "{word}");
     }
     let (_, nvme) = crate::host::plan::planned_shape("nvme");
@@ -301,7 +302,7 @@ fn a_run_on_the_product_s_shape_records_the_bounds_it_ran_under_and_the_plan_s_o
     }
     let compared = |word: &str, change: &dyn Fn(&mut Sim<'_>)| {
         let mut shape = plan().shape;
-        shape.record = Record::selected(word).unwrap();
+        shape.record = Record::selected(word, None).unwrap();
         let arena = shape.cell_arena(TestPlatform::heap(4096));
         let storage = shape.storage(false).unwrap();
         let mut rig = Sim::shaped(&arena, &shape);
@@ -337,6 +338,114 @@ fn a_run_on_the_product_s_shape_records_the_bounds_it_ran_under_and_the_plan_s_o
     assert_eq!(product, stated);
 }
 
+/// The grant a case makes itself: the plan's grant of `ebs` with the rates of a volume provisioned for 256,000 operations and 4,000 MiB a second, beside reservation limits whose Report deadline is `report_us`.
+fn rated_ebs(report_us: u64) -> binding::Rated {
+    use crate::storage::{HostGrant, ReservationLimits};
+    let (kind, _) = crate::host::plan::planned_shape("ebs");
+    let host = HostGrant {
+        operations: Some(256_000),
+        bytes: Some(4_194_304_000),
+        ..HostGrant::planned(kind)
+    };
+    let limits = ReservationLimits::new(2, 2, report_us, report_us).unwrap();
+    binding::Rated { host, limits }
+}
+
+/// The run of the product's shape for `ebs` under `rated`, or of `record` where one is given, judged under `judged`: what the run's record states as `shape_selected`, and its two objects `shape_run` and `shape_product`.
+fn rated_run(
+    record: Option<super::shape::Record>,
+    judged: Option<binding::Rated>,
+) -> (Option<bool>, Option<(serde_json::Value, serde_json::Value)>) {
+    let mut plan = plan();
+    plan.shape.record = record;
+    let clocks = Clocks::scripted().rated(judged);
+    let now = Rc::new(Cell::new(FIRST_US));
+    let ran = run_over(&plan, Some(&clocks), &now, &|_| ()).ran;
+    assert_eq!(cut_of(&ran), None);
+    (clocks.selected(), clocks.compared())
+}
+
+/// A volume of 256,000 operations and 4,194,304,000 bytes a second ends 16,000 commands of 262,144 bytes a second, 8,000 in half a Report deadline of 1,000,000 us, so the table is the driver's 192. Of the 189 slots beside one metadata and two reservation commands the reads take 128, a GET for each two of the 256 read buffers. With no shape record the run takes that shape, and its record reads `shape_selected` true and the two objects equal at a table of 192. A cell that derives without the rates selects the table of 16; a product's shape planned without the rates reads 16 beside a run of 192.
+#[test]
+fn rates_of_256_000_operations_and_4_194_304_000_bytes_run_a_table_of_192_with_128_reads_that_the_product_selects()
+ {
+    use super::shape::Record;
+    let rated = rated_ebs(1_000_000);
+    let record = Record::selected("ebs", Some(&rated)).unwrap();
+    let values = record.as_ref().expect("the product's shape").values();
+    let table = (values.table_depth, values.read_commands, values.read_ops);
+    assert_eq!(table, (192, 128, 128));
+    assert_eq!((values.read_buffers, values.write_buffers), (Some(256), Some(96)));
+    let unrated = Record::selected("ebs", None).unwrap().unwrap().values();
+    assert_eq!(unrated.table_depth, 16, "premise: the table of no rate");
+
+    let (selected, compared) = rated_run(record.clone(), Some(rated));
+    assert_eq!(selected, Some(true));
+    let (ran, product) = compared.expect("both objects");
+    assert_eq!(ran, product);
+    let members = ["table_depth", "read_commands", "read_ops", "submit_burst"];
+    let stated: Vec<_> = members.iter().map(|member| &product[*member]).collect();
+    assert_eq!(stated, [192, 128, 128, 192]);
+    assert_eq!(ran["open_writes"], 32, "32 PUTs, each writing the one command of its object");
+
+    let (selected, compared) = rated_run(record, None);
+    assert_eq!(selected, Some(false), "judged with no rate");
+    let (ran, product) = compared.expect("both objects");
+    assert_eq!((&ran["table_depth"], &product["table_depth"]), (&192.into(), &16.into()));
+}
+
+/// The same rates beside a shape record of the table of 16 read `shape_selected` false: the product selects the table of 192 for that volume. A check that derives without the rates reads true.
+#[test]
+fn the_same_rates_beside_a_shape_record_of_the_table_of_16_read_shape_selected_false() {
+    use super::shape::Record;
+    let of_16 = Record::selected("ebs", None).unwrap();
+    assert_eq!(of_16.as_ref().map(|record| record.values().table_depth), Some(16));
+    let (selected, _) = rated_run(of_16.clone(), Some(rated_ebs(1_000_000)));
+    assert_eq!(selected, Some(false));
+    let (selected, _) = rated_run(of_16, None);
+    assert_eq!(selected, Some(true), "premise: with no rate the table of 16 is the product's");
+}
+
+/// A record that a file names keeps the harness's poll and buffers and no bound on its open writes, at stated rates as with none: the run is judged under the rated plan and reads `shape_selected` false, and the bound its record states is the one an attach leaves, the largest count. A run that took the rated plan's bound wherever a rate is stated would state that plan's count.
+#[test]
+fn a_named_shape_record_at_stated_rates_keeps_its_own_bounds_and_reads_shape_selected_false() {
+    use super::shape::Record;
+    let members = binding::selected("ebs", None).unwrap().expect("the product's shape");
+    let named = Record::parse(members.to_string().as_bytes()).unwrap();
+    let unbounded = serde_json::json!(u32::MAX);
+    for judged in [Some(rated_ebs(1_000_000)), None] {
+        let (selected, compared) = rated_run(Some(named.clone()), judged);
+        let (ran, product) = compared.expect("both objects");
+        assert_eq!(ran["open_writes"], unbounded, "{judged:?}");
+        assert_ne!(product["open_writes"], unbounded, "{judged:?}");
+        assert_eq!(selected.is_some_and(|selected| selected), judged.is_none(), "{judged:?}");
+    }
+}
+
+/// Under a Report deadline of 10 us the same rates end 0 commands in half the deadline, under the 16 of the kind's table, and the selection the input check makes is refused in the plan's words with both numbers. A check that leaves the Report's share out derives the table of 192.
+#[test]
+fn the_same_rates_under_a_report_deadline_of_10_us_are_refused_with_the_bound_0_and_the_table_of_16()
+ {
+    use super::shape::Record;
+    let late = rated_ebs(10);
+    let words = "the rate stated of the volume ends 0 commands in half the Report deadline of 10 \
+                 microseconds, under the 16 commands of the kind's table";
+    for refused in [
+        Record::selected("ebs", Some(&late)).map(drop),
+        binding::selected("ebs", Some(&late)).map(drop),
+        binding::tick("ebs", Some(&late)).map(drop),
+        binding::buffers("ebs", Some(&late)).map(drop),
+    ] {
+        let refused = refused.expect_err("a table no Report returns behind");
+        assert!(refused.contains(words), "{refused}");
+        assert!(refused.contains("volume_iops, volume_bytes_per_sec, report_deadline_us"), "{refused}");
+    }
+    let in_time = rated_ebs(24_000);
+    let table = |rated| Record::selected("ebs", Some(rated)).unwrap().unwrap().values().table_depth;
+    assert_eq!(table(&in_time), 192, "192 commands in half of 24,000 us");
+    assert_eq!(table(&rated_ebs(23_999)), 191, "one command fewer in half of 23,999 us");
+}
+
 #[test]
 fn an_attach_holds_the_product_s_shape_only_at_its_whole_table_and_the_pairs_its_kind_s_row_asks() {
     use super::shape::Record;
@@ -347,7 +456,7 @@ fn an_attach_holds_the_product_s_shape_only_at_its_whole_table_and_the_pairs_its
     use crate::storage::volume_fixture::{MEDIA, facts_for};
     let admitted = |word: &str, queue_depth: u32, pairs: Option<u32>| {
         let mut shape = plan().shape;
-        shape.record = Record::selected(word).unwrap();
+        shape.record = Record::selected(word, None).unwrap();
         let values = shape.values();
         let config = SimConfig {
             seed: 7,
@@ -366,7 +475,7 @@ fn an_attach_holds_the_product_s_shape_only_at_its_whole_table_and_the_pairs_its
         let (disk, _control) = sim_attached(config, media(MEDIA), facts);
         let storage = shape.storage(false).unwrap();
         let arena = shape.arena(TestPlatform::heap(4096));
-        binding::shape_admitted(&storage, &arena, &disk, values.table_depth)
+        binding::shape_admitted(&storage, &arena, &disk, values.table_depth, None)
     };
     for (word, queue_depth, pairs, held) in [
         ("nvme", 192, Some(2), true),
@@ -509,6 +618,123 @@ fn a_draw_opens_no_reader_behind_the_command_s_limit_and_hands_each_opener_the_l
     assert!(whole.draw(2).is_ok());
 }
 
+/// A stated rate takes the answer of an owner's start on the kind. Where the start refuses the rate, the cell refuses it in the start's words behind the two variables' names, and the input check does so ahead of the state directory; where the start plans it, the cell holds the plan's grant of the two rates. A kind the product plans no start for takes no rate, and a run that states none holds no grant. A cell that asked the shape's rule alone would take a rate that no owner of the build starts from.
+#[test]
+fn a_stated_rate_takes_the_answer_of_an_owner_s_start_ahead_of_the_state_directory_and_none_is_no_rate()
+ {
+    use super::inputs_tests::{admitted, given};
+    use super::measure::cell_checked;
+    use super::measure_tests::on_low_cpus;
+    let names = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC";
+    let rates = (256_000, 4_194_304_000);
+    let limits = binding::bounded_limits();
+    let start = |word: &str| {
+        let refusal = crate::host::plan::start_refusal(word, rates);
+        refusal.map(|refusal| format!("{names}: {refusal}"))
+    };
+    for word in ["ebs", "nvme", "hdd"] {
+        let granted = binding::granted(word, Some(rates), limits);
+        assert_eq!(granted.as_ref().err(), start(word).as_ref(), "{word}");
+        let stated = (granted.ok().flatten()).map(|rated| (rated.host.operations, rated.host.bytes));
+        let planned = (Some(rates.0), Some(rates.1));
+        assert!(stated.is_none_or(|stated| stated == planned), "{word}: {stated:?}");
+    }
+    let unplanned = format!("{names}: the product plans no start for the kind made");
+    assert_eq!(binding::granted("made", Some(rates), limits), Err(unplanned.clone()));
+    assert_eq!(binding::granted("ebs", None, limits), Ok(None), "no rate is assumed");
+    assert_eq!(binding::granted("made", None, limits), Ok(None));
+
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap().clone();
+    let checked = |changes: &[(&str, &str)]| {
+        let changed = given(&whole, changes);
+        on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let both = [("VOLUME_IOPS", "256000"), ("VOLUME_BYTES_PER_SEC", "4194304000")];
+    assert_eq!(checked(&both).err(), Some(unplanned), "the workload's kind is made");
+    let made = std::fs::read_to_string(&path).unwrap();
+    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
+    assert_ne!(kinded, made);
+    std::fs::write(&path, &kinded).unwrap();
+    let read = checked(&both);
+    assert_eq!(read.as_ref().err(), start("ebs").as_ref());
+    assert!(read.is_ok_and(|read| read.rated.is_some()) || start("ebs").is_some());
+    let unset = checked(&[]).unwrap();
+    assert_eq!((unset.rated, unset.inputs.volume_rates), (None, None));
+    assert!(!scratch.path().join("state").exists());
+}
+
+#[test]
+fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input_check() {
+    use super::clocked::Clocked;
+    use super::inputs_tests::{admitted, given};
+    use super::measure::{Granted, checked_over};
+    use super::measure_tests::on_low_cpus;
+    use super::owner::CellRig;
+    use super::shape::Arena;
+    use crate::storage::volume_fixture::facts_for;
+    use crate::storage::{AttachFacts, AttachShape, QueueGrant, ReportShare};
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap().clone();
+    let made = std::fs::read_to_string(&path).unwrap();
+    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
+    assert_ne!(kinded, made);
+    std::fs::write(&path, kinded).unwrap();
+    let both = [("VOLUME_IOPS", "256000"), ("VOLUME_BYTES_PER_SEC", "4194304000")];
+    let stated = given(&whole, &both);
+    let var = |name: &str| stated.get(name).cloned().map(Into::into);
+    let planning: Granted = |kind, rates, limits| {
+        binding::granted_by(kind, rates, limits, crate::host::plan::Plan::of)
+    };
+    let sets = binding::patch_sets();
+    let read = on_low_cpus(|| checked_over(&var, Arena::Cell, sets, planning));
+    let read = read.unwrap_or_else(|refused| panic!("{refused}"));
+    assert!(!scratch.path().join("state").exists());
+    let rated = read.rated.expect("the plan's grant");
+    let rates = (rated.host.operations, rated.host.bytes);
+    assert_eq!(rates, (Some(256_000), Some(4_194_304_000)));
+    let report = ReportShare::of(rated.limits);
+    assert_eq!((report.commands, report.deadline_us), (2, 1_000_000), "the bounded draw's");
+    let unrated = binding::puts("ebs", None).unwrap().expect("the plan of no rate");
+    assert_eq!(binding::puts("ebs", Some(&rated)), Ok(Some(32)), "the rule's most PUTs");
+    assert!(unrated < 32, "premise: {unrated} PUTs with no rate");
+    let word = (unrated + 1).to_string();
+    let tuned = given(&stated, &[("CLASS", "characterization"), ("FILLS_IN_FLIGHT", &word)]);
+    let tuned = on_low_cpus(|| {
+        let var = |name: &str| tuned.get(name).cloned().map(Into::into);
+        checked_over(&var, Arena::Cell, sets, planning)
+    });
+    let fills = tuned.unwrap_or_else(|refused| panic!("{refused}")).plan.fills;
+    assert_eq!(fills, Some(unrated + 1), "a count inside the rated plan's PUTs");
+
+    fn granting(capacity: u64) -> Option<AttachFacts> {
+        let (kind, _) = crate::host::plan::planned_shape("ebs");
+        let mut facts = facts_for(capacity, 262_144);
+        facts.kind = kind;
+        let pairs = AttachShape::queue_pairs(kind);
+        facts.identify.grant(QueueGrant { entries: 256, commands: 192, pairs });
+        Some(facts)
+    }
+    let shape = read.plan.shape;
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let storage = shape.storage(false).unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    rig.facts = Some(granting);
+    let clocks = Clocks::scripted().rated(Some(rated));
+    let mut clocked = Clocked::over(&mut rig, &clocks);
+    let authority = clocked.authority().unwrap();
+    let volume = clocked.try_attach(&storage, authority).unwrap();
+    super::owner::shut(&mut clocked, volume).unwrap();
+    assert_eq!(clocks.selected(), Some(true));
+    let (ran, product) = clocks.compared().expect("both objects");
+    assert_eq!(ran, product);
+    let members = ["table_depth", "read_commands", "read_ops"];
+    let stated: Vec<_> = members.iter().map(|member| &ran[*member]).collect();
+    assert_eq!(stated, [192, 128, 128]);
+}
+
 #[test]
 fn the_input_check_takes_the_product_s_shape_and_the_workload_s_count_where_no_record_is_named() {
     use super::inputs_tests::{admitted, given};
@@ -533,7 +759,8 @@ fn the_input_check_takes_the_product_s_shape_and_the_workload_s_count_where_no_r
     assert_ne!(kinded, made);
     std::fs::write(&path, &kinded).unwrap();
     let read = checked(&[]).unwrap();
-    let selected = Record::selected("ebs").unwrap().expect("the product's shape");
+    let selected = Record::selected("ebs", None).unwrap();
+    let selected = selected.expect("the product's shape");
     assert_eq!(read.plan.shape.record.as_ref(), Some(&selected));
     assert_eq!(read.plan.shape.concurrency, asked, "the workload's own count");
     assert!(asked < selected.values().read_ops);
@@ -598,8 +825,8 @@ fn the_fills_word_is_a_count_in_the_concurrency_s_range_that_the_plan_carries_be
     let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
     assert_ne!(kinded, made);
     std::fs::write(&path, &kinded).unwrap();
-    let puts = binding::puts("ebs").expect("the host's plan of ebs");
-    let reads = Record::selected("ebs").unwrap().unwrap().values().read_ops;
+    let puts = binding::puts("ebs", None).unwrap().expect("the host's plan of ebs");
+    let reads = Record::selected("ebs", None).unwrap().unwrap().values().read_ops;
     assert!(puts >= 2 && puts < reads, "{puts} PUTs beside {reads} read operations");
     let unset = checked(&[tuning]).unwrap();
     let slots = unset.plan.shape.concurrency;
@@ -644,7 +871,7 @@ fn the_fills_word_is_a_count_in_the_concurrency_s_range_that_the_plan_carries_be
     assert!(fills_of(Some(24), "characterization", 8, Some(23)).is_err());
 
     let shaped = scratch.path().join("shape.json");
-    let members = binding::selected("ebs").unwrap().to_string();
+    let members = binding::selected("ebs", None).unwrap().unwrap().to_string();
     std::fs::write(&shaped, &members).unwrap();
     let shape = ("SHAPE", shaped.to_str().unwrap());
     let recorded = checked(&[tuning, shape]).unwrap().plan;
