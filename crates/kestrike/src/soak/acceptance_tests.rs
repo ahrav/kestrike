@@ -4761,6 +4761,71 @@ fn the_step_s_claim_ends_the_step_refused_ahead_of_its_environment_where_another
 }
 
 #[test]
+fn the_mode_over_a_marked_record_ends_refused_at_its_claim_where_another_volume_took_the_address() {
+    use super::acceptance::claimed;
+    const BDF: &str = "0000:5c:1f.6";
+    child(
+        "the_mode_over_a_marked_record_ends_refused_at_its_claim_where_another_volume_took_the_address",
+        || {
+            let setup = recorded_attach(0, Live::Recorded, BDF);
+            let recorded = Some(crate::bind::InstanceMark::of(41));
+            let mut file = setup.lock.mappings().unwrap();
+            file.marks.nvme = recorded;
+            file.write(&setup.state.join("mappings")).unwrap();
+            let shows = |mark: &str| {
+                let file = setup.host().pci(BDF).join(crate::bind::INSTANCE_MARK);
+                std::fs::write(file, mark).unwrap();
+            };
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-mark", 0o700);
+            let report = std::fs::File::create(dir.join("out")).unwrap();
+            shows("7\n");
+            let ended = on_standard_output(&report, || {
+                ordered(
+                    setup.host(),
+                    OFF,
+                    || Ok::<_, String>(&setup.lock),
+                    |lock, provenance, device, out| {
+                        let host = setup.host();
+                        super::acceptance::opened(host, lock, provenance, device, OFF.value, out)
+                    },
+                )
+            });
+            assert_eq!(ended, Ok(Judged::Refused), "the mode ends at its claim");
+            let printed = std::fs::read_to_string(dir.join("out")).unwrap();
+            assert!(
+                printed
+                    .ends_with("verdict=refused reason=SpdkAttachError::Identity part=instance\n")
+                    && calls().is_empty(),
+                "the refusal of another mark is printed with no native call: {printed} {:?}",
+                calls()
+            );
+            let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            assert!(
+                DeviceLock::acquire(&locks, BDF).is_ok(),
+                "the refusal released the device lock"
+            );
+            shows("41\n");
+            let own = ordered(
+                setup.host(),
+                OFF,
+                || Ok::<_, String>(&setup.lock),
+                |_, provenance, device, out| {
+                    assert_eq!(device.mark(), recorded, "the open's device");
+                    let claim = claimed(setup.host(), provenance, device, out);
+                    assert!(
+                        claim.is_ok(),
+                        "the function of the recorded mark is claimed"
+                    );
+                    Ok(Judged::Accepted)
+                },
+            );
+            assert_eq!(own, Ok(Judged::Accepted));
+            std::fs::remove_dir_all(&dir).unwrap();
+        },
+    );
+}
+
+#[test]
 fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_refuses() {
     const BDF: &str = "0000:5c:1f.5";
     child(
