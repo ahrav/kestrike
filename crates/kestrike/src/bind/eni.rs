@@ -1489,13 +1489,11 @@ impl Host {
         // Sysfs links each device stacked on this one in its network namespace as `upper_<name>` in this
         // directory. An entry that cannot be read refuses as a link does, and a missing directory refuses
         // at the flags.
-        let stacked = match self.kernel(&net).and_then(fs::read_dir) {
+        let stacked = match self.shown_names(&net) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            entries => entries.and_then(|mut entries| {
-                entries.try_fold(false, |found, entry| {
-                    let upper = entry?.file_name().as_encoded_bytes().starts_with(b"upper_");
-                    io::Result::Ok(found || upper)
-                })
+            names => names.map(|names| {
+                let mut names = names.iter().map(|name| name.as_encoded_bytes());
+                names.any(|name| name.starts_with(b"upper_"))
             }),
         };
         if !matches!(stacked, Ok(false)) {
@@ -3097,7 +3095,7 @@ impl Reach {
             let typed = host.kind.is_some_and(|kind| !DEVICE_LESS.contains(&kind));
             let local_table = matches!(host.table, Some("local" | "255"));
             let counts = match typed {
-                true => host.encap || local_table,
+                true => host.encap || local_table || host.table.is_none(),
                 false => local_table && !host.encap && host.tos.is_none(),
             };
             let metric = host.metric.map_or(Some(0), |metric| metric.parse().ok());
