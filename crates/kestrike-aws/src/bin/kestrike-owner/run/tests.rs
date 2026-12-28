@@ -915,8 +915,8 @@ fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records()
     let hdd = asked(DeviceKind::Hdd, 0x8061);
     assert_eq!(
         (ebs, hdd),
-        ((1, 16), (1, 16)),
-        "one queue pair and a table of sixteen commands"
+        ((1, 16), (1, 48)),
+        "one queue pair each, a table of 16 commands for ebs and of 48 for hdd"
     );
     assert_eq!(
         nvme.0, 2,
