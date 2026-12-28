@@ -21,6 +21,7 @@
 //!   [`drawn_slot`] for that session, wrapping to slot zero. The rotation keeps the list's cyclic order, so the
 //!   policy links equal the one-at-a-time install's rotated to the same tail. The search reads each slot's word at
 //!   most once.
+//! - ORDER-BY-PLACE: A warm load links a single-place volume's members in extent order.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
