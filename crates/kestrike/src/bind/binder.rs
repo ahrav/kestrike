@@ -403,6 +403,9 @@ impl fmt::Display for BindError {
             Self::Posture => f.write_str("Posture"),
             Self::Group => f.write_str("Group"),
             Self::Host => f.write_str("Host"),
+            Self::Mappings(MappingsError::Io(error)) if StateDirRefusal::of(error).is_some() => {
+                write!(f, "{error}")
+            }
             Self::Mappings(MappingsError::Io(error)) => {
                 write!(f, "Mappings(Io({error:?})): {error}")
             }
@@ -734,7 +737,9 @@ impl fmt::Display for StateDirRefusal {
                 "{} must be root's or the owner's, writable by them alone, on a local file system type",
                 escaped_path(&self.path)
             ),
-            StateDirFault::Unexamined(_, error) => write!(f, "{}: {error}", self.path.display()),
+            StateDirFault::Unexamined(_, error) => {
+                write!(f, "{}: {error}", escaped_path(&self.path))
+            }
             StateDirFault::Create(error) => write!(f, "{error}"),
         }
     }
@@ -1316,7 +1321,7 @@ impl<K: Kernel> Binder<K> {
 
     /// `start_ip` overlaps the startup of the `ip` programs a network read
     /// finishes with the work before that read. A failed start leaves the
-    /// read to start its own pair and report any failure from that attempt.
+    /// read to start its own programs and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
         IpShows::start(&self.kernel).ok()
     }
@@ -1864,7 +1869,8 @@ impl<K: Kernel> Binder<K> {
     /// the kernel behind the detach, which refuses it, so that the replay
     /// fails its `network` step with its record kept. The lock orders the
     /// replays and the binds that take it and is no snapshot of the host's
-    /// routes. The capture reads its listings again until two runs in a row
+    /// routes. The capture reads its listings of routes and rules again until
+    /// two runs in a row
     /// agree and hold each line of the runs before them
     /// ([`Kernel::start_settled_listing`]), so no one change of the
     /// route table between two of the kernel's replies hides a route from
@@ -1989,6 +1995,11 @@ impl<K: Kernel> Binder<K> {
     /// `Mappings(Format("state directory"))` when the entry of `others` names another directory once the record
     /// is read or confirmed absent. It returns `RecordChanged` with the entry of `others` when either lookup
     /// finds an entry at the record's name and the read returns `NotFound`.
+    ///
+    /// KERNEL-LOCAL applies to the binder's own state directory and each entry in `others`. `check_unrecorded`
+    /// reads the file system type on the opened descriptor before any other read of the entry, and returns
+    /// `Mappings(Io(..))` carrying the entry's [`StateDirRefusal`] when `local_fs::local` refuses the type or
+    /// the read fails.
     fn check_unrecorded(
         &self,
         lock: &OwnerLock,
@@ -2009,6 +2020,14 @@ impl<K: Kernel> Binder<K> {
                     Ok(_) if error.kind() == io::ErrorKind::NotADirectory => replaced(),
                     _ => io(error),
                 })?;
+            let fault = match held.file_system_type() {
+                Ok(kind) if local_fs::local(kind) => None,
+                Ok(kind) => Some(StateDirFault::Untrusted(PathFault::FileSystem(kind))),
+                Err(error) => Some(StateDirFault::Unexamined(PathFault::Unread, error)),
+            };
+            if let Some(fault) = fault {
+                return Err(io(StateDirRefusal::new(state_dir.clone(), fault).into()));
+            }
             if held.is(&own).map_err(io)? {
                 continue;
             }

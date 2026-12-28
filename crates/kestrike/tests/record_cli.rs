@@ -4,7 +4,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -19,6 +18,9 @@ mod file_size_limit;
 
 #[path = "support/written.rs"]
 mod written;
+
+#[path = "../src/storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs"]
+mod child_writer;
 
 use file_size_limit::capped;
 use kestrike::failover::records::{
@@ -971,14 +973,9 @@ const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
      [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
      [ \"$LC_ALL\" = C ] || exit 96\neval \"$REPLY_TEXT\"\n";
 
+/// The writer child alone holds `bin/<name>` open for writing and exits before `stand_in` returns.
 fn stand_in(dir: &Path, name: &str, script: &str) {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(dir.join("bin").join(name))
-        .unwrap();
-    file.write_all(script.as_bytes()).unwrap();
+    child_writer::written_by_a_child(&dir.join("bin").join(name), script, Command::output);
 }
 
 fn example_dir(name: &str) -> Scratch {

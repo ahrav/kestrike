@@ -52,15 +52,20 @@
 //! policy rule reads before the main table, that the kernel's lookup of a
 //! recorded gateway returns, for a policy rule that ends that lookup before
 //! the main table, and for a rule listing in which no rule reads the main
-//! table for that gateway (see `Reach`). An address or route line with
+//! table for that gateway (see `Reach`). A route line with
 //! whitespace outside ASCII refuses, since `ip` reads that whitespace as
-//! part of a word. `ip` prints an address's label, a rule's device name and
-//! a link's alias as they stand, and the words behind a newline in one
-//! print on a line of their own, which no route command printed. Each `ip`
-//! program of a capture is therefore asked for its route listings first:
+//! part of a word. The capture reads the device's IPv4 addresses and its
+//! names from the JSON of the device's address listing, in the binder's
+//! closed form (`listing`), where a label and an alias are each one
+//! string. `ip` prints a rule's device name as it stands in the lines of
+//! a rule listing, and the words behind a newline in one print on a line of
+//! their own, which no route command printed. Each text `ip` program of a
+//! capture is therefore asked for its route listings first:
 //! a line of its output is read as a route only ahead of the first line an
 //! index leads, and a line behind that one that no index leads refuses
-//! with `"text"`. The listing by device prints no route's device and the
+//! with `"text"`. An alternative name of the device that holds a line feed
+//! refuses with `"text"` as well, since a rule that selects by it prints
+//! over two lines and an index can lead the second. The listing by device prints no route's device and the
 //! complete listing prints the device of each route that has one, so the
 //! first route that names its device ends the listing by device. `ip` looks the word `all` of `table all` up among the
 //! host's table names before it reads it as every table, and on a host
@@ -82,7 +87,7 @@
 //! holds the kernel's `multicast ff00::/8` in the local table once its
 //! link is ready. On a host with
 //! IPv6, where the IPv6 listings hold no witness and the namespace no
-//! address, the capture therefore reads, behind both programs' end, the
+//! address, the capture therefore reads, behind the three programs' end, the
 //! kernel's own listing of the routes of every IPv6 table, `ipv6_route`
 //! (see `settled_table`), which no table's name narrows and which rests
 //! on the state of no one device. Where that listing holds a route, or
@@ -95,35 +100,36 @@
 //! refuses beside listings of every table, as a namespace does whose only
 //! IPv6 addresses hold no local-table entry and whose listings hold no
 //! other route that lists its table. The capture drops what the kernel derives: the `secondary` and `dynamic`
-//! flags, the `valid_lft` and `preferred_lft` lifetimes, which replay renews
+//! flags, the lifetimes of the members `valid_life_time` and
+//! `preferred_life_time`, which replay renews
 //! to forever, the `linkdown` and `dead` route flags, the local table's
 //! `proto kernel` entries of the device's local and broadcast addresses, and
 //! the kernel's own IPv6 entries: `fe80::/64` and the `local` entry of its
 //! one link-local address, and `multicast ff00::/8`, which a device whose
 //! link is up and ready with IPv6 enabled holds with or without an
-//! address. It refuses every other address
-//! word, including another scope, any label other than the device's name,
-//! `peer` and `deprecated`, any other route of the device in either family,
+//! address. It refuses every other member of an
+//! address, including another scope, any label other than the device's name,
+//! a peer's `address` and `deprecated`, any other route of the device in either family,
 //! an IPv4 rule naming the device by its name or an altname, or one of its
 //! IPv4 addresses, an IPv6 rule naming the device by its name or an altname,
 //! or its link-local address, and any IPv6 address beyond one link-local
 //! address. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
-//! in the local table, which refuses with `"routes"`. On a host with IPv6
-//! disabled, the capture reads the link line alone for the altnames. A
+//! in the local table, so the capture returns `"routes"`. A
 //! route through a nexthop object, `nhid N`, refuses in either family, since
 //! `route replace` needs the object and the kernel removes it with the
 //! device. The capture supports Linux 5.14 and later: an earlier kernel
-//! also derives a `broadcast` entry for a prefix's network address, which
-//! refuses with `"routes"`. The capture finishes both of its `ip` programs
-//! ahead of its first judgment of either listing, so each of its answers
-//! behind their feed waits for both finishes, inside each program's bounds.
-//! A refusal ahead of the feed leaves both programs to their drops, each
-//! of which kills the first run of a settled listing run of the system
-//! kernel, a listing run, and awaits its reap for up to the tool runner's
-//! cleanup bound; no further run has started by then. Each
-//! program is a settled listing run (`Kernel::start_settled_listing`): the
+//! also derives a `broadcast` entry for a prefix's network address, so the
+//! capture returns `"routes"`. The capture finishes its three `ip` programs
+//! ahead of its first judgment of any listing, so each of its answers
+//! behind their feed waits for the three finishes, inside each program's
+//! bounds. A refusal ahead of the feed leaves the three programs to their
+//! drops, each of which kills a listing run of the system kernel, for
+//! each of the two programs that list routes and rules the first run of
+//! a settled listing run, and awaits its reap for up to the tool runner's
+//! cleanup bound; no further run has started by then. Each of those two
+//! programs is a settled listing run (`Kernel::start_settled_listing`): the
 //! kernel flags no listing of routes or of rules whose table changed
-//! between two of its replies, so the capture runs each program again
+//! between two of its replies, so the capture runs each of the two again
 //! until two runs in a row agree and hold each line of the runs before
 //! them, six runs at the most that share the first run's deadline for
 //! their input, output and exit waits, and refuses with `"ip"` where
@@ -131,7 +137,8 @@
 //! reads it. No one change of a table hides a route from both of those
 //! runs, and two listings that agree are no snapshot of a table
 //! (`HostRoutes` states what they can still leave
-//! out). Its
+//! out). The third program, the address listing, lists no route and no
+//! rule: it is a plain listing run (`Kernel::start_listing`), read once. Its
 //! refusals keep their order among themselves; a resolution of the ENI
 //! that counts the capture inside its deadline answers `"deadline"` ahead
 //! of the capture's refusal where a program runs past that deadline.
@@ -191,7 +198,6 @@
 //! the kernel's defaults for it. A nexthop group that spans devices keeps
 //! its other members and loses the one on this device.
 
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read as _};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -210,17 +216,24 @@ pub(crate) const ENA_PCI: [(u16, u16); 2] = [(0x1d0f, 0xec20), (0x1d0f, 0xec21)]
 pub(crate) const ENA_DRIVER: &str = "ena";
 /// `ip IP_SHOW` prints, one per line, the show commands' output on its
 /// standard input. A capture feeds it the device's IPv4 routes in every
-/// table, every IPv4 route of the host, the device's IPv4 addresses and
-/// the host's IPv4 rules; a release's route read feeds it
+/// table, every IPv4 route of the host and the host's IPv4 rules; a
+/// release's route read feeds it
 /// [`HostRoutes::shows`]. Either input asks for its route listings ahead of
 /// every listing that prints a text as it stands.
 pub(crate) const IP_SHOW: [&str; 4] = ["-4", "-o", "-batch", "-"];
 /// `ip IP_SHOW6` prints, one per line, on a host with IPv6, the device's
-/// IPv6 routes in every table, every IPv6 route of the host, the host's
-/// IPv6 rules and the device's link line with its altnames. On a host
-/// without IPv6 it prints the link line alone. The device's IPv6 addresses
+/// IPv6 routes in every table, every IPv6 route of the host and the host's
+/// IPv6 rules. On a host without IPv6 the capture feeds it no command. The
+/// device's IPv6 addresses
 /// come from the kernel's `if_inet6` table.
 const IP_SHOW6: [&str; 4] = ["-6", "-o", "-batch", "-"];
+/// `ip IP_DEVICE` prints the JSON of the one listing a capture feeds it,
+/// the device's address listing: the device's link object with its
+/// addresses in the member `addr_info`, read in the closed form of
+/// [`listing`]. `-N` prints an address's scope as its number. The
+/// arguments hold no family word: under `-4` the tool leaves a device with
+/// no IPv4 address out of the listing.
+const IP_DEVICE: [&str; 5] = ["-json", "-details", "-N", "-batch", "-"];
 /// `ip IP_NEIGHBORS` prints one JSON array for each show command on its
 /// standard input, each on a line of its own, which a neighbor read takes
 /// in the closed form of [`listing`]. `-4` holds each listing to the IPv4
@@ -350,14 +363,16 @@ const READS: [Duration; 4] = [
     Duration::from_millis(1000),
 ];
 
-/// The `ip IP_SHOW` and `ip IP_SHOW6` programs a network read feeds and
-/// finishes, each a settled listing run
+/// The `ip IP_SHOW`, `ip IP_SHOW6` and `ip IP_DEVICE` programs a network
+/// read feeds and finishes. The first two, which list routes and rules,
+/// are each a settled listing run
 /// ([`Kernel::start_settled_listing`]): a listing beside which `ip` wrote
 /// to its standard error fails its run, a listing of which no two runs in
 /// a row agree and hold each line of the runs before them fails it as
 /// well, and the read refuses as
 /// it refuses a failed run. The kernel flags no listing of routes or of
-/// rules whose table changed between two of its replies, so each program
+/// rules whose table changed between two of its replies, so each of the
+/// two programs
 /// is run again until two runs in a row agree and hold each line of the
 /// runs before them: a route that leaves a table while its program runs
 /// is a line the later runs lack, and the read refuses with `"ip"` for
@@ -366,9 +381,13 @@ const READS: [Duration; 4] = [
 /// (`route_census`) is read around the runs, as one is around each
 /// listing of the address table, so two runs that each lost the same
 /// IPv6 route to a change of the tree between two replies agree and pass.
+/// The third program, the address listing, lists no route and no rule: it
+/// is a plain listing run ([`Kernel::start_listing`]), read once, and a
+/// listing beside which `ip` wrote to its standard error fails its run.
 pub(crate) struct IpShows<'k> {
     ip: Box<dyn Started + 'k>,
     ip6: Box<dyn Started + 'k>,
+    device: Box<dyn Started + 'k>,
 }
 
 impl<'k> IpShows<'k> {
@@ -376,6 +395,7 @@ impl<'k> IpShows<'k> {
         Ok(Self {
             ip: kernel.start_settled_listing("ip", &IP_SHOW)?,
             ip6: kernel.start_settled_listing("ip", &IP_SHOW6)?,
+            device: kernel.start_listing("ip", &IP_DEVICE, None)?,
         })
     }
 }
@@ -459,6 +479,7 @@ pub struct EniClasses {
 pub(crate) struct Listings {
     output: Option<String>,
     output6: Option<String>,
+    device: Option<String>,
     netdev: String,
     link_local: Option<Ipv6Addr>,
     listed6: bool,
@@ -470,22 +491,21 @@ impl Listings {
         super::replay_control::act_ahead_of("classesRead");
         let netdev = self.netdev.as_str();
         let mut classes = EniClasses::default();
+        let device = (self.device.as_deref()).and_then(|output| addressed(output, netdev).ok());
         let (mut assigned, mut selected, mut rules) = (Vec::new(), Vec::new(), Vec::new());
         let (mut led, mut whole) = (false, false);
         if let Some((plain, all, routes_end)) = self.output.as_deref().map(cut) {
             let (route_lines, led_lines) = all.split_at(routes_end);
-            led = true;
+            led = device.is_some();
+            for address in device.iter().flat_map(|device| &device.addresses) {
+                assigned.extend(Assigned::read(address));
+                selected.extend(address.split('/').next());
+            }
             for line in led_lines.iter().copied() {
-                let Some(first) = first_word(line, plain) else {
-                    continue;
-                };
-                match address(line, netdev) {
-                    Ok(Some(address)) if priority(first) && (plain || !spaced(line)) => {
-                        assigned.extend(Assigned::read(&address));
-                        selected.extend(address.split('/').next().map(str::to_owned));
-                    }
-                    Ok(None) if priority(first) => rules.push(line),
-                    _ => led = false,
+                match first_word(line, plain) {
+                    None => {}
+                    Some(first) if priority(first) => rules.push(line),
+                    Some(_) => led = false,
                 }
             }
             match led {
@@ -497,39 +517,28 @@ impl Listings {
                 false => rules.clear(),
             }
         }
-        let (mut link, mut rules6, mut routes6) = (None, Vec::new(), Vec::new());
-        let mut links = 0usize;
-        let mut shown = self.output6.is_some();
+        let (mut rules6, mut routes6) = (Vec::new(), Vec::new());
+        let mut shown = self.output6.is_some() && device.is_some();
         let text6 = self.output6.as_deref().unwrap_or_default();
         let plain6 = text6.is_ascii() && !text6.as_bytes().contains(&0x0b);
         for line in text6.lines().filter(|line| !line.trim().is_empty()) {
             let indexed = line.split_whitespace().next().is_some_and(priority);
-            match (indexed, link_line(line, netdev)) {
-                (true, true) => {
-                    links += 1;
-                    link.get_or_insert(line);
-                }
-                (true, false) if link.is_some() => shown = false,
-                (true, false) => rules6.push(line),
-                (false, _) if link.is_some() || !rules6.is_empty() => shown = false,
-                (false, _) => routes6.push(line),
+            match indexed {
+                true => rules6.push(line),
+                false if !rules6.is_empty() => shown = false,
+                false => routes6.push(line),
             }
         }
         let witness6 = self.listed6 || !routes6.is_empty();
         let routes6 = routes6.into_iter();
         whole &= self.routes(&mut classes, routes6, plain6, None, witness6);
         whole &= self.output6.is_some();
-        let link = link.filter(|_| links == 1).unwrap_or_default();
-        let link: Vec<&str> = link.split_ascii_whitespace().collect();
-        shown &= !link.is_empty();
-        let mut names = vec![netdev];
-        names.extend(altnames(&link));
+        let names = rule_names(
+            netdev,
+            device.as_ref().map_or(&[], |device| &device.altnames),
+        );
         selected.sort_unstable();
-        let own = |address: &str| {
-            selected
-                .binary_search_by(|held| (**held).cmp(address))
-                .is_ok()
-        };
+        let own = |address: &str| selected.binary_search(&address).is_ok();
         let local = |address: &str| {
             (address.parse().ok()).is_some_and(|address: Ipv6Addr| self.link_local == Some(address))
         };
@@ -642,10 +651,24 @@ fn cut(output: &str) -> (bool, Vec<&str>, usize) {
     (plain, all, routes_end)
 }
 
-fn altnames<'l>(link: &[&'l str]) -> impl Iterator<Item = &'l str> {
-    (link.windows(3).enumerate())
-        .filter(|(_, words)| words[0].ends_with('\\') && words[1] == "altname")
-        .map(|(at, words)| altname(words[2], at + 3 < link.len()))
+/// The names a rule's line is held against: the device's name and each
+/// word of each of its alternative names. `ip` prints the name a rule
+/// selects by as it stands in the rule's line, whose words
+/// [`names_device`] compares one by one, and the kernel takes an
+/// alternative name that holds whitespace: a rule that selects by such a
+/// name holds each of its words. A name is cut at ASCII whitespace, as
+/// `names_device` cuts the rule's line and as `ip` ends a word: cut at
+/// any other whitespace, a name with a space outside ASCII would give
+/// words that no word of the rule's line equals, and a rule that selects
+/// by that name would name nothing.
+fn rule_names<'n>(netdev: &'n str, altnames: &'n [String]) -> Vec<&'n str> {
+    let mut names = vec![netdev];
+    names.extend(
+        altnames
+            .iter()
+            .flat_map(|name| name.split_ascii_whitespace()),
+    );
+    names
 }
 
 fn names_device(rule: &str, names: &[&str], holds: impl Fn(&str) -> bool) -> bool {
@@ -674,14 +697,16 @@ pub enum EniError {
     /// The device carries the main IPv4 table's default route or an IPv6 default route, so it manages the host.
     Management,
     /// A route or neighbor table or the device's network state is
-    /// unreadable, the MTU is zero or malformed, an address has a `brd`
-    /// without a valid IPv4 address, a route has more than one next hop, an
+    /// unreadable, the device's address listing is outside the binder's
+    /// closed form, is of another device or holds no `addr_info` (`"ip"`),
+    /// the MTU is zero or malformed, an address has a `broadcast`
+    /// that is no IPv4 address, a route has more than one next hop, an
     /// address or route holds a word `ip -batch` would not replay as itself,
     /// or the device's state lies outside the restoration domain: an address
     /// of another scope or in 127.0.0.0/8 (`"scope"`), a label other than the device's name,
-    /// an alias such as `ens6:1` included (`"label"`), a `peer`
-    /// (`"peer"`), `deprecated` (`"deprecated"`) or another word
-    /// (`"addresses"`), on a link that is up, a listed address whose `brd`,
+    /// an alias such as `ens6:1` included (`"label"`), a peer's address
+    /// (`"peer"`), `deprecated` (`"deprecated"`) or another member
+    /// (`"addresses"`), on a link that is up, a listed address whose `broadcast`,
     /// or the last address of whose prefix, is the local address of another
     /// listed address (`"broadcast"`), a route in another table, a local-table entry of
     /// another address, a main-table route of type `local`, `broadcast` or
@@ -699,11 +724,11 @@ pub enum EniError {
     /// whitespace outside ASCII, or an IPv6 route of the device other than
     /// three entries of the kernel's, the main table's `fe80::/64` and the
     /// local table's `local` entry of its one link-local address and the
-    /// local table's `multicast ff00::/8` (`"routes"`), a line behind the first address or
-    /// rule, or behind the first IPv6 rule or the link line, that no index
-    /// leads, as the words behind a newline of an address's label, of the
-    /// device name a rule selects by or of a
-    /// link's alias print (`"text"`), IPv4 route listings in which no
+    /// local table's `multicast ff00::/8` (`"routes"`), a line behind the first rule of
+    /// either family that no index leads, as the words behind a newline of
+    /// the device name a rule selects by print, or an alternative name of
+    /// the device that holds a line feed
+    /// (`"text"`), IPv4 route listings in which no
     /// route without an `encap` block lists a `table`, as `ip` prints the
     /// one table a host names `all`, or such IPv6 route listings in a
     /// network namespace that holds an IPv6 address, or, on a host with
@@ -1310,7 +1335,7 @@ impl Host {
     /// or malformed, the IPv6 address table is unreadable or malformed or no
     /// two of its listings under a still census agreed, the MTU is missing, zero,
     /// non-numeric or above `u32::MAX` (`"mtu"`), the `ip` read fails or
-    /// prints malformed output, an address has a `brd` without a valid IPv4
+    /// prints malformed output, an address has a `broadcast` that is no IPv4
     /// address (`"addresses"`), a route has more than one next hop, an
     /// address or route holds a word `ip -batch` cannot replay unchanged, two
     /// routes share one replace key, the device has a master or carries a device of its network namespace
@@ -1344,8 +1369,9 @@ impl Host {
     }
 
     /// The device's network state, as [`net_state`](Self::net_state)
-    /// returns it, with the IPv4 reads through `ip IP_SHOW`, and the IPv6
-    /// reads and the device's link line through `ip IP_SHOW6`.
+    /// returns it, with the IPv4 routes and rules through `ip IP_SHOW`, the
+    /// IPv6 ones through `ip IP_SHOW6`, and the device's IPv4 addresses and
+    /// names through `ip IP_DEVICE`.
     ///
     /// The address and route tables, and `ip`, name a device by the name it
     /// has when they are read, so a device renamed while its state is read
@@ -1353,8 +1379,9 @@ impl Host {
     /// sends a uevent when a network device is renamed, and
     /// `sys/kernel/uevent_seqnum` counts every uevent sent on the host, so a
     /// state is returned only when the counter reads the same before and
-    /// after the read. The pass is made once, each of its two programs a
-    /// settled listing run, so a read the counter moved across
+    /// after the read. The pass is made once, each of its two programs that
+    /// list routes and rules a settled listing run and its address listing a
+    /// plain one, so a read the counter moved across
     /// refuses and is not repeated.
     ///
     /// # Errors
@@ -1378,7 +1405,8 @@ impl Host {
         let before = sequence()?;
         self.leader_network("addresses")?;
         let state = self.net_state_pass(shows, netdev, kept);
-        if state.is_err() && kept.output.is_none() && kept.output6.is_none() {
+        let listed = kept.output.is_some() || kept.output6.is_some() || kept.device.is_some();
+        if state.is_err() && !listed {
             return state;
         }
         let address = self.sys.join("class/net").join(netdev).join("address");
@@ -1409,29 +1437,26 @@ impl Host {
         netdev: &str,
         kept: &mut Listings,
     ) -> Result<NetState, EniError> {
-        let IpShows { ip, ip6 } = shows;
+        let IpShows { ip, ip6, device } = shows;
         // A listing by device holds the device's routes without their `dev` word, and before `ip` 6.10 leaves
         // out each route that names its device only in a next hop or a nexthop object, or names none. The
         // complete listing holds every route of the host with its device. Both route listings stand ahead
-        // of every listing that prints a text as it stands, an address's label and a rule's device name:
+        // of the rule listing, which prints a rule's device name as it stands:
         // a line of the output is a route command's until the first line an index leads, and no line behind
         // that one is read as a route.
         let own: &[&str] = &["route", "show", "table", "all", "dev", netdev];
         let complete: &[&str] = &["route", "show", "table", "all"];
-        let link: &[&str] = &["link", "show", "dev", netdev];
-        let input = batch(
-            [
-                own,
-                complete,
-                &["addr", "show", "dev", netdev],
-                &["rule", "show"],
-            ]
-            .into_iter()
-            .map(|command| command.iter().copied()),
-        );
+        let reads: [&[&str]; 3] = [own, complete, &["rule", "show"]];
+        let input = batch(reads.map(|command| command.iter().copied()));
+        // The address listing is the JSON program's one command. Its object is the device's link with
+        // its addresses, so it gives the device's name and alternative names as well, and no link
+        // listing is fed: in one `ip` process an address listing behind a link listing prints no
+        // `addr_info`.
+        let shown: [&str; 4] = ["addr", "show", "dev", netdev];
+        let input_device = batch([shown]);
         // Disabling IPv6 removes `net/if_inet6`, so a missing table reads
         // as empty, and `ip` then refuses IPv6 route and rule reads, so the
-        // capture reads the link line alone.
+        // capture feeds its IPv6 program no command.
         let task_net = self.task_net();
         let v6_table = task_net.join("if_inet6");
         let ipv6 = match self.kernel(&v6_table).and_then(fs::symlink_metadata) {
@@ -1442,12 +1467,6 @@ impl Host {
             }
             _ => true,
         };
-        let reads6: &[&[&str]] = &[own, complete, &["rule", "show"], link];
-        let input6 = batch(
-            reads6[if ipv6 { 0..4 } else { 3..4 }]
-                .iter()
-                .map(|command| command.iter().copied()),
-        );
         let net = self.sys.join("class/net").join(netdev);
         // Release replays no master membership, so a port of a bond, bridge or VRF refuses.
         // A master link a mount hides is no absence.
@@ -1508,50 +1527,68 @@ impl Host {
         }
         // A device name `batch` cannot pass refuses here, after the sysfs and
         // `if_inet6` refusals.
-        let input6 = input6.ok_or(EniError::Unverifiable("ip"))?;
         let input = input.ok_or(EniError::Unverifiable("ip"))?;
-        // Both programs hold their commands from here, so `ip IP_SHOW6`
-        // reads the kernel while `ip IP_SHOW` does. Each is finished here,
+        let input6 = if ipv6 { input.as_str() } else { "" };
+        let input_device = input_device.ok_or(EniError::Unverifiable("ip"))?;
+        // The three programs hold their commands from here, so each reads
+        // the kernel while the others do. Each is finished here,
         // inside the bounds of its run, ahead of the first judgment of
-        // either listing: a refusal below returns with no program left to
+        // any listing: a refusal below returns with no program left to
         // its drop, and a finish
         // that fails has reaped its tool or given it up inside its own
         // cleanup bound. A refusal above returns ahead of the feed and
-        // leaves both programs to their drops. Where the system kernel's
-        // `start_settled_listing` started them, each drop kills the first
-        // run, a listing run, and awaits its reap for up to the cleanup
+        // leaves the three programs to their drops. Where the system kernel's
+        // `start_settled_listing` and `start_listing` started them, each
+        // drop kills a listing run, for each of the two programs that list
+        // routes and rules the first run of its settled listing run, and
+        // awaits its reap for up to the cleanup
         // bound (`Drop for Running` in `tool.rs`); no further run has
-        // started by then. Each finish runs its program again, one run behind
+        // started by then. The finish of each of those two runs its program
+        // again, one run behind
         // the end of the one before, until two runs in a row agree and hold
         // each line of the runs before them; the runs of one program share
         // the first run's deadline for their input, output and exit waits.
-        // The two finishes follow one another, so the pair
-        // ends within the later program's deadline, one cleanup bound for
-        // each of the two and the start of a further run. The IPv6
+        // The address listing is a plain listing run, read once.
+        // The three finishes follow one another, so the three
+        // end within the latest program's deadline, one cleanup bound for
+        // each of the three and the start of a further run. The IPv6
         // run's failure is judged where its listing is read: behind the
-        // judgment of each address and each route line of the IPv4 listing,
+        // judgment of the address listing, of a line behind the first IPv4
+        // rule that no index leads and of each route line of the IPv4 listing,
         // and ahead of the judgment of the IPv4 rules, of the words
         // `ip -batch` takes, of the complete listing's copies of the
         // device's routes against the listing by device, and of the tables.
         // Each answer behind this feed waits for
-        // both finishes: a refusal of the IPv4 listing is answered
-        // behind the IPv6 run's finish, and a resolution of the ENI that
+        // the three finishes, and a resolution of the ENI that
         // counts the capture inside its deadline answers `deadline` ahead of
-        // that refusal where the IPv6 program runs past it.
-        let (ip, ip6) = (ip.feed(&input), ip6.feed(&input6));
-        let (output, output6) = (ip.finish(), ip6.finish());
+        // a refusal where a program runs past it.
+        let (ip, ip6, device) = (
+            ip.feed(&input),
+            ip6.feed(input6),
+            device.feed(&input_device),
+        );
+        let (output, output6, device) = (ip.finish(), ip6.finish(), device.finish());
         let addressed6 = v6_addresses.lines().any(|line| !line.trim().is_empty());
         *kept = Listings {
             output: output.ok(),
             output6: output6.ok(),
+            device: device.ok(),
             netdev: netdev.to_owned(),
             link_local,
             listed6: ipv6,
         };
         let output = (kept.output.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
-        let (mut addresses, mut rules) = (Vec::new(), Vec::new());
+        let device = (kept.device.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
+        let listing::Addressed {
+            altnames,
+            addresses,
+        } = addressed(device, netdev)?;
+        let names = rule_names(netdev, &altnames);
+        let mut rules = Vec::new();
         // What the kernel derives each address's local-table entries from.
-        let mut assigned = Vec::new();
+        let assigned: Vec<Assigned> = (addresses.iter())
+            .filter_map(|address| Assigned::read(address))
+            .collect();
         let (mut admitted, mut host_routes) = (Vec::new(), Vec::new());
         // Whether a route of either IPv4 listing shows the listings to be of every table. Only a line a
         // route command printed counts: one ahead of the first line an index leads.
@@ -1567,38 +1604,22 @@ impl Host {
         // tab is the one ASCII character that is whitespace to this read alone, so in a listing of other
         // ASCII characters both end every word at the same place.
         let (plain, all, routes_end) = cut(output);
-        // An address and a rule print led by an index or a priority, `3:` or `32765:`, and a route by its
-        // type or destination. The route listings stand first, so they end at the first line an index
-        // leads, and each line from there on is an address's or a rule's.
+        // A rule prints led by its priority, `32765:`, and a route by its type or destination. The route
+        // listings stand first, so they end at the first line an index leads, and each line from there
+        // on is a rule's.
         let (route_lines, led_lines) = all.split_at(routes_end);
-        // The addresses are read first: a local-table entry of the device's own listing is judged against
-        // them.
         for line in led_lines.iter().copied() {
             // A line of whitespace holds nothing.
             let Some(first) = first_word(line, plain) else {
                 continue;
             };
-            // `ip` prints an address's label and a rule's device name as they stand, and the words behind a
-            // newline in one print on a line of their own, which no index leads. Such a line is no line of
-            // those listings and no route command printed it: the capture reads no word of it.
+            // `ip` prints a rule's device name as it stands, and the words behind a newline in one print
+            // on a line of their own, which no index leads. Such a line is no line of the rule listing
+            // and no route command printed it: the capture reads no word of it.
             if !priority(first) {
                 return Err(EniError::Unverifiable("text"));
             }
-            // An address prints led by its device's index, `3: ens6    inet
-            // 10.0.1.5/24 ...`, and a rule by its priority, `32765:\tfrom
-            // 10.0.1.5 lookup 7`, whose words exclude `inet`.
-            match address(line, netdev)? {
-                // A name that holds a space outside ASCII whitespace is one word to `ip` and several to
-                // this read. An address line with one refuses.
-                Some(_) if !plain && spaced(line) => {
-                    return Err(EniError::Unverifiable("addresses"));
-                }
-                Some(address) => {
-                    assigned.extend(Assigned::read(&address));
-                    addresses.push(address);
-                }
-                None => rules.push(line),
-            }
+            rules.push(line);
         }
         // The local table holds the `broadcast` entry of one address and the `local` entry of another at
         // one destination in the order of their assignments, and a lookup returns the first. The address
@@ -1751,7 +1772,7 @@ impl Host {
         }
         let routes: Vec<String> = admitted.iter().map(|route| route.words.join(" ")).collect();
         let output6 = (kept.output6.as_deref()).ok_or(EniError::Unverifiable("ip"))?;
-        let (names, witnessed6, alone6) = ipv6_state(output6, netdev, link_local)?;
+        let (witnessed6, alone6) = ipv6_state(output6, netdev, &names, link_local)?;
         // Release replays the main table alone, so a rule naming the device
         // by any of its names, or one of its addresses, refuses.
         let mut selected: Vec<&str> = addresses
@@ -1795,7 +1816,7 @@ impl Host {
         // IPv6 address can hold an IPv6 route all the same, of this device among them. The kernel's own
         // listing of the routes of every IPv6 table takes no table's name, so on a host with IPv6, where
         // no witness stands and the namespace holds no address, that listing decides, read here, behind
-        // both programs' end: with a route in it, or unread, the witness is asked; with nothing but the
+        // the three programs' end: with a route in it, or unread, the witness is asked; with nothing but the
         // entries the kernel keeps at its tables' roots, the namespace holds no IPv6 route for a listing
         // to have left out, and no witness is asked of the IPv6 listings.
         let routed6 = || {
@@ -2021,44 +2042,6 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-/// Whether `line` is the `ip -o` link line of `netdev`, `2: ens6: <...>`,
-/// or of a veth peer named `netdev`, `2: ens6@if3: <...>`. An address line
-/// names the device without a colon, `2: ens6    inet ...`.
-fn link_line(line: &str, netdev: &str) -> bool {
-    let mut words = line.split_whitespace();
-    words.next().is_some_and(priority) && words.next().and_then(link_name) == Some(netdev)
-}
-
-/// The device's name in `word`, the second word of an `ip -o` link line:
-/// `ens6` of `ens6:` and of `ens6@if3:`, which names the device's lower
-/// device or peer behind `@`. `None` for a word no colon ends, as an
-/// address line's is. The kernel takes `@` in a device's name, and `ip`
-/// prints such a name the same way, so of a device named `a@b` this is `a`.
-pub(crate) fn link_name(word: &str) -> Option<&str> {
-    word.strip_suffix(':')?.split('@').next()
-}
-
-/// The interface index that leads an `ip -o` link line, from `word`, the
-/// line's first word: 3 of `3:`. `None` for a word that is no decimal
-/// number closed by a colon.
-pub(crate) fn link_index(word: &str) -> Option<u32> {
-    word.strip_suffix(':')?.parse().ok()
-}
-
-/// The altname in `word`, the word behind the `altname` keyword of an
-/// `ip -o` link line. `ip` ends each field of the line with one backslash
-/// where another field follows, joined to the field's last word, and that
-/// backslash is no part of the name: where another word `follows` on the
-/// line, the one backslash that ends `word` is cut. The line's last word
-/// is the name as it stands. The kernel takes a backslash in an altname,
-/// so each backslash beyond the field's own is the name's.
-fn altname(word: &str, follows: bool) -> &str {
-    match word.strip_suffix('\\') {
-        Some(name) if follows => name,
-        _ => word,
-    }
-}
-
 /// What the kernel derives an address's local-table entries from.
 struct Assigned {
     local: u32,
@@ -2069,7 +2052,8 @@ struct Assigned {
 }
 
 impl Assigned {
-    /// Reads `captured`, an address specification as `address` returns it;
+    /// Reads `captured`, an address specification as
+    /// [`listing::Addressed::addresses`] holds it;
     /// `None` for one with no prefix length, an address that is no IPv4
     /// address or a prefix length that is no number. A prefix length of 32
     /// or more leaves no host bits.
@@ -2147,12 +2131,12 @@ fn derived_entry(addresses: &[Assigned], words: &[&str]) -> bool {
     })
 }
 
-/// Whether `word` is a decimal index or priority followed by a colon, as
-/// `ip -o` leads an address or link line, `3:`, and a rule, `32765:`. A
+/// Whether `word` is a decimal priority followed by a colon, as `ip -o`
+/// leads a rule, `32765:`. A
 /// route's first word is its destination, which for an IPv6 host route
 /// such as `2001:db8::` also ends in a colon.
 fn priority(word: &str) -> bool {
-    link_index(word).is_some()
+    (word.strip_suffix(':')).is_some_and(|number| number.parse::<u32>().is_ok())
 }
 
 fn first_word(line: &str, plain: bool) -> Option<&str> {
@@ -2173,8 +2157,8 @@ fn spaced(line: &str) -> bool {
 }
 
 /// Checks the output of `ip IP_SHOW6` for `netdev`, whose one link-local
-/// address is `link_local`, and returns the device's names: `netdev` and
-/// every `altname` its link line lists. Each IPv6 route of the device must
+/// address is `link_local` and whose name and alternative names are
+/// `names`. Each IPv6 route of the device must
 /// read, apart from the `linkdown` and `dead` flags, exactly as the kernel
 /// prints one of its own entries: the main table's
 /// `fe80::/64 proto kernel metric 256 pref medium` and the local table's `local`
@@ -2184,15 +2168,18 @@ fn spaced(line: &str) -> bool {
 /// another metric causes the check to fail, because the kernel regenerates
 /// only its own entries when the device returns. The check also fails if an
 /// IPv6 rule names the device by any of its names or its link-local address.
-/// Beside the names it returns whether a route of either IPv6 listing, with
+/// The check returns whether a route of either IPv6 listing, with
 /// no `encap` block, lists a `table`, which shows the two listings to be of
-/// every table ([`RouteWords::witnesses`]).
+/// every table ([`RouteWords::witnesses`]). Beside it the check returns
+/// whether the complete listing names the device on a route that reads as
+/// none of the kernel's own entries, which the capture refuses with
+/// `"routes"` behind its judgment of the IPv4 copies.
 ///
 /// The output holds, on a host with IPv6, the device's own routes, the
-/// complete listing, the rules and the device's link line, in that order;
-/// on a host without, the link line alone. Both route listings stand ahead
-/// of the rules and the link line, which print a rule's device name and a
-/// link's alias as they stand: a line is a route command's until the first
+/// complete listing and the rules, in that order; on a host without, it
+/// is empty. Both route listings stand ahead
+/// of the rules, which print a rule's device name as it stands: a line is
+/// a route command's until the first
 /// line an index leads, and no line behind that one is read as a route.
 /// The listing by device prints no route's device and the complete listing
 /// prints each route's, so the first route that names its device ends the
@@ -2201,30 +2188,25 @@ fn spaced(line: &str) -> bool {
 ///
 /// # Errors
 ///
-/// `Unverifiable("ip")` for output without the device's link line or
-/// with two, `"routes"` for any other IPv6 route of the device, for a multipath route
+/// `"routes"` for any other IPv6 route of the device, for a multipath route
 /// of the complete listing with a next hop on the device, for a route
 /// there that names no device and for one the reader marks as holding a
 /// program's annotation, for a route's line of either listing with
 /// whitespace outside ASCII, which both readers here would split a word
-/// at, `"text"` for a line behind the first rule or the link line that
-/// no index leads, as the words behind a newline of a link's alias print,
+/// at, `"text"` for a line behind the first rule that
+/// no index leads, as the words behind a newline of a rule's device name print,
 /// and `"rules"` for a rule naming the device
 /// or its link-local address.
-fn ipv6_state<'o>(
-    output: &'o str,
-    netdev: &'o str,
+fn ipv6_state(
+    output: &str,
+    netdev: &str,
+    names: &[&str],
     link_local: Option<Ipv6Addr>,
-) -> Result<(Vec<&'o str>, bool, bool), EniError> {
-    // Output with no link line of the device refuses ahead of every judgment of its routes.
-    if !output.lines().any(|line| link_line(line, netdev)) {
-        return Err(EniError::Unverifiable("ip"));
-    }
+) -> Result<(bool, bool), EniError> {
     // Both readers below end a word at any whitespace, and `ip` ends one at ASCII whitespace alone: a
     // route's line with whitespace outside it refuses before either reader splits it.
     let plain = output.is_ascii() && !output.as_bytes().contains(&0x0b);
     let spaced = |line: &str| !plain && spaced(line);
-    let mut link: Option<&str> = None;
     let mut rules = Vec::new();
     // Whether a route of either IPv6 listing shows the listings to be of every table.
     let mut witnessed = false;
@@ -2237,17 +2219,9 @@ fn ipv6_state<'o>(
         // route lines print them as flags.
         if line.split_whitespace().next().is_some_and(priority) {
             ended = true;
-            let shown = link.is_some();
-            match (link_line(line, netdev), shown) {
-                (true, true) => return Err(EniError::Unverifiable("ip")),
-                (true, false) => link = Some(line),
-                (false, true) => return Err(EniError::Unverifiable("text")),
-                (false, false) => rules.push(line),
-            }
+            rules.push(line);
             continue;
         }
-        // The words behind a newline of a rule's device name or of the link's alias print on a line of
-        // their own. Such a line is no line of those listings and no route command printed it.
         if ended {
             return Err(EniError::Unverifiable("text"));
         }
@@ -2282,19 +2256,13 @@ fn ipv6_state<'o>(
             witnessed |= listed.contains(&"table");
         }
     }
-    // The link line reads `2: ens6: <...> ...\    altname eni0`. An altname ahead of another word ends in
-    // the one backslash that ends its field, and the line's last word is a name as it stands.
-    let link = link.ok_or(EniError::Unverifiable("ip"))?;
-    let link: Vec<&str> = link.split_ascii_whitespace().collect();
-    let mut names = vec![netdev];
-    names.extend(altnames(&link));
     let local = |address: &str| {
         (address.parse().ok()).is_some_and(|address: Ipv6Addr| link_local == Some(address))
     };
-    if rules.iter().any(|rule| names_device(rule, &names, local)) {
+    if rules.iter().any(|rule| names_device(rule, names, local)) {
         return Err(EniError::Unverifiable("rules"));
     }
-    Ok((names, witnessed, alone))
+    Ok((witnessed, alone))
 }
 
 /// Whether `listed`, the words of a line of the IPv6 listing by device,
@@ -2348,108 +2316,34 @@ fn derived_entry6(listed: &[&str], link_local: Option<Ipv6Addr>) -> bool {
     }
 }
 
-/// Parses an `ip -4 -o addr` line of `netdev` into an address
-/// specification for `ip addr replace`: the address and prefix, then `brd`,
-/// `metric` and `noprefixroute` when the line has them. The kernel uses
-/// `metric` for prefix-route priority and `noprefixroute` to suppress
-/// automatic prefix-route creation. Replay assigns each address with a
-/// forever lifetime, so the line's `secondary` and `dynamic` flags and its
-/// lifetimes are dropped. The label is the last word before the line's
-/// `\` continuation, or the line's last word. A line whose words exclude
-/// `inet` returns `None`.
+/// What a capture takes from `output`, the JSON of the address listing of
+/// `netdev`: the device's alternative names and its IPv4 addresses, as
+/// [`listing::addressed`] reads them. The capture and the classes of a
+/// refusal both read the listing here.
 ///
 /// # Errors
 ///
-/// `Unverifiable`, checked in this order: first the label, where any label
-/// other than `netdev`, an alias such as `ens6:1` included, or a missing one
-/// refuses (`"label"`); then the address, which refuses in 127.0.0.0/8
-/// whatever scope it lists, because replay names no scope and `ip addr
-/// replace` assigns such an address at scope host (`"scope"`); then each
-/// word in turn, where a scope other than
-/// `global` (`"scope"`), a `peer` (`"peer"`), `deprecated`
-/// (`"deprecated"`), any other word, a `brd` whose value is an invalid IPv4
-/// address or a `metric` whose value is an invalid `u32` (`"addresses"`)
-/// refuses at its word; then a missing scope (`"scope"`).
-fn address(line: &str, netdev: &str) -> Result<Option<String>, EniError> {
-    let (head, lifetimes) = line.split_once('\\').unwrap_or((line, ""));
-    // The words after `inet`: the address, its attributes and the label.
-    let mut words = head.split_whitespace();
-    // `ip` rule lines can contain `inet`, so the parser checks for `inet` in the third field of an address line.
-    let family = head.split_ascii_whitespace().nth(2);
-    if family != Some("inet") {
-        return Ok(None);
+/// `Unverifiable` with the word of an address outside its row; `"ip"` for
+/// a listing outside the closed form, of another device or with no
+/// `addr_info` array; and `"text"` for an alternative name that holds a
+/// line feed. `ip` prints the name a rule selects by as it stands in the
+/// rule's line, so a rule that selects by such a name prints over two
+/// lines, and where an index leads the second, as behind the name of a line
+/// feed and `7:`, both read as rules' lines and no word of either is a
+/// word of the name: the rules would name no name of the device.
+fn addressed(output: &str, netdev: &str) -> Result<listing::Addressed, EniError> {
+    let read = || {
+        let [devices] = listing::arrays(output)?;
+        listing::addressed(&devices, netdev)
+    };
+    let device = read().map_err(|refusal| match refusal {
+        listing::Refusal::Address(word) => EniError::Unverifiable(word),
+        _ => EniError::Unverifiable("ip"),
+    })?;
+    if device.altnames.iter().any(|name| name.contains('\n')) {
+        return Err(EniError::Unverifiable("text"));
     }
-    if words.nth(2) != Some("inet") {
-        return Err(EniError::Unverifiable("addresses"));
-    }
-    if words.next_back() != Some(netdev) || words.clone().next().is_none() {
-        return Err(EniError::Unverifiable("label"));
-    }
-    let malformed = || EniError::Unverifiable("addresses");
-    let mut words = words.chain(lifetimes.split_whitespace());
-    let mut address = String::with_capacity(line.len());
-    address.push_str(words.next().ok_or_else(malformed)?);
-    // Replay names no scope, and `ip addr replace` then assigns an address in 127.0.0.0/8 at scope host.
-    let local = address.split('/').next().unwrap_or(&address);
-    if local
-        .parse()
-        .is_ok_and(|local: Ipv4Addr| local.is_loopback())
-    {
-        return Err(EniError::Unverifiable("scope"));
-    }
-    let (mut broadcast, mut metric, mut no_prefix_route) = (None, None, false);
-    let mut global = false;
-    while let Some(word) = words.next() {
-        match word {
-            "brd" => {
-                let value: Ipv4Addr = words
-                    .next()
-                    .and_then(|value| value.parse().ok())
-                    .ok_or_else(malformed)?;
-                broadcast = Some(value);
-            }
-            "metric" => {
-                let value: u32 = words
-                    .next()
-                    .and_then(|value| value.parse().ok())
-                    .ok_or_else(malformed)?;
-                metric = Some(value);
-            }
-            "scope" => {
-                if words.next() != Some("global") {
-                    return Err(EniError::Unverifiable("scope"));
-                }
-                global = true;
-            }
-            "valid_lft" | "preferred_lft" => {
-                words.next().ok_or_else(malformed)?;
-            }
-            "noprefixroute" => no_prefix_route = true,
-            "secondary" | "dynamic" => {}
-            "peer" => return Err(EniError::Unverifiable("peer")),
-            "deprecated" => return Err(EniError::Unverifiable("deprecated")),
-            _ => return Err(malformed()),
-        }
-    }
-    if !global {
-        return Err(EniError::Unverifiable("scope"));
-    }
-    let whole = address.split_once('/').is_some_and(|(local, length)| {
-        local.parse::<Ipv4Addr>().is_ok() && prefix_length(length).is_some()
-    });
-    if !whole {
-        return Err(malformed());
-    }
-    if let Some(broadcast) = broadcast {
-        let _ = write!(address, " brd {broadcast}");
-    }
-    if let Some(metric) = metric {
-        let _ = write!(address, " metric {metric}");
-    }
-    if no_prefix_route {
-        address += " noprefixroute";
-    }
-    Ok(Some(address))
+    Ok(device)
 }
 
 /// The route types that name no device. `ip` lists a route of one by its
@@ -3460,7 +3354,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   by their count, so a route of that destination removed between two
 ///   replies leaves a later one out of the listing. The read is therefore
 ///   a settled listing run ([`Kernel::start_settled_listing`]), as each
-///   program of a capture is: `ip` runs again until two runs in a row
+///   of the two programs of a capture that list routes and rules is: `ip`
+///   runs again until two runs in a row
 ///   agree and hold each line of the runs before them. No one change of
 ///   the table hides a route from both of those runs, and a route that
 ///   any run of the read printed is not missing from the listing it hands

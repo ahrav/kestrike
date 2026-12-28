@@ -6718,7 +6718,7 @@ fn a_reserved_stage_encodes_off_the_set_as_one_built_over_it() {
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     let checkpoint = |capture| Checkpoint {
         shard: shard(),
         session: SESSION,
@@ -6829,7 +6829,7 @@ fn a_stage_takes_its_units_from_the_kept_buffers_under_the_budget_with_them() {
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     let fresh = staged_into(&cut, &mut Vec::new(), EngineBudget::unlimited()).unwrap();
     let needed = fresh.units().len();
     assert!(needed > 1);

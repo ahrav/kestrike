@@ -830,7 +830,7 @@ fn a_failed_or_an_interrupted_shard_is_held_to_the_join_s_run_and_start_by_its_r
     let refused = r#"{"case": "made-a", "reason": "its outcome"}"#;
     let run = "refused: Quint shard 1's results record another run or attempt";
     let started = format!(
-        "refused: Quint shard 1's runner started at 2026-12-04T11:18:06+00:00, outside the 360 \
+        "refused: Quint shard 1's runner started at 2026-12-04T11:18:06+00:00, outside the 410 \
          minutes behind the second its run's name {HOST} states and the 5-minute clock slack"
     );
     let attempt: Edit = (&["ci", "GITHUB_RUN_ATTEMPT"], r#""2""#);
@@ -994,7 +994,7 @@ fn the_first_breach_of_a_results_record_ends_its_judgment() {
     let host = format!(r#"{{"QUINT_HOST_RUN": "{HOST}"}}"#);
     assert_eq!(results(shard(GITHUB), &[(&["host"], &host)]), run);
     let started = format!(
-        "refused: Quint shard 1's runner started at 2026-12-05T11:23:07+00:00, outside the 360 minutes \
+        "refused: Quint shard 1's runner started at 2026-12-05T11:23:07+00:00, outside the 410 minutes \
          behind the second its run's name {HOST} states and the 5-minute clock slack"
     );
     assert_eq!(results(shard(HOSTED), &[late, failure]), started);
