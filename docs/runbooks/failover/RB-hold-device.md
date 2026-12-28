@@ -113,7 +113,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   | The owner's entry reads check `recorded-holder` of kind `lineage` | [Step L1](#step-l1-read-the-arms-refusal) |
   | The owner's entry reads check `driver`, and the shard record states single reach | [A recorded acceptance output](#a-recorded-acceptance-output): retain the volume, open no provider case for it, and escalate to `{escalation_owner}` with the entry |
   | The owner's entry reads a check outside the nine, such as `bump` with a store label or `coverage`, or reads `entries.phase` held with no check | A check outside the nine: [RB-blocker step 3](RB-blocker.md#step-3-open-the-section-of-the-check), and leave this section. No check: by the entry's labels, as the Action's last sentences state |
-  | The owner's entry reads check `host-id` | [Step H1](#step-h1-tell-a-wait-that-ended-from-one-that-stands) |
+  | The owner's entry reads check `host-id` | [Step H1](#step-h1-watch-the-starts-for-the-longest-run-that-was-read) |
   | The owner's entry reads one of the nine checks (`driver`, `ready`, `host-id`, `first-report`, `not-holding`, `preempt`, `second-report`, `not-sole`, `unobserved`) and no row above matches | [Step D2](#step-d2-watch-the-hold-end) |
 
   Read the holding host's `entries.recovery.check`, `.attempts`, `.next` and its host part's `health`
@@ -122,7 +122,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   states single reach also an attach error the driver returned, the acceptance record's refusal among them (the
   route below); `ready` the controller's
   ready wait; `host-id` the host ID set, whose Set Features can pass the driver's limit
-  ([a host ID step that does not end](#a-host-id-step-that-does-not-end)); `first-report` and `second-report` a Report that did not complete;
+  ([a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)); `first-report` and `second-report` a Report that did not complete;
   `not-holding` and `not-sole` a Report that was no observation; `preempt` the self Preempt-and-Abort;
   `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs and the
   registrations under ended keys, with the own pair, account for every listed one, so the Report is no observation
@@ -285,7 +285,7 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the record reads.
 
-## A host ID step that does not end
+## A host ID step past the driver limit
 
 A restart or a takeover held at check `host-id` behind a Host Identifier command that passed the driver's admin
 limit of 30 s (the plan's `timeout_admin_us`): the Set Features of the connect's install got no answer
@@ -301,38 +301,42 @@ showed no doubling in ten rounds. An owner's own stop makes such a disable, sinc
 at once with its writes open (`CommandTable::quiesce`): a clean stop, a withdrawal
 and a serving window that ended. A killed owner, a crash and a panic make none, and the start behind a kill
 with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. The wait read 0.1 s behind the first such stop
-and passed 30 s behind the tenth. Past the first refusal it went on: 50 s, 95 s and over 143 s were read, and
-the volume refused again at its first start 6, 13, 40 and 80 minutes later. A new attachment of the volume to
-the same host ended it: the three waits behind one read 92, 195 and 321 ms. So waiting clears nothing, and the
-wait belongs to the attachment, so that a takeover by another host starts with none.
+and passed 30 s behind the tenth. Four readings say what follows a refusal. The owner's starts were refused
+for some five minutes and then came through with no act: in six runs, the supervisor starting again behind
+each refusal, the start passed 179 to 288 s behind the first refusal, and no bound is known. A detach and an
+attach of the volume to the same host, with the owner stopped, cleared the wait at once: the three waits
+behind one read 92, 195 and 321 ms. A second host attached the same volume 65 times, each in 96 to 127 ms,
+while the first host's starts were refused, so a standby takes over with no wait. And the volume keeps what
+the stops left: a minute between two rounds did not lessen the next round's wait, and a volume that had been
+refused once was refused again at its first stop with 16 or more writes open 6, 13, 40 and 80 minutes later.
 
-### Step H1: Tell a wait that ended from one that stands
+### Step H1: Watch the starts for the longest run that was read
 
 - **Effect:** READ-ONLY
 - **Precondition:** [step D1](#step-d1-read-the-hold) read the owner's entry with check `host-id` and next `hold`.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume, as step D1 read them.
-- **Action:** read the owner's entry on the reports behind the next two reruns. The supervisor starts each rerun
-  by itself, 1 to 8 s behind the refusal, and a rerun that refuses again does so 30 s or more behind its start.
-  An entry that reads `serving` shows a wait that stayed under the limit: the start passed by itself and the
-  hold is over. An entry that reads `host-id` again on a rerun shows a wait that stands: no later rerun passes,
-  and [step H2](#step-h2-detach-and-attach-the-volume) names the one act that ends it on this host. Where the
-  record names a standby on another host, the host's health bit reads false from the rerun's `Starting`
-  status, and the standby's takeover ends the hold with no act of this procedure
+- **Action:** read the owner's entry on each report for 288 s behind the first refusal. The supervisor starts
+  each rerun by itself, 1 to 8 s behind the refusal, and a rerun that refuses again does so 30 s or more behind
+  its start. An entry that reads `serving` shows a start that came through with no act, and the hold is over.
+  An entry that still reads `host-id` past the 288 s goes to
+  [step H2](#step-h2-detach-and-attach-the-volume). Where the record names a standby on another host, the
+  host's health bit reads false from the rerun's `Starting` status, and the standby's takeover ends the hold
+  with no act of this procedure and meets no wait
   ([a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host)).
 - **Expected invariant:** the volume stays active and retained, and `E` stands, since the refusal comes ahead
   of the bump.
-- **Timeout:** two reruns, each the driver's limit of 30 s behind a backoff of 8 s at the most: 76 s.
+- **Timeout:** 288 s behind the first refusal, the longest of the six runs that were read.
 - **Deviation:** the entry reads another check on a rerun: route that check by step D1's table. The shard
   record names another owner at a later `E`: a takeover ended the hold; record the successor and stop.
 - **Retry or reconcile:** the reads may repeat.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the entries behind the two reruns.
+- **Evidence:** the entries read, each with its time behind the first refusal.
 
 ### Step H2: Detach and attach the volume
 
 - **Effect:** `TBD - BLOCKS EXECUTION`
-- **Precondition:** step H1 read `host-id` again on a rerun, and no standby took over.
+- **Precondition:** step H1 read `host-id` past 288 s behind the first refusal, and no standby took over.
 - **Target proof:** the volume id, the instance of the owner's host and the shard record, read again at this
   step: the record names that host owner of that active volume at the generation and the `E` that step H1
   read.
