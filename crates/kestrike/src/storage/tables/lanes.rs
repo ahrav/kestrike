@@ -221,20 +221,34 @@ impl<'t> Tables<'t> {
     }
 
     fn link_by_place(&mut self) {
-        let records = self.records;
-        let start = |slot: u32| match Held::decode(records[slot as usize].locator()) {
-            Some(Held::Direct(extent)) => extent.start_unit(),
-            _ => u64::MAX,
+        let (records, root) = (self.records, &*self.extent_root);
+        let lap = |slot: u32| match Held::decode(records[slot as usize].locator()) {
+            Some(Held::Direct(extent)) => root.lap(extent.start_unit()),
+            _ => (u64::MAX, u64::MAX),
         };
-        let mut members = Vec::with_capacity(self.domain.members as usize);
+        let mut members: Vec<u32> = Vec::with_capacity(self.domain.members as usize);
         members.extend(
             (0..records.len() as u32)
                 .filter(|&slot| word::checked(records[slot as usize].word()) & LINKED != 0),
         );
-        members.sort_unstable_by_key(|&slot| start(slot));
-        let cursor = self.extent_root.cursor();
-        let oldest = members.partition_point(|&slot| start(slot) < cursor) % members.len();
-        members.rotate_left(oldest);
+        members.sort_unstable_by_key(|&slot| lap(slot));
+        if root.places() > 1 {
+            let mut turns: Vec<u64> = Vec::with_capacity(members.len());
+            let (mut place, mut turn) = (u64::MAX, 0);
+            for (at, &slot) in members.iter().enumerate() {
+                let (of, _) = lap(slot);
+                if of != place {
+                    (place, turn) = (of, 0);
+                }
+                turns.push(turn << 32 | at as u64);
+                turn += 1;
+            }
+            turns.sort_unstable();
+            members = turns
+                .iter()
+                .map(|turn| members[(turn & u64::from(u32::MAX)) as usize])
+                .collect();
+        }
         let mut older = POLICY_NONE;
         for (at, &slot) in members.iter().enumerate() {
             let newer = members.get(at + 1).copied().unwrap_or(POLICY_NONE);

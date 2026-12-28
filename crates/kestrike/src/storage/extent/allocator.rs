@@ -43,9 +43,12 @@ pub(crate) struct ExtentRoot {
     /// The first `hold_count` entries identify the held runs.
     pub(super) holds: [HeldRun; HOLD_LIMIT],
     pub(super) places: u64,
-    /// The unit where [`ExtentAllocator::next_fit`] starts its search.
-    pub(super) cursor: u64,
+    pub(super) band: u64,
+    pub(super) cursors: [u64; PLACES],
+    pub(super) ahead: [u64; PLACES],
 }
+
+pub(crate) const PLACES: usize = 64;
 
 impl Default for ExtentRoot {
     fn default() -> Self {
@@ -63,7 +66,9 @@ impl Default for ExtentRoot {
             hold_count: 0,
             held_units: 0,
             places: 0,
-            cursor: 0,
+            band: 0,
+            cursors: [0; PLACES],
+            ahead: [0; PLACES],
         }
     }
 }
@@ -209,7 +214,8 @@ pub(super) fn bound(payload_units: u64, capacity: usize, record_units: u64) -> u
     let first_fit = FANOUT * depth + words;
     let take = root + lookup + run_end + remove + insert;
     let fallback = root + lookup + first_fit + run_end + offer;
-    let reserve_fixed = take.max(fallback);
+    let banded = root + 2 + 2 * run_end + descent + offer + offer.max(first_fit);
+    let reserve_fixed = take.max(fallback).max(banded);
     let give_fixed = 2 * run_end + descent + 2 * (descent + remove) + offer;
     let chunks = (record_units / CHUNK + 2).min(payload_units.div_ceil(CHUNK));
     (reserve_fixed + chunks * update).max(give_fixed + chunks * (words + update)) as usize
@@ -228,11 +234,26 @@ pub(crate) struct Run {
 /// Where a search placed a reservation.
 enum Fit {
     /// The indexed run `start..start + len`, its length exact.
-    Indexed { found: Found, start: u64, len: u64 },
+    Indexed {
+        found: Found,
+        start: u64,
+        len: u64,
+    },
     /// The first fit at `start`, which begins the unindexed maximal run `start..high`.
-    Fallback { start: u64, high: u64 },
+    Fallback {
+        start: u64,
+        high: u64,
+    },
     /// `start..high` is the maximal free run selected in address order. The index may hold that run.
-    Ordered { start: u64, high: u64 },
+    Ordered {
+        start: u64,
+        high: u64,
+    },
+    Banded {
+        low: u64,
+        start: u64,
+        high: u64,
+    },
 }
 
 /// The extent allocator of one volume, over tables it borrows and never grows.
@@ -334,7 +355,9 @@ impl<'t> ExtentAllocator<'t> {
             hold_count: 0,
             held_units: 0,
             places: 0,
-            cursor: 0,
+            band: 0,
+            cursors: [0; PLACES],
+            ahead: [0; PLACES],
         };
         let mut allocator = Self::attach(root, space, nodes);
         allocator.index_init(capacity);
@@ -464,13 +487,55 @@ impl<'t> ExtentAllocator<'t> {
 
     /// `place_in_order` enables address-ordered placement. The cursor starts at the lowest start address among the longest free runs, or at unit 0 when every unit is taken. Reservations select the lowest fitting run at or after the cursor, wrapping to the lowest fitting run in the volume if needed.
     pub(crate) fn place_in_order(&mut self, places: u64) {
-        assert_eq!(places, 1, "the allocator keeps one cursor");
+        assert!(
+            (1..=PLACES as u64).contains(&places),
+            "the allocator keeps at most {PLACES} cursors"
+        );
         self.root.places = places;
-        self.root.cursor = match self.longest_free_run() {
-            0 => 0,
-            longest => self.first_fit(longest).unwrap_or(0),
-        };
+        self.root.band = self.root.payload_units.div_ceil(places);
+        if places == 1 {
+            self.root.cursors[0] = match self.longest_free_run() {
+                0 => 0,
+                longest => self.first_fit(longest).unwrap_or(0),
+            };
+        } else {
+            for place in 0..places as usize {
+                self.seat(place);
+            }
+        }
         self.work = 0;
+    }
+
+    /// `band_of` returns the inclusive start and exclusive end of band `place`, both capped at `root.payload_units`.
+    fn band_of(&self, place: usize) -> (u64, u64) {
+        let (band, units) = (self.root.band, self.root.payload_units);
+        let low = (place as u64 * band).min(units);
+        (low, (low + band).min(units))
+    }
+
+    /// `clipped` counts the free units from `unit` up to the first taken unit or `high`.
+    fn clipped(&mut self, unit: u64, high: u64) -> u64 {
+        if unit >= high {
+            return 0;
+        }
+        self.free_after(unit).min(high - unit)
+    }
+
+    /// `seat` sets `(root.cursors[place], root.ahead[place])` to the start and length of the band's longest free run. The lowest start wins ties. A band with zero free units yields `(low, 0)`.
+    fn seat(&mut self, place: usize) {
+        let (low, high) = self.band_of(place);
+        let (mut best, mut at) = ((low, 0), low);
+        while at < high {
+            let run = self.clipped(at, high);
+            if run > best.1 {
+                best = (at, run);
+            }
+            at = match self.fit_from(at + run.max(1), 1) {
+                Some(next) => next,
+                None => break,
+            };
+        }
+        (self.root.cursors[place], self.root.ahead[place]) = best;
     }
 
     /// The payload units, metadata units, index capacity and charge a prior [`init`](Self::init) set on `root`.
@@ -598,7 +663,8 @@ impl<'t> ExtentAllocator<'t> {
         self.prefetch(match fit {
             Fit::Indexed { start, .. }
             | Fit::Fallback { start, .. }
-            | Fit::Ordered { start, .. } => start,
+            | Fit::Ordered { start, .. }
+            | Fit::Banded { start, .. } => start,
         });
         let taken = match fit {
             // The minimum precedes the narrowing: a run can hold `2^32` or more extents of `n` units.
@@ -646,8 +712,31 @@ impl<'t> ExtentAllocator<'t> {
             Fit::Fallback { start, high } => self.take_low(start, n, high),
             Fit::Ordered { start, high } => {
                 self.unindex(start, high - start);
-                self.root.cursor = start + n;
+                self.root.cursors[0] = start + n;
                 self.take_low(start, n, high)
+            }
+            Fit::Banded { low, start, high } => {
+                let end = start + n;
+                self.unindex(low, high - low);
+                self.mark(start, n, false);
+                self.update(
+                    start,
+                    end,
+                    Change::Split {
+                        low,
+                        start,
+                        end,
+                        high,
+                    },
+                );
+                self.offer(low, start - low);
+                self.offer(end, high - end);
+                let c = self.root.charge;
+                self.root.placeable = self.root.placeable - plan::placeable(high - low, c)
+                    + plan::placeable(start - low, c)
+                    + plan::placeable(high - end, c);
+                self.band_placed((start, end), high);
+                start
             }
         };
         self.root.ledger = ledger;
@@ -672,8 +761,10 @@ impl<'t> ExtentAllocator<'t> {
         if self.longest_run() < n {
             return None;
         }
-        if self.root.places != 0 {
-            return self.next_fit(n);
+        match self.root.places {
+            0 => {}
+            1 => return self.next_fit(n),
+            _ => return self.band_fit(n),
         }
         if let Some(found) = self.index_best_fit(n) {
             let (start, mut len) = key_run(found.key);
@@ -695,7 +786,7 @@ impl<'t> ExtentAllocator<'t> {
     /// For a nonzero address-order `cursor`, unit `cursor - 1` is taken, so even a fit at `cursor` starts a maximal free run.
     #[inline(never)]
     fn next_fit(&mut self, n: u64) -> Option<Fit> {
-        let start = match self.fit_from(self.root.cursor, n) {
+        let start = match self.fit_from(self.root.cursors[0], n) {
             Some(start) => start,
             None => self.first_fit(n)?,
         };
@@ -706,6 +797,74 @@ impl<'t> ExtentAllocator<'t> {
         let last = start + n - 1;
         let high = last + self.free_after(last);
         Some(Fit::Ordered { start, high })
+    }
+
+    /// `band_fit` preserves the cursor and `ahead` tables. The lowest place index wins ties for the largest `root.ahead` entry. If `n < root.band` and that entry is at least `n`, the fit starts at `root.cursors[place]`; otherwise `first_fit(n)` supplies the start or returns `None`. A successful fit includes the maximal free run `low..high` containing the placement.
+    #[inline(never)]
+    fn band_fit(&mut self, n: u64) -> Option<Fit> {
+        self.work += 1;
+        let places = self.root.places as usize;
+        let mut place = 0;
+        for other in 1..places {
+            if self.root.ahead[other] > self.root.ahead[place] {
+                place = other;
+            }
+        }
+        let start = if n < self.root.band && self.root.ahead[place] >= n {
+            self.root.cursors[place]
+        } else {
+            self.first_fit(n)?
+        };
+        self.work += 1;
+        let free_below =
+            start > 0 && self.space[((start - 1) / 64) as usize] >> ((start - 1) % 64) & 1 == 1;
+        let low = if free_below {
+            start - self.free_before(start)
+        } else {
+            start
+        };
+        let last = start + n - 1;
+        let high = last + self.free_after(last);
+        Some(Fit::Banded { low, start, high })
+    }
+
+    /// For a placement `start..end` in a free run ending at `high`, `band_placed` preserves later bands' cursors at or above `end`. If `end` lies inside an affected band with limit `limit`, `band_placed` sets the updated cursor to `end` and its `root.ahead` entry to `min(high, limit) - end`.
+    /// If the placement reaches an affected band's limit, `band_placed` moves that band's cursor to its start.
+    fn band_placed(&mut self, (start, end): (u64, u64), high: u64) {
+        let band = self.root.band;
+        let first = (start / band) as usize;
+        for place in first..=((end - 1) / band) as usize {
+            let (low, limit) = self.band_of(place);
+            if place > first && self.root.cursors[place] >= end {
+                continue;
+            }
+            let tail = high >= limit && limit - end.min(limit) < self.root.charge;
+            if end < limit && !(place == first && tail) {
+                self.root.cursors[place] = end;
+                self.root.ahead[place] = high.min(limit) - end;
+            } else if place == first {
+                self.root.cursors[place] = low;
+                self.root.ahead[place] = self.clipped(low, limit);
+            } else {
+                self.root.cursors[place] = low;
+                self.root.ahead[place] = 0;
+            }
+        }
+    }
+
+    fn band_returned(&mut self, (start, end): (u64, u64), (low, high): (u64, u64)) {
+        let band = self.root.band;
+        for place in (start / band) as usize..=((end - 1) / band) as usize {
+            let (floor, limit) = self.band_of(place);
+            let (first, after) = (low.max(floor), high.min(limit));
+            let cursor = self.root.cursors[place];
+            if start < cursor && cursor <= end {
+                self.root.cursors[place] = first;
+                self.root.ahead[place] = after - first;
+            } else if first <= cursor && cursor < after {
+                self.root.ahead[place] = after - cursor;
+            }
+        }
     }
 
     /// The caller supplies an unindexed maximal free run `start..high`. `take_low` allocates its lowest `n` units and offers the remainder to the index.
@@ -807,8 +966,14 @@ impl<'t> ExtentAllocator<'t> {
         self.mark(start, len, true);
         let (low, high) = plan::joined(start, end, self.free_before(start), self.free_after(end));
         self.update(start, end, Change::Joined { low, high });
-        if start < self.root.cursor && self.root.cursor <= end {
-            self.root.cursor = low;
+        match self.root.places {
+            0 => {}
+            1 => {
+                if start < self.root.cursors[0] && self.root.cursors[0] <= end {
+                    self.root.cursors[0] = low;
+                }
+            }
+            _ => self.band_returned((start, end), (low, high)),
         }
         let c = self.root.charge;
         if low == start && high == end {
@@ -940,8 +1105,17 @@ impl ExtentRoot {
         self.places
     }
 
-    pub(crate) fn cursor(&self) -> u64 {
-        self.cursor
+    pub(crate) fn lap(&self, unit: u64) -> (u64, u64) {
+        let band = self.band.max(1);
+        let place = (unit / band).min(self.places.saturating_sub(1));
+        let low = place * band;
+        let limit = (low + band).min(self.payload_units);
+        let cursor = self.cursors[place as usize];
+        if unit >= cursor {
+            (place, unit - cursor)
+        } else {
+            (place, unit + (limit - cursor) - low)
+        }
     }
 }
 
@@ -1020,7 +1194,11 @@ impl ExtentAllocator<'_> {
 
     /// The cursor of an address-ordered volume, or `None` on a best-fit volume.
     pub(crate) fn cursor(&self) -> Option<u64> {
-        (self.root.places != 0).then_some(self.root.cursor)
+        (self.root.places != 0).then_some(self.root.cursors[0])
+    }
+
+    pub(crate) fn cursors(&self) -> &[u64] {
+        &self.root.cursors[..self.root.places as usize]
     }
 
     /// Asserts the module's invariants: the ledger against the set bits, the placeable count against the free runs, the clear tail, every summary against the bitmap, the index's tree shape and entries, and an index that holds every free run while nothing was dropped.
@@ -1075,8 +1253,26 @@ impl ExtentAllocator<'_> {
                 "bits past the volume stay clear"
             );
         }
-        let cursor = self.root.cursor;
-        if self.root.places != 0 {
+        for place in 0..self.root.places as usize {
+            if self.root.places == 1 {
+                break;
+            }
+            let (low, limit) = self.band_of(place);
+            let (cursor, ahead) = (self.root.cursors[place], self.root.ahead[place]);
+            assert!(
+                (low..limit.max(low + 1)).contains(&cursor),
+                "cursor {cursor} of place {place} stands in its band {low}..{limit}"
+            );
+            let free = (cursor..limit)
+                .take_while(|&unit| self.space[(unit / 64) as usize] >> (unit % 64) & 1 == 1)
+                .count() as u64;
+            assert_eq!(
+                ahead, free,
+                "place {place} counts the free units at its cursor"
+            );
+        }
+        let cursor = self.root.cursors[0];
+        if self.root.places == 1 {
             assert!(
                 cursor <= self.root.payload_units,
                 "an address-order cursor stays within the volume"

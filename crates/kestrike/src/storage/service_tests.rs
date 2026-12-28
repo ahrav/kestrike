@@ -442,10 +442,10 @@ fn eligible_return(held: usize, restart: bool) -> Option<usize> {
 fn a_held_object_beside_an_eligible_one_never_keeps_the_pass_from_it() {
     let calls = eligible_return(64, false).expect("the eligible object returned");
     assert!(calls > 1, "one call decided every held object: {calls}");
-    // This layout's numbers: five held slots a call, so the eligible slot,
-    // the 65th decision, returns within ceil(65 / 5) + 1 calls.
-    assert_eq!(held_per_call(&storage(66, 65)), 5);
-    assert!(calls <= 14, "{calls}");
+    // This layout's numbers: six held slots a call, so the eligible slot,
+    // the 65th decision, returns within ceil(65 / 6) + 1 calls.
+    assert_eq!(held_per_call(&storage(66, 65)), 6);
+    assert!(calls <= 12, "{calls}");
 }
 
 /// The planted control: a pass that restarts its cursor every call decides

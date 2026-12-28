@@ -23,6 +23,8 @@ mod allocator;
 #[cfg(test)]
 mod allocator_tests;
 #[cfg(test)]
+mod banded_tests;
+#[cfg(test)]
 mod best_fit_tests;
 mod bitmap;
 #[cfg(test)]

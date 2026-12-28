@@ -689,17 +689,17 @@ fn a_take_of_one_of_two_longest_runs_keeps_the_other_in_the_summary() {
     allocator.check(METADATA_UNITS);
 }
 
-/// The derived bound at the notes' recorded configurations, for records up to 82 units, and at a small volume where the return's term is the largest.
+/// The derived bound at the notes' recorded configurations, for records up to 82 units, and at a small volume.
 #[test]
 fn the_work_bound_takes_its_recorded_values() {
     for (units, slots, bound) in [
-        (100_000_000, 196_608, 311),
+        (100_000_000, 196_608, 312),
         (100_000_000, 655_360, 326),
-        (1_000_000_000, 196_608, 341),
-        (1_000_000_000, 655_360, 356),
-        (10_000_000_000, 196_608, 401),
-        (10_000_000_000, 655_360, 416),
-        (4096, 64, 86),
+        (1_000_000_000, 196_608, 350),
+        (1_000_000_000, 655_360, 357),
+        (10_000_000_000, 196_608, 426),
+        (10_000_000_000, 655_360, 433),
+        (4096, 64, 87),
     ] {
         assert_eq!(
             work_bound(units, slots, 82),
@@ -726,8 +726,10 @@ fn documented_bound(payload_units: u64, entries: usize, record_units: u64) -> us
     let update = chunks * (words + 8 * depth);
     let take = 1 + lookup + run_end + remove + update + insert;
     let fallback = 1 + lookup + (8 * depth + words) + run_end + update + offer;
+    let crossing = 3 + 2 * run_end + descent + 2 * offer + update;
+    let lowest = 3 + (8 * depth + words) + 2 * run_end + descent + offer + update;
     let give = chunks * words + update + 2 * run_end + descent + 2 * (descent + remove) + offer;
-    take.max(fallback).max(give) as usize
+    take.max(fallback).max(crossing).max(lowest).max(give) as usize
 }
 
 /// The cases cover chunk-count transitions at 512 and 1,024 record units, volume chunk caps, and index heights 0, 1, 3 and 6.
