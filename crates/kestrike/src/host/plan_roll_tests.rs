@@ -20,6 +20,7 @@ use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::failover::takeover::tests::{d_host, designate};
 use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
+use crate::host::duties::capture_tests::{EVERY_INPUT, ahead_turns, unsee};
 use crate::host::duties::roll_tests;
 use crate::host::fencer_tests::shared_table;
 use crate::host::plan::judged;
@@ -27,6 +28,7 @@ use crate::host::recover::Role;
 use crate::host::{Exit, Rerun};
 use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
+use crate::storage::seeded::SplitMix64;
 use crate::storage::{AttachError, StartRefusal};
 
 const KEYS: u64 = 1_000;
@@ -1252,4 +1254,107 @@ fn a_tenure_of_one_change_a_second_outlives_five_ceilings_on_the_checkpoint_of_i
          the region's 4,099"
     );
     assert!(sent >= 295, "{sent} changes in five ceilings");
+}
+
+#[test]
+fn ten_thousand_turns_with_no_change_run_the_publication_s_projection_at_most_once_a_view_period() {
+    const TURNS: u64 = 10_000;
+    let (plan, bytes, volume) = standby_named();
+    let (mut settled, mut from) = (0_u64, None::<u64>);
+    let mut counted = None;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if counted.is_some() {
+            return;
+        }
+        let published = volume.shard().checkpoint.is_some();
+        settled = if published { settled + 1 } else { 0 };
+        if settled == 2_000 {
+            ahead_turns();
+            from = Some(round.now);
+        }
+        if settled == 2_000 + TURNS {
+            let windows = (round.now - from.expect("the count began")).div_ceil(LAB.view_us);
+            counted = Some((ahead_turns(), windows));
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure_under(&plan, bytes, fresh, (1, Some(LAB)), script);
+    assert_eq!(exit, Exit::Stopped);
+    let ((kept, ran, differed), windows) =
+        counted.expect("the tenure stood published for the turns");
+    assert!(
+        kept + ran >= TURNS - 1 && ran <= windows && differed == 0,
+        "{kept} turns read the kept projection and {ran} ran it in {windows} view periods; {differed} kept \
+         answers differed from a run"
+    );
+}
+
+fn drawn_changes(unseen: Option<u16>) -> (Exit, (u64, u64, u64)) {
+    const KEYS: u64 = 16;
+    let (plan, bytes, volume) = standby_named();
+    let stepping = Stepping {
+        store_us: 10_000,
+        ..LAB
+    };
+    let mut draws = SplitMix64::new(695);
+    let (mut upload, mut versions, mut rest) = (None, [0_u64; KEYS as usize], 0_u64);
+    let mut drawn = None::<(u64, bool)>;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let client = &mut round.clients[0];
+        while client.take_invalidated().is_some() {}
+        if client.state() != SessionState::Active {
+            return;
+        }
+        if upload.is_none() && rest > 0 {
+            rest -= 1;
+            return;
+        }
+        let (n, fills) = *drawn.get_or_insert_with(|| (draws.below(KEYS), draws.below(4) > 0));
+        let version = versions[n as usize];
+        if !fills {
+            let _ = client.invalidate(key(n), 0, version);
+        } else if put(
+            client,
+            &mut upload,
+            (key(n), version + 1),
+            &object(n, version + 1),
+            round.now,
+        )
+        .0
+        .is_some()
+        {
+            versions[n as usize] = version + 1;
+        } else {
+            return;
+        }
+        (drawn, rest) = (None, draws.below(64));
+    };
+    unsee(unseen);
+    ahead_turns();
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure_under(&plan, bytes, fresh, (1, Some(stepping)), script);
+    unsee(None);
+    (exit, ahead_turns())
+}
+
+#[test]
+fn a_tenure_of_drawn_puts_and_invalidates_under_a_slow_store_keeps_the_projection_a_run_returns_at_every_turn()
+ {
+    let (exit, (kept, ran, differed)) = drawn_changes(None);
+    assert_eq!(
+        exit,
+        Exit::Rerun(Rerun::Planned),
+        "the tenure ends by its roll, behind its passes and its drain"
+    );
+    assert!(
+        kept > 0 && ran > 0 && differed == 0,
+        "{kept} turns read the kept projection, {ran} ran it and {differed} kept answers differed from a run"
+    );
+    let (exit, (_, _, differed)) = drawn_changes(Some(EVERY_INPUT));
+    assert_eq!(exit, Exit::Rerun(Rerun::Planned));
+    assert!(
+        differed > 0,
+        "a comparison that reads every input as unchanged keeps an answer that a run changes"
+    );
 }
