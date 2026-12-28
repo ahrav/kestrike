@@ -27,6 +27,10 @@
 //! - WORDS-RUN-NOTHING-REFUSED: a command line that is none of the four forms, a FILE that is no
 //!   configuration of a unit, a BIND-PROGRAM that is no absolute path and a configuration that is refused
 //!   each end the word at status 2 with nothing run: no bind command, no request of the unit, no signal.
+//!   The clause on a unit is of `start` and `stop`, and it is judged by the file's place and ending and
+//!   the letters of its stem alone: a name that the service manager refuses is refused there, behind the
+//!   bind. `kill` and `supervised-restart` act on the state directory of any configuration that loads,
+//!   so `kill` sends its signal for a file outside the unit's directory too.
 //! - UNIT-BY-ITS-FILE: `start` and `stop` act on the unit `kestrike-owner@<i>.service` whose `ExecStart`
 //!   reads `FILE`: `FILE` is `<i>.conf` in the unit's configuration directory, and `<i>` is its stem.
 //! - BIND-AHEAD-OF-THE-UNIT: the unit is asked for only behind a bind command that ended at status 0. The
