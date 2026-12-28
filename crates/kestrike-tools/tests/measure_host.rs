@@ -1164,8 +1164,26 @@ fn runs_that_ended_behind_their_saturation_give_the_figures_of_whole_ones_and_no
 }
 
 #[test]
+fn a_short_run_of_the_compare_edges_gives_its_figures_and_its_notes_count_a_failed_row() {
+    let mut case = Case::new();
+    for unit in &mut case.units {
+        short(unit);
+        set(&mut unit.record, "compare", "\"edges\"");
+        let fewer = generator("6303744", "6303743", "1000000", "249931");
+        set(&mut unit.record, "generator", &fewer);
+    }
+    case.units[1].samples = changed(&case.units[1].samples, "\"refused\"", "\"error\"");
+    case.write();
+    let (code, lines, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!(lines.lines().count(), 20);
+    let note = "phase steady: 0 refused and 1 error rows count for no measure";
+    let note = Value::Text(note.to_owned());
+    assert_eq!(*at(&record, "owners.1.notes.1"), note);
+}
+
+#[test]
 fn a_record_of_three_phases_that_no_short_run_writes_is_refused_as_missing() {
-    let drained = "{\"load\":{\"hit\":0},\"steady\":{\"hit\":0},\"saturation\":{\"hit\":4}}";
     for (key, value, reason) in [
         ("verdict", "null", "as the member verdict"),
         (
@@ -1174,11 +1192,6 @@ fn a_record_of_three_phases_that_no_short_run_writes_is_refused_as_missing() {
             "reads verdict \"some\" and not \"none\"",
         ),
         ("gets_reported_from_draining", "{}", "lacks the member load"),
-        (
-            "gets_reported_from_draining",
-            drained,
-            "draining saturation reads hit 4",
-        ),
         (
             "class",
             "\"baseline\"",
@@ -1190,6 +1203,31 @@ fn a_record_of_three_phases_that_no_short_run_writes_is_refused_as_missing() {
             set(&mut case.units[1].record, key, value);
         });
     }
+    let none = "{\"load\":{\"hit\":0},\"steady\":{\"hit\":0},\"saturation\":{\"hit\":0}}";
+    for phase in ["load", "steady", "saturation"] {
+        let hit = |hit| format!("\"{phase}\":{{\"hit\":{hit}");
+        let drained = changed(none, &hit(0), &hit(1));
+        let reason = format!("draining {phase} reads hit 1 and not 0");
+        refused("missing", SECOND, &reason, |case| {
+            case.units.iter_mut().for_each(short);
+            set(
+                &mut case.units[1].record,
+                "gets_reported_from_draining",
+                &drained,
+            );
+        });
+    }
+    refused(
+        "missing",
+        FIRST,
+        "no judged line as the member measures",
+        |case| {
+            for unit in &mut case.units {
+                short(unit);
+                unit.record.retain(|(key, _)| *key != "phases");
+            }
+        },
+    );
 }
 
 #[test]
@@ -1228,6 +1266,15 @@ fn a_run_of_three_phases_is_held_to_its_record_its_tape_and_the_other_units() {
         |case| {
             case.units.iter_mut().for_each(short);
             case.units[1].samples = shifted(&samples("ebs"), 357);
+        },
+    );
+    refused(
+        "stale",
+        SECOND,
+        "above this boot's monotonic clock",
+        |case| {
+            case.units.iter_mut().for_each(short);
+            case.units[1].samples = shifted(&case.units[1].samples, 1 << 60);
         },
     );
     refused("judge", SECOND, "lacks the phase saturation", |case| {
