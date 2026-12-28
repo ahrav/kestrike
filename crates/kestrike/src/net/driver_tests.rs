@@ -4817,6 +4817,11 @@ fn refused_publications(scene: &Scene<'_, '_>) -> u64 {
     owner.put_report().failed_publish
 }
 
+fn journal_refusals(scene: &Scene<'_, '_>) -> u64 {
+    let owner = scene.owner.as_ref().expect("the scene's owner stands");
+    owner.put_report().refused_journal
+}
+
 /// The owner has no answer for an INVALIDATE whose removal its log cannot record: it drops the frame as declined, and the driver sends an INVALIDATE once. The log stands required and closed for 3 ms, thirty rounds of this link, and is open from then on. The invalidate of a resident key that left inside the 3 ms gets no INVALIDATED in them or behind them and ends `Expired` at its deadline, 17 ms after the owner could have removed the key. A get of the key behind the lift is a hit. An invalidate of the same key and interval that the caller submitted beside the first stands unsent while the first is pending; it leaves in the turn that ends the first, and the owner, its log open, records the removal and acknowledges it.
 #[test]
 fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline() {
@@ -4900,13 +4905,24 @@ fn an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline
     });
 }
 
-/// A put admitted while the owner's log stands required and closed is taken whole and refused at its publication. The owner reserves its storage (PUT READY), takes and acknowledges its fragments (PUT ACK) and answers PUT ERROR under `ObjectPressure`, the status of a full index; no frame ahead of that one carries a status, so none tells the client of the log. The refusal publishes nothing: behind the lift a get of the refused key is a miss. The control: with the log open, a put of the same bytes publishes, and the log takes its record.
 #[test]
-fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_as_a_full_index() {
+fn a_put_begun_while_the_log_is_required_and_closed_ends_ahead_of_its_grant_as_a_full_index() {
     let (put, sent) = sessions::put_of(20_000, 4);
-    scene(0x34B, |mut scene| {
+    let waiting = super::PutConfig {
+        run_wait_us: 60_000,
+        ..OWNER.put
+    };
+    let sizes = Sizes {
+        owner: super::OwnerConfig {
+            put: waiting,
+            ..OWNER
+        },
+        ..SIZES
+    };
+    scene_sized(0x34B, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
         hold_log(&scene);
+        let waits = journal_refusals(&scene);
         let refusals = refused_publications(&scene);
         let refused = scene.submit(key(2), put, &sent, 80_000);
         let mut seen = Vec::new();
@@ -4917,48 +4933,26 @@ fn a_put_begun_while_the_log_is_required_and_closed_is_taken_whole_and_refused_a
             "a log that cannot record the publication reads as a full index"
         );
         assert_eq!(
-            refused_publications(&scene) - refusals,
-            1,
-            "the owner refused the put at its publication"
+            (
+                journal_refusals(&scene) - waits,
+                refused_publications(&scene) - refusals
+            ),
+            (1, 0),
+            "the owner ended the put for want of journal room and refused no publication"
         );
-        // The one PUT BEGIN the driver sent so far carries the refused put's request field. The frames read below name that request and the put's key, and the PUT ACK and the PUT ERROR name the session and the fill serial of the PUT READY.
         let request = scene.begins.first().copied();
         assert_eq!(scene.begins.len(), 1, "the driver began one put");
         let of_put =
             |frame: &super::frame::Header| (Some(frame.request), frame.key) == (request, key(2));
         let at = |kind: Kind| (seen.iter()).position(|frame| frame.kind == kind && of_put(frame));
         let (ready, ack, error) = (at(Kind::PutReady), at(Kind::PutAck), at(Kind::PutError));
-        let attempt = |at: usize| (seen[at].epoch, seen[at].allocation);
-        // A failure prints each frame's kind, status, manifest total, index and fragment count; a PUT ACK's index is its receipt base.
         let shown: Vec<_> = (seen.iter())
             .map(|note| (note.kind, note.status, note.total, note.index, note.count))
             .collect();
-        assert!(
-            matches!((ready, ack, error), (Some(ready), Some(ack), Some(error)) if ready < ack && ack < error),
-            "the owner reserved and took the upload ahead of its refusal: {shown:?}"
-        );
-        // A PUT ACK of this upload's manifest, between its PUT READY and its PUT ERROR, whose receipt base is its fragment count: it names the put, the PUT READY's session and fill serial, and the put's own two lengths, as the PUT READY does.
-        let lengths = |frame: &super::frame::Header| {
-            (frame.total, frame.metadata_len, frame.body_len)
-                == (sent.len() as u64, 0, sent.len() as u32)
-        };
-        let whole = |frame: &super::frame::Header| {
-            frame.kind == Kind::PutAck
-                && of_put(frame)
-                && ready.is_some_and(|ready| (frame.epoch, frame.allocation) == attempt(ready))
-                && lengths(frame)
-                && frame.index == frame.count
-        };
-        assert!(
-            (ready.zip(error)).is_some_and(|(ready, error)| {
-                lengths(&seen[ready]) && seen[ready..error].iter().any(whole)
-            }),
-            "a PUT ACK ahead of the refusal acknowledges every fragment: {shown:?}"
-        );
         assert_eq!(
-            error.map(attempt),
-            ready.map(attempt),
-            "the refusal names the session and the fill serial of the PUT READY"
+            (ready, ack),
+            (None, None),
+            "the owner granted the put no byte, so no PUT READY and no PUT ACK names it: {shown:?}"
         );
         assert!(
             error.is_some_and(|error| seen[..error].iter().all(|frame| frame.status == 0)),
