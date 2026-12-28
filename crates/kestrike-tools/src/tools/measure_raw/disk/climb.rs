@@ -24,6 +24,7 @@ pub(super) fn rises(from: u64, to: u64) -> bool {
 pub(super) fn climbed<E>(
     queues_max: u64,
     whole: impl Fn(u64, u64) -> bool,
+    adds: impl Fn(u64, u64) -> bool,
     mut rung: impl FnMut(u64, u64) -> Result<u64, E>,
 ) -> Result<Bound, E> {
     let (mut depth, mut queues, mut repeats, mut halved) = (1, 1, 0, 0);
@@ -59,7 +60,8 @@ pub(super) fn climbed<E>(
             }
             flat = if rises(last, wider) { 0 } else { flat + 1 };
             (most, last) = (most.max(wider), wider);
-            if whole(queues, more) || (flat >= 2 && !whole(queues, queues_max)) {
+            let tried = adds(queues, more) || !adds(queues, queues_max);
+            if whole(queues, more) || (flat >= 2 && tried && !whole(queues, queues_max)) {
                 break;
             }
         }

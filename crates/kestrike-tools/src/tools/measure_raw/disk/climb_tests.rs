@@ -12,10 +12,15 @@ fn walked_on(
     rate: impl Fn(u64, u64) -> u64,
 ) -> Walk {
     let mut rungs = Vec::new();
-    let bound = climbed(queues_max, whole, |depth, queues| {
-        rungs.push((depth, queues));
-        Ok::<_, ()>(rate(depth, queues))
-    });
+    let bound = climbed(
+        queues_max,
+        whole,
+        |_, _| true,
+        |depth, queues| {
+            rungs.push((depth, queues));
+            Ok::<_, ()>(rate(depth, queues))
+        },
+    );
     (bound.expect("a made table refuses no rung"), rungs)
 }
 
@@ -51,6 +56,7 @@ fn drawn(rates: &[u64]) -> (Bound, Vec<(u64, u64)>, usize) {
     let (mut left, mut rungs) = (rates.iter(), Vec::new());
     let bound = climbed(
         2,
+        |_, _| true,
         |_, _| true,
         |depth, queues| {
             rungs.push((depth, queues));
@@ -97,7 +103,12 @@ fn the_rung_that_ends_a_climb_is_the_base_rung_once_more_behind_its_burst() {
         4_342, 4_280, 4_260, 4_080, 4_080, 4_280, 4_280, 4_280, 4_100, 4_170, 4_170, 4_080,
     ];
     let mut left = wider.iter();
-    let bound = climbed(4, |_, _| true, |_, _| left.next().copied().ok_or(()));
+    let bound = climbed(
+        4,
+        |_, _| true,
+        |_, _| true,
+        |_, _| left.next().copied().ok_or(()),
+    );
     assert_eq!(
         bound,
         Ok(Bound::Unsettled("repeats")),
@@ -129,6 +140,25 @@ fn a_list_of_both_halves_ends_no_climb_on_one_of_them() {
     );
     let (bound, _) = walked_on(6, four_even, halves);
     assert_eq!(bound, Bound::Unsettled("processors"));
+}
+
+#[test]
+fn a_list_of_one_half_tries_its_further_queue_ahead_of_its_end() {
+    let mut rungs = Vec::new();
+    let queue = |depth: u64, queues: u64| 9_500 * depth.min(2) * if queues > 4 { 2 } else { 1 };
+    let further = |from: u64, to: u64| from <= 4 && to > 4;
+    let bound = climbed(
+        32,
+        |_, _| false,
+        further,
+        |depth, queues| {
+            rungs.push((depth, queues));
+            Ok::<_, ()>(queue(depth, queues))
+        },
+    );
+    assert_eq!(bound, Ok(Bound::Drive));
+    let ends = [(2, 2), (2, 4), (2, 8), (4, 8), (2, 16), (2, 32), (2, 8)];
+    assert_eq!(rungs[3..], ends);
 }
 
 #[test]

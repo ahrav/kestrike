@@ -4782,8 +4782,9 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   reads as the ceiling: `load_ahead_s` of the held rung says how long the load had run.
   `least_in_flight` is the least depth times queues that read within 2 percent of the ceiling behind
   that repeat.
-- A ceiling of a load that writes is read on blocks that its climb wrote in order, whatever the
-  condition, since each rung starts at the head of its queues' parts.
+- Each rung writes in order from the head of its queues' parts, whatever the condition. The repeat
+  that is a ceiling of a load that writes therefore writes again the blocks that its climb wrote in
+  order.
 - `ceiling` is null where `bound` reads `unsettled` or `cut`, and the sweep exits 1. `ran_out` says
   what an `unsettled` climb lacked: `processors`, `depth`, `processors and depth` or `repeats`. For
   the two that name processors give the sweep more of them, on device queues of both parities.

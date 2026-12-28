@@ -290,8 +290,9 @@ queues, as for reads and writes apart or for polling, is refused. N queues run o
 processors of the list. device_in_flight is a bound worked out from these and no reading: at most so
 many of asked_in_flight are at the device, since a queue holds one command fewer than its entries
 and each request takes as many commands as the smallest size asked needs. The rest waits in the
-kernel. load_ahead_s counts the seconds ahead of a rung's count for which the rungs of its own climb
-had asked for as much in flight or more, its warm-up included; a point has its warm-up alone.
+kernel, but for neighbouring writes that it merges into one command. load_ahead_s counts the seconds
+ahead of a rung's count for which the rungs of its own climb had asked for as much in flight or
+more, its warm-up included; a point has its warm-up alone.
 A rung or a point is taken where each queue ran its 10 s and all ran at least half of them together.
 requests and ran_ms hold the requests that completed behind the warm-up and the milliseconds of the
 longest queue, and the rates are their quotient. processor_percent is one queue's mean share of its
@@ -333,8 +334,8 @@ refused.",
 Reads come first. Ahead of each load that writes, fresh is made again, and under sustained the
 overwrites run again until five runs settle. The condition is the drive's state ahead of the first
 climb of a load; each later climb finds what the climbs before it wrote. Each rung writes in order
-from the start of its queues' parts, so a ceiling of a load that writes is read on blocks that the
-climb itself wrote in order, under sustained too.
+from the start of its queues' parts, so a later rung of a climb, and the repeat that is its ceiling,
+write again the blocks that an earlier one wrote in order, under sustained too.
 Each climb starts at one queue of depth 1. It doubles the depth while that raises the bytes a second
 by 2 percent or more, else the queues, and goes back to the depth behind each gain, so a rate that
 is flat in depth on one queue goes on. Each rung runs 10 s behind 2 s of warm-up.
@@ -352,9 +353,9 @@ percent or more above that rung too.
 Some drives serve even and odd device queues from two halves, and the processor picks the queue.
 Where the doubled count's processors stand on queues of one parity, or on no queue more than ahead
 of it, the count is doubled again ahead of the climb's end: until they stand on both parities and on
-a queue more, or behind two flat doublings one after the other where the list has no such count. A
-list whose queues all have one parity can still read drive at the rate of one half, so name
-processors on queues of both.
+a queue more, or, where the list has no such count, behind two flat doublings one after the other,
+once a further queue of the list was tried. A list whose queues all have one parity can still read
+drive at the rate of one half, so name processors on queues of both.
 bound is drive for a climb that ended so: more depth and more queues raised nothing. A limit that
 the host sets on the drive, as a cgroup's io.max does, reads the same. bound is unsettled, with no
 ceiling, where ran_out names what stood in the way: processors, depth, processors and depth, or
