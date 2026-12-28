@@ -104,10 +104,13 @@ version 3 is one whose unit 0 also states the eviction hand, and the first row o
 member's read mark. A build
 of this revision declares reads of checkpoint unit versions 0 to 3 and writes of version 3: each capture states
 the index key pair of its storage, the pair the storage opened warm from or the pair it drew
-(`Storage::capture_key_pair` of the cache storage), and the eviction hand that its start read
-(`CaptureStarted::hand`). It loads a slot of version 3 warm,
+(`Storage::capture_key_pair` of the cache storage), and states the eviction hand with its slot and its session
+written as zero. It loads a slot of version 3 warm,
 with each member's read mark. It loads a slot of version 2 warm, with every read mark clear. Each load starts its
-eviction list at the slot that its writer session draws, whatever hand the slot states. The gate admits a build of this revision beside a build that
+eviction list at the slot that its writer session draws, whatever hand the slot states. A build that reads
+versions 0 to 3 and writes version 2 takes a stated slot as its list's start only where the stated session is the
+checkpoint's capturing session; a slot of this revision states session zero, so behind a rollback that build loads
+it warm, with each member's read mark, and takes no start from it. The gate admits a build of this revision beside a build that
 reads versions 0 to 3 and writes version 2, as the target
 and as the present build. The gate refuses an artifact that reads checkpoint unit
 versions 0 to 2 while a present build declares writes of version 3, a build of this revision among them, as

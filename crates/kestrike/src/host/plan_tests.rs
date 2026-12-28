@@ -3989,7 +3989,7 @@ fn popular_reads_keyed(cell: &Popular) -> (u64, u64, (u64, u64)) {
 }
 
 #[test]
-fn an_owner_whose_tenures_end_in_a_power_cut_ends_no_more_reads_missing_than_a_writer_that_states_no_hand()
+fn an_owner_of_minute_long_objects_cut_at_each_tenure_ends_no_more_reads_missing_than_a_writer_of_version_2()
  {
     let cell = Popular {
         popular: 1024,
@@ -4003,7 +4003,7 @@ fn an_owner_whose_tenures_end_in_a_power_cut_ends_no_more_reads_missing_than_a_w
     let (keyed_reads, keyed_missing, _) = popular_reads_keyed(&cell);
     assert!(
         reads >= 5_000 && keyed_reads >= 5_000 && missing <= keyed_missing,
-        "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} with no hand stated"
+        "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} under captures of version 2"
     );
 }
 
@@ -4016,7 +4016,7 @@ fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missi
         gap: 10,
         rolls: false,
         through: false,
-        ttl_ms: 60_000,
+        ttl_ms: POPULAR_TTL_MS,
     };
     let (reads, missing, _) = popular_reads(&cell);
     let (keyed_reads, keyed_missing, _) = popular_reads_keyed(&cell);
@@ -4054,7 +4054,7 @@ fn an_owner_that_rolls_beside_fills_at_half_its_read_rate_gives_up_a_tenth_of_th
         gap: 40,
         rolls: true,
         through: false,
-        ttl_ms: 60_000,
+        ttl_ms: POPULAR_TTL_MS,
     };
     let (_, _, (reads, missing)) = popular_reads(&cell);
     let (_, _, (keyed_reads, keyed_missing)) = popular_reads_keyed(&cell);

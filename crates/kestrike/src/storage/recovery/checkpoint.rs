@@ -86,7 +86,7 @@ use super::super::record::{
     RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, header_bytes,
     verify_header,
 };
-use super::capture::{CaptureEntry, CutHand, SideList};
+use super::capture::{CaptureEntry, SideList};
 use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
@@ -518,9 +518,8 @@ pub(crate) trait Members {
         None
     }
 
-    /// `hand()` supplies unit 0's eviction hand.
-    fn hand(&self) -> Option<CutHand> {
-        None
+    fn states_marks(&self) -> bool {
+        false
     }
 }
 
@@ -565,7 +564,7 @@ pub struct Cut {
     /// The bytes the chunks reserved, those kept empty included.
     chunked: usize,
     pair: Option<KeyPair>,
-    hand: Option<CutHand>,
+    marks: bool,
 }
 
 impl Cut {
@@ -685,7 +684,7 @@ impl Cut {
             chunk.clear();
         }
         (self.used, self.members, self.counted) = (0, 0, Counted::default());
-        (self.pair, self.hand) = (None, None);
+        (self.pair, self.marks) = (None, false);
         std::mem::take(&mut self.saved)
     }
 
@@ -693,8 +692,8 @@ impl Cut {
         self.pair = Some(pair);
     }
 
-    pub(crate) fn hand_at(&mut self, hand: CutHand) {
-        self.hand = Some(hand);
+    pub(crate) fn state_marks(&mut self) {
+        self.marks = true;
     }
 
     /// Frees the chunks behind those in use, so a cut recycled after a whole walk keeps what that walk filled.
@@ -763,8 +762,8 @@ impl Members for Cut {
         self.pair
     }
 
-    fn hand(&self) -> Option<CutHand> {
-        self.hand
+    fn states_marks(&self) -> bool {
+        self.marks
     }
 }
 
@@ -826,7 +825,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     next_unit(&mut out, &mut used)?;
     let (mut rows, mut entries) = (0u64, 0u64);
     let mut filled = ROWS;
-    let (pair, hand) = (members.pair(), members.hand());
+    let (pair, marks) = (members.pair(), members.states_marks());
     members.members(|member| {
         let extents = member.extents.len() as u64;
         if extents > room - rows {
@@ -847,7 +846,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
             }
             let unit = &mut out[used - 1];
             let at = start + ROWS_AT + filled * stride;
-            let marked = member.visited && hand.is_some() && index == 0;
+            let marked = member.visited && marks && index == 0;
             if write == BlockWrite::Atomic {
                 put_row(
                     &mut unit[at..at + ROW_LEN],
@@ -873,8 +872,8 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     first[start + 8..start + 16].copy_from_slice(&entries.to_le_bytes());
     first[start + 16..start + 20].copy_from_slice(&count.to_le_bytes());
     let mut written = FORM_AT;
-    if pair.is_some() || hand.is_some() {
-        let stated = pair.map_or(0, |_| STATES_PAIR) | hand.map_or(0, |_| STATES_HAND);
+    if pair.is_some() || marks {
+        let stated = pair.map_or(0, |_| STATES_PAIR) | if marks { STATES_HAND } else { 0 };
         let [k0, k1] = pair.map_or([0, 0], KeyPair::words);
         first[start + FORM_AT..start + KEYED_AT].fill(0);
         first[start + KEYED_AT..start + PAIR_AT].copy_from_slice(&stated.to_le_bytes());
@@ -882,11 +881,8 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
         first[start + PAIR_AT + 8..start + PAIR_END].copy_from_slice(&k1.to_le_bytes());
         written = PAIR_END;
     }
-    if let Some(hand) = hand {
-        let at = start + HAND_AT;
-        let session = if hand.swept { checkpoint.session } else { 0 };
-        first[at..at + 8].copy_from_slice(&u64::from(hand.slot).to_le_bytes());
-        first[at + 8..start + HAND_END].copy_from_slice(&session.to_le_bytes());
+    if marks {
+        first[start + HAND_AT..start + HAND_END].fill(0);
         written = HAND_END;
     }
     seal(0, &mut out[0], written);

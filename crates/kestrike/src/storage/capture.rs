@@ -531,17 +531,6 @@ impl<P: Platform> Storage<P> {
         if unopenable {
             return Err(CaptureError::NoFreeCheckpointSlot);
         }
-        let mut access = pool.try_lock_quiet()?;
-        let mut tables = access.tables();
-        let at = tables.queue().start();
-        let hand = match at {
-            super::policy::POLICY_NONE => super::recovery::CutHand::default(),
-            slot => super::recovery::CutHand {
-                slot,
-                swept: tables.domain.swept,
-            },
-        };
-        access.release();
         let t0 = pool.insert_step.load(Ordering::Relaxed);
         let counter = capture.start(
             (t0, epoch),
@@ -553,7 +542,7 @@ impl<P: Platform> Storage<P> {
         )?;
         // The start sealed the open block, which now waits for its write.
         pool.suffix_wake(&capture.suffix);
-        Ok(super::recovery::CaptureStarted { counter, t0, hand })
+        Ok(super::recovery::CaptureStarted { counter, t0 })
     }
     #[cfg(any(test, feature = "measure"))]
     pub fn capture_next(&self, counter: u32) -> Result<Option<CaptureEntry>, CaptureError> {

@@ -586,7 +586,7 @@ The places differ on three more points.
   `crates/kestrike/src/storage/recovery/delta_replay.rs`, `patch`:
   "the suffix's live entries in replay order"; `crates/kestrike/src/storage/volume/warm.rs`, `convert`:
   "is omitted, and its units stay free"). A slot
-  of checkpoint unit version 3 also states the eviction hand and, for each member, a read mark: the load sets
+  of checkpoint unit version 3 also states the eviction hand, its slot and session written as zero, and, for each member, a read mark: the load sets
   the restored members' marks from the marks and takes nothing from the hand, and neither decides an entry
   that the load installs or a byte that it serves. A
   change of the definition is a decision (`docs/DECISIONS.md`, the decision that defines the eligible

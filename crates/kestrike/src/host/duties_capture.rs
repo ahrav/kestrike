@@ -659,7 +659,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 #[cfg(test)]
                 let stated = stated && !KEYED_ALONE.get();
                 if stated {
-                    cut.hand_at(started.hand);
+                    cut.state_marks();
                 }
                 self.roll_pass(started.counter);
                 Ok(Pass::Walking {

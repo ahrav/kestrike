@@ -244,7 +244,7 @@ impl<'t> Tables<'t> {
             older = slot;
         }
         (self.domain.tail, self.domain.head) = (high[0], older);
-        (self.domain.hand, self.domain.swept) = (POLICY_NONE, false);
+        self.domain.hand = POLICY_NONE;
     }
 
     /// Links the domain's members in the order of the slots `from..slots` and then `0..from`: the first linked
@@ -267,7 +267,7 @@ impl<'t> Tables<'t> {
             self.records[newest as usize].set_prev(POLICY_NONE);
         }
         (self.domain.tail, self.domain.head) = (tail, newest);
-        (self.domain.hand, self.domain.swept) = (POLICY_NONE, false);
+        self.domain.hand = POLICY_NONE;
     }
 }
 
