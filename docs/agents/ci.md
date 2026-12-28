@@ -2063,10 +2063,17 @@ when the step's test selection or the nightly pin changes.
   ready facts. The binder's deadlines, grace and outcomes stand in
   `crates/kestrike-tools/src/guest_binder/supervise.rs` and
   `crates/kestrike-tools/src/guest_binder/outcome.rs`.
-  `verification/qemu/measurement.json` records a
-  KVM measurement under the heavy runner's 4-CPU, 12 GiB quota with a guest
-  of two CPUs, 2048 MiB, and a 64 MiB backing file; the envelope and receipt
-  reject other guest settings. Before changing guest inputs, accelerator, or
+  `verification/qemu/measurement.json` holds the larger reading of each figure
+  from two KVM measurements with a guest of two CPUs, 2048 MiB, and a 64 MiB
+  backing file; the envelope and receipt reject other guest settings. The first
+  is of 17 October 2026 on the two heavy registrations, under their 4-CPU,
+  12 GiB quota: 2.341 s to the handshake. The second is of 28 December 2026 at
+  `7db7af9b66`, by hand on an x86-64 host of 96 CPUs and 386,550 MiB that the
+  record names `hand-x86-64`, with inputs made as
+  [the recipe](#the-guest-inputs-of-the-qemu-lane) states: three runs of 5.1 to
+  5.5 s in a scope of that quota, at a peak of 1,443 MiB, behind a build that had
+  the host's whole memory, which is the record's `memory_mib`, and peaked at
+  15,235 MiB in one process. Before changing guest inputs, accelerator, or
   runner capacity, re-measure under the intended quota. Deadlines are at
   least four (handshake) and ten (run) times the measured seconds, rounded up
   to whole minutes, at most 60 minutes each, with the handshake at most the
@@ -8631,7 +8638,10 @@ process read 14,667 MiB in `build`, 16,386 in `build-net`, 13,843 in
 under a 12 GiB maximum the kernel can kill four of the five and under 16 GiB
 `build-net`, whatever their deadlines.
 
-The compilers of other lanes pass 12 GiB as well. On 27 December 2026, at
+The compilers of other lanes pass 12 GiB as well. The `qemu` lane's build of the
+library's tests read 15,235 MiB in one process on an x86-64 host on 28 December
+2026, so the service of 12 GiB can end that lane ahead of its guest. On
+27 December 2026, at
 `main`'s commit `b047608e67`, on an aarch64 host of 32 CPUs (Neoverse V2) with
 no memory maximum and up to eight lanes at once, each lane at four Cargo jobs,
 the largest single process of a lane's step read 14,151 MiB in `loom`,
