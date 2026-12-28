@@ -1213,7 +1213,7 @@ fn an_open_exit_ends_as_a_volume_loss_only_behind_a_fence_or_under_another_owner
     let open = start(&store).unwrap().expect("a start");
     let gate = StandbyGate::qualified();
     let before = (receipt_now(&store), versions(&store));
-    let kept = reconciler(&store).end_exit(&gate, shard(), &open, false);
+    let kept = reconciler(&store).end_exit(&gate, shard(), &open, false, false);
     assert_eq!(kept.err(), Some(ReconcileError::Conflict));
     assert_eq!((receipt_now(&store), versions(&store)), before);
     let other = super::records::Host::new(shard_record(0).owner.get() + 1).unwrap();
@@ -1224,10 +1224,10 @@ fn an_open_exit_ends_as_a_volume_loss_only_behind_a_fence_or_under_another_owner
     };
     plant_cause(&store, renamed);
     let moved = receipt_now(&store).into_value();
-    let stale = reconciler(&store).end_exit(&gate, shard(), &open, false);
+    let stale = reconciler(&store).end_exit(&gate, shard(), &open, false, false);
     assert_eq!(stale.err(), Some(ReconcileError::Stale));
     let ended = reconciler(&store)
-        .end_exit(&gate, shard(), &moved, false)
+        .end_exit(&gate, shard(), &moved, false, false)
         .unwrap();
     let ended = ended.into_value();
     let read = (ended.attempt, ended.phase, ended.held, ended.released);
@@ -1238,7 +1238,7 @@ fn an_open_exit_ends_as_a_volume_loss_only_behind_a_fence_or_under_another_owner
     let store = completed();
     let open = start(&store).unwrap().expect("a start");
     let lost = reconciler(&store)
-        .end_exit(&gate, shard(), &open, true)
+        .end_exit(&gate, shard(), &open, true, false)
         .unwrap();
     assert_eq!(
         (lost.value().phase, lost.value().cause),
