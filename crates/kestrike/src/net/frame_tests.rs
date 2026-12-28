@@ -548,7 +548,8 @@ fn fixed_field_faults_fail_in_the_processing_order() {
         (raw.edited(|b| b[9] = 1), FrameError::Version { found: 1 }),
         (raw.edited(|b| b[9] = 2), FrameError::Version { found: 2 }),
         (raw.edited(|b| b[9] = 3), FrameError::Version { found: 3 }),
-        (raw.edited(|b| b[9] = 5), FrameError::Version { found: 5 }),
+        (raw.edited(|b| b[9] = 4), FrameError::Version { found: 4 }),
+        (raw.edited(|b| b[9] = 6), FrameError::Version { found: 6 }),
         (
             raw.edited(|b| {
                 b[9] = 2;
@@ -558,10 +559,12 @@ fn fixed_field_faults_fail_in_the_processing_order() {
         ),
         (
             raw.edited(|b| b[8] = 1),
-            FrameError::Version { found: 0x0104 },
+            FrameError::Version { found: 0x0105 },
         ),
         (raw.edited(|b| b[10] = 0), FrameError::Kind { found: 0 }),
         (raw.edited(|b| b[10] = 30), FrameError::Kind { found: 30 }),
+        (raw.edited(|b| b[10] = 6), FrameError::Kind { found: 6 }),
+        (raw.edited(|b| b[10] = 9), FrameError::Kind { found: 9 }),
         (
             raw.edited(|b| b[10] = 0xFF),
             FrameError::Kind { found: 0xFF },

@@ -1018,7 +1018,7 @@ fn invalidate_and_versioned_begin_vectors_hold_their_fields() {
         let bytes = vector(name);
         assert_eq!(
             [bytes[8], bytes[9], bytes[10]],
-            [0, 4, kind as u8],
+            [0, 5, kind as u8],
             "{name}"
         );
         assert_eq!(bytes[72..80], u64::to_be_bytes(low), "{name}");

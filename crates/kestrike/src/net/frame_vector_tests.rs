@@ -1057,7 +1057,9 @@ const SPLIT_STRIDE: usize = 1021;
 /// Fragment 0 of 3 carries an 8192-byte PUT DATA body. Its owner-bound reference tag uses [`VECTOR_KEY`].
 fn tagged_put_data_first() -> (&'static str, Vec<u8>) {
     let mut bytes = golden("put data first").expect("the golden");
-    bytes[176..192].copy_from_slice(&hex16(b"e9f0ff37d516eb08da151903aa2868a9"));
+    let tag =
+        super::tag_reference::put_data_tag(&VECTOR_KEY, ENDPOINT, &bytes[..176], &bytes[192..]);
+    bytes[176..192].copy_from_slice(&tag);
     ("golden put data first", bytes)
 }
 
@@ -1201,7 +1203,7 @@ fn each_edit_to_a_fixed_vector_yields_its_own_rejection() {
     assert!(matches!(
         parse(crc(), &stale, false),
         Err(FrameError::HeaderCrc {
-            stored: 0xB724_4FAB,
+            stored: 0xA2AD_1B02,
             ..
         })
     ));

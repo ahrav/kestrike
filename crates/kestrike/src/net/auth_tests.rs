@@ -5579,6 +5579,9 @@ fn v4_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group
                     .is_ok(),
                 "{name}"
             );
+            if frame.raw_body().is_empty() {
+                continue;
+            }
             let mut changed = bytes.clone();
             changed[HEADER_LEN] ^= 1;
             let altered = parsed(&changed);
