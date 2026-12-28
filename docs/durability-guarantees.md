@@ -890,9 +890,15 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
       the stored one. It need not stop at the first chunk written by another fill
       (`crates/kestrike/src/storage/volume/read.rs`, `ReadStatus::ChunkMismatch`:
       "Chunk `index` failed its checksum; every earlier chunk was handed off and nothing from it or later.").
-      A fill submits its header segment last (`crates/kestrike/src/storage/writable.rs`, `Staging`, the field
-      `first`: "Segment 0: the header's bytes and the first payload bytes, submitted last."), so a later fill
-      of the same extent whose header segment did not land leaves the entry's header standing. The index
+      A fill submits its first segment, which holds its header, behind its payload's other segments
+      (`crates/kestrike/src/storage/writable.rs`, the module's documentation:
+      "into the first buffer and submits that buffer last: its chunk table needs every checksum."). No order
+      holds between the landings of a fill's commands, so each can stand without the others. A later fill of
+      the same extent whose first segment did not land leaves the entry's header standing, and the read stops at
+      the first chunk whose bytes that fill changed. One whose first segment landed alone ends the read at the
+      identity check with no byte handed off. The fill itself is
+      never published in either state (the same file, the module's documentation:
+      "Readiness, not command order, enforces publication"). The index
       describes reuse in terms of identity failure; the read checks the identity decoded from any header that
       reaches that comparison. A whole different header is one way it can fail
       (`crates/kestrike/src/storage/mod.rs`, the module's index of invariants, EXCLUSION-BEFORE-REUSE:

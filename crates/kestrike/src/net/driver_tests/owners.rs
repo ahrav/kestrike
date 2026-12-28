@@ -27,7 +27,7 @@ use crate::net::owner_tenure_tests::{
     install_returned_view_of, install_view_of,
 };
 use crate::net::owner_tests::{
-    Mux, OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload,
+    FOUR_SLOTS, Mux, PRINCIPALS, TestOwner, client_config, entries, key, payload,
 };
 use crate::net::ownership::{ActivatedEpoch, OwnershipBody, Shard, Tenure, VolumeState};
 use crate::net::packet::{PacketPool, test_arena};
@@ -145,7 +145,9 @@ fn owners_with(
     body: impl FnOnce(Owners<'_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
-    let homes: Vec<_> = (0..homes).map(|at| home(seed + at as u64)).collect();
+    let homes: Vec<_> = (0..homes)
+        .map(|at| home(seed + at as u64, LIMITS.body_cap as usize))
+        .collect();
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
     let controls = Controls::default();
     let pools: Vec<_> = (0..endpoints)
@@ -168,7 +170,7 @@ fn owners_with(
     let mut cells = Vec::new();
     for (at, receive) in pools.iter().enumerate() {
         let link = seed.rotate_left(at as u32 + 1);
-        let (end, owner_end, net) = network(64, 8384, link, Default::default());
+        let (end, owner_end, net) = network(64, 8400, link, Default::default());
         ends.push(end);
         cells.push(Cell {
             owner: None,
@@ -185,7 +187,7 @@ fn owners_with(
             hellos: BTreeSet::new(),
         });
     }
-    let (stray, _far, stranger) = network(64, 8384, seed.rotate_left(40), Default::default());
+    let (stray, _far, stranger) = network(64, 8400, seed.rotate_left(40), Default::default());
     let memory = DriverMemory {
         receive: &receive,
         endpoint: SHAPE.validate(packets.config()).unwrap(),
@@ -480,7 +482,7 @@ pub(super) fn launched<'s, 'm>(
         storage,
         receive,
         vec![address.rejoin()],
-        (OWNER, &PRINCIPALS[..1]),
+        (FOUR_SLOTS, &PRINCIPALS[..1]),
         crate::entropy::fixed_draws([nonce; 16]),
     )
     .map_err(|(refused, _)| refused)
@@ -3071,8 +3073,8 @@ fn the_hub_behind_its_turns() {
     let packets = test_arena(16, 16384);
     let kind = crate::storage::PoolKind::PacketReceive;
     let receive = PacketPool::new(&packets, kind, 8).unwrap();
-    let (first, _far, a) = network(64, 8384, 1, Default::default());
-    let (second, _other, b) = network(64, 8384, 2, Default::default());
+    let (first, _far, a) = network(64, 8400, 1, Default::default());
+    let (second, _other, b) = network(64, 8400, 2, Default::default());
     let hub = Hub::new(Mux::new(vec![first, second]), &receive, 8, 2);
     let mut ports = [0, 1].map(|at| Port::new(&hub, PeerId(at)));
     fn polled<'m>(

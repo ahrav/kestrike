@@ -648,7 +648,10 @@ pub(super) fn storage(derived: &Derived) -> Storage<TestPlatform> {
 pub(super) fn owner_config(derived: &Derived, maintain_minimum: usize) -> OwnerConfig {
     let slots = derived.request_slots as u32;
     OwnerConfig {
-        caps: Caps { slots, window: 4 },
+        caps: Caps {
+            slots: derived.peer_requests as u32,
+            window: 4,
+        },
         serve: ServeConfig {
             slots,
             ..OWNER.serve
@@ -762,9 +765,9 @@ fn start(derived: &Derived) -> Result<Served, String> {
         put: &PRINCIPALS[peers - 1..peers],
     };
     let (faults, corrupt) = profile_faults(derived.profile);
-    let (client_end, first_end, net) = network(64, 8384, 1, [faults; 2]);
+    let (client_end, first_end, net) = network(64, 8400, 1, [faults; 2]);
     let mut ends = vec![first_end];
-    ends.extend((1..peers).map(|peer| network(4, 8384, peer as u64 + 1, [Faults::default(); 2]).1));
+    ends.extend((1..peers).map(|peer| network(4, 8400, peer as u64 + 1, [Faults::default(); 2]).1));
     let receive = pool();
     let config = owner_config(derived, storage.maintain_minimum());
     let bundle = Bundle {

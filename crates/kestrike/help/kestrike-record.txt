@@ -236,6 +236,7 @@ command reads, `family=<name> reads=<low>-<high>`, and exits 0. `<low>` and
 and `<revision>` is the commit the build recorded, with `-dirty` behind it
 where a tracked file of the built tree differed from that commit. A build whose command gave no
 `KESTRIKE_SOURCE_REVISION` prints `kestrike-record unrecorded` with the same
-format lines, names the variable on standard error and exits 1, as it does
-where standard output refuses the text. The help of `kestrike-bind` gives
+format lines, names the variable on standard error and exits 1. Where
+standard output refuses the text, every build names that error alone on
+standard error and exits 1. The help of `kestrike-bind` gives
 the build command that records the revision.

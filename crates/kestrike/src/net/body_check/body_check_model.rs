@@ -1,0 +1,311 @@
+//! The body-checker kernels exercise production operations with Loom atomics and cells under unbounded preemption.
+//!
+//! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test -p kestrike --lib --release body_check_model`.
+
+use std::mem::MaybeUninit;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize as StdUsize, Ordering};
+
+use loom::sync::atomic::{AtomicPtr, AtomicU32};
+use loom::thread;
+
+use crate::net::auth::KeyEntry;
+use crate::net::auth_tests::{CLIENT, ENDPOINT, KEY, OTHER_KEY};
+use crate::net::datagram::{HEADER_LEN, PeerId};
+use crate::net::frame::parse;
+use crate::storage::Crc32c;
+
+use super::checker::Checker;
+use super::checker_tests::{body, keyed, sealed};
+use super::job::{Held, Job, pass};
+use super::ring::{Producer, ring};
+use super::runtime::{Mail, Runtime, Slot, Word};
+use super::worker::Empty;
+
+const PEER: PeerId = PeerId(0);
+const VALUES: [u64; 2] = [0x1111_1111_1111_1111, 0x2222_2222_2222_2222];
+
+struct Loom;
+
+impl Runtime for Loom {
+    type Word = AtomicU32;
+    type Slot<T> = Cell<T>;
+    type Mail<T> = AtomicPtr<T>;
+
+    fn idle() {
+        thread::yield_now();
+    }
+}
+
+impl Word for AtomicU32 {
+    fn new(value: u32) -> Self {
+        Self::new(value)
+    }
+
+    fn load(&self, order: Ordering) -> u32 {
+        Self::load(self, order)
+    }
+
+    fn store(&self, value: u32, order: Ordering) {
+        Self::store(self, value, order);
+    }
+}
+
+impl<T> Mail<T> for AtomicPtr<T> {
+    fn null() -> Self {
+        Self::new(std::ptr::null_mut())
+    }
+
+    fn load(&self, order: Ordering) -> *mut T {
+        Self::load(self, order)
+    }
+
+    fn swap(&self, pointer: *mut T, order: Ordering) -> *mut T {
+        Self::swap(self, pointer, order)
+    }
+}
+
+struct Cell<T>(loom::cell::UnsafeCell<MaybeUninit<T>>);
+
+impl<T> Slot<T> for Cell<T> {
+    fn empty() -> Self {
+        Self(loom::cell::UnsafeCell::new(MaybeUninit::zeroed()))
+    }
+
+    unsafe fn write(&self, value: T) {
+        // SAFETY: the caller's contract gives this call the slot's only access.
+        self.0.with_mut(|slot| unsafe { (*slot).write(value) });
+    }
+
+    unsafe fn take(&self) -> T {
+        // SAFETY: the caller's contract gives this call the slot's only access to an initialized value.
+        self.0.with(|slot| unsafe { (*slot).assume_init_read() })
+    }
+}
+
+fn model(kernel: impl Fn() + Sync + Send + 'static) {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = None;
+    builder.check(kernel);
+}
+
+/// `control` panics with `named` if `kernel` panics with a `String` or `&str` containing any entry in `signs`. It resumes unwinding with the original payload for every other panic.
+fn control(named: &str, signs: &[&str], kernel: impl FnOnce()) {
+    let Err(panic) = catch_unwind(AssertUnwindSafe(kernel)) else {
+        return;
+    };
+    let said = (panic.downcast_ref::<String>().map(String::as_str))
+        .or_else(|| panic.downcast_ref::<&str>().copied());
+    if signs
+        .iter()
+        .any(|sign| said.is_some_and(|said| said.contains(sign)))
+    {
+        panic!("{named}");
+    }
+    resume_unwind(panic);
+}
+
+#[derive(Clone, Copy)]
+enum Publish {
+    Production,
+    AheadOfTheWrite,
+}
+
+fn published_ahead(producer: &mut Producer<u64, Loom>, value: u64) {
+    let slots = producer.slots();
+    while producer.tail.wrapping_sub(producer.head) == slots {
+        producer.head = producer.shared.head.0.load(Ordering::Acquire);
+        if producer.tail.wrapping_sub(producer.head) == slots {
+            Loom::idle();
+        }
+    }
+    let at = producer.shared.index(producer.tail);
+    producer.tail = producer.tail.wrapping_add(1);
+    producer
+        .shared
+        .tail
+        .0
+        .store(producer.tail, Ordering::Release);
+    // SAFETY: On slot reuse, the acquired `head` orders the previous pop before this write. Publishing `tail` first lets the next pop race with the write. Loom checks for that race, and an early read requires the slot to already contain an initialized `u64`.
+    unsafe { producer.shared.slots[at].write(value) };
+}
+
+fn ring_kernel(publish: Publish) {
+    model(move || {
+        let (mut producer, mut consumer) = ring::<u64, Loom>(1).expect("a ring of one slot");
+        let pusher = thread::spawn(move || {
+            for mut value in VALUES {
+                match publish {
+                    Publish::AheadOfTheWrite => published_ahead(&mut producer, value),
+                    Publish::Production => {
+                        while let Err(full) = producer.push(value) {
+                            value = full;
+                            Loom::idle();
+                        }
+                    }
+                }
+            }
+        });
+        for pushed in VALUES {
+            let popped = loop {
+                match consumer.pop() {
+                    Some(value) => break value,
+                    None => Loom::idle(),
+                }
+            };
+            assert_eq!(popped, pushed, "a value read ahead of its write");
+        }
+        pusher.join().unwrap();
+    });
+}
+
+#[test]
+fn a_pop_returns_each_pushed_value_whole_and_in_push_order() {
+    ring_kernel(Publish::Production);
+}
+
+#[test]
+#[should_panic(expected = "a verdict read ahead of its bytes")]
+fn negative_control_a_tail_stored_ahead_of_the_slot_write_lets_a_pop_read_ahead() {
+    let signs = ["a value read ahead of its write", "Causality violation"];
+    control("a verdict read ahead of its bytes", &signs, || {
+        ring_kernel(Publish::AheadOfTheWrite);
+    });
+}
+
+struct Packet {
+    datagram: Vec<u8>,
+    custody: loom::cell::UnsafeCell<()>,
+}
+
+struct PacketHold(Arc<Packet>);
+
+// SAFETY: the packet's bytes stay allocated and unwritten while any `Arc` of the packet lives.
+unsafe impl Held for PacketHold {
+    fn bytes(&self) -> &[u8] {
+        &self.0.datagram
+    }
+}
+
+impl Drop for PacketHold {
+    fn drop(&mut self) {
+        self.0.custody.with_mut(|_| ());
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Owner {
+    Production,
+    GivesThePacketBack,
+    CountsByThePassAlone,
+}
+
+struct Counts {
+    under_the_old_copy: StdUsize,
+    behind_the_new_copy: StdUsize,
+}
+
+fn checker_kernel(owner: Owner, rekeys: bool) -> Arc<Counts> {
+    let datagram = sealed(&keyed(&KEY, 1), 1, &body(16));
+    let counts = Arc::new(Counts {
+        under_the_old_copy: StdUsize::new(0),
+        behind_the_new_copy: StdUsize::new(0),
+    });
+    let counted = Arc::clone(&counts);
+    model(move || {
+        let mut ring = keyed(&KEY, 1);
+        let packet = Arc::new(Packet {
+            datagram: datagram.clone(),
+            custody: loom::cell::UnsafeCell::new(()),
+        });
+        let (mut checker, worker) =
+            Checker::<PacketHold, u32, Loom>::threaded(1, &ring).expect("one slot");
+        let read = Arc::clone(&packet);
+        let checking = thread::spawn(move || {
+            let checked = |keys: &_, job: &_| {
+                // SAFETY: The worker's `read` keeps the packet's immutable bytes alive throughout `pass`, even if `Owner::GivesThePacketBack` drops the hold early.
+                read.custody.with(|_| unsafe { pass(keys, job) })
+            };
+            worker.run(checked, Empty);
+        });
+        let hold = PacketHold(Arc::clone(&packet));
+        let (header, body) = (0..HEADER_LEN, HEADER_LEN..packet.datagram.len());
+        let job = Job::new(7, PEER, 1, ENDPOINT, &hold, header, body).expect("a frame");
+        assert!(checker.push(hold, job).is_ok());
+        if matches!(owner, Owner::GivesThePacketBack) {
+            drop(checker.out[0].take());
+        }
+        if rekeys {
+            let entry = KeyEntry {
+                principal: CLIENT,
+                key: &OTHER_KEY,
+            };
+            ring.replace(&[entry], 2).expect("epoch 2's key");
+            checker.rekey(&ring);
+        }
+        let verdict = loop {
+            match checker.take() {
+                Some(verdict) => break verdict,
+                None => Loom::idle(),
+            }
+        };
+        assert_eq!((verdict.place, verdict.key_epoch), (7, 1));
+        let frame = parse(Crc32c::detect(), &packet.datagram, false).expect("it parses");
+        let authenticated = ring.authenticate_checked(&frame, PEER, &verdict).is_ok();
+        let counts_it = match owner {
+            Owner::CountsByThePassAlone => verdict.passed,
+            Owner::Production | Owner::GivesThePacketBack => authenticated,
+        };
+        assert_eq!(counts_it, !rekeys, "a job of an old epoch counted");
+        let seen = match verdict.passed {
+            true => &counted.under_the_old_copy,
+            false => &counted.behind_the_new_copy,
+        };
+        seen.fetch_add(1, Ordering::Relaxed);
+        drop(checker);
+        checking.join().unwrap();
+    });
+    counts
+}
+
+#[test]
+fn a_packet_stays_held_until_its_job_s_verdict_is_taken() {
+    let counts = checker_kernel(Owner::Production, false);
+    assert_ne!(counts.under_the_old_copy.load(Ordering::Relaxed), 0);
+    assert_eq!(counts.behind_the_new_copy.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+#[should_panic(expected = "a packet given back with a job out")]
+fn negative_control_a_hold_dropped_with_its_job_out_races_the_pass_s_read() {
+    let signs = [
+        "Causality violation",
+        "currently reading from cell",
+        "a job out keeps its hold",
+    ];
+    control("a packet given back with a job out", &signs, || {
+        checker_kernel(Owner::GivesThePacketBack, false);
+    });
+}
+
+#[test]
+fn a_verdict_of_a_job_pushed_under_the_old_epoch_is_counted_in_no_schedule() {
+    let counts = checker_kernel(Owner::Production, true);
+    let under_the_old_copy = counts.under_the_old_copy.load(Ordering::Relaxed);
+    let behind_the_new_copy = counts.behind_the_new_copy.load(Ordering::Relaxed);
+    assert_ne!(
+        under_the_old_copy, 0,
+        "no schedule's pass ran under epoch 1's copy"
+    );
+    assert_ne!(
+        behind_the_new_copy, 0,
+        "no schedule's worker collected epoch 2's copy first"
+    );
+}
+
+#[test]
+#[should_panic(expected = "a job of an old epoch counted")]
+fn negative_control_an_owner_that_counts_by_the_pass_alone_counts_a_job_of_the_old_epoch() {
+    checker_kernel(Owner::CountsByThePassAlone, true);
+}

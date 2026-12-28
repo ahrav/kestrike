@@ -2723,6 +2723,7 @@ fn a_debug_build_stops_a_sent_reply_that_names_an_active_put() {
             metadata_len: 0,
             body_len: 0,
         },
+        count: 0,
         grant: 0,
         status: Status::Cancelled as u16,
         index: 0,
@@ -2757,6 +2758,7 @@ fn the_first_put_result_count_follows_a_full_ring_a_retired_peer_and_a_send() {
             metadata_len: 0,
             body_len: 0,
         },
+        count: 0,
         grant: 0,
         status: 0,
         index: 0,
@@ -3249,7 +3251,7 @@ fn refused_data_retransmit_and_terminal_frames_charge_nothing_and_are_resent() {
         [(Kind::Data, 0)],
         "the same first send, on the same token"
     );
-    core.tick(1_600);
+    core.tick(2_000);
     assert_eq!(core.report().retries, 1);
     assert_eq!(
         core.poll(2_000, 8, |_| 0),
@@ -4356,7 +4358,7 @@ fn duplicates_bind_their_session_and_slots_bind_the_negotiated_cap() {
     );
 }
 
-/// Retries fire at exactly the time the last progress schedules, whatever ticks ran before: a tick between due times changes nothing, an ACK that makes progress moves the retry later, and a first DATA sent after every earlier fragment was acknowledged waits from that earlier progress.
+/// Retries fire at exactly the time the last progress or the send that started the wait schedules, whatever ticks ran before: a tick between due times changes nothing, an ACK that makes progress moves the retry later, and a first DATA sent after every earlier fragment was acknowledged waits one interval from its send.
 #[test]
 fn retries_fire_at_their_due_time_across_idle_ticks() {
     let mut core = core();
@@ -4393,13 +4395,13 @@ fn retries_fire_at_their_due_time_across_idle_ticks() {
         "the grant admits nothing new"
     );
     assert_eq!(core.report().retries, 1);
-    // The grant raised at 5,100 lets fragment 1 go out at 5,200; its retry counts from the 5,100 progress.
+    // The grant raised at 5,100 lets fragment 1 go out at 5,200; its retry counts from that send.
     core.ack(session(1), &ack(&request, &manifest, 1, 2), 5_100);
     assert_eq!(kinds(&poll(&mut core, 5_200)), [(Kind::Data, 1)]);
-    core.tick(6_099);
-    assert!(poll(&mut core, 6_099).is_empty());
-    core.tick(6_100);
-    assert_eq!(kinds(&poll(&mut core, 6_100)), [(Kind::Data, 1)]);
+    core.tick(6_199);
+    assert!(poll(&mut core, 6_199).is_empty());
+    core.tick(6_200);
+    assert_eq!(kinds(&poll(&mut core, 6_200)), [(Kind::Data, 1)]);
     assert_eq!(core.report().retries, 2);
 }
 
@@ -4524,9 +4526,9 @@ fn a_ready_check_and_a_spend_match_a_take() {
     assert!(!pacer.ready(1_000));
 }
 
-/// A wait on receipt that starts after the request waited on nothing for longer than the retry interval retries at the next tick, because its retry counts from its last progress, and resends from the base; this holds whether or not a tick ran during the idle interval.
+/// A wait on receipt that starts after the request waited on nothing for longer than the retry interval retries one interval after the send that starts it, not at the next tick, and resends from the base; the retry behind it waits twice the interval. This holds whether or not a tick ran during the idle interval.
 #[test]
-fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
+fn a_wait_started_after_an_idle_interval_retries_one_interval_after_its_send() {
     for idle_tick in [false, true] {
         let mut core = core();
         let request = get(2, 0, 8);
@@ -4565,20 +4567,309 @@ fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
         core.check_indexes();
         core.tick(3_000);
         core.check_indexes();
+        assert_eq!(
+            core.report().retries,
+            0,
+            "idle tick {idle_tick}: the wait counts from the send at 3,000"
+        );
+        assert!(poll(&mut core, 3_000).is_empty());
+        core.tick(3_999);
+        assert_eq!(core.report().retries, 0, "idle tick {idle_tick}");
+        core.tick(4_000);
+        core.check_indexes();
         assert_eq!(core.report().retries, 1, "idle tick {idle_tick}");
         assert_eq!(
-            kinds(&poll(&mut core, 3_000)),
+            kinds(&poll(&mut core, 4_000)),
             [(Kind::Data, 1), (Kind::Data, 2)],
             "the retry restarts at the base"
         );
-        core.tick(4_999);
+        core.tick(5_999);
         assert_eq!(
             core.report().retries,
             1,
             "the next retry without progress waits twice the interval"
         );
-        core.tick(5_000);
+        core.tick(6_000);
         assert_eq!(core.report().retries, 2);
+        core.check_indexes();
+    }
+}
+
+/// START waits on its receipt from its first send, and a START that has not gone out charges no retry: behind a first event at 900, no tick counts a retry before START goes out, whether it goes out 500 us or 1,700 us later, and the first retry comes one interval behind that send. The poll at 950 that first stages START, and whose sender takes no frame, starts no wait. A START sent again, for a duplicate GET or behind a counted retry, with a fragment sent or none, leaves the wait as it runs.
+#[test]
+fn a_start_waits_on_its_receipt_from_its_first_send_and_charges_no_retry_ahead_of_it() {
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 8192,
+    };
+    // Under a grant of one, the whole fragment sends fragment 0 behind START, and half of it sends START alone.
+    let rows = [8192_u64, 4096].into_iter().flat_map(|bytes| {
+        let frames = [(Kind::Start, 0), (Kind::Data, 0)][..1 + usize::from(bytes == 8192)].to_vec();
+        [1_400, 2_600].map(|sent| (bytes, frames.clone(), sent))
+    });
+    for (bytes, frames, sent) in rows {
+        let row = format!("{bytes} bytes delivered, START sent at {sent}");
+        let mut core = core();
+        let request = get(2, 0, 1);
+        let id = started(&mut core, &request, 8);
+        core.chunk(
+            id,
+            manifest,
+            0..bytes,
+            payload(bytes as usize).into(),
+            &[],
+            900,
+        );
+        let mut offered = Vec::new();
+        let taken = core.poll(950, 8, |frames| {
+            frames.for_each(|out| offered.push((out.header.kind, out.header.index)));
+            0
+        });
+        assert_eq!(
+            (taken, offered),
+            (0, frames.clone()),
+            "{row}: the poll that first stages START offers the row's frames, and its sender takes none"
+        );
+        core.check_indexes();
+        for held in [1_000, 1_900, sent - 1]
+            .into_iter()
+            .filter(|&held| held < sent)
+        {
+            core.tick(held);
+            core.check_indexes();
+        }
+        assert_eq!(
+            core.report().retries,
+            0,
+            "{row}: a START that has not gone out charges no retry"
+        );
+        assert_eq!(kinds(&poll(&mut core, sent)), frames, "{row}");
+        core.check_indexes();
+        // The duplicate GET stages START again, which leaves the wait that its first send started.
+        assert_eq!(
+            core.get(session(8), &request, sent + 400),
+            GetOutcome::Duplicate
+        );
+        assert_eq!(kinds(&poll(&mut core, sent + 400)), frames, "{row}");
+        core.tick(sent + 999);
+        assert_eq!(core.report().retries, 0, "{row}");
+        core.tick(sent + 1_000);
+        assert_eq!(
+            core.report().retries,
+            1,
+            "{row}: one interval behind START's first send"
+        );
+        // The retry's START goes out 400 us behind the retry and leaves its time, so the next retry comes two intervals behind the first.
+        assert_eq!(kinds(&poll(&mut core, sent + 1_400)), frames, "{row}");
+        core.tick(sent + 2_999);
+        assert_eq!(core.report().retries, 1, "{row}");
+        core.tick(sent + 3_000);
+        assert_eq!(core.report().retries, 2, "{row}");
+        core.check_indexes();
+    }
+}
+
+/// A START that the short-request pass stages and the sent prefix leaves out starts no wait, however long it is held: no retry is charged and no attempt is spent ahead of the poll that sends it, and the first retry falls due one interval behind that send, where a spent attempt would double that wait. [`shaped_core`]'s two reads of 16 fragments take the bucket, so the shaper holds the data round and the pass runs ahead of it; each read's receipt of every fragment it was sent leaves it no wait of its own. The pass stages START and the fragment of a read of 100 bytes, and the sender takes neither. Both go out in the pass of a poll 1,700 us later, behind more than one interval of 1,000 us. A core that starts the wait where the pass stages START counts a retry one interval behind that staging.
+#[test]
+fn a_start_the_short_request_pass_stages_charges_no_retry_ahead_of_the_poll_that_sends_it() {
+    const AT: u64 = Shaper::CONTROL_US;
+    const SENT: u64 = AT + 1_700;
+    let mut core = shaped_core(16);
+    let long = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 16 * 8192,
+    };
+    let peers = [0, 1].map(|peer| Admitted {
+        peer: PeerId(peer),
+        ..session(16)
+    });
+    // Each read of 16 fragments acknowledges through the highest fragment `frames` brought its peer, so it waits on no receipt.
+    let receipts = |core: &mut Core<Chunk>, frames: &[Framed], now_us: u64| {
+        for admitted in peers {
+            let base = frames
+                .iter()
+                .filter(|frame| frame.0 == admitted.peer && frame.1 == Kind::Data)
+                .map(|frame| frame.2 + 1)
+                .max()
+                .expect("a fragment of each read");
+            core.ack(admitted, &ack(&get(1, 0, 16), &long, base, 16), now_us);
+        }
+    };
+    let (first, refused, _) = shaped_order(16);
+    assert_eq!(framed(&poll(&mut core, AT)), first);
+    assert_eq!(
+        refused,
+        (PeerId(0), Kind::Data, 8),
+        "premise: the shaper holds the data round at a fragment of a longer read"
+    );
+    receipts(&mut core, &first, AT);
+    let GetOutcome::Read { id, .. } = core.get(peers[1], &get(2, 0, 1), AT) else {
+        panic!("a new request");
+    };
+    core.read_started(id);
+    let short = Manifest {
+        allocation: 8,
+        metadata_len: 0,
+        body_len: 100,
+    };
+    core.chunk(id, short, 0..100, payload(100).into(), &[], AT);
+    let pass = [(PeerId(1), Kind::Start, 0), (PeerId(1), Kind::Data, 0)];
+    let mut offered = Vec::new();
+    let taken = core.poll(AT, 64, |frames| {
+        frames.for_each(|out| offered.push((out.peer, out.header.kind, out.header.index)));
+        0
+    });
+    assert_eq!(
+        (taken, offered),
+        (0, pass.to_vec()),
+        "the pass stages START and the fragment ahead of the round the shaper holds, and the sender takes neither"
+    );
+    core.check_indexes();
+    for held in [AT + 1_000, SENT - 1] {
+        core.tick(held);
+        core.check_indexes();
+        assert_eq!(
+            core.report().retries,
+            0,
+            "a START that has not gone out charges no retry at {held}, behind the pass's staging at {AT}"
+        );
+    }
+    let sent = framed(&poll(&mut core, SENT));
+    assert_eq!(
+        sent[..2],
+        pass,
+        "the pass sends START and the fragment ahead of the longer reads' fragments"
+    );
+    core.check_indexes();
+    receipts(&mut core, &sent, SENT);
+    core.tick(SENT + 999);
+    assert_eq!(core.report().retries, 0);
+    core.tick(SENT + 1_000);
+    assert_eq!(
+        (core.report().retries, core.is_ended(id)),
+        (1, false),
+        "one interval behind START's first send"
+    );
+    core.check_indexes();
+}
+
+/// A tick disarms a request whose START and sent fragments are all acknowledged, the one place that sets the flag behind a START that went out. A duplicate GET behind it stages no START, so no START goes out while the flag is set and none starts a wait a second time; the next wait counts from the first send of its fragment.
+#[test]
+fn a_duplicate_behind_an_acknowledged_start_stages_no_start_and_starts_no_wait() {
+    let mut core = core();
+    let request = get(2, 0, 1);
+    let id = started(&mut core, &request, 8);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    core.chunk(id, manifest, 0..2 * 8192, payload(2 * 8192).into(), &[], 0);
+    assert_eq!(
+        kinds(&poll(&mut core, 0)),
+        [(Kind::Start, 0), (Kind::Data, 0)],
+        "a window of one"
+    );
+    core.ack(session(8), &ack(&request, &manifest, 1, 1), 100);
+    // Every sent frame is acknowledged and the grant is spent, so the tick past the retry time disarms the request.
+    core.tick(1_200);
+    core.check_indexes();
+    assert_eq!(core.get(session(8), &request, 1_300), GetOutcome::Duplicate);
+    assert!(
+        poll(&mut core, 1_300).is_empty(),
+        "a duplicate behind an acknowledged START stages no START"
+    );
+    core.ack(session(8), &ack(&request, &manifest, 1, 2), 1_400);
+    assert_eq!(kinds(&poll(&mut core, 1_500)), [(Kind::Data, 1)]);
+    core.tick(2_499);
+    assert_eq!(core.report().retries, 0);
+    core.tick(2_500);
+    assert_eq!(
+        core.report().retries,
+        1,
+        "one interval behind the fragment's first send"
+    );
+    core.check_indexes();
+}
+
+/// A first fragment's wait on its receipt counts from the poll whose sent prefix holds the fragment, whatever a staging that the sender left out saw. START is acknowledged ahead of its send, so it never goes out and the first fragment opens the request's first wait. The sender leaves the fragment out of a poll at 3,000, once with nothing taken and once behind another peer's reply that it takes, and takes it in a poll at 2,500: the timer index holds the retry one interval behind that send, the one retry the owner allows is counted at 3,500, and the retry's fragment goes out, where a core that keeps the later staging's due time finds no retry due before the deadline at 4,000.
+#[test]
+fn a_fragment_left_out_of_a_later_poll_counts_its_wait_from_the_poll_that_sends_it() {
+    for partial in [false, true] {
+        let row = format!("partial prefix {partial}");
+        let mut core = Core::<Chunk>::new(
+            ServeConfig {
+                attempts: 1,
+                max_wait_us: 4_000,
+                ..CONFIG
+            },
+            RequestTable::new(4, 2, 2),
+            2,
+            128,
+            0,
+            4,
+            &mut EngineBudget::new(1 << 20),
+        )
+        .unwrap();
+        let request = get(2, 0, 1);
+        let id = started(&mut core, &request, 8);
+        let manifest = Manifest {
+            allocation: 7,
+            metadata_len: 0,
+            body_len: 8192,
+        };
+        core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 0);
+        core.ack(session(8), &ack(&request, &manifest, 0, 1), 100);
+        core.tick(2_000);
+        core.check_indexes();
+        let mut ahead = Vec::new();
+        if partial {
+            // Another peer's refused GET queues an ERROR reply, which the poll offers ahead of the fragment.
+            let other = Admitted {
+                peer: PeerId(1),
+                ..session(2)
+            };
+            assert!(matches!(
+                core.get(other, &get(2, 0, 9), 3_000),
+                GetOutcome::Refused(Status::InvalidRequest)
+            ));
+            ahead.push((Kind::Error, 0));
+        }
+        let mut offered = Vec::new();
+        let taken = core.poll(3_000, 8, |frames| {
+            frames
+                .map(|out| offered.push((out.header.kind, out.header.index)))
+                .count()
+                .min(ahead.len())
+        });
+        ahead.push((Kind::Data, 0));
+        assert_eq!(
+            (taken, offered),
+            (ahead.len() - 1, ahead),
+            "{row}: the fragment is offered at 3,000 and left out of the sent prefix"
+        );
+        core.check_indexes();
+        assert_eq!(
+            kinds(&poll(&mut core, 2_500)),
+            [(Kind::Data, 0)],
+            "{row}: the fragment's first send"
+        );
+        core.check_indexes();
+        core.tick(3_499);
+        assert_eq!(core.report().retries, 0, "{row}");
+        core.tick(3_500);
+        assert_eq!(
+            (core.report().retries, core.is_ended(id)),
+            (1, false),
+            "{row}: one interval behind the send at 2,500"
+        );
+        assert_eq!(
+            kinds(&poll(&mut core, 3_500)),
+            [(Kind::Data, 0)],
+            "{row}: the retry's fragment goes out ahead of the deadline"
+        );
         core.check_indexes();
     }
 }

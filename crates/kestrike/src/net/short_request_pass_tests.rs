@@ -66,15 +66,15 @@ struct Frame {
 }
 
 #[derive(Default)]
-struct Wire {
-    exceeded: Cell<Option<u64>>,
+pub(super) struct Wire {
+    pub(super) exceeded: Cell<Option<u64>>,
     turn: Cell<u64>,
     frames: RefCell<Vec<Frame>>,
 }
 
-struct Counted<'a> {
-    mux: Mux<'a>,
-    wire: Rc<Wire>,
+pub(super) struct Counted<'a> {
+    pub(super) mux: Mux<'a>,
+    pub(super) wire: Rc<Wire>,
 }
 
 impl<'a> Datagrams<'a> for Counted<'a> {
@@ -298,7 +298,7 @@ fn run(load: Load) -> Seen {
     let (mut owner_ends, mut nets, mut peers) = (Vec::new(), Vec::new(), Vec::new());
     for peer in 0..count {
         let (client_end, owner_end, net) =
-            network(64, 8384, 40 + peer as u64, [Faults::default(); 2]);
+            network(64, 8400, 40 + peer as u64, [Faults::default(); 2]);
         let client_config = ClientConfig {
             principal: PRINCIPALS[peer],
             ..super::owner_tests::client_config(0)

@@ -474,7 +474,7 @@ fn incarnation_through<S: Store, R>(
     let wire = Wire::new();
     let receive = wire.pool();
     let faults_of_link = [crate::net::link::Faults::default(); 2];
-    let (_far, owner_end, net) = crate::net::link::network(64, 8384, 21, faults_of_link);
+    let (_far, owner_end, net) = crate::net::link::network(64, 8400, 21, faults_of_link);
     let mut budget = EngineBudget::new(BUDGET.get());
     let mut ticks = turns(&control);
     let applied = RefCell::new(vec![0_u32; faults.len()]);

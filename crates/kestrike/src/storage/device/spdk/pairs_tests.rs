@@ -825,6 +825,132 @@ fn an_attach_takes_the_pairs_it_asks_while_the_controller_grants_them_and_states
 }
 
 #[test]
+fn a_write_list_is_one_native_command_that_names_its_pieces_in_order_and_a_seam_off_a_page_is_refused_ahead_of_it()
+ {
+    let mut memory = vec![0u8; 12 * PAGE];
+    let skew = memory.as_ptr().align_offset(PAGE);
+    let pages = &mut memory[skew..skew + 10 * PAGE];
+    for (page, bytes) in pages.chunks_mut(PAGE).enumerate() {
+        bytes.fill(page as u8 + 1);
+    }
+    let mut disk = driver("scripted:pairs-list", limits_of(8, 10, 1), 1, pages);
+    let base = NonNull::new(pages.as_mut_ptr()).unwrap();
+    // SAFETY: each row's `at + len` lies inside the ten pages.
+    let piece = |at: usize, len: usize| DmaRange::new(unsafe { base.add(at) }, at, len as u32);
+    let device = |pages: usize| DeviceRange::new(3 * PAGE as u64, (pages * PAGE) as u32).unwrap();
+    let listed = [
+        piece(6 * PAGE, 2 * PAGE),
+        piece(2 * PAGE, PAGE),
+        piece(4 * PAGE, PAGE),
+    ];
+    // SAFETY: The pages stay mapped and unchanged, and the scripted layer reads them inside the call.
+    let taken = unsafe { disk.submit_write_list(CommandToken::from_raw(1), device(4), &listed) };
+    assert_eq!(taken.map_err(|refusal| refusal.reason), Ok(()));
+    let sectors = (PAGE / 512) as u64;
+    SCRIPT.with_borrow(|script| {
+        let commands: Vec<_> = (script.submits.iter())
+            .map(|submitted| (submitted.write, submitted.lba, submitted.count))
+            .collect();
+        assert_eq!(commands, [(true, 3 * sectors, 4 * sectors as u32)]);
+        let expected: Vec<u8> = [7, 8, 3, 5].iter().flat_map(|&byte| [byte; PAGE]).collect();
+        assert!(
+            script.gathered == [expected],
+            "the callbacks name the pieces in the list's order"
+        );
+    });
+    let rows = [
+        (
+            "a later piece that starts off a page",
+            vec![piece(0, PAGE), piece(2 * PAGE + 512, PAGE)],
+            2,
+        ),
+        (
+            "an earlier piece that ends off a page",
+            vec![piece(4, PAGE), piece(2 * PAGE, PAGE)],
+            2,
+        ),
+        (
+            "a first piece off a multiple of 4",
+            vec![piece(2, PAGE - 2), piece(PAGE, PAGE + 2)],
+            2,
+        ),
+        (
+            "lengths that sum to another length than the device range's",
+            vec![piece(0, PAGE), piece(PAGE, PAGE)],
+            3,
+        ),
+        ("an empty list", Vec::new(), 1),
+    ];
+    for (name, pieces, pages) in rows {
+        // SAFETY: The pages stay mapped and unchanged during validation. `submit_write_list` rejects these ranges before native submission.
+        let refused =
+            unsafe { disk.submit_write_list(CommandToken::from_raw(2), device(pages), &pieces) };
+        assert_eq!(
+            refused.map_err(|refusal| refusal.reason),
+            Err(RefusalReason::InvalidRange),
+            "{name}"
+        );
+    }
+    let inside = [piece(8, PAGE - 8), piece(PAGE, PAGE + 8)];
+    // SAFETY: The pages stay mapped and unchanged, and the scripted layer reads them inside the call.
+    let taken = unsafe { disk.submit_write_list(CommandToken::from_raw(3), device(2), &inside) };
+    assert_eq!(
+        taken.map_err(|refusal| refusal.reason),
+        Ok(()),
+        "a first piece may start at any multiple of 4 and a last piece may end anywhere"
+    );
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.submits.len()),
+        2,
+        "the native layer saw the two accepted lists and no refused one"
+    );
+    let mut picked = pick(&mut disk, 4);
+    picked.sort_unstable();
+    assert_eq!(picked, [1, 3], "each list is one command with one terminal");
+}
+
+#[test]
+fn a_named_fill_s_commands_take_one_pair_and_a_full_pair_refuses_them() {
+    let mut pages = vec![0u8; 16 * PAGE];
+    let mut disk = driver("scripted:pairs-named", limits_of(8, 100, 2), 2, &mut pages);
+    let (first, second) = (Some((3, 7)), Some((4, 1)));
+    disk.write_lane(first);
+    assert_eq!(submit(&mut disk, Kind::Write, 0, &mut pages), Ok(()));
+    disk.write_lane(second);
+    assert_eq!(submit(&mut disk, Kind::Write, 1, &mut pages), Ok(()));
+    assert_eq!(submit(&mut disk, Kind::Write, 2, &mut pages), Ok(()));
+    disk.write_lane(first);
+    assert_eq!(submit(&mut disk, Kind::Write, 3, &mut pages), Ok(()));
+    assert_eq!(submit(&mut disk, Kind::Write, 4, &mut pages), Ok(()));
+    assert_eq!(
+        placed(),
+        [0, 1, 1, 0, 0],
+        "each fill's first command takes the pair with the fewest out, and its later ones that pair"
+    );
+    for token in 5..8 {
+        assert_eq!(submit(&mut disk, Kind::Write, token, &mut pages), Ok(()));
+    }
+    assert_eq!(
+        (
+            submit(&mut disk, Kind::Write, 8, &mut pages),
+            placed()[5..].to_vec(),
+        ),
+        (Err(RefusalReason::QueueFull), vec![0, 0, 0]),
+        "the first fill's pair holds its 6 commands: a seventh is refused while the other pair holds 2"
+    );
+    disk.write_lane(Some((3, 8)));
+    assert_eq!(submit(&mut disk, Kind::Write, 8, &mut pages), Ok(()));
+    disk.write_lane(None);
+    assert_eq!(submit(&mut disk, Kind::Write, 9, &mut pages), Ok(()));
+    assert_eq!(submit(&mut disk, Kind::Write, 10, &mut pages), Ok(()));
+    assert_eq!(
+        placed()[8..],
+        [1, 1, 1],
+        "a later fill in the first one's slot picks anew, and a write of no fill takes its place as before"
+    );
+}
+
+#[test]
 fn an_attach_whose_deadline_is_due_behind_its_first_pair_s_allocation_parks_ahead_of_the_second() {
     use std::cell::RefCell;
     use std::io::Write;
@@ -898,4 +1024,171 @@ fn an_attach_whose_deadline_is_due_behind_its_first_pair_s_allocation_parks_ahea
         attaching.join().is_err(),
         "the park's wait stand-in unwound the attach's thread"
     );
+}
+
+/// `submits_within` returns the start offset in `extent` and the length of each command of `operation` that the
+/// simulated driver accepted inside `extent` since its capture was cleared, in submission order.
+fn submits_within(
+    control: &crate::storage::device::sim::SimControl,
+    operation: crate::storage::Operation,
+    extent: &std::ops::Range<u64>,
+) -> Vec<(u64, u32)> {
+    use crate::storage::device::sim::Captured;
+    let capture = control.capture();
+    assert!(!capture.overflow, "the capture holds every submit");
+    let within = |event: &Captured| match *event {
+        Captured::Submitted {
+            operation: of,
+            device,
+            ..
+        } if of == operation && extent.contains(&device.start()) => {
+            Some((device.start() - extent.start, device.byte_len()))
+        }
+        _ => None,
+    };
+    capture.events.iter().filter_map(within).collect()
+}
+
+/// `filled_and_read` fills an object of `body` bytes under the key `name` through `device`'s volume, publishes
+/// it and reads it back whole, with one grant in the turn of the read's first command. It returns what
+/// [`submits_within`] gives for the object's extent: the fill's writes, then the read's commands.
+fn filled_and_read<'s>(
+    storage: &'s crate::storage::Storage<crate::storage::test_platform::TestPlatform>,
+    device: &mut crate::storage::volume_fixture::Device<'s, '_>,
+    (name, body): (u8, usize),
+) -> [Vec<(u64, u32)>; 2] {
+    use crate::storage::publish_tests::{TRIES, budget, key};
+    use crate::storage::volume_fixture::{device_byte, drive};
+    use crate::storage::{Grant, IO_UNIT, Operation, ReadStatus};
+    let payload = crate::storage::writable_tests::bytes(body, u64::from(name));
+    let mut fill = crate::storage::writable_tests::reserve(storage, &key(name), 0, body)
+        .expect("premise: the storage admits the object");
+    let locator = storage.live_pool().unwrap().records()[fill.id().slot_index()].locator();
+    let start = device_byte(storage, locator) as u64;
+    let extent = start..start + u64::from(locator.len_units()) * IO_UNIT as u64;
+    device.control.clear_capture();
+    device.fill(&mut fill, &payload);
+    let written = submits_within(&device.control, Operation::Write, &extent);
+    let lease = fill
+        .publish(&mut device.volume, u64::MAX, TRIES, &mut budget())
+        .expect("premise: the filled object publishes");
+    device.control.clear_capture();
+    let op = (device.volume)
+        .read(lease.duplicate(), u64::MAX)
+        .expect("premise: the volume admits the read");
+    assert!(
+        matches!(device.volume.grant_read(op), Ok(Grant::Added)),
+        "{body} bytes: premise: the grant in the read's first turn is taken"
+    );
+    let asked = submits_within(&device.control, Operation::Read, &extent);
+    let delivered = drive(&mut device.volume, &device.control, op);
+    assert_eq!(
+        (delivered.status, delivered.bytes == payload),
+        (ReadStatus::Complete, true),
+        "{body} bytes: the read returns the object the fill took"
+    );
+    assert_eq!(
+        submits_within(&device.control, Operation::Read, &extent),
+        asked,
+        "{body} bytes: the read asks every command of the object in its first turn"
+    );
+    [written, asked]
+}
+
+/// `sent_on_nvme` submits `written` and then `asked`, each a list of (start offset, length) pairs, to a driver
+/// of kind `nvme` over two scripted queue pairs, with one pick per list. It returns the start offset
+/// of each write and of each read in native call order, and the queue pair of each read.
+fn sent_on_nvme(
+    address: &str,
+    written: &[(u64, u32)],
+    asked: &[(u64, u32)],
+) -> (Vec<u64>, Vec<u64>, Vec<usize>) {
+    let lengths = written.iter().chain(asked).map(|&(_, len)| len as usize);
+    let mut pages = vec![0u8; lengths.sum()];
+    let disk = driver(address, limits_of(8, 10, 2), 2, &mut pages);
+    let mut disk = of_kind(disk, DeviceKind::Nvme);
+    let turns = [(Kind::Write, written), (Kind::Read, asked)];
+    let (mut token, mut at) = (0, 0);
+    for (kind, turn) in turns {
+        for &(start, len) in turn {
+            let memory = &mut pages[at..at + len as usize];
+            let memory = DmaRange::new(NonNull::from(memory).cast(), at, len);
+            let device = DeviceRange::new(start, len).unwrap();
+            // SAFETY: the scripted native layer, whose medium is unset, touches no payload, and `pages` outlives
+            // the driver's commands.
+            let taken = unsafe {
+                match kind {
+                    Kind::Write => disk.submit_write(CommandToken::from_raw(token), device, memory),
+                    _ => disk.submit_read(CommandToken::from_raw(token), device, memory),
+                }
+            };
+            assert_eq!(
+                taken.map_err(|refusal| refusal.reason),
+                Ok(()),
+                "premise: the driver accepts the {kind:?} at byte {start}"
+            );
+            (token, at) = (token + 1, at + len as usize);
+        }
+        assert_eq!(
+            pick(&mut disk, 8).len(),
+            turn.len(),
+            "premise: the pick behind the turn's submits ends each of them"
+        );
+    }
+    SCRIPT.with_borrow(|script| {
+        let sent = |write: bool| {
+            (script.submits.iter())
+                .filter(move |submitted| submitted.rc == 0 && submitted.write == write)
+        };
+        (
+            sent(true).map(|submitted| submitted.lba * 512).collect(),
+            sent(false).map(|submitted| submitted.lba * 512).collect(),
+            sent(false)
+                .map(|submitted| submitted.qpair - SCRIPTED_QPAIR)
+                .collect(),
+        )
+    })
+}
+
+#[test]
+fn on_nvme_the_drive_is_asked_for_a_two_piece_object_in_the_order_its_fill_wrote_the_pieces() {
+    use crate::storage::owner_fixture::storage_of_extents;
+    use crate::storage::test_platform::TestPlatform;
+    use crate::storage::volume_fixture::{Device, OfKind, maintenance_len, pools_on};
+    use crate::storage::{AttachFacts, AttachShape};
+    let shape = AttachShape::expected(DeviceKind::Nvme, crate::storage::owner_fixture::CHUNK_LEN);
+    assert_eq!(
+        (shape.buffer_bytes, shape.read_ahead),
+        (131_072, 1),
+        "premise: a command of the kind nvme moves 131,072 bytes and a read holds one command ahead"
+    );
+    let storage = storage_of_extents(shape);
+    let buffer = shape.buffer_bytes;
+    let arena = pools_on(
+        TestPlatform::heap(4096),
+        (16, buffer),
+        (16, buffer),
+        maintenance_len(),
+    );
+    let nvme: fn(&mut AttachFacts) = |facts| facts.kind = DeviceKind::Nvme;
+    let kind = OfKind::hold(nvme);
+    let mut device = Device::shaped(&storage, &arena, shape);
+    drop(kind);
+    for (name, body) in [(1, 253_888usize), (2, 200_000)] {
+        let [written, asked] = filled_and_read(&storage, &mut device, (name, body));
+        assert!(
+            written.len() > 1 && asked.len() > 1,
+            "{body} bytes: premise: the object is longer than one command: {written:?} {asked:?}"
+        );
+        let address = format!("scripted:pairs-piece-order-{body}");
+        let (writes, reads, pairs) = sent_on_nvme(&address, &written, &asked);
+        assert_eq!(
+            reads, writes,
+            "{body} bytes: the drive is asked for the object's pieces at the places and in the order in which the fill wrote them"
+        );
+        assert!(
+            pairs.iter().all(|pair| *pair == pairs[0]),
+            "{body} bytes: every piece is asked on one queue pair: {pairs:?}"
+        );
+    }
 }

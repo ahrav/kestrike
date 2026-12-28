@@ -2,7 +2,7 @@
 //! version 2 included, fails with `FrameError::Version` after the magic and
 //! header-length checks.
 
-use super::datagram::HEADER_LEN;
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN};
 use super::frame::{Field, FrameError, Kind, VERSION, checked, encode, parse};
 use super::frame_tests::{Raw, crc, goldens, header_of, reseal};
 
@@ -197,7 +197,12 @@ fn a_wrong_version_is_reported_before_an_unlisted_kind_and_every_later_fault() {
             .into_iter()
             .find(|kind| *kind as u8 == frame[KIND_AT])
             .expect("premise: the frame holds a listed kind");
-        let declared = (frame.len() - HEADER_LEN) as u32;
+        let lead = if kind == Kind::PutData {
+            HEADER_TAG_LEN
+        } else {
+            0
+        };
+        let declared = (frame.len() - HEADER_LEN - lead) as u32;
         for version in OTHER_VERSIONS.into_iter().chain([VERSION]) {
             // What both readers report for a frame at `version` whose later fault alone gives `alone`.
             let reported = |alone: FrameError| -> Result<u8, FrameError> {

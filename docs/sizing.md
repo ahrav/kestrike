@@ -144,7 +144,7 @@ writes of the evicted objects come on top.
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
   charge of 196,402,448 bytes. Under the absent `engine_bytes` a volume of
-  7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
+  7,690,388,750,336 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
   1,073,741,824 bytes. The storage places at most 137,438,953,472 units in a volume.
@@ -317,17 +317,22 @@ builds.
 
 A directory's `host_roles_max` bounds the roles of one host, its owned shards
 and its standby entries together. `HOST_ROLES_MAX` gives it as 10, and
-`standbys_per_host_max` bounds the standby entries at 6 by default
-(`crates/kestrike/src/failover/zone_loop/config.rs`). The zone loop counts
+`standbys_per_host_max` bounds the standby entries at 10 by default
+(`crates/kestrike/src/failover/zone_loop/config.rs`), so a host that owns no
+shard, as one that replaced another, can fill each of its roles. The zone loop counts
 roles and reads nothing of what a role takes. So set `host_roles_max` no
 higher than each of the five allows on the host:
 
 - the network interfaces of the instance type, less the one the host keeps
   for itself;
-- its CPUs, less one: each role polls on a CPU of its own, and its helpers
-  run on a permitted CPU apart from that one (`recovery_cpus` in
-  `crates/kestrike/src/host/plan.rs`), so a host with a role on every CPU
-  runs the helpers on polled CPUs;
+- its CPUs, less one: each role polls on a CPU of its own, which an owner's
+  start takes in the host's table of owner budgets, and its helpers run on
+  the permitted CPUs that no running owner's entry named at its start
+  (`OwnerBudgets::enter` in `crates/kestrike/src/bind/owner_budgets.rs`); a
+  later owner can take one of them. A start that finds one such CPU takes it
+  and runs its helpers on the permitted CPUs that running owners poll on,
+  and a start that finds none is refused. With a role for each CPU the last
+  role's helpers share polled CPUs, so keep one CPU more than roles;
 - the volume attachments of the instance type;
 - its memory, at what the list above gives one role;
 - the device commands and the bytes a second that the instance type passes
@@ -350,6 +355,18 @@ the commands as the storage issues them, and no device ran them. No program
 of this tree checks a host's owners against its instance's limits:
 `crates/kestrike/src/net/envelope.rs` holds a host budget of `ebs_iops` and
 `ebs_bytes_per_s` that test code alone builds.
+
+An owner states the memory policy of its own threads and writes nothing to
+the host. Where its polling thread takes its CPU, the thread sets that policy
+to `MPOL_LOCAL` (`CpuSet::seat_current` in
+`crates/kestrike/src/storage/volume/cpus.rs`), and each thread it starts
+afterwards, its recovery helpers among them, inherits that policy. The
+kernel's automatic NUMA balancing walks a process's memory on that process's
+threads, and under this policy the walk skips every mapping that has no
+policy of its own; the hugepages an owner binds to its node keep that
+binding. So `kernel.numa_balancing` may stay as the image has it, and no
+`sysctl` is written for an owner. A start whose kernel refuses the policy
+says so in one line on standard error and serves under the policy it had.
 
 This page sizes a host's network interfaces and no bandwidth: no document
 states a figure for the network traffic of a role.
@@ -450,7 +467,7 @@ of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
 slots, and gives each of two clients a share of 80 and a session 80 slots.
 At most 32 writes stand open at the device at once, one for each put. Its
 arena holds 256 read buffers and 96 write buffers of 262,144 bytes, 16
-maintenance buffers and 1,112 receive buffers: 117,440,512 bytes, 56 pages of
+maintenance buffers and 1,624 receive buffers: 125,829,120 bytes, 60 pages of
 2 MiB.
 
 Where the driver keeps 48 of them, the same owner attaches once and serves
@@ -482,8 +499,8 @@ the metadata command. It holds 72 gets and 23 puts, 95 request slots, and
 gives each of two clients a share of 47 and a session 47 slots, 11 of them
 for a client's puts. At most 24 writes stand open at the device at once: the
 23 write slots and the metadata slot. Its arena holds 256 read buffers and 64
-write buffers of 131,072 bytes, 16 maintenance buffers and 1,112 receive
-buffers: 65,011,712 bytes, 31 pages of 2 MiB. On `nvme` the owner takes 32
+write buffers of 131,072 bytes, 16 maintenance buffers and 1,336 receive
+buffers: 69,206,016 bytes, 33 pages of 2 MiB. On `nvme` the owner takes 32
 datagrams in a poll and sends as many.
 
 Each of the 23 puts has a waiting place for a free run of units, as each of
@@ -1311,8 +1328,12 @@ for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
 each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 1 TiB rest 6,131,672 objects, under 4 percent of the workload.
 
-- **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
-  with one host lost takes 24. A host of 10 roles takes 11 network
+- **Hosts.** 23 hosts leave 8 roles free. A shard's owner and its standby
+  stand on hosts of two colors, so where the hosts have two colors each color
+  holds one role of every shard and takes 12 hosts for the 111 shards: 24
+  hosts in all, or 26 to keep a standby for each shard with one host lost.
+  Where they have three colors, 23 hosts and 24 are enough. A host of 10
+  roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 30,554,341,890 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's

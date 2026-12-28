@@ -173,7 +173,7 @@ use super::config::Config;
 use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;
-use crate::bind::{NvmeBinding, identity_reach};
+use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
 use crate::failover::bounds::Bounds;
 use crate::failover::planned::Deadline;
 use crate::failover::records::{
@@ -198,11 +198,10 @@ use crate::storage::portable::{ProviderShape, StartReading};
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PUTS_MAX, PhysicalClock,
-    PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare,
-    ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges,
-    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
-    VolumeWatermarks,
+    HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PhysicalClock, PlacementConfig,
+    Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare, ReservationLimits,
+    ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges, StorageConfig,
+    TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig, VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -362,7 +361,6 @@ pub const fn coverage_ceiling() -> u64 {
 }
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
-const PLACEMENT: PlacementConfig = PlacementConfig { control_home: 0 };
 /// These bounds apply to delta regions of at least [`SUFFIX_REGION`] blocks. A mapped device's kind determines
 /// `flush_ns`; otherwise the plan uses `SUFFIX.limits.flush_ns`.
 pub const SUFFIX: SuffixBounds = SuffixBounds {
@@ -437,11 +435,6 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
-/// The calling thread's permitted CPUs other than the one it runs on, and that CPU, from one read of each: the
-/// set is the one an owner's recovery helpers and its store lane run on, and the CPU is the owner's. The
-/// dataplane's start pins the owner's thread to the CPU it reads the thread on, so a start binds its thread to
-/// the returned CPU ahead of the dataplane's start: the thread is then pinned to no CPU of the set.
-///
 /// # Errors
 ///
 /// The words of a read that failed, and of a thread that is permitted no second CPU.
@@ -891,6 +884,7 @@ pub struct Plan {
     allowance: usize,
     headroom: usize,
     budgets: u64,
+    checks: Checks,
     suffix: SuffixBounds,
     /// The slots one walk turn of a capture pass visits.
     walk_slots: u32,
@@ -950,6 +944,7 @@ impl Plan {
         let flush_ns = AttachShape::suffix_flush_ns(kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
+        let (recovery, checks) = checking(recovery, mapped.map_or(0, |entry| checkers(entry.kind)));
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
         // bounds the table; a shard of single reach issues none.
         let report = match reach {
@@ -1132,6 +1127,7 @@ impl Plan {
             allowance,
             headroom,
             budgets,
+            checks,
             suffix,
             walk_slots,
         };
@@ -1239,6 +1235,13 @@ impl Plan {
         self.budgets
     }
 
+    /// `backing` returns the backing length in bytes of the plan's validated arena configuration.
+    pub fn backing(&self) -> Result<u64, String> {
+        let arena = self.arena().validate();
+        let arena = arena.map_err(|error| format!("arena config: {error:?}"))?;
+        u64::try_from(arena.backing_len()).map_err(|error| format!("arena config: {error}"))
+    }
+
     /// Returns the start's allowance in bytes.
     pub fn allowance(&self) -> usize {
         self.allowance
@@ -1247,6 +1250,42 @@ impl Plan {
     /// Returns the capture's headroom in bytes.
     pub fn headroom(&self) -> usize {
         self.headroom
+    }
+
+    pub fn body_check_cpus(&self) -> &[usize] {
+        &self.checks.cpus
+    }
+
+    /// The body-check capacity counts one window of fragments per PUT record, capped at `u32::MAX`.
+    pub fn body_checks(&self) -> u32 {
+        (self.owner.put.puts).saturating_mul(self.owner.put.window)
+    }
+
+    /// Returns a diagnostic when the plan assigns fewer body-check CPUs than the device kind requests.
+    pub fn body_check_shortfall(&self) -> Option<String> {
+        let (named, asked) = (self.checks.cpus.len(), self.checks.asked);
+        (named < asked).then(|| {
+            format!(
+                "body checks: {named} of {asked} threads: the CPUs the owner is permitted beside its \
+                 own and one for its recovery helpers number {named}"
+            )
+        })
+    }
+
+    /// Recovery runs on the CPUs in `recovery`. For `Some(n)`, the plan places storage and the arena on node `n`.
+    pub fn seated(mut self, recovery: CpuSet, node: Option<u32>) -> Result<Self, String> {
+        let nodes = match node {
+            Some(node) => NodeMask::from_nodes(&[node as usize])
+                .ok_or_else(|| format!("node {node} lies beyond the node mask"))?,
+            None => node_zero(),
+        };
+        let (recovery, checks) = checking(recovery, self.checks.asked);
+        self.checks = checks;
+        let placed = self.storage.placed(nodes, recovery);
+        self.storage = placed.map_err(|error| format!("storage config: {error:?}"))?;
+        self.configured.volume.nodes = nodes;
+        self.configured.volume.recovery.cpus = recovery;
+        Ok(self)
     }
 
     pub fn spdk(&self) -> SpdkConfig {
@@ -1298,14 +1337,20 @@ impl Plan {
         }
     }
 
+    fn placement(&self) -> PlacementConfig {
+        let control_home = self.storage.volume().nodes.nodes().next().unwrap_or(0);
+        PlacementConfig { control_home }
+    }
+
     /// The plan's storage, initialized on `platform` with its index.
     ///
     /// # Errors
     ///
     /// The words of the initialization's failure, with the mappings a rollback retained.
     pub fn storage<P: Platform>(&self, platform: P) -> Result<Storage<P>, String> {
+        let placement = self.placement();
         let index = self.index.clone();
-        let initialized = Storage::initialize_indexed(&self.storage, index, &PLACEMENT, platform);
+        let initialized = Storage::initialize_indexed(&self.storage, index, &placement, platform);
         initialized.map_err(|failure| match failure.cleanup {
             Cleanup::Complete => format!("storage: {:?}", failure.error),
             Cleanup::Incomplete(retained) => format!(
@@ -1393,6 +1438,34 @@ impl Plan {
             .filter(|keys| *keys > 0)?;
         (layout(keys, largest, SPARE).ok()? == *recorded).then_some(keys)
     }
+}
+
+/// An NVMe owner requests this many body-check threads.
+const NVME_CHECKERS: usize = 1;
+
+/// The device kind sets the requested thread count; available recovery CPUs limit the assignment.
+fn checkers(kind: DeviceKind) -> usize {
+    match kind {
+        DeviceKind::Nvme => NVME_CHECKERS,
+        DeviceKind::Ebs | DeviceKind::Hdd => 0,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Checks {
+    asked: usize,
+    cpus: Vec<usize>,
+}
+
+/// `checking` reserves the lowest CPU in each nonempty `recovery` set for recovery helpers and assigns up to `asked` of the highest remaining CPUs to body checks.
+fn checking(mut recovery: CpuSet, asked: usize) -> (CpuSet, Checks) {
+    let held: Vec<usize> = recovery.cpus().collect();
+    let spare = held.len().saturating_sub(1).min(asked);
+    let cpus = held[held.len() - spare..].to_vec();
+    for cpu in &cpus {
+        recovery.remove(*cpu);
+    }
+    (recovery, Checks { asked, cpus })
 }
 
 /// The mask of node 0, on which the plan places the volume's memory and the arena.
@@ -1550,7 +1623,7 @@ impl Composes for Next {
         let plan = &self.plan;
         NextStart {
             storage: plan.configured,
-            placement: PLACEMENT,
+            placement: plan.placement(),
             index: Some(shard_config(&self.limits, &self.fills)),
             buffers: plan.arena(),
             depth: plan.depth(),
@@ -1585,15 +1658,12 @@ impl Composes for Next {
     }
 }
 
-/// The buffers of the packet receive pool for `shaped`: the control reserve and data buffers for a window of
-/// each PUT its write buffers can back, half of them and at most [`PUTS_MAX`], and no fewer than [`RECEIVE`]
-/// holds. The count follows the write buffers and not the PUTs, so two plans of one grant over two queues hold
-/// one pool.
+/// The packet receive pool reserves `RECEIVE.1` buffers for control traffic and holds the data buffers that
+/// [`PutConfig::lent_buffers`] counts for the shape's PUTs, at least `RECEIVE.0` buffers in all.
 fn receive(shaped: &Shaped) -> u32 {
-    let windows = PUTS_MAX
-        .min(shaped.write_buffers / 2)
-        .saturating_mul(WINDOW);
-    RECEIVE.0.max(RECEIVE.1.saturating_add(windows))
+    let lent = PutConfig::lent_buffers(shaped.puts, WINDOW);
+    let data = u32::try_from(lent).unwrap_or(u32::MAX);
+    RECEIVE.0.max(RECEIVE.1.saturating_add(data))
 }
 
 /// The arena's pools: the read-response, the receive-write and the maintenance buffers of `shaped`, each of the

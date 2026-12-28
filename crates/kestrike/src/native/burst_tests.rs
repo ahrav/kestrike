@@ -4161,7 +4161,9 @@ impl Driver {
         let (link, poisoned) = (self.f.burst.link(), self.f.burst.poisoned());
         let limit = plans.len().min(self.sizing.batch);
         let (free, top) = self.model_free();
-        let room = crate::storage::PacketLayout::of(4096).unwrap().data_room;
+        let room = crate::storage::PacketLayout::of(4096, crate::storage::device::PRIVATE)
+            .unwrap()
+            .data_room;
         let unregistered: Vec<bool> = (0..self.sources.len())
             .map(|slot| {
                 self.sources[slot]
@@ -5986,7 +5988,9 @@ fn a_header_of_eight_frames_builds_over_the_smallest_header_pool() {
         }),
         "no header pool has buffers below 4,096 bytes"
     );
-    let room = crate::storage::PacketLayout::of(4096).unwrap().data_room;
+    let room = crate::storage::PacketLayout::of(4096, crate::storage::device::PRIVATE)
+        .unwrap()
+        .data_room;
     let mut f = fixture();
     let frames: Vec<u8> = (0..MAX_PACKED_GETS * HEADER_LEN)
         .map(|at| (at / HEADER_LEN) as u8 + 1)

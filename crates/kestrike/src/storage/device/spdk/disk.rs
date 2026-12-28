@@ -380,6 +380,7 @@ pub struct SpdkDisk<'l, N: Native = Spdk> {
     ns: NonNull<sys::spdk_nvme_ns>,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
     turn: usize,
+    lane: Option<(u32, u64)>,
     held: Vec<HeldRead>,
     /// The controller's PCI device, which SPDK keeps allocated until the controller detaches.
     pci: NonNull<sys::spdk_pci_device>,
@@ -501,6 +502,12 @@ impl Drop for Custody<'_> {
             std::mem::forget(device);
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Data {
+    Read,
+    Write,
 }
 
 fn refusal(reason: RefusalReason, code: Option<i32>) -> SubmitRefusal {
@@ -1596,6 +1603,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             ns: configured.ns,
             pairs: configured.pairs,
             turn: 0,
+            lane: None,
             held: Vec::with_capacity(configured.limits.depth as usize),
             pci: configured.pci,
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
@@ -2004,6 +2012,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
                 .map(|handle| NonNull::new(handle).unwrap())
                 .collect(),
             turn: 0,
+            lane: None,
             held: Vec::with_capacity(limits.depth as usize),
             pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
@@ -2670,7 +2679,7 @@ impl<N: Native> SpdkDisk<'_, N> {
         // SAFETY: no reference to the buffer's bytes forms until its terminal is picked below. `buffer` stays out of
         // its pool on every exit between the submit and that terminal: the `Lost` and `Timeout` returns and an
         // unwind out of the submit or out of a pick.
-        if let Err(refused) = unsafe { self.submit(false, CANARY, device, memory, true) } {
+        if let Err(refused) = unsafe { self.submit(Data::Read, CANARY, device, memory, true) } {
             drop(ManuallyDrop::into_inner(buffer));
             return Err(CanaryError::Refused(refused));
         }
@@ -2709,7 +2718,7 @@ impl<N: Native> SpdkDisk<'_, N> {
     #[inline(always)]
     unsafe fn submit(
         &mut self,
-        write: bool,
+        data: Data,
         token: CommandToken,
         device: DeviceRange,
         memory: DmaRange,
@@ -2738,7 +2747,7 @@ impl<N: Native> SpdkDisk<'_, N> {
             }
         }
         // SAFETY: The caller keeps `memory` exclusive to the device until the terminal or a proven stop. The checks above validate the transfer limits and, when `canary` is false, containment within the registered range.
-        unsafe { self.issue(write, token, device, memory) }
+        unsafe { self.issue(data, token, device, memory) }
     }
 
     #[cold]
@@ -2757,15 +2766,20 @@ impl<N: Native> SpdkDisk<'_, N> {
     #[inline(always)]
     unsafe fn issue(
         &mut self,
-        write: bool,
+        data: Data,
         token: CommandToken,
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         let limits = self.limits;
-        let taken = match write {
-            true => self.staging().accept(token.raw()),
-            false => (self.staging()).accept_read(token.raw(), (device.start(), device.end())),
+        let write = data != Data::Read;
+        let taken = match data {
+            Data::Write if self.lane.is_some() => {
+                let lane = self.lane;
+                self.staging().accept_write(token.raw(), lane)
+            }
+            Data::Write => self.staging().accept(token.raw()),
+            Data::Read => (self.staging()).accept_read(token.raw(), (device.start(), device.end())),
         };
         let index = taken.ok_or(refusal(RefusalReason::QueueFull, None))?;
         let placed = self.staging().placed(index);
@@ -3111,7 +3125,7 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: the caller's contract.
-        unsafe { self.submit(false, token, device, memory, false) }
+        unsafe { self.submit(Data::Read, token, device, memory, false) }
     }
 
     unsafe fn submit_write(
@@ -3121,7 +3135,76 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: the caller's contract.
-        unsafe { self.submit(true, token, device, memory, false) }
+        unsafe { self.submit(Data::Write, token, device, memory, false) }
+    }
+
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        const PAGE: usize = super::super::config::IO_UNIT;
+        if self.state != State::Running {
+            return Err(self.gone_refusal());
+        }
+        if self.medium_withheld {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        }
+        let Some(registered) = self.registered.filter(|_| self.ready.get()) else {
+            return Err(refusal(RefusalReason::NotVerified, None));
+        };
+        let limits = self.limits;
+        let last = pieces.len().wrapping_sub(1);
+        let listed = pieces.iter().enumerate().all(|(at, piece)| {
+            let start = piece.addr().as_ptr().addr();
+            let end = start + piece.byte_len() as usize;
+            let aligned = if at == 0 { 4 } else { PAGE };
+            within(registered, *piece)
+                && piece.byte_len() > 0
+                && start.is_multiple_of(aligned)
+                && (at == last || end.is_multiple_of(PAGE))
+        });
+        let total: u64 = pieces.iter().map(|piece| u64::from(piece.byte_len())).sum();
+        if pieces.is_empty()
+            || pieces.len() > staging::LIST_PIECES
+            || !listed
+            || total != u64::from(device.byte_len())
+            || device.byte_len() > limits.transfer
+            || device.end() > limits.capacity
+            || device.byte_len() & (limits.sector_size - 1) != 0
+        {
+            return Err(refusal(RefusalReason::InvalidRange, None));
+        }
+        let lane = self.lane;
+        let taken = self.staging().accept_write(token.raw(), lane);
+        let index = taken.ok_or(refusal(RefusalReason::QueueFull, None))?;
+        let placed = self.staging().placed(index);
+        let listed = pieces
+            .iter()
+            .map(|piece| (piece.addr().as_ptr().cast::<c_void>(), piece.byte_len()));
+        self.staging().list(index, listed);
+        let (lba, count) = (
+            device.start() >> limits.sector_shift,
+            device.byte_len() >> limits.sector_shift,
+        );
+        let Some(slots) = &self.slots else {
+            unreachable!("slots live until the driver detaches")
+        };
+        let arg = slots.context(index);
+        let (ns, qpair) = (self.ns.as_ptr(), self.pairs[placed].as_ptr());
+        let list: (
+            sys::spdk_nvme_req_reset_sgl_cb,
+            sys::spdk_nvme_req_next_sge_cb,
+        ) = (Some(staging::reset_list), Some(staging::next_piece));
+        // SAFETY: The caller keeps each piece mapped and its bytes unchanged until terminal completion or a proven stop. Each piece lies within `registered`. The first start is 4-byte aligned; later starts and all nonfinal ends are `PAGE`-aligned. The callback context, staged list, and staging storage outlive the command.
+        let rc = self.outside_poll(|| unsafe {
+            N::writev(ns, qpair, lba, count, Some(staging::complete), arg, list)
+        });
+        if rc == 0 {
+            return Ok(());
+        }
+        Err(self.refused_native(index, rc))
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
@@ -3202,6 +3285,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         Some(&self.facts)
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.lane = lane;
     }
 
     /// Starts the controller disable on the first call, reporting `Failed`
