@@ -522,6 +522,9 @@ mod upload_tests;
 mod upload_unknown_tests;
 #[cfg(test)]
 mod upload_untaken_begin_tests;
+mod walk;
+#[cfg(test)]
+mod walk_tests;
 #[cfg(test)]
 mod window_tests;
 #[cfg(test)]

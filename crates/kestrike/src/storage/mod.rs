@@ -1356,8 +1356,6 @@ pub(crate) use volume::ENCODE_PANIC;
 pub use volume::WarmSource;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::checkpoint::{Encode, Encoded, Leftovers, Panicked, UnitDone, UnitRefused};
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::contain;
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::helpers_run_on_one_thread;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1372,6 +1370,8 @@ pub use volume::{
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::{ChunkFold, contain};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Holder, JoinedRefusal, KeyRead};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

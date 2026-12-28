@@ -22,13 +22,6 @@ pub(crate) struct DataHash {
 }
 
 /// A body's POLYVAL in progress. The default stream is empty. Callers use the same [`DataHash`] for every call on a stream.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the volume's verification walk builds the streams"
-    )
-)]
 #[derive(Default)]
 pub(crate) struct Absorbed {
     /// The accumulator after the stream's whole blocks.
@@ -99,13 +92,6 @@ impl DataHash {
     }
 
     /// Callers may split the body at any byte boundary.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the volume's verification walk folds and digests in one call"
-        )
-    )]
     pub(crate) fn absorb_and_fold(
         &self,
         absorbed: &mut Absorbed,
@@ -163,13 +149,6 @@ impl DataHash {
     }
 
     /// Zero-pads the stream to a whole block and leaves `absorbed` empty.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the volume's verification walk finishes each fragment's stream"
-        )
-    )]
     pub(crate) fn finish(&self, absorbed: &mut Absorbed) -> [u8; DATA_DIGEST_LEN] {
         let Absorbed { sum, pending, held } = std::mem::take(absorbed);
         if held == 0 {

@@ -7,7 +7,7 @@
 //! Invariants owned by this module:
 //!
 //! - A request's manifest comes from its read's verified information; DATA fragment `i` carries payload bytes `[i * 8192, min((i + 1) * 8192, total))` from at most two retained chunks, and COMPLETE is sent only after the read completed and the cumulative receipt base reached the fragment count.
-//! - A DATA fragment's body crc is the crc32c of exactly the payload bytes it carries, derived at staging from the verified checksums of the record windows its chunks span and the bytes of the partial windows at its ends ([`Chunk::crc`]); the chunk's checksums stay in the core's table for the chunk's row while the chunk is retained.
+//! - A DATA fragment's body CRC32C covers exactly its payload bytes. The core keeps each retained chunk's window checksums in that chunk's row.
 //! - A chunk stays retained until the receipt base passes its last fragment, or its request ends, and every device reference to its buffer returned; [`ServeCore::reap`] drops such chunks, visiting only requests whose holding bit is set, with no further ACK. A request holds at most [`BUFFERS_PER_READ`] distinct backing buffers, plus one for each read command beyond the first the core lets a request hold outstanding or granted, across retained chunks, chunks a device still reads, and its outstanding or granted read commands; the next command is granted only within that bound, wherever the client's cumulative grant stands, so a read keeps its buffers full while its client drains them, and each released chunk frees the buffer of one more command.
 //! - A fragment's first send needs the client's cumulative grant to exceed its index; a retransmission needs no grant. Every datagram takes one pacing token from its peer and its wire bytes from the core's egress [`Shaper`] at staging, whose rate the caller's [`control`](ServeCore::control) steps settle just below the share of the host's bandwidth allowance whose bursts the allowance queues; a frame stages only when both admit it. The request the shaper refused keeps its turn, and the next data round visits it once the bucket holds its frame's bytes. A data round that stages nothing because the shaper refused it after its poll's replies runs before the replies of every following poll until a data round stages a frame or ends with no request waiting, and over those polls replies spend only the bytes above the refused frame's need, so once the short-request pass has staged the [`SHORT_AHEAD`] frames it may, the frame's credit accumulates however small the refill between polls and however many replies arrive; then the next poll's replies spend first again. Behind a data round that the shaper ended, the short-request pass runs ahead of the next data round while a read of two fragments or more whose receipt base stands below its fragment count is ready. It takes each ready request that has no manifest, whose manifest counts at most one fragment, or whose receipt base reached its fragment count: the last is a longer read whose client holds every fragment, and the one frame it has left is its terminal, which carries no payload. Every frame the pass stages counts toward [`SHORT_AHEAD`], a COMPLETE as one frame, so between two frames a data round stages for longer reads the pass stages at most [`SHORT_AHEAD`] frames, 67,408 wire bytes, which the shaper's floor admits in 135 microseconds.
 //! - Each poll stages one batch, and the caller reports its sent prefix. A data round visits the ready requests in table-slot order from its cursor and sends up to [`DATA_BURST`] frames of each visited request before it moves on. Visits throttled by the shaper or partly covered by the sent prefix keep their sent-frame count across polls, so the per-visit limit holds across polls. A visit the pacer stops before it stages a frame leaves the cursor where the visit found it. Unsent frames regain their pre-staging state, pacing tokens and shaper bytes. Reply and data rounds resume at their earliest unsent frames, and a round the shaper throttles resumes at the throttled source. A COMPLETE in the sent prefix ends its request.
@@ -208,18 +208,20 @@ pub struct Out<'c, 'a> {
     pub payload: [Payload<'c, 'a>; MAX_PAYLOAD_SLICES],
     /// The crc32c of the payload pieces together, computed at staging from the retained chunks.
     pub body_crc: u32,
-    /// The body digest of a DATA fragment under its request's session, computed when its chunk was delivered; `None` leaves the digest to the sender.
+    /// `Some` holds the DATA fragment's body digest for the request's session; `None` leaves digest computation to the sender.
     pub digest: Option<[u8; DATA_DIGEST_LEN]>,
 }
-
-/// A caller's body digest over one fragment's bytes under the request's session; `None` when the caller cannot digest under that session.
-pub type FragmentDigest<'d> = dyn FnMut(&[u8]) -> Option<[u8; DATA_DIGEST_LEN]> + 'd;
 
 /// A verified read delivery binds a chunk's payload range to its window checksums.
 pub struct ChunkInput<'w, C> {
     pub range: Range<u64>,
     pub chunk: C,
     pub window_crcs: &'w [u32],
+    /// Entry `i` holds the CRC of the chunk's bytes in fragment `first + i`, where `first` indexes the fragment containing the chunk's first payload byte.
+    pub body_crcs: &'w [u32],
+    /// When bit `i` of `digest_valid` is set, `digests[i]` holds the body digest under the request's session for the fragment at offset `i` from the fragment containing the chunk's first byte.
+    pub digests: &'w [[u8; DATA_DIGEST_LEN]],
+    pub digest_valid: u64,
 }
 
 /// A retained chunk's bytes, whether a device still reads them, and the checksum of any range of them.
@@ -651,7 +653,6 @@ pub struct ServeCore {
     crc: Crc32c,
     /// Table slot `s` owns rows `s * rows` up to `(s + 1) * rows` of each of the three tables below. A chunk keeps one of its slot's rows from delivery until it is dropped.
     rows: usize,
-    /// Rows of `windows` entries. `chunk_with_digests` copies a delivered chunk's window checksums to the start of the chunk's row.
     window_crcs: Box<[u32]>,
     /// Entries of one row: the most windows one chunk spans.
     windows: usize,
@@ -661,6 +662,8 @@ pub struct ServeCore {
     digest_valid: Box<[u64]>,
     /// `fragments` is the digest-row width computed by [`digest_row`](Self::digest_row) from `windows`. The row covers the fragment indices a chunk can touch when each window is at most one fragment long, starting with the fragment containing the chunk's first payload byte. `fragments` is zero when a row would require more than 64 validity bits, disabling digest caching.
     fragments: usize,
+    body_crcs: Box<[u32]>,
+    body_crcs_held: Box<[u8]>,
 }
 
 impl ServeCore {
@@ -681,6 +684,11 @@ impl ServeCore {
                     .checked_mul(DATA_DIGEST_LEN)?,
             )?
             .checked_add(rows.checked_mul(size_of::<u64>())?)?
+            .checked_add(
+                rows.checked_mul(Self::digest_row(windows))?
+                    .checked_mul(size_of::<u32>())?,
+            )?
+            .checked_add(rows)?
             .checked_add(usize::from(peers) * size_of::<Pacer>())?
             .checked_add(
                 Self::reply_entries(config.replies, peers)
@@ -719,7 +727,7 @@ impl ServeCore {
     }
 
     /// Entries of one digest row for chunks of `windows` windows: one per window and one more, or zero when a word of valid bits cannot cover them.
-    fn digest_row(windows: u32) -> usize {
+    pub(super) fn digest_row(windows: u32) -> usize {
         let fragments = windows as usize + 1;
         if fragments <= u64::BITS as usize {
             fragments
@@ -816,6 +824,8 @@ impl ServeCore {
             digests: vec![[0; DATA_DIGEST_LEN]; rows * fragments].into_boxed_slice(),
             digest_valid: vec![0; rows].into_boxed_slice(),
             fragments,
+            body_crcs: vec![0; rows * fragments].into_boxed_slice(),
+            body_crcs_held: vec![0; rows].into_boxed_slice(),
         })
     }
 
@@ -1396,6 +1406,15 @@ impl ServeCore {
         self.end(requests, id, Some(status), now_us);
     }
 
+    /// The peer and session epoch of request `id` while it is live.
+    pub fn session_of<C, F>(
+        &self,
+        requests: &Requests<C, F>,
+        id: RequestId,
+    ) -> Option<(PeerId, u64)> {
+        requests.serve(id).map(|serve| (serve.peer, serve.epoch))
+    }
+
     /// Takes a verified chunk of request `id`: payload bytes `range` under `manifest`, whose windows' verified checksums are `window_crcs`, at most the core's `windows`.
     /// Returns whether the read should continue: false once the request ended, including by this manifest exceeding the GET's caps (`TooLarge`) or differing from the bound one (`IntegrityError`).
     #[inline]
@@ -1407,33 +1426,13 @@ impl ServeCore {
         input: ChunkInput<'_, C>,
         now_us: u64,
     ) -> bool {
-        self.chunk_with_digests(requests, id, manifest, input, now_us, None)
-    }
-
-    /// The peer and session epoch of request `id` while it is live.
-    pub fn session_of<C, F>(
-        &self,
-        requests: &Requests<C, F>,
-        id: RequestId,
-    ) -> Option<(PeerId, u64)> {
-        requests.serve(id).map(|serve| (serve.peer, serve.epoch))
-    }
-
-    /// [`chunk`](Self::chunk) that also caches the body digest `digest` computes for each fragment the chunk holds whole within the `fragments` indices starting at the fragment containing the chunk's first byte. `digest` reads the fragment's bytes right after their verification, and staging the fragment carries the cached digest in its [`Out`]. The sender computes the digests of fragments beyond the row or declined by `digest`.
-    #[inline]
-    pub fn chunk_with_digests<C: Chunk, F>(
-        &mut self,
-        requests: &mut Requests<C, F>,
-        id: RequestId,
-        manifest: Manifest,
-        input: ChunkInput<'_, C>,
-        now_us: u64,
-        digest: Option<&mut FragmentDigest<'_>>,
-    ) -> bool {
         let ChunkInput {
             range,
             chunk,
             window_crcs,
+            body_crcs,
+            digests,
+            digest_valid,
         } = input;
         if !self.bind(requests, id, manifest, now_us) {
             return false;
@@ -1468,31 +1467,16 @@ impl ServeCore {
                 let at = row as usize;
                 self.window_crcs[at * self.windows..][..window_crcs.len()]
                     .copy_from_slice(window_crcs);
-                let mut valid = 0;
-                if let Some(digest) = digest
-                    && self.fragments > 0
-                {
-                    let entries = &mut self.digests[at * self.fragments..][..self.fragments];
-                    let first = (range.start / u64::from(FRAGMENT_LEN)) as u32;
-                    let bytes = chunk.as_ref();
-                    for (i, entry) in entries.iter_mut().enumerate() {
-                        let index = first + i as u32;
-                        if index >= manifest.count() {
-                            break;
-                        }
-                        let fragment = FragmentGeometry::fragment(index, manifest.total());
-                        if fragment.start < range.start || fragment.end > range.end {
-                            continue;
-                        }
-                        let within = (fragment.start - range.start) as usize
-                            ..(fragment.end - range.start) as usize;
-                        if let Some(computed) = digest(&bytes[within]) {
-                            *entry = computed;
-                            valid |= 1 << i;
-                        }
-                    }
-                }
-                self.digest_valid[at] = valid;
+                let cached = digests.len().min(self.fragments);
+                self.digests[at * self.fragments..][..cached].copy_from_slice(&digests[..cached]);
+                self.digest_valid[at] = match cached {
+                    0 => 0,
+                    cached => digest_valid & (u64::MAX >> (u64::BITS as usize - cached)),
+                };
+                let handed = body_crcs.len().min(self.fragments);
+                self.body_crcs[at * self.fragments..][..handed]
+                    .copy_from_slice(&body_crcs[..handed]);
+                self.body_crcs_held[at] = handed as u8;
                 *free = Some(Held { range, chunk, row });
                 serve.held += 1;
             }
@@ -2552,6 +2536,8 @@ impl ServeCore {
                             &self.window_crcs,
                             self.windows,
                             &pieces,
+                            (&self.body_crcs, &self.body_crcs_held, self.fragments),
+                            index,
                         ),
                         self.cached_digest(index, &pieces),
                     ),
@@ -2686,6 +2672,8 @@ impl Clone for ServeCore {
             digests,
             digest_valid,
             fragments,
+            body_crcs,
+            body_crcs_held,
             long,
             ahead,
         } = self;
@@ -2732,6 +2720,8 @@ impl Clone for ServeCore {
             digests: digests.clone(),
             digest_valid: digest_valid.clone(),
             fragments: *fragments,
+            body_crcs: body_crcs.clone(),
+            body_crcs_held: body_crcs_held.clone(),
         }
     }
 }
@@ -2778,6 +2768,8 @@ impl std::fmt::Debug for ServeCore {
             digests,
             digest_valid,
             fragments,
+            body_crcs,
+            body_crcs_held,
             long,
             ahead,
         } = self;
@@ -2829,6 +2821,8 @@ impl std::fmt::Debug for ServeCore {
             )
             .field("digest_valid", digest_valid)
             .field("fragments", fragments)
+            .field("body_crcs", body_crcs)
+            .field("body_crcs_held", body_crcs_held)
             .finish()
     }
 }
@@ -3156,20 +3150,27 @@ fn body_crc<C: Chunk>(
     rows: &[u32],
     windows: usize,
     pieces: &[Piece<'_, C>; MAX_PAYLOAD_SLICES],
+    handed: (&[u32], &[u8], usize),
+    index: u32,
 ) -> u32 {
     let mut pieces = pieces.iter().flatten();
     let Some((held, within)) = pieces.next() else {
         return 0;
     };
     let row = |held: &Held<C>| &rows[held.row as usize * windows..][..windows];
-    let mut body = held.chunk.crc(crc, runs, row(held), within.clone());
+    let part = |runs: &mut ZeroRuns, held: &Held<C>, within: &Range<usize>| {
+        let first = (held.range.start / u64::from(FRAGMENT_LEN)) as u32;
+        let at = index.checked_sub(first).map(|at| at as usize);
+        match at.filter(|at| *at < usize::from(handed.1[held.row as usize])) {
+            Some(at) => handed.0[held.row as usize * handed.2 + at],
+            None => held.chunk.crc(crc, runs, row(held), within.clone()),
+        }
+    };
+    let mut body = part(runs, held, within);
     for (held, within) in pieces {
         let len = (within.end - within.start) as u64;
-        body = crc.combine(
-            body,
-            &runs.run(crc, len),
-            held.chunk.crc(crc, runs, row(held), within.clone()),
-        );
+        let next = part(runs, held, within);
+        body = crc.combine(body, &runs.run(crc, len), next);
     }
     body
 }
