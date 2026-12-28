@@ -247,6 +247,7 @@ fn limits(storage: &Storage<TestPlatform>) -> LoadLimits {
         slot_count: descriptor.slot_count,
         n_max: 1024,
         record_chunk_len: storage.record.chunk_len(),
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     }
 }
 

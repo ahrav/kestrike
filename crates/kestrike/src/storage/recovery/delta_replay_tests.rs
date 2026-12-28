@@ -90,6 +90,7 @@ pub(crate) fn limits() -> LoadLimits {
         slot_count: 64,
         n_max: 1 << 20,
         record_chunk_len: 8192,
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     }
 }
 
@@ -3555,45 +3556,104 @@ fn the_report_keeps_the_lowest_lsn_whose_read_failed_and_no_end_of_an_overlong_s
     }
 }
 
+/// The charge of a block, worked by hand. A record holds 865 bytes: two entries of 96 and 104 bytes twice over, four
+/// identities of 56, a key of 32 and a word twice over, a slot pair twice over, four sort words, a fate, a filter
+/// word of 16, two bucket ends and 64. An extent holds 120. An INSERT of `e` extents takes `88 + 8 * e` payload
+/// bytes, so a block's 3,980 payload bytes hold `3,980 * (865 + 120 * e) / (88 + 8 * e)` bytes, rounded up. A
+/// block's parts are at most 249, each of 32 bytes, counted twice and once a suffix.
 #[test]
-fn a_remove_and_a_replace_past_the_blocks_whose_records_a_suffix_is_charged_for_apply_as_any_other()
-{
-    assert_eq!(bytes(1_027), Some(1_027 * (4_096 + 3_980 * 17)));
-    assert_eq!(bytes(1_100), Some(1_100 * 4_096 + 1_027 * 3_980 * 17));
-    assert_eq!(bytes(16_387), Some(136_607_972));
-    let (removed, old) = (wide(1, 0, 1), wide(2, 8, 1));
-    let mut new = wide(2, 16, 1);
-    new.allocation += 1;
-    let filler = |lsn: u64| {
-        let mut gone = wide(3, 24, 1);
-        gone.version = lsn;
-        remove(&gone, Cause::Evict)
+fn a_suffix_s_charge_counts_every_block_at_the_rate_of_an_insert_of_the_reader_s_most_extents() {
+    const PARTS: usize = 2 * 249 * 32;
+    assert_eq!(bytes(0, 1), Some(0));
+    assert_eq!(bytes(1, 1), Some(4_096 + PARTS + 40_837));
+    assert_eq!(bytes(1, 4), Some(4_096 + PARTS + 44_610));
+    assert_eq!(bytes(1, 2_115), Some(4_096 + PARTS + 59_594));
+    // The region of a sizing of 64 keys, and of 4,096 keys or more: no block is charged less than another.
+    assert_eq!(bytes(259, 1), Some(259 * 4_096 + PARTS + 10_576_643));
+    let region = bytes(16_387, 1).unwrap();
+    assert_eq!(region, 16_387 * 4_096 + PARTS + 669_187_043);
+    assert_eq!(bytes(1_027, 1), Some(1_027 * 4_096 + PARTS + 41_939_043));
+    assert!(region - bytes(1_027, 1).unwrap() > 15_360 * 44_932);
+    assert_eq!(bytes(u64::MAX, 1), None);
+    assert_eq!(bytes(1, usize::MAX), None);
+}
+
+/// An INSERT of more extents than the reader's limit, in the middle of a suffix: the replay keeps no entry of it and
+/// counts it, the REMOVE half of a REPLACE that carries it excludes its old identity, and each record ahead of it
+/// and behind it applies. A replay that made the record a hole would drop the INSERT of `late` behind it and bar
+/// the report from installing; one that kept it would hold an entry of four extents.
+#[test]
+fn an_insert_of_more_extents_than_the_reader_s_limit_leaves_the_records_around_it_standing() {
+    let narrow = LoadLimits {
+        extents: 2,
+        ..limits()
     };
-    let record = |lsn: u64| match lsn {
-        0 => Record::Insert(removed.clone()),
-        1 => Record::Insert(old.clone()),
-        1_050 => remove(&removed, Cause::Invalidate),
-        1_060 => Record::Replace {
-            old: identity_of(&old),
-            cause: Cause::Evict,
-            new: new.clone(),
-        },
-        lsn => filler(lsn),
+    let (first, kept, late) = (wide(0, 0, 1), wide(1, 8, 2), wide(3, 64, 1));
+    // The key's three entries in turn: `first`, then `wider` of four extents, then `last` of two.
+    let version = |entry: &CaptureEntry, allocation: u64| CaptureEntry {
+        key: first.key,
+        allocation: first.allocation + allocation,
+        ..entry.clone()
     };
+    let wider = version(&wide(0, 16, 4), 1);
+    let last = version(&wide(0, 32, 2), 2);
+    let replace = |old: &CaptureEntry, new: &CaptureEntry| Record::Replace {
+        old: identity_of(old),
+        cause: Cause::Evict,
+        new: new.clone(),
+    };
+    let records = [
+        Record::Insert(first.clone()),
+        Record::Insert(kept.clone()),
+        replace(&first, &wider),
+        Record::Insert(wide(2, 48, 3)),
+        replace(&wider, &last),
+        Record::Insert(late.clone()),
+    ];
     let mut medium = Medium::default();
-    for lsn in 0..1_100 {
-        medium.write(lsn, packed_at(block(lsn), [(lsn, &record(lsn))]));
+    for (lsn, record) in (0..).zip(&records) {
+        medium.write(lsn, packed_at(block(lsn), [(lsn, record)]));
     }
-    let load = medium.replay(&[], 0, &[suffix(0, 1_100, 1_100)]);
-    assert_eq!(load.entries, vec![new.clone()]);
+    let end = records.len() as u64;
+    let layout = Layout {
+        units: crate::failover::records::FIRST_SLOT_UNIT + (1 << 20),
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let replayed = |limits: &LoadLimits| {
+        replay(
+            (Crc32c::detect(), shard(), SESSION),
+            (&layout, limits),
+            Vec::new(),
+            0,
+            &[suffix(0, end, end)],
+            |lsn, unit| {
+                *unit = medium.units.get(&lsn).map_or([0; UNIT_LEN], |unit| **unit);
+                true
+            },
+        )
+        .unwrap()
+    };
+    let load = replayed(&narrow);
+    assert_eq!(load.entries, vec![kept.clone(), last.clone(), late.clone()]);
+    assert_eq!(
+        load.report.wide, 2,
+        "the REPLACE's INSERT and the plain one"
+    );
     assert!(load.installable(), "{:?}", load.report);
-    assert_eq!(load.report.excluded.len(), 1_098);
-    for gone in [&removed, &old] {
-        assert!(load.report.excluded.contains(&identity_of(gone)));
-    }
-    // The same records with the suffix recorded to its 1,027th block: the two inserts stand.
-    let short = medium.replay(&[], 0, &[suffix(0, 1_027, 1_027)]);
-    assert_eq!(short.entries, vec![removed, old]);
+    let holes = (&load.report.damage, &load.report.tails);
+    assert!(holes.0.is_empty() && holes.1.is_empty(), "{holes:?}");
+    assert!(load.report.dropped.is_empty(), "{:?}", load.report.dropped);
+    assert_eq!(
+        load.report.excluded,
+        ids(&[first, wider.clone()]),
+        "each REPLACE excludes its old identity, the one whose own INSERT was not kept among them"
+    );
+    // Under a limit that holds the four extents every INSERT stands and none is counted.
+    let all = replayed(&limits());
+    assert_eq!(all.entries, vec![kept, wide(2, 48, 3), last, late]);
+    assert_eq!(all.report.wide, 0);
 }
 
 #[test]
