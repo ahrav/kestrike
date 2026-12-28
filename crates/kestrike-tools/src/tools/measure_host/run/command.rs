@@ -5,14 +5,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::command::said;
-use super::super::share::{self, Doc, LOADS, Load, METRICS, Metric, climb};
+use super::super::share::{self, LOADS, Load, METRICS, Metric, climb};
 use super::super::start::{self, Asked as Owners, Owner, Ran};
 use super::plan::{Asked, Ceiling, Plan};
-use super::sides::{Host, Run, named};
+use super::sides::{Host, Run, document, named};
 use crate::environ::{self, Environ};
 use crate::hardware_host::{self, BOOT_ID, Clocks, System};
 use crate::measure::input;
-use crate::measure::reader;
 use crate::measure::sha256;
 use crate::measure::workload::Workload;
 use crate::process::{self, INTERRUPT};
@@ -45,8 +44,7 @@ usage: measure-host run --kind KIND --drive DEVICE=SERIAL@CPUS --ceiling FILE [-
                         --raw-cpus LIST --fio PATH --measure PATH --commit COMMIT --wc-manifest PATH
                         --shape PATH --dir DIR
 run measures the raw drives and the cache on them in N pairs, writes the series and judges it with
-measure-host share. THE DATA OF EACH NAMED DRIVE IS LOST. Run it as root on the host of the drives, with
-nothing else at work on them.
+measure-host share. THE DATA OF EACH NAMED DRIVE IS LOST. Run it as root, with nothing else at work on them.
 Each --ceiling is the record of measure-raw sweep for the --drive of its serial, made with --workload
 verification/measurement/targets/workload-KIND.json and a --span of whole GiB. That span is the owner's volume.
 Several drives, and a sweep of an earlier boot, take their ceiling from a raw point over all drives first.
@@ -62,10 +60,9 @@ The cache's side is the measure's short run, load to saturation, of the class ch
 compare. Its workload is KIND's with a rate of half or nine tenths of the ceiling, as many requests in flight
 as the ceiling took or the shape's read operations where those are fewer, and a population that the volume and
 the owner's keys hold, since the measure evicts nothing. It runs with checksums and fencing in force.
-DIR is a new directory. It keeps the series, written again as each side ends, every record it names, the
-owners' files and share-record. The judge refuses a series of fewer pairs than N.
-Ahead of each condition each drive must be back as a block device of its serial within 60 seconds. SIGINT,
-SIGTERM and SIGHUP end the command at the side that runs; the owners are closed and never signalled.
+DIR, a new directory, keeps the series, written as each side ends, its records and the owners' files.
+Ahead of each condition each drive must be back as a block device of its serial, under any name, within 60
+seconds. SIGINT, SIGTERM and SIGHUP end the command; the owners are closed and never signalled.
 Exit 0: the series was judged, whatever its states. Exit 1: the command or the judge refused, with the cause on
 standard error. Exit 2: a usage fault, an input that does not read, or an entry at DIR; no drive is written.
 Exit 3: the judge's record is not written.
@@ -94,14 +91,19 @@ impl Host for Real<'_> {
         start::kept(owners)
     }
 
-    fn back(&self, path: &str, serial: &str) -> bool {
-        let block = fs::metadata(path).is_ok_and(|meta| meta.file_type().is_block_device());
-        let name = Path::new(path).file_name().unwrap_or_default();
-        let stated = Path::new("/sys/class/block")
-            .join(name)
-            .join("device/serial");
-        let stated = fs::read_to_string(stated);
-        block && stated.is_ok_and(|stated| stated.trim() == serial)
+    fn node(&self, serial: &str) -> Option<String> {
+        let whole = |entry: fs::DirEntry| {
+            let (block, node) = (entry.path(), Path::new("/dev").join(entry.file_name()));
+            let stated = fs::read_to_string(block.join("device/serial")).ok()?;
+            let live = fs::metadata(&node).is_ok_and(|meta| meta.file_type().is_block_device());
+            let own = stated.trim() == serial && live && !block.join("partition").exists();
+            own.then(|| node.to_str().map(str::to_owned))?
+        };
+        let mut nodes = fs::read_dir("/sys/class/block")
+            .ok()?
+            .flatten()
+            .filter_map(whole);
+        nodes.next().filter(|_| nodes.next().is_none())
     }
 
     fn signal(&self) -> Option<i32> {
@@ -210,13 +212,6 @@ struct Swept {
     span: u64,
     boot: String,
     condition: String,
-}
-
-fn document(path: &Path) -> Result<(Vec<u8>, Doc), String> {
-    let bytes = input::file(path, FILE_MAX_BYTES).map_err(|why| format!("{path:?}: {why}"))?;
-    let value = reader::parse(&bytes).map_err(|fault| format!("{path:?}: {fault}"))?;
-    let name = path.display().to_string();
-    Ok((bytes, Doc { name, value }))
 }
 
 fn swept(path: &Path, serial: &str, metric: Metric, sizes: &str) -> Result<Swept, String> {

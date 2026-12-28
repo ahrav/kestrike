@@ -102,6 +102,10 @@ impl Host for StandIn {
         let serials: Vec<String> = serials
             .map(|drive| drive.split_once('=').expect("a drive").1.to_owned())
             .collect();
+        let turn = self.log.borrow().len() - usize::from(word == "point");
+        for (drive, serial) in given["--drive"].iter().zip(&serials) {
+            assert_eq!(*drive, format!("/dev/{serial}-{turn}={serial}"));
+        }
         let head = machine(&serials);
         let again = if given.contains_key("--again") {
             " again"
@@ -204,6 +208,10 @@ impl Host for StandIn {
     fn start(&self, owners: &Owners) -> Result<Ran, String> {
         self.log.borrow_mut().push("start".to_owned());
         self.environs.borrow_mut().push(owners.environ.clone());
+        let turn = self.log.borrow().len() - 2;
+        for owner in &owners.owners {
+            assert_eq!(owner.device, format!("/dev/{}-{turn}", owner.serial));
+        }
         fs::create_dir(&owners.dir).expect("a new directory");
         let at = owners.load_at_us + self.late_us.get();
         self.now_us.set(at);
@@ -228,8 +236,9 @@ impl Host for StandIn {
         })
     }
 
-    fn back(&self, _: &str, _: &str) -> bool {
-        !self.away.get()
+    fn node(&self, serial: &str) -> Option<String> {
+        let turn = self.log.borrow().len();
+        (!self.away.get()).then(|| format!("/dev/{serial}-{turn}"))
     }
 
     fn signal(&self) -> Option<i32> {
@@ -395,10 +404,7 @@ fn a_drive_that_stays_away_or_a_signal_ends_the_run_and_keeps_the_series() {
     host.away.set(true);
     let before = host.now_us.get();
     let why = ran(&host, &scratch.0, Metric::Hit, Load::Half, 1).expect_err("no drive");
-    assert!(
-        why.contains("DRIVE0 at /dev/nvme0n1 is no block device again"),
-        "{why}"
-    );
+    assert!(why.contains("DRIVE0 is no block device again"), "{why}");
     let waited = host.now_us.get() - before;
     assert!((60_000_000..60_200_000).contains(&waited), "{waited}");
     assert!(host.log.borrow().is_empty());

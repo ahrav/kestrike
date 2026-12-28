@@ -27,7 +27,7 @@ pub(super) trait Host {
     fn raw(&self, args: &[OsString]) -> u8;
     fn judge(&self, args: &[OsString]) -> u8;
     fn start(&self, owners: &Owners) -> Result<Ran, String>;
-    fn back(&self, path: &str, serial: &str) -> bool;
+    fn node(&self, serial: &str) -> Option<String>;
     fn signal(&self) -> Option<i32>;
     fn pause(&self, length: Duration);
 }
@@ -70,14 +70,15 @@ pub(super) fn named(dir: &Path, file: &str) -> Result<String, String> {
     Ok(members([("file", quoted(file)), ("sha256", digest)]))
 }
 
+pub(super) fn document(path: &Path) -> Result<(Vec<u8>, Doc), String> {
+    let name = path.display().to_string();
+    let bytes = input::file(path, FILE_MAX_BYTES).map_err(|why| format!("{name}: {why}"))?;
+    let value = reader::parse(&bytes).map_err(|fault| format!("{name}: {fault}"))?;
+    Ok((bytes, Doc { name, value }))
+}
+
 fn read(dir: &Path, file: &str) -> Result<Doc, String> {
-    let bytes = input::file(&dir.join(file), FILE_MAX_BYTES);
-    let bytes = bytes.map_err(|why| format!("{file}: {why}"))?;
-    let value = reader::parse(&bytes).map_err(|fault| format!("{file}: {fault}"))?;
-    Ok(Doc {
-        name: file.to_owned(),
-        value,
-    })
+    document(&dir.join(file)).map(|(_, document)| document)
 }
 
 fn replaced(dir: &Path, name: &str, text: &str) -> io::Result<()> {
@@ -95,18 +96,21 @@ impl Run<'_> {
         signal.map_or(Ok(()), |signal| Err(format!("signal {signal} arrived")))
     }
 
-    fn back(&self) -> Result<(), String> {
+    fn back(&mut self) -> Result<(), String> {
         let end = self.host.now_us()?.saturating_add(BACK_US);
-        for drive in &self.drives {
-            while !self.host.back(&drive.device, &drive.serial) {
+        for at in 0..self.drives.len() {
+            self.drives[at].device = loop {
+                let serial = &self.drives[at].serial;
+                if let Some(node) = self.host.node(serial) {
+                    break node;
+                }
                 self.unsignalled()?;
                 if self.host.now_us()? >= end {
-                    let (path, serial) = (&drive.device, &drive.serial);
                     let why = "is no block device again within 60 s of its owner's exit";
-                    return Err(format!("the drive {serial} at {path} {why}"));
+                    return Err(format!("the drive {serial} {why}"));
                 }
                 self.host.pause(LOOK);
-            }
+            };
         }
         Ok(())
     }
@@ -132,7 +136,7 @@ impl Run<'_> {
         self.host.raw(&args)
     }
 
-    fn conditioned(&self, record: String, again: bool) -> Result<Conditioned, String> {
+    fn conditioned(&mut self, record: String, again: bool) -> Result<Conditioned, String> {
         self.back()?;
         let limit = WHOLE_LIMIT_S.to_string();
         let mut rest = vec!["--condition", &self.condition, "--limit-s", &limit];
@@ -168,7 +172,7 @@ impl Run<'_> {
         ))
     }
 
-    fn raw_side(&self, name: &str, length: &[String]) -> Result<String, String> {
+    fn raw_side(&mut self, name: &str, length: &[String]) -> Result<String, String> {
         let made = self.conditioned(format!("{name}-condition"), true)?;
         let release = made.at_us + REST_US;
         let load = pattern(self.asked.metric);
@@ -248,7 +252,7 @@ impl Run<'_> {
         Ok(listed(lines.into_iter()))
     }
 
-    fn cache_side(&self, name: &str, pair: u64) -> Result<String, String> {
+    fn cache_side(&mut self, name: &str, pair: u64) -> Result<String, String> {
         let made = self.conditioned(format!("{name}-condition"), true)?;
         let release = made.at_us + REST_US;
         let owners = self.owners(name, pair, release);
