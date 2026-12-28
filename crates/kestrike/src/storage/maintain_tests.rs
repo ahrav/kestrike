@@ -3942,7 +3942,7 @@ fn read_behind(residents: u32, fills: u32, every: u32, behind: u32) -> Vec<bool>
     for fill in 0..fills {
         let published = burst.publish(1).start;
         burst.call(&mut generous());
-        if fill >= behind && (fill - behind) % every == 0 {
+        if fill >= behind && (fill - behind).is_multiple_of(every) {
             reads.push(burst.found(published - behind));
         }
     }
@@ -4021,7 +4021,7 @@ fn published_into_a_short_volume(
         !met_reading(storage),
         "premise: key {n} is bound behind the last met reading"
     );
-    let members = storage.domain_report().unwrap().members as usize;
+    let members = storage.domain_report().unwrap().members;
     let (mut first, mut all) = (None, 0);
     for call in 0..64 {
         let report = maintain(storage);
