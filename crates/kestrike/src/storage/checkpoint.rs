@@ -12,9 +12,7 @@
 //!   abandoned after a unit write, is quarantined for the rest of the tenure: an earlier attempt may still land on it,
 //!   and no in-tenure barrier ends such attempts. Under the preservation model's END premise the next tenure's fence
 //!   is that barrier, so [`PossiblyNamed::new`] starts with an empty quarantine, and the slot named at the tenure's
-//!   start, which no attempt of this tenure reached, leaves the set free. Each slot therefore takes at most one
-//!   exposed reservation per tenure, and a tenure of `K` slots publishes at most `K` captures; a longer tenure needs
-//!   an in-tenure barrier that frees the quarantine.
+//!   start, which no attempt of this tenure reached, leaves the set free.
 //! - `ReservedBeforeWrite`: [`StagedCheckpoint::new`] reserves one slot outside the set and the quarantine for one
 //!   stage, and a checkpoint-unit write is admitted only to the reserved slot of its own stage before
 //!   that stage's Publish, so no unit of a slot the store may name is written (`SlotNotOverwrittenWhileNamed`).

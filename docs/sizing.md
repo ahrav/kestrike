@@ -66,7 +66,19 @@ alone. Its plan is of a volume of kind `ebs`, with no mapped device. An
 owner's start plans on the kind that its host's mappings file records
 (`Plan::of` in `crates/kestrike/src/host/plan.rs`), whose command table and
 queue pairs are that kind's, so for an owner of kind `nvme` or `hdd` the
-command prints the figures of `ebs`. With `--engine-bytes <n>` the command plans under that engine budget
+command prints the figures of `ebs`. The kind is its operator's statement of
+the device, and an owner reads no volume type: `ebs` states an `io2` volume
+with Multi-Attach, `nvme` an instance drive, and `hdd` the instance's own
+rotating disk or, of the provider's volume types, an `st1` volume alone. A
+`gp3` volume is stated under no kind, and never as `hdd`: under each kind a
+tenure writes its journal's units and its checkpoint slots a second time
+behind its own completions ([How a tenure ends](#how-a-tenure-ends)), and no
+run on a `gp3` volume stands behind that (the row COMPLETED-LANDS-NO-LATER
+of [the storage assumptions](storage-assumptions.md)). The volume's type is
+read from the provider, as step 1 of
+[RB-bind-volume](runbooks/failover/RB-bind-volume.md) reads it; no field of
+a controller's Identify data is recorded that tells the types apart.
+With `--engine-bytes <n>` the command plans under that engine budget
 in place of 268,435,456, and prints the value on its first line. Its line
 `budgets` gives the start's allowance, the capture's headroom and their sum
 with the engine budget.
@@ -708,7 +720,10 @@ A restart behind a tenure that filled 16,387 blocks reads them again, on an
 EBS volume in 257 reads of 262,144 bytes, two outstanding. No device was read
 for this page. The agent gives a restart 60 seconds.
 
-So an owner that rolls under a steady load restarts about every 5 minutes,
+So an owner whose tenures take their blocks and slots again restarts for no
+load of its own. An owner behind such a write rolls once, and one whose
+every tenure meets such a write restarts about every 5 minutes under a
+steady load,
 or sooner where its changes fill the delta blocks first: about every 50
 seconds where no standby is named and each tenure fills its blocks.
 No document gives the whole time an owner is dark across a restart:
@@ -875,10 +890,18 @@ tenure before it changed (`Fencing::fenced` in
 `crates/kestrike/src/storage/cache/coverage.rs`), so its price follows the
 pages' size and not the changes. Under the production class a page write
 costs one write unit for each started 1,024 bytes of its item, and a page
-read one read unit for each started 4,096. An owner that ends its tenures
-by its slots starts about every 5 minutes on any shard whose objects change
-([How a tenure ends](#how-a-tenure-ends)), from one change of a cached object
-a minute on. The two rules multiply: `B` page writes of
+read one read unit for each started 4,096. A tenure takes its checkpoint
+slots and its delta blocks again ([How a tenure ends](#how-a-tenure-ends)),
+so an owner whose device posts a success for each write of its metadata area
+starts where a restart is asked of it or its process ends, and its changes
+set no count of starts a day. A write of that area that ends otherwise ends
+the second use for its tenure, which rolls once: at once where it has passed
+its first region's blocks, and by its slots or its blocks where it has not.
+The tenure behind that roll takes them again. The figures below are of an
+owner whose every tenure ends by its slots, which starts about every 5
+minutes on any shard whose objects change, from one change of a cached object
+a minute on, and they bound what such writes can cost. The two rules
+multiply: `B` page writes of
 the pages' size about every 5 minutes.
 
 Runs of five tenures in a row on a simulated store and device, of an owner
@@ -900,7 +923,8 @@ equal counts:
 - 1,024 pages of 2,688 entries, 2,752,512 entries: 132.1 MB and 130,048
   write units a start, 37.7 GB and 37.1 million write units a day.
 
-An owner that spends its delta blocks first starts more often, above 54
+An owner whose every tenure takes its delta blocks once and spends them
+first starts more often, above 54
 blocks a second at 4,096 keys or more: up to 1,728 times a day with no
 standby named, six times these figures.
 

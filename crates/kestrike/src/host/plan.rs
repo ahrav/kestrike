@@ -93,23 +93,20 @@
 //!
 //! The layout holds four checkpoint slots for every sizing, one above the format's least, and the records' rule
 //! for a created volume holds it on the configuration's volume: a sizing on which four do not fit is refused,
-//! and none plans with three. A tenure publishes each checkpoint into a slot it has not named before, so a
-//! tenure publishes four at the most. The capture policy has a 60-second ceiling. A pass is also due when the
+//! and none plans with three. The capture policy has a 60-second ceiling. A pass is also due when the
 //! suffix requests publication, when a cold open owes one, or a roll requests a pass; the policy
-//! holds a pass to the storage's slot count and its side list to the entries the index admits. A pass that writes
-//! a unit of its stage spends its slot, whether or not it publishes, and one that ends ahead of its first unit
-//! write spends none. A fresh tenure owes its first
+//! holds a pass to the storage's slot count and its side list to the entries the index admits.
+//! A fresh tenure owes its first
 //! publication from its open, whatever the ceiling (`Duties::settle`): its first pass starts at the open, and the
 //! ceiling places each later pass. Its suffix opens behind that first publication, so a restart ahead of it opens
 //! cold, with none of the tenure's objects. A change that lands inside the pass at the open ends that pass
 //! unpublished. Where it lands ahead of the pass's first unit write, no slot is spent, and the retry starts one
-//! view period behind that pass's end, since the ceiling is longer. Where it lands behind a unit write the slot
-//! is spent, and the retry waits for the ceiling, as it does behind every pass at the open that wrote a unit and
-//! did not publish: a failed unit, a refused Publish and a Publish the store did not answer spend the tenure's
-//! slots one ceiling apart, but for a start that a planned exit asks, which that wait does not hold. Either
+//! view period behind that pass's end, since the ceiling is longer. Where it lands behind a unit write
+//! the retry waits for the ceiling, as it does behind every pass at the open that wrote a unit and
+//! did not publish, but for a start that a planned exit asks, which that wait does not hold. Either
 //! retry holds the closed log required while it runs, and from its proof on until a Publish commits and the
-//! open runs again. The tenure's passes are bounded by its slots (`SLOTS`): a start that finds none free is
-//! refused. From the refused start the tenure's roll is due. A roll starts where the duties'
+//! open runs again.
+//! A roll starts where the duties'
 //! conditions of its start hold, among them, in the shard record, a suffix
 //! of the tenure, but for two states the roll's start names: a Publish at the bound dropped it, or the log
 //! stayed closed since the open. A roll that starts is the planned restart that ends the tenure, and the roll
