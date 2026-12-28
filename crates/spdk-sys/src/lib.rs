@@ -300,6 +300,21 @@ mod bindings {
 
 pub use bindings::*;
 
+/// `spdk/nvme.h` defines the corresponding C typedef.
+#[allow(non_camel_case_types)]
+pub type spdk_nvme_req_reset_sgl_cb =
+    Option<unsafe extern "C" fn(cb_arg: *mut core::ffi::c_void, offset: u32)>;
+
+/// `spdk/nvme.h` defines the corresponding C typedef.
+#[allow(non_camel_case_types)]
+pub type spdk_nvme_req_next_sge_cb = Option<
+    unsafe extern "C" fn(
+        cb_arg: *mut core::ffi::c_void,
+        address: *mut *mut core::ffi::c_void,
+        length: *mut u32,
+    ) -> core::ffi::c_int,
+>;
+
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
 
@@ -307,6 +322,21 @@ unsafe extern "C" {
     ///
     /// The caller must keep `dev` valid for the duration of the call.
     pub fn spdk_pci_device_is_removed(dev: *mut spdk_pci_device) -> bool;
+
+    /// # Safety
+    ///
+    /// The caller must meet the requirements `spdk/nvme.h` states for `spdk_nvme_ns_cmd_writev`.
+    pub fn spdk_nvme_ns_cmd_writev(
+        ns: *mut spdk_nvme_ns,
+        qpair: *mut spdk_nvme_qpair,
+        lba: u64,
+        lba_count: u32,
+        cb_fn: spdk_nvme_cmd_cb,
+        cb_arg: *mut core::ffi::c_void,
+        io_flags: u32,
+        reset_sgl_fn: spdk_nvme_req_reset_sgl_cb,
+        next_sge_fn: spdk_nvme_req_next_sge_cb,
+    ) -> core::ffi::c_int;
 }
 
 /// The native build this crate links: the SPDK and bundled DPDK versions

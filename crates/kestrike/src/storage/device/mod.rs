@@ -245,8 +245,8 @@ pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
 pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{
-    Admission, CommandTable, Failure, Operation, PollReport, QuiesceProgress, Quiesced, ReadDone,
-    Refusal, Rejected, Stale, TableError, TableReport, Terminal,
+    Admission, CommandTable, Failure, LIST_HOLDS, Operation, PollReport, QuiesceProgress, Quiesced,
+    ReadDone, Refusal, Rejected, Stale, TableError, TableReport, Terminal,
 };
 pub(crate) use table::{
     BorrowUntilDrop, check_geometry, check_reserve, reservation_slot_bytes, slot_of,

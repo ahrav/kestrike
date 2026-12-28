@@ -27,20 +27,23 @@
 use std::fmt;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::ops::Range;
+use std::ptr::NonNull;
 
 use super::super::contain;
 use super::super::ledger::{EngineBudget, EngineBudgetExceeded};
 use super::super::os::Platform;
 use super::arena::BufferArena;
-use super::config::PoolKind;
+use super::config::{IO_UNIT, PoolKind};
 pub use super::custody::Admission;
 use super::custody::{self, Ending, Phase, SLOT_BITS, Submitted};
 use super::disk::{
-    CommandToken, Completion, CompletionSink, Disk, QuiesceStatus, RefusalReason, SubmitRefusal,
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
+    SubmitRefusal,
 };
 use super::geometry::{DeviceGeometry, DeviceGeometryError, DeviceRange, ValidDeviceGeometry};
 use super::identify::AttachFacts;
-use super::pool::{Buffer, Held, Pools};
+use super::pool::{Buffer, Held, NicHold, Pools};
 use super::reservation::{ReservationCommand, ReservationLimits};
 use super::status::{Classification, DeviceStatus};
 
@@ -259,6 +262,17 @@ impl Shape {
     const PHASE_SHIFT: u32 = 40;
     const RESERVATION_BIT: u64 = 1 << 33;
     const TIMED_OUT_BIT: u64 = 1 << 34;
+    const HOLDS_SHIFT: u32 = 35;
+
+    #[inline(always)]
+    fn with_holds(self, holds: u8) -> Self {
+        Self(self.0 | u64::from(holds) << Self::HOLDS_SHIFT)
+    }
+
+    #[inline(always)]
+    fn holds(self) -> usize {
+        (self.0 >> Self::HOLDS_SHIFT) as usize & LIST_HOLDS
+    }
 
     #[inline(always)]
     fn new(op: Operation, len: u32, phase: Phase) -> Self {
@@ -551,6 +565,7 @@ struct Reservation<'t, 'a> {
     len: u32,
     buffer: Option<Buffer<'a>>,
     reservation: bool,
+    holds: u8,
 }
 
 impl<'a> Reservation<'_, 'a> {
@@ -571,7 +586,9 @@ impl<'a> Reservation<'_, 'a> {
             token: self.token,
             command: Some(Command {
                 buffer: buffer.into_storage(),
-                shape: Shape::new(self.op, self.len, phase).with_reservation(self.reservation),
+                shape: Shape::new(self.op, self.len, phase)
+                    .with_reservation(self.reservation)
+                    .with_holds(self.holds),
             }),
         };
         *self.admission = admission;
@@ -605,6 +622,12 @@ fn token_of(slot: u16, generation: u64) -> CommandToken {
 
 /// Records the stopped drain steps past one at a time, for one terminal, before it passes whole runs of that many.
 const RUN: usize = 8;
+
+pub const LIST_HOLDS: usize = 31;
+
+const HOLD_BYTES: usize = 16;
+
+const _: () = assert!(LIST_HOLDS == 0x1f);
 
 /// The count of whole runs of [`RUN`] records at the start of `records` that hold no command.
 /// Always inlined: the scan runs inside the drain's loop, which lets the compiler keep the loop's cursor and counts in registers across it.
@@ -901,6 +924,170 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         device: DeviceRange,
     ) -> Result<CommandToken, Rejected<'a>> {
         self.submit_command(Operation::Write, buffer, device, None)
+    }
+
+    pub fn submit_write_list(
+        &mut self,
+        buffer: Buffer<'a>,
+        head: u32,
+        holds: &mut Vec<NicHold<'a>>,
+        tail: Range<u32>,
+        device: DeviceRange,
+    ) -> Result<CommandToken, Rejected<'a>> {
+        if holds.is_empty() && tail.is_empty() && head == device.byte_len() {
+            return self.submit_write(buffer, device);
+        }
+        if let Err(refusal) = self.check_list(&buffer, head, holds, &tail, device) {
+            return Err(Rejected { buffer, refusal });
+        }
+        let full = self.free.len() as u32 + self.reservation_pending <= self.reservation_share;
+        let Some(slot) = self.free.pop().filter(|_| !full) else {
+            let refusal = Refusal::TableFull {
+                abandoned: self.abandoned,
+            };
+            return Err(Rejected { buffer, refusal });
+        };
+        let mut buffer = buffer;
+        let count = holds.len();
+        let identities = buffer.capacity() - count * HOLD_BYTES;
+        let (places, _) = buffer.bytes_mut()[identities..].as_chunks_mut::<HOLD_BYTES>();
+        for (hold, place) in holds.iter().zip(places) {
+            let (kind, index, incarnation) = hold.identity();
+            place[..8].copy_from_slice(&incarnation.to_le_bytes());
+            place[8..12].copy_from_slice(&index.to_le_bytes());
+            place[12..].copy_from_slice(&(kind.index() as u32).to_le_bytes());
+        }
+        let Ok(whole) = buffer.range(IO_UNIT as u32) else {
+            unreachable!("a pool buffer holds one unit")
+        };
+        let own = |at: u32, len: u32| {
+            let addr = NonNull::new(whole.addr().as_ptr().wrapping_add(at as usize));
+            let Some(addr) = addr else {
+                unreachable!("an offset inside a mapped buffer")
+            };
+            DmaRange::new(addr, whole.offset() + at as usize, len)
+        };
+        let mut pieces = [whole; LIST_HOLDS + 2];
+        let mut listed = 0;
+        let lent = holds.iter().map(NicHold::memory);
+        let head = (head > 0).then(|| own(0, head));
+        let tail = (!tail.is_empty()).then(|| own(tail.start, tail.end - tail.start));
+        for piece in head.into_iter().chain(lent).chain(tail) {
+            pieces[listed] = piece;
+            listed += 1;
+        }
+        let record = &mut self.records[usize::from(slot)];
+        let token = custody::next_token(record.token.raw())
+            .map(CommandToken::from_raw)
+            .unwrap_or_else(|| unreachable!("a free slot has not issued the maximum generation"));
+        let reservation = Reservation {
+            record,
+            admission: &mut self.admission,
+            token,
+            op: Operation::Write,
+            len: device.byte_len(),
+            buffer: Some(buffer),
+            reservation: false,
+            holds: count as u8,
+        };
+        let kept = ManuallyDrop::new(std::mem::take(holds));
+        // SAFETY: The reservation owns `buffer`, and `next_token` gives the free slot a fresh generation. Each `NicHold` keeps its buffer off the free stack and its handle's mutable view closed until the table returns the reference at the command's terminal event or a proven stop. `check_list` verifies that each piece's buffer offset and length are multiples of `IO_UNIT` and that the lengths sum to `device.byte_len()`.
+        let result = unsafe {
+            self.disk
+                .submit_write_list(token, device, &pieces[..listed])
+        };
+        let mut kept = ManuallyDrop::into_inner(kept);
+        match result {
+            Ok(()) => {
+                reservation.accept();
+                kept.drain(..).for_each(|hold| _ = hold.into_raw());
+                *holds = kept;
+                self.admission = custody::relayed(self.admission, self.reported_loss());
+                Ok(token)
+            }
+            Err(refusal) => {
+                *holds = kept;
+                let buffer = reservation.refuse(refusal.reason == RefusalReason::DeviceGone);
+                self.release(slot);
+                Err(Rejected {
+                    buffer,
+                    refusal: Refusal::Device(refusal),
+                })
+            }
+        }
+    }
+
+    fn check_list(
+        &self,
+        buffer: &Buffer<'a>,
+        head: u32,
+        holds: &[NicHold<'a>],
+        tail: &Range<u32>,
+        device: DeviceRange,
+    ) -> Result<(), Refusal> {
+        if buffer.kind() == PoolKind::Reservation {
+            return Err(Refusal::ReservationBuffer);
+        }
+        let unit = IO_UNIT as u32;
+        let Ok(probe) = DeviceRange::new(device.start(), unit) else {
+            return Err(Refusal::Unaligned);
+        };
+        self.check(buffer, probe)?;
+        if device.end() > self.geometry.capacity() {
+            return Err(Refusal::OutOfCapacity);
+        }
+        if device.byte_len() > self.geometry.max_transfer() || holds.len() > LIST_HOLDS {
+            return Err(Refusal::TooLong);
+        }
+        let own = (buffer.capacity() - holds.len() * HOLD_BYTES) as u64;
+        if u64::from(head) > own || u64::from(tail.end) > own {
+            return Err(Refusal::SpanTooLong);
+        }
+        if holds.iter().any(|hold| !hold.belongs_to(self.pools)) {
+            return Err(Refusal::ForeignArena);
+        }
+        let whole = |offset: u32, len: u32| offset.is_multiple_of(unit) && len.is_multiple_of(unit);
+        let behind = tail.is_empty() || tail.start >= head;
+        let sum = holds.iter().try_fold(u64::from(head), |sum, hold| {
+            let (offset, len) = hold.span();
+            (whole(offset, len) && len > 0).then(|| sum + u64::from(len))
+        });
+        let sum = sum.map(|sum| sum + u64::from(tail.end.saturating_sub(tail.start)));
+        if !behind
+            || !whole(head, tail.start)
+            || !whole(tail.end, 0)
+            || !device.byte_len().is_multiple_of(self.geometry.block_size())
+            || sum != Some(u64::from(device.byte_len()))
+        {
+            return Err(Refusal::Unaligned);
+        }
+        Ok(())
+    }
+
+    fn return_list(pools: &Pools, buffer: &Buffer<'a>, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let bytes = buffer.bytes();
+        let (places, _) = bytes[bytes.len() - count * HOLD_BYTES..].as_chunks::<HOLD_BYTES>();
+        for place in places {
+            let (words, _) = place.as_chunks::<4>();
+            let &[low, high, index, kind] = words else {
+                unreachable!("an identity is four words")
+            };
+            let incarnation =
+                u64::from(u32::from_le_bytes(low)) | u64::from(u32::from_le_bytes(high)) << 32;
+            let Some(&kind) = PoolKind::ALL.get(u32::from_le_bytes(kind) as usize) else {
+                unreachable!("the submit wrote a pool kind's number")
+            };
+            // SAFETY: The submit that accepted this command wrote these identities into the buffer's tail and took over each reference once, on these pools. The buffer stayed in the command's record from that submit until this call, and the record is empty now, so this call is the only return of each reference.
+            let returned =
+                unsafe { pools.nic_return(kind, u32::from_le_bytes(index), incarnation) };
+            debug_assert!(
+                returned,
+                "a list's reference is live until its command ends"
+            );
+        }
     }
 
     /// Submits using a table-owned reservation buffer. One submission per ordinal has quota independent of data. Report interests become eligible at their not-before ordinal.
@@ -1206,6 +1393,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             len,
             buffer: Some(buffer),
             reservation,
+            holds: 0,
         };
         // SAFETY: the buffer moved into the reservation, so every reference to its bytes ended, and it leaves only as a refused buffer, or as storage custody that only the record's terminal event or a proven stop revives.
         // The table borrows the arena for `'a`, so the backing stays mapped. Data memory has the device range's length; reservation memory has the command's validated payload length and fits the checked Reservation buffer.
@@ -1284,7 +1472,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let Some(command) = self.pending_command(token) else {
             return Err(Stale);
         };
-        if !custody::cancels(admission, command.shape.phase()) {
+        if !custody::cancels(admission, command.shape.phase()) || command.shape.holds() > 0 {
             return Err(Stale);
         }
         command.shape = command.shape.with_phase(Phase::Detached);
@@ -1472,6 +1660,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             return true;
         }
         let buffer = command.buffer.into_buffer(self.pools);
+        Self::return_list(self.pools, &buffer, command.shape.holds());
         match (status.classify(len), op) {
             (Classification::Success, Operation::Read) => out.push(Terminal::Read {
                 token,
@@ -1594,11 +1783,9 @@ impl<'a, D: Disk> CommandTable<'a, D> {
                     status: None,
                 })
             } else {
-                place.write(Terminal::Quiesced {
-                    token,
-                    op,
-                    buffer: buffer.into_buffer(pools),
-                })
+                let buffer = buffer.into_buffer(pools);
+                Self::return_list(pools, &buffer, shape.holds());
+                place.write(Terminal::Quiesced { token, op, buffer })
             };
         }
         self.drain += unscanned - ahead.len();

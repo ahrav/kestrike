@@ -554,6 +554,8 @@ struct Command {
     /// A gray delay the command still serves; its execution ends it.
     delay: Option<Delay>,
     awaits_cover: Option<u64>,
+    /// `gathered` owns the write-list bytes in piece order and keeps `memory` valid while the command is pending.
+    gathered: Option<Box<[u8]>>,
 }
 
 /// A pending command's progress.
@@ -1463,6 +1465,7 @@ impl Core {
             ordinal: self.ordinals,
             delay: None,
             awaits_cover: None,
+            gathered: None,
         });
         self.capture(Captured::Submitted {
             token,
@@ -2089,6 +2092,37 @@ unsafe impl Disk for SimDisk {
         self.0
             .borrow_mut()
             .submit(Operation::Write, token, device, memory)
+    }
+
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        let mut core = self.0.borrow_mut();
+        let (Mode::Direct, Some(first)) = (core.config.mode, pieces.first()) else {
+            return Err(SubmitRefusal {
+                reason: RefusalReason::Unsupported,
+                code: None,
+            });
+        };
+        let mut gathered = Vec::new();
+        for piece in pieces {
+            // SAFETY: The caller keeps each piece mapped and its bytes unchanged while the command is outstanding, and this copy only reads them.
+            let bytes =
+                unsafe { slice::from_raw_parts(piece.addr().as_ptr(), piece.byte_len() as usize) };
+            gathered.extend_from_slice(bytes);
+        }
+        let gathered = gathered.into_boxed_slice();
+        let len = u32::try_from(gathered.len()).unwrap_or(u32::MAX);
+        let addr = std::ptr::NonNull::from(&gathered[..]).cast();
+        let memory = DmaRange::new(addr, first.offset(), len);
+        core.submit(Operation::Write, token, device, memory)?;
+        if let Some(command) = core.pending.last_mut() {
+            command.gathered = Some(gathered);
+        }
+        Ok(())
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {

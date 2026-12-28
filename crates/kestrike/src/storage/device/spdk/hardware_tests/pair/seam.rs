@@ -295,6 +295,25 @@ unsafe impl<N: Native> Native for Seam<N> {
         unsafe { N::write(ns, qpair, payload, lba, count, callback, arg) }
     }
 
+    unsafe fn writev(
+        ns: *mut sys::spdk_nvme_ns,
+        qpair: *mut sys::spdk_nvme_qpair,
+        lba: u64,
+        count: u32,
+        callback: sys::spdk_nvme_cmd_cb,
+        arg: *mut c_void,
+        list: (
+            sys::spdk_nvme_req_reset_sgl_cb,
+            sys::spdk_nvme_req_next_sge_cb,
+        ),
+    ) -> i32 {
+        if !admitted(|counts| &mut counts.write) {
+            return BARRED;
+        }
+        // SAFETY: The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+        unsafe { N::writev(ns, qpair, lba, count, callback, arg, list) }
+    }
+
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
         passed();
         // SAFETY: the caller's contract.
