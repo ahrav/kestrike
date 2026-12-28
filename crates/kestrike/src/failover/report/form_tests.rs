@@ -528,6 +528,7 @@ fn a_full_schema_11_report_is_max_len_bytes_and_accepts_to_its_entries() {
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
+const TENTH: &str = include_str!("../fixtures/report-schema-10-cases.json");
 
 fn added(stated: &serde_json::Value, read: &serde_json::Value, path: &str, out: &mut Vec<String>) {
     use serde_json::Value;
@@ -588,4 +589,41 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
         );
         assert_eq!(absent, added_since_schema_9, "{name}");
     }
+}
+
+#[test]
+fn the_schema_10_writer_s_sealed_reports_read_as_that_writer_stated_them() {
+    let cases: serde_json::Value = serde_json::from_str(TENTH).unwrap();
+    let blocks = ".entries[0].retention.disputed_blocks";
+    let units = ".entries[0].retention.disputed_units";
+    let frames = ".other_version_frames";
+    let rows = [
+        ("owner-serving", &[blocks, units, frames][..]),
+        ("replacement-restarting", &[frames][..]),
+        ("standby-unavailable", &[frames][..]),
+    ];
+    assert_eq!(cases.as_object().unwrap().len(), rows.len());
+    for (name, added_since_schema_10) in rows {
+        let case = &cases[name];
+        let bytes = super::tests::unhex(case["bytes"].as_str().unwrap());
+        let report = Reader::default().accept(&bytes, key).unwrap();
+        assert_eq!(report.schema, 10, "{name}");
+        let mut absent = Vec::new();
+        added(
+            &case["report"],
+            &super::tests::view(&report),
+            "",
+            &mut absent,
+        );
+        assert_eq!(absent, added_since_schema_10, "{name}");
+    }
+    let carried = &cases["owner-serving"]["report"]["entries"][0];
+    assert_eq!(
+        (
+            &carried["ended_exit"]["status"],
+            &carried["retention"]["expired"]
+        ),
+        (&"restarting-planned".into(), &1.into()),
+        "the writer stated an ended exit and a known expired count"
+    );
 }
