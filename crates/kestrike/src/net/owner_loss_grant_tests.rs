@@ -1020,7 +1020,7 @@ fn a_send_round_reads_the_loss_at_each_transport_attempt_and_sends_only_its_refu
             failed: 0,
         },
     );
-    for frames in [9, 16, 17] {
+    for frames in [9, 16, 17, 24, 32, 33] {
         let batch = vec![on(Data); frames];
         judge(
             &format!("control a batch of {frames} frames leaves in one call"),

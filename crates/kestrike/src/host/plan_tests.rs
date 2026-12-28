@@ -223,6 +223,18 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(layout.check_created_on(1 << 18), Ok(()));
 }
 
+#[test]
+fn each_kind_s_plan_sends_a_batch_that_a_sized_round_of_the_sender_holds() {
+    for kind in [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd] {
+        let plan = planned_on(&configured(), kind).expect("the lab configuration plans");
+        assert!(
+            plan.owner.batch as usize <= crate::net::WIDE_ROUND,
+            "{kind:?} plans a batch of {} frames",
+            plan.owner.batch
+        );
+    }
+}
+
 /// A plan of 1,984 keys reserves one visible index entry for each of the storage volume's 2,048 object slots.
 #[test]
 fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_of_that_limit() {

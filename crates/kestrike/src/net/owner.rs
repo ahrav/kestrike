@@ -6337,6 +6337,7 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                 Some(0) => return consumed,
                 Some(left) if left <= SMALL_ROUND => self.round::<SMALL_ROUND>(frames),
                 Some(left) if left <= BATCH_ROUND => self.round::<BATCH_ROUND>(frames),
+                Some(left) if left <= WIDE_ROUND => self.round::<WIDE_ROUND>(frames),
                 _ => self.round::<SEND_ROUND>(frames),
             };
             if let Some(settled) = self.denied.take() {
@@ -6811,6 +6812,9 @@ const SMALL_ROUND: usize = 8;
 
 /// For a `size_hint` upper bound in `SMALL_ROUND + 1..=BATCH_ROUND`, the round fills one quarter as many array slots as a `SEND_ROUND` round.
 const BATCH_ROUND: usize = 16;
+
+/// For a `size_hint` upper bound in `BATCH_ROUND + 1..=WIDE_ROUND`, the round fills one half as many array slots as a `SEND_ROUND` round.
+pub(crate) const WIDE_ROUND: usize = 32;
 
 /// `EMPTY` fills a round's unused `Outgoing` slots.
 const EMPTY: Outgoing<'static, 'static> = Outgoing {
