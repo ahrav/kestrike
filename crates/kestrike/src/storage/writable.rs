@@ -102,7 +102,7 @@ use super::allocation::{AllocationId, ExtentReservation};
 use super::attempt::{AttemptRecord, CacheVersion, FillAttempt, FillHold, depart_word};
 use super::budget::{BudgetExhausted, BudgetShort, WorkBudget, WorkKind};
 use super::builder::{Builder, PromiseError};
-use super::device::{Buffer, Disk, IO_UNIT, RefusalReason, SubmitRefusal};
+use super::device::{Buffer, Disk, IO_UNIT, NicHold, RefusalReason, SubmitRefusal};
 use super::extent::ExtentLocator;
 use super::fill::{self, FillSerial, Record};
 use super::layout::{AllocationLayout, LayoutError, ObjectGeometry, object_geometry};
@@ -918,6 +918,60 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         budget: &mut WorkBudget,
     ) -> Result<usize, ReceiveError> {
         self.receive_piece(volume, input, Some(checksum), budget)
+    }
+
+    /// Each lending fragment contains the payload bytes of one record chunk. `lends` returns the first fragment's length.
+    /// It returns `None` for an empty payload, for an object of several extents, and on a volume whose write command is shorter than two chunks or ends inside a chunk. [`lend`](Self::lend) refuses each fragment of such a fill.
+    pub fn lends<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<usize> {
+        let layout = &self.extent.layout;
+        let (segment, chunk) = (volume.segment_len(), layout.chunk_len() as usize);
+        let lends = self.object.geometry.extents() == 1
+            && segment >= 2 * chunk
+            && segment.is_multiple_of(chunk);
+        let first = layout.chunk(0).filter(|_| lends)?;
+        Some((first.end - first.start) as usize)
+    }
+
+    /// `lend` takes the payload's next lending fragment from `piece`, a device reference to the fragment's bytes. The caller verified that the crc32c of those bytes is `checksum`, as [`receive_verified`](Self::receive_verified) requires of its input.
+    /// The record stores the checksums that [`receive`](Self::receive) stores for the same bytes.
+    ///
+    /// # Errors
+    ///
+    /// `lend` returns `LengthExceeded` unless the fill qualifies under [`lends`](Self::lends), the next payload byte starts a chunk, and `piece` contains exactly that chunk's payload length. Other errors follow [`receive`](Self::receive). On any error, the caller retains `piece` and the fill consumes zero bytes.
+    ///
+    /// # Panics
+    ///
+    /// As [`receive_verified`](Self::receive_verified).
+    pub fn lend<D: Disk>(
+        &mut self,
+        volume: &mut Volume<'s, 'a, P, D>,
+        piece: NicHold<'a>,
+        checksum: u32,
+        budget: &mut WorkBudget,
+    ) -> Result<(), (NicHold<'a>, ReceiveError)> {
+        let len = piece.bytes().len();
+        if self.next_fragment(volume) != Some(len) {
+            return Err((piece, ReceiveError::LengthExceeded));
+        }
+        match self.receive_piece(volume, piece.bytes(), Some(checksum), budget) {
+            Ok(taken) => {
+                assert_eq!(taken, len, "a fragment of the cut lies in one segment");
+                Ok(())
+            }
+            Err(refusal) => Err((piece, refusal)),
+        }
+    }
+
+    fn next_fragment<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> Option<usize> {
+        self.lends(volume)?;
+        let layout = &self.extent.layout;
+        let at = layout.header_bytes() as u64 + self.received;
+        let index = match self.received {
+            0 => 0,
+            _ => at / u64::from(layout.chunk_len()) - layout.first_window(),
+        };
+        let chunk = layout.chunk(u32::try_from(index).ok()?)?;
+        (chunk.start == self.received).then_some((chunk.end - chunk.start) as usize)
     }
 
     /// [`receive`](Self::receive), with the crc32c of `input` when the caller verified one.

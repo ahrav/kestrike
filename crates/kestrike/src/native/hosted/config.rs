@@ -516,7 +516,7 @@ impl Config {
         }
         // The native code states each packet buffer's room to the device and refuses a stride behind the reservation by two predicates of its own: the pool's construction a room it cannot state, and the port's start a receive room that holds no frame of its MTU. The same two, ahead of the stages.
         for kind in [PoolKind::PacketReceive, PoolKind::PacketHeader] {
-            let room = mbuf_room(arena.pool(kind).buffer_len as usize);
+            let room = mbuf_room(kind, arena.pool(kind).buffer_len as usize);
             let framed = |room| kind != PoolKind::PacketReceive || holds_frame(room);
             if !room.is_some_and(framed) {
                 return Err(ConfigError::PacketRoom(kind));

@@ -588,8 +588,9 @@ impl<'a, P: Port> Burst<'a, P> {
         let [header, payload, receive] = pools;
         let roles = [header.role(), payload.role(), receive.role()]
             == [Role::Header, Role::Payload, Role::Receive];
+        let (kind, stride) = header.served();
         let layout = if roles {
-            PacketLayout::of(header.served().1)
+            PacketLayout::of(stride, PacketLayout::private(kind))
         } else {
             None
         };

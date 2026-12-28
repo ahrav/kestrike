@@ -1756,6 +1756,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 work: config.lookup_work,
                 fragments,
                 write_cap,
+                lends: config.put.lends(receive.data_cap(), shape.chunk_len),
             };
             let put = PutCore::new(config.put, &limits, resend_key, &requests, &mut staged)?;
             Ok((sessions, requests, serve, put))
@@ -2458,6 +2459,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             &mut self.requests,
             &mut self.serve,
             &mut self.volume,
+            self.receive,
             self.coverage.as_ref(),
             now_us,
         );

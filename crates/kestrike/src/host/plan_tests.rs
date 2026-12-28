@@ -232,6 +232,13 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     assert_eq!(plan.index.fills(), [4], "a fill record for each PUT");
     let staged = (dataplane.receive - dataplane.reserve, put.puts * put.window);
     assert_eq!(staged, (424, 64), "the data buffers and the PUT windows");
+    // The owner's fills take a PUT's fragments as device references where the data buffers hold 32 packets for
+    // each PUT of the cap, 128 here, and the record's chunk is a fragment's 8,192 bytes.
+    assert!(
+        put.lends(424, 8192),
+        "the data buffers hold each PUT's packets"
+    );
+    assert!(put.lends(128, 8192) && !put.lends(127, 8192) && !put.lends(424, 4096));
     let writes = arena.pool(PoolKind::ReceiveWrite).count;
     assert_eq!(writes, 8, "a buffer for each fill record and one more");
     let chained = (1 + crate::net::MAX_PAYLOAD_SLICES) * dataplane.batch;

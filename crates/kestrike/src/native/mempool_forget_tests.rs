@@ -25,7 +25,8 @@ fn mocked_receive<'a>(
 ) -> (PacketMempool<'a>, &'static OpsState) {
     let pool = view.served();
     let (span, spec) = pool.span();
-    let layout = PacketLayout::of(spec.buffer_len as usize).unwrap();
+    let layout =
+        PacketLayout::of(spec.buffer_len as usize, PacketLayout::private(RECEIVE)).unwrap();
     assert!(pool.claim_served(), "no other pool serves the kind");
     // SAFETY: the tests read the state's pool address and counts and make no buffer handle through it.
     let state: &'static OpsState = Box::leak(Box::new(unsafe {

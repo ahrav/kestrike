@@ -1141,6 +1141,27 @@ impl<'a> Buffer<'a> {
     }
 }
 
+impl Pool {
+    /// A range returned by [`Pool::source`] grants holds tied to the `&self` borrow. The method returns `None` if [`Buffer::source`] returns `None` or `buffer` belongs to another pool.
+    #[inline]
+    pub(crate) fn source<'s, 'a>(
+        &'a self,
+        buffer: &'s Buffer<'_>,
+        range: Range<usize>,
+    ) -> Option<SourceRange<'s, 'a>> {
+        let SourceRange {
+            index, offset, len, ..
+        } = buffer.source(range).filter(|range| range.is_of(self))?;
+        Some(SourceRange {
+            pool: self,
+            index,
+            offset,
+            len,
+            handle: PhantomData,
+        })
+    }
+}
+
 impl<'a> RxPosted<'a> {
     /// Relinquishes the handle while the buffer stays posted, for a device
     /// that identifies buffers by index; [`Pool::posting`] rebuilds it once

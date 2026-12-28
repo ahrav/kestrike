@@ -782,6 +782,10 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.upload.outcome(&self.requests, id)
     }
 
+    pub fn put_first(&self, id: RequestId) -> Option<u32> {
+        self.upload.first(&self.requests, id)
+    }
+
     /// Upload `id`'s fill serial, cumulative receipt base and grant.
     #[cfg(test)]
     pub(super) fn put_receipt(&self, id: RequestId) -> Option<(u64, u32, u32)> {

@@ -41,7 +41,8 @@
 
 use super::geometry::FRAGMENT_LEN;
 use super::packet::{PacketLease, PacketPool};
-use crate::storage::SourceRange;
+use crate::storage::device::RECEIVE_DATA;
+use crate::storage::{IO_UNIT, SourceRange};
 
 /// The most payload pieces one datagram carries after its header.
 pub const MAX_PAYLOAD_SLICES: usize = 2;
@@ -64,6 +65,11 @@ const _: () = assert!(MAX_PACKED_GETS >= 2 && MAX_PACKED_GETS * HEADER_LEN <= MA
 
 /// Bytes of the Ethernet, IPv4 and UDP headers in front of every datagram.
 pub const FRAME_OVERHEAD: usize = 14 + 20 + 8;
+
+// A BODY STARTS ON A UNIT: a frame the card lays at the start of a receive buffer's data room takes its Ethernet, IPv4
+// and UDP headers and its frame header ahead of its body, so the body starts one I/O unit into the buffer, where a
+// drive's command can take it in place.
+const _: () = assert!(RECEIVE_DATA + FRAME_OVERHEAD + HEADER_LEN == IO_UNIT);
 
 /// A configured peer, by its index in the endpoint's fixed peer list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

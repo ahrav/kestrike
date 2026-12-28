@@ -192,7 +192,7 @@ pub use identify::{
     ReadShare, TransferLimits, VolatileWriteCache,
 };
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
-pub use packet::{PRIVATE, PacketLayout};
+pub use packet::{PRIVATE, PacketLayout, RECEIVE_DATA, RECEIVE_PRIVATE};
 pub(crate) use pool::Pool;
 pub(crate) use pool::PoolAnchor;
 #[cfg(test)]

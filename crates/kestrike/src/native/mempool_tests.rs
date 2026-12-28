@@ -2,6 +2,7 @@
 
 use std::ffi::c_void;
 
+use super::ena_tests::NativePool;
 use super::env::Environment;
 use super::mempool::{
     Check, MempoolError, OpsState, PacketMempool, Role, Token, check_object, entries, mbuf_room,
@@ -9,8 +10,8 @@ use super::mempool::{
 };
 use super::mock::{self, COUNT, MockPool};
 use super::registration_tests::ready;
-use crate::net::{PacketPool, PacketPoolError};
-use crate::storage::device::{PRIVATE, object_overhead};
+use crate::net::{FRAME_OVERHEAD, HEADER_LEN, MAX_DATAGRAM, PacketPool, PacketPoolError};
+use crate::storage::device::{PRIVATE, RECEIVE_PRIVATE, object_overhead};
 use crate::storage::{EngineBudget, PacketLayout, PoolKind};
 
 const RECEIVE: PoolKind = PoolKind::PacketReceive;
@@ -42,7 +43,7 @@ fn header_object(
     arena: &crate::storage::BufferArena<crate::storage::test_platform::TestPlatform>,
     index: u32,
 ) -> *mut c_void {
-    let layout = crate::storage::PacketLayout::of(4096).unwrap();
+    let layout = crate::storage::PacketLayout::of(4096, PRIVATE).unwrap();
     let base =
         arena.backing().base().as_ptr().addr() + arena.config().start(HEADER) + layout.mbuf_offset;
     mock::object(base, 4096, index).cast()
@@ -750,25 +751,31 @@ fn a_payload_token_tagged_as_another_kind_is_disarmed_and_returns_no_reference()
     }
 }
 
-/// The room an mbuf states for a packet buffer, at the predicate the native pool's construction and the hosted configuration both read. The upper bound is the `u16` an mbuf holds its room in: the stride whose data room with the native headroom is that number is taken, and one byte more is refused. The lower bound is a packet layout: the least stride with a byte of data room is taken, and one byte less is refused. Strides of 16, 32 and 64 KiB are taken with the room their layout gives, and 128 KiB is refused.
+/// The room an mbuf states for a packet buffer of each packet kind, at the predicate the native pool's construction and the hosted configuration both read. The upper bound is the `u16` an mbuf holds its room in: the stride whose data room with the native headroom is that number is taken, and one byte more is refused. The lower bound is a packet layout: the least stride with a byte of data room is taken, and one byte less is refused. Strides of 16, 32 and 64 KiB are taken with the room their layout gives, and 128 KiB is refused.
 #[test]
 fn a_packet_buffer_s_room_is_stated_between_a_layout_and_the_mbuf_s_bound() {
     let headroom = spdk_sys::RTE_PKTMBUF_HEADROOM as usize;
     let (header, trailer) = object_overhead();
-    let fixed = header + trailer + size_of::<spdk_sys::rte_mbuf>() + PRIVATE;
-    let largest = fixed + usize::from(u16::MAX);
-    assert_eq!(mbuf_room(largest), Some(u16::MAX));
-    assert_eq!(mbuf_room(largest + 1), None, "one byte past an mbuf's room");
-    let least = fixed + headroom + 1;
-    assert_eq!(mbuf_room(least), Some(headroom as u16 + 1));
-    assert_eq!(mbuf_room(least - 1), None, "no byte of data room");
-    for stride in [16 << 10, 32 << 10, 64 << 10] {
-        let layout = PacketLayout::of(stride).expect("a packet layout");
-        let room = u16::try_from(layout.data_room + headroom).ok();
-        assert!(room.is_some(), "{stride}");
-        assert_eq!(mbuf_room(stride), room, "{stride}");
+    for (kind, private) in [(HEADER, PRIVATE), (RECEIVE, RECEIVE_PRIVATE)] {
+        let fixed = header + trailer + size_of::<spdk_sys::rte_mbuf>() + private;
+        let largest = fixed + usize::from(u16::MAX);
+        assert_eq!(mbuf_room(kind, largest), Some(u16::MAX));
+        assert_eq!(
+            mbuf_room(kind, largest + 1),
+            None,
+            "one byte past an mbuf's room"
+        );
+        let least = fixed + headroom + 1;
+        assert_eq!(mbuf_room(kind, least), Some(headroom as u16 + 1));
+        assert_eq!(mbuf_room(kind, least - 1), None, "no byte of data room");
+        for stride in [16 << 10, 32 << 10, 64 << 10] {
+            let layout = PacketLayout::of(stride, private).expect("a packet layout");
+            let room = u16::try_from(layout.data_room + headroom).ok();
+            assert!(room.is_some(), "{stride}");
+            assert_eq!(mbuf_room(kind, stride), room, "{stride}");
+        }
+        assert_eq!(mbuf_room(kind, 128 << 10), None);
     }
-    assert_eq!(mbuf_room(128 << 10), None);
 }
 
 /// The native pool's own conversion, at its construction with the native library's object sizes, over arenas whose packet buffers have strides of 16, 32, 64 and 128 KiB. A budget of nothing stops each construction at its charge, the step behind the conversion and ahead of any native call: the three strides the conversion takes end at the budget's refusal, for the header pool and for the receive pool, and 128 KiB ends at the conversion's own refusal, `Kind`. The predicate the hosted configuration reads agrees at each stride.
@@ -780,7 +787,13 @@ fn a_packet_buffer_s_room_is_stated_between_a_layout_and_the_mbuf_s_bound() {
 fn the_pool_s_construction_takes_strides_of_16_to_64_kib_and_refuses_128_at_its_conversion() {
     for (kib, taken) in [(16u32, true), (32, true), (64, true), (128, false)] {
         let stride = kib << 10;
-        assert_eq!(mbuf_room(stride as usize).is_some(), taken, "{kib} KiB");
+        for kind in [HEADER, RECEIVE] {
+            assert_eq!(
+                mbuf_room(kind, stride as usize).is_some(),
+                taken,
+                "{kib} KiB"
+            );
+        }
         let arena: &'static _ = Box::leak(Box::new(mock::strided_arena([2; 3], [stride; 2])));
         let env = Environment::detached();
         let mut registration = ready(&env, arena);
@@ -807,4 +820,72 @@ fn the_pool_s_construction_takes_strides_of_16_to_64_kib_and_refuses_128_at_its_
         }
         registration.device_stopped(lease.stopped()).unwrap();
     }
+}
+
+/// The receive pool's layout through DPDK's own packet-pool and mbuf initialization, the two calls the pool's construction makes, over one 16 KiB buffer whose object lies 64 bytes in. A private area of 3,542 bytes puts the mbuf's buffer 64 + 128 + 3,542 = 3,734 bytes into the stride and the address the card receives at, behind the 128-byte headroom, at 3,862. A frame's body lies behind 42 bytes of Ethernet, IPv4 and UDP headers and the 192-byte frame header, so it starts at byte 4,096, one I/O unit into the buffer. The mbuf states a room of 16,384 - 3,734 = 12,650 bytes, of which the 12,522 behind the headroom hold a frame of the port's MTU, 9,015 bytes, and the longest datagram. [`PacketLayout::of`] gives the same offsets, and a transmit header buffer of 4,096 bytes keeps its data 64 + 128 + 16 + 128 = 336 bytes in. A private area laid 16 bytes long, the transmit pools' length, leaves the body at byte 570 and fails here.
+#[cfg_attr(miri, ignore = "the native initialization is foreign code")]
+#[test]
+fn the_native_initialization_lays_a_received_frame_s_body_one_unit_into_its_buffer() {
+    const STRIDE: usize = 16384;
+    /// The I/O address the registration gives the buffer's first byte.
+    const IOVA: u64 = 0x4000_0000;
+    let memory = std::alloc::Layout::from_size_align(STRIDE, 4096).unwrap();
+    // SAFETY: the layout has a positive size.
+    let buffer = unsafe { std::alloc::alloc_zeroed(memory) };
+    assert!(!buffer.is_null());
+    // SAFETY: all zeroes is a valid empty pool and private header.
+    let mut native: Box<NativePool> = Box::new(unsafe { std::mem::zeroed() });
+    native.pool.elt_size = (STRIDE - 64) as u32;
+    native.pool.header_size = 64;
+    native.pool.private_data_size = size_of::<spdk_sys::rte_pktmbuf_pool_private>() as u32;
+    let mp = &raw mut native.pool;
+    let mut shape = spdk_sys::rte_pktmbuf_pool_private {
+        mbuf_data_room_size: mbuf_room(RECEIVE, STRIDE).expect("a room an mbuf states"),
+        mbuf_priv_size: RECEIVE_PRIVATE as u16,
+        flags: 0,
+    };
+    // SAFETY: the pool has no cache, so its private header follows the structure, where `native.private` lies; the object lies 64 bytes into the buffer behind its object header, whose I/O address is the object's, as population writes it; the initialization writes the mbuf and its private area, 3,670 bytes inside the buffer.
+    let mbuf = unsafe {
+        spdk_sys::rte_pktmbuf_pool_init(mp, (&raw mut shape).cast());
+        let object = buffer.add(64);
+        let header = object.cast::<spdk_sys::rte_mempool_objhdr>().sub(1);
+        (*header).iova = IOVA + 64;
+        spdk_sys::rte_pktmbuf_init(mp, std::ptr::null_mut(), object.cast(), 0);
+        &*object.cast::<spdk_sys::rte_mbuf>()
+    };
+    assert_eq!(native.private.mbuf_priv_size, 3542);
+    assert_eq!(mbuf.priv_size, 3542);
+    assert_eq!(mbuf.buf_addr.addr() - buffer.addr(), 3734);
+    // SAFETY: the mbuf is initialized.
+    let (headroom, room, receives_at) = unsafe {
+        (
+            mbuf.__bindgen_anon_1.__bindgen_anon_1.data_off,
+            mbuf.__bindgen_anon_2.__bindgen_anon_1.buf_len,
+            spdk_sys::spdk_sys_rte_mbuf_data_iova_default(mbuf),
+        )
+    };
+    assert_eq!((headroom, room), (128, 12650));
+    assert_eq!(receives_at - IOVA, 3862, "where the card lays a frame");
+    let body = (receives_at - IOVA) as usize + FRAME_OVERHEAD + HEADER_LEN;
+    assert_eq!(body, 4096, "a body starts one I/O unit into its buffer");
+    assert!(super::ena::holds_frame(room), "a frame of the port's MTU");
+    assert_eq!(
+        PacketLayout::of(STRIDE, RECEIVE_PRIVATE),
+        Some(PacketLayout {
+            mbuf_offset: 64,
+            data_offset: 3862,
+            data_room: 12522,
+        })
+    );
+    assert!(usize::from(room - headroom) >= FRAME_OVERHEAD + MAX_DATAGRAM);
+    assert_eq!(
+        PacketLayout::of(4096, PRIVATE),
+        Some(PacketLayout {
+            mbuf_offset: 64,
+            data_offset: 336,
+            data_room: 3760,
+        })
+    );
+    // SAFETY: `buffer` came from `alloc_zeroed` with this layout, and the mbuf reference into it is no longer used.
+    unsafe { std::alloc::dealloc(buffer, memory) };
 }

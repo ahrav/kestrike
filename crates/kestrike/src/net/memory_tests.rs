@@ -194,7 +194,8 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
         Some(EndpointConfigError::Receive(PacketPoolError::Reserve))
     );
     let short_room = packet_config(6, 8192);
-    let room = PacketLayout::of(8192).unwrap().data_room;
+    let private = PacketLayout::private(PoolKind::PacketReceive);
+    let room = PacketLayout::of(8192, private).unwrap().data_room;
     assert!(room < FRAME_OVERHEAD + MAX_DATAGRAM);
     assert_eq!(
         config().validate::<u64>(&short_room).err(),
@@ -223,7 +224,8 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
 /// A 16 KiB receive stride holds the pinned native object header, packet header, headroom and one whole frame, and every populated data room lies inside its own buffer and its own backing page.
 #[test]
 fn the_receive_stride_holds_a_frame_inside_one_page() {
-    let layout = PacketLayout::of(16384).expect("a layout");
+    let private = PacketLayout::private(PoolKind::PacketReceive);
+    let layout = PacketLayout::of(16384, private).expect("a layout");
     assert!(
         layout.data_room >= FRAME_OVERHEAD + MAX_DATAGRAM,
         "{layout:?}"
@@ -1323,7 +1325,7 @@ fn a_two_buffer_datagram_holds_and_releases_each_buffer_on_its_own() {
 #[test]
 fn the_in_memory_link_keeps_the_seam_contract() {
     let pool = super::packet::test_pool_with(4, 2, 4096).unwrap();
-    let room = pool.layout().data_room;
+    let room = pool.layout().data_room - FRAME_OVERHEAD;
     let long = vec![0x5A; room];
     let (mut near, mut far) = link(3, room + 16);
     let mut header = *b"head";

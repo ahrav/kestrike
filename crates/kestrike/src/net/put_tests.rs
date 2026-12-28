@@ -202,6 +202,19 @@ pub(super) fn scene_with(config: OwnerConfig, put: &[u32], body: impl FnOnce(Sce
     scene_over(storage(8), config, put, body);
 }
 
+thread_local! {
+    static ROOMY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The owner's receive pool holds `8 + 32 * config.put.puts` packets.
+pub(super) fn scene_roomy(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
+    ROOMY.set(true);
+    scene_with(config, put, |scene| {
+        ROOMY.set(false);
+        body(scene);
+    });
+}
+
 pub(super) fn scene_over(
     storage: Storage<TestPlatform>,
     config: OwnerConfig,
@@ -814,6 +827,11 @@ impl Arenas {
             read_buffers(config),
             staged.max(attach_floor(storage)).max(4),
         );
+        let owner = if ROOMY.get() {
+            8 + 32 * config.put.puts
+        } else {
+            32
+        };
         Self {
             buffers: match attach {
                 None => crate::storage::volume_fixture::arena_with(read, receive),
@@ -824,7 +842,7 @@ impl Arenas {
                     crate::storage::volume_fixture::maintenance_len(),
                 ),
             },
-            packets: [0; 4].map(|_| super::packet::test_arena(32, 16384)),
+            packets: [owner, 32, 32, 32].map(|count| super::packet::test_arena(count, 16384)),
             // A pool of no buffers is refused, so the read-response pool of the source arena of a client with no source slot holds one.
             sourcing: arena(sources.max(1)),
             spare_sourcing: arena(sources.max(1)),
@@ -6844,6 +6862,7 @@ fn the_put_core_charges_exactly_the_bytes_it_allocates() {
         work: 1,
         fragments: 7,
         write_cap: 8,
+        lends: false,
     };
     let charge = PutCore::charge(&config, (peers, slots), limits.fragments).unwrap();
     let mut exact = EngineBudget::new(charge);
@@ -6936,6 +6955,7 @@ fn the_reserve_tally_counts_each_refusal_once_and_a_pressure_cause_in_its_one_pa
         work: 1,
         fragments: 7,
         write_cap: 8,
+        lends: false,
     };
     for (refusal, status, part) in rows {
         let mut core = PutCore::new(

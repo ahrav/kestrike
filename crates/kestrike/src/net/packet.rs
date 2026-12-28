@@ -40,7 +40,9 @@
 use std::cell::Cell;
 
 use crate::storage::device::{Pool, PoolAnchor};
-use crate::storage::{Buffer, BufferArena, PacketLayout, Platform, PoolKind, RxPosted};
+use crate::storage::{
+    Buffer, BufferArena, HoldError, IO_UNIT, NicHold, PacketLayout, Platform, PoolKind, RxPosted,
+};
 
 /// Why a pool view was not built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +169,8 @@ impl<'a> PacketPool<'a> {
         if !PoolKind::PACKET.contains(&kind) || spec.count == 0 {
             return Err(PacketPoolError::Kind);
         }
-        let layout = PacketLayout::of(spec.buffer_len as usize).ok_or(PacketPoolError::Layout)?;
+        let layout = PacketLayout::of(spec.buffer_len as usize, PacketLayout::private(kind))
+            .ok_or(PacketPoolError::Layout)?;
         if control_reserve >= spec.count {
             return Err(PacketPoolError::Reserve);
         }
@@ -278,6 +281,34 @@ impl<'a> PacketPool<'a> {
     #[inline]
     pub fn layout(&self) -> PacketLayout {
         self.layout
+    }
+
+    /// `hold` zeroes any padding from the exclusive buffer end offset to the next `IO_UNIT` boundary, then takes a device reference to `lease`'s `range` for an in-place read.
+    ///
+    /// # Errors
+    ///
+    /// If acquiring the device reference fails, the padding remains zeroed.
+    ///
+    /// # Panics
+    ///
+    /// `hold` panics if `lease` belongs to another view, `range.start > range.end`, or `range.end > lease.len`.
+    pub fn hold(
+        &self,
+        lease: &mut PacketLease<'_>,
+        range: std::ops::Range<usize>,
+    ) -> Result<NicHold<'a>, HoldError> {
+        assert!(
+            lease.belongs_to(self) && range.start <= range.end && range.end <= lease.len,
+            "a held range lies inside the bytes this view's lease holds"
+        );
+        let first = self.layout.data_offset + lease.start;
+        let (start, end) = (first + range.start, first + range.end);
+        let unit = end.next_multiple_of(IO_UNIT);
+        if end < unit {
+            lease.buffer.bytes_mut()[end..unit].fill(0);
+        }
+        let source = self.pool.source(&lease.buffer, start..end);
+        source.expect("the lease's buffer is this view's").hold()
     }
 
     /// The data-lease count below which data admission and conversion succeed:
