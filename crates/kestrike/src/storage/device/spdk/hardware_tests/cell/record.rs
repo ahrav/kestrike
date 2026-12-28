@@ -128,6 +128,7 @@ pub(crate) struct Attached {
     pub(crate) clock: &'static str,
     pub(crate) clock_cause: Option<String>,
     pub(crate) shape_selected: Option<bool>,
+    pub(crate) compared: Option<(Value, Value)>,
     pub(crate) notes: Vec<Note>,
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: u32,
@@ -144,6 +145,7 @@ impl Attached {
             clock: "scripted",
             clock_cause: None,
             shape_selected: None,
+            compared: None,
             notes: Vec::new(),
             pool_bytes: None,
             concurrency: 2,
@@ -383,6 +385,9 @@ fn ended_with(
     record["clock"] = json!(attached.clock);
     record["clock_cause"] = json!(attached.clock_cause.as_deref().map(clipped));
     record["shape_selected"] = json!(attached.shape_selected);
+    let (shape_run, shape_product) = attached.compared.clone().unzip();
+    record["shape_run"] = json!(shape_run);
+    record["shape_product"] = json!(shape_product);
     record["compare"] = json!(attached.compare);
     record["pool_bytes"] = json!(attached.pool_bytes);
     record["concurrency"] = json!(attached.concurrency);

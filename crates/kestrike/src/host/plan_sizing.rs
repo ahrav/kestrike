@@ -108,6 +108,16 @@ fn configured(
     })
 }
 
+/// The plan of a start over `mapped` with no rate stated. Its attach shape, storage poll and storage buffers
+/// follow the device's entry and the host's grant alone, so one volume of 1 GiB stands for every size.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn unrated(mapped: &crate::bind::NvmeBinding) -> Result<Plan, Refused> {
+    let unkeyed = |refusal: String| Refused { keys: &[], refusal };
+    let engine_bytes = crate::host::config::ENGINE_BYTES;
+    let config = configured(1 << 30, 1024, 253_888, engine_bytes).map_err(unkeyed)?;
+    Plan::starting(&config, CpuSet::empty(), Some(mapped))
+}
+
 #[cfg(test)]
 #[path = "plan_sizing_tests.rs"]
 mod tests;

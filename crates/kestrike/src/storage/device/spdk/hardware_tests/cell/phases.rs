@@ -13,8 +13,8 @@ use super::clocked::{Clocked, Clocks};
 use super::measure::StepEnds;
 use super::ops::{Drained, Local, Pool, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
-    Attach, CellRig, Cut, EVENTS, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle,
-    open, stop, warm_reads_peak, zero, zero_held,
+    Attach, CellRig, Cut, OpenRecord, Shape, Storages, Tenure, Turn, clean_stop, idle, open, stop,
+    warm_reads_peak, zero, zero_held,
 };
 use super::samples::{Samples, unwritten};
 use super::tape::Tape;
@@ -711,8 +711,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         if self.step.is_none() {
             return Ok(tenure);
         }
-        let mut out = Vec::with_capacity(EVENTS);
         let (volume, _) = tenure.parts();
+        let mut out = Vec::with_capacity(super::binding::events(volume));
         let waited = self.waited(word, &mut || idle(rig, volume, &mut out));
         live(rig, tenure, waited).map(|(tenure, _)| tenure)
     }

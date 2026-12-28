@@ -63,6 +63,8 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            tick: self.tick,
+            bounded: self.bounded,
             budget: self.budget,
             unstopped: false,
             io: None,

@@ -2828,7 +2828,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 49] = [
+const RECORD_KEYS: [&str; 51] = [
     "form",
     "run",
     "cycle",
@@ -2873,6 +2873,8 @@ const RECORD_KEYS: [&str; 49] = [
     "clock",
     "clock_cause",
     "shape_selected",
+    "shape_run",
+    "shape_product",
     "compare",
     "pool_bytes",
     "concurrency",
@@ -5093,6 +5095,8 @@ fn a_run_s_record_of_a_value_no_unit_the_merge_admits_holds_removes_nothing() {
         "hugepages",
         "clock_cause",
         "shape_selected",
+        "shape_run",
+        "shape_product",
     ];
     let phase = [
         "phase",

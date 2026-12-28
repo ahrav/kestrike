@@ -36,7 +36,10 @@ RECORD states under io the bounds the run's last volume attach was tried with, a
 where that attach was refused, and null where the run tried no volume attach; under shape it states the record
 that was read: null where the variable is unset, else an object of the file's sha256 and its members, write_join
 among them where it is nonzero; and under shape_selected whether the product's own shape check admitted every
-volume attach of the run over the attached drive: true, false, or null where the run attached no volume. Two
+volume attach of the run over the attached drive: true, false, or null where the run attached no volume; under
+shape_run the bounds the owner ran the attached volume under, read from that volume, and under shape_product the
+same members of the host's plan for the attached device, both null where the run attached no volume: a run whose
+two objects differ in a member is no run of the product. Two
 runs compare by the members of io and shape; the digest names the file.
 A recovery helper pool of the test build waits up to 60 seconds at each receive of a running job's terminal,
 and one poll of the owner makes up to 34 such receives back to back, the tenure's adoption bound, where a
