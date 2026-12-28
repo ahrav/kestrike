@@ -13,6 +13,11 @@
 //!   them to the controller's node when that node contains at least one of them. `enter` takes
 //!   [`Seating::standing`] if it is a candidate and the highest candidate otherwise.
 //!   A later call reads the locked entry and takes another processor.
+//! - NODES-SPREAD: for each node that holds a free processor, `spread` sums the bytes of the locked entries
+//!   whose processors stand on that node. An entry's bytes are the `bytes` its owner passed to `enter`, and
+//!   the bytes of an entry that names no processor count for node 0. If any node with a free processor
+//!   reports enough free 2 MiB hugepages to cover [`Seating::arena`], `spread` drops each node whose count
+//!   reads below that. `spread` returns the free processors of the remaining nodes with the smallest sum.
 //! - RECOVERY-APART: a seat's recovery set contains the free processors remaining immediately after `enter`
 //!   selects the owner's processor. Processors in that recovery set remain available to later owners. A start
 //!   with at least two permitted processors and exactly one free takes the free processor; its recovery set
@@ -49,6 +54,9 @@ const TABLE_WAIT: Duration = Duration::from_secs(10);
 
 const TABLE_POLL: Duration = Duration::from_millis(5);
 
+/// The length in bytes of one 2 MiB hugepage.
+const HUGEPAGE: u64 = 2 << 20;
+
 /// ENTRY-HELD: one owner's entry in the host's table. The entry's lock lasts as long as its open file.
 #[derive(Debug)]
 pub struct OwnerBudgets {
@@ -61,6 +69,8 @@ pub struct Seating<'a> {
     pub permitted: &'a [u32],
     pub standing: u32,
     pub controller: Option<&'a str>,
+    /// NODES-SPREAD: the length in bytes of the 2 MiB hugepages that the caller's arena maps.
+    pub arena: u64,
     pub bind: &'a dyn Fn(u32) -> io::Result<()>,
 }
 
@@ -345,6 +355,7 @@ fn free_pages(host: &Host, node: u32) -> Option<u64> {
 
 fn spread(
     host: &Host,
+    arena: u64,
     free: &[u32],
     owners: &[(String, u64)],
     processors: &[Option<u32>],
@@ -355,19 +366,22 @@ fn spread(
     let placed: Vec<(u32, Option<u32>)> = placed.collect();
     let mut held: BTreeMap<Option<u32>, u128> = placed.iter().map(|(_, node)| (*node, 0)).collect();
     for ((_, bytes), processor) in owners.iter().zip(processors) {
-        let node = processor.map(|processor| node_of(host, processor));
-        if let Some(sum) = node.and_then(|node| held.get_mut(&node)) {
+        let node = match processor {
+            Some(processor) => node_of(host, *processor),
+            None => Some(0),
+        };
+        if let Some(sum) = held.get_mut(&node) {
             *sum = sum.saturating_add(u128::from(*bytes));
         }
     }
+    let asked = arena.div_ceil(HUGEPAGE);
     let pages = |node: &Option<u32>| node.and_then(|node| free_pages(host, node));
     let pages: Vec<(Option<u32>, Option<u64>)> =
         held.keys().map(|node| (*node, pages(node))).collect();
-    if pages
-        .iter()
-        .any(|(_, free)| free.is_some_and(|free| free > 0))
-    {
-        for (node, _) in pages.iter().filter(|(_, free)| *free == Some(0)) {
+    let covers = |free: &Option<u64>| free.is_some_and(|free| free >= asked);
+    if pages.iter().any(|(_, free)| covers(free)) {
+        let short = |free: &Option<u64>| free.is_some_and(|free| free < asked);
+        for (node, _) in pages.iter().filter(|(_, free)| short(free)) {
             held.remove(node);
         }
     }
@@ -392,7 +406,7 @@ fn seat(
     }
     let controller = seating.controller;
     let wanted = controller.and_then(|address| Some((address, controller_node(host, address)?)));
-    let spread = spread(host, free, owners, processors);
+    let spread = spread(host, seating.arena, free, owners, processors);
     let near = wanted.map(|(_, node)| {
         let near = spread.iter().filter(|(_, at)| *at == Some(node));
         near.map(|(processor, _)| *processor).collect::<Vec<u32>>()
@@ -436,7 +450,7 @@ fn seat(
         said.push(format!(
             "the owner's processor stands apart from node {wanted}, the node of the controller {address}: \
              the start takes the node whose running owners' entries hold the fewest bytes, and passes \
-             over a node with no free processor or no free hugepage"
+             over a node with no free processor or with fewer free 2 MiB hugepages than its arena maps"
         ));
     }
     for ((name, _), processor) in owners.iter().zip(processors) {

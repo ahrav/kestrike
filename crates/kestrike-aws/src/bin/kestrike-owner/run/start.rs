@@ -188,7 +188,7 @@ impl Words {
 }
 
 pub(crate) type Entered<'a> =
-    dyn Fn(&Config, &Path, u64, (CpuSet, u32)) -> Result<Seated, String> + 'a;
+    dyn Fn(&Config, &Path, (u64, u64), (CpuSet, u32)) -> Result<Seated, String> + 'a;
 
 /// What one run reads and writes beside its files and devices: the host, the read of the host's instance and
 /// boot, its metadata, the one sample of its thread's CPUs, the stream that takes the lines of a run that
@@ -281,7 +281,7 @@ pub(crate) fn on(
         metadata: &crate::lab::Service,
         cpus: &plan::recovery_cpus,
         memory: &|| host.available_memory().map_err(|error| error.to_string()),
-        entered: &|config, owner, budgets, (mut permitted, standing)| {
+        entered: &|config, owner, (budgets, arena), (mut permitted, standing)| {
             permitted.insert(standing as usize);
             let permitted: Vec<u32> = permitted.cpus().map(|cpu| cpu as u32).collect();
             let mapped = Mappings::read(&mappings_path(&config.state)).ok();
@@ -291,6 +291,7 @@ pub(crate) fn on(
                 permitted: &permitted,
                 standing,
                 controller: controller.as_deref(),
+                arena,
                 bind: &bound,
             };
             let made = OwnerBudgets::enter(host, locks, owner, budgets, &seating);
@@ -538,7 +539,12 @@ impl Start<'_> {
         if let Err(unheld) = held((self.memory)(), plan.budgets()) {
             return self.ended(End::Failed, unheld);
         }
-        let entered = (self.entered)(&config, words.config.as_path(), plan.budgets(), cpus);
+        let arena = match plan.backing() {
+            Ok(arena) => arena,
+            Err(refused) => return self.ended(End::Failed, refused),
+        };
+        let sums = (plan.budgets(), arena);
+        let entered = (self.entered)(&config, words.config.as_path(), sums, cpus);
         let seated = match entered {
             Ok(seated) => seated,
             Err(refused) => return self.ended(End::Failed, refused),

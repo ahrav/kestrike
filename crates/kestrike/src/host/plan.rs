@@ -980,6 +980,13 @@ impl Plan {
         self.budgets
     }
 
+    /// `backing` returns the backing length in bytes of the plan's validated arena configuration.
+    pub fn backing(&self) -> Result<u64, String> {
+        let arena = self.arena().validate();
+        let arena = arena.map_err(|error| format!("arena config: {error:?}"))?;
+        u64::try_from(arena.backing_len()).map_err(|error| format!("arena config: {error}"))
+    }
+
     /// Returns the start's allowance in bytes.
     pub fn allowance(&self) -> usize {
         self.allowance

@@ -5241,6 +5241,11 @@ fn the_recovery_s_input_holds_the_guard_beside_two_read_windows_of_the_attach_sh
     let maintenance = pools.pool(PoolKind::Maintenance);
     assert_eq!((maintenance.count, maintenance.buffer_len), (2, 262_144));
     assert_eq!(pools.backing_len(), 19 << 21);
+    assert_eq!(
+        plan.backing(),
+        Ok(19 << 21),
+        "a `backing` that returns the arena's charge adds the bytes of its pools' metadata"
+    );
 }
 
 #[test]

@@ -23,6 +23,9 @@ const E: &str = "/etc/kestrike-owner/e.conf";
 /// `AWAY` lies outside every test's `permitted` set.
 const AWAY: u32 = 64;
 
+/// One byte below three 2 MiB hugepages: an arena of this length maps three pages.
+const ARENA: u64 = 3 * (2 << 20) - 1;
+
 fn host(meminfo: &str) -> (Fixture, PathBuf) {
     let fixture = Fixture::new(512);
     fs::write(fixture.host.proc.join("meminfo"), meminfo).unwrap();
@@ -45,6 +48,7 @@ fn seated(
         permitted,
         standing: AWAY,
         controller,
+        arena: ARENA,
         bind: &unbound,
     };
     OwnerBudgets::enter(host, locks, Path::new(owner), 1, &seating)
@@ -60,6 +64,7 @@ fn enter(
         permitted: &[0, 1, 2, 3],
         standing: AWAY,
         controller: None,
+        arena: ARENA,
         bind: &unbound,
     };
     OwnerBudgets::enter(host, locks, Path::new(owner), bytes, &seating)
@@ -235,6 +240,7 @@ fn a_start_waits_for_the_table_s_lock_up_to_its_bound() {
         permitted: &[0, 1],
         standing: AWAY,
         controller: None,
+        arena: ARENA,
         bind: &unbound,
     };
     let waited =
@@ -262,6 +268,7 @@ fn an_owner_s_name_is_escaped_into_one_line_and_an_empty_or_overlong_one_is_refu
         permitted: &[0, 1, 2, 3],
         standing: AWAY,
         controller: None,
+        arena: ARENA,
         bind: &unbound,
     };
     let kept = OwnerBudgets::enter(&fixture.host, &locks, owner, 7, &seating);
@@ -352,7 +359,7 @@ fn apart(wanted: u32) -> String {
     format!(
         "the owner's processor stands apart from node {wanted}, the node of the controller {CONTROLLER}: the \
          start takes the node whose running owners' entries hold the fewest bytes, and passes over a node \
-         with no free processor or no free hugepage"
+         with no free processor or with fewer free 2 MiB hugepages than its arena maps"
     )
 }
 
@@ -404,7 +411,7 @@ fn a_start_takes_the_node_whose_running_owners_hold_the_fewest_bytes_and_its_con
 }
 
 #[test]
-fn eight_starts_with_drives_of_one_node_stand_four_on_each_of_two_nodes_and_pass_over_a_node_with_no_free_hugepage()
+fn eight_starts_with_drives_of_one_node_stand_four_on_each_of_two_nodes_and_pass_over_a_node_short_of_the_arena_s_hugepages()
  {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
@@ -437,19 +444,20 @@ fn eight_starts_with_drives_of_one_node_stand_four_on_each_of_two_nodes_and_pass
         "a start that takes its controller's node whatever its siblings' entries hold puts the eight \
          owners on node 0"
     );
-    pages(host, 0, "0\n");
-    pages(host, 1, "64\n");
+    pages(host, 0, "2\n");
+    pages(host, 1, "3\n");
     assert_eq!(
         taken(8),
         (11, high),
-        "at four owners a node, a start that reads no hugepage count takes its controller's node 0, \
-         whose hugepages are gone"
+        "at four owners a node, a start that reads no hugepage count, that passes over a node at 0 free \
+         pages alone or that rounds its arena down to two pages takes its controller's node 0, whose 2 \
+         free pages are fewer than the 3 its arena maps"
     );
-    pages(host, 1, "0\n");
+    pages(host, 1, "2\n");
     assert_eq!(
         taken(9),
         (3, low),
-        "where no node has a free hugepage the start takes the node whose entries hold the fewest bytes"
+        "where no node holds the arena's pages the start takes the node whose entries hold the fewest bytes"
     );
     pages(host, 0, "x\n");
     pages(host, 1, "64\n");
@@ -458,6 +466,83 @@ fn eight_starts_with_drives_of_one_node_stand_four_on_each_of_two_nodes_and_pass
         (2, low),
         "a count that does not read passes over no node: at five owners a node, the controller's"
     );
+}
+
+#[test]
+fn a_start_weighs_a_node_by_the_bytes_of_its_entries_and_not_by_their_number() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    topology(host, &[(0, &[0, 1, 2, 3]), (1, &[4, 5, 6, 7])]);
+    controller(host, Some("0\n"));
+    let mut entries = Vec::new();
+    let mut taken = |owner: &str, bytes: u64| {
+        let seating = Seating {
+            permitted: &[0, 1, 2, 3, 4, 5, 6, 7],
+            standing: AWAY,
+            controller: Some(CONTROLLER),
+            arena: ARENA,
+            bind: &unbound,
+        };
+        let entry = OwnerBudgets::enter(host, &locks, Path::new(owner), bytes, &seating);
+        let entry = entry.expect("a free processor");
+        let seat = (entry.seat().processor(), entry.seat().node());
+        entries.push(entry);
+        seat
+    };
+    assert_eq!(taken(A, 10), (3, Some(0)));
+    assert_eq!(taken(B, 3), (7, Some(1)));
+    assert_eq!(
+        taken(C, 1),
+        (6, Some(1)),
+        "node 0's one entry holds 10 bytes and node 1's one entry 3: a start that counts the entries of \
+         a node takes its controller's node 0"
+    );
+    assert_eq!(taken(D, 20), (5, Some(1)));
+    assert_eq!(
+        taken(E, 1),
+        (2, Some(0)),
+        "node 0's one entry holds 10 bytes and node 1's three hold 24"
+    );
+}
+
+#[test]
+fn a_locked_entry_that_names_no_processor_counts_its_bytes_for_node_0() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    topology(host, &[(0, &[0, 1]), (1, &[2, 3])]);
+    controller(host, Some("0\n"));
+    drop(enter(host, &locks, A, 1).expect("the start that makes the directory"));
+    fs::write(locks.join("budgets.0"), format!("2 {A}\n")).unwrap();
+    let earlier = File::options()
+        .write(true)
+        .open(locks.join("budgets.0"))
+        .unwrap();
+    earlier.lock().unwrap();
+    let mut entries = Vec::new();
+    let mut taken = |owner: &str| {
+        let entry = seated(host, &locks, owner, &[0, 1, 2, 3], Some(CONTROLLER));
+        let entry = entry.expect("a free processor");
+        let seat = (entry.seat().processor(), entry.seat().node());
+        entries.push(entry);
+        seat
+    };
+    assert_eq!(
+        taken(B),
+        (3, Some(1)),
+        "a start that counts the 2 bytes of an entry with no processor for no node reads both nodes at \
+         0 bytes and takes its controller's node 0"
+    );
+    assert_eq!(
+        taken(C),
+        (2, Some(1)),
+        "node 0 holds the earlier entry's 2 bytes and node 1 one byte"
+    );
+    assert_eq!(
+        taken(D),
+        (1, Some(0)),
+        "at 2 bytes a node the controller's node decides"
+    );
+    drop(earlier);
 }
 
 #[test]
@@ -519,6 +604,7 @@ fn a_start_takes_the_processor_its_thread_stands_on_where_it_is_free_and_on_the_
             permitted: &[0, 1, 2, 3, 4, 5],
             standing,
             controller,
+            arena: ARENA,
             bind: &unbound,
         };
         let entry = OwnerBudgets::enter(host, &locks, Path::new(owner), 1, &seating);
@@ -618,6 +704,7 @@ fn a_start_that_no_free_processor_meets_or_that_is_permitted_one_is_refused_with
         permitted: &[1, 0, 1],
         standing: 1,
         controller: None,
+        arena: ARENA,
         bind: &bind,
     };
     let refused = OwnerBudgets::enter(first, &locks, Path::new(C), 1, &seating);
@@ -699,6 +786,7 @@ fn the_bind_runs_under_the_table_s_lock_ahead_of_the_entry_and_a_refused_bind_le
         permitted: &[4, 9],
         standing: AWAY,
         controller: None,
+        arena: ARENA,
         bind: &bind,
     };
     let over = OwnerBudgets::enter(host, &locks, Path::new(A), 9_000, &seating);
@@ -715,6 +803,7 @@ fn the_bind_runs_under_the_table_s_lock_ahead_of_the_entry_and_a_refused_bind_le
         permitted: &[0, 1, 2],
         standing: AWAY,
         controller: None,
+        arena: ARENA,
         bind: &|_| Err(io::Error::from(ErrorKind::PermissionDenied)),
     };
     let refused = OwnerBudgets::enter(host, &locks, Path::new(B), 1, &refusing);
