@@ -10,12 +10,12 @@ use super::coverage::{framed_argv, steps};
 use super::dispatch::{Family, Module};
 use super::tenure::prefixed;
 use super::{
-    Case, CaseFields, Command, Declaration, Depth, Expected, InputTexts, Refusal, Settings, Trace,
-    Traces, forms,
+    Case, CaseFields, Command, Declaration, Depth, Expected, InputTexts, Refusal, Settings, Traces,
+    forms,
 };
 use crate::fixtures;
 use crate::fixtures::case::{bounded as case_text, grouped};
-use crate::json::{Integer, Object, Value};
+use crate::json::Integer;
 
 #[cfg(test)]
 #[path = "preserve_tests.rs"]
@@ -1123,16 +1123,7 @@ pub(crate) fn writer_traces() -> Vec<fixtures::Trace> {
 
 /// Each committed trace binds by its recipe, its count of steps and the model's digest.
 fn declaration() -> Result<Declaration, Refusal> {
-    let traces = replayed().into_iter().map(|(name, recipe)| {
-        let actions = recipe
-            .iter()
-            .map(|action| Value::String(action.as_str().into()));
-        let mut metadata = Object::new();
-        metadata.insert("recipe", Value::Array(actions.collect()));
-        metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
-        Trace::new(name, "preserve.qnt", metadata)
-    });
-    Declaration::new(FIXTURES, "preserve", traces.collect::<Result<_, _>>()?)
+    forms::recipe_traces((FIXTURES, "preserve", "preserve.qnt"), replayed())
 }
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {

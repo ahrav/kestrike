@@ -10,7 +10,7 @@ use super::super::coverage::tests::{
 use super::super::keyops::tests::bound;
 use super::super::{CaseFields, DISPATCH, Refused, SessionModel, judge, names_tests};
 use super::*;
-use crate::json::Value;
+use crate::json::{Object, Value};
 use crate::python::hexdigest as hex;
 use crate::text::Text;
 
@@ -212,8 +212,8 @@ fn taken(name: &str) -> usize {
 }
 
 /// Each declared count of driven steps is every step its committed trace records, 89 together. The judge takes the
-/// replay's report of those 89 steps and refuses a report of the 49 that the first tenures take, or of one step more or
-/// less.
+/// replay's report of those 89 steps and refuses a report of 49, the steps ahead of each trace's first `lose`,
+/// `landId` or `corrupt`, or of one step more or less.
 #[test]
 fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_holds_its_report_to_them()
  {
