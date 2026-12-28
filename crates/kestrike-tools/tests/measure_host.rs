@@ -714,6 +714,7 @@ missing | cell-identity | namespace | "nvme 2n1" | no name of letters and digits
 missing | cell-identity | namespace | "" | no name of letters and digits
 missing | cell-identity | serial | null | no text as the member serial
 another-drive | cell-identity | serial | "vol0c3" | names the drive "vol0c3"
+another-drive | cell-identity | serial | "vol0a1f" | names the drive "vol0a1f"
 stale | cell-identity | cycle | 2 | cell-identity reads cycle 2
 stale | cell-identity | run | "another" | cell-identity reads run "another"
 unlike | cell-identity | form | 2 | cell-identity reads form 2
@@ -1203,21 +1204,71 @@ fn a_record_with_no_digest_of_its_samples_is_refused_ahead_of_every_samples_file
 }
 
 #[test]
+fn a_unit_that_lacks_a_member_that_every_record_states_is_refused_as_missing_by_that_member() {
+    let elsewhere = [
+        "clock",
+        "compare",
+        "pool_bytes",
+        "concurrency",
+        "fills_in_flight",
+        "journal",
+        "phases",
+        "serving",
+        "samples_sha256",
+    ];
+    let case = Case::new();
+    let keys = |members: &Members| -> Vec<&'static str> {
+        let keys = members.iter().map(|(key, _)| *key);
+        keys.filter(|key| !elsewhere.contains(key)).collect()
+    };
+    let [record, identity] = [&case.units[1].record, &case.units[1].identity].map(keys);
+    assert_eq!((record.len(), identity.len()), (24, 6));
+    let files = [("cell-record", record), ("cell-identity", identity)];
+    for (file, key) in files
+        .iter()
+        .flat_map(|(file, keys)| keys.iter().map(move |key| (*file, *key)))
+    {
+        let reason = format!("{file} lacks the member {key}\n");
+        refused("missing", SECOND, &reason, |case| {
+            let unit = &mut case.units[1];
+            let held = match file {
+                "cell-record" => &mut unit.record,
+                _ => &mut unit.identity,
+            };
+            held.retain(|(name, _)| *name != key);
+        });
+    }
+}
+
+#[test]
 fn a_saturation_closes_at_the_later_of_its_cutoff_and_its_last_row_and_is_the_generator_s() {
     let row = "[8900000,8900000,9100000,\"get\",";
     let ahead = changed(&samples("ebs"), &format!("{row}7,4096,\"hit\"]\n"), "");
     let ahead = changed(&ahead, &format!("{row}1,1048576,\"hit\"]\n"), "");
     let behind = samples("ebs").replace("9100000", "9200000");
-    for (samples, held) in [
-        (ahead, generator("5251072", "5252480", "1000000", "208250")),
-        (behind, generator("6303744", "6305472", "1100000", "227272")),
+    for (samples, held, share) in [
+        (
+            ahead,
+            generator("5251072", "5252480", "1000000", "208250"),
+            208_250,
+        ),
+        (
+            behind,
+            generator("6303744", "6305472", "1100000", "227272"),
+            227_272,
+        ),
     ] {
         let mut case = Case::new();
         case.units[0].samples = samples;
         set(&mut case.units[0].record, "generator", &held);
         case.write();
-        let (code, _, err, _) = case.run();
+        let (code, _, err, record) = case.run();
         assert_eq!((code, err.as_str()), (Some(0), ""));
+        let shares = [
+            ("owners.0.share_ppm", share),
+            ("owners.1.share_ppm", 249_999),
+        ];
+        numbers(&record, &shares);
         let mut case = Case::new();
         set(&mut case.units[0].record, "generator", &held);
         case.write();
@@ -1619,6 +1670,44 @@ fn aged(path: &Path) {
     dated(path, booted() - 1);
 }
 
+fn monotonic_us() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable `timespec` that outlives the call.
+    let failed = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
+    assert_eq!(failed, 0, "{}", io::Error::last_os_error());
+    let whole = u64::try_from(now.tv_sec).expect("a reading at or above 0");
+    whole * 1_000_000 + u64::try_from(now.tv_nsec).expect("a part of a second") / 1_000
+}
+
+#[test]
+fn a_last_stamp_at_the_host_s_clock_passes_and_one_an_hour_above_it_is_stale() {
+    let last = 12_403_360 + 357;
+    let now = monotonic_us();
+    let by = now.checked_sub(last);
+    let by = by.expect("the host has been up longer than the made run");
+    let hour = 3_600_000_000;
+    let mut case = Case::new();
+    for unit in &mut case.units {
+        unit.samples = moved(&unit.samples, 4_999_000, by);
+    }
+    case.write();
+    let (code, _, err, record) = case.run();
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    numbers(&record, &[("phases.2.end_us", 9_100_000 + by)]);
+    let reason = format!(
+        "cell-samples ends at {}, above this boot's monotonic clock at ",
+        12_403_360 + by + hour
+    );
+    refused("stale", FIRST, &reason, |case| {
+        for unit in &mut case.units {
+            unit.samples = moved(&unit.samples, 4_999_000, by + hour);
+        }
+    });
+}
+
 fn dated(path: &Path, at: u64) {
     let file = File::open(path).expect("the file opens");
     let at = UNIX_EPOCH + Duration::from_secs(at);
@@ -1679,6 +1768,10 @@ fn a_file_of_a_unit_that_is_no_regular_file_of_one_object_is_refused_by_its_own_
     fs::create_dir(&record).expect("a directory in its place");
     held(&case, "missing", SECOND, limit);
     fs::remove_dir(&record).expect("the directory goes");
+    let made = Command::new("mkfifo").arg(&record).status();
+    assert!(made.expect("mkfifo starts").success());
+    held(&case, "missing", SECOND, limit);
+    fs::remove_file(&record).expect("the FIFO goes");
     fs::write(&record, whole).expect("the record returns");
     let samples = case.units[1].dir.join("cell-samples");
     let sparse = File::options().write(true).open(samples);
@@ -1775,11 +1868,14 @@ fn a_generator_s_share_under_the_bound_passes_and_one_at_it_does_not() {
     let (code, _, err, _) = case.run();
     assert_eq!((code, err.as_str()), (Some(0), ""));
     case.extra = vec!["--generator-ppm", "1000000"];
-    assert_eq!(case.run().0, Some(0));
-    for bound in ["249999", "1"] {
+    let (code, _, _, record) = case.run();
+    assert_eq!(code, Some(0));
+    numbers(&record, &[("bound_ppm", 1_000_000)]);
+    for (bound, stated) in [("249999", 249_999), ("1", 1)] {
         case.extra = vec!["--generator-ppm", bound];
         let reason = format!("at or above the bound of {bound}");
         held(&case, "generator", FIRST, &reason);
+        numbers(&case.run().3, &[("bound_ppm", stated)]);
     }
 }
 
@@ -1801,6 +1897,64 @@ fn an_owner_that_ends_no_byte_of_a_phase_reads_idle() {
             let rows = rows.replace("\"acked\"", "\"refused\"");
             case.units[1].samples = format!("{ahead}{opened}{rows}{{{rest}");
         });
+    }
+}
+
+#[test]
+fn an_owner_under_one_tenth_of_an_even_share_reads_idle_and_one_above_it_is_summed() {
+    let opened = "{\"phase\":\"saturation\",\"begin_us\":8100357}";
+    for (kept, bytes, share, idle) in [
+        ("\"get\",1,1048576,", "1048576", "41574", false),
+        ("\"get\",7,4096,", "4096", "162", true),
+    ] {
+        let mut case = Case::new();
+        let samples = case.units[1].samples.split_once(opened);
+        let (ahead, behind) = samples.expect("the phase opens");
+        let (rows, rest) = behind.split_once('{').expect("the phase closes");
+        let rows = rows.replace("\"hit\"", "\"refused\"");
+        let one = changed(
+            &rows,
+            &format!("{kept}\"refused\""),
+            &format!("{kept}\"hit\""),
+        );
+        case.units[1].samples = format!("{ahead}{opened}{one}{{{rest}");
+        let stated = generator(bytes, bytes, "1000000", share);
+        set(&mut case.units[1].record, "generator", &stated);
+        case.write();
+        if idle {
+            let reason = "in phase saturation it ended 4096 of all 6307840 bytes";
+            held(&case, "idle", SECOND, reason);
+        } else {
+            let (code, _, err, record) = case.run();
+            assert_eq!((code, err.as_str()), (Some(0), ""));
+            numbers(&record, &[("phases.2.owners.1.bytes", 1 << 20)]);
+        }
+    }
+}
+
+#[test]
+fn a_get_is_due_by_its_intended_send_at_the_window_s_last_instant_too_and_delivered_by_its_end() {
+    let sent = "[7333333,7333337,7333617,\"get\",4,";
+    let late = changed(&samples("ebs"), sent, "[7333333,7666600,7666900,\"get\",4,");
+    for (samples, by, delivered, ppm) in [
+        (samples("ebs"), 284, 9, 818_181),
+        (samples("ebs"), 285, 9, 900_000),
+        (late, 357, 8, 800_000),
+    ] {
+        let mut case = Case::new();
+        case.units[1].samples = shifted(&samples, by);
+        case.write();
+        let (code, _, err, record) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{by}");
+        numbers(
+            &record,
+            &[
+                ("phases.1.begin_us", 6_000_000 + by),
+                ("phases.1.end_us", 7_666_950),
+                ("delivered.requests", delivered),
+                ("delivered.ppm", ppm),
+            ],
+        );
     }
 }
 
@@ -1851,6 +2005,12 @@ fn a_failed_write_exits_3_a_closed_output_exits_0_and_an_entry_at_the_record_exi
     let (code, out, _) = ended(started(&case.words(&record)));
     assert_eq!((code, out.as_str()), (Some(2), ""));
     assert_eq!(fs::read(&record).expect("the record stands"), written);
+    let (link, absent) = (at("linked-record"), at("no-record"));
+    symlink(&absent, &link).expect("the link is made");
+    let (code, out, _) = ended(started(&case.words(&link)));
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert_eq!(fs::read_link(&link).expect("the link stands"), absent);
+    assert!(absent.symlink_metadata().is_err());
     case.owners = "3";
     let refused = case.scratch.0.join("refused-record");
     for (path, code) in [(&refused, 1), (&record, 2)] {
@@ -1882,6 +2042,7 @@ const FAULTS: &str = r#"--unit | made | --unit takes DIR=SERIAL, with a SERIAL o
 --unit | made= | --unit takes DIR=SERIAL
 --unit | made=volé0a1 | --unit takes DIR=SERIAL
 --unit | made=123456789012345678901 | --unit takes DIR=SERIAL
+--unit | made=vol 0a1 | --unit takes DIR=SERIAL
 --owners | 02 | --owners takes a whole number
 --cycle | +3 | --cycle takes a whole number
 --run | made run | --run takes 1 to 64
@@ -1933,4 +2094,10 @@ fn a_faulty_call_exits_2_by_its_reason_and_writes_no_record() {
         assert_eq!((code, out.as_str()), (Some(2), ""), "{reason}");
         assert!(record.symlink_metadata().is_err(), "{reason}");
     }
+    let mut longest = words.clone();
+    longest[after("--run")] = "a".repeat(64).into();
+    let (code, out, err) = ended(started(&longest));
+    assert_eq!((code, out.as_str()), (Some(1), ""), "{err}");
+    let stale = "measure-host: stale vol0a1: cell-record reads run \"made-run-1\" and not ";
+    assert!(err.starts_with(stale), "{err}");
 }
