@@ -778,6 +778,9 @@ mod verification {
             ended_exit: None,
             witness: None,
             absent_pairs: None,
+            missed: None,
+            evicted: None,
+            reports_late: None,
         }
     }
 

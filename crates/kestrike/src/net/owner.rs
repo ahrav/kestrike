@@ -2736,6 +2736,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             absent_pairs: Some(crate::failover::report::absent_pairs(
                 self.volume.absent_counts(),
             )),
+            missed: Some(self.serve.report().errors_of(Status::Missing)),
+            evicted: Some(self.volume.storage().maintain_totals().evicted),
+            reports_late: None,
         })
     }
 

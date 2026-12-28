@@ -117,6 +117,9 @@ pub(crate) fn bare(name: &str, role: RecordedRole) -> VolumeEntry {
         read_defects: None,
         served: None,
         absent_pairs: None,
+        missed: None,
+        evicted: None,
+        reports_late: None,
     }
 }
 
@@ -280,6 +283,9 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
         read_defects: Some(1),
         served: Some(12_345),
         absent_pairs: Some(6),
+        missed: Some(77),
+        evicted: Some(9),
+        reports_late: Some(2),
         ..bare("vol-0a", RecordedRole::Owner)
     };
     (host, vec![entry])
@@ -677,6 +683,9 @@ fn entry_view(e: &VolumeEntry) -> Value {
         "read_defects": e.read_defects,
         "served": e.served,
         "absent_pairs": e.absent_pairs,
+        "missed": e.missed,
+        "evicted": e.evicted,
+        "reports_late": e.reports_late,
     });
     let mut view = authority;
     for part in [recovery, counts] {
@@ -952,7 +961,7 @@ fn assert_labels_match(
 
 /// The count fields of the contract and the reset identity their field documentation gives each: the writer boot for
 /// the sequence, the detector's nominations and the recovery attempts, and the tenure for the other entry counts.
-const COUNTS: [(&str, &str); 15] = [
+const COUNTS: [(&str, &str); 18] = [
     ("sequence", "writer.boot"),
     ("detector.nominations", "writer.boot"),
     ("other_version_frames", "writer.boot"),
@@ -968,6 +977,9 @@ const COUNTS: [(&str, &str); 15] = [
     ("entries.read_defects", "tenure"),
     ("entries.served", "tenure"),
     ("entries.absent_pairs", "tenure"),
+    ("entries.missed", "tenure"),
+    ("entries.evicted", "tenure"),
+    ("entries.reports_late", "tenure"),
 ];
 
 /// `base` with each value of each recovery-part table in turn.
@@ -1438,6 +1450,8 @@ fn fields_and_fixtures() {
         ("entry_authority", AUTHORITY_LEN),
         ("entry_recovery", RECOVERY_LEN),
         ("entry_ended_exit", ENDED_EXIT),
+        ("entry_disputed", DISPUTED),
+        ("entry_counts", OWNER_COUNTS),
         ("tag", TAG_LEN),
         ("max_entries", MAX_ENTRIES),
         ("max_len", MAX_LEN),
@@ -1918,6 +1932,8 @@ fn fields_and_fixtures() {
             read_defects: Some(0),
             served: Some(0),
             absent_pairs: Some(0),
+            missed: Some(0),
+            evicted: Some(0),
             ..bare("vol-0a", RecordedRole::Owner)
         };
         assert_eq!(
@@ -2570,6 +2586,8 @@ mod field_by_field {
             None if disputed == [0, 0] => None,
             None => return Err(ReportError::Flag),
         };
+        let (missed, evicted) = (take_u64(r)?, take_u64(r)?);
+        let reports_late = flagged(r.u8()?, r.u32()?)?;
         Ok(VolumeEntry {
             volume,
             shard,
@@ -2619,6 +2637,9 @@ mod field_by_field {
             read_defects,
             served,
             absent_pairs,
+            missed,
+            evicted,
+            reports_late,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -2673,10 +2694,11 @@ const HOST: [usize; 18] = [
 /// own-record count, checkpoint, checkpoint age and capture counts, the exit code and the four gauge flags; then the
 /// twelve label bytes and the second flags byte of the recovery part, the flags of the attempt count, the age and
 /// the five times, the retention flag and its first-damage label, and the flags of the remaining gauges and counts.
-const LABELS: [usize; 58] = [
+const LABELS: [usize; 61] = [
     26, 35, 36, 37, 38, 39, 40, 41, 42, 51, 56, 77, 86, 95, 104, 121, 138, 155, 172, 189, 190, 191,
     192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 207, 216, 225, 234, 243, 252, 261, 262,
-    335, 352, 361, 378, 387, 404, 413, 422, 431, 440, 457, 474, 491, 500, 509, 518, 543,
+    335, 352, 361, 378, 387, 404, 413, 422, 431, 440, 457, 474, 491, 500, 509, 518, 543, 548, 557,
+    566,
 ];
 
 /// REPORT-AUTHENTICATED and REPORT-BOUNDED: a flipped bit refuses with `Magic`, `Schema` or `Length` in the header
@@ -2719,8 +2741,8 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4 => ReportError::Schema { found: 0x010b },
-            5 => ReportError::Length,
+            4 => ReportError::Schema { found: 0x010c },
+            5 => ReportError::Schema { found: 0x000d },
             _ if at == HEADER_LEN - 2 => ReportError::Length,
             _ => ReportError::Tag,
         };
@@ -4276,6 +4298,9 @@ fn largest(at: usize) -> VolumeEntry {
         read_defects: most,
         served: most,
         absent_pairs: most,
+        missed: most,
+        evicted: most,
+        reports_late: Some(u32::MAX),
     }
 }
 
@@ -6630,20 +6655,20 @@ fn an_account_s_disputed_counts_stand_in_the_entry_s_last_four_bytes_and_the_lar
     for (units, blocks, last) in rows {
         let entry = entry(units, blocks);
         let bytes = entry.encode().unwrap();
-        assert_eq!(bytes[ENTRY_LEN - 4..], last, "{units:?} {blocks:?}");
+        assert_eq!(bytes[ENTRY_11 - 4..ENTRY_11], last, "{units:?} {blocks:?}");
         assert_eq!(VolumeEntry::decode(&bytes), Ok(entry));
     }
     let over = entry(Some(u16::MAX), Some(u16::MAX));
     let bytes = over.encode().unwrap();
-    assert_eq!(bytes[ENTRY_LEN - 4..], [0xFF, 0xFE, 0xFF, 0xFE]);
+    assert_eq!(bytes[ENTRY_11 - 4..ENTRY_11], [0xFF, 0xFE, 0xFF, 0xFE]);
     assert_eq!(
         VolumeEntry::decode(&bytes),
         Ok(entry(Some(65_534), Some(65_534)))
     );
     let plain = bare("vol-0a", RecordedRole::Owner);
     let bytes = plain.encode().unwrap();
-    assert_eq!(bytes[ENTRY_LEN - 4..], [0; 4]);
-    for at in ENTRY_LEN - 4..ENTRY_LEN {
+    assert_eq!(bytes[ENTRY_11 - 4..ENTRY_11], [0; 4]);
+    for at in ENTRY_11 - 4..ENTRY_11 {
         let mut edited = bytes;
         edited[at] = 1;
         assert_eq!(
@@ -6670,7 +6695,7 @@ fn the_two_earlier_forms_carry_no_disputed_count_and_read_each_as_unknown() {
     };
     let unknown = entry(None, None);
     let sealed = unknown.encode().unwrap();
-    assert_eq!(sealed[ENTRY_10..], [0xFF; 4]);
+    assert_eq!(sealed[ENTRY_10..ENTRY_11], [0xFF; 4]);
     let ten = unknown.encode_as::<ENTRY_10>().unwrap();
     let nine = unknown.encode_as::<ENTRY_9>().unwrap();
     assert_eq!(ten[..], sealed[..ENTRY_10]);
@@ -6698,6 +6723,9 @@ fn the_withdrawal_suspend_stands_in_the_schema_11_table_alone() {
         retention: None,
         ended_exit: None,
         witness: None,
+        missed: None,
+        evicted: None,
+        reports_late: None,
         ..owner_serving().1[0]
     };
     let suspended = withdrawn(Withdrawal::Suspend);
@@ -6833,9 +6861,9 @@ fn answers() -> (String, [usize; 3]) {
 }
 
 const ANSWERS: (u16, u16, &str) = (
-    11,
     12,
-    "1010a8ac9d7b9ae744487e79d9b6ed6942b83d01d0f0deec7f9d2b02881da9c6",
+    13,
+    "4c51deb5f9f4f4093c7ea70b92d5d3259414118a65a5f173140c42dee12c57fd",
 );
 
 #[test]
@@ -6907,8 +6935,8 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 }
 
 const TABLES: (u16, &str) = (
-    11,
-    "f4e80727505040f3584faf051a52aa1c62925d27e622c231a899ee42ab8b3397",
+    12,
+    "e6b543f07e780611095c007eafb928be1a36a5bd55caf454a01b7a936d2ab739",
 );
 
 #[test]
@@ -6935,38 +6963,38 @@ fn the_label_tables_and_the_wire_table_change_only_with_the_schema() {
     );
 }
 
-/// `HELD` pins each label table of the contract at schemas 9, 10 and 11, one column a schema.
+/// `HELD` pins each contract label table in four columns, one per schema from 9 through 12.
 /// A pin holds the table's label count and the first eight bytes of the SHA-256 of its label names in code order.
 /// In the SHA-256 input, one line feed follows each name.
-/// The status reader uses schema columns 9, 10 and 11 for link versions 10, 11 and 12, respectively, to decode
+/// The status reader uses the columns of schemas 9 through 12 for link versions 10 through 13, respectively, to decode
 /// entry, phase and end labels.
 #[rustfmt::skip]
-const HELD: [(&str, [(usize, &str); 3]); 25] = [
-    ("role", [(4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837")]),
-    ("volume_state", [(5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6")]),
-    ("serving", [(5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947")]),
-    ("withdrawal", [(18, "c520ec7fd1287cad"), (18, "c520ec7fd1287cad"), (19, "982c94f2389d701c")]),
-    ("refusal", [(11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005")]),
-    ("enumeration", [(6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424")]),
-    ("watermark", [(6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8")]),
-    ("exit", [(15, "f9499377ca779dfa"), (16, "e46a93d4c76480c3"), (16, "e46a93d4c76480c3")]),
-    ("registrants", [(10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c")]),
-    ("hold", [(4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d")]),
-    ("readiness", [(7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317")]),
-    ("metadata", [(16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067")]),
-    ("load_refusal", [(12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b")]),
-    ("load_cause", [(3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799")]),
-    ("clock_class", [(4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f")]),
-    ("recovery.kind", [(4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f")]),
-    ("recovery.outcome", [(3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76")]),
-    ("recovery.check", [(48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3")]),
-    ("recovery.next", [(4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb")]),
-    ("recovery.store", [(13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff")]),
-    ("phase", [(8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7")]),
-    ("ended", [(8, "968a224afc16ccd7"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea")]),
-    ("retention.first_damage", [(5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d")]),
-    ("health", [(2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9")]),
-    ("clock", [(2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4")]),
+const HELD: [(&str, [(usize, &str); 4]); 25] = [
+    ("role", [(4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837"), (4, "bbbe0a03197d8837")]),
+    ("volume_state", [(5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6"), (5, "48ba0e2b03c2aad6")]),
+    ("serving", [(5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947"), (5, "cdec48ac6aefc947")]),
+    ("withdrawal", [(18, "c520ec7fd1287cad"), (18, "c520ec7fd1287cad"), (19, "982c94f2389d701c"), (19, "982c94f2389d701c")]),
+    ("refusal", [(11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005"), (11, "36d022f18f545005")]),
+    ("enumeration", [(6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424"), (6, "e1ac4d42da2db424")]),
+    ("watermark", [(6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8"), (6, "5bd4230cc81dc9d8")]),
+    ("exit", [(15, "f9499377ca779dfa"), (16, "e46a93d4c76480c3"), (16, "e46a93d4c76480c3"), (16, "e46a93d4c76480c3")]),
+    ("registrants", [(10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c"), (10, "00b99ff598c29f7c")]),
+    ("hold", [(4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d"), (4, "4f8b5e15b0fcc25d")]),
+    ("readiness", [(7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317"), (7, "408a706c7a762317")]),
+    ("metadata", [(16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067"), (16, "9a22e664ec520067")]),
+    ("load_refusal", [(12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b"), (12, "e9bd20332a3b7d7b")]),
+    ("load_cause", [(3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799"), (3, "e9932d6a6043a799")]),
+    ("clock_class", [(4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f"), (4, "1b94125005e3a98f")]),
+    ("recovery.kind", [(4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f"), (4, "343df07fb14e501f")]),
+    ("recovery.outcome", [(3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76"), (3, "ff01842eeec25f76")]),
+    ("recovery.check", [(48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3"), (48, "fb8350552233cde3")]),
+    ("recovery.next", [(4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb"), (4, "3dfc0d1677f5d6fb")]),
+    ("recovery.store", [(13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff"), (13, "22a0b6b926f3e9ff")]),
+    ("phase", [(8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7"), (8, "a03efb5d4fe7b2f7")]),
+    ("ended", [(8, "968a224afc16ccd7"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea"), (10, "83aad84ef3e5d9ea")]),
+    ("retention.first_damage", [(5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d"), (5, "d4c407eb88f7d70d")]),
+    ("health", [(2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9"), (2, "6a328f6b5578d1d9")]),
+    ("clock", [(2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4"), (2, "a7bfa5de1b4465f4")]),
 ];
 
 /// `label_digest` returns the digest that [`HELD`] pins for `names`.
@@ -7033,8 +7061,8 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     let contract = contract();
     assert_eq!(
         (READS, SCHEMA, link::READS, link::VERSION),
-        ((9, 11), 11, (10, 12), 12),
-        "HELD states schemas 9, 10 and 11, which statuses of link versions 10, 11 and 12 carry"
+        ((9, 12), 12, (10, 13), 13),
+        "HELD states schemas 9 to 12, which statuses of link versions 10 to 13 carry"
     );
     let listed = contract["labels"].as_object().unwrap().keys();
     assert_eq!(
@@ -7059,6 +7087,9 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         ended_exit: None,
         witness: None,
         retention: report.entries[0].retention.map(counted),
+        missed: None,
+        evicted: None,
+        reports_late: None,
         ..report.entries[0]
     };
     let entries = [plain];
@@ -7075,7 +7106,8 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let sealed = match schema {
             9 => sealed_as::<ENTRY_9>(form.0, form.1, form.2, form.3, form.4),
             10 => sealed_as::<ENTRY_10>(form.0, form.1, form.2, form.3, form.4),
-            _ => sealed_as::<ENTRY_11>(form.0, form.1, form.2, form.3, form.4),
+            11 => sealed_as::<ENTRY_11>(form.0, form.1, form.2, form.3, form.4),
+            _ => sealed_as::<ENTRY_12>(form.0, form.1, form.2, form.3, form.4),
         };
         let first = HEADER_LEN + host_len(schema).unwrap();
         let pad = vec![0; ENTRY - first];
@@ -7096,9 +7128,9 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         };
         let mut carried = vec![0; link::STATUS_LEN];
         link::encode_status(&status, &mut carried).unwrap();
-        let entry_at = link::STATUS_LEN - ENTRY_11 - 8;
+        let entry_at = link::STATUS_LEN - ENTRY_LEN - 8;
         let last = match version {
-            link::VERSION => carried.split_off(entry_at + ENTRY_11),
+            12.. => carried.split_off(entry_at + ENTRY_LEN),
             _ => Vec::new(),
         };
         carried.truncate(entry_at);
@@ -7151,10 +7183,10 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let mut planted = contract.clone();
         let labels = planted["labels"][table].as_array_mut().unwrap();
         labels.push("a-later-label".into());
-        let (held, found) = (pins[2].0, pins[2].0 + 1);
+        let (held, found) = (pins[3].0, pins[3].0 + 1);
         let refusal = format!(
-            "`{table}` lists {found} labels where schema 11 holds {held}; a label joins a table under a new number \
-             alone: the report takes schema 12 and the link version 13, and `Tables::at` and `HELD` state each \
+            "`{table}` lists {found} labels where schema 12 holds {held}; a label joins a table under a new number \
+             alone: the report takes schema 13 and the link version 14, and `Tables::at` and `HELD` state each \
              table at that schema"
         );
         assert_eq!(pinned(&planted), Err(refusal));

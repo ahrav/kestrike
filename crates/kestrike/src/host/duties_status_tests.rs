@@ -663,6 +663,239 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
     });
 }
 
+/// The entry's three owner counts occupy 23 bytes immediately before the encoded status's final eight bytes.
+fn count_bytes(status: &Status) -> [u8; 23] {
+    let mut bytes = vec![0; crate::host::link::STATUS_LEN];
+    let len = encode_status(status, &mut bytes).unwrap();
+    bytes[len - 31..len - 8].try_into().unwrap()
+}
+
+/// `got` sends one GET for each object in `objects` after the previous GET's answer. It returns the client's
+/// outcomes and the first status published after the last answer.
+fn got<'w>(
+    stage: &mut Stage<'w>,
+    duties: &mut LinkedDuties<'w>,
+    link: &Link,
+    objects: &[u8],
+    wait: u64,
+) -> (Vec<Fetched>, Status) {
+    let began = Cell::new(None::<u64>);
+    let sent = Cell::new(None);
+    let outcomes = RefCell::new(Vec::new());
+    let last = Cell::new(None::<Status>);
+    let (served, _) = stage.serve_until(
+        |rounds, turn, stop| {
+            let first = began.get().unwrap_or(turn);
+            began.set(Some(first));
+            if turn - first < wait || rounds.client.borrow().state() != SessionState::Active {
+                return;
+            }
+            if let Some(id) = sent.get() {
+                if let Some(outcome) = rounds.fetched(id, &mut Vec::new()) {
+                    outcomes.borrow_mut().push(outcome);
+                    sent.set(None);
+                }
+                return;
+            }
+            let answered = outcomes.borrow().len();
+            match objects.get(answered) {
+                Some(n) => sent.set(Some(rounds.get(*n))),
+                None if last.get().is_some() => stop.store(true, Ordering::Release),
+                None => {}
+            }
+        },
+        |owner, now| {
+            let exit = duties.turn(owner, now);
+            let status = link.status.take().filter(|status| status.entry.is_some());
+            if outcomes.borrow().len() == objects.len() && last.get().is_none() {
+                last.set(status);
+            }
+            exit
+        },
+    );
+    assert_eq!(served.exit, Exit::Stopped);
+    let last = last.get().expect("a status behind the last answer");
+    (outcomes.into_inner(), last)
+}
+
+fn each_turn<'w>(stage: &Stage<'w>, link: &'w Link) -> LinkedDuties<'w> {
+    unlinked_duties(stage).linked(Linked {
+        status_us: ROUND_US,
+        ..linked(link)
+    })
+}
+
+#[test]
+fn a_status_counts_a_get_that_ends_whole_in_served_and_each_answer_of_missing_in_missed() {
+    staged(|mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 9, 9], 0);
+        assert_eq!(
+            outcomes,
+            [Fetched::Complete, Fetched::Missing, Fetched::Missing]
+        );
+        let entry = received(&status).entry.expect("a serving entry");
+        assert_eq!(entry.served, Some(1), "one GET ended whole");
+        assert_eq!(
+            count_bytes(&status),
+            [
+                1, 0, 0, 0, 0, 0, 0, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ],
+            "two answers of missing, no eviction and an absent count of late Reports"
+        );
+    });
+}
+
+#[test]
+fn a_get_that_ends_with_another_status_than_missing_counts_in_no_part_of_missed() {
+    use crate::storage::device::Operation;
+    staged(|mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (sent, faulted) = (Cell::new(None), Cell::new(false));
+        let failed = Cell::new(None::<Fetched>);
+        let last = Cell::new(None::<(Status, u64, u64)>);
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                if last.get().is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+                if failed.get().is_some() {
+                    return;
+                }
+                let mut id = sent.get();
+                let at_device = read_held(rounds, &mut id);
+                sent.set(id);
+                if at_device && !faulted.get() {
+                    let held = rounds.control.held();
+                    let read = held.iter().find(|held| held.operation == Operation::Read);
+                    let read = read.expect("the GET's read stands at the device");
+                    let fault = Fault::Status(DeviceStatus::Kernel(-5));
+                    rounds.control.fault(read.token, fault);
+                    rounds.frozen.set(false);
+                    faulted.set(true);
+                }
+                if let Some(id) = id {
+                    failed.set(rounds.fetched(id, &mut Vec::new()));
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let status = link.status.take();
+                if let (Some(status), Some(_), None) = (status, failed.get(), last.get()) {
+                    let report = owner.serve_report();
+                    let missing = report.errors_of(crate::net::Status::Missing);
+                    let errors = report.errors_by_status.iter().sum::<u64>();
+                    last.set(Some((status, errors, missing)));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let failed = failed.get().expect("the GET ended");
+        assert!(
+            matches!(failed, Fetched::Failed(_)),
+            "the GET failed ahead of its first byte: {failed:?}"
+        );
+        let (status, errors, missing) = last.get().expect("a status behind the failed GET");
+        assert_eq!(
+            (errors, missing),
+            (1, 0),
+            "the owner sent one ERROR frame, of another status than missing"
+        );
+        assert_eq!(count_bytes(&status)[..9], [1, 0, 0, 0, 0, 0, 0, 0, 0]);
+    });
+}
+
+fn pressed() -> crate::storage::Storage<TestPlatform> {
+    use crate::storage::owner_fixture::{PUTS, floor_marks, largest_charge};
+    crate::storage::warm_sim::storage_changed(|config| {
+        let valid = config.validate().expect("a valid configuration");
+        let marks = floor_marks(config, PUTS, largest_charge(config));
+        config.volume.maintenance = Some(crate::storage::VolumeWatermarks {
+            low_units: valid.placeable_ceiling(),
+            ..marks
+        });
+    })
+}
+
+#[test]
+fn a_status_counts_each_evicted_object_and_the_miss_of_its_next_get() {
+    use crate::host::recover_tests::own_holds;
+    use crate::host::serve::loop_tests::staged_over_on;
+    use crate::host::serve::tests::warm_volume;
+    staged_over_on(warm_volume(), own_holds(), pressed, |mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 2, 3, 4], 2_000);
+        let missing = outcomes.iter().filter(|got| **got == Fetched::Missing);
+        let missing = missing.count() as u64;
+        let whole = outcomes.iter().filter(|got| **got == Fetched::Complete);
+        assert_eq!(missing + whole.count() as u64, 4, "{outcomes:?}");
+        let evicted = stage.storage.maintain_totals().evicted;
+        assert!(
+            missing > 0 && evicted > 0,
+            "premise: the pressure evicted an object the client then asked for: {outcomes:?}"
+        );
+        let entry = received(&status).entry.expect("a serving entry");
+        assert_eq!(
+            (entry.evicted, entry.missed, entry.served),
+            (Some(evicted), Some(missing), Some(4 - missing)),
+            "the storage's evictions, the client's misses and its hits: {outcomes:?}"
+        );
+        let mut counts = vec![1];
+        counts.extend(missing.to_be_bytes());
+        counts.push(1);
+        counts.extend(evicted.to_be_bytes());
+        assert_eq!(count_bytes(&status)[..18], counts);
+    });
+}
+
+#[test]
+fn a_restart_s_status_names_its_own_tenure_and_counts_from_zero() {
+    use crate::host::serve::loop_tests::staged_over_on;
+    use crate::storage::warm_sim::storage;
+    let (first, volume, registry) = staged(|mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let (outcomes, status) = got(&mut stage, &mut duties, link, &[1, 9], 0);
+        assert_eq!(outcomes, [Fetched::Complete, Fetched::Missing]);
+        let volume = (stage.store.clone(), stage.media.clone());
+        (status, volume, stage.registry.clone())
+    });
+    let second = staged_over_on(
+        volume,
+        registry,
+        || storage(1),
+        |mut stage| {
+            let link = leaked();
+            let mut duties = each_turn(&stage, link);
+            got(&mut stage, &mut duties, link, &[], 0).1
+        },
+    );
+    let entries = [first, second].map(|status| received(&status).entry.expect("a serving entry"));
+    let tenures = entries.map(|entry| entry.tenure.expect("a serving tenure"));
+    assert_eq!(tenures[1].0, tenures[0].0, "one generation");
+    assert_eq!(
+        tenures[1].1.get(),
+        tenures[0].1.get() + 2,
+        "the restart's tenure stands one E above"
+    );
+    assert_eq!(
+        (entries[0].served, entries[0].missed, entries[0].evicted),
+        (Some(1), Some(1), Some(0))
+    );
+    assert_eq!(
+        (entries[1].served, entries[1].missed, entries[1].evicted),
+        (Some(0), Some(0), Some(0))
+    );
+    assert_eq!(
+        count_bytes(&second)[..18],
+        [1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+}
+
 /// One published status with what the tenure and its device read at the same turn.
 #[derive(Debug, Clone, Copy)]
 struct Turned {

@@ -84,13 +84,20 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
         ..state()
     };
     let id = (host(1), &KEY, [9; 16]);
-    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let eleven = writer.seal(&counted, &[disputed], 0, 0).unwrap();
+    let counting = VolumeEntry {
+        missed: Some(3),
+        evicted: Some(0x0102),
+        reports_late: Some(5),
+        ..disputed
+    };
+    let eleven = sealed_as::<ENTRY_11>(11, id, &counted, &[disputed], (1, 0));
     let nine = sealed_as::<ENTRY_9>(9, id, &counted, &[plain], (2, 0));
     let ten = sealed_as::<ENTRY_10>(10, id, &counted, &[carrying], (3, 0));
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    let twelve = writer.seal(&counted, &[counting], 0, 0).unwrap();
     assert_eq!(
-        (nine.len(), ten.len(), eleven.len()),
-        (336 + 518, 336 + 544, 345 + 548)
+        (nine.len(), ten.len(), eleven.len(), twelve.len()),
+        (336 + 518, 336 + 544, 345 + 548, 345 + 571)
     );
     let mut reader = Reader::default();
     let third = reader.accept(&eleven, key).unwrap();
@@ -101,6 +108,19 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     assert_eq!((first.schema, first.entries), (9, vec![plain]));
     assert_eq!((second.schema, second.entries), (10, vec![carrying]));
     assert_eq!((third.schema, third.entries), (11, vec![disputed]));
+    let fourth = Reader::default().accept(&twelve, key).unwrap();
+    assert_eq!((fourth.schema, fourth.entries), (12, vec![counting]));
+    let mut counts = vec![1, 0, 0, 0, 0, 0, 0, 0, 3];
+    counts.extend([1, 0, 0, 0, 0, 0, 0, 1, 2]);
+    counts.extend([1, 0, 0, 0, 5]);
+    assert_eq!(
+        twelve[twelve.len() - TAG_LEN - 23..twelve.len() - TAG_LEN],
+        counts
+    );
+    assert_eq!(
+        twelve[..twelve.len() - TAG_LEN - 23][345..],
+        eleven[345..eleven.len() - TAG_LEN]
+    );
     let mut expected = vec![5];
     expected.extend([7; 16]);
     expected.extend([0, 0, 0, 3, 0, 0, 0, 8, 12]);
@@ -110,13 +130,13 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let part = &eleven[eleven.len() - TAG_LEN - 30..eleven.len() - TAG_LEN];
     assert_eq!(part, expected);
     assert_eq!(eleven[48 + 256..48 + 265], [1, 0, 0, 0, 0, 0, 0, 0, 7]);
-    for found in [8_u16, 12] {
+    for found in [8_u16, 13] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
         assert_eq!(refused, Err(ReportError::Schema { found }));
     }
-    for found in [9_u16, 10] {
+    for found in [9_u16, 10, 12] {
         let mut other = eleven.clone();
         other[4..6].copy_from_slice(&found.to_be_bytes());
         let refused = Reader::default().accept(&other, key);
@@ -509,22 +529,97 @@ fn the_end_labels_of_schema_10_take_the_codes_9_and_10_in_one_byte_of_the_entry(
 }
 
 #[test]
-fn a_full_schema_11_report_is_max_len_bytes_and_accepts_to_its_entries() {
+fn a_full_schema_12_report_is_max_len_bytes_inside_the_bound_and_accepts_to_its_entries() {
     let entries: Vec<VolumeEntry> = (0..MAX_ENTRIES)
         .map(|at| VolumeEntry {
             ended_exit: Some(ended(ExitStatus::Exited)),
+            missed: Some(u64::MAX),
+            evicted: Some(u64::MAX),
+            reports_late: Some(u32::MAX),
             ..bare(&format!("vol-{at:03x}"), RecordedRole::Owner)
         })
         .collect();
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let bytes = writer.seal(&state(), &entries, 0, 0).unwrap();
-    assert_eq!((bytes.len(), MAX_LEN), (70_489, 70_489));
+    assert_eq!((bytes.len(), MAX_LEN), (73_433, 73_433));
+    assert_eq!(bytes.len(), 48 + 265 + 128 * (548 + 9 + 9 + 5) + 32);
+    assert!(bytes.len() <= 18 * 4_096, "REPORT-BOUNDED's 73,728 bytes");
     let report = Reader::default().accept(&bytes, key).unwrap();
-    assert_eq!((report.schema, &report.entries), (11, &entries));
-    let former = sealed_as::<ENTRY_10>(10, (host(1), &KEY, [9; 16]), &state(), &entries, (1, 0));
+    assert_eq!((report.schema, &report.entries), (12, &entries));
+    let uncounted: Vec<VolumeEntry> = (entries.iter())
+        .map(|entry| VolumeEntry {
+            missed: None,
+            evicted: None,
+            reports_late: None,
+            ..*entry
+        })
+        .collect();
+    let id = (host(1), &KEY, [9; 16]);
+    let eleven = sealed_as::<ENTRY_11>(11, id, &state(), &entries, (1, 0));
+    assert_eq!(eleven.len(), 70_489);
+    let report = Reader::default().accept(&eleven, key).unwrap();
+    assert_eq!((report.schema, &report.entries), (11, &uncounted));
+    let former = sealed_as::<ENTRY_10>(10, id, &state(), &entries, (1, 0));
     assert_eq!(former.len(), 69_968);
     let report = Reader::default().accept(&former, key).unwrap();
-    assert_eq!((report.schema, report.entries), (10, entries));
+    assert_eq!((report.schema, report.entries), (10, uncounted));
+}
+
+#[test]
+fn a_schema_12_entry_carries_three_owner_counts_in_its_last_23_bytes_and_the_earlier_forms_carry_none()
+ {
+    let plain = bare("vol-0a", RecordedRole::Owner);
+    let counted = VolumeEntry {
+        missed: Some(0x0102),
+        evicted: Some(3),
+        reports_late: Some(0x0405),
+        ..plain
+    };
+    let bytes = counted.encode().unwrap();
+    assert_eq!(bytes.len(), 571);
+    assert_eq!(
+        bytes[548..],
+        [
+            1, 0, 0, 0, 0, 0, 0, 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 3, 1, 0, 0, 4, 5
+        ]
+    );
+    assert_eq!(VolumeEntry::decode(&bytes), Ok(counted));
+    let absent = plain.encode().unwrap();
+    assert_eq!(absent[548..], [0; 23]);
+    assert_eq!(VolumeEntry::decode(&absent), Ok(plain));
+    let eleven = plain.encode_as::<ENTRY_11>().unwrap();
+    assert_eq!(eleven[..], absent[..548]);
+    assert_eq!(VolumeEntry::decode_as(&eleven), Ok(plain));
+    let known = [
+        VolumeEntry {
+            missed: Some(0),
+            ..plain
+        },
+        VolumeEntry {
+            evicted: Some(0),
+            ..plain
+        },
+        VolumeEntry {
+            reports_late: Some(0),
+            ..plain
+        },
+    ];
+    for entry in known {
+        assert_eq!(entry.encode_as::<ENTRY_11>(), Err(ReportError::Field));
+        assert_eq!(entry.encode_as::<ENTRY_10>(), Err(ReportError::Field));
+        assert_eq!(entry.encode_as::<ENTRY_9>(), Err(ReportError::Field));
+        let bytes = entry.encode().unwrap();
+        assert_eq!(VolumeEntry::decode(&bytes), Ok(entry));
+    }
+    for (at, value) in [(548, 2), (556, 1), (557, 2), (565, 1), (566, 2), (570, 1)] {
+        let mut edited = absent;
+        edited[at] = value;
+        assert_eq!(
+            VolumeEntry::decode(&edited),
+            Err(ReportError::Flag),
+            "byte {at} at {value}"
+        );
+    }
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");
@@ -565,13 +660,23 @@ fn the_schema_9_writer_s_sealed_reports_read_as_that_writer_stated_them() {
     let blocks = ".entries[0].retention.disputed_blocks";
     let units = ".entries[0].retention.disputed_units";
     let frames = ".other_version_frames";
+    let (evicted, missed) = (".entries[0].evicted", ".entries[0].missed");
+    let late = ".entries[0].reports_late";
     let rows = [
         (
             "owner-serving",
-            &[exit, blocks, units, expired, witness, frames][..],
+            &[
+                exit, evicted, missed, late, blocks, units, expired, witness, frames,
+            ][..],
         ),
-        ("replacement-restarting", &[exit, witness, frames][..]),
-        ("standby-unavailable", &[exit, witness, frames][..]),
+        (
+            "replacement-restarting",
+            &[exit, evicted, missed, late, witness, frames][..],
+        ),
+        (
+            "standby-unavailable",
+            &[exit, evicted, missed, late, witness, frames][..],
+        ),
     ];
     assert_eq!(cases.as_object().unwrap().len(), rows.len());
     for (name, added_since_schema_9) in rows {

@@ -164,20 +164,23 @@ pub use headroom::{
 pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
-pub const SCHEMA: u16 = 11;
-pub const READS: (u16, u16) = (9, 11);
+pub const SCHEMA: u16 = 12;
+pub const READS: (u16, u16) = (9, 12);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
 /// One entry, in wire order: the authority part, then the recovery part.
 pub const ENTRY_9: usize = AUTHORITY_LEN + RECOVERY_LEN;
 pub const ENTRY_10: usize = ENTRY_9 + ENDED_EXIT;
 pub const ENTRY_11: usize = ENTRY_10 + DISPUTED;
+pub const ENTRY_12: usize = ENTRY_11 + OWNER_COUNTS;
 pub const ENTRY_LEN: usize = match entry_len(SCHEMA) {
     Some(len) => len,
     None => panic!("the sealed schema has an entry length"),
 };
 const ENDED_EXIT: usize = 1 + 16 + 8 + 1;
 const DISPUTED: usize = 2 * 2;
+/// Two flagged 8-byte counts and one flagged 4-byte count: each flag occupies one byte.
+const OWNER_COUNTS: usize = 2 * 9 + 5;
 /// Volume, shard, role, `(g, a)`, the volume-state, serving, flags, withdrawal, refusal, enumeration and watermark
 /// bytes, the flagged Report age (9), the flagged own-record count (5), the flagged checkpoint, the flagged
 /// checkpoint age and capture counts (3 × 9), the exit code and operation (17) and four pressure gauges.
@@ -225,6 +228,7 @@ const fn entry_len(schema: u16) -> Option<usize> {
         9 => Some(ENTRY_9),
         10 => Some(ENTRY_10),
         11 => Some(ENTRY_11),
+        12 => Some(ENTRY_12),
         _ => None,
     }
 }
@@ -232,7 +236,7 @@ const fn entry_len(schema: u16) -> Option<usize> {
 const fn host_len(schema: u16) -> Option<usize> {
     match schema {
         9 | 10 => Some(HOST_10),
-        11 => Some(HOST_LEN),
+        11 | 12 => Some(HOST_LEN),
         _ => None,
     }
 }
@@ -241,7 +245,8 @@ const fn entry_schema(len: usize) -> u16 {
     match len {
         ENTRY_9 => 9,
         ENTRY_10 => 10,
-        _ => 11,
+        ENTRY_11 => 11,
+        _ => 12,
     }
 }
 
@@ -267,9 +272,10 @@ const _: () = assert!(
         && ENTRY_9 == 518
         && ENTRY_10 == 544
         && ENTRY_11 == 548
+        && ENTRY_12 == 571
         && HOST_10 == 256
         && HOST_LEN == 265
-        && MAX_LEN == 70_489
+        && MAX_LEN == 73_433
 );
 const _: () = assert!(
     MAX_LEN <= 73_728
@@ -865,6 +871,9 @@ pub struct VolumeEntry {
     pub served: Option<u64>,
     /// The volume's clock report supplies the tenure's absent-pair count.
     pub absent_pairs: Option<u64>,
+    pub missed: Option<u64>,
+    pub evicted: Option<u64>,
+    pub reports_late: Option<u32>,
 }
 
 /// The last recovery attempt's status. `kind` is present whenever a field other than `attempts` is, and `check`,
@@ -1466,33 +1475,33 @@ pub(crate) struct Tables {
 }
 
 impl Tables {
-    /// Each row lists the table lengths for schemas 9, 10 and 11, in that order. [`first`] requires the final length
+    /// Each row lists table lengths in ascending schema order, starting at schema 9. [`first`] requires the final length
     /// to equal `table.len()`. Each new schema requires one more length in every row.
     const fn at(schema: u16) -> Self {
         Self {
-            roles: first(ROLES, schema, [4, 4, 4]),
-            states: first(&STATES, schema, [5, 5, 5]),
-            serving: first(SERVING, schema, [5, 5, 5]),
-            withdrawals: first(WITHDRAWALS, schema, [18, 18, 19]),
-            refusals: first(REFUSALS, schema, [11, 11, 11]),
-            enumerations: first(ENUMERATIONS, schema, [6, 6, 6]),
-            watermarks: first(WATERMARKS, schema, [6, 6, 6]),
-            exits: first(EXITS, schema, [15, 16, 16]),
-            registrants: first(REGISTRANTS, schema, [10, 10, 10]),
-            holds: first(HOLDS, schema, [4, 4, 4]),
-            readiness: first(READINESS, schema, [7, 7, 7]),
-            metadata: first(METADATA, schema, [16, 16, 16]),
-            load_refusals: first(LOAD_REFUSALS, schema, [12, 12, 12]),
-            kinds: first(KINDS, schema, [4, 4, 4]),
-            outcomes: first(OUTCOMES, schema, [3, 3, 3]),
-            checks: first(CHECKS, schema, [48, 48, 48]),
-            nexts: first(NEXTS, schema, [4, 4, 4]),
-            stores: first(STORE_CLASSES, schema, [13, 13, 13]),
-            phases: first(PHASES, schema, [8, 8, 8]),
-            endings: first(ENDINGS, schema, [8, 10, 10]),
-            damages: first(DAMAGES, schema, [5, 5, 5]),
-            health: first(HEALTH, schema, [2, 2, 2]),
-            clock_trust: first(CLOCK_TRUST, schema, [2, 2, 2]),
+            roles: first(ROLES, schema, [4, 4, 4, 4]),
+            states: first(&STATES, schema, [5, 5, 5, 5]),
+            serving: first(SERVING, schema, [5, 5, 5, 5]),
+            withdrawals: first(WITHDRAWALS, schema, [18, 18, 19, 19]),
+            refusals: first(REFUSALS, schema, [11, 11, 11, 11]),
+            enumerations: first(ENUMERATIONS, schema, [6, 6, 6, 6]),
+            watermarks: first(WATERMARKS, schema, [6, 6, 6, 6]),
+            exits: first(EXITS, schema, [15, 16, 16, 16]),
+            registrants: first(REGISTRANTS, schema, [10, 10, 10, 10]),
+            holds: first(HOLDS, schema, [4, 4, 4, 4]),
+            readiness: first(READINESS, schema, [7, 7, 7, 7]),
+            metadata: first(METADATA, schema, [16, 16, 16, 16]),
+            load_refusals: first(LOAD_REFUSALS, schema, [12, 12, 12, 12]),
+            kinds: first(KINDS, schema, [4, 4, 4, 4]),
+            outcomes: first(OUTCOMES, schema, [3, 3, 3, 3]),
+            checks: first(CHECKS, schema, [48, 48, 48, 48]),
+            nexts: first(NEXTS, schema, [4, 4, 4, 4]),
+            stores: first(STORE_CLASSES, schema, [13, 13, 13, 13]),
+            phases: first(PHASES, schema, [8, 8, 8, 8]),
+            endings: first(ENDINGS, schema, [8, 10, 10, 10]),
+            damages: first(DAMAGES, schema, [5, 5, 5, 5]),
+            health: first(HEALTH, schema, [2, 2, 2, 2]),
+            clock_trust: first(CLOCK_TRUST, schema, [2, 2, 2, 2]),
         }
     }
 }
@@ -1511,10 +1520,12 @@ pub(crate) const fn tables(schema: u16) -> &'static Tables {
     const NINE: Tables = Tables::at(9);
     const TEN: Tables = Tables::at(10);
     const ELEVEN: Tables = Tables::at(11);
+    const TWELVE: Tables = Tables::at(12);
     match schema {
         9 => &NINE,
         10 => &TEN,
-        _ => &ELEVEN,
+        11 => &ELEVEN,
+        _ => &TWELVE,
     }
 }
 
@@ -1714,6 +1725,9 @@ impl VolumeEntry {
             read_defects: None,
             served: None,
             absent_pairs: None,
+            missed: None,
+            evicted: None,
+            reports_late: None,
         }
     }
 
@@ -1873,9 +1887,12 @@ impl VolumeEntry {
     fn fits<const N: usize>(&self) -> bool {
         let undisputed =
             |kept: Retention| kept.disputed_units.is_none() && kept.disputed_blocks.is_none();
+        let uncounted =
+            self.missed.is_none() && self.evicted.is_none() && self.reports_late.is_none();
         match N {
-            ENTRY_9 => self.fits_6() && self.retention.is_none_or(undisputed),
-            ENTRY_10 => self.retention.is_none_or(undisputed),
+            ENTRY_9 => uncounted && self.fits_6() && self.retention.is_none_or(undisputed),
+            ENTRY_10 => uncounted && self.retention.is_none_or(undisputed),
+            ENTRY_11 => uncounted,
             _ => true,
         }
     }
@@ -1928,7 +1945,7 @@ fn entry_bytes<const N: usize>(e: &VolumeEntry) -> [u8; N] {
 /// Writes the bytes of entry `e` over `out`, every byte of it.
 #[inline(always)]
 fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
-    const { assert!(N == ENTRY_9 || N == ENTRY_10 || N == ENTRY_11) };
+    const { assert!(N == ENTRY_9 || N == ENTRY_10 || N == ENTRY_11 || N == ENTRY_12) };
     let mut w = Wire { bytes: out, at: 0 };
     w.put(e.volume.field());
     w.u32(e.shard.get());
@@ -2023,7 +2040,7 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
         w.u32(a);
         w.label(WITHDRAWALS, ended.and_then(|ended| ended.withdrawal));
     }
-    if N == ENTRY_11 {
+    if N == ENTRY_11 || N == ENTRY_12 {
         let disputed = e.retention.map_or([Some(0); 2], |kept| {
             [kept.disputed_units, kept.disputed_blocks]
         });
@@ -2031,6 +2048,11 @@ fn put_entry<const N: usize>(e: &VolumeEntry, out: &mut [u8; N]) {
             let known = count.map_or(u16::MAX, |count| count.min(DISPUTED_MOST));
             w.put(known.to_be_bytes());
         }
+    }
+    if N == ENTRY_12 {
+        w.count(e.missed);
+        w.count(e.evicted);
+        w.count32(e.reports_late);
     }
     debug_assert!(w.at == N, "the fields cover the entry");
 }
@@ -2204,10 +2226,13 @@ fn decode(body: &[u8], entries: &mut impl Entries) -> Result<HostReport, ReportE
     match schema {
         9 => take_entries::<ENTRY_9>(rest.as_chunks().0, entries)?,
         10 => take_entries::<ENTRY_10>(rest.as_chunks().0, entries)?,
-        11 => {
+        11 | 12 => {
             let (bytes, rest) = rest.split_first_chunk().ok_or(ReportError::Length)?;
             report.host.other_version_frames = take_count(bytes)?;
-            take_entries::<ENTRY_11>(rest.as_chunks().0, entries)?;
+            match schema {
+                11 => take_entries::<ENTRY_11>(rest.as_chunks().0, entries)?,
+                _ => take_entries::<ENTRY_12>(rest.as_chunks().0, entries)?,
+            }
         }
         found => return Err(ReportError::Schema { found }),
     }
@@ -2470,7 +2495,7 @@ fn take_identity<const N: usize>(e: &[u8; N]) -> Result<VolumeEntry, ReportError
 /// returns at the first failing check, which leaves the fields after it as they were.
 #[inline(always)]
 fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(), ReportError> {
-    const { assert!(N == ENTRY_9 || N == ENTRY_10 || N == ENTRY_11) };
+    const { assert!(N == ENTRY_9 || N == ENTRY_10 || N == ENTRY_11 || N == ENTRY_12) };
     let t = const { tables(entry_schema(N)) };
     let mut f = Fields {
         bytes: e,
@@ -2652,7 +2677,7 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
         field(status.is_none() | ended.is_some())?;
         field(status.is_none_or(withdrew))?;
     }
-    if N == ENTRY_11 {
+    if N == ENTRY_11 || N == ENTRY_12 {
         let disputed = [f.bytes(), f.bytes()].map(u16::from_be_bytes);
         match out.retention.as_mut() {
             Some(kept) => {
@@ -2666,6 +2691,11 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
             }
             None => flag(disputed == [0, 0])?,
         }
+    }
+    if N == ENTRY_12 {
+        out.missed = f.count()?;
+        out.evicted = f.count()?;
+        out.reports_late = flagged(f.u8(), f.u32())?;
     }
     debug_assert!(f.at == N, "the fields cover the entry");
     let hold = (out.recovery.outcome, out.recovery.next)
@@ -2699,6 +2729,7 @@ fn take_retention<const N: usize>(
     };
     field(
         N == ENTRY_11
+            || N == ENTRY_12
             || omitted
                 .zip(expired)
                 .is_none_or(|(omitted, expired)| expired <= omitted),
@@ -2968,7 +2999,7 @@ impl Writer {
             _ => {
                 let (count, rest) = rest
                     .split_first_chunk_mut::<9>()
-                    .expect("a schema 11 body holds the host part's last count");
+                    .expect("a body of schema 11 or later holds the host part's last count");
                 let mut w = Wire {
                     bytes: count,
                     at: 0,
