@@ -122,9 +122,12 @@
 //!   digest and declared `srcversion`, and each loaded module's
 //!   `srcversion`. The tool only reads module state, and runs its network
 //!   tools with a cleared environment and a fixed search path.
-//!   A bind and a release that name an ENI run under an `ip` of iproute2
-//!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
+//!   A bind that names an ENI and a release that restores one run under
+//!   an `ip` of iproute2
+//!   6.2.0 or newer alone: a bind refuses an older one ahead of its first
 //!   other `ip` process and a release ahead of its first driver write. A
+//!   release that clears the record of an earlier boot starts no `ip`
+//!   and meets no floor, under its own checks. A
 //!   bind reads its capture's address listing and the two listings of each
 //!   neighbor read, the proxy entries
 //!   of every device and the ordinary entries of the ENI's, and
@@ -377,6 +380,7 @@ mod guest_tests;
 mod held_directory;
 #[cfg(test)]
 pub(crate) mod held_directory_tests;
+mod held_memory;
 #[cfg(test)]
 mod held_sysfs_tests;
 mod host;
@@ -573,6 +577,9 @@ pub(crate) use held_directory::{
     CALLS, EXCHANGE_ERRNO, INTERRUPTED, PINNED, UNEXAMINED, UNREAD, UNREPORTED,
 };
 pub use held_directory::{HeldDirectory, reaches_held};
+#[cfg(test)]
+pub(crate) use held_memory::ScratchStart;
+pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;

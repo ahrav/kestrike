@@ -10,6 +10,7 @@ kestrike-bind --release [--volume vol-0123456789abcdef0 [--detached]] [--state-d
 kestrike-bind --move-kept --state-dir <dir>
 kestrike-bind --help
 kestrike-bind --version
+kestrike-bind format-set
 
 <devices> is <volume>, <eni>, or <volume> <eni>:
 <volume>  --volume vol-0123456789abcdef0 [--kind <ebs|nvme|hdd>] [--serial <text>]
@@ -102,6 +103,24 @@ value of another form than 40 or 64 lowercase hexadecimal digits with an
 optional `-dirty` fails the build. Where standard output refuses the text,
 the tool exits 1, and writes `kestrike-bind: the version text: <error>` on
 standard error where standard error takes it.
+
+`format-set`, as the first argument alone, prints on standard output the
+format set this build declares, under the SHA-256 of the regular file at
+`/proc/self/exe`, which on the kernel's own `/proc` is the file the kernel
+started, this program's own executable where the program is
+started by its path, and in the form `kestrike-inspect format-set` prints
+its own, and exits 0. Where the executable could not be read it prints no set and
+exits 2, and where the set could not be written it exits 2; one line on
+standard error, `kestrike-bind: format-set: ` and the cause, says which. The
+status stands whether or not that line went out, and the line is a best
+effort: a process that cannot prepare the writer of its line, or whose
+standard error does not take it, prints none. It
+is read ahead of the parser and of the privilege check, opens no state
+directory and changes nothing. A word behind `format-set`, `--help` and `-h`
+among them, is refused with the usage line and exit 2, and no set,
+except `--version` and `-V`, which answer the version. The
+word is read as the first argument alone: in every other place the parser
+reads `format-set` as it reads any text there.
 
 `--kind` states what the volume is, `ebs` when absent. `--serial` states
 the controller's serial. The bind finds the controller by the stated
@@ -242,14 +261,32 @@ IOMMU, and refuses with `Group` otherwise.
 
 For an ENI a bind and a release read the host's links and routes as
 `ip` prints them, and refuse the listings they cannot take whole. Both
-need the `ip` of iproute2 6.1.0 or newer: a bind reads `ip -V` ahead of
-its first other `ip` process and refuses an older `ip`, or a version
-line it cannot read, with `version`, and a release reads it ahead of
+need the `ip` of iproute2 6.2.0 or newer: a bind reads `ip -V` ahead of
+its first other `ip` process and refuses an older `ip`, a version
+line it cannot read, or a run of `ip -V` that fails or writes to its
+standard error, with `version`, and a release that restores an
+ENI reads it ahead of
 its first driver write and fails at its `network` step with the
 mappings file kept. The version is compared as three numbers, so 6.10.0
-stands above 6.1.0, and the floor stands above the release that first
-printed a device's alternative names in a link listing. A bind and a
-release that name no ENI start no `ip`.
+stands above 6.2.0, and the floor stands above the release that first
+printed a device's alternative names in a link listing. It also stands
+above the releases whose `ip` copies a host route's destination onto
+itself as it prints a route, iproute2 5.12.0 to 6.1.0, which leaves
+what such an `ip` prints there undefined; 6.2.0 formats that text in a
+buffer of its own. The stock `ip`
+of Ubuntu 24.04 and of Debian 12 is iproute2 6.1.0, which a bind and a
+release refuse: a host of either release binds an ENI only with an `ip`
+of 6.2.0 or newer, and a record of this boot that holds an ENI, written
+under 6.1.0 on such a host, is
+released only once the host holds one. The tool starts the first `ip`
+it finds in `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, in that order,
+and reads no `PATH` of its caller: that `ip` is the one held to the
+floor, an older `ip` in an earlier of the four directories hides a
+newer one in a later, and an `ip` in another directory, as
+`/usr/local/sbin`, is never run. A bind and a
+release that name no ENI start no `ip`, and a release that clears the
+record of an earlier boot starts none either: it meets no floor and
+stands under its own checks.
 A listing beside which `ip` writes to its standard error ahead of an
 exit of success is a failed read, as `ip` writes there for a listing
 the kernel flagged as interrupted, for a dump it reports as ended early
@@ -913,9 +950,9 @@ apart:
 
 | Status | Kind | Ends |
 | --- | --- | --- |
-| 0 | go | A bind or a release that completes, a release with no `--volume` that finds no `mappings`, at its read under the owner lock or, in a directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
+| 0 | go | A bind or a release that completes, a release with no `--volume` that finds no `mappings`, at its read under the owner lock or, in a directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, `format-set` that prints its set, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
-| 2 | usage | A request the parser refuses, with the usage line. |
+| 2 | usage | A request the parser refuses, with the usage line. A valid `format-set` that did not print a complete set also exits 2. This is not a usage error; its diagnostic, if any, is its own, never the usage line. |
 | 75 | again | A bind that `Lock(Kind(WouldBlock))` or `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
 
 A `--move-kept` run ends at 0, 1 or 3, as stated below. Its status 1
@@ -939,7 +976,10 @@ where the stream has no room: sends that do not wait on a socket, an
 open of its own that does not wait on a pipe or a terminal, and the
 stream's own descriptor on a regular file. A stream of another kind then
 takes no line, and a line that finds no room within the two seconds is
-cut there.
+cut there. The two seconds and that fallback are this writer's alone:
+`format-set` writes its set directly to standard output, with no such
+bound, and its one line on standard error is the best effort its own
+paragraph states.
 
 A failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
@@ -1041,8 +1081,9 @@ lines:
   `<option> given twice`, `choose one action`,
   `--kind and --serial need --volume`,
   `--volume with --serial needs vol or vol- followed by 1 to 17 lowercase hexadecimal digits`,
-  `--wc-manifest is required`
-  or `--earlier-boot takes no --help and no --version`.
+  `--wc-manifest is required`,
+  `--earlier-boot takes no --help and no --version`
+  or `format-set takes no argument`.
 - `the help text: <error>`: standard output refused the help text.
 - `the version text: <error>`: standard output refused the answer to
   `--version` or `-V`; exit 1.
