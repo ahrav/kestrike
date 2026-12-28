@@ -11,6 +11,7 @@ use super::ids::{ClientId, ClockSample, CutId, KeyId, Label, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{Failure, NoInformation, Outcome};
 use super::script::Script;
+use super::tenure::Place;
 use super::verdict::{Inconclusive, Verdict};
 
 #[test]
@@ -1034,6 +1035,459 @@ fn a_restore_stands_while_a_publication_without_the_witness_is_not_covered_for_c
     }));
 }
 
+/// What [`judges`] expects of a history.
+#[derive(Debug, Clone, Copy)]
+enum Due {
+    Passes,
+    /// The capture of A fails: the successor lost a retained entry.
+    Lost,
+}
+
+/// Asserts that `check` decides `history` as `due` says: by the obligation,
+/// the rule and the operation it names.
+#[track_caller]
+fn judges(case: &str, history: &History, due: Due) {
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let last = |kind: ActionKind| {
+        let named = (history.rows().iter())
+            .rfind(|row| row.kind == kind && row.acquired_key() == Some(K) && row.label == Some(A));
+        named.map(|row| row.op).expect("a row of A")
+    };
+    let expected = match due {
+        Due::Passes => None,
+        Due::Lost => Some((Obligation::Restart, lost, last(ActionKind::Captured))),
+    };
+    let failed = match check(history) {
+        Verdict::Pass(_) => None,
+        Verdict::Violation(failed) => Some((failed.obligation, failed.rule.text(), failed.op)),
+        verdict @ Verdict::Inconclusive(_) => panic!("{case}: {verdict:?}"),
+    };
+    assert_eq!(failed, expected, "{case}");
+}
+
+type Rows = fn(&mut Script);
+
+const TIMED_OUT: Outcome = Outcome::NoInformation(NoInformation::TimedOut);
+
+/// A publication of A at `version` from a fill of its own, timed out, with
+/// no witness.
+fn attempt(s: &mut Script, version: u64, deadline: Option<u64>) {
+    let mut publication = s.begin_publish(K, A, BODY, deadline);
+    publication.set_version(version);
+    s.close_custody(publication, TIMED_OUT);
+}
+
+/// [`attempt`] at version one with the provider witness.
+fn witnessed_attempt(s: &mut Script, deadline: Option<u64>) {
+    s.untrusted_next(K);
+    attempt(s, 1, deadline);
+}
+
+fn hit_at(s: &mut Script, seconds: u64) {
+    let lookup = s.begin_lookup(K, ClockSample::Seconds(seconds));
+    s.end_lookup(lookup, HIT, Some(A));
+}
+
+/// What T1, activated from the cut of A, does about A.
+const OMITS: Rows = |_| {};
+const RESTORES: Rows = |s| {
+    s.restore(K, A, super::tenure_golden::CUT);
+};
+
+/// A retry of A without the witness that no legal order lands, beside the
+/// publication with it.
+///
+/// In the first shape a hit of A completes between the two attempts, so the
+/// witnessed one landed and the retry can only be refused.
+///
+/// In the second the retry samples the clock at `seconds`, behind a miss of
+/// T0 at second five, and its landing window ends in T1. At second one it
+/// fits no clock of T0, and T1 revoked its fill, so it lands nowhere; at
+/// second five it may land in T0. A miss of either key bounds the retry's
+/// sample, since one tenure's keys share its clock.
+#[test]
+fn a_retry_that_no_legal_order_lands_is_no_origin_of_a_captured_entry() {
+    use super::tenure_golden::{CUT, T1};
+    let behind_a_hit = |successor: Rows| {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        hit(&mut s, K, A);
+        attempt(&mut s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        successor(&mut s);
+        s.finish()
+    };
+    judges("behind a hit, omitted", &behind_a_hit(OMITS), Due::Lost);
+    let restored = behind_a_hit(RESTORES);
+    judges("behind a hit, restored", &restored, Due::Passes);
+
+    let sampled = |missed: KeyId, seconds: u64, successor: Rows| {
+        let mut s = Script::new();
+        witnessed_attempt(&mut s, None);
+        let miss = s.begin_lookup(missed, ClockSample::Seconds(5));
+        s.end_lookup(miss, MISSING, None);
+        let mut retry = s.begin_publish(K, A, BODY, None);
+        retry.set_version(2);
+        retry.set_clock(ClockSample::Seconds(seconds));
+        retry.set_target(Place::AtLeast(Tenure::INITIAL));
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        successor(&mut s);
+        s.close_custody(retry, TIMED_OUT);
+        s.finish()
+    };
+    for missed in [K, J] {
+        for (seconds, successor, due) in [
+            (1, OMITS, Due::Lost),
+            (1, RESTORES, Due::Passes),
+            (5, OMITS, Due::Lost),
+            (5, RESTORES, Due::Passes),
+        ] {
+            let case = format!("a miss of {missed:?}, a sample at {seconds}, due {due:?}");
+            judges(&case, &sampled(missed, seconds, successor), due);
+        }
+    }
+}
+
+/// A publication of A without the witness that an invalidation takes out in
+/// every legal order, beside the witnessed one it leaves.
+///
+/// A timed-out invalidation of versions two and three landed where the end
+/// of B, at version three, by expiry precedes B's deadline: only a cover
+/// explains that end. Without the end it may not have landed.
+///
+/// An invalidation that T1 acknowledges ahead of its restore or its hit of
+/// A covers version two ahead of that use. Behind the use it covers
+/// nothing the use read.
+///
+/// An unversioned invalidation that overlaps the publication covers it or,
+/// ahead of it, revokes its fill where that fill was acknowledged before the
+/// invalidation was invoked. A fill acknowledged behind that invocation may
+/// follow the invalidation, and its publication then stands uncovered.
+#[test]
+fn a_publication_taken_out_in_every_legal_order_is_no_origin_of_a_restore_or_a_hit() {
+    use super::outcome::VisibilityCause;
+    use super::tenure_golden::{CUT, T1};
+    let beside_b = |proved: bool| {
+        let mut s = Script::new();
+        let mut other = s.begin_publish(K, B, BODY, Some(100));
+        other.set_version(3);
+        s.close(other, Some(ACK));
+        witnessed_attempt(&mut s, None);
+        attempt(&mut s, 2, None);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        let mut invalidation = s.begin_invalidate(K);
+        invalidation.set_covers(Cover::Range { lo: 2, hi: 3 });
+        s.close_custody(invalidation, TIMED_OUT);
+        if proved {
+            s.ended(K, B, VisibilityCause::Expiry);
+        }
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.restore(K, A, CUT);
+        s.finish()
+    };
+    judges("a proved landing", &beside_b(true), Due::Passes);
+    judges("no proof of the landing", &beside_b(false), Due::Passes);
+
+    let t1: [(&str, Rows, Due); 4] = [
+        (
+            "covered ahead of the restore",
+            |s| {
+                invalidate_version(s, 2, ACK);
+                s.restore(K, A, CUT);
+            },
+            Due::Passes,
+        ),
+        (
+            "covered behind the restore",
+            |s| {
+                s.restore(K, A, CUT);
+                invalidate_version(s, 2, ACK);
+            },
+            Due::Passes,
+        ),
+        (
+            "covered ahead of the hit",
+            |s| {
+                invalidate_version(s, 2, ACK);
+                hit_at(s, 1);
+            },
+            Due::Passes,
+        ),
+        (
+            "covered behind the hit",
+            |s| {
+                hit_at(s, 1);
+                invalidate_version(s, 2, ACK);
+            },
+            Due::Passes,
+        ),
+    ];
+    for (case, successor, due) in t1 {
+        judges(case, &witnessed_beside(&[2], OMITS, successor), due);
+    }
+
+    let overlapped = |filled_ahead: bool| {
+        let mut s = Script::new();
+        let begin = |s: &mut Script| s.begin_publish(K, A, BODY, None);
+        let (publication, invalidation) = if filled_ahead {
+            let publication = begin(&mut s);
+            (publication, s.begin_invalidate(K))
+        } else {
+            let invalidation = s.begin_invalidate(K);
+            (begin(&mut s), invalidation)
+        };
+        s.close(invalidation, Some(ACK));
+        s.close_custody(publication, TIMED_OUT);
+        s.untrusted_next(K);
+        let witnessed = begin(&mut s);
+        s.close_custody(witnessed, TIMED_OUT);
+        s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.restore(K, A, CUT);
+        s.finish()
+    };
+    judges("filled ahead of the cover", &overlapped(true), Due::Passes);
+    judges("filled inside the cover", &overlapped(false), Due::Passes);
+}
+
+/// A timed-out invalidation of the publication without the witness, and a
+/// hit of A behind it. Where that publication is the one that landed, the
+/// hit read it, so the invalidation did not take hold and the entry stays
+/// owed. With no hit the invalidation may have removed it.
+#[test]
+fn a_hit_behind_an_invalidation_keeps_the_publication_it_would_cover() {
+    let invalidated = |s: &mut Script| invalidate_version(s, 2, TIMED_OUT);
+    let then_read = |s: &mut Script| {
+        invalidated(s);
+        hit(s, K, A);
+    };
+    let read = witnessed_beside(&[2], then_read, OMITS);
+    judges("a hit behind it", &read, Due::Passes);
+    let unread = witnessed_beside(&[2], invalidated, OMITS);
+    judges("no hit", &unread, Due::Passes);
+}
+
+/// A history whose cut captured C, and A from one timed-out publication
+/// that carries the witness and a deadline at second five. `t0` scripts what
+/// the publishing tenure records behind the captures and `t1` what T1
+/// records behind its activation from the cut.
+fn live_only_beside_c(t0: Rows, t1: Rows) -> History {
+    use super::tenure_golden::{CUT, T1};
+    let mut s = Script::new();
+    witnessed_attempt(&mut s, Some(5));
+    s.publish(J, C, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (J, C), CUT, (0, 2));
+    t0(&mut s);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    t1(&mut s);
+    s.finish()
+}
+
+fn restore_c(s: &mut Script) {
+    s.restore(J, C, super::tenure_golden::CUT);
+}
+
+/// A hit of a live-only entry in T1, which restores nothing of its key,
+/// behind the invocation of a publication of A that timed out in T1.
+///
+/// The publication cannot have supplied the hit where its deadline passed
+/// at the hit's sample, where its own sample lies behind the hit's, where an
+/// invalidation covered it ahead of the hit, or where a use of A in T0 proves
+/// that the witnessed publication landed, since a label publishes once. Each
+/// has its control, in which the publication may supply the hit.
+#[test]
+fn a_publication_that_cannot_supply_a_hit_does_not_explain_it() {
+    use super::outcome::VisibilityCause;
+    fn overlapped(s: &mut Script, sample: u64) {
+        restore_c(s);
+        let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(3);
+        publication.set_clock(ClockSample::Seconds(sample));
+        s.end_lookup(lookup, HIT, Some(A));
+        s.close_custody(publication, TIMED_OUT);
+    }
+    fn covered(s: &mut Script, version: u64) {
+        restore_c(s);
+        attempt(s, 3, None);
+        invalidate_version(s, version, ACK);
+        hit_at(s, 1);
+    }
+    fn dated(s: &mut Script, seconds: u64) {
+        restore_c(s);
+        attempt(s, 3, Some(5));
+        hit_at(s, seconds);
+    }
+    fn read_twice(s: &mut Script) {
+        dated(s, 1);
+        hit_at(s, 2);
+    }
+    fn of_b(s: &mut Script) {
+        s.publish(K, B, BODY);
+        hit(s, K, B);
+    }
+    let hits: [(&str, Rows, Rows, Due); 13] = [
+        ("past its deadline", OMITS, |s| dated(s, 5), Due::Passes),
+        ("ahead of its deadline", OMITS, |s| dated(s, 4), Due::Passes),
+        (
+            "sampled behind the hit",
+            OMITS,
+            |s| overlapped(s, 2),
+            Due::Passes,
+        ),
+        (
+            "sampled with the hit",
+            OMITS,
+            |s| overlapped(s, 1),
+            Due::Passes,
+        ),
+        (
+            "covered ahead of the hit",
+            OMITS,
+            |s| covered(s, 3),
+            Due::Passes,
+        ),
+        (
+            "beside a cover of version four",
+            OMITS,
+            |s| covered(s, 4),
+            Due::Passes,
+        ),
+        (
+            "a hit in T0",
+            |s| hit_at(s, 1),
+            |s| dated(s, 1),
+            Due::Passes,
+        ),
+        (
+            "an eviction in T0",
+            |s| s.evict(K, A),
+            |s| dated(s, 1),
+            Due::Passes,
+        ),
+        (
+            "an expiry in T0",
+            |s| s.expire(K, A, 5),
+            |s| dated(s, 1),
+            Due::Passes,
+        ),
+        (
+            "a visibility end in T0",
+            |s| s.ended(K, A, VisibilityCause::Eviction),
+            |s| dated(s, 1),
+            Due::Passes,
+        ),
+        ("a hit of B in T0", of_b, |s| dated(s, 1), Due::Passes),
+        ("no use in T0", OMITS, |s| dated(s, 1), Due::Passes),
+        ("two hits, no use in T0", OMITS, read_twice, Due::Passes),
+    ];
+    for (case, t0, t1, due) in hits {
+        judges(case, &live_only_beside_c(t0, t1), due);
+    }
+}
+
+/// A removal of a live-only entry's label in T1, which restores nothing of
+/// its key, selects a member that T1 held.
+///
+/// An eviction ahead of T1's first restore from the cut, or in a tenure that
+/// restores nothing, is the recovery's refusal of the entry and passes. An
+/// eviction behind that restore, and an expiry anywhere in T1, show a member
+/// that only the live-only entry explains, whether the row is the removal or
+/// the visibility end it leaves. A publication of A in T1 that may be the
+/// member explains each.
+#[test]
+fn a_removal_in_the_activated_tenure_shows_a_held_live_only_entry() {
+    use super::outcome::VisibilityCause::{Eviction, Expiry};
+    fn behind(s: &mut Script, deadline: Option<u64>) {
+        restore_c(s);
+        attempt(s, 3, deadline);
+    }
+    let removals: [(&str, Rows, Due); 9] = [
+        (
+            "evicted ahead of the first restore",
+            |s| {
+                s.evict(K, A);
+                restore_c(s);
+            },
+            Due::Passes,
+        ),
+        (
+            "evicted behind the first restore",
+            |s| {
+                restore_c(s);
+                s.evict(K, A);
+            },
+            Due::Passes,
+        ),
+        (
+            "ended by eviction behind the first restore",
+            |s| {
+                restore_c(s);
+                s.ended(K, A, Eviction);
+            },
+            Due::Passes,
+        ),
+        (
+            "expired ahead of the first restore",
+            |s| {
+                s.expire(K, A, 5);
+                restore_c(s);
+            },
+            Due::Passes,
+        ),
+        (
+            "expired behind the first restore",
+            |s| {
+                restore_c(s);
+                s.expire(K, A, 5);
+            },
+            Due::Passes,
+        ),
+        (
+            "ended by expiry behind the first restore",
+            |s| {
+                restore_c(s);
+                s.ended(K, A, Expiry);
+            },
+            Due::Passes,
+        ),
+        (
+            "evicted behind a publication of T1",
+            |s| {
+                behind(s, None);
+                s.evict(K, A);
+            },
+            Due::Passes,
+        ),
+        (
+            "expired behind a publication of T1",
+            |s| {
+                behind(s, Some(5));
+                s.expire(K, A, 5);
+            },
+            Due::Passes,
+        ),
+        (
+            "expired ahead of the deadline of a publication of T1",
+            |s| {
+                behind(s, Some(9));
+                s.expire(K, A, 5);
+            },
+            Due::Passes,
+        ),
+    ];
+    for (case, successor, due) in removals {
+        judges(case, &live_only_beside_c(OMITS, successor), due);
+    }
+    let evicted = witnessed_beside(&[], OMITS, |s| s.evict(K, A));
+    judges("evicted with no restore", &evicted, Due::Passes);
+    let expired = witnessed_beside(&[], OMITS, |s| s.expire(K, A, 5));
+    judges("expired with no restore", &expired, Due::Passes);
+}
+
 /// A cut record is no capture. A cold start after a cut record alone
 /// replaces no retained cut and passes; after a capture it fails, whatever
 /// cut record follows the capture.
@@ -1653,6 +2107,39 @@ fn an_exclusion_by_an_unknown_outcome_is_inconclusive() {
     let unserved = "a retained entry outside every damage set was never served after host loss";
     let verdict = preserved(&s.finish()).unwrap_err();
     assert_eq!(verdict.violated(), Some((Obligation::Restart, unserved)));
+}
+
+/// The clock sample of a timed-out publication of C lapses A's one
+/// publication, which carries the witness, ahead of its landing. The cut's
+/// member then has no origin that the history names, and only the timed-out
+/// invalidation behind the capture excuses A. A view without the timed-out
+/// rows holds no such sample and reads A as live-only, so the exclusion of A
+/// is unknown. With no sample on C's publication the witnessed one may land:
+/// A is live-only in both views, and the account holds no member.
+#[test]
+fn an_exclusion_read_without_a_dropped_clock_sample_is_unknown() {
+    use super::preservation::preserved;
+    use super::tenure_golden::{CUT, T1};
+    let judged = |sampled: bool| {
+        let mut s = Script::new();
+        let mut other = s.begin_publish(J, C, BODY, None);
+        if sampled {
+            other.set_clock(ClockSample::Seconds(5));
+        }
+        s.close_custody(other, TIMED_OUT);
+        witnessed_attempt(&mut s, Some(5));
+        let captured = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+        let invalidation = s.begin_invalidate(K);
+        s.close_custody(invalidation, TIMED_OUT);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.lookup(K, MISSING, None);
+        let history = s.finish();
+        judges("the omission", &history, Due::Passes);
+        let members = preserved(&history).map(|accounts| accounts[0].members);
+        (members, captured)
+    };
+    assert_eq!(judged(true).0, Ok(0));
+    assert_eq!(judged(false).0, Ok(0));
 }
 
 /// The activated tenure's effect on a member after the member's restore
