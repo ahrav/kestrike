@@ -58,7 +58,9 @@ use super::eni::{
 };
 use super::group::GroupError;
 use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
-use super::host::{Host, Kernel, batch, rereads_name_after_number, serial_of, volume_id_of};
+use super::host::{
+    ATTRIBUTE_BYTES, Host, Kernel, batch, rereads_name_after_number, serial_of, volume_id_of,
+};
 use super::identity::{Controller, IdentityError, IdentityRow, LINKS_FOLLOWED, Mounts, SerialRule};
 use super::kind::DeviceRequest;
 use super::listing;
@@ -1244,7 +1246,7 @@ impl<K: Kernel> Binder<K> {
         let text = self.host.mount_table().map_err(|_| BindError::Posture)?;
         let mounts = Mounts::of(&text, &self.host).map_err(|_| BindError::Posture)?;
         let shown = |entry| self.host.shown(&mounts, entry);
-        let no_iommu = match shown(&parameter).and_then(fs::read_to_string) {
+        let no_iommu = match self.host.shown_text(&parameter, ATTRIBUTE_BYTES) {
             Ok(value) => value.trim() == "Y",
             Err(error) if error.kind() == io::ErrorKind::NotFound => false,
             Err(_) => return Err(BindError::Posture),
@@ -1259,9 +1261,8 @@ impl<K: Kernel> Binder<K> {
             return Err(BindError::Posture);
         }
         let members = self.host.pci(bdf).join("iommu_group/devices");
-        let listing = shown(&members)
-            .and_then(fs::read_dir)
-            .map(|members| members.map(|entry| entry.map(|entry| entry.file_name())));
+        let listing = self.host.shown_names(&members);
+        let listing = listing.map(|members| members.into_iter().map(Ok));
         sole_member(listing, bdf, guest_iommu)
     }
 
