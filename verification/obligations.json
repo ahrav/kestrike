@@ -11679,7 +11679,7 @@
       "id": "fallback-decision-equals-its-reference-predicate-verified",
       "property": "fallback-decide-drops-exactly-when-every-condition-holds",
       "transition": "one call of host::fallback::decide on a symbolic Account: every outcome variant and load refusal, each cause or none, every u32 and u64 unread count, every authority state and each of the four flags; an outcome that names a slot names either one with any version, and Unfenced carries one gate refusal; unwind 9",
-      "invariant": "decide returns the reference predicate's verdict, the first failed condition included, and Drop exactly when the outcome is Unloadable, the cause is Saved or Limit, both unread counts are zero, the authority is neither Withdrawn nor Closed, the identity holds, the load is covered, the root is cold and the suffix is not spent. A drop under an authority that has not crossed its fencing boundary is among the verdicts the covers reach. Outside the row: how the caller builds the account, and the store write behind a drop",
+      "invariant": "decide returns the reference predicate's verdict, the first failed condition included, and Drop exactly when the outcome is Unloadable, the cause is Saved or Limit, both unread counts are zero, the account names no failed read, the authority is neither Withdrawn nor Closed, the identity holds, the load is covered, the root is cold and the suffix is not spent. A drop under an authority that has not crossed its fencing boundary is among the verdicts the covers reach. Outside the row: how the caller builds the account, and the store write behind a drop",
       "job": "kani",
       "module": "scheduled",
       "tests": [
