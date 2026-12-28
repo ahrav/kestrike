@@ -3004,7 +3004,7 @@ fn an_armed_volume_answers_closed_ahead_of_the_loss_and_the_refused_token_s_segm
 
 #[test]
 fn a_segment_between_two_open_runs_joins_the_run_opened_first_and_leaves_the_other() {
-    assert!(3 * UNIT <= JOIN, "premise: the three units fit one join");
+    const { assert!(3 * UNIT <= JOIN, "premise: the three units fit one join") };
     for first in [0, 2] {
         let storage = joined_storage(JOIN);
         let arena = arena_with(4, 8);
