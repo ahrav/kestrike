@@ -78,8 +78,9 @@ use std::time::Duration;
 use super::super::descriptor;
 use super::super::walk::leader_start_tick;
 use super::child::{Child, LINE_BYTES, Launch, launch};
-use super::read::keyed;
+use super::keyed;
 use super::record::{Record, Waited};
+use crate::failover::attachments::InstanceId;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::agent::RESTART_GRACE_US;
@@ -169,6 +170,9 @@ pub struct Supervision<'s> {
     pub state: &'s Path,
     /// The volume the directory's owner serves, which every line of the record names.
     pub volume: VolumeId,
+    /// The instance of the owner's attachment, as the owner's configuration names it. The shell's one read
+    /// holds the state directory's assignment to it (`keyed`).
+    pub instance: InstanceId,
     pub program: Program<'s>,
     pub policy: Policy,
     /// `Core::new` checks this time namespace source before `Record::open`.
@@ -278,6 +282,7 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
     let Supervision {
         state,
         volume,
+        instance,
         program,
         policy,
         time,
@@ -306,9 +311,9 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         forward: false,
         last: None,
     };
-    // The one read of `read`, behind the supervisor's lock and ahead of the first start. Its refusal is said
-    // in one line and changes no start, backoff or stop.
-    if let Err(refused) = keyed(state) {
+    // The one read of `keyed`, behind the supervisor's lock and ahead of the first start. Its refusal is
+    // said in one line and changes no start, backoff or stop.
+    if let Err(refused) = keyed::read(shell.record.state(), state, (instance, volume)) {
         shell.say(format_args!("agent none: {refused}"));
     }
     shell.run(stop)

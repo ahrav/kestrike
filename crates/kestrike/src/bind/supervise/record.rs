@@ -350,6 +350,12 @@ impl Record {
         whole.push(b'\n');
         Mappings::write_private_in(&self.state, name, &whole)
     }
+
+    /// The state directory the record holds (HELD-STATE): the directory whose lock this supervisor took, in
+    /// which the shell's one read takes the owner lock.
+    pub(super) fn state(&self) -> &HeldDirectory {
+        &self.state
+    }
 }
 
 /// Whether `file`, the record under its supervisor's lock, ends in a part of a line: it holds bytes and the

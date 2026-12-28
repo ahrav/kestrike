@@ -12,12 +12,12 @@
 //!   the two sides of the pipe and the relay of an owner's status cell.
 //! - `record` is the two record files of the state directory, the supervisor's record and the open file,
 //!   and the one table of the exit labels' words ([`LABELS`]).
-//! - `read` is the shell's one read of its host's key and verified assignment, under the owner lock of the
-//!   state directory ahead of the first start, and the class of its refusal, which the shell says in one
-//!   line. The lock's acquisition writes in the state directory what ONE-READ of `read` lists, as every
-//!   acquisition of it does.
 //! - `reader` reads from the record's bytes the newest start with its phase and its kept lines, and the
 //!   newest end ([`read`], [`newest`]).
+//! - `keyed` is the shell's one read of its host's key and verified assignment, under the owner lock of the
+//!   state directory ahead of the first start, and the class of its refusal, which the shell says in one
+//!   line. The lock's acquisition writes in the state directory what ONE-READ of `keyed` lists, as every
+//!   acquisition of it does.
 //!
 //! What the shell keeps to: it constructs no gate (the closed-gates rule of `gates_closed_tests`); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
@@ -30,9 +30,9 @@
 
 mod child;
 pub mod frames;
-mod read;
+mod keyed;
 #[cfg(test)]
-mod read_tests;
+mod keyed_tests;
 mod reader;
 #[cfg(test)]
 mod reader_tests;

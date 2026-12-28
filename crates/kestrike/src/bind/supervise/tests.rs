@@ -36,7 +36,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::super::authority_tests::{private, stand_in_roots, states};
+use super::super::authority_tests::{private, states};
 use super::super::descriptor;
 use super::super::fixture::make_fifo;
 use super::super::mappings::STAGING_SUFFIX;
@@ -51,6 +51,7 @@ use super::{
 };
 use crate::exact_child;
 use crate::failover::assignment_tests::{HOST_KEY, sample};
+use crate::failover::attachments::InstanceId;
 use crate::failover::records::VolumeId;
 use crate::failover::report::tests::bare;
 use crate::failover::report::{Ended, Phase, RecordedRole, VolumeEntry, Withdrawal};
@@ -122,11 +123,12 @@ case $act in
 esac
 "#;
 
-/// One case's directory: the stub's files, and the state directory below it, which holds what a lab host's
-/// does: the mappings record, the host key and the assignment signed under that key.
+/// One case's directory: the stub's files, and the state directory below it.
 pub(super) struct Stage {
     pub(super) dir: PathBuf,
     pub(super) state: PathBuf,
+    /// Whether the state directory holds a lab host's key files ([`Stage::keyed`]).
+    keyed: bool,
 }
 
 /// One line of the stub's `starts` file: the incarnation and the label its command line gave it, and its
@@ -139,25 +141,49 @@ pub(super) struct Began {
 }
 
 impl Stage {
-    /// A stage under the directory the owner lock's cases take their state directories from, which the lock's
-    /// directory check admits, so the shell's one read passes over it. Where that directory needs the calling
-    /// thread's stand-in volatile roots, they stay named for the thread's life: a stage is made on the one
-    /// test thread of a case's fresh process, and a script's thread reads the stage.
+    /// A stage whose state directory holds no file: the shell's one read refuses over it for the host key,
+    /// says [`NO_AGENT`] and builds no agent, so a case over it is the cell's other side and the
+    /// supervision's every other line is as a shell with no read writes it ([`behind_the_refusal`]).
     pub(super) fn new(tag: &str) -> Self {
+        Self::laid(tag, false)
+    }
+
+    /// A stage whose state directory holds what a lab host's does: the mappings record, the host key and the
+    /// assignment signed under that key, for the instance [`instance`] gives and the volume
+    /// [`Stage::volume`] gives. The shell's one read passes over it.
+    pub(super) fn keyed(tag: &str) -> Self {
+        Self::laid(tag, true)
+    }
+
+    /// A stage under the directory the owner lock's cases take their state directories from, which the
+    /// lock's directory check admits on every host those cases pass on, so the read's class over a stage is
+    /// the same on each.
+    fn laid(tag: &str, keyed: bool) -> Self {
         let owner = fs::metadata("/proc/self").unwrap().uid();
         let dir = crate::scratch::own_dir(&states(owner), tag, 0o700);
         let state = dir.join("state");
         DirBuilder::new().mode(0o700).create(&state).unwrap();
-        std::mem::forget(stand_in_roots(&state));
-        mappings_tests::sample(None)
-            .write(&state.join("mappings"))
-            .unwrap();
-        private(&state.join("host.key"), &HOST_KEY);
-        private(
-            &state.join("assignment"),
-            &sample().sign(&HOST_KEY).unwrap(),
-        );
-        Self { dir, state }
+        if keyed {
+            mappings_tests::sample(None)
+                .write(&state.join("mappings"))
+                .unwrap();
+            private(&state.join("host.key"), &HOST_KEY);
+            private(
+                &state.join("assignment"),
+                &sample().sign(&HOST_KEY).unwrap(),
+            );
+        }
+        Self { dir, state, keyed }
+    }
+
+    /// The volume a supervision over the stage names: the volume of a keyed stage's assignment and mappings
+    /// record, and `vol-0a` for a stage with no key file.
+    pub(super) fn volume(&self) -> VolumeId {
+        let name = match self.keyed {
+            true => sample().volume,
+            false => "vol-0a".to_owned(),
+        };
+        VolumeId::new(&name).unwrap()
     }
 
     pub(super) fn text(&self, name: &str) -> String {
