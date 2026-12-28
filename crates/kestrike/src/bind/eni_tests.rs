@@ -13,8 +13,8 @@ use super::fake_links::{self, Address};
 use super::fake_neighbors::{Entry, PROXIES_OF_NO_DEVICE, READ};
 use super::fixture::{
     ENI, ENI_BDF, ENI_MAC, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK_LOCAL,
-    LOOPBACK6_LOCAL, NET_DEV_HEADER, hold_readers, make_fifo, neighbor_entry, net_dev_line,
-    rename_listed, tmpfs_or_temp_dir,
+    LOOPBACK6_LOCAL, NET_DEV_HEADER, hold_readers, make_fifo, mountinfo, neighbor_entry,
+    net_dev_line, rename_listed, tmpfs_or_temp_dir,
 };
 use super::host::{Census, Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
@@ -3451,6 +3451,46 @@ fn a_capture_counts_its_ipv6_listings_only_under_a_still_route_census() {
         );
         table.all_taken();
         stats.all_taken();
+    }
+}
+
+/// A capture judges the mounts over the route census ahead of each reading's open. A mount that covers
+/// `rt6_stats` from the IPv6 program's run on, behind the reading its feed took, refuses the capture with `ip`:
+/// the file behind such a mount holds counts that are not the kernel's, here the same still counts, which a
+/// capture that judged the mounts at its first reading alone would take. The same change with the mount at
+/// another path passes.
+#[test]
+fn a_mount_over_the_route_census_behind_its_first_reading_refuses_the_capture() {
+    const MOUNTS: &str = "/dev/nvme0n1p1 / xfs rw 0 0\nsysfs /sys sysfs rw 0 0\n";
+    let addresses = format!(
+        "00000000000000000000000000000001 01 80 10 80       lo\n\
+         fe80{}5 03 40 20 80     ens6\n",
+        "0".repeat(27)
+    );
+    for (over, answer) in [
+        (
+            "/proc/self/net/rt6_stats",
+            Err(EniError::Unverifiable("ip")),
+        ),
+        ("/proc/self/net/other", Ok(())),
+    ] {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        fixture.mounts(MOUNTS);
+        fixture.file("proc/thread-self/net/if_inet6", &addresses);
+        let table = fixture.root.join("proc/thread-self/mountinfo");
+        let mounted = mountinfo(&format!("{MOUNTS}tmpfs {over} tmpfs rw 0 0\n"), "/");
+        let mount = Box::new(move || fs::write(table, mounted).unwrap());
+        kernel.during_run.replace(Some((COMPLETE6.into(), mount)));
+        assert_eq!(
+            fixture.host.net_state(&kernel, "ens6").map(drop),
+            answer,
+            "a mount at {over} placed while the IPv6 program runs"
+        );
+        assert!(
+            kernel.during_run.borrow().is_none(),
+            "premise: the mount at {over} was placed"
+        );
     }
 }
 

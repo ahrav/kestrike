@@ -208,7 +208,6 @@
 //! the kernel's defaults for it. A nexthop group that spans devices keeps
 //! its other members and loses the one on this device.
 
-use std::cell::Cell;
 use std::fs;
 use std::io::{self, Read as _};
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -1310,10 +1309,10 @@ impl Host {
     /// The reading a capture's IPv6 program is held to
     /// ([`Kernel::start_settled_listing`]): [`route_census`] of the calling
     /// thread's network namespace, read where no mount
-    /// [covers](Self::kernel) it. The cover check is a snapshot of the
-    /// mount table taken at the first reading, ahead of that reading's
-    /// open of the census, as [`shown_table`](Self::shown_table) takes one
-    /// ahead of its listings: a mount placed behind it is not judged. The
+    /// [covers](Self::kernel) it. Each reading judges the mounts by the
+    /// mount table read then, ahead of its open of the census, so a mount
+    /// placed between two readings fails the later one; a mount placed
+    /// between a judgment and its open is not judged. The
     /// capture feeds its IPv6 program no command in a namespace without
     /// `if_inet6`, and a run that is fed none takes no reading, so a host
     /// without IPv6, which has no census, is asked for none.
@@ -1323,13 +1322,8 @@ impl Host {
     /// census, and as [`route_census`] fails.
     fn shown_census(&self) -> Box<Census<'_>> {
         let net = self.task_net();
-        let shown = Cell::new(false);
         Box::new(move || {
-            if !shown.get() {
-                let text = self.mount_table()?;
-                self.shown(&Mounts::of(&text, self)?, &net.join("rt6_stats"))?;
-                shown.set(true);
-            }
+            self.kernel(&net.join("rt6_stats"))?;
             route_census(&net)
         })
     }
