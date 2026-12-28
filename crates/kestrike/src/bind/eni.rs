@@ -585,10 +585,13 @@ impl Listings {
         let Ok(routes) = listing::routes(&routes, links) else {
             return (false, ruled, rules);
         };
-        let before = (classes.defaults.listed.len(), classes.tables.listed.len());
-        let (mut whole, mut witnessed) = (true, false);
+        // A listing no route shows to be of every table may be of one table: its entries stand
+        // for no class.
+        if routes.iter().all(|route| route.table == listing::MAIN) {
+            return (false, ruled, rules);
+        }
+        let mut whole = true;
         for route in &routes {
-            witnessed |= route.table != listing::MAIN;
             if route.device != Some(device.index) {
                 whole &= !route.hops.contains(&device.index)
                     && (route.device.is_some() || !route.hops.is_empty());
@@ -602,13 +605,6 @@ impl Listings {
                 (listing::MAIN, _) => {}
                 _ => classes.tables.listed.push(route.words()),
             }
-        }
-        // A listing no route shows to be of every table may be of one table: its entries stand
-        // for no class.
-        if !witnessed {
-            classes.defaults.listed.truncate(before.0);
-            classes.tables.listed.truncate(before.1);
-            return (false, ruled, rules);
         }
         (whole, ruled, rules)
     }
