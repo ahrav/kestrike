@@ -9,7 +9,7 @@ use crate::net::requests::RequestId;
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
 use crate::storage::CacheVersion;
 
-use super::{SIZES, Scene, Sizes, scene_sized, scene_with, slot_zero};
+use super::{Plant, SIZES, Scene, Sizes, plant, scene_sized, scene_with, slot_zero};
 
 const WAIT_US: u64 = 1_000_000;
 
@@ -693,68 +693,72 @@ fn puts_behind_an_upload_whose_replies_one_dead_flow_lost_take_another_wire_slot
     );
 }
 
+/// When fragments 1 and 2 arrive before session loss and fragment 0 is missing, the failed get clears any object bytes copied into the caller's buffer. `Plant::LentKept` exposes retained object bytes only when `copies` is true.
 #[test]
 fn a_get_that_fails_behind_fragments_held_out_of_order_gives_no_byte() {
     const MARK: u8 = 0xEE;
     let fragment = crate::net::geometry::FRAGMENT_LEN as usize;
+    let copies = cfg!(target_endian = "little")
+        && crate::isa_witness::detected!(aarch64: "neon", "aes", "sha3", "crc").present;
     let stored: Vec<u8> = payload(6 * fragment, 8)
         .into_iter()
         .map(|byte| if byte == 0 || byte == MARK { 1 } else { byte })
         .collect();
-    scene_with(0x1AD, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
-        scene.open(1);
-        let first_data = Selector::All(vec![Selector::Kind(Kind::Data), Selector::Toward(0)]);
-        install(
-            &scene,
-            vec![Rule::new(first_data, Effect::Drop).window(0, 1)],
-        );
-        let id = scene.submit(key(1), Request::Get, &vec![MARK; 6 * fragment], 40_000);
-        for _ in 0..8 {
-            scene.round();
-        }
-        let reached = |index: u32| {
-            let net = scene.net.borrow();
-            let captures = net.rules().captures().iter();
-            captures
-                .filter(|seen| {
-                    (seen.kind, seen.toward, seen.index) == (Some(Kind::Data), 0, Some(index))
-                        && seen.decision.drop.is_none()
-                })
-                .count()
-        };
-        assert_eq!(
-            (reached(0), reached(1)),
-            (0, 1),
-            "premise: the driver holds fragment 1 and never took fragment 0: {:?}",
-            scene
-                .net
-                .borrow()
-                .rules()
-                .captures()
+    for kept in [true, false] {
+        scene_with(0x1AD, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
+            scene.open(1);
+            let whole = scene.submit(key(1), Request::Get, &vec![MARK; 6 * fragment], 40_000);
+            let terminal = scene.end(whole, 300);
+            assert_eq!(
+                (terminal.outcome, terminal.bytes()),
+                (Outcome::Complete, &stored[..]),
+                "premise: the session's first get completes"
+            );
+            let first_data = Selector::All(vec![Selector::Kind(Kind::Data), Selector::Toward(0)]);
+            install(
+                &scene,
+                vec![Rule::new(first_data, Effect::Drop).window(0, 1)],
+            );
+            let id = scene.submit(key(1), Request::Get, &vec![MARK; 6 * fragment], 40_000);
+            for _ in 0..8 {
+                scene.round();
+            }
+            let reached = |index: u32| {
+                let net = scene.net.borrow();
+                let captures = net.rules().captures().iter();
+                captures
+                    .filter(|seen| {
+                        (seen.kind, seen.toward, seen.index) == (Some(Kind::Data), 0, Some(index))
+                            && seen.decision.drop.is_none()
+                    })
+                    .count()
+            };
+            assert_eq!(
+                (reached(0), reached(1) > 0, reached(2) > 0),
+                (0, true, true),
+                "premise: fragments 1 and 2 reached the driver and fragment 0 did not"
+            );
+            scene.cut_replies();
+            let now = scene.now();
+            let _planted = kept.then(|| plant(Plant::LentKept));
+            scene.driver.lose_session(now);
+            let terminal = scene.end(id, 300);
+            assert_eq!(
+                (terminal.outcome, terminal.status, terminal.bytes()),
+                (Outcome::Failed, Some(Status::SessionMismatch), &[][..]),
+                "planted: {kept}"
+            );
+            let buffer = terminal.into_buffer();
+            let foreign = buffer[..stored.len()]
                 .iter()
-                .map(|seen| (
-                    seen.kind,
-                    seen.toward,
-                    seen.index,
-                    seen.decision.drop.is_some()
-                ))
-                .collect::<Vec<_>>()
-        );
-        scene.cut_replies();
-        let now = scene.now();
-        scene.driver.lose_session(now);
-        let terminal = scene.end(id, 300);
-        assert_eq!(
-            (terminal.outcome, terminal.status, terminal.bytes()),
-            (Outcome::Failed, Some(Status::SessionMismatch), &[][..])
-        );
-        let buffer = terminal.into_buffer();
-        assert!(
-            buffer[..stored.len()]
-                .iter()
-                .all(|&byte| byte == 0 || byte == MARK),
-            "no byte of the object stands in the buffer"
-        );
-        scene.drain();
-    });
+                .filter(|&&byte| byte != 0 && byte != MARK)
+                .count();
+            assert_eq!(
+                foreign > 0,
+                kept && copies,
+                "bytes of the object in the buffer, planted: {kept}: {foreign}"
+            );
+            scene.drain();
+        });
+    }
 }

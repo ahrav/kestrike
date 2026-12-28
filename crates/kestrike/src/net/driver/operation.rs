@@ -607,6 +607,8 @@ impl Operation {
             let named = manifest.map_or(0, |manifest| {
                 manifest.metadata_len as usize + manifest.body_len as usize
             });
+            #[cfg(test)]
+            let filled = if planted(Plant::LentKept) { 0 } else { filled };
             let copied = named.max(filled).min(buffer.len());
             buffer[..copied].fill(0);
         }

@@ -3594,27 +3594,47 @@ fn two_frames_of_one_fragment_in_a_pair_leave_the_verified_body_at_the_destinati
 
 #[test]
 fn an_altered_frame_of_a_held_fragment_leaves_the_held_fragment_s_bytes() {
-    lodged_get(97, |client, net, _, (lodged, source, queued, now)| {
-        let id = lodged.id;
-        net.borrow_mut().inject(0, &queued[2]);
-        let report = client.poll_into(now, lodged);
-        assert_eq!(report.accepted, 1, "premise: the fragment is held");
-        let held = fragment_lodged(lodged, source, 1);
-        assert_eq!(held, copies_bodies(), "premise: the held fragment's bytes");
-        net.borrow_mut().inject(0, &altered(&queued[2]));
-        let report = client.poll_into(now + 100, lodged);
-        assert_eq!(report.dropped, 1, "the altered frame is dropped");
-        assert_eq!(
-            fragment_lodged(lodged, source, 1),
-            held,
-            "the held fragment's bytes stand as they did"
-        );
-        let lease = client.take(id).expect("the held fragment is delivered");
-        assert_eq!(
-            lease.bytes(),
-            &source[FRAGMENT_LEN as usize..2 * FRAGMENT_LEN as usize]
-        );
-    });
+    const FRAGMENT: usize = FRAGMENT_LEN as usize;
+    for index in [1usize, 2] {
+        lodged_get(97, |client, net, _, (lodged, source, queued, now)| {
+            let id = lodged.id;
+            net.borrow_mut().inject(0, &queued[index + 1]);
+            let report = client.poll_into(now, lodged);
+            assert_eq!(report.accepted, 1, "premise: fragment {index} is held");
+            let held = fragment_lodged(lodged, source, index);
+            assert_eq!(
+                held,
+                copies_bodies(),
+                "premise: the held fragment's bytes: {index}"
+            );
+            net.borrow_mut().inject(0, &altered(&queued[index + 1]));
+            let report = client.poll_into(now + 100, lodged);
+            assert_eq!(report.dropped, 1, "the altered frame is dropped: {index}");
+            assert_eq!(
+                fragment_lodged(lodged, source, index),
+                held,
+                "the held fragment's bytes stand as they did: {index}"
+            );
+            if index == 2 {
+                assert!(
+                    client.take(id).is_none(),
+                    "premise: fragment 2 is held above a gap"
+                );
+                net.borrow_mut().inject(0, &queued[2]);
+                let report = client.poll_into(now + 200, lodged);
+                assert_eq!(report.accepted, 1, "the gap's fragment is taken");
+            }
+            for at in 1..=index {
+                let lease = client.take(id).expect("the held fragment is delivered");
+                assert_eq!(lease.bytes(), &source[at * FRAGMENT..(at + 1) * FRAGMENT]);
+                assert_eq!(
+                    (lease.copied(), fragment_lodged(lodged, source, at)),
+                    (copies_bodies(), copies_bodies()),
+                    "fragment {at} of a run held to {index}"
+                );
+            }
+        });
+    }
 }
 
 #[test]
