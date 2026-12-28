@@ -1082,7 +1082,7 @@ impl Observer for Staged {
     }
 }
 
-/// The bytes a start from `config` has its polling thread ask the allocator for up to its first hook between two turns, behind the body's whole build and its first turn: first from the completion of the bring-up's first stage, behind that thread's claim of the network function, and then from the completion of its last stage, where the port is started. The start runs over the scripted stages with no owner reachable and is stopped behind the reading.
+/// The bytes a start from `config` has its polling thread ask the allocator for up to its first hook between two turns, behind the body's whole build and its first turn: first from the completion of the bring-up's first stage, behind that thread's claim of the network function, and then from the completion of its last stage, the burst's, which stands three stages behind the port's start. The start runs over the scripted stages with no owner reachable and is stopped behind the reading.
 fn polling_thread_bytes(config: Config) -> [usize; 2] {
     let scene = Scripted::new();
     let read = Arc::new(Mutex::new((None, 0, None)));
@@ -1134,9 +1134,9 @@ fn the_polling_thread_asks_the_allocator_for_no_more_as_the_entries_grow() {
     assert_eq!(sized(260), few, "260 entries beside 4");
 }
 
-/// Behind the bring-up's last stage, where the port is started, a start's polling thread asks the allocator for no more as its arena's source buffers grow: from that stage's completion to the thread's first hook between two turns, behind the body's whole build and a first turn, the thread of a start of 8 `ReadResponse` buffers asks for the bytes the thread of a start of 5 asks for, every other value of the two configurations being equal. Two starts of 5 read alike, so the count is the configuration's. The room of the source slots, one for each such buffer, is reserved ahead of every stage.
+/// Behind the bring-up's last stage a start's polling thread asks the allocator for no more as its arena's source buffers grow: from that stage's completion to the thread's first hook between two turns, behind the body's whole build and a first turn, the thread of a start of 8 `ReadResponse` buffers asks for the bytes the thread of a start of 5 asks for, every other value of the two configurations being equal. Two starts of 5 read alike, so the count is the configuration's. The room of the source slots, one for each such buffer, is reserved ahead of every stage. The last stage is the burst's, three stages behind the port's start, so the reading begins behind everything the bring-up's own stages allocate: the burst's payload translations, one for each `ReadResponse` buffer, stand ahead of it, and the case holds nothing about them.
 ///
-/// The case rejects source slots allocated behind the port's start, and a body that drops the room it is handed and allocates its source slots anew: each has the polling thread ask, behind its last stage, for three source slots more at 8 buffers than at 5.
+/// The case rejects source slots allocated behind the bring-up's stages, and a body that drops the room it is handed and allocates its source slots anew: each has the polling thread ask, behind its last stage, for three source slots more at 8 buffers than at 5.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
