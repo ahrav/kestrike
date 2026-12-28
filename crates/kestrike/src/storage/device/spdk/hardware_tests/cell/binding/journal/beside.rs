@@ -183,3 +183,44 @@ impl Journal {
         self.beside.is_some() || (!self.pace.unwritten && self.store.possible.free_slot().is_some())
     }
 }
+
+#[cfg(test)]
+mod pace_tests {
+    use super::{Ahead, Pace, publish_ahead_due};
+
+    /// `Pace` preserves the 1 ms pre-pass `turn_us`, so the 6 s pass sets the projection window. The projected 12 blocks plus the 128-block margin fit within the 300-block headroom.
+    #[test]
+    fn a_pass_of_six_seconds_behind_two_turns_leaves_the_next_reading_asking_for_no_pass() {
+        let mut pace = Pace::default();
+        let _ = pace.seen(10_000, 100);
+        let _ = pace.seen(11_000, 101);
+        assert_eq!(
+            pace.turn_us, 1_000,
+            "premise: the two turns ahead of the pass lie 1 ms apart"
+        );
+        pace.begins(11_000_000);
+        pace.pass_us = 6_000_000;
+        let seen = pace.seen(6_011_000, 112);
+        assert_eq!(seen[0].0, 0, "the reading's own window holds no block");
+        assert_eq!(
+            seen[1..],
+            [(12, 6_001_000); 2],
+            "the pass's 12 blocks over its span make both rates"
+        );
+        assert_eq!(
+            pace.turn_us, 1_000,
+            "a turn reads as long as the turns ahead of the pass"
+        );
+        let log = Ahead {
+            head: 112,
+            room: Some((300, 0)),
+            turning: Some((50, 0)),
+            reach: 10_000,
+        };
+        let pass_us = u128::from((64 * pace.turn_us).max(pace.pass_us));
+        assert!(
+            !publish_ahead_due(&log, (true, Some(0)), 128, pass_us, seen),
+            "12 blocks and the margin of 128 fit the room of 300, so the reading asks for no pass"
+        );
+    }
+}
