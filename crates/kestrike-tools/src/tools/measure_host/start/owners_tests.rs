@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::super::gate::{Heard, WORDS};
-use super::{Asked, Owner, Ran, Started, heard, mask};
+use super::{Asked, Owner, Ran, Started, first_line, heard, mask};
 use crate::hardware_host::{Clocks, System};
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
@@ -719,4 +719,17 @@ fn an_owner_whose_pipe_is_locked_delays_no_other_gate_and_not_the_end() {
     far.set_read_timeout(Some(Duration::from_millis(1)))
         .expect("a bound");
     assert!(far.read(&mut [0]).is_err(), "the lock is held to the end");
+}
+
+#[test]
+fn an_error_file_that_is_a_pipe_with_no_writer_gives_no_line_and_a_long_one_its_first() {
+    let scratch = Scratch::new("measure-host-start-line");
+    let (pipe, long) = (scratch.0.join("pipe"), scratch.0.join("long"));
+    let made = Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("mkfifo runs").success());
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || tell.send(first_line(&pipe)));
+    assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok(None));
+    fs::write(&long, format!("\n why\n{}", "x".repeat(5_000))).expect("a long file");
+    assert_eq!(first_line(&long).as_deref(), Some(" why"));
 }
