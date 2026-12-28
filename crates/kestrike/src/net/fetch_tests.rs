@@ -4316,7 +4316,7 @@ fn releases_ride_on_receipt_acks_while_the_owner_has_credit() {
     assert_eq!(acks(&mut client), [(10, 18)], "the grant-only ACK");
 }
 
-/// While the owner stays silent, the fetcher repeats only an ACK for the last fragment admitted by the advertised grant or the last fragment in the manifest. It repeats that ACK once after [`GAP_WAIT_US`] and leaves `gap_acks` and `ack_retries` unchanged.
+/// While the owner stays silent, the fetcher repeats only an ACK for the last fragment admitted by the advertised grant. It repeats that ACK once after [`GAP_WAIT_US`] and leaves `gap_acks` and `ack_retries` unchanged. The final ACK goes once.
 #[test]
 fn an_ack_behind_the_grant_s_last_fragment_goes_once_more_when_the_owner_stays_silent() {
     let crc = Crc32c::detect();
@@ -4329,7 +4329,6 @@ fn an_ack_behind_the_grant_s_last_fragment_goes_once_more_when_the_owner_stays_s
     let get = last_sent(&mut client, 0);
     assert_eq!((get.kind, get.grant), (Kind::Get, 4));
     let start = start_for(&get, 6 * 8192);
-    client.start(SESSION, &start, 0);
     let acks = |client: &mut Fetcher<'_>, now: u64| {
         client.tick(now);
         let mut acks = Vec::new();
@@ -4339,7 +4338,6 @@ fn an_ack_behind_the_grant_s_last_fragment_goes_once_more_when_the_owner_stays_s
         });
         acks
     };
-    assert_eq!(acks(&mut client, 0), [(0, 4)], "the manifest ACK");
     deliver(&mut client, &pool, crc, SESSION, &start, 0);
     deliver(&mut client, &pool, crc, SESSION, &start, 1);
     assert_eq!(acks(&mut client, 0), [(2, 4)]);
@@ -4365,9 +4363,14 @@ fn an_ack_behind_the_grant_s_last_fragment_goes_once_more_when_the_owner_stays_s
     deliver_at(&mut client, &pool, crc, SESSION, &start, 5, last);
     assert_eq!(acks(&mut client, last), [(6, 8)]);
     assert_eq!(
+        client.outcome(id),
+        Some(Outcome::Complete),
+        "the last fragment decides the request"
+    );
+    assert_eq!(
         acks(&mut client, last + GAP_WAIT_US),
-        [(6, 8)],
-        "the ACK behind the manifest's last fragment, once more"
+        [],
+        "the final ACK goes once"
     );
     assert_eq!(acks(&mut client, last + GAP_WAIT_US + GAP_ACK_US), []);
     let report = client.report();
