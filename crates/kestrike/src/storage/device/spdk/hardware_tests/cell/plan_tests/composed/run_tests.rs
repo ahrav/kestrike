@@ -2,15 +2,16 @@ use std::cell::Cell;
 
 use serde_json::Value;
 
+use super::cell::clocked::Clocks;
 use super::cell::ops::SHARDS;
 use super::cell::owner::{Cut, ENGINE_BUDGET, Opened, Shape};
 use super::cell::owner_tests::Scratch;
-use super::cell::phases::{self, PHASES, Plan};
+use super::cell::phases::{self, End, PHASES, Plan, REFILL_OPENS, SERVE_OPENS};
 use super::cell::phases_tests::{FIRST_US, WARM_TAPE, planned};
 use super::cell::sim::Sim;
 use super::cell::tape::Tape;
 use super::cell::tools::sha256_of;
-use super::input::{Composed, Member};
+use super::input::{Composed, Fills, Member};
 use super::rig::made;
 use super::run::{Given, Ran, five_phases};
 use super::tape::Taped;
@@ -28,6 +29,10 @@ fn plain_run(plan: &Plan) -> (Ran, u64) {
         plan,
         tape: &tape,
         member: None,
+        fills: Fills::default(),
+        end: End::Refill,
+        pool: None,
+        clocks: None,
     };
     let ran = five_phases(&mut rig, scratch.path(), &given, || {
         now.set(now.get() + STEP_US);
@@ -152,8 +157,20 @@ fn full_plan(population: u64, retired_units: u64, concurrency: u32) -> (Composed
 }
 
 fn full_run(population: u64, retired_units: u64, concurrency: u32) -> (Plan, Ran) {
+    let asked = (Fills::default(), End::Refill);
+    full_asked([population, retired_units], concurrency, asked, None)
+}
+
+fn full_asked(
+    [population, retired_units]: [u64; 2],
+    concurrency: u32,
+    (fills, end): (Fills, End),
+    spare_slots: Option<usize>,
+) -> (Plan, Ran) {
     let text = full_workload(population, retired_units, concurrency);
-    let (composed, plan) = full_plan(population, retired_units, concurrency);
+    let (mut composed, plan) = full_plan(population, retired_units, concurrency);
+    composed.spared(fills, concurrency).unwrap();
+    composed.member.spare_slots = spare_slots.unwrap_or(composed.member.spare_slots);
     let tape = Taped::read(&full_tape(&text, population), None).unwrap();
     let plan = composed.sized(&plan, &tape).unwrap();
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
@@ -163,12 +180,193 @@ fn full_run(population: u64, retired_units: u64, concurrency: u32) -> (Plan, Ran
         plan: &plan,
         tape: &tape,
         member: Some(composed.member),
+        fills,
+        end,
+        pool: None,
+        clocks: None,
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;
         Some(now)
     });
     (plan, ran)
+}
+
+fn phase_names(ran: &Ran) -> Vec<String> {
+    let named = |line: Value| line["phase"].as_str().map(str::to_owned);
+    lines(ran).into_iter().filter_map(named).collect()
+}
+
+const TWO_SECONDS: Fills = Fills {
+    load: true,
+    reads: true,
+    seconds: 2,
+};
+const FILLS: [&str; 2] = ["fills-load", "fills-reads"];
+
+fn slotless(ran: &Ran) -> u64 {
+    let of = |phase: &&str| refused(&phased(ran, phase));
+    let causes = FILLS.iter().flat_map(of);
+    let slotless = causes.filter(|(cause, _)| cause == "reserve ObjectSlotsFull");
+    slotless.map(|(_, times)| times).sum()
+}
+
+#[test]
+fn a_phase_of_fills_names_more_new_keys_than_the_plan_has_slots_evicts_as_many_and_ends_whole() {
+    let population = ruled(531, 8);
+    let (plan, ran) = full_asked([population, 531], 8, (TWO_SECONDS, End::Refill), None);
+    assert_eq!(ran.cell.cut, None);
+    let all = [
+        "load",
+        "fills-load",
+        "steady",
+        "saturation",
+        "fills-reads",
+        "restart",
+        "refill",
+    ];
+    assert_eq!(phase_names(&ran), all);
+    let samples = ran.cell.samples.text();
+    assert!(ran.cell.samples.whole() && !samples.contains("fills"));
+    let slots = plan.shape.keys;
+    assert_eq!(slots, composed_keys(&ran, population) + 8 + 531);
+    let bodies = [8192u64, 15743, 241011, 8076];
+    let class = |key: u64| SplitMix64::new(key ^ 0x5eed).next_u64() % 4;
+    for phase in FILLS {
+        let line = phased(&ran, phase);
+        let issued = count(&line["issued"]["fill"]);
+        let acked = count(&line["ended"]["fill"]["acked"]);
+        assert!(issued > slots, "{phase}: {issued} new keys, {slots} slots");
+        assert_eq!(acked, issued, "{phase} {line}");
+        let evicted = count(&line["evicted"]);
+        assert!(
+            evicted.abs_diff(acked) * 20 <= acked,
+            "{phase}: {evicted} evictions for {acked} fills"
+        );
+        let drawn: u64 = (0..issued)
+            .map(|at| bodies[class(at % population) as usize])
+            .sum();
+        assert_eq!(count(&line["fill_bytes"]), drawn, "{phase}");
+        assert!(count(&line["elapsed_us"]) >= 2_000_000, "{phase} {line}");
+        assert_eq!((count(&line["open"]), count(&line["rows"])), (0, 0));
+        assert_eq!(refused(&line), [], "{phase}");
+    }
+    for phase in ["load", "steady", "saturation", "restart", "refill"] {
+        let line = phased(&ran, phase);
+        assert!(line.get("fill_bytes").is_none(), "{phase} {line}");
+    }
+    let named: Vec<&str> = ran.commands.iter().map(|(phase, _)| *phase).collect();
+    assert_eq!(named, all);
+    for (phase, [reads, writes]) in &ran.commands {
+        let fills = FILLS.contains(phase);
+        assert!(*writes > 0 || *phase == "restart", "{phase}");
+        assert!(!fills || *reads == 0, "{phase}: {reads} read commands");
+    }
+    let settings = serde_json::json!({
+        "ends": "refill",
+        "fills": ["load", "reads"],
+        "fills_s": 2,
+        "spare_slots": 539,
+        "min_free_slots": 540,
+        "retired_units": 531,
+        "reserve_units": 1,
+        "low_units": 1004,
+        "attach_budget_bytes": 268_435_456,
+    });
+    assert_eq!(ran.settings, Some(settings));
+}
+
+fn composed_keys(ran: &Ran, population: u64) -> u64 {
+    let steady = phased(ran, "steady");
+    let restart = phased(ran, "restart");
+    let missed = |line: &Value| count(&line["issued"]["fill"]);
+    assert!(missed(&steady) > 0 && missed(&restart) > 0);
+    let text = full_workload(population, 531, 8);
+    let tape = Taped::read(&full_tape(&text, population), None).unwrap();
+    let new = tape.open().iter().map(|row| row.request.key).max().unwrap();
+    assert!(new >= population, "the tape names a new key");
+    new + 1
+}
+
+#[test]
+fn a_refused_fill_of_a_phase_of_fills_asks_again_and_each_refusal_counts_under_its_pressure() {
+    let (_, ran) = full_asked([952, 59], 8, (TWO_SECONDS, End::Saturation), None);
+    assert_eq!(ran.cell.cut, None);
+    for phase in FILLS {
+        let line = phased(&ran, phase);
+        let causes = refused(&line);
+        let named: Vec<&str> = causes.iter().map(|(cause, _)| cause.as_str()).collect();
+        assert_eq!(
+            named,
+            ["reserve RetiredPressure"],
+            "{phase}: an allowance of one object holds each fill behind the retired units"
+        );
+        let caused: u64 = causes.iter().map(|(_, times)| times).sum();
+        let ended = |outcome: &str| count(&line["ended"]["fill"][outcome]);
+        let restarted = count(&line["restarted"]);
+        assert!(caused > 0 && restarted > 0, "{phase} {line}");
+        assert_eq!(caused, restarted + ended("refused"), "{phase} {line}");
+        assert_eq!(
+            count(&line["issued"]["fill"]),
+            ended("acked") + ended("refused")
+        );
+        assert!(ended("acked") > ended("refused"), "{phase} {line}");
+        assert!(count(&line["evicted"]) > 0, "{phase} {line}");
+    }
+}
+
+#[test]
+fn the_plan_s_spare_slots_keep_a_slot_for_each_fill_where_a_mark_of_one_lets_the_slots_bind() {
+    let asked = (TWO_SECONDS, End::Saturation);
+    let (spared, ran) = full_asked([952, 59], 8, asked, None);
+    assert_eq!(ran.cell.cut, None);
+    let settings = ran.settings.as_ref().unwrap();
+    assert_eq!(
+        (&settings["spare_slots"], &settings["min_free_slots"]),
+        (&Value::from(8 + 59), &Value::from(8 + 59 + 1))
+    );
+    assert_eq!(slotless(&ran), 0, "a slot stands free for each fill");
+    let (bare, ran) = full_asked([952, 59], 8, asked, Some(0));
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!(spared.shape.keys, bare.shape.keys + 8 + 59);
+    assert_eq!(ran.settings.as_ref().unwrap()["min_free_slots"], 1);
+    if include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
+        assert!(
+            slotless(&ran) > 0,
+            "a mark of one free slot lets the slots bind"
+        );
+    }
+}
+
+#[test]
+fn a_run_that_ends_behind_its_saturation_holds_three_phases_and_its_phases_of_fills_behind_one_open()
+ {
+    let none = Fills::default();
+    for (fills, phases) in [
+        (none, &["load", "steady", "saturation"][..]),
+        (
+            TWO_SECONDS,
+            &["load", "fills-load", "steady", "saturation", "fills-reads"][..],
+        ),
+    ] {
+        let (_, ran) = full_asked([952, 531], 8, (fills, End::Saturation), None);
+        assert_eq!(ran.cell.cut, None);
+        assert_eq!(phase_names(&ran), phases);
+        assert_eq!(ran.cell.opens.len(), 1);
+        let samples = ran.cell.samples.text();
+        assert!(ran.cell.samples.whole() && samples.contains("\"saturation\""));
+        assert!(!samples.contains("\"restart\"") && !samples.contains("\"refill\""));
+        let closed: Vec<&str> = ran.cell.busy.iter().map(|(phase, _)| *phase).collect();
+        assert_eq!(closed, ["load", "steady", "saturation"]);
+        assert_eq!(ran.settings.as_ref().unwrap()["ends"], "saturation");
+    }
+    let (_, whole) = full_asked([952, 531], 8, (none, End::Refill), None);
+    let (_, short) = full_asked([952, 531], 8, (none, End::Saturation), None);
+    let (whole, short) = (whole.composed.unwrap(), short.composed.unwrap());
+    assert!(
+        whole.starts_with(&short) && whole.len() > short.len(),
+        "the short run's text is the full run's up to the saturation's line"
+    );
 }
 
 fn ruled(retired_units: u64, concurrency: u32) -> u64 {
@@ -523,6 +721,10 @@ const GOLDEN_SAMPLES: &str = include_str!("fixtures/samples.jsonl");
 const GOLDEN_COMPOSED: &str = include_str!("fixtures/composed.jsonl");
 
 pub(super) fn fixture_run() -> Ran {
+    fixture_run_under(None)
+}
+
+fn fixture_run_under(clocks: Option<&Clocks>) -> Ran {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
     let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
@@ -535,11 +737,103 @@ pub(super) fn fixture_run() -> Ran {
         plan: &plan,
         tape: &tape,
         member: Some(composed.member),
+        fills: Fills::default(),
+        end: End::Refill,
+        pool: None,
+        clocks,
     };
     five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;
         Some(now)
     })
+}
+
+const FILLED_WORKLOAD: &str = include_str!("fixtures/filled/workload.json");
+const FILLED_BYTES: u64 = 16 << 20;
+
+const FILLED_TAPE: &str = include_str!("fixtures/filled/tape.jsonl");
+
+fn filled_run(end: End) -> Ran {
+    let mut composed = Composed::parse(FILLED_WORKLOAD.as_bytes()).unwrap();
+    let fills = Fills {
+        load: false,
+        reads: true,
+        seconds: 1,
+    };
+    let plan = (composed.workload).plan("made-run-2", FILLED_BYTES, 3_600_000_000);
+    composed.spared(fills, plan.shape.concurrency).unwrap();
+    assert_eq!(
+        (composed.held(&plan), composed.planned(&plan)),
+        (Ok(()), Ok(()))
+    );
+    let tape = Taped::read(FILLED_TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+        fills,
+        end,
+        pool: None,
+        clocks: None,
+    };
+    five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    })
+}
+
+const FILLED_SAMPLES: &str = include_str!("fixtures/filled/samples.jsonl");
+const FILLED_COMPOSED: &str = include_str!("fixtures/filled/composed.jsonl");
+
+#[test]
+fn a_run_that_ends_behind_its_fills_writes_the_filled_files_and_the_run_of_five_phases_begins_with_them()
+ {
+    let short = filled_run(End::Saturation);
+    assert_eq!(short.cell.cut, None);
+    let named = ["load", "steady", "saturation", "fills-reads"];
+    assert_eq!(phase_names(&short), named);
+    let whole = filled_run(End::Refill);
+    assert_eq!(whole.cell.cut, None);
+    let all = [
+        "load",
+        "steady",
+        "saturation",
+        "fills-reads",
+        "restart",
+        "refill",
+    ];
+    assert_eq!(phase_names(&whole), all);
+    if include_str!("../../binding.rs") == include_str!("../../binding_start.rs") {
+        use std::io::Write;
+        let said = "composed: the start tree's storage may end the fixture's rows at other readings, so its filled runs are held to their phases alone\n";
+        std::io::stderr().write_all(said.as_bytes()).unwrap();
+        return;
+    }
+    assert_eq!(short.composed.as_deref(), Some(FILLED_COMPOSED));
+    assert_eq!(short.cell.samples.text(), FILLED_SAMPLES);
+    let commands = [
+        ("load", [0, 964]),
+        ("steady", [997, 643]),
+        ("saturation", [2243, 525]),
+        ("fills-reads", [0, 3371]),
+    ];
+    assert_eq!(short.commands, commands);
+    for phase in named {
+        assert!(count(&phased(&short, phase)["evicted"]) > 0, "{phase}");
+    }
+    let steady = phased(&short, "steady");
+    assert!(count(&steady["held"]) > 0 && count(&steady["ended"]["replace"]["acked"]) > 0);
+
+    let composed = whole.composed.as_deref().unwrap();
+    assert!(composed.starts_with(FILLED_COMPOSED) && composed.len() > FILLED_COMPOSED.len());
+    let samples = whole.cell.samples.text();
+    let restart = samples.find("{\"phase\":\"restart\"").unwrap();
+    assert_eq!(&samples[..restart], FILLED_SAMPLES);
+    assert_eq!(whole.commands[..4], commands);
 }
 
 #[test]
@@ -563,6 +857,51 @@ fn the_fixture_s_run_writes_the_samples_and_the_composed_text_of_the_golden_file
 }
 
 #[test]
+fn the_word_scripted_gives_the_golden_files_and_a_provider_s_clock_reaches_each_attach_of_the_run()
+{
+    use crate::storage::PhysicalClock;
+    use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+    let scripted = Clocks::scripted();
+    let ran = fixture_run_under(Some(&scripted));
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!((scripted.word(), scripted.cause()), ("scripted", None));
+    assert!(scripted.notes().iter().all(|note| note.wait_us.is_none()));
+    if include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
+        assert_eq!(ran.composed.as_deref(), Some(GOLDEN_COMPOSED));
+        assert_eq!(ran.cell.samples.text(), GOLDEN_SAMPLES);
+    }
+
+    let opened = std::rc::Rc::new(Cell::new(0usize));
+    let open = {
+        let opened = opened.clone();
+        move |_: &dyn Fn() -> bool| {
+            opened.set(opened.get() + 1);
+            let (clock, script) = ScriptedClock::with_script();
+            script.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+            Ok(clock as Box<dyn PhysicalClock>)
+        }
+    };
+    let tick = Cell::new(5_000_000_000u64);
+    let ticks = move || {
+        tick.set(tick.get() + 1_000);
+        Some(tick.get())
+    };
+    let provided = Clocks::over(Box::new(open), Box::new(ticks));
+    let ran = fixture_run_under(Some(&provided));
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!((provided.word(), provided.cause()), ("segment", None));
+    let notes = provided.notes();
+    assert_eq!((ran.cell.opens.len(), notes.len()), (3, 3));
+    assert!(notes.iter().all(|note| note.wait_us.is_some()), "{notes:?}");
+    assert_eq!(
+        opened.get(),
+        2 * (SERVE_OPENS + REFILL_OPENS),
+        "two readers an open"
+    );
+    assert_eq!(phase_names(&ran), PHASES);
+}
+
+#[test]
 fn a_run_s_attaches_are_charged_against_the_budget_less_the_invalidation_history() {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
@@ -576,6 +915,10 @@ fn a_run_s_attaches_are_charged_against_the_budget_less_the_invalidation_history
         plan: &plan,
         tape: &tape,
         member: Some(composed.member),
+        fills: Fills::default(),
+        end: End::Refill,
+        pool: None,
+        clocks: None,
     };
     super::rig::attached_under();
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
@@ -653,6 +996,10 @@ fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_st
             plan: &plan,
             tape,
             member,
+            fills: Fills::default(),
+            end: End::Refill,
+            pool: None,
+            clocks: None,
         };
         let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
             now += STEP_US;
@@ -740,6 +1087,7 @@ fn a_phase_line_states_each_count_of_its_tally_under_its_own_member() {
         tally,
         evicted: 15,
         elapsed_us: Some(16),
+        fill_bytes: None,
     };
     let mut lines = Lines::begun(tape.header(), "run", &figures);
     assert_eq!(lines.phase(&phased), Ok(()));
@@ -813,6 +1161,7 @@ fn the_composed_text_takes_a_line_that_ends_at_its_limit_and_keeps_nothing_of_a_
         tally: Tally::default(),
         evicted: 0,
         elapsed_us: Some(1),
+        fill_bytes: None,
     };
     let mut whole = begun(usize::MAX);
     let head = format!("{}\n", lines_head(&tape));
@@ -876,6 +1225,10 @@ fn a_run_whose_clock_fails_at_a_reading_of_steady_is_cut_clock_and_ends_its_text
         plan: &plan,
         tape: &tape,
         member: Some(composed.member),
+        fills: Fills::default(),
+        end: End::Refill,
+        pool: None,
+        clocks: None,
     };
     for later in 0..48u64 {
         let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
@@ -916,6 +1269,10 @@ fn a_run_with_a_member_that_its_limit_cuts_in_steady_ends_its_text_with_an_open_
         plan: &plan,
         tape: &tape,
         member: Some(composed.member),
+        fills: Fills::default(),
+        end: End::Refill,
+        pool: None,
+        clocks: None,
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;
@@ -954,6 +1311,10 @@ fn a_run_whose_invalidation_history_exceeds_its_budget_is_cut_ahead_of_its_first
         plan: &plan,
         tape: &tape,
         member: Some(member),
+        fills: Fills::default(),
+        end: End::Refill,
+        pool: None,
+        clocks: None,
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;

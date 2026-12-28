@@ -219,6 +219,13 @@ fn recorded(path: &Path) -> Result<Record, String> {
     Record::parse(&bytes)
 }
 
+pub(crate) fn shaped(named: Option<&Path>, kind: &str) -> Result<Option<Record>, String> {
+    match named {
+        Some(path) => recorded(path).map(Some),
+        None => Record::selected(kind),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn attribute_within(path: &Path, limit: usize) -> Option<String> {
     let bytes = bounded(path, limit)?;
@@ -3032,11 +3039,10 @@ pub(crate) fn checked_over(
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
-    plan.shape.record = match (inputs.shape.as_deref(), arena) {
-        (Some(path), _) => Some(recorded(path)?),
-        (None, Arena::Cell) => Record::selected(&workload.kind)?,
+    plan.shape.record = match arena {
+        Arena::Cell => shaped(inputs.shape.as_deref(), &workload.kind)?,
         #[cfg(test)]
-        (None, Arena::Stand) => None,
+        Arena::Stand => inputs.shape.as_deref().map(recorded).transpose()?,
     };
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;

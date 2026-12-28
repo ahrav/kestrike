@@ -2,40 +2,43 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use super::cell::binding::{Records, attach};
-use super::cell::device::{Spdk, io_shape};
-use super::cell::owner::{CellRig, Cut, Refused, Shape, variant};
+use super::cell::binding::Records;
+use super::cell::clocked::{Clocked, Clocks};
+use super::cell::device::Spdk;
+use super::cell::owner::{CellRig, Cut, Refused, Shape};
 use super::cell::shape::Planner;
 use super::cell::sim::Sim;
 use super::input::Member;
 use super::plan::watermarked;
-use crate::native::ArenaRegistration;
-use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume, warmed};
 use crate::storage::{
-    BufferArena, Disk, EngineBudget, PlacementConfig, ReadEvent, ServingAuthority, Storage, Volume,
+    BufferArena, PhysicalClock, PlacementConfig, ReadEvent, ServingAuthority, Storage,
 };
 
+type Provided = Option<Box<dyn PhysicalClock>>;
+
 pub(super) trait Budgeted<'a>: CellRig<'a> {
+    fn budgeted(&mut self, budget: usize);
+
     fn attach_under<'s>(
         &mut self,
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
-        budget: usize,
-    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused>;
+        (budget, clock): (usize, Provided),
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        self.budgeted(budget);
+        match clock {
+            Some(clock) => self.try_attach_under(storage, authority, clock),
+            None => self.try_attach(storage, authority),
+        }
+    }
 }
 
 impl<'a> Budgeted<'a> for Sim<'a> {
-    fn attach_under<'s>(
-        &mut self,
-        storage: &'s Storage<TestPlatform>,
-        authority: ServingAuthority,
-        budget: usize,
-    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+    fn budgeted(&mut self, budget: usize) {
         self.budget = budget;
         UNDER.with_borrow_mut(|under| under.push(budget));
-        self.try_attach(storage, authority)
     }
 }
 
@@ -44,38 +47,8 @@ pub(super) fn attached_under() -> Vec<usize> {
 }
 
 impl<'a, 'l> Budgeted<'a> for Spdk<'a, 'l> {
-    fn attach_under<'s>(
-        &mut self,
-        storage: &'s Storage<TestPlatform>,
-        authority: ServingAuthority,
-        budget: usize,
-    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
-        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
-        let Planner {
-            table_depth, tick, ..
-        } = self.planner();
-        let reserved = disk
-            .reservation_limits()
-            .map_or(0, |limits| limits.commands());
-        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));
-        let clock = ScriptedClock::trusted();
-        let mut budget = EngineBudget::new(budget);
-        match Volume::attach(
-            storage,
-            self.arena,
-            disk,
-            clock,
-            authority,
-            table_depth,
-            tick,
-            &mut budget,
-        ) {
-            Ok(volume) => Ok(volume),
-            Err((error, disk)) => {
-                let _ = self.stop_driver(disk);
-                Err(Refused::new(variant(&error)))
-            }
-        }
+    fn budgeted(&mut self, budget: usize) {
+        self.budget = budget;
     }
 }
 
@@ -93,13 +66,14 @@ pub(super) fn made() -> u64 {
 pub(super) fn substitute(
     shape: &Shape,
     warm: bool,
-    retired_units: u64,
+    (retired_units, spare_slots): (u64, usize),
+    clocks: Option<&Clocks>,
 ) -> Result<&'static Storage<TestPlatform>, Refused> {
     let refused = |reason: String| Refused {
         reason: Some(reason),
         ..Refused::new("shape")
     };
-    let planned = watermarked(shape, warm, retired_units).map_err(refused)?;
+    let planned = watermarked(shape, warm, retired_units, spare_slots).map_err(refused)?;
     let placement = PlacementConfig { control_home: 0 };
     let storage = Storage::initialize_indexed(
         &planned.config,
@@ -109,6 +83,10 @@ pub(super) fn substitute(
     )
     .map_err(|failure| refused(format!("storage: {:?}", failure.error)))?;
     storage.platform.ticks(&[Some(1)]);
+    let storage = match clocks {
+        Some(clocks) => clocks.contracted(storage),
+        None => storage,
+    };
     let storage: &'static Storage<TestPlatform> = Box::leak(Box::new(storage));
     let mut kept = SUBSTITUTES.lock().unwrap_or_else(PoisonError::into_inner);
     kept.push(storage);
@@ -124,6 +102,7 @@ pub(super) struct Composed<'r, R> {
     drawn: bool,
     made: Option<(bool, &'static Storage<TestPlatform>)>,
     attached: Option<&'static Storage<TestPlatform>>,
+    clocks: Option<&'r Clocks>,
 }
 
 impl<'r, R> Composed<'r, R> {
@@ -136,7 +115,12 @@ impl<'r, R> Composed<'r, R> {
             drawn: false,
             made: None,
             attached: None,
+            clocks: None,
         }
+    }
+
+    pub(super) fn clocked(self, clocks: Option<&'r Clocks>) -> Self {
+        Self { clocks, ..self }
     }
 
     pub(super) fn attached(&self) -> Option<&'static Storage<TestPlatform>> {
@@ -144,7 +128,8 @@ impl<'r, R> Composed<'r, R> {
     }
 
     fn make(&mut self, warm: bool) -> Result<&'static Storage<TestPlatform>, Refused> {
-        substitute(self.shape, warm, self.member.retired_units)
+        let marks = (self.member.retired_units, self.member.spare_slots);
+        substitute(self.shape, warm, marks, self.clocks)
     }
 }
 
@@ -193,6 +178,35 @@ impl<'a, R: Budgeted<'a>> Rig<'a> for Composed<'_, R> {
     }
 }
 
+impl<'a, R: Budgeted<'a>> Composed<'_, R> {
+    fn attached_under<'s>(
+        &mut self,
+        mut authority: ServingAuthority,
+        clock: Provided,
+    ) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
+        let source = authority.take_warm();
+        let warm = source.is_some();
+        if let Some(source) = source {
+            authority = warmed(authority, *source);
+        }
+        let storage = match self.made.take() {
+            Some((made, storage)) if made == warm => storage,
+            _ => self.make(warm)?,
+        };
+        self.attached = Some(storage);
+        let under = (self.member.attach_budget, clock);
+        let volume: RigVolume<'static, 'a, R::Disk> =
+            self.rig.attach_under(storage, authority, under)?;
+        Ok(volume)
+    }
+}
+
+impl<R: Opening> Opening for Clocked<'_, '_, R> {
+    fn opening(&mut self, warm: bool) {
+        self.rig().opening(warm);
+    }
+}
+
 impl<'a, R: Budgeted<'a>> CellRig<'a> for Composed<'_, R> {
     fn arena(&self) -> &'a BufferArena<TestPlatform> {
         self.rig.arena()
@@ -233,22 +247,31 @@ impl<'a, R: Budgeted<'a>> CellRig<'a> for Composed<'_, R> {
     fn try_attach<'s>(
         &mut self,
         _: &'s Storage<TestPlatform>,
-        mut authority: ServingAuthority,
+        authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
-        let source = authority.take_warm();
-        let warm = source.is_some();
-        if let Some(source) = source {
-            authority = warmed(authority, *source);
-        }
-        let storage = match self.made.take() {
-            Some((made, storage)) if made == warm => storage,
-            _ => self.make(warm)?,
-        };
-        self.attached = Some(storage);
-        let budget = self.member.attach_budget;
-        let volume: RigVolume<'static, 'a, Self::Disk> =
-            self.rig.attach_under(storage, authority, budget)?;
-        Ok(volume)
+        self.attached_under(authority, None)
+    }
+
+    fn try_attach_under<'s>(
+        &mut self,
+        _: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+        clock: Box<dyn PhysicalClock>,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        self.attached_under(authority, Some(clock))
+    }
+
+    fn step_at(
+        &mut self,
+        volume: &mut RigVolume<'_, 'a, Self::Disk>,
+        out: &mut Vec<ReadEvent<'a>>,
+        now_us: u64,
+    ) {
+        self.rig.step_at(volume, out, now_us);
+    }
+
+    fn refusing(&mut self, volume: &RigVolume<'_, 'a, Self::Disk>) {
+        self.rig.refusing(volume);
     }
 
     fn driver(&mut self) -> Result<Self::Disk, Refused> {
