@@ -407,7 +407,6 @@ fn opening(opening: Opening) -> Value {
     })
 }
 
-/// The journal's counts of each phase: each reading less the reading before it in its tenure, whose first is the opening's.
 fn phased(read: &Journaled) -> serde_json::Map<String, Value> {
     let mut last = Reading::default();
     let mut phases = serde_json::Map::new();

@@ -667,7 +667,6 @@ pub(crate) struct Storages {
 }
 
 impl Storages {
-    /// The storages of a restart behind an open journal: its warm source reads the checkpoint, the cut and the suffixes of `stored`, the store's record.
     pub(crate) fn behind(stored: Option<ShardRecord>) -> Self {
         Self {
             journal: stored,
@@ -1600,7 +1599,6 @@ pub(super) fn clean_stop_by<'a, R: CellRig<'a>>(
     stopped(rig, tenure, None, admit, draw)
 }
 
-/// Stops a tenure whose journal is open: the journal is drained and publishes its last checkpoint, and the owner file names the checkpoint that the store's record names.
 pub(crate) fn clean_stop_journaled<'a, R: CellRig<'a>>(
     rig: &mut R,
     tenure: Tenure<'_, 'a, R::Disk>,
@@ -1679,7 +1677,6 @@ fn bound<'a, R: CellRig<'a>>(rig: &R, (bytes, line): (u64, &str)) -> Result<Stri
     Ok(scope)
 }
 
-/// The checkpoint of a clean stop with a closed journal, staged in a set of its own: the stage, its set and its capture's counter.
 type Staged = (StagedCheckpoint, PossiblyNamed, u32);
 
 fn staged<D: crate::storage::Disk>(
@@ -1766,7 +1763,6 @@ fn checkpoint<'a, R: CellRig<'a>>(
     Ok(file)
 }
 
-/// Writes each unit of `stage`, in runs of the volume's checkpoint run.
 fn units<'a, R: CellRig<'a>>(
     rig: &mut R,
     volume: &mut RigVolume<'_, 'a, R::Disk>,
