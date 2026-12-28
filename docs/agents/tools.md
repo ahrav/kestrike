@@ -4802,11 +4802,11 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   record of a point reads `as-found`, and no ceiling and no share is read from such a record.
   `fresh` rests on a discard that the kernel accepted, which is no proof that the device freed its
   blocks.
-- On the kernel's road the command refuses a drive that another program used while fio ran or between
-  two of its runs. The check sees the kernel's counts of completed requests and flushes, and the requests in flight
-  at its end. fio's own count holds what it read and wrote on every disk, so foreign reads up to
-  that many can pass in any run, and foreign writes in a run that writes. An NVMe command handed to
-  the drive past the kernel's queue is in no count.
+- On the kernel's road the command refuses a drive that another program used while fio ran or
+  between two of its runs. The check sees the kernel's counts of completed requests and flushes, and
+  the requests in flight at its end. fio's own count holds what it read and wrote on every disk, so
+  foreign reads up to that many can pass in any run, and foreign writes in a run that writes. An
+  NVMe command handed to the drive past the kernel's queue is in no count.
 - A local disk can serve a burst above the rate it holds to the first load behind a pause. A point
   that is to read the held rate runs behind a load that spent the burst.
 - The record is one JSON object of `form` 1, and its member `word` tells it from the standing mode's
