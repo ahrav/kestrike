@@ -50,10 +50,12 @@ const LANE_CLOSED: [&str; 3] = ["close_requested", "grace", "stopped"];
 /// The member by which the lane says why its read behind a case gave no digest, where a reading
 /// stands ahead of the case: `absent` where its reader found no entry at the mappings path,
 /// `refused` where the reader refused the file, and `failed` for every other read that gave no
-/// facts. `Execution::case_body` of `hardware_run/case.rs` writes it.
-const UNREAD: &str = "mappings_unread";
+/// facts. `Execution::case_body` of `hardware_run/case.rs` writes it into the case's entry, and
+/// `Execution::after_case` into the case's exit event, which the judge's reads of a run's files
+/// hold the entry's member to.
+pub(super) const MAPPINGS_UNREAD: &str = "mappings_unread";
 
-/// The one word of [`UNREAD`] under which a null `mappings_after` can pass.
+/// The one word of [`MAPPINGS_UNREAD`] under which a null `mappings_after` can pass.
 const ABSENT: &str = "absent";
 
 /// Whether `entry` holds the evidence of a release of the record whose digest is `digest`: for each
@@ -128,7 +130,7 @@ pub(super) fn releases<'e>(
 /// `released` returns the recorded `mappings.sha256` where `entry`, the recorded case of the
 /// declared case `case` in `role`, ends as a release by its own values, and none for every other
 /// entry. An entry ends as a release where the case is a release by its declaration, by
-/// [`releases`], its `mappings_after` is null, its [`UNREAD`] is the text [`ABSENT`] and
+/// [`releases`], its `mappings_after` is null, its [`MAPPINGS_UNREAD`] is the text [`ABSENT`] and
 /// [`released_record`] finds the two events of that digest among its `observed`. It is the one
 /// rule by which a null `mappings_after` of a case that names a mappings file is no defect:
 /// [`recorded_defects`] passes such an entry. A null under another word, or under none, is the
@@ -149,7 +151,7 @@ fn released<'e>(
     };
     let id = member(case, "the declared case", "id")?;
     let null = matches!(entry.get("mappings_after"), Some(Value::Null));
-    let absent = matches!(entry.get(UNREAD), Some(Value::String(word)) if *word == ABSENT);
+    let absent = matches!(entry.get(MAPPINGS_UNREAD), Some(Value::String(word)) if *word == ABSENT);
     Ok((null && absent && released_record(entry, id, digest)).then_some(digest))
 }
 
@@ -213,7 +215,9 @@ fn released<'e>(
 /// digest beside a `mappings_unread`, of any value, is the defect as well: the lane writes that
 /// member only where it read no digest, so such an entry contradicts itself. The rule refuses
 /// that contradiction and no more: an entry whose member is taken out as its digest is set
-/// passes it.
+/// passes it, and so does one whose word is changed to `absent` beside its null. The pass reads
+/// the receipt's own values; the command `judge` then holds the member to the case's exit event
+/// in the observer's log, where the lane wrote the same word, and refuses both.
 ///
 /// One null is no defect. A case that names `KESTRIKE_RELEASE_STATE_DIR` and no `KESTRIKE_MAPPINGS`
 /// is taken as one that releases the binding of that directory, and a release that succeeds has
@@ -248,7 +252,8 @@ fn released<'e>(
 /// differs at the lane's second read. A file replaced and put back between the two reads passes it,
 /// and neither read is the case's own, so equal digests do not show which file a case that names
 /// `KESTRIKE_MAPPINGS` read. A null shows that no entry stood at the path only under the lane's
-/// word `absent`, which is the receipt's own word as the null is.
+/// word `absent`, which is the receipt's own word as the null is: a caller of the pass that reads
+/// no file of a run takes it as the receipt gives it.
 ///
 /// A case's duration limit is its `deadline` plus the poll of 0.05 plus [`OBSERVER_SECONDS`], plus its
 /// `grace` in a role that holds `kill`, summed in that order as doubles. A recorded `seconds` that is a
@@ -590,7 +595,7 @@ impl Context<'_> {
             // The lane writes its word of an unread path only where it read no digest, so the
             // recorded digest passes only with no such member beside it.
             let ended = match equal(read("mappings_after"), before) {
-                true => entry.get(UNREAD).is_some(),
+                true => entry.get(MAPPINGS_UNREAD).is_some(),
                 false => released(self.role, case, entry)?.is_none(),
             };
             if ended {

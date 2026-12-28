@@ -414,6 +414,14 @@ fn a_release_case_credits_only_with_the_two_events_of_the_record_the_lane_read()
 /// print the digest of the record as the stand-in reads it.
 pub(super) const RELEASES: &str = "selected=$(digest)\nreleased=$selected\n";
 
+/// The stand-in's shell lines of a release that leaves the record at its path: the first, among a
+/// state's steps, copies the record aside ahead of the unlink, and the second, behind the
+/// release, moves the copy back, so the lane's read behind the case finds the record's bytes.
+pub(super) const KEPT: [&str; 2] = [
+    "/usr/bin/cp \"$record\" \"$record.kept\"\n",
+    "/usr/bin/mv \"$record.kept\" \"$record\"\n",
+];
+
 /// The judge's line for a release case whose entry holds no admissible digest behind the run.
 fn no_end_digest() -> String {
     format!(

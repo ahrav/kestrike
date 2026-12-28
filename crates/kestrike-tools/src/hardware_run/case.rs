@@ -16,7 +16,10 @@
 //! the path, as an unlink of the file leaves it, `refused` where the reader refused the file,
 //! and `failed` for every other read that gave no facts. The lane judges none of the three
 //! beyond the refusal: the judge's pass (`hardware_lane/defects.rs`) reads the member, and takes
-//! a null digest behind a case only under `absent`.
+//! a null digest behind a case only under `absent`. The case's exit event, which the lane appends
+//! to the observer's log behind that read, holds the same member with the same word, and no such
+//! member where the entry holds none: the judge's reads of a run's files
+//! (`hardware_lane/judge/run_files.rs`) hold the entry's word to the event's.
 //!
 //! The lane's memory does not follow the length of a file that a case's profile or its inputs
 //! name, or that its executable writes ahead of the case's start. The digest of the abrupt-death
@@ -495,6 +498,11 @@ impl Execution<'_> {
         let mut fields = Object::new();
         fields.insert("case", Value::String(id.clone()));
         fields.insert("status", status_value);
+        // The word of an unread path stands in the exit event as in the entry, so the log holds
+        // what the lane said of that read and the judge's reads hold the receipt's copy to it.
+        if let Some(word) = entry.get("mappings_unread") {
+            fields.insert("mappings_unread", word.clone());
+        }
         let lane = self.lane.as_mut().expect("the lane stands ahead of a case");
         let delivered = Delivered::new();
         let appended = lane.observer.append(
