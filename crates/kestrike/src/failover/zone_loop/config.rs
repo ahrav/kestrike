@@ -106,8 +106,8 @@ pub const HOST_HOLD: Fraction = Fraction {
     numerator: 1,
     denominator: 4,
 };
-/// Default: census entries that may name one host, 6.
-pub const STANDBYS_PER_HOST_MAX: u32 = 6;
+/// Default: census entries that may name one host, 10, so a host that owns no shard can fill each of its roles.
+pub const STANDBYS_PER_HOST_MAX: u32 = HOST_ROLES_MAX;
 /// The roles one host holds, owned shards and census entries together, 10: the value an operator writes into a
 /// directory's `host_roles_max`.
 pub const HOST_ROLES_MAX: u32 = 10;

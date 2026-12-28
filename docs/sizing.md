@@ -259,8 +259,9 @@ builds.
 
 A directory's `host_roles_max` bounds the roles of one host, its owned shards
 and its standby entries together. `HOST_ROLES_MAX` gives it as 10, and
-`standbys_per_host_max` bounds the standby entries at 6 by default
-(`crates/kestrike/src/failover/zone_loop/config.rs`). The zone loop counts
+`standbys_per_host_max` bounds the standby entries at 10 by default
+(`crates/kestrike/src/failover/zone_loop/config.rs`), so a host that owns no
+shard, as one that replaced another, can fill each of its roles. The zone loop counts
 roles and reads nothing of what a role takes. So set `host_roles_max` no
 higher than each of the five allows on the host:
 
