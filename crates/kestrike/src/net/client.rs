@@ -1504,7 +1504,7 @@ impl<D> Client<'_, D> {
     }
 }
 
-/// A [`Destinations`] implementation supplies writable payload ranges for GET fragments to [`Client::poll_into`].
+/// [`Client::poll_into`] writes to a GET fragment's destination range before verifying the frame's tag and zeroes the range if it drops the frame. Read the range only when the fragment's lease reports [`FragmentLease::copied`].
 pub trait Destinations {
     /// `destination` returns `len` writable bytes at payload `offset` for GET `request`. Returning `None` keeps the fragment in its datagram.
     fn destination(&mut self, request: RequestId, offset: u64, len: usize) -> Option<&mut [u8]>;
