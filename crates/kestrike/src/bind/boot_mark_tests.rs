@@ -941,11 +941,13 @@ fn mount_id(path: &Path) -> Result<u64, i32> {
 /// so that the lock's descriptor is opened in the namespace that holds the mount, and returns four rows for
 /// each directory: whether the covering file has the directory's device number, what a read of the entry by
 /// its path gives, the words of an entry on another mount with the two mount IDs the kernel states, and the
-/// admission's answer.
+/// admission's answer. Behind those rows it returns two for the directory whose covered entry stands at the
+/// mark's name: what the two readers of tests and the lab build answer there, ahead of the lock and under
+/// it, in the boot whose id the covering file holds and in the boot whose id the entry under it holds.
 fn judged_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
     own_user_namespace(libc::CLONE_NEWNS)?;
     let cover = root.join("cover");
-    let mut rows = Vec::new();
+    let (mut rows, mut readers) = (Vec::new(), Vec::new());
     for (state, entry) in COVERED {
         let dir = root.join(state);
         mount_code(&cover, &dir.join(entry), c"", libc::MS_BIND)?;
@@ -966,7 +968,21 @@ fn judged_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
             ),
             said(lock.admit_boot(Some(BOOT))),
         ]);
+        if entry == MARK {
+            for boot in [EARLIER, BOOT] {
+                let ahead = OwnerLock::boot_mark_ahead(&dir, boot).map_or_else(
+                    |error| error.to_string(),
+                    |current| format!("a mark of the boot: {current}"),
+                );
+                let under = lock.current_boot_mark(boot).is_some();
+                readers.push(format!(
+                    "{entry} read in the boot {boot}: ahead of the lock, {ahead}; under the lock, a mark \
+                     of the boot: {under}"
+                ));
+            }
+        }
     }
+    rows.extend(readers);
     Ok(rows)
 }
 
@@ -1001,7 +1017,15 @@ fn reported(root: &Path) -> i32 {
 /// that refusal, and where it refuses the mount, the case is not run. An admission that opens an entry with no
 /// comparison of its mount with the directory's fails it: it admits the start beside the covered aside entry,
 /// and at the mark's name it goes on to the removal of a stale mark, whose rename the kernel refuses for a
-/// mount point. So does one that compares device numbers.
+/// mount point. So does one that compares device numbers. The two readers of tests and the lab build are
+/// asked at the covered mark's name in two boots: the one whose id the covering file holds, in which the
+/// covering file reads as a mark of the running boot, and the one whose id the entry under it holds. In
+/// both the read ahead of the lock fails as the admission's read does, by the words of an entry on another
+/// mount with the same two mount IDs, and the read under the lock finds no mark of the boot. A reader that
+/// opens the name with no comparison of its mount with the directory's fails those two rows: in the covering
+/// file's boot it answers, ahead of the lock and under it, that a mark of the boot stands, and in the other
+/// boot it answers ahead of the lock that none does, with no refusal. So does a reader that compares device
+/// numbers, and one that turns the refusal into the answer that no mark of the boot stands.
 #[test]
 fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount() {
     run_body(
@@ -1045,7 +1069,7 @@ fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount()
             }
             let report = report.expect("the copy's report");
             let seen: Vec<&str> = report.lines().collect();
-            let mut expected = Vec::new();
+            let (mut expected, mut readers) = (Vec::new(), Vec::new());
             for (at, (_, entry)) in COVERED.into_iter().enumerate() {
                 let mounts = seen.get(4 * at + 2).copied().unwrap_or_default();
                 expected.extend([
@@ -1054,10 +1078,20 @@ fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount()
                     mounts.to_owned(),
                     format!("{entry}: read: {mounts}"),
                 ]);
+                if entry == MARK {
+                    readers.extend([EARLIER, BOOT].map(|boot| {
+                        format!(
+                            "{entry} read in the boot {boot}: ahead of the lock, {mounts}; under the \
+                             lock, a mark of the boot: false"
+                        )
+                    }));
+                }
             }
+            expected.extend(readers);
             assert_eq!(
                 seen, expected,
-                "each start is refused at the read, in its entry's name"
+                "each start is refused at the read, in its entry's name, and neither reader reads the \
+                 covering file"
             );
             assert!(
                 before == after,
