@@ -1,6 +1,7 @@
+use std::cell::RefCell;
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::fs::{self, File, TryLockError};
+use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -9,12 +10,13 @@ use std::time::Duration;
 
 use super::fixture::Fixture;
 use super::host::Host;
-use super::owner_budgets::{BudgetsRefusal, OwnerBudgets, TABLE_LOCK};
+use super::owner_budgets::{BudgetsRefusal, OwnerBudgets, Running, Seating, TABLE_LOCK};
 use super::replay_control;
 
 const A: &str = "/etc/kestrike-owner/a.conf";
 const B: &str = "/etc/kestrike-owner/b.conf";
 const C: &str = "/etc/kestrike-owner/c.conf";
+const CONTROLLER: &str = "0000:00:1f.0";
 
 fn host(meminfo: &str) -> (Fixture, PathBuf) {
     let fixture = Fixture::new(512);
@@ -23,13 +25,37 @@ fn host(meminfo: &str) -> (Fixture, PathBuf) {
     (fixture, locks)
 }
 
+fn unbound(_: u32) -> io::Result<()> {
+    Ok(())
+}
+
+fn seated(
+    host: &Host,
+    locks: &Path,
+    owner: &str,
+    permitted: &[u32],
+    controller: Option<&str>,
+) -> Result<OwnerBudgets, BudgetsRefusal> {
+    let seating = Seating {
+        permitted,
+        controller,
+        bind: &unbound,
+    };
+    OwnerBudgets::enter(host, locks, Path::new(owner), 1, &seating)
+}
+
 fn enter(
     host: &Host,
     locks: &Path,
     owner: &str,
     bytes: u64,
 ) -> Result<OwnerBudgets, BudgetsRefusal> {
-    OwnerBudgets::enter(host, locks, Path::new(owner), bytes)
+    let seating = Seating {
+        permitted: &[0, 1, 2, 3],
+        controller: None,
+        bind: &unbound,
+    };
+    OwnerBudgets::enter(host, locks, Path::new(owner), bytes, &seating)
 }
 
 fn names(locks: &Path) -> Vec<String> {
@@ -97,7 +123,10 @@ fn a_sum_at_the_host_s_memory_is_admitted_and_one_byte_above_it_is_refused() {
     assert_eq!(names(&locks), ["budgets.0", "budgets.1", TABLE_LOCK]);
     let lines =
         ["budgets.0", "budgets.1"].map(|name| fs::read_to_string(locks.join(name)).unwrap());
-    assert_eq!(lines, [format!("4096 {A}\n"), format!("4096 {B}\n")]);
+    assert_eq!(
+        lines,
+        [format!("4096 \"3\" {A}\n"), format!("4096 \"2\" {B}\n")]
+    );
 }
 
 #[test]
@@ -109,25 +138,27 @@ fn an_ended_owner_s_entry_stands_until_the_next_start_removes_it_and_counts_noth
     drop(a);
     assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
     let line = |name: &str| fs::read_to_string(locks.join(name)).unwrap();
-    assert_eq!(line("budgets.0"), format!("5000 {A}\n"));
+    assert_eq!(line("budgets.0"), format!("5000 \"3\" {A}\n"));
     let b = enter(&fixture.host, &locks, B, 5_000)
         .expect("a start that counts an entry whose owner ended refuses this one");
     assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
-    assert_eq!(line("budgets.0"), format!("5000 {B}\n"));
+    assert_eq!(line("budgets.0"), format!("5000 \"3\" {B}\n"));
     drop(b);
     fs::write(locks.join("budgets.0"), "5000").unwrap();
     fs::write(locks.join("budgets.7"), b"\xff").unwrap();
     let _c = enter(&fixture.host, &locks, C, 8_192)
         .expect("a start that reads an unlocked entry refuses its text or counts its bytes");
     assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
-    assert_eq!(line("budgets.0"), format!("8192 {C}\n"));
+    assert_eq!(line("budgets.0"), format!("8192 \"3\" {C}\n"));
 }
 
 fn kind(refused: BudgetsRefusal) -> (&'static str, ErrorKind) {
     match refused {
         BudgetsRefusal::Memory(failed) => ("memory", failed.kind()),
-        BudgetsRefusal::Table(failed) => ("table", failed.kind()),
+        BudgetsRefusal::Table { failed, .. } => ("table", failed.kind()),
         BudgetsRefusal::Over { .. } => ("over", ErrorKind::Other),
+        BudgetsRefusal::Processors { .. } => ("processors", ErrorKind::Other),
+        BudgetsRefusal::Bind { failed, .. } => ("bind", failed.kind()),
     }
 }
 
@@ -151,7 +182,7 @@ fn a_host_whose_memtotal_does_not_read_is_refused_ahead_of_the_directory() {
 #[test]
 fn a_locked_entry_of_another_text_than_one_line_refuses_the_start() {
     let long = format!("1 {}\n", "a".repeat(4_096));
-    let rows: [(&str, &[u8]); 11] = [
+    let rows: [(&str, &[u8]); 17] = [
         ("an empty entry, which a reader of zero bytes admits", b""),
         ("no line feed", b"1 /a"),
         ("a leading zero", b"01 /a\n"),
@@ -166,6 +197,12 @@ fn a_locked_entry_of_another_text_than_one_line_refuses_the_start() {
         ("bytes above u64", b"18446744073709551616 /a\n"),
         ("a byte outside UTF-8", b"1 /a\xff\n"),
         ("a line above the entry's bound", long.as_bytes()),
+        ("a processor that is no number", b"1 \"x\" /a\n"),
+        ("a processor with a leading zero", b"1 \"01\" /a\n"),
+        ("a processor with no closing quote", b"1 \"1 /a\n"),
+        ("no space behind the processor", b"1 \"1\"/a\n"),
+        ("a processor above u32", b"1 \"4294967296\" /a\n"),
+        ("no name behind the processor", b"1 \"1\" \n"),
     ];
     for (row, text) in rows {
         let (fixture, locks) = host("MemTotal: 8 kB\n");
@@ -187,8 +224,15 @@ fn a_start_waits_for_the_table_s_lock_up_to_its_bound() {
         .unwrap();
     held.lock().unwrap();
     let bound = Duration::from_millis(50);
-    let refused = OwnerBudgets::enter_within(&fixture.host, &locks, Path::new(B), 1, bound)
-        .expect_err("a start that reads the table beside the lock's holder is admitted");
+    let seating = Seating {
+        permitted: &[0, 1],
+        controller: None,
+        bind: &unbound,
+    };
+    let waited =
+        OwnerBudgets::enter_within(&fixture.host, &locks, Path::new(B), 1, &seating, bound);
+    let refused =
+        waited.expect_err("a start that reads the table beside the lock's holder is admitted");
     assert_eq!(kind(refused), ("table", ErrorKind::TimedOut));
     drop(held);
     let _b = enter(&fixture.host, &locks, B, 1).expect("the lock is free");
@@ -201,12 +245,21 @@ fn an_owner_s_name_is_escaped_into_one_line_and_an_empty_or_overlong_one_is_refu
         let refused = enter(&fixture.host, &locks, &owner, 1).expect_err("no line of the table");
         assert_eq!(kind(refused), ("table", ErrorKind::InvalidInput));
     }
+    let unaddressed = seated(&fixture.host, &locks, A, &[0, 1], Some("../1f.0"));
+    let unaddressed = unaddressed.expect_err("a controller under no PCI address");
+    assert_eq!(kind(unaddressed), ("table", ErrorKind::InvalidInput));
     assert!(!locks.exists());
     let owner = Path::new(OsStr::from_bytes(b"/etc/a\nb \xff.conf"));
-    let _kept = OwnerBudgets::enter(&fixture.host, &locks, owner, 7).expect("a name of any bytes");
+    let seating = Seating {
+        permitted: &[0, 1, 2, 3],
+        controller: None,
+        bind: &unbound,
+    };
+    let kept = OwnerBudgets::enter(&fixture.host, &locks, owner, 7, &seating);
+    let _kept = kept.expect("a name of any bytes");
     assert_eq!(
         fs::read(locks.join("budgets.0")).unwrap(),
-        b"7 /etc/a\\nb \\xff.conf\n"
+        b"7 \"3\" /etc/a\\nb \\xff.conf\n"
     );
     let refused = enter(&fixture.host, &locks, B, 8_192).expect_err("a sum of 8,199 bytes");
     assert_eq!(
@@ -215,5 +268,308 @@ fn an_owner_s_name_is_escaped_into_one_line_and_an_empty_or_overlong_one_is_refu
             "the host reports 8192 bytes of memory, fewer than the 8199 bytes the budgets of its owners \
              admit: /etc/a\\nb \\xff.conf 7 bytes, this start's {B} 8192 bytes"
         ),
+    );
+}
+
+fn topology(host: &Host, nodes: &[(u32, &[u32])]) {
+    for (node, processors) in nodes {
+        for processor in *processors {
+            let entry = format!("devices/system/cpu/cpu{processor}/node{node}");
+            fs::create_dir_all(host.sys.join(entry)).unwrap();
+        }
+    }
+}
+
+fn controller(host: &Host, stated: Option<&str>) {
+    let function = host.pci(CONTROLLER);
+    fs::create_dir_all(&function).unwrap();
+    if let Some(stated) = stated {
+        fs::write(function.join("numa_node"), stated).unwrap();
+    }
+}
+
+fn seat_line(place: &str, recovery: &[u32]) -> String {
+    format!(
+        "the owner takes {place}; its recovery runs on processors {recovery:?}, and an owner that starts \
+         later can take one of them"
+    )
+}
+
+#[test]
+fn of_two_starts_at_once_each_takes_a_processor_of_its_own() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let (host, table) = (&fixture.host, locks.as_path());
+    let (go, gone) = mpsc::channel::<()>();
+    let (answer, answered) = mpsc::channel::<()>();
+    let (first, second) = thread::scope(|scope| {
+        let second = scope.spawn(move || {
+            gone.recv()
+                .expect("the first start stands behind its choice");
+            let second = seated(host, table, B, &[0, 1, 2, 3], None);
+            let _ = answer.send(());
+            second
+        });
+        let first = scope.spawn(move || {
+            let _act = replay_control::ahead_of("budgetsSummed", move || {
+                go.send(()).expect("the second start waits for this one");
+                let _ = answered.recv_timeout(Duration::from_millis(200));
+            });
+            seated(host, table, A, &[0, 1, 2, 3], None)
+        });
+        (first.join().unwrap(), second.join().unwrap())
+    });
+    let first = first.expect("the first of four processors");
+    let second = second.expect("three processors are free");
+    let seats = [first.seat(), second.seat()];
+    assert_eq!(
+        seats.map(|seat| (seat.processor(), seat.recovery().to_vec())),
+        [(3, vec![0, 1, 2]), (2, vec![0, 1])],
+        "a start that chooses outside the table's lock, or that reads no processor of a locked entry, takes \
+         the first start's processor or keeps it for its recovery"
+    );
+    let lines =
+        ["budgets.0", "budgets.1"].map(|name| fs::read_to_string(locks.join(name)).unwrap());
+    assert_eq!(lines, [format!("1 \"3\" {A}\n"), format!("1 \"2\" {B}\n")]);
+}
+
+#[test]
+fn a_start_takes_the_highest_free_processor_of_its_controller_s_node_and_says_when_that_node_has_none()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    topology(host, &[(0, &[0, 1, 2]), (1, &[3, 4, 5])]);
+    controller(host, Some("0\n"));
+    let taken = |owner: &str| {
+        let permitted = [0, 1, 2, 3, 4, 5];
+        let entry = seated(host, &locks, owner, &permitted, Some(CONTROLLER));
+        let entry = entry.expect("two free processors or more");
+        let seat = entry.seat().clone();
+        (entry, seat)
+    };
+    let (_a, a) = taken(A);
+    assert_eq!(
+        (a.processor(), a.node(), a.recovery()),
+        (2, Some(0), &[0, 1, 3, 4, 5][..]),
+        "a start that reads no node of its controller takes processor 5 of node 1"
+    );
+    assert_eq!(
+        a.said(),
+        [seat_line("processor 2 of node 0", &[0, 1, 3, 4, 5])]
+    );
+    let (_b, b) = taken(B);
+    let (_c, c) = taken(C);
+    assert_eq!((b.processor(), c.processor()), (1, 0));
+    let (_d, d) = taken("/etc/kestrike-owner/d.conf");
+    assert_eq!(
+        (d.processor(), d.node(), d.recovery()),
+        (5, Some(1), &[3, 4][..])
+    );
+    assert_eq!(
+        d.said(),
+        [
+            seat_line("processor 5 of node 1", &[3, 4]),
+            "no free processor stands on node 0, the node of the controller 0000:00:1f.0"
+                .to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn a_controller_or_a_processor_with_no_single_stated_node_stands_on_no_node() {
+    let unstated = [
+        None,
+        Some("-1\n"),
+        Some("x\n"),
+        Some("01\n"),
+        Some("0\n0\n"),
+    ];
+    for stated in unstated {
+        let (fixture, locks) = host("MemTotal: 8 kB\n");
+        let host = &fixture.host;
+        topology(host, &[(0, &[0, 1]), (1, &[2, 3])]);
+        controller(host, stated);
+        let entry = seated(host, &locks, A, &[0, 1, 2, 3], Some(CONTROLLER));
+        let entry = entry.expect("four free processors");
+        assert_eq!(
+            entry.seat().said(),
+            [seat_line("processor 3 of node 1", &[0, 1, 2])],
+            "{stated:?}: a start that reads this text as node 0 takes processor 1"
+        );
+    }
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    topology(host, &[(0, &[0, 1, 3]), (1, &[3])]);
+    controller(host, Some("0\n"));
+    let near = seated(host, &locks, A, &[0, 1, 2, 3], Some(CONTROLLER)).expect("node 0");
+    assert_eq!((near.seat().processor(), near.seat().node()), (1, Some(0)));
+    let far = seated(host, &locks, B, &[0, 2, 3], None).expect("three free processors");
+    assert_eq!(
+        far.seat().said(),
+        [seat_line(
+            "processor 3, for which the host states no node",
+            &[0, 2]
+        )],
+        "a start that takes the first of two stated nodes places this owner's memory on node 0 or node 1"
+    );
+}
+
+fn unseated(permitted: usize, free: usize, held: &str, owner: &str) -> String {
+    format!(
+        "this start's permitted processors number {permitted}, and the host's running owners leave {free} of \
+         them free, fewer than the 2 a start takes for its owner and its recovery:{held} this start's {owner} \
+         holds none"
+    )
+}
+
+#[test]
+fn a_start_that_fewer_than_two_free_processors_meet_is_refused_with_the_owners_names() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let first = &fixture.host;
+    let _a = seated(first, &locks, A, &[0, 1, 2], None).expect("processor 2");
+    let _b =
+        seated(first, &locks, B, &[0, 1, 2], None).expect("processor 1, and 0 for its recovery");
+    let bound = RefCell::new(Vec::new());
+    let bind = |processor: u32| {
+        bound.borrow_mut().push(processor);
+        Ok(())
+    };
+    let seating = Seating {
+        permitted: &[2, 1, 0, 1],
+        controller: None,
+        bind: &bind,
+    };
+    let refused = OwnerBudgets::enter(first, &locks, Path::new(C), 1, &seating);
+    let refused =
+        refused.expect_err("a start that takes the last free processor has no recovery processor");
+    assert_eq!(
+        refused.to_string(),
+        unseated(
+            3,
+            1,
+            &format!(" {A} holds processor 2, {B} holds processor 1,"),
+            C
+        ),
+    );
+    assert_eq!(kind(refused), ("processors", ErrorKind::Other));
+    assert!(bound.borrow().is_empty(), "a refused start binds no thread");
+    assert_eq!(names(&locks), ["budgets.0", "budgets.1", TABLE_LOCK]);
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let alone = seated(&fixture.host, &locks, A, &[7], None).expect_err("one processor");
+    assert_eq!(alone.to_string(), unseated(1, 1, "", A));
+    let none = seated(&fixture.host, &locks, A, &[], None).expect_err("no processor");
+    assert_eq!(none.to_string(), unseated(0, 0, "", A));
+    assert_eq!(names(&locks), [TABLE_LOCK]);
+}
+
+#[test]
+fn a_locked_entry_that_names_no_processor_counts_its_bytes_and_the_start_says_its_processor_is_unknown()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    drop(enter(host, &locks, A, 1).expect("the start that makes the directory"));
+    fs::write(locks.join("budgets.0"), format!("5000 {A}\n")).unwrap();
+    let earlier = File::options()
+        .write(true)
+        .open(locks.join("budgets.0"))
+        .unwrap();
+    earlier.lock().unwrap();
+    let over = enter(host, &locks, B, 5_000).expect_err("a sum of 10,000 bytes");
+    assert!(matches!(over, BudgetsRefusal::Over { .. }), "{over}");
+    let b = seated(host, &locks, B, &[0, 1, 2], None).expect("three free processors");
+    assert_eq!(b.seat().processor(), 2);
+    assert_eq!(
+        b.seat().said()[1..],
+        [format!(
+            "the running owner {A} holds a processor its entry does not name: this start knows the named \
+             processors alone and can take that one"
+        )],
+        "a start that refuses an entry with no processor, or that passes it over, says nothing of it"
+    );
+    let running = OwnerBudgets::running(&locks).expect("the table reads");
+    let listed = |name: &str, bytes, processor| Running {
+        name: name.to_owned(),
+        bytes,
+        processor,
+    };
+    assert_eq!(running, [listed(A, 5_000, None), listed(B, 1, Some(2))]);
+    let refused = seated(host, &locks, C, &[2, 1], None).expect_err("one free processor");
+    let held = format!(" {A} holds a processor its entry does not name, {B} holds processor 2,");
+    assert_eq!(refused.to_string(), unseated(2, 1, &held, C));
+    drop(earlier);
+    let absent = OwnerBudgets::running(&locks.join("absent")).expect("no directory");
+    assert_eq!(absent, []);
+    assert!(!locks.join("absent").exists());
+}
+
+#[test]
+fn the_bind_runs_under_the_table_s_lock_ahead_of_the_entry_and_a_refused_bind_leaves_no_entry() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    drop(enter(host, &locks, A, 1).expect("the start that makes the lock's entry"));
+    let seen = RefCell::new(Vec::new());
+    let bind = |processor: u32| {
+        let lock = File::options().write(true).open(locks.join(TABLE_LOCK))?;
+        let held = matches!(lock.try_lock(), Err(TryLockError::WouldBlock));
+        seen.borrow_mut().push((processor, held, names(&locks)));
+        Ok(())
+    };
+    let seating = Seating {
+        permitted: &[4, 9],
+        controller: None,
+        bind: &bind,
+    };
+    let over = OwnerBudgets::enter(host, &locks, Path::new(A), 9_000, &seating);
+    assert!(matches!(over, Err(BudgetsRefusal::Over { .. })));
+    assert!(seen.borrow().is_empty(), "a refused start binds no thread");
+    let a = OwnerBudgets::enter(host, &locks, Path::new(A), 1, &seating).expect("two processors");
+    assert_eq!(a.seat().processor(), 9);
+    assert_eq!(
+        *seen.borrow(),
+        [(9, true, vec![TABLE_LOCK.to_owned()])],
+        "a start that binds behind its entry or outside the table's lock"
+    );
+    let refusing = Seating {
+        permitted: &[0, 1, 2],
+        controller: None,
+        bind: &|_| Err(io::Error::from(ErrorKind::PermissionDenied)),
+    };
+    let refused = OwnerBudgets::enter(host, &locks, Path::new(B), 1, &refusing);
+    let refused = refused.expect_err("a bind the kernel refuses");
+    assert_eq!(
+        refused.to_string(),
+        "the bind to processor 2: permission denied"
+    );
+    assert_eq!(kind(refused), ("bind", ErrorKind::PermissionDenied));
+    assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
+}
+
+#[test]
+fn a_refusal_of_the_table_names_the_lock_directory_and_the_entry_that_failed() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let kernel = &fixture.host;
+    drop(enter(kernel, &locks, A, 1).expect("the start that makes the directory"));
+    fs::create_dir(locks.join("budgets.5")).unwrap();
+    let refused = enter(kernel, &locks, B, 1).expect_err("an entry that is a directory");
+    let table = format!("the host's table of owner budgets in {}", locks.display());
+    let words = refused.to_string();
+    assert!(
+        words.starts_with(&format!("{table}, entry budgets.5: ")),
+        "{words}"
+    );
+    fs::remove_dir(locks.join("budgets.5")).unwrap();
+    let taken = locks.join("budgets.0");
+    let act = replay_control::ahead_of("budgetsSummed", move || fs::write(&taken, "").unwrap());
+    let refused = enter(kernel, &locks, B, 1).expect_err("an entry at the start's own number");
+    drop(act);
+    assert_eq!(
+        refused.to_string(),
+        format!("{table}, entry budgets.0: File exists (os error 17)"),
+        "a refusal that carries the error alone names no entry and no directory"
+    );
+    assert_eq!(kind(refused), ("table", ErrorKind::AlreadyExists));
+    let unnamed = enter(kernel, &locks, "", 1).expect_err("an empty name");
+    assert_eq!(
+        unnamed.to_string(),
+        format!("{table}: the owner's name is empty or its line exceeds 4096 bytes")
     );
 }

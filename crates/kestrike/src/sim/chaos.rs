@@ -275,8 +275,9 @@ const UNDER_GATE: &str = "under the pool gate no other thread writes the word, s
 
 #[cfg(test)]
 const NO_START: &str = "no profile enters the function: by the callers in the source, only \
-                        `OwnerBudgets::enter_within` calls it, and only `OwnerBudgets::enter` and \
-                        the crate's tests call that; `run` of a lab build of the owner binary \
+                        `OwnerBudgets::enter_within` calls it, and `OwnerBudgets::running` calls \
+                        `table` and `standing` as well; only `OwnerBudgets::enter` and \
+                        the crate's tests call those; `run` of a lab build of the owner binary \
                         calls `enter`, and no profile's plan runs that binary";
 
 #[cfg(test)]
