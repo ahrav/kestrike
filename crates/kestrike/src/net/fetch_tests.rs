@@ -675,7 +675,7 @@ fn run(scenario: Scenario<'_>) -> Run {
                         match header.kind {
                             Kind::Get => {
                                 if let GetOutcome::Read { id, .. } =
-                                    owner.get(session, &header, now)
+                                    owner.take_get(session, &header, now)
                                 {
                                     if stored[at] {
                                         owner.read_started(id);

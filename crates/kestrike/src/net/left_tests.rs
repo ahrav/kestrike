@@ -306,7 +306,6 @@ fn begun(core: &mut UploadCore<'_>, requests: &mut ClientRequests<'_>, n: u8) ->
         serial: SERIAL,
         status: Status::Cancelled,
         operation: Operation::Put,
-        receipt: None,
     };
     (id, left)
 }

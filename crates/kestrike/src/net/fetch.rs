@@ -1212,7 +1212,11 @@ impl<'p> FetchCore<'p> {
             self.count(Outcome::Complete, Decider::Owner);
             fetch.ack_due = false;
             fetch.gap_ack_due = false;
-            left = Some(Left {
+            let receipt = Receipt {
+                manifest,
+                grant: fetch.granted,
+            };
+            let kept = Left {
                 peer: fetch.peer,
                 epoch: fetch.epoch,
                 wire: fetch.wire,
@@ -1220,16 +1224,13 @@ impl<'p> FetchCore<'p> {
                 serial: 0,
                 status: Status::Cancelled,
                 operation: Operation::Get,
-                receipt: Some(Receipt {
-                    manifest,
-                    grant: fetch.granted,
-                }),
-            });
+            };
+            left = Some((kept, receipt));
         }
         fetch.track_gap(now_us);
         self.retime(id.slot(), fetch);
-        if let Some(left) = left {
-            requests.leave_received(left, now_us.saturating_add(GAP_WAIT_US));
+        if let Some((left, receipt)) = left {
+            requests.leave_received(left, receipt, now_us.saturating_add(GAP_WAIT_US));
         }
     }
 
@@ -1336,7 +1337,6 @@ impl<'p> FetchCore<'p> {
                 serial: 0,
                 status,
                 operation: Operation::Get,
-                receipt: None,
             });
             fetch.get_due = false;
             fetch.ack_due = false;
@@ -1943,7 +1943,7 @@ fn send_left(
     while sent < room
         && let Some(left) = requests.take_left()
     {
-        let ask = match left.receipt {
+        let ask = match requests.receipt(&left) {
             Some(receipt) => Ask {
                 peer: left.peer,
                 slot: 0,

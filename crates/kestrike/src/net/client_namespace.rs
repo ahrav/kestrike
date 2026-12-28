@@ -54,7 +54,6 @@ pub struct Left {
     pub serial: u64,
     pub status: Status,
     pub operation: Operation,
-    pub receipt: Option<Receipt>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,10 +185,13 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.leave(left);
     }
 
-    pub(super) fn leave_received(&mut self, left: Left, due_us: u64) {
+    pub(super) fn leave_received(&mut self, left: Left, receipt: Receipt, due_us: u64) {
         self.wires.leave(left);
-        self.wires
-            .wait(left.peer, RequestId::from_wire(left.wire).slot(), due_us);
+        self.wires.wait(left, receipt, due_us);
+    }
+
+    pub(super) fn receipt(&self, left: &Left) -> Option<Receipt> {
+        self.wires.receipt(left)
     }
 
     pub(super) fn ack_deadline(&self) -> Option<u64> {
@@ -385,6 +387,7 @@ struct Wires {
     armed: Box<[u64]>,
     uploads: Box<[u64]>,
     dues: u32,
+    receipts: Box<[Option<Receipt>]>,
     ack_at: Box<[u64]>,
     waits: u32,
     ack_floor: u64,
@@ -404,10 +407,12 @@ impl Wires {
     }
 
     fn charge(peers: u16, width: u32) -> Option<usize> {
-        usize::from(peers).checked_mul(
-            width as usize * (size_of::<u16>() + size_of::<[Option<Left>; 2]>() + size_of::<u64>())
-                + 6 * width.div_ceil(64) as usize * size_of::<u64>(),
-        )
+        let slot = size_of::<u16>()
+            + size_of::<[Option<Left>; 2]>()
+            + size_of::<Option<Receipt>>()
+            + size_of::<u64>();
+        usize::from(peers)
+            .checked_mul(width as usize * slot + 6 * width.div_ceil(64) as usize * size_of::<u64>())
     }
 
     fn new(peers: u16, width: u32) -> Self {
@@ -424,6 +429,7 @@ impl Wires {
             armed: vec![0; peers * words].into_boxed_slice(),
             uploads: vec![0; peers * words].into_boxed_slice(),
             dues: 0,
+            receipts: vec![None; peers * width as usize].into_boxed_slice(),
             ack_at: vec![u64::MAX; peers * width as usize].into_boxed_slice(),
             waits: 0,
             ack_floor: u64::MAX,
@@ -469,7 +475,7 @@ impl Wires {
         }
         let place = usize::from(peer.0) * self.width as usize + usize::from(slot);
         self.routes[place] = table;
-        if self.left[place][0].is_some_and(|left| left.receipt.is_some()) {
+        if self.receipts[place].take().is_some() {
             self.left[place][0] = None;
             self.lower(Operation::Get, at, 1 << (slot % 64));
             self.unwait(place);
@@ -547,6 +553,7 @@ impl Wires {
             self.lower(left.operation, word, bit);
             self.left[at][of(left.operation)] = Some(left);
             if left.operation == Operation::Get {
+                self.receipts[at] = None;
                 self.unwait(at);
             }
         }
@@ -572,13 +579,21 @@ impl Wires {
         }
     }
 
-    fn wait(&mut self, peer: PeerId, slot: u16, due_us: u64) {
-        if let Some((at, ..)) = self.place(peer, slot) {
+    fn wait(&mut self, left: Left, receipt: Receipt, due_us: u64) {
+        let slot = RequestId::from_wire(left.wire).slot();
+        if let Some((at, ..)) = self.place(left.peer, slot) {
             self.unwait(at);
+            self.receipts[at] = Some(receipt);
             self.ack_at[at] = due_us;
             self.waits += 1;
             self.ack_floor = self.ack_floor.min(due_us);
         }
+    }
+
+    fn receipt(&self, left: &Left) -> Option<Receipt> {
+        let slot = RequestId::from_wire(left.wire).slot();
+        let (at, ..) = self.place(left.peer, slot)?;
+        self.receipts[at].filter(|_| self.left[at][0] == Some(*left))
     }
 
     fn unwait(&mut self, at: usize) {
@@ -686,6 +701,7 @@ impl Wires {
         self.armed.fill(0);
         self.uploads.fill(0);
         self.dues = 0;
+        self.receipts.fill(None);
         self.ack_at.fill(u64::MAX);
         self.waits = 0;
         self.ack_floor = u64::MAX;
