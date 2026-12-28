@@ -722,6 +722,15 @@ parked, send it no signal and start no release, bind, zeroing or run on
 the host: the park holds the
 custody of commands the device still owns.
 
+A run that SIGKILL or another fatal signal ends with commands open, at
+work or parked, leaves the volume's controller enabled, and nothing stops
+those commands until a later start's connect disables it. On a host
+without an IOMMU they go on over the memory that the run held, which the
+kernel gives to other processes: an open read overwrites that memory, and
+an open write puts its bytes on the volume. Run the soak on a host that
+serves nothing else, and restart the host behind such an end ahead of any
+other use of it.
+
 Outside the answer to --version or -V, the program writes each
 `kestrike-soak:` line to standard error within a bound of 30 seconds, and
 the line of the inputs in force within one second. The soak run's `soak:`
