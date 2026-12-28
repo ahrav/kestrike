@@ -648,7 +648,7 @@ the runs behind this bound).
 
 ### The code at step 9
 
-- **Precondition:** Across a step of the frame's version, a client and an owner on its two sides exchange no frame, so each side loses the cache at the owners of the other until both stand on one version: a client's requests at such an owner end `OwnerUnavailable`, and the owner's host counts the client's frames in `other_version_frames`, whose rise fires `frames-other-version` ([RB-route-deploy](RB-route-deploy.md)).
+- **Precondition:** Across a step of the frame's version, a client and an owner on its two sides exchange no frame, so each side loses the cache at the owners of the other until both stand on one version: a client's requests at such an owner end `OwnerUnavailable`, and the owner's host counts the client's frames in `other_version_frames`, whose rise fires `frames-other-version` ([RB-route-deploy](RB-route-deploy.md)). A purge from a client of the other version is not applied: the owner reads none of its INVALIDATE frames and acknowledges none, so a service on one side of the step removes no object at an owner on the other.
 
   No build of format 3 on main has either word.
 - **Expected invariant:** Between items 6 and 9 the directory holds no mappings record and the controller stands on `nvme`.
@@ -2059,13 +2059,7 @@ Beside this step: [what the code does](#the-code-at-step-9).
     family that fails and no other, so its one refusal is no such comparison. The read of the rows of a build
     with no `format-set` word is `TBD - BLOCKS EXECUTION`. A build of format 3 on main differs from this
     revision in the link, the report and the frame as well, so no host crosses from such a build to this
-    revision by this step. Across a step of the frame's version, a client and an owner on its two sides
-    exchange no frame, so each side loses the cache at the owners of the other until both stand on one
-    version: a client's requests at such an owner end `OwnerUnavailable`, and the owner's host counts the
-    client's frames in `other_version_frames`, whose rise fires `frames-other-version`
-    ([RB-route-deploy](RB-route-deploy.md)). A purge from a client of the other version is not applied: the
-    owner reads none of its INVALIDATE frames and acknowledges none, so a service on one side of the step
-    removes no object at an owner on the other.
+    revision by this step.
   - The host's shards. When item 3 stops its owner the host owns no shard and is named standby for none: its
     shards moved first by [RB-handoff](RB-handoff.md). The gate holds no unreleased action that names the host
     or one of those shards, a read that Required access marks `TBD - BLOCKS EXECUTION`.
