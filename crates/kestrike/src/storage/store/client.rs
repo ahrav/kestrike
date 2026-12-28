@@ -1021,9 +1021,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             let mut results = Vec::with_capacity(keys.len());
             let mut ended = false;
             let mut rest = keys;
+            let width = client.width();
             while !rest.is_empty() {
                 // The loop judges each read of a key before it issues another read of that key.
-                let most = rest.len().min(AT_ONCE);
+                let most = rest.len().min(width);
                 let repeat = (1..most).find(|&at| rest[..at].contains(&rest[at]));
                 let (group, later) = rest.split_at(repeat.unwrap_or(most));
                 rest = later;
@@ -1320,9 +1321,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(written)
     }
 
-    /// The client checks each `(read, next)` pair as [`Client::replace`] does, submits the writes that pass in one
-    /// [`Store::write_all`] call and judges the outcomes in order. One log write after the call makes every mark
-    /// the acknowledged writes raised durable; the results return after that write completes.
+    /// The client checks each `(read, next)` pair as [`Client::replace`] does, submits the writes that pass in groups
+    /// of at most `Client::width` distinct keys, one [`Store::write_all`] call each, and judges the outcomes in order. One
+    /// log write after the last call makes every mark the acknowledged writes raised durable; the results return
+    /// after that write completes.
     /// A pair checked after a withdrawal returns [`StoreError::Withdrawn`] at the client. Once a result withdraws
     /// the client, the client reports [`StoreError::Unknown`] for each later commit or unknown outcome.
     /// A step that unwinds, the iteration of `writes` included, withdraws the client before the unwind leaves the
@@ -1350,9 +1352,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ) -> Vec<Result<(Read<R>, bool), StoreError>> {
         let mut writes = writes.into_iter().peekable();
         let mut results = Vec::with_capacity(writes.size_hint().0);
+        let width = self.width();
         let (mut issued, mut passed) = (Vec::with_capacity(AT_ONCE), Vec::with_capacity(AT_ONCE));
         loop {
-            while issued.len() < AT_ONCE
+            while issued.len() < width
                 && let Some((read, mut next)) =
                     writes.next_if(|(read, _)| !issued.iter().any(|(key, _)| *key == read.key))
             {
@@ -1415,7 +1418,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the checks of
     /// `next`'s namespace and of `read`'s store instance (NAMESPACE) and [`Tracked::lend`], and leaves raised marks
-    /// in memory for the settle step to persist. Every exact-version write goes through it, so no writer conditions
+    /// in memory for the settle step to persist. Every exact-version write goes through it or through
+    /// [`Client::exact_all`], which makes the same checks, so no writer conditions
     /// a write to this client's store on a read of another store instance. The read's check refuses what the
     /// value's check passes: a value that names no namespace, and one of a store whose namespace is one value for
     /// many instances.
@@ -1726,6 +1730,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         (self.alarm == Alarm::Clear)
             .then_some(())
             .ok_or(StoreError::Withdrawn)
+    }
+
+    /// Each [`Store::read_all`] or [`Store::write_all`] call handles at most `width()` records.
+    fn width(&self) -> usize {
+        self.store.at_once().max(AT_ONCE)
     }
 
     /// Withdraws the client when `value` names another store instance than the store's (NAMESPACE).

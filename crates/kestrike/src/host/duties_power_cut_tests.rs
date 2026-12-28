@@ -3918,7 +3918,7 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         " 52 that changed payload bytes under a waiting two-unit write;",
         " 70 behind an acknowledged cover;",
         " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity af477addb60aba11",
+        " chain 8 cuts, 4 over a ledger; identity 2e49dcb986f331e4",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }

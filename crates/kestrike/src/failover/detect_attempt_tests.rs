@@ -132,18 +132,18 @@ fn behind(b: WatchBounds, changes: &[Change]) -> [Option<Failure>; 4] {
 fn behind_rekeyed(b: WatchBounds, changes: &[Change], beats: &[Host]) -> [Option<Failure>; 4] {
     let mut records = vec![at(2), record(4, 11, 2), record(2, 12, 2)];
     let mut w = watch_with(&records, b);
-    let mut sequence = 0;
-    let mut window = |w: &mut Watch, from: u64| {
-        sequence += 1;
+    let (mut sequence, mut owner) = (0, 0);
+    let mut window = |w: &mut Watch, from: u64, anew: bool| {
+        (sequence, owner) = (sequence + 1, if anew { 1 } else { owner + 1 });
         if w.liveness(host(12)).is_some() {
             let healthy = beat(12, 7, sequence, &[]);
             w.heartbeat(&healthy, key, from + 5).unwrap();
         }
-        declaring(w, from, sequence);
+        declaring(w, from, owner);
         read(w)
     };
     for from in [0, 10, 20] {
-        window(&mut w, from);
+        window(&mut w, from, false);
     }
     let mut placement = placement();
     for change in changes {
@@ -151,7 +151,7 @@ fn behind_rekeyed(b: WatchBounds, changes: &[Change], beats: &[Host]) -> [Option
     }
     w.sync_rekeyed(&records, &placement, (beats, &[]), 32)
         .unwrap();
-    [32, 42, 52, 62].map(|from| window(&mut w, from))
+    [32, 42, 52, 62].map(|from| window(&mut w, from, from == 32 && !beats.is_empty()))
 }
 
 #[test]

@@ -838,8 +838,7 @@ impl Host {
     /// any other failed or malformed read, an unreadable descriptor table
     /// among them, for a slot of a ring's table that the kernel prints as
     /// a root, `/` or `/\040(deleted)` and no more, which shows no name to
-    /// tell the namespace's node by, for a slot whose last part is longer
-    /// than 4,096 bytes, and for a failed wait as the walk's.
+    /// tell the namespace's node by, and for a failed wait as the walk's.
     /// `"processes-covered"` when the mount table names a mount at a
     /// process's directory or inside it, or one that covers the kernel's
     /// release, the host's last task ID, its uptime or its count of
@@ -3740,12 +3739,12 @@ fn built_in_layout_driver(table: &Path) -> Option<bool> {
 /// that sysfs lists under its controller, the kernel uses the controller
 /// number in all three names and the namespace number in both namespace
 /// device names. Both numbers must use canonical decimal spelling and fit
-/// in an `i32`.
+/// in an `i32`, and the namespace number must be at least 1.
 fn character_names(namespace: &str) -> Option<(String, String)> {
     let numbers = namespace.strip_prefix("nvme")?;
     let (controller, id) = numbers.split_once('n')?;
-    let spelled = |digits: &str| canonical_number::<i32>(digits.as_bytes()).is_some();
-    (spelled(controller) && spelled(id))
+    let spelled = |digits: &str| canonical_number::<i32>(digits.as_bytes());
+    (spelled(controller).is_some() && spelled(id).is_some_and(|id| id >= 1))
         .then(|| (format!("nvme{controller}"), format!("ng{numbers}")))
 }
 

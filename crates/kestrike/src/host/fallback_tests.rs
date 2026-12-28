@@ -2723,7 +2723,7 @@ fn on_a_sealed_area_a_load_refused_for_the_clock_or_with_a_read_failed_reads_no_
             false,
             &[],
             "LoadRefusal::Unreadable cause=Saved",
-            8,
+            11,
             None,
         ),
     ];

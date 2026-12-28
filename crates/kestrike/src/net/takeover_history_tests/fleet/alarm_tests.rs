@@ -846,7 +846,7 @@ fn the_no_recovery_plant_counts_only_a_run_whose_sealed_held_entry_it_changed() 
         heal: None,
     });
     let plant = Config::host_loss(1).hostile(Plant::HeldNoRecovery, 3);
-    let kept = super::host_tests::scripted_with(&plant, script, false);
+    let kept = super::host_tests::scripted(&plant, script);
     let blockers = &kept.shards[3].blockers;
     assert!(
         blockers.iter().any(|check| check.starts_with("Held")),

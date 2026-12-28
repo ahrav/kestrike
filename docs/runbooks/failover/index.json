@@ -321,7 +321,7 @@
     },
     {
      "path": "crates/kestrike/src/host/plan.rs",
-     "symbol": "pub const BUDGET",
+     "symbol": "const BUDGET",
      "sha256": null
     },
     {
@@ -2996,6 +2996,16 @@
     {
      "path": "crates/kestrike-reconciler/src/run.rs",
      "symbol": "pub fn serve",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/detect/host.rs",
+     "symbol": "fn braked",
      "sha256": null
     }
    ],
