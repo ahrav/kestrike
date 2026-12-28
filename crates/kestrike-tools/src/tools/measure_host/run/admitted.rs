@@ -30,6 +30,7 @@ pub(super) struct Swept {
     pub(super) per_s: f64,
     pub(super) in_flight: u64,
     pub(super) shape: (u64, u64),
+    pub(super) ahead_s: u64,
     pub(super) span: u64,
     pub(super) boot: String,
     pub(super) condition: String,
@@ -88,6 +89,7 @@ fn swept(path: &Path, serial: &str, metric: Metric, sizes: &str) -> Result<Swept
         per_s,
         in_flight: sweep.number(&format!("{climb}.least_in_flight"))?,
         shape,
+        ahead_s: sweep.number(&format!("{rung}.load_ahead_s"))?,
         span,
         boot: sweep.text("boot_id")?.to_owned(),
         condition,
@@ -172,7 +174,7 @@ impl Admitted {
         let boot = boot.and_then(|id| id.to_str().map(str::to_owned));
         let boot = boot.ok_or(format!("{BOOT_ID} holds no boot ID"))?;
         let mut admitted = Admitted {
-            pointed: drives > 1 || least.boot != boot,
+            pointed: drives > 1 || least.boot != boot || least.ahead_s < call.burst_s,
             pages: 0,
             read_ops: shape.number("read_ops")?,
             environ: environment(call, top)?,
