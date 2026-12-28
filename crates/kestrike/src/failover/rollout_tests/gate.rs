@@ -245,7 +245,7 @@ fn with_volume(set: FormatSet, reads: (u32, u32), writes: (u32, u32)) -> FormatS
 fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
     let current = FormatSet::current();
     let writer = with_volume(current, (2, 3), (2, 3));
-    let reader = with_volume(current, (2, 4), (2, 2));
+    let reader = with_volume(current, (2, 5), (2, 2));
     let early = with_volume(current, (2, 2), (2, 2));
     let ahead = with_volume(current, (2, 4), (4, 4));
     let mut failures = Vec::new();
@@ -398,7 +398,7 @@ fn the_format_table_reads_from_the_codecs_and_admits_itself() {
     );
     assert_eq!(compatible(&current, &current, false), Ok(()));
     let volume = current.versions(Family::VolumeRecord);
-    assert_eq!((volume.reads, volume.writes), ((2, 5), (2, 4)));
+    assert_eq!((volume.reads, volume.writes), ((2, 5), (2, 5)));
     let shard = current.versions(Family::ShardRecord);
     assert_eq!((shard.reads, shard.writes), ((2, 7), (2, 7)));
     assert_eq!(
@@ -548,9 +548,9 @@ fn a_reader_of_volume_format_4_is_admitted_beside_the_build_before_it_and_beside
 fn a_reader_of_volume_format_5_is_admitted_beside_the_build_before_it_and_beside_a_writer() {
     let current = FormatSet::current();
     let reader = with_volume(current, (2, 5), (2, 4));
-    assert_eq!(current, reader, "this build reads format 5 and writes to 4");
     let before = with_volume(current, (2, 4), (2, 4));
     let writer = with_volume(current, (2, 5), (2, 5));
+    assert_eq!(current, writer, "this build reads and writes format 5");
     let unread = Family::VolumeRecord;
     for (what, present, target, expected) in [
         ("the reader as the target", before, reader, Ok(())),
@@ -650,13 +650,10 @@ fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_re
     }
 }
 
-/// This build's volume writers name a shard, which format 4 holds, so its table declares writes of volume formats
-/// 2 to 4: the gate refuses it beside a build that reads formats 2 to 3, as the target and as the present build,
-/// and admits it beside a build that reads format 4 and writes none, in both directions.
 #[test]
 fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
     let current = FormatSet::current();
-    let reader = with_volume(current, (2, 4), (2, 3));
+    let reader = with_volume(current, (2, 5), (2, 3));
     let before = with_volume(current, (2, 3), (2, 3));
     let unread = Family::VolumeRecord;
     for (what, present, target, expected) in [
@@ -1680,7 +1677,7 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::VolumeRecord,
             (
                 u32::from(records::VOLUME_VERSION),
-                u32::from(records::STAMP_VERSION),
+                u32::from(records::LIMITS_VERSION),
             ),
         ),
         (Family::CoveragePage, one(records::PAGE_VERSION.into())),
@@ -1744,7 +1741,6 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
             Family::Watermark => wide(crate::storage::store::WATERMARK_READS),
             Family::Link => wide(crate::host::link::READS),
             Family::Report => wide(report::READS),
-            Family::VolumeRecord => (range.0, records::LIMITS_VERSION.into()),
             _ => range,
         };
         let range = match family {

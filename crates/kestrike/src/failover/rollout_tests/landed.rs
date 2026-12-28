@@ -22,7 +22,7 @@ type Row = (&'static str, (u32, u32), (u32, u32));
 
 const LANDED: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
-    ("VolumeRecord", (2, 4), (2, 4)),
+    ("VolumeRecord", (2, 5), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),
@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
-    ("Link", (10, 12), (12, 12)),
-    ("Report", (9, 11), (11, 11)),
+    ("Link", (10, 13), (13, 13)),
+    ("Report", (9, 12), (12, 12)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -53,7 +53,7 @@ const ENTERED: &[Row] = &[];
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
-    ("VolumeRecord", (2, 5), (2, 4)),
+    ("VolumeRecord", (2, 5), (2, 5)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),

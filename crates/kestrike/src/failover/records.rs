@@ -600,6 +600,20 @@ pub struct StatedLimits {
     pub admitted: bool,
 }
 
+impl StatedLimits {
+    /// Whether a standby that states these limits may take a planned transfer from an owner whose storage has the
+    /// limits `owner`. Of the two admission bytes the comparison reads `self.admitted` alone.
+    pub fn holds(&self, owner: &Self) -> bool {
+        self.slots == owner.slots
+            && self.payload_units >= owner.payload_units
+            && self.largest_units >= owner.largest_units
+            && self.reserve_units <= owner.reserve_units
+            && self.chunk_len == owner.chunk_len
+            && self.encoding == owner.encoding
+            && self.admitted
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Modification {
     InProgress,
@@ -2434,6 +2448,15 @@ impl VolumeRecord {
         self.pinned(host, self.live(host)?)
     }
 
+    /// `None` can mean that `host` has no live attach, the live attach has no recorded pair, or the recorded pair
+    /// states no limits.
+    pub fn stated(&self, host: Host) -> Option<StatedLimits> {
+        let attach = self.live(host)?;
+        let recorded = (self.pairs.iter())
+            .find(|recorded| recorded.host == host && recorded.attach == attach)?;
+        recorded.limits
+    }
+
     /// The number of the entry the record pins `pair` to for `host`, when the record holds that pair for `host`.
     pub(crate) fn pinned_attach(&self, host: Host, pair: Pair) -> Option<u32> {
         self.pairs
@@ -2465,6 +2488,17 @@ impl VolumeRecord {
         pair: Pair,
         bounds: &Bounds,
     ) -> Result<Option<Self>, Enrollment> {
+        self.enroll_stating(host, pair, None, bounds)
+    }
+
+    /// As [`VolumeRecord::enroll`], with `limits` in the pair it adds.
+    pub fn enroll_stating(
+        &self,
+        host: Host,
+        pair: Pair,
+        limits: Option<StatedLimits>,
+        bounds: &Bounds,
+    ) -> Result<Option<Self>, Enrollment> {
         if !matches!(self.state, VolumeState::Fresh | VolumeState::Active) {
             return Err(Enrollment::State);
         }
@@ -2493,7 +2527,7 @@ impl VolumeRecord {
             host,
             pair,
             attach,
-            limits: None,
+            limits,
         });
         Ok(Some(Self {
             pairs,

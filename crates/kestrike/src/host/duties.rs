@@ -1249,6 +1249,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let (volume, shard) = (volume.value(), shard.value());
                 roll.standby_enrolled = volume.volume == shard.active
                     && (shard.standby).is_some_and(|standby| volume.enrolled(standby).is_some());
+                roll.stated = (shard.standby)
+                    .filter(|_| volume.volume == shard.active)
+                    .and_then(|standby| Some((standby, volume.stated(standby)?)));
             }
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
         }

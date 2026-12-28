@@ -151,6 +151,27 @@ fn request(kind: Kind, deadline_us: u32, tenure: &Session) -> AuthenticatedReque
     })
 }
 
+fn limits_of(slots: u64, payload_units: u64, reserve_units: u64) -> StatedLimits {
+    StatedLimits {
+        slots: std::num::NonZeroU64::new(slots).unwrap(),
+        payload_units: std::num::NonZeroU64::new(payload_units).unwrap(),
+        reserve_units: std::num::NonZeroU64::new(reserve_units).unwrap(),
+        chunk_len: NonZeroU32::new(4096).unwrap(),
+        encoding: crate::storage::device::BlockWrite::Atomic,
+        largest_units: NonZeroU32::new(2).unwrap(),
+        admitted: true,
+    }
+}
+
+fn fit() -> Limits {
+    let own = limits_of(64, 65, 4);
+    Limits {
+        own,
+        host: target(),
+        stated: own,
+    }
+}
+
 fn started(kind: ExitKind, tenure: &Session, received_us: u64, cap: Deadline) -> Planned {
     let requested = u32::try_from(DEADLINE).unwrap();
     let asked = |kind| {
@@ -158,7 +179,11 @@ fn started(kind: ExitKind, tenure: &Session, received_us: u64, cap: Deadline) ->
         Planned::requested(&request, tenure, received_us, cap).unwrap()
     };
     match kind {
-        ExitKind::Transfer { target } => asked(Kind::Transfer { target }),
+        ExitKind::Transfer { target } => {
+            let mut planned = asked(Kind::Transfer { target });
+            assert_eq!(planned.step(Input::Limits(Some(fit()))), Step::Wait);
+            planned
+        }
         ExitKind::Restart => asked(Kind::Restart),
         ExitKind::Roll { publish } => Planned::roll(publish, tenure, received_us, cap),
     }
@@ -188,8 +213,10 @@ const TRANSFER_UNKNOWN: usize = 18;
 const TICK: usize = 19;
 const LATE: usize = 20;
 const BACKWARD: usize = 22;
+const UNSTATED: usize = 23;
+const STATED: usize = 24;
 
-fn columns() -> [Input; 23] {
+fn columns() -> [Input; 25] {
     let unnamed = ShardRecord {
         standby: None,
         ..receipt(0)
@@ -226,6 +253,8 @@ fn columns() -> [Input; 23] {
         Input::Clock(DEADLINE),
         Input::Unopened,
         Input::Clock(1),
+        Input::Limits(None),
+        Input::Limits(Some(fit())),
     ]
 }
 
@@ -274,6 +303,8 @@ fn each_named_column_holds_its_input() {
         (TICK, Input::Clock(10)),
         (LATE, Input::Clock(DEADLINE)),
         (BACKWARD, Input::Clock(1)),
+        (UNSTATED, Input::Limits(None)),
+        (STATED, Input::Limits(Some(fit()))),
     ];
     for (column, input) in named {
         assert_eq!(c[column], input, "column {column}");
@@ -312,77 +343,94 @@ fn rows() -> Vec<(&'static str, Planned, &'static str)> {
     .concat();
     let restarting = [&restart_withdrawn[..], &inputs(&[TICK])].concat();
     vec![
-        ("received", at(transfer(), &[]), "fSOwwwwwwwwwwwwwwwwwDww"),
+        ("received", at(transfer(), &[]), "fSOwwwwwwwwwwwwwwwwwDwwww"),
         (
             "fills stopped",
             at(transfer(), &inputs(&[RECORD])),
-            "wSOwwwwwwwwwwwwwwwwcDwc",
+            "wSOwwwwwwwwwwwwwwwwcDwcww",
         ),
         (
             "capturing",
             at(transfer(), &inputs(&[RECORD, TICK])),
-            "wSOmCCOCwwwwwwwwwwwwDww",
+            "wSOmCCOCwwwwwwwwwwwwDwwww",
         ),
         (
             "capturing a restart",
             at(ExitKind::Restart, &inputs(&[RECORD, TICK])),
-            "wwOmmCOCwwwwwwwwwwwwDww",
+            "wwOmmCOCwwwwwwwwwwwwDwwww",
         ),
         (
             "roll without a slot",
             at(roll, &inputs(&[RECORD])),
-            "wwOwwwwwwwwwwwwwwwwmDwm",
+            "wwOwwwwwwwwwwwwwwwwmDwmww",
         ),
         (
             "sealed",
             at(transfer(), &certifying[..3]),
-            "wSOwwwwwwwwwwwwwwwwsDws",
+            "wSOwwwwwwwwwwwwwwwwsDwsww",
         ),
         (
             "sealed and closed",
             at(transfer(), &certifying[..5]),
-            "wSOwwwwwwwwkwKwwwwwwDww",
+            "wSOwwwwwwwwkwKwwwwwwDwwww",
         ),
         (
             "certifying",
             at(transfer(), &certifying),
-            "wSOwwwwwTCOwwwwwwwwwDww",
+            "wSOwwwwwTCOwwwwwwwwwDwwww",
         ),
         (
             "certifying a restart",
             at(ExitKind::Restart, &certifying),
-            "wwOwwwwwRCOwwwwwwwwwDww",
+            "wwOwwwwwRCOwwwwwwwwwDwwww",
         ),
         (
             "withdrawn",
             at(transfer(), &withdrawn),
-            "wwwwwwwwwwwwwwwwxwwwwww",
+            "wwwwwwwwwwwwwwwwxwwwwwwww",
         ),
         (
             "refused",
             at(transfer(), &refused),
-            "rrxwwwwwwwwwwwwwwwwwwww",
+            "rrxwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "restart withdrawn",
             at(ExitKind::Restart, &restart_withdrawn),
-            "wwwwwwwwwwwwwwwwwwwppwp",
+            "wwwwwwwwwwwwwwwwwwwppwpww",
         ),
         (
             "transferred",
             at(transfer(), &transferred),
-            "wwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwww",
         ),
-        ("exited", at(transfer(), &exited), "wwwwwwwwwwwwwwwwwwwwwww"),
+        (
+            "exited",
+            at(transfer(), &exited),
+            "wwwwwwwwwwwwwwwwwwwwwwwww",
+        ),
         (
             "resumed",
             at(transfer(), &inputs(&[UNNAMED])),
-            "wwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwww",
         ),
         (
             "restarting",
             at(ExitKind::Restart, &restarting),
-            "wwwwwwwwwwwwwwwwwwwwwww",
+            "wwwwwwwwwwwwwwwwwwwwwwwww",
+        ),
+        (
+            "received with no limits",
+            at(transfer(), &inputs(&[UNSTATED])),
+            "GSOwwwwwwwwwwwwwwwwwDwwww",
+        ),
+        (
+            "certifying with no limits",
+            at(
+                transfer(),
+                &[&certifying[..], &inputs(&[UNSTATED])].concat(),
+            ),
+            "GSOwwwwwGCOwwwwwwwwwDwwww",
         ),
     ]
 }
@@ -412,6 +460,7 @@ fn declared(code: char, before: State, input: Input) -> (Step, State) {
         'D' => resumed(Resume::Deadline),
         'C' => resumed(Resume::Cut),
         'S' => resumed(Resume::Standby),
+        'G' => resumed(Resume::Target),
         'O' => resumed(Resume::Store),
         _ => panic!("no code {code}"),
     }
@@ -423,6 +472,117 @@ fn declared(code: char, before: State, input: Input) -> (Step, State) {
 fn stale(new: Position, seen: Position) -> bool {
     let same = (new.durable, new.head) == (seen.durable, seen.head);
     new.durable < seen.durable || new.head < seen.head || (same && seen.pending && !new.pending)
+}
+
+fn fits(limits: &Limits, target: Host) -> bool {
+    let (own, stated) = (limits.own, limits.stated);
+    limits.host == target
+        && stated.slots == own.slots
+        && stated.payload_units >= own.payload_units
+        && stated.largest_units >= own.largest_units
+        && stated.reserve_units <= own.reserve_units
+        && (stated.chunk_len, stated.encoding) == (own.chunk_len, own.encoding)
+        && stated.admitted
+}
+
+#[test]
+fn a_transfer_resumes_target_for_each_limit_that_fails_alone_and_for_no_reading() {
+    use crate::storage::device::BlockWrite;
+    let c = columns();
+    let stating = |stated: StatedLimits| Some(Limits { stated, ..fit() });
+    let own = fit().own;
+    let refusing = [
+        ("no reading", None),
+        (
+            "another host's pair",
+            Some(Limits {
+                host: Host::new(8).unwrap(),
+                ..fit()
+            }),
+        ),
+        ("one slot fewer", stating(limits_of(63, 65, 4))),
+        ("one slot more", stating(limits_of(65, 65, 4))),
+        ("one payload unit fewer", stating(limits_of(64, 64, 4))),
+        ("one reserve unit more", stating(limits_of(64, 65, 5))),
+        (
+            "a smaller largest record",
+            stating(StatedLimits {
+                largest_units: NonZeroU32::new(1).unwrap(),
+                ..own
+            }),
+        ),
+        (
+            "another chunk length",
+            stating(StatedLimits {
+                chunk_len: NonZeroU32::new(8192).unwrap(),
+                ..own
+            }),
+        ),
+        (
+            "another encoding",
+            stating(StatedLimits {
+                encoding: BlockWrite::Sealed,
+                ..own
+            }),
+        ),
+        (
+            "no admission",
+            stating(StatedLimits {
+                admitted: false,
+                ..own
+            }),
+        ),
+    ];
+    let refused = [Step::Wait, Step::Resume(Resume::Target)];
+    for (name, reading) in refusing {
+        let fed = Input::Limits(reading);
+        for standing in [false, true] {
+            let mut planned = match standing {
+                true => machine(transfer()).standing(),
+                false => machine(transfer()),
+            };
+            let steps = run(&mut planned, &[fed, c[RECORD]]);
+            assert_eq!(steps, refused, "{name}: at the receipt, {standing}");
+            assert_eq!(planned.state(), State::Resumed(Resume::Target), "{name}");
+        }
+        let mut planned = machine(transfer());
+        let _ = run(&mut planned, &to_certifying());
+        let steps = run(&mut planned, &[fed, c[CERTIFIED]]);
+        assert_eq!(steps, refused, "{name}: at the acknowledgment");
+        for (column, earlier) in [(UNNAMED, Resume::Standby), (OTHER, Resume::Store)] {
+            let mut planned = machine(transfer());
+            let steps = run(&mut planned, &[fed, c[column]]);
+            assert_eq!(steps, [Step::Wait, Step::Resume(earlier)], "{name}");
+        }
+    }
+    let passing = [
+        ("the owner's limits", own),
+        ("one payload unit more", limits_of(64, 66, 4)),
+        ("one reserve unit fewer", limits_of(64, 65, 3)),
+        (
+            "a larger largest record",
+            StatedLimits {
+                largest_units: NonZeroU32::new(3).unwrap(),
+                ..own
+            },
+        ),
+    ];
+    let withdrawal = Step::Withdraw(Then::Transfer { target: target() });
+    for (name, stated) in passing {
+        let fed = Input::Limits(stating(stated));
+        let mut planned = machine(transfer());
+        let steps = run(&mut planned, &[c[UNSTATED], fed, c[RECORD]]);
+        assert_eq!(steps, [Step::Wait, Step::Wait, Step::StopFills], "{name}");
+        let mut planned = machine(transfer());
+        let _ = run(&mut planned, &to_certifying());
+        let steps = run(&mut planned, &[c[UNSTATED], fed, c[CERTIFIED]]);
+        assert_eq!(steps, [Step::Wait, Step::Wait, withdrawal], "{name}");
+    }
+    for kind in [ExitKind::Restart, ExitKind::Roll { publish: true }] {
+        let mut planned = machine(kind);
+        let steps = run(&mut planned, &[c[UNSTATED], c[RECORD]]);
+        assert_eq!(steps, [Step::Wait, Step::StopFills], "{kind:?}");
+    }
 }
 
 /// The machine a waiting step leaves after `input`: a clock reading holds the later of the two times; a draining
@@ -448,6 +608,7 @@ fn latched(before: &Planned, input: Input) -> Planned {
             }
         }
         Input::Coverage { acknowledgeable } if draining => after.acknowledgeable = acknowledgeable,
+        Input::Limits(reading) if draining => after.limits = reading,
         Input::Certified(_) if sealed && !before.confirming => after.certifying = None,
         Input::Transfer(Transferred::Refused) if failed => {
             after.retry = Some(Restart::TransferRefused);
@@ -464,6 +625,7 @@ fn latched(before: &Planned, input: Input) -> Planned {
         | Input::Suffix(_)
         | Input::Coverage { .. }
         | Input::Transfer(_)
+        | Input::Limits(_)
         | Input::Unopened => {}
     }
     after
@@ -572,9 +734,15 @@ fn no_input_resumes_a_withdrawn_exit() {
 /// After a resume every step waits; after the withdrawal the steps are those of [`Planned::withdrawn`]'s rule.
 fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
     let tenure = session();
-    let admits = |record: &ShardRecord| {
+    let admits = |record: &ShardRecord, limits: Option<Limits>| {
         let (bumps, standby) = match kind {
-            ExitKind::Transfer { target } => (2, record.standby == Some(target)),
+            ExitKind::Transfer { target } => {
+                let named = record.standby == Some(target);
+                (
+                    2,
+                    named && limits.is_some_and(|limits| fits(&limits, target)),
+                )
+            }
             ExitKind::Restart | ExitKind::Roll { .. } => (1, true),
         };
         record.shard == tenure.shard()
@@ -582,6 +750,7 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
             && record.attempts + bumps <= ATTEMPTS_MAX
             && standby
     };
+    let mut limits = matches!(kind, ExitKind::Transfer { .. }).then(fit);
     let (mut filled, mut receipt, mut expected) = (false, None, None);
     let mut position: Option<Position> = None;
     let mut requested = None;
@@ -613,11 +782,15 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
                 None
             }
             Input::Certified(_) => requested.take(),
+            Input::Limits(reading) => {
+                limits = reading;
+                None
+            }
             Input::Record(_) | Input::Published(_) | Input::Transfer(_) | Input::Unopened => None,
         };
         match (*step, *input) {
             (Step::StopFills, Input::Record(record)) => {
-                filled = admits(&record);
+                filled = admits(&record, limits);
                 receipt = record.checkpoint.map(|named| (named, record.cut));
             }
             (Step::StopMutations, stopped) => {
@@ -626,7 +799,9 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
                     _ if !filled => None,
                     (ExitKind::Roll { publish: false }, Input::Clock(_)) => receipt,
                     (ExitKind::Roll { publish: false }, _) => None,
-                    (_, Input::Published(Published::Acknowledged(record))) if admits(&record) => {
+                    (_, Input::Published(Published::Acknowledged(record)))
+                        if admits(&record, limits) =>
+                    {
                         (record.checkpoint)
                             .filter(|named| {
                                 named.session == SESSION
@@ -663,7 +838,7 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
                     None => suffixes.is_empty() && cut == end,
                 };
                 let settled = !snapshot.pending && snapshot.durable == end && snapshot.head == end;
-                return admits(&record)
+                return admits(&record, limits)
                     && then == exit
                     && named
                     && covered
@@ -813,7 +988,7 @@ fn walks(kind: ExitKind) -> Walked {
     let scripts = [progress(kind), moved_progress(kind), pending_progress(kind)];
     let template = machine(kind);
     let (mut broken, mut withdrew, mut again, mut blessed) = (Vec::new(), 0, 0, 0);
-    for walk in 0..5_000 {
+    for walk in 0..6_000 {
         let script = &scripts[walk % scripts.len()];
         let mut planned = template.clone();
         let mut trace = Vec::with_capacity(32);
@@ -1082,7 +1257,19 @@ fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
             };
             let restart = Step::Restart(Restart::TransferRefused);
             let exit = outcome(Transferred::Acknowledged, Step::Exit);
+            let short = Limits {
+                stated: limits_of(64, 64, 4),
+                ..fit()
+            };
             cases.extend([
+                (
+                    "no limits reading at the acknowledgment",
+                    at(&[wait(Input::Limits(None))], ack),
+                ),
+                (
+                    "a target of fewer payload units at the acknowledgment",
+                    at(&[wait(Input::Limits(Some(short)))], ack),
+                ),
                 ("a second exit", after(&[exit, exit])),
                 (
                     "a restart on an acknowledged transfer",
@@ -1326,6 +1513,7 @@ fn classify(input: &Input) {
         | Input::Coverage { acknowledgeable: _ }
         | Input::Transfer(_)
         | Input::Clock(_)
+        | Input::Limits(_)
         | Input::Unopened => {}
     }
 }
@@ -1411,7 +1599,7 @@ fn the_deadline_bound_refuses_zero_and_caps_a_longer_request() {
         (Planned::roll(true, &tenure, received, cap), 500),
     ];
     for (mut planned, expires) in machines {
-        let _ = run(&mut planned, &inputs(&[RECORD]));
+        let _ = run(&mut planned, &inputs(&[STATED, RECORD]));
         assert_eq!(
             planned.step(Input::Clock(received + expires - 1)),
             Step::Capture,
@@ -2213,6 +2401,8 @@ fn the_status_follows_the_state() {
         ("exited", ExitStatus::Overtaken),
         ("resumed", ExitStatus::Resumed(Resume::Standby)),
         ("restarting", ExitStatus::Restarting(Restart::Planned)),
+        ("received with no limits", ExitStatus::Received),
+        ("certifying with no limits", ExitStatus::Draining),
     ];
     let rows = rows();
     assert_eq!(rows.len(), statuses.len());

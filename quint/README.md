@@ -2658,7 +2658,9 @@ active attempt of the deposed tenure, the state of a deposed attempt that
 never drained, and commands under its own tenure until it observes the loss,
 which withdraws it (`DetectedLossWithdraws`). The Rust machine resumes the
 same way on a passed deadline and on a record that names another tenure
-(`Resume::Store`).
+(`Resume::Store`), and for a transfer whose target's pair states no limits or
+limits that cannot hold the owner's set (`Resume::Target`), which no model
+holds.
 It then withdraws for the planned change and either exits for the same-host
 restart (`planRestart`, the deploy restart and the roll) or, in the same step,
 issues the transfer write (`transferStart`): the model's field-conditioned form

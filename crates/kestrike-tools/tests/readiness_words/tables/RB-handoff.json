@@ -1526,5 +1526,22 @@
   {"case": "a_committed_handoff_names_the_three_causes_of_a_refusal_digest_or_incompatible", "document": "crates/kestrike/src/failover/rollout/gate.rs", "region": [{"after": "fn ends_read("}, {"before": "\n}\n"}], "count": {"let listed = wave.and_then(|(release, _)| release.formats(&digest));": 1}},
   {"case": "a_committed_handoff_names_the_three_causes_of_a_refusal_digest_or_incompatible", "document": "crates/kestrike/src/failover/rollout/gate.rs", "region": [], "count": {"self.wave = Some(Started {": 1}},
   {"case": "a_committed_handoff_names_the_three_causes_of_a_refusal_digest_or_incompatible", "document": "crates/kestrike/src/failover/rollout/gate.rs", "region": [{"after": "    fn start(\n"}, {"before": "\n    }\n"}], "count": {"self.wave = Some(Started {": 1}},
-  {"case": "a_committed_handoff_names_the_three_causes_of_a_refusal_digest_or_incompatible", "document": "crates/kestrike/src/failover/rollout/gate.rs", "region": [{"after": "fn commanded("}, {"before": "\n    }\n"}], "count": {"(self.wave.as_ref()).map(|started| (&started.release, started.rollback))": 1}}
+  {"case": "a_committed_handoff_names_the_three_causes_of_a_refusal_digest_or_incompatible", "document": "crates/kestrike/src/failover/rollout/gate.rs", "region": [{"after": "fn commanded("}, {"before": "\n    }\n"}], "count": {"(self.wave.as_ref()).map(|started| (&started.release, started.rollback))": 1}},
+  {"case": "a_committed_handoff_reads_a_resume_for_the_target_s_limits",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"section": "## What the code does"}],
+   "in": ["a transfer whose target's pair in the active volume's record states no limits, or states limits that cannot hold the owner's set, resumes `target` (`Planned::refusal`)"]},
+  {"case": "a_committed_handoff_reads_a_resume_for_the_target_s_limits",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"step": "3"}, {"after": "- **Deviation:**"}, {"before": "- **Retry or reconcile:**"}],
+   "in": ["`resumed-target` reads that the target's recorded limits are absent or cannot hold the owner's set: the owner compared them ahead of the stop of fills or at an acknowledgment ahead of the withdrawal, consumed no attempt and serves on.",
+          "The gate's one retry toward the same target resumes again and halts `resumed-twice`."]},
+  {"case": "a_committed_handoff_reads_a_resume_for_the_target_s_limits",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"row": "Revision"}],
+   "equals": "102"},
+  {"case": "a_committed_handoff_reads_a_resume_for_the_target_s_limits",
+   "document": "crates/kestrike/src/failover/planned/machine.rs",
+   "region": [{"after": "fn refusal("}, {"before": "\n    }\n"}],
+   "order": ["return Some(Resume::Store);", "return Some(Resume::Standby);", "(!holds).then_some(Resume::Target)"]}
 ]}

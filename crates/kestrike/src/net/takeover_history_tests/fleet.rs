@@ -3237,11 +3237,11 @@ impl Cell {
         if let Some((member, record)) = &third {
             successors.push((topology.members[*member].host, record.pair()));
         }
-        let mut volume = VolumeRecord {
+        let mut volume = crate::storage::warm_sim::stating(VolumeRecord {
             layout: layout(),
             shard: Some(placement.shard),
             ..lineage_on(placement.volume, (owner, own.pair()), &successors)
-        };
+        });
         // Each seeded attach binds its host's instance, as `Reconciler::record_standby` writes an entry
         // (BIND-AT-ATTACH).
         for event in &mut volume.events {
