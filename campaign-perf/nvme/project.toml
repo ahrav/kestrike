@@ -61,7 +61,7 @@ families = ["read-issue", "write-issue", "verification", "completion", "copy", "
 [budgets]
 attempts = 12
 dry_attempts = 4
-retries = 2
+retries = 0
 task_seconds = 7200
 build_seconds = 3600
 kill_seconds = 5700
