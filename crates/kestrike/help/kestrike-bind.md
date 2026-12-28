@@ -358,10 +358,10 @@ listing; the judgment of the listings by a route that lists a `table`
 stays for a name this check did not read. A release
 also refuses with `Mappings(Format("eni.routes"))`, ahead of any
 command and with the mappings file kept, a mappings file whose route
-holds behind a word `tos` a type of service that `ip` reads as a number
-in another form than `0x` and hexadecimal digits, the form in which
-`ip` lists one: a word that no line of the host's `rt_dsfield` names
-and that is hexadecimal digits, behind a sign and `0x` or `0X` or
+holds behind a word `tos` a number in another form than `0x` and
+hexadecimal digits, the form in which `ip` lists one: a word that is
+named in none of the `rt_dsfield` files the check judged and that is
+hexadecimal digits, behind a sign and `0x` or `0X` or
 neither. A release that clears the record of an earlier boot reads no
 names file, starts no `ip` process and writes no driver file.
 
@@ -443,7 +443,8 @@ hold:
   service and metric, and the ENI lists a route in the recorded words
   that holds another value, the release runs no command for the
   recorded route, ends with status 0 with that route missing, and
-  removes the mappings file. Otherwise the release replays a route
+  removes the mappings file. Otherwise, where the check of the
+  recorded type of service passed, the release replays a route
   under the value its name has at
   the replay: where the
   kernel takes it, the release ends with status 0 with the route under

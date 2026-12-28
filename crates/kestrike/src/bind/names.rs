@@ -38,7 +38,7 @@
 //! | Text | Accepted | Refused |
 //! |---|---|---|
 //! | the set | `rt_protos`, `rt_scopes`, `rt_realms`, `rt_dsfield` and `rt_tables` in each of `/etc/iproute2`, `/usr/share/iproute2` and `/usr/lib/iproute2`, and each `*.conf` of `rt_protos.d` and `rt_tables.d` there; an absent file or directory | an entry that is no regular file; one that cannot be read, a link whose target is gone and a listed drop-in file that does not open among them; more than 64 `*.conf` files in one drop-in directory |
-//! | a file | at most 65,536 bytes and 1,024 entries, in lines that a line feed or the file's end closes | a larger file; more entries; a line of 511 bytes or more, which `ip` reads in two pieces through its buffer of 512 bytes; a NUL byte, at which `ip` ends its line |
+//! | a file | at most 65,536 bytes and 1,024 entries, in lines that a line feed or the file's end closes | a larger file; more entries; a line of 511 bytes or more, which `ip` can read in two pieces through its buffer of 512 bytes; a NUL byte, at which `ip` ends its line |
 //! | a line | spaces and tabs alone; a comment behind `#`; a number, white space and a name, with optional text behind white space and `#`; each behind leading spaces and tabs or none | every other line, for the safe side: `ip` takes a line once it has read the number and the name, whatever stands behind the name, and ends its read of a file at a line in which it reads no number and name |
 //! | the number | decimal digits, or `0x` and hexadecimal digits; 0 to 255, and 0 to 4,294,967,295 for a table | every other first word, a sign and a number out of range among them, for the safe side: `ip` passes over a line with a negative number and reads on, reads a `+` as part of the number, and takes 256 one place past its table of 256; this reader refuses a greater number whatever `ip` makes of it |
 //! | the name | text with no white space that spells no number (not digits alone, not `0x` or `0X` with hexadecimal digits, no sign ahead of either) and, in `rt_tables`, is not `all` | a name that spells a number; a built-in name of a protocol, a scope or a table at another value than its built-in one; another name at a built-in value of a protocol or a scope, which takes the built-in name out of `ip`'s table; one name at two values among the files of its kind |
@@ -63,7 +63,7 @@ const BYTES: u64 = 65_536;
 const ENTRIES: usize = 1_024;
 const DROP_INS: usize = 64;
 /// `ip` reads a line through `fgets` into 512 bytes, which holds 511 bytes and the terminator: a line of 510
-/// bytes fits with its line feed, and a longer one reads as two.
+/// bytes fits with its line feed, and a longer one can read as two.
 const LINE: usize = 511;
 
 /// The file that names the values of one kind, whether a drop-in directory `<file>.d` stands beside it, the
@@ -283,11 +283,13 @@ fn spells_number(word: &[u8]) -> bool {
     !digits.is_empty() && digits.iter().all(digit)
 }
 
-/// Whether `ip` reads `tos`, the word a recorded route holds behind `tos`, as a number in another form than
-/// `0x` and hexadecimal digits. `ip` looks the word up among the names of `rt_dsfield`, which are `named` as
-/// [`check`] returned them, and reads any other word as hexadecimal digits, behind a sign and `0x` or `0X` or
-/// neither. It lists a type of service under its name or as `0x` and its digits, so a capture records no other
-/// form, and the module's table covers no other: a release refuses the record that holds one.
+/// Whether `tos`, the word a recorded route holds behind `tos`, is a number in another form than `0x` and
+/// hexadecimal digits and is named in none of the `rt_dsfield` files [`check`] judged, whose names are
+/// `named`. `ip` looks a word up among the names of the `rt_dsfield` it reads, and the check does not find
+/// out which file that is; `ip` reads any other word as a number, hexadecimal digits behind a sign and `0x`
+/// or `0X` or neither. It lists a type of service under its name or as `0x` and its digits, so a capture
+/// records no other form, and the module's table covers no other: a release refuses the record that holds
+/// one.
 pub(crate) fn respells_number(tos: &str, named: &BTreeMap<Vec<u8>, u32>) -> bool {
     let (digits, _) = digits(tos.as_bytes());
     let number = !digits.is_empty() && digits.iter().all(u8::is_ascii_hexdigit);
