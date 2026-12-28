@@ -60,7 +60,7 @@ for block in "$dir"/sys/block/*; do
   read -r own < "$block/device/serial"
   [ "$own" = "$serial" ] || continue
   minor=${block: -1}
-  flock -xn "$dir/drive$minor" true || { echo "kestrike-bind: identity: in-use device=drive$minor" >&2; exit 1; }
+  flock -x -w 0.5 "$dir/drive$minor" true || { echo "kestrike-bind: identity: in-use device=drive$minor" >&2; exit 1; }
   echo "$minor" > "$state/minor"
   {
     echo "format=4"
