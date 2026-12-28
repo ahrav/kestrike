@@ -16,58 +16,96 @@ use crate::json::Integer;
 #[path = "payload_tests.rs"]
 mod tests;
 
-const FAMILY_NAME: &str = "payload";
-/// With `BESIDE` set to `false`, the model sends the first page after all body checks finish.
-const CONSTANTS: &[(&str, &str)] = &[("BOUND", "0"), ("TENURES", "3"), ("BESIDE", "false")];
-const BESIDE: &[(&str, &str)] = &[("TENURES", "2"), ("BESIDE", "true")];
-const TWO_TENURES: &[(&str, &str)] = &[("TENURES", "2")];
+type Settings = &'static [(&'static str, &'static str)];
+type Parts = &'static [&'static [&'static str]];
+type Control = (
+    &'static str,
+    &'static str,
+    Settings,
+    Parts,
+    &'static [forms::Mutation],
+);
 
-const WITNESSES: [&str; 12] = [
-    "witnessPublished",
-    "witnessRecovered",
-    "witnessLandedUnchecked",
-    "witnessAlteredGivenBack",
-    "witnessRepeatAltered",
-    "witnessPassOutlivesUpload",
-    "witnessRekeyedBetweenTags",
-    "witnessLostBetweenTags",
-    "witnessCancelledBetweenTags",
-    "witnessHeadedUncleared",
-    "witnessOmittedInstalled",
-    "witnessHeadedUnsettled",
+const FAMILY_NAME: &str = "payload";
+/// The default instance allows one upload, one crash, and one restart.
+const CONSTANTS: Settings = &[
+    ("BOUND", "0"),
+    ("TENURES", "2"),
+    ("FILLS", "1"),
+    ("BESIDE", "false"),
+    ("LAYOUT", "\"partial\""),
+];
+const WHOLE: (&str, &str) = ("LAYOUT", "\"whole\"");
+const BESIDE: Settings = &[("BESIDE", "true")];
+const SHARED: Settings = &[WHOLE];
+const REUSED: Settings = &[("FILLS", "2"), WHOLE];
+const REUSED_BESIDE: Settings = &[("FILLS", "2"), ("BESIDE", "true"), WHOLE];
+const INHERITED: Settings = &[("TENURES", "3"), WHOLE];
+const INHERITED_BESIDE: Settings = &[("TENURES", "3"), ("BESIDE", "true"), WHOLE];
+const BROAD: Settings = &[("TENURES", "3"), ("FILLS", "2"), WHOLE];
+const REPLACED: Settings = &[("FILLS", "2"), ("LAYOUT", "\"replace\"")];
+
+const WITNESSES: [(&str, Settings); 17] = [
+    ("witnessPublished", &[]),
+    ("witnessRecovered", &[]),
+    ("witnessLandedUnchecked", &[]),
+    ("witnessAlteredGivenBack", &[]),
+    ("witnessRekeyedBetweenTags", &[]),
+    ("witnessRevokedBetweenTags", &[]),
+    ("witnessLostBetweenTags", &[]),
+    ("witnessCancelledBetweenTags", &[]),
+    ("witnessMovedBeforeRepeat", &[]),
+    ("witnessHeadedUncertified", &[]),
+    ("witnessPageBehindCancel", &[]),
+    ("witnessBesideUnchecked", BESIDE),
+    ("witnessBesideFellBack", BESIDE),
+    ("witnessPassOutlivesUpload", REUSED),
+    ("witnessHeadedInherited", INHERITED),
+    ("witnessOmittedInstalled", INHERITED),
+    ("witnessPieceAheadOfRefusal", INHERITED),
 ];
 
-const EVICTED: &[&str] = &[
+const DURABLE: &[&str] = &["evict(OLD)", "writeBlock", "flushLog", "reuse(OLD)"];
+const CERTIFIED: &[&str] = &[
     "evict(OLD)",
-    "recordRemoval(OLD)",
-    "flush(OLD)",
-    "certify(OLD)",
+    "writeBlock",
+    "flushLog",
+    "askEnd",
+    "answer",
     "reuse(OLD)",
 ];
 const ONE: &[&str] = &["begin(1, 0)"];
 const ONE_APART: &[&str] = &["begin(1, 1)"];
 const TWO: &[&str] = &["begin(2, 0)"];
-const LOST: &[&str] = &["crash", "cease(Set(), Set(), Set())"];
-const FOUND: &[&str] = &["recover(Set(), Set())"];
-/// Recovery treats the record of `OLD` as damaged and skips its installation.
-const OMITTED: &[&str] = &["recover(Set(OLD), Set())"];
+const SENT: &[&str] = &["receive(sentFrame(1, 0))"];
+const SENT_LAST: &[&str] = &["receive(sentFrame(1, 1))"];
+const ALTERED: &[&str] = &["receive(alteredBody(1, 0))"];
+const ALTERED_LAST: &[&str] = &["receive(alteredBody(1, 1))"];
+const MISWORDED: &[&str] = &["receive(wrongWord(1, 0))"];
+const CHECKED: &[&str] = &["settle(1, 0, true)"];
+const CHECKED_LAST: &[&str] = &["settle(1, 1, true)"];
+const LOGGED: &[&str] = &["writeBlock", "flushLog"];
+const LOST: &[&str] = &["crash", "cease(0, false, Set())"];
+const KEPT: &[&str] = &["crash", "cease(1, false, Set())"];
+const UNREAD: &[&str] = &["recover(Set(), 0, 0)"];
+const READ: &[&str] = &["recover(Set(), 1, 0)"];
+/// Recovery treats the row of `OLD` as damaged and skips its installation.
+const OMITTED: &[&str] = &["recover(Set(OLD), 0, 0)"];
+const PAGE_ENDED: &[&str] = &["land(1, FIRST, false)", "terminal(1, 1)"];
+const PUBLISHED: &[&str] = &["publish(1)"];
 
 const HIT: &str = "HitReturnsItsOwnBytes";
 const ACK: &str = "AckBehindBodyTag";
 const ONCE: &str = "OneCommandAClaim";
 const PLACE: &str = "PlaceWaitsForTerminals";
-const MOVED: &str = "MovedSessionEndsUpload";
-const CHECKED: &str = "FirstPageBehindBodyTag";
+const PACKET: &str = "PacketWaitsForBothHands";
 const ENTRY: &str = "EntryHoldsCheckedBytes";
+const PAGE: &str = "FirstPageInOrder";
+const LISTED: &str = "ListedIsProven";
+const RULED: &str = "AuthorityAtSubmit";
+const MOVED: &str = "MovedSessionEndsUpload";
+const NAMED: &str = "UncheckedOverNoNamed";
 
-type Parts = &'static [&'static [&'static str]];
-type Settings = &'static [(&'static str, &'static str)];
-
-macro_rules! claimed {
-    ($frame:literal) => {
-        &[concat!("receive(", $frame, ")"), "claim"]
-    };
-}
 macro_rules! written {
     ($u:literal, $f:literal) => {
         &[
@@ -86,56 +124,69 @@ macro_rules! landed {
         ]
     };
 }
-macro_rules! listed {
+macro_rules! headed {
     ($u:literal) => {
         &[
             concat!("firstPage(", $u, ")"),
             concat!("land(", $u, ", FIRST, false)"),
             concat!("terminal(", $u, ", FIRST)"),
-            concat!("publish(", $u, ")"),
         ]
     };
 }
-const FIRST_ENDED: &[&str] = &["land(1, FIRST, false)", "terminal(1, FIRST)"];
 
 #[rustfmt::skip]
 const FILLED: Parts = &[
-    EVICTED, ONE, claimed!("sentFrame(1, 0)"), written!("1", "0"), &["acknowledge(1, 0)"],
-    claimed!("sentFrame(1, 1)"), written!("1", "1"), &["acknowledge(1, 1)"], listed!("1"), &["recordInsert(1)"],
+    ONE, SENT, written!("1", "0"), &["acknowledge(1, 0)"], SENT_LAST, written!("1", "1"), &["acknowledge(1, 1)"],
+    headed!("1"), PUBLISHED,
 ];
 #[rustfmt::skip]
 const REFUSED: Parts = &[
-    EVICTED, ONE, claimed!("alteredBody(1, 0)"), landed!("0"), &["settle(1, 0, false)", "terminal(1, 0)", "giveBack(1)"],
+    CERTIFIED, ONE, ALTERED, landed!("0"), &["settle(1, 0, false)", "terminal(1, 0)", "giveBack(1)"],
 ];
 #[rustfmt::skip]
 const REFILLED: Parts = &[
-    TWO, claimed!("sentFrame(2, 0)"), written!("2", "0"), claimed!("sentFrame(2, 1)"),
-    written!("2", "1"), listed!("2"),
+    TWO, &["receive(sentFrame(2, 0))"], written!("2", "0"), &["receive(sentFrame(2, 1))"], written!("2", "1"),
+    headed!("2"), &["publish(2)"],
 ];
-/// The first recovery skips `OLD`. A checked piece overwrites one of the places of `OLD` before the second recovery
-/// installs `OLD`.
 #[rustfmt::skip]
-const CHECKED_OVER_OMITTED: Parts = &[
-    LOST, OMITTED, ONE, claimed!("sentFrame(1, 0)"), &["settle(1, 0, true)"], landed!("0"), LOST, FOUND,
+const CHECKED_OVER_OMITTED: Parts = &[LOST, OMITTED, ONE, SENT, CHECKED, landed!("0"), LOST, UNREAD];
+#[rustfmt::skip]
+const REPLACED_AND_REUSED: Parts = &[
+    ONE, SENT, CHECKED, &["submit(1, 0)", "land(1, 0, false)", "terminal(1, 0)"], SENT_LAST, CHECKED_LAST,
+    &["submit(1, 1)", "land(1, 1, false)", "terminal(1, 1)"], headed!("1"), PUBLISHED, LOGGED, &["reuse(OLD)"], TWO,
+    &["receive(sentFrame(2, 1))"],
 ];
 
-/// Each row holds a directed run's name, settings, recipe and the outcome at the recipe's last step.
 #[rustfmt::skip]
-const RUNS: [(&str, Settings, &[Parts], &str); 7] = [
-    ("fill-ends-well", &[], &[FILLED], "st.index == Set(1) and st.named.get(1) == \"durable\" and hit(1)"),
-    ("fill-recovered", &[], &[FILLED, &[LOST, FOUND]], "st.tenure == 2 and st.index == Set(1) and hit(1)"),
+const RUNS: [(&str, Settings, &[Parts], &str); 11] = [
+    ("fill-ends-well", &[], &[&[CERTIFIED], FILLED, &[LOGGED]],
+        "st.index == Set(1) and st.flushed == 2 and hit(1)"),
+    ("fill-recovered", &[],
+        &[&[CERTIFIED], FILLED, &[LOGGED, &["crash", "cease(2, false, Set())", "recover(Set(), 2, 0)"]]],
+        "st.tenure == 2 and st.index == Set(1) and hit(1)"),
     ("altered-body-landed", &[], &[REFUSED],
-        "st.holder == FREE and upload(1).stage == \"gone\" and st.pages.get(place(0, 0)).body == MADE"),
-    ("places-of-a-refused-upload-filled", &[], &[REFUSED, REFILLED], "st.index == Set(2) and hit(2)"),
-    ("altered-body-landed-at-a-crash", &[],
-        &[&[EVICTED, ONE, claimed!("alteredBody(1, 0)"), landed!("0"), LOST, FOUND]],
-        "st.tenure == 2 and st.index == Set() and st.pages.get(place(0, 0)).body == MADE"),
-    ("omitted-entry-read", &[], &[CHECKED_OVER_OMITTED],
-        "st.tenure == 3 and st.index == Set(OLD) and not(hit(OLD)) and not(ownBytes(OLD))"),
+        "st.holders == Set() and upload(1).stage == \"gone\" and st.pages.get(at(1, 0)).body == MADE"),
+    ("places-of-a-refused-upload-filled", REUSED, &[REFUSED, REFILLED], "st.index == Set(2) and hit(2)"),
+    ("failed-fill-keeps-the-debt", REUSED,
+        &[&[DURABLE, ONE, ALTERED, &["settle(1, 0, false)", "giveBack(1)"], TWO, &["receive(sentFrame(2, 0))",
+            "settle(2, 0, true)", "submit(2, 0)"]]],
+        "st.freed > certain and not(upload(2).ahead) and pending(command(2, 0)) and not(command(2, 0).owed)"),
+    ("altered-body-landed-at-a-crash", &[], &[&[CERTIFIED, ONE, ALTERED, landed!("0"), KEPT, READ]],
+        "st.tenure == 2 and st.index == Set() and st.pages.get(at(1, 0)).body == MADE"),
+    ("one-place-of-two-used-again", &[],
+        &[&[DURABLE, ONE, SENT_LAST, CHECKED_LAST, landed!("1"), KEPT, UNREAD]],
+        "st.index == Set(OLD) and pageOf(OLD, FIRST).id == OLD and not(ownBytes(OLD, 0)) and not(handed(OLD, 0))"),
+    ("both-halves-of-a-REPLACE-lost", REPLACED,
+        &[REPLACED_AND_REUSED, &[&["settle(2, 1, true)", "submit(2, 1)", "land(2, 1, false)"], KEPT, UNREAD]],
+        "st.index == Set(OLD) and pageOf(OLD, FIRST).id == OLD and not(ownBytes(OLD, 0)) and not(handed(OLD, 0))"),
+    ("certified-end-taken-without-an-answer", &[],
+        &[&[&["evict(OLD)", "writeBlock", "flushLog", "askEnd", "crash", "cease(1, true, Set())"], READ]],
+        "st.index == Set() and st.record.ends.get(1) == 1 and tailsOf(1) == Set(1)"),
+    ("omitted-entry-read", INHERITED, &[CHECKED_OVER_OMITTED],
+        "st.tenure == 3 and st.index == Set(OLD) and not(hit(OLD)) and not(ownBytes(OLD, 0))"),
     ("beside-first-page-landed-at-a-crash", BESIDE,
-        &[&[EVICTED, ONE, claimed!("alteredBody(1, 0)"), landed!("0"), claimed!("alteredBody(1, 1)"), landed!("1"),
-            &["land(1, FIRST, false)"], LOST, FOUND]],
-        "st.index == Set() and st.pages.get(place(0, FIRST)).id == 1 and st.pages.get(place(0, 0)).body == MADE"),
+        &[&[CERTIFIED, ONE, ALTERED, landed!("0"), ALTERED_LAST, landed!("1"), &["land(1, FIRST, false)"], KEPT, READ]],
+        "st.index == Set() and st.pages.get(3).id == 1 and st.pages.get(at(1, 0)).body == MADE"),
 ];
 
 const UNSUMMED: forms::Mutation = (
@@ -143,153 +194,202 @@ const UNSUMMED: forms::Mutation = (
     "    true",
 );
 const UNIDENTIFIED: forms::Mutation = ("Set(ANY, o).contains(pageOf(o, FIRST).id)", "true");
-/// `hit` accepts every page, and `recover` installs every entry that it finds.
 const EXCLUSION_ALONE: &[forms::Mutation] = &[
     UNIDENTIFIED,
     UNSUMMED,
     (
-        "nondet damaged = found.powerset().oneOf()",
-        "nondet damaged = found.powerset().filter(d => d == Set()).oneOf()",
+        "nondet damaged = st.record.rows.powerset().oneOf()",
+        "nondet damaged = st.record.rows.powerset().filter(d => d == Set()).oneOf()",
     ),
     (
-        "nondet missed = buried.powerset().oneOf()",
-        "nondet missed = buried.powerset().filter(m => m == Set()).oneOf()",
+        "nondet one = tailsOf(1).oneOf()",
+        "nondet one = tailsOf(1).filter(i => i >= endOf(1)).oneOf()",
+    ),
+    (
+        "nondet two = tailsOf(2).oneOf()",
+        "nondet two = tailsOf(2).filter(i => i >= endOf(2)).oneOf()",
     ),
 ];
-const CHECKSUM_ALONE: &[forms::Mutation] = &[
+const IDENTITY_AND_CHECKSUM_ALONE: &[forms::Mutation] = &[
     QUEUED,
-    AT_ONCE,
+    UNSETTLED,
+    UNCLEARED,
     (
         "  pure val ALTERED = MADE\n",
         "  pure val ALTERED = PLAIN\n",
     ),
 ];
-const EXCLUDED: &str =
-    "val excluded = st.removed.get(o) == \"durable\" or st.named.get(o) == \"none\"";
+const EXCLUDED: &str = "val excluded = end <= st.flushed";
 const QUEUED: forms::Mutation = (EXCLUDED, "val excluded = true");
-const EARLY: &str = "val early = st.cleared and settled";
-const UNCLEARED: forms::Mutation = (EARLY, "val early = settled");
-const UNSETTLED: forms::Mutation = (
-    "val settled = OBJECTS.forall(o => st.removed.get(o) == \"none\")",
-    "val settled = true",
+const OWN: &str = "val own = not(inherited)";
+const UNCLEARED: forms::Mutation = (OWN, "val own = true");
+const UNSETTLED: forms::Mutation = ("val settled = st.freed <= certain", "val settled = true");
+const EQUAL: &str = "val equal = g.word == sum";
+const UNCOMPARED: forms::Mutation = (EQUAL, "val equal = true");
+const RULING: &str = "val ruled = stands(u)";
+const SCANNED: forms::Mutation = (
+    "val live = found.exclude(removed)",
+    "val live = found.union(UPLOADS.filter(u => u <= FILLS and identified(u))).exclude(removed)",
 );
-const AT_ONCE: forms::Mutation = (EARLY, "val early = true");
-/// Each row holds a control's name, the property it breaks, its settings, its recipe and its text replacements.
-type Control = (
-    &'static str,
-    &'static str,
-    Settings,
-    Parts,
-    &'static [forms::Mutation],
+const ENDED_ALONE: forms::Mutation = (
+    "val complete = FRAGS.forall(f => piece(u, f).passed)",
+    "val complete = true",
 );
 
 #[rustfmt::skip]
-const CONTROLS: [Control; 29] = [
+const CONTROLS: [Control; 48] = [
     ("acknowledged-behind-the-header-alone", ACK, &[],
-        &[EVICTED, ONE, claimed!("alteredBody(1, 0)"), &["acknowledge(1, 0)"]],
+        &[CERTIFIED, ONE, ALTERED, &["acknowledge(1, 0)"]],
         &[("val checked = piece(u, f).passed", "val checked = piece(u, f).claimed")]),
-    ("first-page-ahead-of-the-bodies-check", CHECKED, &[],
-        &[EVICTED, ONE, claimed!("sentFrame(1, 0)"), &["submit(1, 0)"], claimed!("sentFrame(1, 1)"),
-            &["submit(1, 1)", "firstPage(1)"]],
-        &[("val checked = FRAGS.forall(f => piece(u, f).passed)", "val checked = true")]),
-    ("checksum-taken-from-the-frame", CHECKED, &[],
-        &[EVICTED, ONE, claimed!("wrongWord(1, 0)"), &["submit(1, 0)", "settle(1, 0, true)"],
-            claimed!("sentFrame(1, 1)"), &["submit(1, 1)", "settle(1, 1, true)", "firstPage(1)"]],
-        &[("passed: true, sum: g.body,", "passed: true, sum: g.word,")]),
-    ("packet-back-at-the-body-s-check", HIT, &[],
-        &[EVICTED, ONE, claimed!("sentFrame(1, 0)"), written!("1", "0"), claimed!("sentFrame(1, 1)"),
-            written!("1", "1"), listed!("1")],
-        &[("val over = not(pending(cs.get(f)))", "val over = true")]),
-    ("packet-back-at-the-terminal-alone", ACK, &[],
-        &[EVICTED, ONE, claimed!("alteredBody(1, 0)"), landed!("0"),
-            &["terminal(1, 0)", "settle(1, 0, true)", "acknowledge(1, 0)"]],
-        &[("(not(open) or (g.passed and g.due == 0))", "(not(open) or g.due == 0)")]),
+    ("first-page-ahead-of-the-bodies-check", PAGE, &[],
+        &[CERTIFIED, ONE, SENT, &["submit(1, 0)"], SENT_LAST, &["submit(1, 1)", "firstPage(1)"]],
+        &[("val proven = FRAGS.forall(f => piece(u, f).passed)", "val proven = true")]),
+    ("first-page-ahead-of-the-last-piece", PAGE, &[],
+        &[DURABLE, ONE, SENT, CHECKED, SENT_LAST, CHECKED_LAST, &["firstPage(1)"]],
+        &[("val whole = FRAGS.forall(f => piece(u, f).sent > 0)", "val whole = true")]),
+    ("checksum-taken-from-the-frame", PAGE, &[],
+        &[CERTIFIED, ONE, MISWORDED, &["submit(1, 0)"], CHECKED, SENT_LAST, &["submit(1, 1)"], CHECKED_LAST,
+            &["firstPage(1)"]],
+        &[("val sums = FRAGS.mapBy(f => piece(u, f).sum)", "val sums = FRAGS.mapBy(f => piece(u, f).word)"),
+            UNCOMPARED]),
+    ("header-s-word-uncompared", LISTED, &[],
+        &[CERTIFIED, ONE, MISWORDED, written!("1", "0"), SENT_LAST, written!("1", "1"), headed!("1"), PUBLISHED],
+        &[UNCOMPARED]),
+    ("packet-back-at-the-body-s-check", PACKET, &[],
+        &[CERTIFIED, ONE, SENT, &["submit(1, 0)"], CHECKED],
+        &[("val written = not(writing(s, k))", "val written = true")]),
+    ("packet-back-at-the-terminal-alone", PACKET, &[],
+        &[CERTIFIED, ONE, ALTERED, landed!("0"), &["terminal(1, 0)"]],
+        &[("val checked = not(checking(s, k))", "val checked = true")]),
+    ("packet-back-at-a-cancel", PACKET, &[],
+        &[CERTIFIED, ONE, ALTERED, &["end(1)"]],
+        &[("val back = written and checked",
+            "val back = written and checked or s.uploads.get(k._1).stage == \"ended\"")]),
     ("failed-check-leaves-the-upload-open", "FailedCheckEndsUpload", &[],
-        &[EVICTED, ONE, claimed!("alteredBody(1, 0)"), &["submit(1, 0)", "settle(1, 0, false)"]],
-        &[("        else ended(left, t)\n", "        else left\n")]),
+        &[CERTIFIED, ONE, ALTERED, &["submit(1, 0)", "settle(1, 0, false)"]],
+        &[("else ended(withUpload(left, t, {...upload(t), refuted: true}), t)",
+            "else tidy(withUpload(left, t, {...upload(t), refuted: true}))")]),
     ("header-s-tag-unread", ONCE, &[],
-        &[EVICTED, ONE, claimed!("alteredHeader(1, 0)"), &["submit(1, 1)"]],
-        &[("val tagged = m.whole and upload(m.id).epoch == st.epoch", "val tagged = upload(m.id).epoch == st.epoch")]),
+        &[CERTIFIED, ONE, &["receive(alteredHeader(1, 0))", "submit(1, 1)"]],
+        &[("val tagged = m.whole and upload(m.id).moved != \"key\"", "val tagged = upload(m.id).moved != \"key\"")]),
     ("repeat-admitted-on-a-claimed-place", ONCE, &[],
-        &[EVICTED, ONE, claimed!("sentFrame(1, 0)"), &["submit(1, 0)"], claimed!("alteredBody(1, 0)"),
-            &["submit(1, 0)"]],
+        &[CERTIFIED, ONE, SENT, &["submit(1, 0)"], ALTERED, &["submit(1, 0)"]],
         &[("val unclaimed = not(g.claimed)", "val unclaimed = true")]),
     ("place-claimed-behind-the-submit", ONCE, &[],
-        &[EVICTED, ONE, claimed!("sentFrame(1, 0)"), claimed!("sentFrame(1, 0)"), &["submit(1, 0)", "submit(1, 0)"]],
+        &[CERTIFIED, ONE, SENT, &["submit(1, 0)"]],
         &[("{...g, claimed: true, due: g.due + 1,", "{...g, claimed: false, due: g.due + 1,")]),
-    ("frame-of-another-upload-claimed", ACK, &[],
-        &[EVICTED, ONE, &["end(1)", "giveBack(1)"], TWO, claimed!("sentFrame(1, 0)"),
-            &["settle(2, 0, true)", "acknowledge(2, 0)"]],
-        &[("val same = m.id == u", "val same = true")]),
-    ("check-of-another-upload-taken", ACK, &[],
-        &[EVICTED, ONE, claimed!("sentFrame(1, 0)"), &["end(1)", "giveBack(1)"], TWO, claimed!("alteredBody(2, 0)"),
-            &["settle(1, 0, true)", "acknowledge(2, 0)"]],
-        &[("val same = u == t", "val same = true")]),
+    ("frame-of-another-upload-claimed", ACK, REUSED,
+        &[CERTIFIED, ONE, &["end(1)", "giveBack(1)"], TWO, SENT, &["settle(2, 0, true)", "acknowledge(2, 0)"]],
+        &[("val same = m.id == t", "val same = true")]),
+    ("check-of-another-upload-taken", ACK, REUSED,
+        &[CERTIFIED, ONE, SENT, &["end(1)", "giveBack(1)"], TWO, &["receive(alteredBody(2, 0))"], CHECKED,
+            &["acknowledge(2, 0)"]],
+        &[("val same = u == t", "val same = true"), UNCOMPARED]),
+    ("submit-asks-no-authority", RULED, &[],
+        &[CERTIFIED, ONE, SENT, &["rekey", "submit(1, 0)"]], &[(RULING, "val ruled = true")]),
+    ("repeat-of-a-submit-asks-no-authority", RULED, &[],
+        &[CERTIFIED, ONE, SENT, &["refuse(1, 0)", "lose", "submit(1, 0)"]],
+        &[(RULING, "val ruled = stands(u) or piece(u, f).tried")]),
+    ("first-page-asks-no-authority", RULED, &[],
+        &[CERTIFIED, ONE, SENT, written!("1", "0"), SENT_LAST, written!("1", "1"), &["revoke", "firstPage(1)"]],
+        &[("val headed = stands(u)", "val headed = true")]),
+    ("listing-asks-no-authority", "AuthorityAtListing", &[],
+        &[CERTIFIED, ONE, SENT, written!("1", "0"), SENT_LAST, written!("1", "1"), headed!("1"), &["rekey"], PUBLISHED],
+        &[("val listed = stands(u)", "val listed = true")]),
     ("second-read-asks-no-session", MOVED, &[],
-        &[EVICTED, ONE, claimed!("sentFrame(1, 0)"), &["submit(1, 0)", "rekey", "settle(1, 0, true)", "acknowledge(1, 0)"]],
-        &[("val keyed = upload(t).epoch == st.epoch", "val keyed = true")]),
+        &[CERTIFIED, ONE, SENT, &["submit(1, 0)", "rekey"], CHECKED],
+        &[("val keyed = upload(t).moved != \"key\"", "val keyed = true")]),
+    ("second-read-asks-no-revocation", MOVED, &[],
+        &[CERTIFIED, ONE, SENT, &["submit(1, 0)", "revoke"], CHECKED],
+        &[("val unrevoked = upload(t).moved != \"record\"", "val unrevoked = true")]),
     ("second-read-asks-no-ownership", MOVED, &[],
-        &[EVICTED, ONE, claimed!("sentFrame(1, 0)"), &["submit(1, 0)", "lose", "settle(1, 0, true)", "acknowledge(1, 0)"]],
+        &[CERTIFIED, ONE, SENT, &["submit(1, 0)", "lose"], CHECKED],
         &[("val held = st.owned", "val held = true")]),
-    ("second-read-asks-no-upload", MOVED, &[],
-        &[EVICTED, ONE, claimed!("sentFrame(1, 0)"), &["submit(1, 0)", "end(1)", "settle(1, 0, true)", "acknowledge(1, 0)"]],
-        &[("val open = isOpen(t)", "val open = true")]),
     ("places-back-at-a-deadline", PLACE, &[],
-        &[EVICTED, ONE, claimed!("sentFrame(1, 0)"), &["submit(1, 0)", "end(1)", "giveBack(1)"]],
+        &[CERTIFIED, ONE, SENT, &["submit(1, 0)", "end(1)", "giveBack(1)"]],
         &[("val quiet = PARTS.forall(p => not(pending(command(u, p))))", "val quiet = true")]),
-    ("start-ahead-of-the-ended-owner-s-writes", PLACE, &[],
-        &[EVICTED, ONE, claimed!("sentFrame(1, 0)"), &["submit(1, 0)", "crash"], FOUND],
-        &[("tick, st.phase == \"ceased\", index.size()", "tick, Set(\"down\", \"ceased\").contains(st.phase), index.size()")]),
+    ("start-ahead-of-the-ended-owner-s-writes", PLACE, INHERITED,
+        &[CERTIFIED, ONE, SENT, &["submit(1, 0)", "crash"], READ],
+        &[("tick, st.phase == \"ceased\",", "tick, Set(\"down\", \"ceased\").contains(st.phase),")]),
+    ("listed-ahead-of-a-terminal", ENTRY, &[],
+        &[CERTIFIED, ONE, SENT, written!("1", "0"), SENT_LAST, written!("1", "1"), &["firstPage(1)"], PUBLISHED],
+        &[("val written = PARTS.forall(p => command(u, p).step == \"done\")", "val written = true")]),
     ("eviction-queued-and-checksum-unasked", HIT, &[],
-        &[&["evict(OLD)", "reuse(OLD)"], ONE, claimed!("sentFrame(1, 0)"), &["settle(1, 0, true)"], landed!("0"), LOST, FOUND],
+        &[&["evict(OLD)", "reuse(OLD)"], ONE, SENT_LAST, CHECKED_LAST, landed!("1"), LOST, UNREAD],
         &[QUEUED, UNSUMMED]),
     ("eviction-in-the-drive-s-cache-and-checksum-unasked", HIT, &[],
-        &[&["evict(OLD)", "recordRemoval(OLD)", "reuse(OLD)"], ONE, claimed!("sentFrame(1, 0)"), &["settle(1, 0, true)"],
-            landed!("0"), LOST, FOUND],
-        &[(EXCLUDED, "val excluded = Set(\"cached\", \"durable\").contains(st.removed.get(o)) or st.named.get(o) == \"none\""),
-            UNSUMMED]),
+        &[&["evict(OLD)", "writeBlock", "reuse(OLD)"], ONE, SENT_LAST, CHECKED_LAST, landed!("1"), LOST, UNREAD],
+        &[(EXCLUDED, "val excluded = end <= st.written"), UNSUMMED]),
     ("eviction-queued-under-a-body-made-to-match", HIT, &[],
-        &[&["evict(OLD)", "reuse(OLD)"], ONE, claimed!("alteredBody(1, 0)"), landed!("0"), LOST, FOUND],
+        &[&["evict(OLD)", "reuse(OLD)"], ONE, ALTERED_LAST, landed!("1"), LOST, UNREAD],
         &[QUEUED, UNSETTLED]),
-    ("piece-ahead-over-an-uncertified-eviction", HIT, &[],
-        &[&["evict(OLD)", "recordRemoval(OLD)", "flush(OLD)", "reuse(OLD)"], ONE, claimed!("alteredBody(1, 0)"), landed!("0"), LOST,
-            &["recover(Set(), Set(OLD))"]],
+    ("piece-ahead-over-an-uncertified-eviction", NAMED, &[],
+        &[DURABLE, ONE, SENT_LAST, &["submit(1, 1)"]], &[UNSETTLED]),
+    ("uncertified-eviction-s-object-served", HIT, &[],
+        &[DURABLE, ONE, ALTERED_LAST, landed!("1"), KEPT, UNREAD], &[UNSETTLED]),
+    ("end-raised-by-an-unanswered-write", NAMED, &[],
+        &[DURABLE, &["askEnd"], ONE, SENT_LAST, &["submit(1, 1)"]],
+        &[("def certain: int = larger(st.record.ends.get(st.tenure), st.record.cut)",
+            "def certain: int = records.map(r => larger(r.ends.get(st.tenure), r.cut)).fold(0, (a, b) => larger(a, b))")]),
+    ("damage-below-the-end-read-as-the-tail", HIT, &[],
+        &[CERTIFIED, ONE, ALTERED_LAST, landed!("1"), KEPT, UNREAD],
+        &[("val floor = larger(st.record.ends.get(s), st.record.cut)", "val floor = st.record.cut")]),
+    ("debt-cleared-by-a-failed-fill", NAMED, REUSED,
+        &[DURABLE, ONE, ALTERED, &["settle(1, 0, false)", "giveBack(1)"], TWO,
+            &["receive(sentFrame(2, 0))", "submit(2, 0)"]],
+        &[("val debt = st.freed", "val debt = 0")]),
+    ("REPLACE-s-old-half-uncertified", NAMED, REPLACED,
+        &[ONE, SENT, CHECKED, &["submit(1, 0)", "land(1, 0, false)", "terminal(1, 0)"], SENT_LAST, CHECKED_LAST,
+            &["submit(1, 1)", "land(1, 1, false)", "terminal(1, 1)"], headed!("1"), PUBLISHED, LOGGED, &["reuse(OLD)"],
+            TWO, &["receive(sentFrame(2, 1))", "submit(2, 1)"]],
         &[UNSETTLED]),
-    ("piece-ahead-under-another-tenure-s-record", "UncheckedOverNoNamed", &[],
-        &[LOST, OMITTED, ONE, claimed!("alteredBody(1, 0)"), &["submit(1, 0)"]],
-        &[UNCLEARED]),
-    ("omitted-entry-served-over-a-piece-ahead", HIT, &[],
-        &[LOST, OMITTED, ONE, claimed!("alteredBody(1, 0)"), landed!("0"), LOST, FOUND],
-        &[UNCLEARED]),
-    ("reach-ended-by-the-first-Publish-alone", HIT, &[],
-        &[LOST, OMITTED, &["capture(Set(OLD))"], ONE, claimed!("alteredBody(1, 0)"), landed!("0"), LOST, FOUND],
-        &[("val cleared = st.cleared or kept == Set()", "val cleared = true")]),
-    ("omitted-entry-read-with-checksum-unasked", HIT, &[], CHECKED_OVER_OMITTED, &[UNSUMMED]),
-    ("start-finds-records-by-a-scan", HIT, &[],
-        &[EVICTED, ONE_APART, claimed!("alteredBody(1, 0)"), landed!("0"), claimed!("alteredBody(1, 1)"), landed!("1"),
-            LOST, &["recover(UPLOADS, Set())"]],
-        &[("OBJECTS.filter(o => st.named.get(o) == \"durable\" and st.removed.get(o) != \"durable\")",
-            "OBJECTS.filter(o => st.named.get(o) == \"durable\" or identified(o))")]),
-    ("beside-published-by-the-terminals-alone", HIT, BESIDE,
-        &[EVICTED, ONE, claimed!("alteredBody(1, 0)"), landed!("0"), &["terminal(1, 0)"], claimed!("sentFrame(1, 1)"),
-            landed!("1"), &["terminal(1, 1)"], FIRST_ENDED, &["publish(1)"]],
-        &[("val complete = FRAGS.forall(f => piece(u, f).passed)", "val complete = true")]),
-    ("beside-header-s-word-uncompared", ENTRY, BESIDE,
-        &[EVICTED, ONE, claimed!("wrongWord(1, 0)"), landed!("0"), &["terminal(1, 0)"], claimed!("sentFrame(1, 1)"),
-            landed!("1"), &["terminal(1, 1)"], FIRST_ENDED, &["settle(1, 0, true)", "settle(1, 1, true)", "publish(1)"]],
-        &[("val equal = command(t, FIRST).step == \"none\" or command(t, FIRST).page.sums.get(f) == g.body",
-            "val equal = true")]),
-    ("beside-Publish-names-a-written-record", HIT, BESIDE,
-        &[EVICTED, ONE, claimed!("alteredBody(1, 0)"), landed!("0"), &["terminal(1, 0)"], claimed!("sentFrame(1, 1)"),
-            landed!("1"), &["terminal(1, 1)"], FIRST_ENDED, &["capture(Set())"], LOST, FOUND],
-        &[("if (st.index.contains(o)) \"durable\" else if (kept",
-            "if (st.index.contains(o) or UPLOADS.contains(o) and PARTS.forall(p => command(o, p).step == \"done\")) \
-             \"durable\" else if (kept")]),
-    ("completed-write-lost-from-the-drive-s-cache", HIT, &[],
-        &[EVICTED, ONE, claimed!("alteredBody(1, 0)"), landed!("0"),
-            &["settle(1, 0, false)", "terminal(1, 0)", "giveBack(1)"], TWO, claimed!("sentFrame(2, 0)"),
-            &["submit(2, 0)", "settle(2, 0, true)", "land(2, 0, true)", "terminal(2, 0)"], claimed!("sentFrame(2, 1)"), written!("2", "1"), listed!("2"),
-            &["recordInsert(2)", "crash", "cease(Set(), Set(), Set(place(0, 0)))"], FOUND],
+    ("piece-ahead-under-another-tenure-s-record", NAMED, INHERITED,
+        &[LOST, OMITTED, ONE, ALTERED, &["submit(1, 0)"]], &[UNCLEARED]),
+    ("omitted-entry-served-over-a-piece-ahead", HIT, INHERITED,
+        &[LOST, OMITTED, ONE, ALTERED, landed!("0"), LOST, UNREAD], &[UNCLEARED]),
+    ("empty-index-taken-for-a-cleared-record", NAMED, INHERITED,
+        &[LOST, OMITTED, ONE, ALTERED, &["submit(1, 0)"]], &[(OWN, "val own = not(inherited) or st.index == Set()")]),
+    ("reach-ended-by-the-first-Publish-alone", NAMED, BROAD,
+        &[CERTIFIED, ONE, SENT, written!("1", "0"), SENT_LAST, written!("1", "1"), headed!("1"), PUBLISHED, LOGGED,
+            &["crash", "cease(2, false, Set())"], READ, &["askPublish(Set(1))", "answer"], TWO,
+            &["receive(sentFrame(2, 0))", "submit(2, 0)"]],
+        &[(OWN, "val own = st.record.by == st.tenure")]),
+    ("omitted-entry-read-with-checksum-unasked", HIT, INHERITED, CHECKED_OVER_OMITTED, &[UNSUMMED]),
+    ("start-finds-records-by-a-scan", "EntryIsNamed", &[],
+        &[CERTIFIED, ONE, SENT, written!("1", "0"), SENT_LAST, written!("1", "1"), headed!("1"), KEPT, READ],
+        &[SCANNED]),
+    ("start-serves-a-made-first-page-by-a-scan", HIT, SHARED,
+        &[CERTIFIED, ONE_APART, ALTERED, landed!("0"), ALTERED_LAST, landed!("1"), KEPT, READ], &[SCANNED]),
+    ("beside-published-by-the-terminals-alone", LISTED, BESIDE,
+        &[CERTIFIED, ONE, SENT, landed!("0"), &["terminal(1, 0)"], SENT_LAST, landed!("1"), PAGE_ENDED, PUBLISHED],
+        &[ENDED_ALONE]),
+    ("beside-altered-body-served-by-the-terminals-alone", HIT, BESIDE,
+        &[CERTIFIED, ONE, ALTERED, landed!("0"), &["terminal(1, 0)"], SENT_LAST, landed!("1"), PAGE_ENDED, PUBLISHED],
+        &[ENDED_ALONE]),
+    ("beside-Publish-names-a-written-record", LISTED, BESIDE,
+        &[CERTIFIED, ONE, SENT, landed!("0"), &["terminal(1, 0)"], SENT_LAST, landed!("1"), PAGE_ENDED,
+            &["askPublish(Set())"]],
+        &[("val rows = st.index",
+            "val rows = st.index.union(UPLOADS.filter(u => PARTS.forall(p => command(u, p).step == \"done\")))")]),
+    ("beside-word-uncompared-behind-its-check", LISTED, BESIDE,
+        &[CERTIFIED, ONE, MISWORDED, CHECKED, landed!("0"), &["terminal(1, 0)"], SENT_LAST, landed!("1"), PAGE_ENDED,
+            CHECKED_LAST, PUBLISHED],
+        &[(EQUAL, "val equal = command(t, FIRST).step == \"none\" or g.word == sum")]),
+    ("beside-page-rides-in-a-fill-that-fell-back", PAGE, BESIDE,
+        &[DURABLE, ONE, SENT, CHECKED, &["submit(1, 0)"], SENT_LAST, CHECKED_LAST, &["submit(1, 1)"]],
+        &[("val rides = BESIDE and upload(u).ahead", "val rides = BESIDE")]),
+    ("beside-page-ahead-of-the-last-piece", PAGE, BESIDE,
+        &[CERTIFIED, ONE, SENT, &["submit(1, 0)"]],
+        &[("val last = FRAGS.forall(o => o == f or piece(u, o).sent > 0)", "val last = true")]),
+    ("beside-page-in-a-command-of-its-own", PAGE, BESIDE,
+        &[CERTIFIED, ONE, SENT, &["submit(1, 0)"], SENT_LAST, &["submit(1, 1)"]],
+        &[("val carrier = f", "val carrier = NONE")]),
+    ("completed-write-lost-from-the-drive-s-cache", HIT, REUSED,
+        &[CERTIFIED, ONE, ALTERED, landed!("0"), &["settle(1, 0, false)", "terminal(1, 0)", "giveBack(1)"], TWO,
+            &["receive(sentFrame(2, 0))", "submit(2, 0)", "settle(2, 0, true)", "land(2, 0, true)", "terminal(2, 0)",
+                "receive(sentFrame(2, 1))"],
+            written!("2", "1"), headed!("2"), &["publish(2)"], LOGGED,
+            &["crash", "cease(2, false, Set(at(1, 0)))", "recover(Set(), 2, 0)"]],
         &[]),
 ];
 
@@ -334,15 +434,24 @@ fn control(&(name, invariant, settings, parts, mutations): &Control) -> Result<C
 }
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let alone = IDENTITY_AND_CHECKSUM_ALONE;
     let mut cases = vec![
         forms::typecheck(FAMILY_NAME)?,
-        searched("safety", "safety", &[], &[])?,
-        searched("beside-safety", "safety", BESIDE, &[])?,
-        searched("exclusion-alone", HIT, TWO_TENURES, EXCLUSION_ALONE)?,
-        searched("checksum-alone", HIT, TWO_TENURES, CHECKSUM_ALONE)?,
+        searched("small-safety", "safety", &[], &[])?,
+        searched("small-beside-safety", "safety", BESIDE, &[])?,
+        searched("inherited-safety", "safety", INHERITED, &[])?,
+        searched("inherited-beside-safety", "safety", INHERITED_BESIDE, &[])?,
+        searched("replace-safety", "safety", REPLACED, &[])?,
+        searched("safety", "safety", BROAD, &[])?,
+        searched("beside-safety", "safety", REUSED_BESIDE, &[])?,
+        searched("exclusion-alone", HIT, REUSED, EXCLUSION_ALONE)?,
+        searched("identity-and-checksum-alone", HIT, REUSED, alone)?,
     ];
-    for witness in WITNESSES {
-        cases.push(forms::reach(FAMILY_NAME, witness)?);
+    for (witness, settings) in WITNESSES {
+        cases.push(forms::settled(
+            forms::reach(FAMILY_NAME, witness)?,
+            settings,
+        )?);
     }
     for (name, settings, parts, outcome) in RUNS {
         let recipe = parts.concat().concat();

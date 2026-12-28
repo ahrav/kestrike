@@ -20,7 +20,10 @@ fn instance(case: &Case) -> String {
 
 #[test]
 fn the_witness_table_is_the_models_declarations_in_file_order() {
-    assert_eq!(forms::witnesses(&model()).collect::<Vec<_>>(), WITNESSES);
+    assert_eq!(
+        forms::witnesses(&model()).collect::<Vec<_>>(),
+        WITNESSES.map(|(witness, _)| witness)
+    );
 }
 
 #[test]
@@ -39,19 +42,51 @@ fn a_case_without_a_recipe_binds_no_bound_and_one_with_a_recipe_binds_its_length
         let case = cases.iter().find(|case| case.fields().name == name);
         instance(case.unwrap_or_else(|| panic!("no case {name}")))
     };
-    for (name, bindings) in [
-        ("payload-safety", "TENURES = 3, BESIDE = false"),
-        ("payload-beside-safety", "TENURES = 2, BESIDE = true"),
+    let whole = "LAYOUT = \"whole\"";
+    for (name, bindings, layout) in [
+        (
+            "payload-small-safety",
+            "TENURES = 2, FILLS = 1, BESIDE = false",
+            "LAYOUT = \"partial\"",
+        ),
+        (
+            "payload-safety",
+            "TENURES = 3, FILLS = 2, BESIDE = false",
+            whole,
+        ),
+        (
+            "payload-beside-safety",
+            "TENURES = 2, FILLS = 2, BESIDE = true",
+            whole,
+        ),
+        (
+            "payload-inherited-beside-safety",
+            "TENURES = 3, FILLS = 1, BESIDE = true",
+            whole,
+        ),
+        (
+            "payload-replace-safety",
+            "TENURES = 2, FILLS = 2, BESIDE = false",
+            "LAYOUT = \"replace\"",
+        ),
+        (
+            "payload-reach-witnessPassOutlivesUpload",
+            "TENURES = 2, FILLS = 2, BESIDE = false",
+            whole,
+        ),
         (
             "payload-run-beside-first-page-landed-at-a-crash-reached",
-            "TENURES = 2, BESIDE = true",
+            "TENURES = 2, FILLS = 1, BESIDE = true",
+            "LAYOUT = \"partial\"",
         ),
         (
-            "payload-control-beside-published-by-the-terminals-alone",
-            "TENURES = 2, BESIDE = true",
+            "payload-control-reach-ended-by-the-first-Publish-alone",
+            "TENURES = 3, FILLS = 2, BESIDE = false",
+            whole,
         ),
     ] {
-        assert!(named(name).contains(bindings), "{name}");
+        let bindings = format!("{bindings}, {layout}");
+        assert!(named(name).contains(&bindings), "{name}");
     }
 }
 
@@ -63,11 +98,7 @@ fn each_conjunct_of_safety_is_the_property_some_control_breaks_and_each_control_
     let conjuncts: BTreeSet<&str> = text
         .split(" and ")
         .flat_map(|part| part.split("\n    and "))
-        .map(|part| {
-            part.trim()
-                .trim_start_matches("(BESIDE or ")
-                .trim_end_matches(')')
-        })
+        .map(str::trim)
         .collect();
     let mut broken = BTreeSet::new();
     for (name, invariant, _, _, mutations) in CONTROLS {
