@@ -990,7 +990,7 @@ pub(crate) const CHUNK: usize = 16 * 1024;
 const ID_BYTES: u64 = 4096;
 
 /// [`Host::attribute`] counts the final newline toward the size limit.
-const ATTRIBUTE_BYTES: u64 = 64 << 10;
+pub(super) const ATTRIBUTE_BYTES: u64 = 64 << 10;
 
 pub(crate) const MOUNT_TABLE_BYTES: u64 = 64 << 20;
 
@@ -1001,9 +1001,7 @@ pub(crate) const STATUS_BYTES: u64 = 1 << 20;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InstanceMark(u64);
 
-#[cfg(test)]
 impl InstanceMark {
-    /// The mark a case gives its entry and its host.
     pub(crate) const fn of(mark: u64) -> Self {
         Self(mark)
     }
@@ -1358,12 +1356,21 @@ impl Host {
         Some((hex("vendor")?, hex("device")?))
     }
 
-    /// The mark of the kernel's device object that stands at `bdf`, for an attach that must hold the function to
-    /// the instance its bind bound, read with no access to the function. No host reads one: the mark's source is
-    /// the bind's unit, which settles what a mark is and what proves it across a hot replacement of the function.
+    /// Attach compares the sysfs directory's inode number with the mark recorded at bind time to check that
+    /// `bdf` still identifies the bound device instance.
     #[cfg(not(test))]
-    pub fn instance_mark(&self, _bdf: &str) -> Option<InstanceMark> {
-        None
+    pub fn instance_mark(&self, bdf: &str) -> Option<InstanceMark> {
+        self.function_inode(bdf).map(InstanceMark)
+    }
+
+    /// `function_inode` returns the inode number of the directory that `bus/pci/devices/<bdf>` leads to, and
+    /// `None` when a mount [covers](Self::kernel) the entry, when its metadata cannot be read, or when it leads
+    /// to something other than a directory.
+    pub(crate) fn function_inode(&self, bdf: &str) -> Option<u64> {
+        use std::os::unix::fs::MetadataExt;
+        let entry = self.pci(bdf);
+        let function = fs::metadata(self.kernel(&entry).ok()?).ok()?;
+        function.is_dir().then(|| function.ino())
     }
 
     /// The mark of the function at `bdf` as a test's host shows it: the number its fixture wrote into the file
@@ -1420,26 +1427,27 @@ impl Host {
         let text = self.mount_table()?;
         let mounts = Mounts::of(&text, self)?;
         let class = self.sys.join("class/net");
-        for entry in self.shown(&mounts, &class).and_then(fs::read_dir)? {
-            let entry = entry?;
-            let address = entry.path().join("address");
+        let held = self.held(&class)?;
+        for entry in fs::read_dir(format!("/proc/thread-self/fd/{}", held.as_raw_fd()))? {
+            let name = entry?.file_name();
+            let address = class.join(&name).join("address");
             let address = match self.shown(&mounts, &address).and_then(fs::read_to_string) {
                 Ok(address) => address,
                 Err(error) if error.kind() == io::ErrorKind::NotADirectory => continue,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    listed.push((entry.file_name(), None));
+                    listed.push((name, None));
                     continue;
                 }
                 Err(error) => return Err(error),
             };
             if super::eni::parse_mac(&address) == Some(mac) {
-                let name = entry
-                    .file_name()
+                let name = name
+                    .clone()
                     .into_string()
                     .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
                 found.push(name);
             }
-            listed.push((entry.file_name(), Some(address)));
+            listed.push((name, Some(address)));
         }
         listed.sort_unstable();
         Ok((found, listed))
@@ -1526,13 +1534,10 @@ impl Host {
     /// `Some(false)` for an empty or absent class, `None` when the class
     /// cannot be read or a mount [covers](Self::kernel) it.
     pub(crate) fn guest_iommu(&self) -> Option<bool> {
-        let class = self.sys.join("class/iommu");
-        let units = self.kernel(&class).and_then(fs::read_dir);
-        match units.map(|mut units| units.next()) {
-            Ok(None) => Some(false),
-            Ok(Some(Ok(_))) => Some(true),
+        match self.shown_names(&self.sys.join("class/iommu")) {
+            Ok(units) => Some(!units.is_empty()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
-            Ok(Some(Err(_))) | Err(_) => None,
+            Err(_) => None,
         }
     }
 
@@ -1552,10 +1557,11 @@ impl Host {
     }
 
     /// As [`driver_link`](Self::driver_link), judged by `mounts`, the mount
-    /// table the caller's check holds.
+    /// table the caller's check holds. The link's directory is held under a
+    /// table read behind its lookup.
     pub(super) fn driver_link_in(&self, mounts: &Mounts<'_>, bdf: &str) -> Option<Option<String>> {
         let link = self.pci(bdf).join("driver");
-        match self.shown(mounts, &link).and_then(fs::read_link) {
+        match self.shown_target(mounts, &link) {
             Ok(link) => Some(Some(link.file_name()?.to_str()?.to_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Some(None),
             Err(_) => None,

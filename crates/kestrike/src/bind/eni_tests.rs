@@ -5305,16 +5305,18 @@ fn the_capture_admits_an_onlink_gateway_that_is_no_address_and_no_broadcast_addr
     let wide = "local 10.0.3.0/24 dev lo table local proto kernel scope host src 10.0.3.1\n";
     let hidden = "blackhole 10.0.3.6 table local\n";
     let later = "blackhole 10.0.3.6 table local metric 5\n";
+    let main = "local 10.0.3.6 dev ens5 scope host\n";
     for held in [
         local.to_owned(),
         broadcast.to_owned(),
         wide.to_owned(),
         format!("{local}{later}"),
+        main.to_owned(),
     ] {
         assert_eq!(
             captured_beside(&address(), outside, &held),
             Err(EniError::Unverifiable("routes")),
-            "an onlink gateway under another device's entry of the local table: {held}"
+            "an onlink gateway under another device's entry that the kernel reads with the local table: {held}"
         );
     }
     for free in [
@@ -5324,6 +5326,7 @@ fn the_capture_admits_an_onlink_gateway_that_is_no_address_and_no_broadcast_addr
         hidden.to_owned(),
         format!("{wide}{hidden}"),
         "10.0.3.0/24 dev ens5 proto kernel scope link src 10.0.3.5\n".to_owned(),
+        "local default dev lo table 100 scope host\n".to_owned(),
     ] {
         assert_eq!(
             captured_beside(&address(), outside, &free),
