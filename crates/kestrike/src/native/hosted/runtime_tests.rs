@@ -2734,7 +2734,7 @@ fn a_packet_buffer_outside_the_native_pool_s_room_is_refused_ahead_of_any_stage(
         )
     };
     assert!(room(refused(sized(receive, 8))), "8 KiB holds no frame");
-    let stated = mbuf_room(8 << 10).expect("8 KiB has a room an mbuf states");
+    let stated = mbuf_room(receive, 8 << 10).expect("8 KiB has a room an mbuf states");
     assert!(!holds_frame(stated), "the port's predicate refuses it too");
     assert_eq!(
         refused(sized(receive, 128)),
@@ -2742,7 +2742,7 @@ fn a_packet_buffer_outside_the_native_pool_s_room_is_refused_ahead_of_any_stage(
     );
     assert_eq!(refused(sized(header, 128)), ConfigError::PacketRoom(header));
     for kib in [16, 32, 64] {
-        let stated = mbuf_room((kib as usize) << 10);
+        let stated = mbuf_room(receive, (kib as usize) << 10);
         assert!(stated.is_some_and(holds_frame), "{kib} KiB");
         let taken = sized(receive, kib).validate();
         assert!(taken.is_ok(), "{kib} KiB: {:?}", taken.err());

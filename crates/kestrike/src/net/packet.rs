@@ -167,7 +167,8 @@ impl<'a> PacketPool<'a> {
         if !PoolKind::PACKET.contains(&kind) || spec.count == 0 {
             return Err(PacketPoolError::Kind);
         }
-        let layout = PacketLayout::of(spec.buffer_len as usize).ok_or(PacketPoolError::Layout)?;
+        let layout = PacketLayout::of(spec.buffer_len as usize, PacketLayout::private(kind))
+            .ok_or(PacketPoolError::Layout)?;
         if control_reserve >= spec.count {
             return Err(PacketPoolError::Reserve);
         }

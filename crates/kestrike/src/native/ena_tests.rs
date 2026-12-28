@@ -1084,9 +1084,9 @@ const ROOM: u16 = 16384;
 
 /// A native pool structure with the packet-pool private header that follows it when the pool has no per-lcore cache.
 #[repr(C)]
-struct NativePool {
-    pool: sys::rte_mempool,
-    private: sys::rte_pktmbuf_pool_private,
+pub(super) struct NativePool {
+    pub(super) pool: sys::rte_mempool,
+    pub(super) private: sys::rte_pktmbuf_pool_private,
 }
 
 /// Initializes the EAL with no PCI, no hugepages, 64 MiB and no shared memory, which gives the calling thread an lcore without a device, a hugepage or root.
