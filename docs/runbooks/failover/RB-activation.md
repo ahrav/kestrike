@@ -89,8 +89,7 @@ and one whose file's name the directory cannot hold with the staging suffix `.tm
 file stands under the name or not, since `init` stages the key file under that longer name;
 `reset` refuses the same places ahead of the owner
 lock. Both refuse a path that runs through an entry of the state directory under such a name or under a
-staging name, the entries of a link's target among them, through an entry under such a name in another
-configuration's state directory, through the store directory, or through the entry
+staging name, the entries of a link's target among them, through an entry under such a name in another configuration's state directory, through the store directory, or through the entry
 under the key file's staging name beside the key file. Neither removes an
 entry that is no regular file: `init` ends with status 1 over a link or a directory under the staging name of
 a file it is about to write, and `reset` over one under a local record's name, each with that entry as it stood. Either command's acquire of the owner lock sweeps the state directory, and can have removed a whole or empty staging file of the mappings or of the authority's records. A `reset` that ends so has removed nothing else. An `init` that ends so can also have removed a staging file of its own ahead of that end: it sweeps the host key's staging name ahead of the assignment's, and within one name's sweep it removes a whole or empty file under the exact name beside a kept entry under another spelling. Each command prints one line for each such removal, which opens `kestrike-owner: init: removed the staging entry`, or with `reset` in the place of `init`, names the entry and its directory, and ends with the file's user, `with one name` and `empty`, or a count of `bytes that its record's proof accepts` in the place of `empty`, ahead of the line of its end.
