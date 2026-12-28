@@ -54,7 +54,7 @@ use super::eni::{
     Eni, NetState, format_mac, is_eni_id, next_hop, parse_cidr, parse_mac, unicast, valid_eni_ipv4,
 };
 use super::held_directory::{HeldDirectory, reopened_regular};
-use super::host::{STATUS_BYTES, serial_of, volume_id_of};
+use super::host::{InstanceMark, STATUS_BYTES, serial_of, volume_id_of};
 use super::identity::{format_pci, parse_pci};
 use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
@@ -631,7 +631,9 @@ pub struct EniBinding {
     /// addresses, and a peer of the subnet under a MAC of its own. One peer of the subnet is held with the
     /// routed peers: a peer at the router's address, the subnet's network address plus one, shares their hop,
     /// so the read refuses it beside a peer behind the router under another MAC and admits it alone or under
-    /// the same MAC.
+    /// the same MAC. The read holds a peer's address to no class: a bind refuses a peer that names no single
+    /// station at its request (`one_station` of `bind/eni.rs`), and the read admits one that a record holds,
+    /// so the release of such a record still returns the ENI.
     pub next_hops: Vec<(Ipv4Addr, [u8; 6])>,
 }
 
@@ -645,6 +647,13 @@ pub struct Mappings {
     pub wc: WcManifest,
     pub nvme: Option<NvmeBinding>,
     pub eni: Option<EniBinding>,
+    pub marks: Marks,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Marks {
+    pub nvme: Option<InstanceMark>,
+    pub eni: Option<InstanceMark>,
 }
 
 /// Why a mappings file was refused.
@@ -670,9 +679,10 @@ pub enum MappingsError {
 
 impl MappingsError {
     pub fn formats(record: u32, build: u32) -> String {
+        let (low, high) = READS;
         format!(
-            "holds mappings format {record} in its format= line, and this build reads and writes format \
-             {build} alone"
+            "holds mappings format {record} in its format= line, and this build reads formats {low} to {high} \
+             and writes format {build}"
         )
     }
 }
@@ -948,8 +958,25 @@ fn unflagged(error: io::Error) -> io::Error {
     )
 }
 
-/// The format version of the file this reader and writer understand.
+/// The format this build writes.
 const FORMAT: &str = "4";
+
+/// The lowest and the highest format this build reads. Format 5 is format 4 plus one mark for each recorded
+/// function, in the fields [`NVME_MARK`] and [`ENI_MARK`].
+pub const READS: (u32, u32) = (4, 5);
+
+const _: () = assert!(reads(FORMAT_VERSION));
+
+const fn reads(version: u32) -> bool {
+    READS.0 <= version && version <= READS.1
+}
+
+/// `read_format` accepts canonical `format=` values in [`READS`]. Its result indicates whether the format
+/// includes marks.
+fn read_format(value: &str) -> Option<bool> {
+    let version = canonical_number::<u32>(value.as_bytes()).filter(|version| reads(*version))?;
+    Some(version == READS.1)
+}
 
 fn other_version(text: &str) -> MappingsError {
     let mut values = text.lines().filter_map(|line| line.strip_prefix("format="));
@@ -958,7 +985,7 @@ fn other_version(text: &str) -> MappingsError {
         _ => None,
     };
     match named {
-        Some(record) if record >= 1 && record != FORMAT_VERSION => MappingsError::OtherVersion {
+        Some(record) if record >= 1 && !reads(record) => MappingsError::OtherVersion {
             record,
             build: FORMAT_VERSION,
         },
@@ -994,7 +1021,13 @@ const HEAD: [&str; 7] = [
     "wc.patch",
     "wc.modules",
 ];
-const NVME: [&str; 10] = [
+/// Format 5 stores the controller's instance mark in `nvme.mark`.
+const NVME_MARK: &str = "nvme.mark";
+
+/// Format 5 stores the network interface's instance mark in `eni.mark`.
+const ENI_MARK: &str = "eni.mark";
+
+const NVME: [&str; 11] = [
     "nvme.volume",
     "nvme.bdf",
     "nvme.nsid",
@@ -1005,8 +1038,9 @@ const NVME: [&str; 10] = [
     "nvme.kind",
     "nvme.serial",
     "nvme.pci",
+    NVME_MARK,
 ];
-const ENI: [&str; 16] = [
+const ENI: [&str; 17] = [
     "eni.id",
     "eni.mac",
     "eni.ipv4",
@@ -1023,6 +1057,7 @@ const ENI: [&str; 16] = [
     "eni.addresses",
     "eni.routes",
     "eni.next_hops",
+    ENI_MARK,
 ];
 
 /// Whether `bdf` is a canonical PCI address, `dddd:bb:dd.f` in lowercase
@@ -1121,8 +1156,16 @@ fn optional(field: Field<'_>) -> Result<Option<String>, MappingsError> {
     })
 }
 
+/// `mark` parses a canonical decimal instance mark for format 5 and returns `None` for format 4.
+fn mark(field: Field<'_>, marked: bool) -> Result<Option<InstanceMark>, MappingsError> {
+    match marked {
+        true => number(field).map(|mark| Some(InstanceMark::of(mark))),
+        false => Ok(None),
+    }
+}
+
 impl Mappings {
-    /// The proof accepts a first line `format=<n>` with `n` from 1 to [`FORMAT_VERSION`]. At `FORMAT_VERSION` it
+    /// The proof accepts a first line `format=<n>` with `n` from 1 to `READS.1`. For `n` in [`READS`] it
     /// requires the entire file to be UTF-8 text that [`Self::parse`] accepts.
     pub(crate) const FAMILY: Family<'static> = Family {
         names: &|name| name == MAPPINGS_NAME.as_bytes(),
@@ -1135,23 +1178,24 @@ impl Mappings {
     }
 
     /// `staged` classifies a staged `mappings` file by [`FAMILY`](Self::FAMILY)'s proof. It returns `None`
-    /// when the proof refuses the bytes, `Some(None)` for a first line `format=<n>` with `n` below
-    /// [`FORMAT_VERSION`], and `Some(Some(record))` for a file of `FORMAT_VERSION` that [`Self::parse`] accepts.
+    /// when the proof refuses the bytes, `Some(None)` for a first line `format=<n>` with `1 <= n < READS.0`,
+    /// and `Some(Some(record))` when [`Self::parse`] accepts a file whose first line states a format in
+    /// [`READS`].
     fn staged(file: &File) -> io::Result<Option<Option<Self>>> {
         let bytes = Self::read_opened(file, MAPPINGS_BYTES, |_| true)?;
         Ok(match Self::stated_format(&bytes) {
-            Some(FORMAT_VERSION) => std::str::from_utf8(&bytes)
+            Some(version) if reads(version) => std::str::from_utf8(&bytes)
                 .ok()
                 .and_then(|text| Self::parse(text).ok())
                 .map(Some),
-            Some(version) if (1..FORMAT_VERSION).contains(&version) => Some(None),
+            Some(version) if (1..READS.0).contains(&version) => Some(None),
             _ => None,
         })
     }
 
     /// OWN-VOLUME: `staged_beside` is the owner lock's proof for a staged `mappings` file. It accepts what
-    /// [`FAMILY`](Self::FAMILY)'s proof accepts, with one added condition for a staged record of
-    /// [`FORMAT_VERSION`]: the `mappings` entry of `directory` is absent, or is a witness whose volume equals
+    /// [`FAMILY`](Self::FAMILY)'s proof accepts, with one added condition for a staged record whose format
+    /// lies in [`READS`]: the `mappings` entry of `directory` is absent, or is a witness whose volume equals
     /// the staged volume, or whose ENI equals the staged ENI when both records name only an ENI. A witness
     /// is a regular file on the directory's mount that `owner` or root owns and that neither its group nor
     /// others can write. The proof checks file type, mount, ownership, and mode on the same descriptor it uses
@@ -1239,7 +1283,7 @@ impl Mappings {
     }
 
     /// `other_format` returns `Some(format)` when the record at `path` states a positive format version
-    /// distinct from `FORMAT_VERSION`. The function limits the read to `MAPPINGS_BYTES` and returns `None`
+    /// outside [`READS`]. The function limits the read to `MAPPINGS_BYTES` and returns `None`
     /// when the open or the read fails.
     pub fn other_format(path: &Path) -> Option<u32> {
         let bytes = Self::read_bytes(path, MAPPINGS_BYTES, |_| true).ok()?;
@@ -1247,7 +1291,7 @@ impl Mappings {
     }
 
     fn other_stated(bytes: &[u8]) -> Option<u32> {
-        Self::stated_format(bytes).filter(|stated| *stated != 0 && *stated != FORMAT_VERSION)
+        Self::stated_format(bytes).filter(|stated| *stated != 0 && !reads(*stated))
     }
 
     /// The first recorded device's address: the controller's, else the ENI's.
@@ -2348,12 +2392,10 @@ impl Mappings {
     fn parse_under(text: &str, strict: bool) -> Result<Self, MappingsError> {
         // A file of another format can name keys outside this format, so its
         // version is checked before its keys.
-        if !text
-            .lines()
-            .any(|line| line.strip_prefix("format=") == Some(FORMAT))
-        {
+        let stated = |line: &str| line.strip_prefix("format=").and_then(read_format);
+        let Some(marked) = text.lines().find_map(stated) else {
             return Err(MappingsError::Version);
-        }
+        };
         let mut head = [None; HEAD.len()];
         let mut nvme = [None; NVME.len()];
         let mut eni = [None; ENI.len()];
@@ -2373,12 +2415,14 @@ impl Mappings {
             let index = keys
                 .iter()
                 .position(|field| *field == key)
+                .filter(|_| marked || ![NVME_MARK, ENI_MARK].contains(&key))
                 .ok_or(MappingsError::Format("key"))?;
             if value.contains('=') || values[index].replace(value).is_some() {
                 return Err(MappingsError::Format(keys[index]));
             }
         }
         let present = |values: &[Option<&str>]| values.iter().any(Option::is_some);
+        let mut marks = Marks::default();
         let nvme = if present(&nvme) {
             let [
                 volume,
@@ -2391,8 +2435,9 @@ impl Mappings {
                 kind,
                 serial,
                 pci,
+                instance,
             ] = fields(NVME, nvme);
-            Some(NvmeBinding {
+            let binding = NvmeBinding {
                 volume: owned(volume)?,
                 bdf: checked(bdf, canonical_bdf)?,
                 nsid: number(nsid)?,
@@ -2403,7 +2448,9 @@ impl Mappings {
                 kind: DeviceKind::parse(given(kind)?).ok_or(MappingsError::Format(kind.0))?,
                 serial: checked(serial, recorded_serial)?,
                 pci: parse_pci(given(pci)?).ok_or(MappingsError::Format(pci.0))?,
-            })
+            };
+            marks.nvme = mark(instance, marked)?;
+            Some(binding)
         } else {
             None
         };
@@ -2425,6 +2472,7 @@ impl Mappings {
                 addresses,
                 routes,
                 next_hops,
+                instance,
             ] = fields(ENI, eni);
             let cidr = parse_cidr(given(cidr)?).ok_or(MappingsError::Format(cidr.0))?;
             // The binder resolves one MAC for each hop address, a peer's own inside the subnet and the subnet's
@@ -2485,6 +2533,7 @@ impl Mappings {
             if strict && !binding.net.holds(binding.eni.ipv4) {
                 return Err(MappingsError::Format(ipv4.0));
             }
+            marks.eni = mark(instance, marked)?;
             Some(binding)
         } else {
             None
@@ -2509,6 +2558,7 @@ impl Mappings {
             },
             nvme,
             eni,
+            marks,
         })
     }
 

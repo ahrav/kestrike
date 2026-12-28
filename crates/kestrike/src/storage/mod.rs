@@ -1148,6 +1148,8 @@ pub use attempt::{
 pub use builder::{Builder, PromiseError};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use cache::{Cache, CacheError};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use capture::SUFFIX_BUSY;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use closing::{CloseBlockers, CloseError, CloseStage, ClosingReport};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1306,13 +1308,15 @@ pub(crate) use recovery::checkpoint::{
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::checkpoint::{
     KEPT_VERSION as CHECKPOINT_KEPT_VERSION, KEYED_VERSION as CHECKPOINT_KEYED_VERSION,
-    LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM,
-    WRITTEN_VERSION as CHECKPOINT_WRITTEN_VERSION,
+    LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, MARKED_VERSION as CHECKPOINT_MARKED_VERSION,
+    WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM, WRITTEN_VERSION as CHECKPOINT_WRITTEN_VERSION,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::delta::{
-    PAYLOAD_BLOCKS as SUFFIX_PAYLOAD_BLOCKS, payload_cap as suffix_payload_cap, room as delta_room,
-};
+pub(crate) use recovery::checkpoint_tests::{later_unit_0, unit_0_parts};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::delta::room as delta_room;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::delta_replay::BOUNDS_CHARGED as SUFFIX_BOUNDS_CHARGED;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1327,10 +1331,12 @@ pub(crate) use recovery::label_tests::Reset as RootPlant;
 pub(crate) use recovery::look::first as first_look;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::look::{HeldBack, Unwritten};
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::suffix::SuffixRefusal;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::suffix::BOUND_VERSION as SUFFIX_BOUND_VERSION;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::{SuffixBacklog, SuffixLog};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::suffix::{SuffixRefusal, sealed_cut};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
