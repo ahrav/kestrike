@@ -15,14 +15,14 @@ use super::cell::journal::Word;
 use super::cell::measure::{
     Admitted, Claim, Concluded, Device, MARK_PAUSE, SEALED_FIVE, SEALED_WHOLE, Standing, Tenures,
     Untenured, admitted_alone, approved, begun, bind, clock_held, clock_us, collides, concluded,
-    device_of, finished_held, free_pages_of, generator, generator_timed, guarded, hugepaged,
-    inside, journal_laid, kind_gate, load_of, mark_written, parted, pooled, published_pinned,
-    queued, regular, release, runnable, sealing_inputs, settled, shaped, shed, short_held,
-    stopped_in, tenures, timely, unwound,
+    device_of, finished_held, free_pages_of, generator, generator_timed, guarded, handed_closed,
+    hugepaged, inside, journal_laid, kind_gate, load_of, mark_written, parted, pooled,
+    published_pinned, queued, regular, release, runnable, sealing_inputs, settled, shaped, shed,
+    short_held, stopped_in, taken, tenures, timely, unwound,
 };
 use super::cell::ops::{Compare, Pool, RUN_BYTES};
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
-use super::cell::phases::{self, End, Plan, Stretch};
+use super::cell::phases::{self, End, Plan, Step, Stretch, ended_behind};
 use super::cell::record::{
     Attached, Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
 };
@@ -54,7 +54,11 @@ of fills runs under it as the load does. A fill, a replace or an invalidation th
 under journal queue, journal certificate, journal capacity or journal unread, and a declined fill of the load
 or of a phase of fills starts again as each refused fill there does. RECORD states shape_selected, shape_run,
 shape_product, clock, clock_cause, concurrency, journal, store, journal_opening and journal_phases as that
-command's RECORD does. It refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds
+command's RECORD does. It takes KESTRIKE_CELL_STEP as that command does, with its own words: it writes a word
+and waits for the same line ahead of load, behind the first zeroing and ahead of the load's open, and ahead of
+the opening readings of fills-load, fills-back, steady and saturation, each where the run holds that phase,
+with the tenure open and the rig stepped between looks. It waits at no restart and no refill. The file's kind
+picks the binder: ebs binds
 an EBS volume as the cell's measure command does, and nvme and hdd bind a local NVMe disk, an st1 volume or a
 directly attached HDD through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL
 and KESTRIKE_CELL_KIND as that entry's note states them. The case selects that entry's label at open for the
@@ -199,6 +203,12 @@ phase's end, where it ends refused. A fill that ends otherwise than acknowledged
 of a phase line's members and fill_bytes, the summed bodies of its acknowledged fills, under the name
 fills-load or fills-reads; its elapsed_us runs from the phase's first reading to the later of its last end
 and its seconds' end.
+Under KESTRIKE_CELL_TURN=plan, where the load's phase of fills is asked and the tape's steady rows are gets of
+the population's keys alone, the phase fills-back stands behind fills-load: one fill of each key of the load,
+closed, into what the evictions of fills-load freed, a refused fill asked again to the run's limit. The policy
+evicts first in, first out where nothing was hit, so behind it the volume holds the population, laid by
+evictions, and the gets of steady and saturation find each key. cell-composed holds its line as a phase of
+fills' under the name fills-back, and RECORD states its commands under full.commands.
 Where a phase of fills is asked, each tenure's plan holds rates.concurrency plus retired_units object slots
 above the tape's keys, one for each fill in flight and one for each unit that a retired object can hold, and
 the free-slot mark of its watermarks is one more than that count. With none asked the plan holds the tape's
@@ -239,6 +249,7 @@ pub(super) struct Checked {
     hugepages: Option<serde_json::Value>,
     targets: Option<Pinned>,
     workload: Pinned,
+    pub(super) step: Option<Step>,
     limit_us: u64,
 }
 
@@ -270,9 +281,6 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
-    if inputs.step.is_some() {
-        return Err("KESTRIKE_CELL_STEP: the composed measure takes no step gate".to_owned());
-    }
     let (compare, end, fills) = (Compare::named(var)?, End::named(var)?, Fills::named(var)?);
     let clock = Provider::named(var)?;
     let journal = Word::named(var)?.beside(clock == Provider::Segment)?;
@@ -337,10 +345,13 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     plan.shape.record = shaped(inputs.shape.as_deref(), &composed.workload.kind)?;
     journal_laid(journal, &mut plan, (&composed.workload.kind, end))?;
+    let turn = turn::named(var, (&composed.workload.kind, &inputs.class))?;
+    if let Some(turn) = &turn {
+        plan.shape.record = plan.shape.record.map(|record| record.filling(turn.puts));
+    }
     composed.spared(fills, plan.shape.concurrency)?;
     composed.held(&plan)?;
     composed.planned(&plan)?;
-    let turn = turn::named(var, (&composed.workload.kind, &inputs.class))?;
     let spare = composed.member.spare_slots;
     let turn = (turn.map(|turn| turn::marked(&plan, turn, spare))).transpose()?;
     let tools = match Tools::pinned(&inputs.tools) {
@@ -363,6 +374,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     let shape = (plan.shape.record.as_ref()).map(Record::json);
     let pools = Arena::Cell.pools(&plan.shape);
     let hugepages = hugepaged(inputs.hugepages, pools, free_pages)?;
+    let step = inputs.step.map(taken).transpose()?;
     Ok(Checked {
         inputs,
         composed,
@@ -380,6 +392,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         hugepages,
         targets,
         workload,
+        step,
         limit_us,
     })
 }
@@ -672,12 +685,17 @@ fn measured(var: Var<'_>) -> i32 {
         hugepages,
         targets,
         workload,
+        mut step,
         limit_us,
     } = match checked(var) {
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
     let host = Host::system();
+    if let Some(handed) = inputs.step {
+        // SAFETY: the caller transfers sole ownership of both descriptors, and `checked` duplicated each while it was open.
+        unsafe { handed_closed(handed) };
+    }
     if own_euid() != 0 || !host.in_initial_pid_namespace().is_ok_and(|own| own) {
         return usage("measure runs as root in the host's PID namespace");
     }
@@ -754,7 +772,7 @@ fn measured(var: Var<'_>) -> i32 {
         unproven: false,
     };
     let Concluded {
-        mut ran,
+        ran,
         released,
         teardown,
         unstopped,
@@ -808,7 +826,7 @@ fn measured(var: Var<'_>) -> i32 {
                         pool: pool.as_ref(),
                         clocks: Some(&clocks),
                     };
-                    let ran = run::five_phases(bench, &inputs.state, &given, clock_us);
+                    let ran = run::gated(bench, &inputs.state, &given, clock_us, step.as_mut());
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
                     *generated = match pool.as_ref() {
@@ -833,6 +851,7 @@ fn measured(var: Var<'_>) -> i32 {
         Err((why, standing)) => unbound(why, standing),
     };
     drop(cycle);
+    let mut ran = ran.map_err(|why| ended_behind(why, step.as_mut()));
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     let text = ran.as_mut().ok().map(|ran| ran.samples.taken_text());
     let (sealing, copy) = published_pinned(&inputs.state, &claim, &mut custody, text);

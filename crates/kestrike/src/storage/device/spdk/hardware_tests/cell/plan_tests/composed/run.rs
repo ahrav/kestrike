@@ -8,11 +8,11 @@ use super::cell::ops::{
     Compared, Drained, Local, Op, Outcome, Pool, STAGED_LIMIT, Written, overstaged,
 };
 use super::cell::owner::{
-    Attach, CellRig, Cut, OpenRecord, Opened, Storages, Tenure, Turn, open, stop, warm_reads_peak,
-    zero, zero_held,
+    Attach, CellRig, Cut, OpenRecord, Opened, Storages, Tenure, Turn, clean_stop, idle, open, stop,
+    warm_reads_peak, zero, zero_held,
 };
 use super::cell::phases::{
-    self, Busy, End, Journals, Plan, REFILL_OPENS, SERVE_OPENS, Stretch, spent,
+    self, Busy, End, Journals, Plan, REFILL_OPENS, SERVE_OPENS, Step, Stretch, released, spent,
 };
 use super::cell::samples::{Samples, unwritten};
 use super::cell::sim::Sim;
@@ -100,6 +100,7 @@ pub(super) struct Runner<'r, C> {
     fills: Fills,
     end: End,
     pool: Option<&'r Pool>,
+    step: Option<&'r mut Step>,
     fresh: u64,
     settings: Option<serde_json::Value>,
     commands: Vec<(&'static str, [u64; 2])>,
@@ -283,6 +284,31 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
 
     fn now(&mut self) -> Result<u64, Cut> {
         reading(&mut self.clock, self.plan.limit_us)
+    }
+
+    /// When `step` is `Some`, `waited` calls `turn` between release checks at `word` until release or a cut. When `step` is `None`, `waited` returns `Ok(())` immediately.
+    fn waited(&mut self, word: &str, turn: &mut dyn FnMut()) -> Result<(), Cut> {
+        let Some(step) = self.step.as_deref_mut() else {
+            return Ok(());
+        };
+        let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut self.clock, self.plan.limit_us);
+        released(step, word, clock, turn).map(drop)
+    }
+
+    /// When `step` is `Some`, `stepped` calls `idle` on the open tenure's volume between release checks at `word`.
+    fn stepped<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        mut tenure: Tenure<'s, 'a, R::Disk>,
+        word: &str,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        if self.step.is_none() {
+            return Ok(tenure);
+        }
+        let (volume, _) = tenure.parts();
+        let mut out = Vec::with_capacity(super::cell::binding::events(volume));
+        let waited = self.waited(word, &mut || idle(rig, volume, &mut out));
+        live(rig, tenure, waited).map(|(tenure, ())| tenure)
     }
 
     fn open<'s, 'a, R: CellRig<'a> + Opening>(
@@ -488,7 +514,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             (Ok((end_us, _)), Some([begin_us, _])) => {
                 elapsed_us = Some(end_us.saturating_sub(begin_us));
                 let issued = counts.as_ref().map_or(0, |(tally, _)| tally.issued[1]);
-                self.fresh = self.fresh.saturating_add(issued);
+                if let Mode::Fresh { .. } = mode {
+                    self.fresh = self.fresh.saturating_add(issued);
+                }
                 Ok(())
             }
             (Err(cut), Some(_)) => Err(cut),
@@ -618,6 +646,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             filling: true,
             ..Span::of("load")
         };
+        self.waited("load", &mut || {})?;
         self.now()?;
         let storages = Storages::default();
         let (tenure, _) = self.open(rig, &storages, None, None)?;
@@ -626,11 +655,22 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let tenure = self.timed(rig, tenure, (tape.load(), Mode::Closed), whole)?;
         let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
         let tenure = match self.fills.load {
-            true => self.filled(rig, tenure, "fills-load")?,
+            true => {
+                let tenure = self.stepped(rig, tenure, "fills-load")?;
+                self.filled(rig, tenure, "fills-load")?
+            }
+            false => tenure,
+        };
+        let tenure = match self.fills.load && self.backed(steady) {
+            true => {
+                let tenure = self.stepped(rig, tenure, "fills-back")?;
+                self.returned(rig, tenure)?
+            }
             false => tenure,
         };
         let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
 
+        let tenure = self.stepped(rig, tenure, "steady")?;
         let (tenure, begin_us) = self.begin(rig, tenure, "steady")?;
         let rows = &tape.open()[..steady];
         let open = Mode::Open {
@@ -640,6 +680,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let tenure = self.timed(rig, tenure, (rows, open), Span::of("steady"))?;
         let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
 
+        let tenure = self.stepped(rig, tenure, "saturation")?;
         let (tenure, begin_us) = self.begin(rig, tenure, "saturation")?;
         let (tenure, until_us) = live(rig, tenure, after(begin_us, plan.saturation_s))?;
         let cycle = Mode::Cycle { until_us };
@@ -696,6 +737,28 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ..Span::of(phase)
         };
         self.timed(rig, tenure, (self.tape.load(), mode), span)
+    }
+
+    /// `backed` tells whether the run fills its population back behind the load's phase of fills: its turn is the plan's and the `steady` rows of its tape are gets of the population's keys, so the steady phase fills nothing.
+    fn backed(&self, steady: usize) -> bool {
+        let population = self.plan.population;
+        let hit = |row: &Row| row.request.op == Op::Get && row.request.key < population;
+        self.turn.is_some() && self.tape.open()[..steady].iter().all(hit)
+    }
+
+    /// `returned` runs the phase `fills-back`: one fill of each key of the load, closed, behind a phase of fills that evicted the load's objects. Each fill takes room that an eviction freed and a refused fill asks again to the run's limit, so the gets behind the phase find every key of the population.
+    fn returned<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        tenure: Tenure<'s, 'a, R::Disk>,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        let begun = self.now();
+        let (tenure, begin_us) = live(rig, tenure, begun)?;
+        let span = Span {
+            fresh: Some([begin_us, self.plan.limit_us]),
+            ..Span::of("fills-back")
+        };
+        self.timed(rig, tenure, (self.tape.load(), Mode::Closed), span)
     }
 
     fn refilled<'a, R: CellRig<'a> + Opening>(&mut self, rig: &mut R) -> Result<(), Cut> {
@@ -783,11 +846,23 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     bench.over(run, Stretch::Refill)
 }
 
+#[cfg(test)]
 pub(super) fn five_phases<'a, B: Bench<'a>>(
     bench: &mut B,
     dir: &Path,
     given: &Given<'_>,
     clock: impl FnMut() -> Option<u64>,
+) -> Ran {
+    gated(bench, dir, given, clock, None)
+}
+
+/// When `step` is `Some`, `gated` calls [`Step::end`] even if the run produced a cut. An end error becomes the cut or follows the run's existing cut.
+pub(super) fn gated<'a, B: Bench<'a>>(
+    bench: &mut B,
+    dir: &Path,
+    given: &Given<'_>,
+    clock: impl FnMut() -> Option<u64>,
+    step: Option<&mut Step>,
 ) -> Ran {
     let Given {
         plan,
@@ -820,6 +895,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         fills,
         end,
         pool,
+        step,
         fresh: plan.shape.keys,
         settings: None,
         commands: Vec::new(),
@@ -831,6 +907,11 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         Some(_) => (runner.samples.header(tape.header(), &plan.run))
             .and_then(|()| ordered(bench, &mut runner))
             .err(),
+    };
+    let ended = runner.step.as_deref_mut().map_or(Ok(()), Step::end);
+    let cut = match cut {
+        Some(cut) => Some(cut.behind(ended)),
+        None => ended.err(),
     };
     Ran {
         cell: phases::Ran {

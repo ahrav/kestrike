@@ -86,8 +86,8 @@ fn a_run_with_no_member_equals_the_cell_s_five_phases_reading_for_reading() {
     }
 }
 
-const FULL_SEED: u64 = 7;
-const FULL_RATE: u64 = 100;
+pub(super) const FULL_SEED: u64 = 7;
+pub(super) const FULL_RATE: u64 = 100;
 const FULL_BYTES: u64 = 64 << 20;
 
 pub(super) fn full_workload(population: u64, retired_units: u64, concurrency: u32) -> String {
@@ -474,7 +474,7 @@ fn a_run_that_ends_behind_its_saturation_holds_three_phases_and_its_phases_of_fi
     );
 }
 
-fn ruled(retired_units: u64, concurrency: u32) -> u64 {
+pub(super) fn ruled(retired_units: u64, concurrency: u32) -> u64 {
     let held = |population: u64| {
         let (composed, plan) = full_plan(population, retired_units, concurrency);
         composed.held(&plan).is_ok()
