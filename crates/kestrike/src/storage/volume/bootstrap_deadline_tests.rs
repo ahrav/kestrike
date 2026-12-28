@@ -48,6 +48,7 @@ struct Submitted {
     token: CommandToken,
     reads: bool,
     start: u64,
+    len: u32,
 }
 
 fn submissions(control: &SimControl) -> Vec<Submitted> {
@@ -62,6 +63,7 @@ fn submissions(control: &SimControl) -> Vec<Submitted> {
                 token,
                 reads: operation == Operation::Read,
                 start: device.start(),
+                len: device.byte_len(),
             }),
             _ => None,
         })
@@ -301,8 +303,16 @@ pub(crate) fn removal_tenure(
     area: BlockWrite,
     write: BlockWrite,
 ) -> (Media, crate::storage::store::sim::Shared) {
+    removal_tenure_of(COUNT, area, write)
+}
+
+fn removal_tenure_of(
+    count: u8,
+    area: BlockWrite,
+    write: BlockWrite,
+) -> (Media, crate::storage::store::sim::Shared) {
     let held = facts(area);
-    let a = tenure_a_with(COUNT, content);
+    let a = tenure_a_with(count, content);
     drop(held);
     let records = shard_store(a.named, false);
     let entry = (a.entries.iter())
@@ -353,7 +363,15 @@ fn warm_ticked<R>(
         (true, BlockWrite::Atomic) => BlockWrite::Sealed,
         (true, BlockWrite::Sealed) => BlockWrite::Atomic,
     };
-    let (media, records) = removal_tenure(area, write);
+    warm_over(removal_tenure(area, write), area, shape, body)
+}
+
+fn warm_over<R>(
+    (media, records): (Media, crate::storage::store::sim::Shared),
+    area: BlockWrite,
+    shape: (u32, super::TickConfig),
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
+) -> (R, bool) {
     let _facts = facts(area);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     let key = crate::storage::store::Key::Shard(crate::storage::store_tests::shard());
@@ -402,6 +420,7 @@ fn fallback_drops(
         outcome: volume.metadata_outcome(),
         cause: warm.cause,
         unread_units: warm.unread_units,
+        failed_read: warm.failed_reads.any,
         unread_blocks: warm.suffix_missed,
         authority: volume.authority_state(),
         identity: identity(record, volume.format_id()),
@@ -563,6 +582,66 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
         )
     });
     held_as_it_stood("a delayed cold-root read behind a refused load", seen);
+    let unreadable = Fault::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
+    let atomic = BlockWrite::Atomic;
+    let reads_of = |units: usize, room: usize| {
+        use crate::storage::volume_fixture::{MAINTENANCE_LEN, RECOVERY_ROOM};
+        MAINTENANCE_LEN.set((units * IO_UNIT) as u32);
+        RECOVERY_ROOM.set(room);
+    };
+    for (row, earlier_alone, line) in [
+        (
+            "a read of one slot unit alone behind its failed read",
+            0,
+            "MetadataOutcome::Bootstrapping",
+        ),
+        (
+            "the confirming read of one slot unit behind its window's reads alone",
+            1,
+            "MetadataOutcome::Bootstrapping failed_reads=1 failed_read_units=0",
+        ),
+    ] {
+        reads_of(4, 16);
+        let (seen, kept) = warm_over(
+            removal_tenure_of(48, atomic, atomic),
+            atomic,
+            (1, TICK),
+            |storage, volume, control| {
+                let source = volume.metadata.warm_source.as_mut();
+                (source.expect("premise: the warm source").0).capturing(Some(u64::MAX));
+                let seen = held_past(storage, volume, control, None, |_, before, submitted| {
+                    let one = IO_UNIT as u32;
+                    let wide = |read: &Submitted| slot_read(*read) && read.len > one;
+                    if wide(&submitted) {
+                        control.fault(submitted.token, unreadable);
+                        return false;
+                    }
+                    let Some(failed) = before.iter().find(|read| wide(read)) else {
+                        return false;
+                    };
+                    let last = failed.start + u64::from(failed.len - one);
+                    if !slot_read(submitted) || submitted.start != last {
+                        return false;
+                    }
+                    assert_eq!(submitted.len, one, "premise: {row}");
+                    let again = |read: &&Submitted| read.start == last && read.len == one;
+                    let held = before.iter().filter(again).count() == earlier_alone;
+                    if !held {
+                        control.fault(submitted.token, Fault::CorruptSuccess);
+                    }
+                    held
+                });
+                assert_eq!(volume.open_reason().to_string(), line, "{row}");
+                seen
+            },
+        );
+        reads_of(0, 1);
+        assert!(
+            kept,
+            "the record keeps its checkpoint, and the fallback's decision is a hold"
+        );
+        held_as_it_stood(row, seen);
+    }
     let seen = warm(BlockWrite::Sealed, true, |storage, volume, control| {
         held_past(
             storage,

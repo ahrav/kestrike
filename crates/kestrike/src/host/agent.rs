@@ -170,6 +170,10 @@ const _: () = assert!(super::duties::VIEW_US <= STALE_US);
 const _: () = assert!(crate::failover::zone_loop::config::OWNER_REPORT_US == RESTART_GRACE_US);
 const _: () = assert!(crate::failover::zone_loop::config::REPORT_PERIOD_FLOOR_US == STALE_US);
 const _: () = assert!(2 * crate::storage::page_coverage::FENCE_SPAN_US <= RESTART_GRACE_US);
+const _: () = assert!(
+    crate::failover::fresh::SETTLE_SPAN_US + crate::storage::page_coverage::FENCE_SPAN_US
+        <= RESTART_GRACE_US
+);
 const _: () = assert!(crate::storage::page_coverage::FENCE_LIMIT_US == PROGRESS_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
