@@ -43,11 +43,12 @@ const LANDED: &[Row] = &[
     ("Probe", (1, 1), (1, 1)),
     ("AttachmentEra", (2, u32::MAX), (2, 2)),
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
-    ("WaveGrade", (1, u32::MAX), (1, 1)),
+    ("WaveGrade", (2, u32::MAX), (2, 2)),
+    ("GenerationWait", (1, 1), (1, 1)),
 ];
 
 /// `ENTERED` records the initial row for each family introduced in this build.
-const ENTERED: &[Row] = &[("GenerationWait", (1, 1), (1, 1))];
+const ENTERED: &[Row] = &[];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
@@ -63,7 +64,7 @@ const TABLE: &[Row] = &[
     ("CheckpointUnit", (0, 2), (2, 2)),
     ("Watermark", (2, 3), (2, 2)),
     ("Assignment", (3, 3), (3, 3)),
-    ("Frame", (4, 4), (4, 4)),
+    ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 4), (4, 4)),
     ("Link", (10, 12), (12, 12)),
@@ -155,7 +156,7 @@ target's build or a later one, by step 1 of RB-wave: the gate of a reconciler th
 refuses that Start and holds such a release that a Start installed, and it admits a Rollback of another release; \
 no landed build that keeps wave grade 1 has the generation wait's row, so this step's road serves no wave";
 
-const BREAKS: [Break; 32] = [
+const BREAKS: [Break; 33] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -462,6 +463,15 @@ const BREAKS: [Break; 32] = [
                 writes: (2, 2),
             },
             road: GRADE_ROAD,
+        },
+    },
+    Break {
+        family: "Frame",
+        change: "hit-of-data-frames-alone",
+        migration: Migration::Owed {
+            before: Versions::one(4),
+            after: Versions::one(5),
+            work: "format-step-migrations",
         },
     },
 ];
@@ -954,12 +964,14 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
         ["WaveGrade 3 to 2 is refused with no break that holds its two rows"]
     );
     let landed = (LANDED.iter()).find(|row| row.0 == "WaveGrade");
-    assert_eq!(landed.map(versions), Some(rule(1)), "the landed grade");
+    assert_eq!(landed.map(versions), Some(rule(2)), "the landed grade");
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != "WaveGrade")
         .collect();
+    assert_eq!(unrecorded(LANDED, &without), [""; 0]);
+    assert_eq!(unrecorded(&moved("WaveGrade", 1), &BREAKS), [""; 0]);
     assert_eq!(
-        unrecorded(LANDED, &without),
+        unrecorded(&moved("WaveGrade", 1), &without),
         ["WaveGrade 1 to 2 is refused with no break that holds its two rows"]
     );
     for (name, version) in [("TakeoverFence", 2), ("WaveGrade", 2)] {
