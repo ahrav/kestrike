@@ -3991,6 +3991,7 @@ fn loaded_beside(
     let (mut began, mut ahead) = (None::<u64>, None::<u64>);
     let mut admitted = None::<u64>;
     let script = &mut |round: &mut Round<'_, '_>| {
+        round.write_journal_once();
         rounds += 1;
         let open = match stepping.threaded {
             true => began.is_some() || round.storage.with_suffix(|log| log.is_open()) == Ok(true),
@@ -4004,6 +4005,7 @@ fn loaded_beside(
         }
         let room = match admitted {
             Some(admitted) => Ok(admitted.saturating_sub(published)),
+            None if stepping.threaded && !round.storage.strayed() => Ok(u64::MAX),
             None => round
                 .storage
                 .with_suffix(|log| log.bound().saturating_sub(log.head() + 2 * SUFFIX.step)),
@@ -4012,9 +4014,9 @@ fn loaded_beside(
             round.stop.store(true, Ordering::Relaxed);
             return;
         }
-        // The threaded load fixes its PUT budget in the first open round with positive room and charges one unit
-        // per published PUT.
-        if stepping.threaded && admitted.is_none() {
+        // The threaded load fixes its PUT budget in the first open round on which the storage reads `strayed`, and
+        // charges one unit per published PUT.
+        if stepping.threaded && admitted.is_none() && round.storage.strayed() {
             admitted = room.ok().map(|room| published + room);
         }
         let began = *began.get_or_insert(rounds + stepping.load_after);
