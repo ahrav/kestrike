@@ -5611,7 +5611,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// As for [`Volume::begin_replay`](crate::storage::Volume::begin_replay).
-    pub fn begin_replay(
+    pub(crate) fn begin_replay(
         &mut self,
         feed: crate::storage::FeedContract,
         from: u64,
@@ -5651,7 +5651,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// As for [`Volume::format`](crate::storage::Volume::format).
-    pub fn format(&mut self) -> Result<(), crate::storage::MetadataOutcome> {
+    pub(crate) fn format(&mut self) -> Result<(), crate::storage::MetadataOutcome> {
         self.volume.format()
     }
 
