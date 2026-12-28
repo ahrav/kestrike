@@ -621,7 +621,7 @@ fn cells<const N: usize>(row: &str) -> [&str; N] {
     cells.try_into().expect("a row of the table")
 }
 
-const PREFLIGHT: &str = r#"missing | cell-record | measures | 0 | no count that its phases give as the member measures
+const PREFLIGHT: &str = r#"missing | cell-record | measures | 0 | no judged line as the member measures
 missing | cell-record | measures | "8" | no whole number as the member measures
 missing | cell-record | generator | "9" for 249999 | no whole number as the member share_ppm
 missing | cell-record | cycle | "3" | cell-record holds no value of the known form as the member cycle
@@ -673,7 +673,7 @@ missing | cell-record | journal | "half" | no word of its class as the member jo
 missing | cell-record | clock | 7 | no text of a clock as the member clock
 missing | cell-record | clock | "unstated" | no text of a clock as the member clock
 missing | cell-record | phases | "five" | as the member phases
-missing | cell-record | phases | ["load","steady","saturation"] | no count that its phases give as the member measures
+missing | cell-record | phases | ["load","steady","saturation"] | no count of 0 as the member measures
 unlike | cell-record | phases | ["load","steady"] | reads phases ["load", "steady"] and not ["load"
 unlike | cell-record | phases | ["steady","load","saturation"] | reads phases ["steady", "load", "saturation"] and not ["load"
 unlike | cell-record | phases | [] | reads phases [] and not ["load"
@@ -1116,12 +1116,20 @@ fn a_member_that_no_unit_states_reads_unstated_and_one_that_one_unit_lacks_is_un
     }
 }
 
+fn ahead_of(phase: &str, samples: &str) -> String {
+    let opening = format!("{{\"phase\":\"{phase}\"");
+    samples
+        .split_once(&opening)
+        .expect("the phase")
+        .0
+        .to_owned()
+}
+
 fn short(unit: &mut Unit) {
-    let restart = "{\"phase\":\"restart\"";
-    let ahead = unit.samples.split_once(restart).expect("a restart").0;
-    unit.samples = ahead.to_owned();
+    unit.samples = ahead_of("restart", &unit.samples);
     let three = "[\"load\",\"steady\",\"saturation\"]";
     set(&mut unit.record, "phases", three);
+    set(&mut unit.record, "class", "\"characterization\"");
     set(&mut unit.record, "measures", "0");
     set(&mut unit.record, "verdict", "\"none\"");
     let later = ",\"restart\":{\"hit\":0,\"other\":0},\"refill\":{\"hit\":0,\"other\":0}";
@@ -1157,12 +1165,8 @@ fn runs_that_ended_behind_their_saturation_give_the_figures_of_whole_ones_and_no
 
 #[test]
 fn a_record_of_three_phases_that_no_short_run_writes_is_refused_as_missing() {
+    let drained = "{\"load\":{\"hit\":0},\"steady\":{\"hit\":0},\"saturation\":{\"hit\":4}}";
     for (key, value, reason) in [
-        (
-            "measures",
-            "1",
-            "that its phases give as the member measures",
-        ),
         ("verdict", "null", "as the member verdict"),
         (
             "verdict",
@@ -1170,6 +1174,16 @@ fn a_record_of_three_phases_that_no_short_run_writes_is_refused_as_missing() {
             "reads verdict \"some\" and not \"none\"",
         ),
         ("gets_reported_from_draining", "{}", "lacks the member load"),
+        (
+            "gets_reported_from_draining",
+            drained,
+            "draining saturation reads hit 4",
+        ),
+        (
+            "class",
+            "\"baseline\"",
+            "no list that its class runs as the member phases",
+        ),
     ] {
         refused("missing", SECOND, reason, |case| {
             case.units.iter_mut().for_each(short);
@@ -1183,7 +1197,8 @@ fn a_run_of_three_phases_is_held_to_its_record_its_tape_and_the_other_units() {
     refused("unlike", SECOND, "vol0a1 in phases", |case| {
         short(&mut case.units[1]);
     });
-    let three = "it holds other phases than its record";
+    let [own, other] =
+        [workload("ebs"), "other".to_owned()].map(|text| sha256::hex(text.as_bytes()));
     for (reason, from, to) in [
         ("1 of the gets of phase steady", "\"hit\"", "\"mismatched\""),
         ("of the tape", "\"get\",4,", "\"get\",7,"),
@@ -1195,46 +1210,32 @@ fn a_run_of_three_phases_is_held_to_its_record_its_tape_and_the_other_units() {
             "\"end_us\":9100358",
         ),
         (
-            "workload_sha256",
-            "\"workload_sha256\":\"",
-            "\"workload_sha256\":\"0",
+            "another workload file's digest",
+            own.as_str(),
+            other.as_str(),
         ),
+        ("another kind", "\"kind\":\"ebs\"", "\"kind\":\"hdd\""),
     ] {
         refused("judge", SECOND, reason, |case| {
             case.units.iter_mut().for_each(short);
-            let samples = changed(&case.units[1].samples, from, to);
-            case.units[1].samples = match reason {
-                "workload_sha256" => {
-                    let (ahead, behind) = samples.split_once("\",\"run\"").expect("a digest");
-                    format!("{}\",\"run\"{behind}", &ahead[..ahead.len() - 1])
-                }
-                _ => samples,
-            };
+            case.units[1].samples = changed(&case.units[1].samples, from, to);
         });
     }
-    refused("judge", SECOND, three, |case| {
+    refused(
+        "judge",
+        SECOND,
+        "it holds other phases than its record",
+        |case| {
+            case.units.iter_mut().for_each(short);
+            case.units[1].samples = shifted(&samples("ebs"), 357);
+        },
+    );
+    refused("judge", SECOND, "lacks the phase saturation", |case| {
         case.units.iter_mut().for_each(short);
-        case.units[1].samples = shifted(&samples("ebs"), 357);
-    });
-    refused("judge", SECOND, three, |case| {
-        case.units.iter_mut().for_each(short);
-        let samples = &case.units[1].samples;
-        let ahead = samples
-            .split_once("{\"phase\":\"saturation\"")
-            .expect("a phase")
-            .0;
-        case.units[1].samples = ahead.to_owned();
+        case.units[1].samples = ahead_of("saturation", &case.units[1].samples);
     });
     refused("judge", SECOND, "lacks the phase restart", |case| {
-        short(&mut case.units[1]);
-        set(&mut case.units[1].record, "phases", FIVE);
-        set(&mut case.units[1].record, "measures", "8");
-        set(&mut case.units[1].record, "verdict", "null");
-        set(
-            &mut case.units[1].record,
-            "gets_reported_from_draining",
-            DRAINED,
-        );
+        case.units[1].samples = ahead_of("restart", &case.units[1].samples);
     });
 }
 

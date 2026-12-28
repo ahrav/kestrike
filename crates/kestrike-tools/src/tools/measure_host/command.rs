@@ -42,13 +42,13 @@ A refusal prints one word, the unit's serial and the reason:
   unlike         a form other than 1; another kind, workload digest or drive span than FILE's; phases other
                  than the five or the first three; units that differ in phases, class, seed, tools digest,
                  shape, clock, compare or journal
-  serving        for the kind ebs alone, a record whose serving is absent or null: that owner's serving clock
-                 stood still, and it sent no Report behind its attach gate
+  serving        for the kind ebs alone, a record whose serving is absent or null: its owner's serving
+                 clock stood still, and it sent no Report behind its attach gate
   generator      a null generator, one whose share its members do not give or is at or above PPM, or one
                  of fewer compared than hit bytes without edges or of another saturation than the samples'
-  judge          a samples file of another digest, run or seed than its record's; one of five phases that
-                 measure-judge samples refuses; one of three with a get mismatched or off its tape; or
-                 one that no run of the cell writes
+  judge          a samples file of another digest, run or seed than its record's, or of a short run and of
+                 another kind or other phases; one of five phases that measure-judge samples refuses; one
+                 of three with a get mismatched or off its tape; or one that no run of the cell writes
   apart          a shared window that is empty or under nine tenths of the shortest owner's span
   idle           an owner with no counted byte in a shared window, or under one tenth of an even share
 Files are of another boot where cell-record was last modified ahead of the kernel's btime or cell-samples

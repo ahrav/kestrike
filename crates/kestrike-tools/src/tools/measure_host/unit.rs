@@ -281,12 +281,15 @@ impl Unit {
         if phases.is_ok() && !short {
             record.holds("phases", Value::Array(five.into()), "unlike")?;
         }
-        let judged = record.number("measures")? > 0;
-        record.known("measures", "count that its phases give", judged != short)?;
-        let verdict = if short { text("none") } else { Value::Null };
+        let measures = record.number("measures")?;
+        let (ran, form, counted, verdict) = if short {
+            (&PHASES[..3], "count of 0", measures == 0, text("none"))
+        } else {
+            (&PHASES[..], "judged line", measures > 0, Value::Null)
+        };
+        record.known("measures", form, counted)?;
         record.holds("verdict", verdict, "missing")?;
         let drained = record.object("gets_reported_from_draining")?;
-        let ran = if short { &PHASES[..3] } else { &PHASES[..] };
         for phase in ran {
             let counts = drained.object(phase.word())?;
             counts.holds("hit", Value::Integer(0), "missing")?;
@@ -327,6 +330,8 @@ impl Unit {
         (identity.1).retain(|(name, _)| named || name != "namespace");
         record.shaped(workload.concurrency())?;
         let class = record.text("class", "known class", |class| CLASSES.contains(&class))?;
+        let runs = !short || class == "characterization";
+        record.known("phases", "list that its class runs", runs)?;
         record.text("tools_sha256", "SHA-256", sha256::is_hex)?;
         record.text("samples_sha256", "SHA-256", sha256::is_hex)?;
         let seeded = workload.seeds().contains(&record.number("seed")?);

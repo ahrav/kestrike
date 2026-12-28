@@ -66,35 +66,22 @@ fn read(unit: &Unit) -> Result<Samples, Refusal> {
 }
 
 fn verdict(unit: &Unit, samples: &Samples, workload: &Workload) -> Result<Verdict, Refusal> {
-    if !unit.short {
-        return judge::judge(workload, samples).map_err(refused);
+    match judge::judge(workload, samples) {
+        Err(judge::Refusal::Absent(PhaseName::Restart)) if unit.short => {}
+        Ok(_) if unit.short => return Err(refused("it holds other phases than its record")),
+        judged => return judged.map_err(refused),
     }
-    let (header, record) = (samples.header(), &unit.record);
-    let digest = Value::Text(header.workload_sha256().to_owned());
-    record.holds("workload_sha256", digest, "judge")?;
-    record.holds("kind", Value::Text(header.kind().to_owned()), "judge")?;
-    let held = samples.phases().iter().map(Phase::name);
-    if !held.eq(SHARED) {
-        return Err(refused("it holds other phases than its record"));
-    }
-    let mut notes = Vec::new();
-    for phase in samples.phases() {
+    let notes = samples.phases().iter().map(|phase| {
         let ended = |outcome| {
             let rows = phase.rows().iter();
             rows.filter(|row| row.outcome() == outcome).count()
         };
-        let (phase, count) = (phase.name(), ended(Outcome::Mismatched));
-        if count > 0 {
-            return Err(refused(judge::Refusal::Mismatched { phase, count }));
-        }
         let (refused, error) = (ended(Outcome::Refused), ended(Outcome::Error));
-        let word = phase.word();
-        notes.push(format!(
-            "phase {word}: {refused} refused and {error} error rows count for no measure"
-        ));
-    }
+        let word = phase.name().word();
+        format!("phase {word}: {refused} refused and {error} error rows count for no measure")
+    });
     let kind = workload.kind();
-    Ok(Verdict::new(kind, &judge::MEASURES, Vec::new(), notes))
+    Ok(Verdict::new(kind, &[], Vec::new(), notes.collect()))
 }
 
 fn judged(unit: Unit, call: &Call, phases: &mut [Shared]) -> Result<(Unit, Verdict), Refusal> {
