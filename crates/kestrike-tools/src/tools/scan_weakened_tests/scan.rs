@@ -14,7 +14,7 @@ use crate::text::{escaped, strip_str};
 use crate::tools::record_places::top::{Launch, level};
 
 use super::cases::{CASES, removed};
-use super::declarations::{TEST, conditions, declarations, plain, tests};
+use super::declarations::{Function, TEST, conditions, declarations, functions, plain};
 use super::finding::short;
 use super::hunks::{Hunk, line_changes, named_bounds, path_hunks};
 use super::inventory::{INVENTORY, inventory_changes, inventory_text};
@@ -232,27 +232,35 @@ fn ignores(old: &str, new: &str) -> Vec<Change> {
     found
 }
 
-/// `lost` reports each fn name whose declarations with [`TEST`] fall in number from `old` to `new` while its
-/// unmarked declarations rise. Attribute loss requires the same function name in both versions.
-fn lost(old: &str, new: &str) -> Vec<Change> {
-    if !old.contains(TEST) {
-        return Vec::new();
+fn counts(functions: &[Function]) -> HashMap<(&str, Option<&str>, bool), usize> {
+    let mut counts = HashMap::new();
+    for Function { name, guard, test } in functions {
+        for guard in [None, Some(guard.as_str())] {
+            *counts.entry((name.as_str(), guard, *test)).or_default() += 1;
+        }
     }
-    let after: HashMap<String, [usize; 2]> = tests(new).into_iter().collect();
-    let mut found = tests(old);
-    found.retain(|(name, [test, other])| {
-        after
-            .get(name)
-            .is_some_and(|[kept, others]| kept < test && others > other)
-    });
-    let shown = |text: &str| Shown::Word(text.to_owned());
+    counts
+}
+
+fn lost(old: &str, new: &str) -> Vec<Change> {
+    let (before, after) = (functions(old), functions(new));
+    let (were, are) = (counts(&before), counts(&after));
+    let fell = |name, guard| {
+        let count = |test| {
+            [&were, &are].map(|counts| counts.get(&(name, guard, test)).copied().unwrap_or(0))
+        };
+        let ([tests, kept], [others, now]) = (count(true), count(false));
+        kept < tests && now > others
+    };
+    let mut found: Vec<Change> = Vec::new();
+    for Function { name, guard, .. } in &before {
+        let reported = found.iter().any(|change| change.name == *name);
+        if !reported && (fell(name, None) || fell(name, Some(guard))) {
+            let [old, new] = [TEST, "no test attribute"].map(|text| Shown::Word(text.to_owned()));
+            found.push(Change::new(Class::AttributeLost, name.clone(), old, new));
+        }
+    }
     found
-        .into_iter()
-        .map(|(name, _)| {
-            let (old, new) = (shown(TEST), shown("no test attribute"));
-            Change::new(Class::AttributeLost, name, old, new)
-        })
-        .collect()
 }
 
 fn assertions(changes: &[Hunk]) -> Option<Change> {

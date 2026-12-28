@@ -444,7 +444,9 @@ fn a_standing_test_that_loses_its_attribute_blocks_until_a_reason_stands() {
     for head in [
         "#[test]\nfn third() {}\n\nfn second",
         "fn second",
-        "#[cfg(unix)]\nfn second",
+        "#[cfg(test)]\nfn second",
+        "#[tokio::test]\nfn second",
+        "#[doc = stringify!(#[test])]\nfn second",
         "// #[test]\nfn second",
     ] {
         let text = repo.edit("src/a_tests.rs", "#[test]\nfn second", head);
@@ -505,27 +507,133 @@ fn a_test_that_keeps_its_attribute_or_leaves_and_a_helper_that_had_none_are_no_f
 }
 
 #[test]
-fn a_lost_attribute_is_counted_over_the_fns_of_one_name_and_read_beside_its_fn() {
-    let repo = Repo::new("attribute-twins");
-    let unix = "#[cfg(unix)]\n#[test]\nfn twin() {}\n";
-    let other = "#[cfg(not(unix))]\nfn twin() {}\n";
-    let row = "macro_rules! row {\n    ($name:ident) => {\n        #[test]\n        fn $name() {}\n    };\n}\n";
-    let table = "fn table() {}\n";
-    let both = [unix, other].concat();
-    let lost = "blocks attribute-lost:src/twin_tests.rs twin: #[test] -> no test attribute\n";
-    for (base, head, reported) in [
-        (both.clone(), [other, unix].concat(), ""),
-        (both.clone(), other.to_owned(), ""),
-        (both.clone(), both.replace("#[test]\n", ""), lost),
-        ([row, table].concat(), [table, row].concat(), ""),
+fn an_attribute_is_read_in_each_spelling_and_ahead_of_each_form_of_fn() {
+    let repo = Repo::new("attribute-forms");
+    let path = "src/form_tests.rs";
+    for (mark, rest) in [
+        ("#[test]\n", "#[doc = stringify!([1])]\nfn second"),
+        ("#[test]\n", "const fn second"),
+        (
+            "#[test]\n",
+            "pub(in crate::a) unsafe extern \"C\" fn second",
+        ),
+        ("#[test]\n", "pub (crate) async fn second"),
+        ("#[ test ]\n", "fn second"),
+        ("# [r#test] ", "fn second"),
+        ("#[/* a */ test]\n", "#[cfg(unix)]\nfn second"),
     ] {
-        repo.change(&[("src/twin_tests.rs", &base)]);
+        repo.change(&[(path, "#[test]\nfn second() {}\n")]);
+        let kept = repo.change(&[(path, &format!("{mark}{rest}() {{}}\n"))]);
+        let run = repo.scan_parent(&kept);
+        assert_eq!(run.outcome(), (Some(0), ""), "{mark}{rest}: {}", run.stderr);
+        let bare = repo.change(&[(path, &format!("{rest}() {{}}\n"))]);
+        let run = repo.scan_parent(&bare);
+        let line = format!("blocks attribute-lost:{path} second: #[test] -> no test attribute\n");
+        assert_eq!(run.outcome(), (Some(1), line.as_str()), "{mark}{rest}");
+        repo.reset(&repo.base);
+    }
+}
+
+#[test]
+fn a_lost_attribute_is_counted_over_the_fns_of_one_name_and_of_one_cfg() {
+    let repo = Repo::new("attribute-twins");
+    let twin = |cfg: &str, mark: &str| format!("#[cfg({cfg})]\n{mark}fn twin() {{}}\n");
+    let (a, b) = ("feature = \"a\"", "feature = \"b\"");
+    let (test, plain) = (twin(a, "#[test]\n"), twin(b, ""));
+    let both = [test.as_str(), &plain].concat();
+    let quoted =
+        |mark: &str| format!("const T: &str = \"{mark}fn twin() {{}}\";\nfn twin() {{}}\n");
+    let lost = "blocks attribute-lost:src/twin_tests.rs twin: #[test] -> no test attribute\n";
+    for (case, base, head, reported) in [
+        ("reordered", &both, [plain.as_str(), &test].concat(), ""),
+        ("the test leaves", &both, plain.clone(), ""),
+        ("a helper joins", &test, both.clone(), ""),
+        (
+            "the test loses it",
+            &both,
+            both.replace("#[test]\n", ""),
+            lost,
+        ),
+        (
+            "the helper takes it",
+            &both,
+            twin(a, "") + &twin(b, "#[test]\n"),
+            lost,
+        ),
+        ("the helper leaves too", &both, twin(a, ""), lost),
+        (
+            "one of two",
+            &(test.clone() + &twin(b, "#[test]\n")),
+            both.clone(),
+            lost,
+        ),
+        ("a literal", &quoted("#[test] "), quoted(""), ""),
+    ] {
+        repo.change(&[("src/twin_tests.rs", base)]);
         let head = repo.change(&[("src/twin_tests.rs", &head)]);
         let run = repo.scan_parent(&head);
         let code = Some(i32::from(!reported.is_empty()));
-        assert_eq!(run.outcome(), (code, reported), "{base}: {}", run.stderr);
+        assert_eq!(run.outcome(), (code, reported), "{case}: {}", run.stderr);
         repo.reset(&repo.base);
     }
+}
+
+#[test]
+fn a_macro_template_that_loses_the_attribute_of_its_fn_blocks_under_the_written_name() {
+    let repo = Repo::new("attribute-template");
+    let row = |ahead: &str| {
+        format!(
+            "macro_rules! row {{\n    ($name:ident) => {{\n        {ahead}fn $name() {{}}\n    }};\n}}\n"
+        )
+    };
+    let (marked, table) = (row("#[test]\n"), "fn table() {}\n");
+    let base = marked.clone() + table;
+    let lost =
+        "blocks attribute-lost:src/row_tests.rs {}::{}::$name: #[test] -> no test attribute\n";
+    for (head, reported) in [
+        (row("") + table, lost),
+        (row("#[test]\nfn first() {}\n") + table, lost),
+        (table.to_owned() + &marked, ""),
+        (table.to_owned(), ""),
+    ] {
+        repo.change(&[("src/row_tests.rs", &base)]);
+        let head = repo.change(&[("src/row_tests.rs", &head)]);
+        let run = repo.scan_parent(&head);
+        let code = Some(i32::from(!reported.is_empty()));
+        assert_eq!(run.outcome(), (code, reported), "{}", run.stderr);
+        repo.reset(&repo.base);
+    }
+}
+
+#[test]
+fn a_merge_that_loses_an_attribute_blocks_against_the_side_that_held_the_case() {
+    let repo = Repo::new("attribute-merge");
+    let path = "src/a_tests.rs";
+    let tests = fs::read_to_string(repo.repo.join(path)).expect("the file reads");
+    let standing = tests.clone() + &test_fn("standing");
+    let incoming = repo.change(&[(path, &standing)]);
+    repo.reset(&repo.base);
+    let old = repo.change(&[(path, &(tests + &test_fn("arriving")))]);
+    repo.git(&[
+        "merge",
+        "-q",
+        "--no-ff",
+        "--no-commit",
+        "-s",
+        "ours",
+        &incoming,
+    ]);
+    let merged = standing.replace(
+        "#[test]\nfn standing",
+        &format!("{}fn standing", test_fn("arriving")),
+    );
+    let head = repo.change(&[(path, &merged)]);
+    assert_eq!(repo.git(&["rev-parse", "HEAD^2"]), incoming);
+    let run = repo.scan(&["--base", &incoming, "--head", &head]);
+    let line = format!("blocks attribute-lost:{path} standing: #[test] -> no test attribute\n");
+    assert_eq!(run.outcome(), (Some(1), line.as_str()), "{}", run.stderr);
+    let run = repo.scan(&["--base", &old, "--head", &head]);
+    assert_eq!(run.outcome(), (Some(0), ""), "{}", run.stderr);
 }
 
 #[test]
