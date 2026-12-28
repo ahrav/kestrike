@@ -1242,6 +1242,14 @@ fn a_release_keeps_its_record_where_the_volume_of_another_owner_s_earlier_record
     assert_eq!(outcome.named, blocked(&OtherRecord::Unheld { boot }, X));
     assert!(world.records() == before, "each record's bytes");
     assert_eq!(world.driver(X).as_deref(), Some("nvme"));
+    world.attach(V1, Z);
+    let outcome = world.release(Owner::A, true);
+    let boot = BOOT.to_owned();
+    assert_eq!(
+        outcome.named,
+        blocked(&OtherRecord::Unheld { boot }, X),
+        "the recorded volume stands on nvme at another address: {outcome:?}"
+    );
 }
 
 const OTHER_ENI: &str = "eni-0fedcba9876543210";
@@ -1337,6 +1345,21 @@ fn a_release_keeps_its_record_where_its_eni_stands_on_no_driver_at_an_address_of
         "the controller on nvme carries the recorded serial, and the ENI is read on no driver"
     );
     assert!(world.records() == before, "each record's bytes");
+    let told = world.call(Op::Detached(Owner::A), true);
+    let boot = LATER_BOOT.to_owned();
+    assert_eq!(
+        told.named,
+        blocked(&OtherRecord::Unheld { boot }, ENI_BDF),
+        "--detached speaks for the controller alone: {told:?}"
+    );
+    let own = format!("sys/bus/pci/devices/{ENI_BDF}/driver_override");
+    world.fixture.file(&own, "vfio-pci\n");
+    let killed = world.release(Owner::A, true);
+    assert_eq!(
+        killed.end,
+        Some(Released::Restored),
+        "the ENI on no driver under its bind's override: {killed:?}"
+    );
 }
 
 #[test]
@@ -1376,31 +1399,64 @@ fn a_clear_passes_a_record_of_the_running_boot_that_names_its_address_for_anothe
     assert_eq!(world.release(Owner::A, true).answer, "ok");
 }
 
+impl World {
+    fn named_by_two_records(places: &[(&str, &'static str)]) -> Self {
+        let mut world = Self::new();
+        world.bound(Owner::A, true);
+        world.copied(Owner::B, |_| ());
+        assert_eq!(world.release(Owner::A, false).answer, "ok");
+        world.restarted(places);
+        world.bound(Owner::A, false);
+        world
+    }
+}
+
 #[test]
-fn a_clear_refuses_beside_a_record_of_the_running_boot_that_names_its_volume_at_another_address() {
-    let mut world = World::new();
-    world.bound(Owner::A, true);
-    world.copied(Owner::B, |_| ());
-    assert_eq!(world.release(Owner::A, false).answer, "ok");
-    world.restarted(&[(V1, Z), (V2, X)]);
-    world.bound(Owner::A, false);
+fn a_release_passes_another_owner_s_earlier_record_that_names_its_volume_at_another_address() {
+    let world = World::named_by_two_records(&[(V1, Z), (V2, X)]);
     assert_eq!(
         (world.record(Owner::A), world.record(Owner::B)),
         (names(V1, Z), names(V1, X)),
-        "premise: the record of the running boot names the cleared record's volume at another address"
+        "premise: the record of the earlier boot names the released record's volume at another address"
     );
-    let before = world.records();
+    let old = world.bytes(Owner::B);
+    let outcome = world.release(Owner::A, true);
+    assert_eq!(outcome.end, Some(Released::Restored), "{outcome:?}");
+    assert_eq!(world.driver(Z).as_deref(), Some("nvme"));
+    assert!(world.gone(Owner::A), "the released record");
+    assert!(world.bytes(Owner::B) == old, "the other owner's record");
     let outcome = world.release(Owner::B, true);
-    assert!(outcome.refused("OtherOwner"), "{outcome:?}");
-    let at = Z.to_owned();
-    assert_eq!(outcome.named, blocked(&OtherRecord::Bound { at }, X));
-    assert!(world.records() == before, "each record's bytes");
-    let outcome = world.release(Owner::B, false);
+    assert_eq!(outcome.end, cleared(), "behind that release: {outcome:?}");
+}
+
+#[test]
+fn a_clear_passes_a_record_of_the_running_boot_that_names_its_volume_at_another_address() {
+    let world = World::named_by_two_records(&[(V1, Z), (V2, X)]);
+    let serving = world.bytes(Owner::A);
+    let outcome = world.release(Owner::B, true);
+    assert_eq!(outcome.end, cleared(), "{outcome:?}");
+    assert!(outcome.writes.is_empty() && outcome.commands.is_empty());
+    assert!(world.gone(Owner::B), "the cleared record");
+    assert!(world.bytes(Owner::A) == serving, "the other owner's record");
+    assert_eq!(world.driver(Z), on_vfio());
+    let outcome = world.release(Owner::A, true);
+    assert_eq!(outcome.end, Some(Released::Restored), "{outcome:?}");
+}
+
+#[test]
+fn a_release_passes_another_owner_s_earlier_record_of_its_volume_at_its_address_where_the_controller_left()
+ {
+    let mut world = World::named_by_two_records(&[(V1, X)]);
     assert_eq!(
-        outcome.end,
-        cleared(),
-        "control: the same clear with no directory listed"
+        (world.record(Owner::A), world.record(Owner::B)),
+        (names(V1, X), names(V1, X)),
+        "premise: both records name one volume at one address"
     );
+    world.leave(X);
+    let old = world.bytes(Owner::B);
+    assert_eq!(world.release(Owner::A, true), skipped());
+    assert!(world.gone(Owner::A), "the released record");
+    assert!(world.bytes(Owner::B) == old, "the other owner's record");
 }
 
 #[test]
