@@ -767,3 +767,134 @@ fn a_get_that_fails_behind_fragments_held_out_of_order_gives_no_byte() {
         });
     }
 }
+
+fn unmarked(bytes: Vec<u8>, mark: u8) -> Vec<u8> {
+    let other = |byte| if byte == 0 || byte == mark { 1 } else { byte };
+    bytes.into_iter().map(other).collect()
+}
+
+fn data_reached(scene: &Scene<'_, '_>, index: u32) -> usize {
+    let net = scene.net.borrow();
+    let captures = net.rules().captures().iter();
+    captures
+        .filter(|seen| {
+            (seen.kind, seen.toward, seen.index) == (Some(Kind::Data), 0, Some(index))
+                && seen.decision.drop.is_none()
+        })
+        .count()
+}
+
+#[test]
+fn a_late_fragment_of_a_cancelled_get_changes_no_byte_of_the_next_get_of_its_wire_slot() {
+    const MARK: u8 = 0xEE;
+    const LATE: u64 = 16;
+    let fragment = crate::net::geometry::FRAGMENT_LEN as usize;
+    let long = unmarked(payload(3 * fragment, 8), MARK);
+    let short = unmarked(payload(fragment, 9), MARK);
+    let stored = [(key(1), 0, &long[..]), (key(2), 0, &short[..])];
+    scene_with(0x1AE, slot_zero, &stored, |mut scene| {
+        scene.open(1);
+        let last = Selector::All(vec![
+            Selector::Kind(Kind::Data),
+            Selector::Toward(0),
+            Selector::Fragments { first: 2, last: 2 },
+        ]);
+        install(
+            &scene,
+            vec![Rule::new(last, Effect::Delay(LATE)).window(0, 1)],
+        );
+        let cancelled = scene.submit(key(1), Request::Get, &vec![MARK; 3 * fragment], WAIT_US);
+        for _ in 0..6 {
+            scene.round();
+        }
+        assert_eq!(
+            [0, 1, 2].map(|index| data_reached(&scene, index)),
+            [1, 1, 1],
+            "premise: the owner sent each fragment once"
+        );
+        assert!(scene.cancel(cancelled), "a get in flight takes a cancel");
+        assert_eq!(scene.end(cancelled, 10).outcome, Outcome::Cancelled);
+        let next = scene.submit(key(2), Request::Get, &vec![MARK; 3 * fragment], WAIT_US);
+        scene.silent = true;
+        let dropped = scene.driver.counters().fetch.dropped;
+        for _ in 0..LATE {
+            scene.round();
+        }
+        assert_eq!(
+            (
+                scene.take(next),
+                scene.driver.counters().fetch.dropped - dropped
+            ),
+            (Taken::Pending, 1),
+            "premise: the cancelled get's last fragment reached the driver while the next get was pending"
+        );
+        scene.silent = false;
+        let terminal = scene.end(next, 300);
+        assert_eq!(
+            (terminal.outcome, terminal.bytes()),
+            (Outcome::Complete, &short[..])
+        );
+        let buffer = terminal.into_buffer();
+        assert!(
+            buffer[fragment..3 * fragment]
+                .iter()
+                .all(|&byte| byte == MARK),
+            "the bytes behind the object are the caller's"
+        );
+        let owner = scene.owner.as_ref().expect("an owner stands");
+        let slots = [0, 1].map(|slot| owner.request_slot(crate::net::datagram::PeerId(0), slot));
+        assert_eq!(
+            slots.map(|slot| slot.and_then(|slot| slot.watermark)),
+            [Some(1), None],
+            "both gets took wire slot 0"
+        );
+        scene.drain();
+    });
+}
+
+#[test]
+fn a_get_cancelled_with_its_fragments_on_the_link_gives_no_byte() {
+    const MARK: u8 = 0xEE;
+    let fragment = crate::net::geometry::FRAGMENT_LEN as usize;
+    let copies = cfg!(target_endian = "little")
+        && crate::isa_witness::detected!(aarch64: "neon", "aes", "sha3", "crc").present;
+    let stored = unmarked(payload(3 * fragment, 8), MARK);
+    for kept in [true, false] {
+        scene_with(0x1AF, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
+            scene.open(1);
+            let id = scene.submit(key(1), Request::Get, &vec![MARK; 3 * fragment], WAIT_US);
+            scene.round();
+            scene.round();
+            scene.held = true;
+            for _ in 0..6 {
+                scene.round();
+            }
+            assert_eq!(
+                scene.net.borrow().pending(0),
+                4,
+                "premise: the get's START and its three fragments stand on the link"
+            );
+            assert!(scene.cancel(id), "a get in flight takes a cancel");
+            scene.held = false;
+            let _planted = kept.then(|| plant(Plant::LentKept));
+            let terminal = scene.end(id, 1);
+            assert_eq!(
+                (terminal.outcome, terminal.bytes()),
+                (Outcome::Cancelled, &[][..]),
+                "planted: {kept}"
+            );
+            let buffer = terminal.into_buffer();
+            let foreign = buffer[..stored.len()]
+                .iter()
+                .filter(|&&byte| byte != 0 && byte != MARK)
+                .count();
+            assert_eq!(
+                foreign > 0,
+                kept && copies,
+                "bytes of the object in the buffer, planted: {kept}: {foreign}"
+            );
+            drop(_planted);
+            scene.drain();
+        });
+    }
+}
