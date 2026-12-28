@@ -3053,7 +3053,7 @@
   {"case": "a_committed_command_carries_an_order_and_a_copy_reads_its_first_answer", "document": "crates/kestrike/src/failover/rollout/gate.rs", "region": [{"after": "    pub fn floor(&mut self, floor: Order) {"}, {"before": "\n    }\n"}], "in": ["if (self.decided.as_ref()).is_none_or(|held| floor.over(held)) {"]},
   {"case": "a_committed_command_carries_an_order_and_a_copy_reads_its_first_answer", "document": "crates/kestrike/src/failover/zone_loop/deploy.rs", "region": [{"after": "pub fn command("}, {"before": "\n    }\n"}], "in": ["if let Some(order_started_s) = sent.filter(|&sent| sent > phase_started_s) {"]},
   {"case": "a_committed_command_carries_an_order_and_a_copy_reads_its_first_answer", "document": "crates/kestrike/src/failover/zone_loop/deploy.rs", "region": [{"after": "pub fn rebuild_deploy("}, {"before": "\n    }\n"}], "in": ["let bare = !deploy.gate.seeded() && handed.is_empty();", "deploy.gate.floor(Order::of(deploy.first_s, 0));"]},
-  {"case": "a_committed_wave_names_the_budget_of_rows_under_a_hold_and_behind_an_abandon", "document": "docs/runbooks/failover/RB-wave.md", "region": [{"row": "Revision"}], "equals": "175"},
+  {"case": "a_committed_wave_names_the_budget_of_rows_under_a_hold_and_behind_an_abandon", "document": "docs/runbooks/failover/RB-wave.md", "region": [{"row": "Revision"}], "equals": "176"},
   {"case": "a_committed_wave_names_the_budget_of_rows_under_a_hold_and_behind_an_abandon",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"step": "4", "field": "Action"}],
