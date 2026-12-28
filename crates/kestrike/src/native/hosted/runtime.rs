@@ -99,11 +99,11 @@ pub enum Failure {
     Spawn(std::io::ErrorKind),
     /// The bring-up's own error, which names its stage; an unreadable core names none and reads as the thread's, and so does a thread that is allowed no CPU the native environment can name.
     Dataplane(bringup::StartError<Infallible>),
-    /// The start's budget does not hold the polling side's own storage, the release board or the shard routes.
+    /// The budget the body charges does not hold the polling side's own storage, the release board or the shard routes. A start does not read this for a short `dataplane.engine_bytes`: the configuration's checks hold the whole of what the start charges, these three among it, against that limit at load, and refuse a short one as [`StartError::Config`] with [`ConfigError::EngineBytes`], with the start unspent. The charge stays the stage's own behind that check, and a body run under another budget reads this variant.
     Budget(EngineBudgetExceeded),
-    /// The arena's `ReadResponse` pool gives no source slots: its buffers are shorter than one fragment or are not free, or, with every buffer fit and free, the start's budget does not hold the slots' own records, which is [`SourcesError::Budget`]. That charge grows with the pool's count, so a larger pool does not cure a short budget; a larger `dataplane.engine_bytes` does.
+    /// The arena's `ReadResponse` pool gives no source slots: its buffers are shorter than one fragment or are not free, or, with every buffer fit and free, the budget the body charges does not hold the slots' own records, which is [`SourcesError::Budget`]. That charge grows with the pool's count, up to the 65,536 slots a frame names, so a larger pool asks a larger `dataplane.engine_bytes`; a start whose limit is short of it is refused at load, as [`StartError::Config`] with [`ConfigError::EngineBytes`], since the checks' sum counts the slots' records, and a body run under another budget reads the stage's own refusal here.
     Sources(SourcesError),
-    /// The request driver refused its build over the lent transport: its own refusal of the entries, the slots, the client's batch, the session policy's two values or fetch boxes that pass the receive view's data capacity, a budget that does not hold the driver's table or the client's request table, or the engine client's own refusal, as of a reserve below the live transport's receive ring plus the client's batch, or of fetch boxes below one fetch window.
+    /// The request driver refused its build over the lent transport: its own refusal of the entries, the slots, the client's batch, the session policy's two values or fetch boxes that pass the receive view's data capacity, a budget that does not hold the driver's table or the client's request table, which a start refuses at load for its `dataplane.engine_bytes`, as [`StartError::Config`] with [`ConfigError::EngineBytes`], so that only a body run under another budget reads it here, or the engine client's own refusal, as of a reserve below the live transport's receive ring plus the client's batch, or of fetch boxes below one fetch window.
     Driver(DriverError),
     /// The planted start gave up its wait for an owner's READY.
     #[cfg(test)]
@@ -656,7 +656,7 @@ pub(super) fn native(config: &Config) -> Result<Rig<bringup::Native, LinuxPlatfo
 /// # match start(short) {
 /// #     Err(StartError::Config(ConfigError::EngineBytes { .. })) => {}
 /// #     Err(refused) => panic!("{refused:?}"),
-/// #     Ok(_) => panic!("a budget of no byte held the entries' debit"),
+/// #     Ok(_) => panic!("a budget of no byte held the start's charges"),
 /// # }
 /// #
 /// // This program catches no panic of `start`: the section "Panics" says what such a panic
