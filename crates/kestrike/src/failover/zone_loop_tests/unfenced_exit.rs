@@ -2393,3 +2393,72 @@ fn a_create_planned_for_an_open_exit_is_refused_stale_where_the_shard_names_anot
     );
     assert_eq!(pending(&cell, 1).as_ref(), Some(&planted));
 }
+
+/// An unreleased receipt of the exit at `Created`, its volume named spare, whose owner returns and fences page 0.
+/// The active volume reads lost beside an impaired peer on ticks with no write left: the latch holds the receipt
+/// as it stands, and the hold stands over a restart with the peer healthy and the writes back.
+#[test]
+fn an_ended_exit_at_created_with_its_spare_named_is_held_beside_an_impaired_peer_and_stands_over_a_restart()
+ {
+    let _open = open();
+    let (mut cell, named) = unfenced_zone(released());
+    until(&mut cell, Replaced::Named);
+    let spare = cell.shard(1).spare.unwrap().0;
+    let exit = pending(&cell, 1).unwrap();
+    assert_eq!((exit.phase, exit.held), (Phase::Created(spare), false));
+    returns(&mut cell, named.owner.get());
+    first_acquisition(&cell, 1);
+    let whole = cell.bounds.clone();
+    spent_writes(&mut cell, 0);
+    cell.fixture.world.volume(named.active, error());
+    cell.fixture.world.volume(volume(2), warning());
+    cell.run_until(40, |cell| pending(cell, 1).is_some_and(|kept| kept.held));
+    let held = pending(&cell, 1).unwrap();
+    assert_eq!(
+        (held.phase, held.cause, held.released),
+        (Phase::Created(spare), exit.cause, false),
+        "the latch holds the ended exit at the phase and under the cause it stood at"
+    );
+    cell.restart();
+    cell.fixture.world.volume(volume(2), in_use());
+    (cell.bounds, cell.zone.bounds) = (whole.clone(), whole);
+    for _ in 0..20 {
+        round(&mut cell);
+    }
+    assert_eq!(pending(&cell, 1).as_ref(), Some(&held));
+}
+
+/// Page 0 is planted with a fence that reads unjudged. A latch over a receipt whose cause names the record's
+/// owner reads the page and is refused `Conflict`, which shows the plant. A latch over the receipt that outlived
+/// its owner holds it and leaves the page at the planted version: it reads no page.
+#[test]
+fn a_latch_over_an_outlived_receipt_holds_it_over_a_page_0_that_reads_unjudged_and_reads_no_page() {
+    use crate::storage::store::{Outcome, Store, Tracked, Write};
+    let _open = open();
+    let (cell, _, exit, _) = outlived_exit_at(released(), Some(false), true);
+    let key = Key::Page(shard(1), 0);
+    let mut page: CoveragePage = stored(cell.store(), key);
+    page.fence |= 1;
+    let expect = cell.store().0.borrow().current(&key).unwrap().version;
+    let value = page.encoded(&key).unwrap();
+    let written = (cell.store().clone()).write(&key, &Write::Exact { expect, value });
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    let planted = cell.store().0.borrow().current(&key).unwrap().version;
+    let gate = StandbyGate::qualified();
+    let mut other = Reconciler::new(reconciler_client(cell.store()));
+    plant_cause(&cell, 1, exit_of(&cell.shard(1), 1));
+    let own = pending(&cell, 1).unwrap();
+    assert_eq!(
+        other.latch(&gate, &own).map(drop),
+        Err(ReconcileError::Conflict),
+        "premise: page 0 reads unjudged for a receipt whose cause names the record's owner"
+    );
+    plant_cause(&cell, 1, exit.cause);
+    let latched = other.latch(&gate, &exit).unwrap();
+    assert!(latched.value().held);
+    assert_eq!(
+        cell.store().0.borrow().current(&key).unwrap().version,
+        planted,
+        "the latch over an exit that is over reads no page"
+    );
+}

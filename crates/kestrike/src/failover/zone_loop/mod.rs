@@ -120,7 +120,6 @@ pub struct ZoneLoop<S, L> {
     unissued: replace::Unissued,
     hold_barred: replace::HoldBarred,
     last_bars: replace::LastBars,
-    decided_us: Option<u64>,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
     swept: Option<disks::Sweep>,
@@ -219,7 +218,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             unissued: replace::Unissued::new(),
             hold_barred: replace::HoldBarred::new(),
             last_bars: replace::LastBars::new(),
-            decided_us: None,
             displaced: replace::Displaced::new(),
             swept: None,
             omitted: BTreeMap::new(),
