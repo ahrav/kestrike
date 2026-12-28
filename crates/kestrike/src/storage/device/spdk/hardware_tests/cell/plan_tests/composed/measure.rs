@@ -122,6 +122,8 @@ for a kind that the host plans no owner over:
   Behind a call that reports no more work the loop makes no call until a reading ahead of a call stands 1000 us
   past the reading ahead of that one. A fill or a replace that began and then ended, an accepted invalidation
   and the start of a wait each end that rest, so the next turn makes a call;
+- each tenure's storage holds one fill record for each of the plan's PUTs, in the place of one for each of
+  rates.concurrency, and the shape record states the count under fills;
 - the operations make no fill service, certification or slot service of their own: the maintenance call makes
   them;
 - a fill or a replace of one extent whose claim finds no free run, refused PayloadFull or CleanReserve, keeps
