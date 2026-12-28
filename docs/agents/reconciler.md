@@ -1465,24 +1465,58 @@ Failures with one cause cluster, so the same rate can give another share,
 and a second send that follows its first within a read's time meets the
 same cause more often than an independent chance gives.
 
+The share of ticks that read a complete volume listing falls as the
+account's volumes in the zone grow. A listing sends each page once
+([A tick that runs over](#a-tick-that-runs-over)), so it reads complete
+only where EC2 answers every page of both describe actions. As an
+example, where EC2 refuses each request independently with one chance in
+100, as with `RequestLimitExceeded`, a listing of 4,100 volumes, 46 pages,
+reads complete on 63 ticks in 100 and one of 8,200 volumes, 91 pages, on
+40. With one chance in 20 the first reads complete on 9 ticks in 100 and
+the second on fewer than one.
+
 At the default `loss_ticks` of 2 a lone loss is decided on a tick that reads
-every shard and follows such a tick, so it waits for two of them in a row.
-Where `q` is the share of a zone's ticks that read every shard, and a tick
+every shard, every lookup and a complete volume listing and follows such a
+tick, so it waits for two of them in a row.
+Where `q` is the share of a zone's ticks that read all three, and a tick
 reads them with that chance whatever the tick before it read, the wait is
-`(1 + q) / q^2` ticks on average, counted from the first tick whose listing
-shows the volume in `error`, that tick included: 2 ticks at `q` 0.997, the
-zone of 1,000 shards above, a wait that ends on the tick behind that first
+`(1 + q) / q^2` ticks on average, counted from the first tick behind the
+volume's turn to `error`, that tick included: 2 ticks at `q` 0.997, the
+zone of 1,000 shards above where every listing reads complete, a wait that
+ends on the tick behind that first
 one, and 2.5 ticks at `q` 0.87, the zone of 4,096. The wait is 420 ticks,
 70 minutes at the default `tick_us`, at `q` 0.05, which the zone of 1,000
-shards meets where one send in 125 is lost. A tick's status line
-prints `store` in `complete=` where the tick read every shard, so a zone's
-journal gives its `q`. This service writes no receipt, so the decision lasts
+shards meets where one send in 125 is lost. It is 8.7 ticks at `q` 0.40,
+the listing of 8,200 volumes above beside a store that answers every read.
+A tick's status line
+prints `store` and `volumes` in `complete=` where the tick read every shard,
+every lookup and a complete volume listing, so a zone's
+journal gives its `q`: the share of its status lines that print both.
+This service writes no receipt, so the decision lasts
 for its tick alone: the shard's row reads `Replacing` at `Open` on each tick
 that is the second or a later one of such a run, and `LossUnconfirmed` on
 every other tick that reads the shard, for as long as the volume stays lost.
+Where a volume listing fails, the row reads the shard's state without the
+volume on that tick and `VolumeImpaired` on the first tick whose complete
+listing follows it, since the error run starts anew.
 In the example the row reads `Replacing` on 994 documents in 1,000 at 1,000
 shards and on three in four at 4,096. `volume-lost` and `shard-blocked`
-keep one firing each through those changes.
+keep one firing each through those changes. At the last generation a
+replacement can activate the decided row reads `ReplacementExhausted`, and
+`replacement-exhausted` keeps one firing as well: the status counts the
+shard under `zones.blockers.replacement-exhausted` on each later tick that
+counts its volume lost and whose row reads none of `Replacing`,
+`ReplacementHeld` and `RetirementRequested`, so on a tick that decides no
+loss the count stands beside a row with another blocker and
+`.shards[] | select(.blocker == "ReplacementExhausted")` does not name
+that shard (EXHAUSTED-CARRIED in
+`crates/kestrike/src/failover/report/status/build.rs`): take the shard
+from an earlier or later document whose row reads the blocker. A tick
+whose own judgement reads the volume lost, whose row reads `Protected` and
+on which the owner's fresh report holds a serving entry for the shard at
+the record's tenure, as for a shard of single reach whose owner serves
+again, ends that count, and a later loss of the same tenure fires the row
+again.
 
 The store table has to give a tick's reads inside each tick period: for
 1,000 shards at the default `tick_us`, 3,001 reads every 10 s, 300 a second.
@@ -1839,7 +1873,7 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | `state` | The state directory, an absolute path that holds no control character, such as a line feed. The service prints this path in its lines. |
 | `region` | The AWS region the store and EC2 clients sign for, such as `us-east-1`. The service holds the word to the form of a label, 1 to 32 lowercase letters, digits and hyphens, and builds both endpoint names from it, `dynamodb.<region>.amazonaws.com` and `ec2.<region>.amazonaws.com`. No check reads whether the region exists. A `region` that names no region, or a region whose endpoints stand under another suffix, passes `init` where `name` extends it, and each start of `run` then ends at exit 1. Where the host's name service answers, the line reads `stage: Connect, step: lookup, kind: Uncategorized` and names the host the open asked, as `store table "<table>" at dynamodb.<region>.amazonaws.com` ([Name service and network path](#name-service-and-network-path)). |
 | `table` | The store's DynamoDB table name. Make the table with one `HASH` key, the attribute `pk` of type `S`, with no sort key and no replica, in the one Region that `region` names: the run's `DescribeTable` check refuses a table keyed otherwise, or a global table that lists a replica, with `DescribeTable reply is unusable` and exit 1. A tick makes one read of the census and three for each listed shard, each one strongly consistent `GetItem`, and a tick starts at most once per `tick_us`: 301 reads a tick for 100 shards and 3,001 for 1,000, which at the default `tick_us` of 10 s is 30 and 300 reads a second. Give the table the on-demand billing mode (`PAY_PER_REQUEST`), under which it sets no read capacity, or, in the provisioned mode, a read capacity at or above that rate for the zone's shard count ([Store reads](#store-reads)). That rate is this service's alone: each owner and each waiting host of the zone reads the table `2 / view_us` times a second and the owners write it, so a provisioned table takes its read capacity and its write capacity from the sum that [Store reads](#store-reads) gives. |
-| `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. Write twice that lower bound, and 8 at the least: a listing asks for a further page only behind the token of the page ahead of it, so a `pages` above the need sends no request more, and one below it ends the listing at the bound on every tick, with `<action> holds a further page behind the page bound of <pages>` on the tick's line for its source ([Failed reads](#failed-reads)). The factor and the floor are this guide's choice: no run against EC2 stands behind them. |
+| `pages` | The most pages one zone listing reads per describe action, 1 to 65535. It must cover every volume and instance the account holds in the zone. The volume listing asks for at most 100 volumes a page and EC2 may return fewer, so the zone's volume count divided by 100 is a lower bound. Every page of one listing also shares EC2's 10 s deadline for that read: the volume listing spends one deadline on the pages of both `DescribeVolumes` and `DescribeVolumeStatus`, and the instance listing has its own. A listing whose pages do not arrive within its deadline leaves its source out of `complete` on that tick, whatever `pages` is. Write twice that lower bound, and 8 at the least: a listing asks for a further page only behind the token of the page ahead of it, so a `pages` above the need sends no request more, and one below it ends the listing at the bound on every tick, with `<action> holds a further page behind the page bound of <pages>` on the tick's line for its source ([Failed reads](#failed-reads)). The factor and the floor are this guide's choice: no run against EC2 stands behind them. The factor covers pages down to half their size: 800 volumes in pages of 50 read complete under a `pages` of 16, and in pages of 40 they end at the bound. A listing whose last full page carries a token needs one page more than its count gives. The deadline is a second limit, and no setting moves it or the page size: the pages of both volume actions have to arrive inside the 10 s, which leaves 217 ms a page for 4,100 volumes of every workload (46 pages), 109 ms for 8,200 (91), 45 ms for 20,000 (220) and 18 ms for 50,000 (550). The service prints neither the pages a complete listing took nor, on a tick that kept to `tick_us`, the listing's own time: the document's `ended_us - observed_us` is the whole tick's. A `verdict` run gives both for the volume listing ([Verdict output](#verdict-output)): `listed=<n>` is the zone's volume count, and the run's duration is one listing's time and its credential read's. |
 | `writer` | The nonzero host number the reconciler status names as its writer. The number is this process's own: two reconcilers that run at one time never share one, on one zone or on two, the reconcilers of the other zones on the same table among them ([Status output](#status-output)). |
 | `status_key` | The absolute path of the status key file, which holds no control character, such as a line feed. A line on the status key file prints this path. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. The service holds `name` to its form alone: 1 to 63 lowercase letters, digits and hyphens that extend `region` in the shape of a zone name. No check reads whether the account holds a zone of that name, or whether it is the zone of the directory file's instances. Under the name of another zone the zone listings return that zone's volumes and instances, and under a name the account lacks they return none; both read as complete listings. What a person then sees: `init`'s line of the times and the first line of each run print the configured name as `name=<name>`, between the zone's number and the `writer`; the ticks print `complete=instances,volumes,store` as under the zone's own name; and each `status.json` reads `part.volumes.available` 0 and `part.volumes.unknown` at the count of the shards the tick read, one for each shard's active volume. A volume that fails in the zone the file was written for stays under `unknown` and never reaches `part.volumes.lost`, the signal of the page `volume-lost`, and no row of the alarm catalog reads `part.volumes.unknown`. So read the printed name against the zone in which the directory file's instances run, at `init` and at each start. |
@@ -3950,7 +3984,7 @@ columns read this way:
 | `.part.blockers["attach-closed"]` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `attach-closed` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "AttachClosed") \| {shard, closed}` | RB-attach-slots step 1: name the bound |
 | `.part.blockers["census-full"]` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `census-refused-full` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "CensusFull") \| .shard` | RB-census step 1: read the census |
 | `.part.blockers["quorum-unreachable"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `quorum-unreachable` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "QuorumUnreachable") \| .shard` | RB-blocker.md, a lost owner whose standby cannot gather a quorum, step Q1: read the premise |
-| `.part.blockers["replacement-exhausted"]` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-exhausted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "ReplacementExhausted") \| .shard` | decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation) |
+| `.part.blockers["replacement-exhausted"]` | > 0 | 1 | - | `.part.flags.store` false | - | `replacement-exhausted` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "ReplacementExhausted") \| .shard`; where the count is above 0 and no row reads so, take the shard from an earlier or later document whose row does | decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation) |
 | `.part.blockers["standby-silent"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `standby-silent` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "StandbySilent") \| .shard` | decision table of RB-route-standby-capacity: read the shard rows whose blocker reads StandbySilent, each shard record's standby and active volume, then the last report of that standby's host; an observation |
 | `.part.blockers["store-unavailable"]` | > 0 | 6; again after 30 clear | - | - | - | `store-unread` (ticket) | the condition on this tick. The row needs 6 accepted statuses in a row that meet it: read 5 more documents one tick apart, or read what the service printed on the earlier ticks from status line: `blockers=StoreUnavailable:<n>` | `.shards[] \| select(.blocker == "StoreUnavailable") \| {shard, source, error, ticks}` | decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads; a `Replacing` row prints no source and names a listed disk whose record did not read: step L1 of RB-correlated-hold |
 | `.part.budgets.attempts` | used / limit >= 0.9 | 1 | - | `.part.flags.store` false | - | `budget-attempts` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | none: the gauge names no shard | decision table of RB-route-ownership: record the gauge with the tick and escalate |
@@ -5031,7 +5065,16 @@ at that time, prints the digest of its running-file record, which covers
 it under the status reader entry. It goes back by the same acts, also
 where the unit is stopped: `install -m 0755` from the kept path, the kept
 unit file, the reload, the restart and the running-file record of the
-run behind it. Where the two builds read different formats of the
+run behind it. The unit file that goes back holds `LimitCORE=1` in its
+`[Service]` section, whichever build it starts: a kept unit file that
+lacks the line, as that of a build that sets no core limit for itself,
+takes the line ahead of its `install`, here and in the second block of
+the way back below, since without it the run stands under the service
+manager's default limit. Behind the reload,
+`systemctl show -p LimitCORE -p LimitCORESoft kestrike-reconciler` prints
+`LimitCORE=1` and `LimitCORESoft=1`; restart or start the unit only where
+it does.
+Where the two builds read different formats of the
 configuration file, the former build's file goes back with the kept
 executable, in the order of the next paragraph: the kept executable alone
 ends its start at exit 2 on the new build's file. On a stopped unit that
