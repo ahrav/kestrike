@@ -14,6 +14,7 @@ enum Event {
     Arrive(bool, &'static str),
     Reboot(Option<&'static str>, Option<&'static str>),
     Cut(bool, usize),
+    Slip(bool, bool),
 }
 
 const PLACES: [&str; 3] = [X, Y, Z];
@@ -30,6 +31,7 @@ struct Live {
 
 struct Graph {
     cuts: bool,
+    slips: bool,
     sets: [Holds; 2],
     boots: Vec<&'static str>,
     names: [bool; 2],
@@ -102,6 +104,14 @@ impl Graph {
                     Err(error) => format!("{error} 1"),
                 };
                 writes = binder.kernel.writes.take();
+            }
+            Event::Slip(b, earlier) => {
+                let names = std::mem::replace(&mut live.host.names, [false, false]);
+                let act = if earlier { Act::Unit(b) } else { Act::Bind(b) };
+                let (said, status, wrote) = live.host.act(act);
+                live.host.names = names;
+                line = format!("{said} {status}");
+                writes = wrote;
             }
             Event::Leave(b) => {
                 let at = live.at[usize::from(b)].take().unwrap();
@@ -194,6 +204,9 @@ impl Graph {
             }
         }
         for b in [false, true] {
+            if self.slips {
+                events.extend([false, true].map(|earlier| Event::Slip(b, earlier)));
+            }
             if self.cuts && live.at[usize::from(b)].is_some() {
                 events.extend((0..7).map(|n| Event::Cut(b, n)));
             }
@@ -264,7 +277,8 @@ fn explored(graph: &Graph) -> (Vec<(Key, Vec<Event>)>, Vec<Edge>) {
                                 Event::Call(
                                     Act::Unit(b) | Act::Alone(b) | Act::Bind(b) | Act::Release(b),
                                 )
-                                | Event::Detached(b) => Some(b),
+                                | Event::Detached(b)
+                                | Event::Slip(b, _) => Some(b),
                                 _ => None,
                             };
                             let other = caller.and_then(|b| stood[usize::from(!b || graph.one)]);
@@ -325,7 +339,8 @@ fn walked_whole(sets: [Holds; 2], names: [bool; 2], one: bool, cuts: bool) {
         .map(|n| leaked(format!("6f2a9a1c-0000-4000-8000-0000000001{n:02x}")))
         .collect();
     let graph = Graph {
-        cuts,
+        cuts: cuts && !one,
+        slips: cuts && one,
         sets,
         boots,
         names,
@@ -415,6 +430,29 @@ fn walked_whole(sets: [Holds; 2], names: [bool; 2], one: bool, cuts: bool) {
             );
         }
     }
+    let mut stood = 0;
+    for edge in edges
+        .iter()
+        .filter(|edge| !matches!(edge.event, Event::Reboot(..)))
+    {
+        let caller = match edge.event {
+            Event::Call(Act::Unit(b) | Act::Alone(b) | Act::Bind(b) | Act::Release(b))
+            | Event::Detached(b)
+            | Event::Cut(b, _)
+            | Event::Slip(b, _) => b,
+            _ => continue,
+        };
+        let other = usize::from(one || !caller);
+        let (from, to) = (&states[edge.from].0.0[other], &states[edge.to].0.0[other]);
+        let moved = from != to;
+        stood += usize::from(!moved);
+        if moved && names != [false, false] {
+            panic!("{head}: {:?} moved {from:?} to {to:?}", edge.event);
+        }
+    }
+    println!(
+        "STOOD | {head} | {stood} acts left the other device's driver and override as they were"
+    );
     let cleared =
         |(path, value): &(String, String)| path.ends_with("/driver_override") && value == "\n";
     if names == [true, true] {
@@ -461,4 +499,9 @@ fn two_owners_with_killed_and_failed_runs_through_every_order() {
     std::panic::set_hook(Box::new(|_| ()));
     walked_whole([EBS, EBS], [true, true], false, true);
     std::panic::set_hook(reported);
+}
+
+#[test]
+fn one_volume_and_two_directories_with_a_bind_that_leaves_the_other_out() {
+    walked_whole([EBS, EBS], [true, true], true, true);
 }
