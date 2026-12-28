@@ -1063,6 +1063,22 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.read_until(keys, usize::MAX, |_| false)
     }
 
+    /// Reads `keys` as [`Client::read_all`] does, in store calls of at most `width(bytes).min(AT_ONCE)` keys. A key
+    /// whose first send returns [`ReadFailure::Lost`] gets one retry if `resends` admits it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Client::read_all`].
+    pub(crate) fn read_all_resent<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        bytes: usize,
+        resends: &mut Resends<'_>,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let width = self.width(bytes).min(AT_ONCE);
+        self.read_groups(keys, width, resends, |_| false)
+    }
+
     /// `read_until` reads records of at most `bytes` bytes by key and passes each result to `refuses` in key order
     /// before the log write. The first
     /// result for which `refuses` answers `true` ends the reads. One log write then makes every mark raised by
@@ -1083,13 +1099,23 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         keys: &[Key],
         bytes: usize,
+        refuses: impl FnMut(Result<&R, StoreError>) -> bool,
+    ) -> Vec<Result<Read<R>, StoreError>> {
+        let width = self.width(bytes);
+        self.read_groups(keys, width, &mut Resends::none(), refuses)
+    }
+
+    fn read_groups<R: Tracked>(
+        &mut self,
+        keys: &[Key],
+        width: usize,
+        resends: &mut Resends<'_>,
         mut refuses: impl FnMut(Result<&R, StoreError>) -> bool,
     ) -> Vec<Result<Read<R>, StoreError>> {
         let results = self.batch(|client| {
             let mut results = Vec::with_capacity(keys.len());
             let mut ended = false;
             let mut rest = keys;
-            let width = client.width(bytes);
             while !rest.is_empty() {
                 // The loop judges each read of a key before it issues another read of that key.
                 let most = rest.len().min(width);
@@ -1098,7 +1124,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 rest = later;
                 let issued = client.admit().is_ok();
                 let mut items = match issued {
-                    true => whole(client.store.read_all(group), group.len()).into_iter(),
+                    true => client.sent_all(group, resends).into_iter(),
                     false => Vec::new().into_iter(),
                 };
                 for &key in group {
@@ -1813,7 +1839,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Each [`Store::read_all`] or [`Store::write_all`] call for records of at most `bytes` bytes handles at most
     /// `width(bytes)` records.
-    fn width(&self, bytes: usize) -> usize {
+    pub(crate) fn width(&self, bytes: usize) -> usize {
         let within = self.store.call_bytes() / bytes.max(1);
         self.store.at_once().min(within).max(AT_ONCE)
     }
@@ -1871,6 +1897,42 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             }
         }
         read.map_err(|_| Unavailable)
+    }
+
+    fn sent_all(
+        &mut self,
+        keys: &[Key],
+        resends: &mut Resends<'_>,
+    ) -> Vec<Result<Option<Item>, Unavailable>> {
+        let first_us = resends.now_us();
+        let mut read = whole(self.store.read_all_cause(keys), keys.len());
+        let second_us = resends.now_us();
+        let lost = |item: &Result<Option<Item>, ReadFailure>| *item == Err(ReadFailure::Lost);
+        let again: Vec<usize> = (0..read.len())
+            .filter(|&at| lost(&read[at]))
+            .take_while(|_| resends.take())
+            .collect();
+        if !again.is_empty() {
+            let resent: Vec<Key> = again.iter().map(|&at| keys[at]).collect();
+            for key in &resent {
+                self.tally.add(key, Tallied::Unavailable);
+            }
+            let second = whole(self.store.read_all_cause(&resent), resent.len());
+            let from_us = match second.iter().any(lost) {
+                true => first_us,
+                false => second_us,
+            };
+            if let Some((from_us, after_us)) = from_us.zip(resends.now_us()) {
+                let took_us = after_us.saturating_sub(from_us);
+                resends.took_us = resends.took_us.saturating_add(took_us);
+            }
+            let mut second = second.into_iter();
+            for at in again {
+                read[at] = second.next().unwrap_or(Err(ReadFailure::Other));
+            }
+        }
+        let read = read.into_iter();
+        read.map(|item| item.map_err(|_| Unavailable)).collect()
     }
 
     fn available(
