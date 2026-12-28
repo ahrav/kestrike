@@ -4397,15 +4397,19 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 }
 
 const CARRIED: &str = " under macro_use, which carries a unit_test! the module defines over the modules declared below it";
+const INNER: &str = " holds an inner cfg, macro_use or path attribute at its top level, which this rule does not read and which can carry the tree's unit_test! over the modules declared below the tree";
 
 /// The problems of the `unit_test!` definitions outside the four trees, by what this rule
 /// reads. The source root's `mod.rs` holds exactly one definition, at the file's top level
 /// in the ordinary build, that hands its tests to `library_unit_test!`; no `mod` item of its
 /// top level stands under `macro_use`, which carries a module's macros out of it and over
-/// the modules declared below; and no item macro call stands below the definition, since
-/// its expansion is not read. An inner `macro_use` at the head of a tree's `mod.rs` carries
-/// that tree's definition the same way and stays unread here. No other `.rs` file outside
-/// the trees holds a definition, since a tree can mount such a file by a path. The rule
+/// the modules declared below; no item macro call stands below the definition, since
+/// its expansion is not read; and no tree's `mod.rs` holds, at its top level, an inner
+/// attribute that [`inner_gate`] counts, a `macro_use` among them, which carries the
+/// tree's definition out the same way. No other `.rs` file outside
+/// the trees holds a definition, since a tree can mount such a file by a path. An inner
+/// `macro_use` in such a file stays unread: it carries a definition only where a macro's
+/// expansion or a `path` to a tree's file puts one there. The rule
 /// does not ask what stands above the root's definition: a tree declared there decides by
 /// its own definition; any other module or test there, a module of `net` above that tree's
 /// own definition among them, has no `unit_test!` in scope, and the build fails at its
@@ -4431,6 +4435,12 @@ fn keepers_outside(top: &Path) -> Result<Vec<Text>, Error> {
             .any(|held| held.contains("macro_use"))
         {
             problems.push(text!(shown, " declares the module ", line.name, CARRIED));
+        }
+    }
+    for tree in CENSUSED {
+        let file = source.join(tree).join("mod.rs");
+        if stands(&file)? && gated_file(&file)? {
+            problems.push(text!(SOURCE, "/", tree, "/mod.rs", INNER));
         }
     }
     let mut files = Vec::new();

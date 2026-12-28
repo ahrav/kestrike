@@ -6151,6 +6151,19 @@ fn a_keeper_outside_the_four_trees_is_a_problem_by_name() {
     }
     fs::write(&root, format!("{right}pub mod net;\n")).expect("the file is written");
     assert_eq!(rule(&scratch, super::outside_keepers), [""; 0]);
+    // An inner `macro_use` at the head of a tree's `mod.rs` carries the tree's definition out.
+    let tree = net.join("mod.rs");
+    let unmarked = fs::read_to_string(&tree).expect("the file reads");
+    fs::write(&tree, format!("#![macro_use]\n{unmarked}")).expect("the file is written");
+    assert_eq!(
+        rule(&scratch, super::outside_keepers),
+        [
+            "crates/kestrike/src/net/mod.rs holds an inner cfg, macro_use or path attribute at \
+             its top level, which this rule does not read and which can carry the tree's \
+             unit_test! over the modules declared below the tree"
+        ]
+    );
+    fs::write(&tree, unmarked).expect("the file is written");
     let elsewhere = source.join("elsewhere");
     fs::create_dir(&elsewhere).expect("the directory is made");
     let keeper = format!("#[cfg(test)]\n{KEEPER}#[test]\nfn a_case() {{}}\n");
