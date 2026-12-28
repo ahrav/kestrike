@@ -74,6 +74,11 @@ fn a_run_with_no_member_equals_the_cell_s_five_phases_reading_for_reading() {
         assert_eq!(cell.cut.as_ref().map(|cut| cut.what.as_str()), ends);
         assert_eq!(mine.cell.cut, cell.cut);
         assert_eq!(mine.cell.samples.text(), cell.samples.text());
+        assert_eq!(mine.cell.samples.rooms(), cell.samples.rooms());
+        assert!(
+            !cell.samples.rooms().is_empty(),
+            "each phase begins behind its room"
+        );
         assert_eq!(mine.cell.opens, cell.opens);
         assert_eq!(mine.cell.peaks, cell.peaks);
         assert_eq!(mine.cell.drained, cell.drained);

@@ -12,7 +12,8 @@ use super::cell::owner::{
     warm_reads_peak, zero, zero_held,
 };
 use super::cell::phases::{
-    self, Busy, End, Journals, Plan, REFILL_OPENS, SERVE_OPENS, Step, Stretch, released, spent,
+    self, Busy, End, Journals, Plan, REFILL_OPENS, SERVE_OPENS, Step, Stretch, released, rows_most,
+    spent,
 };
 use super::cell::samples::{Samples, unwritten};
 use super::cell::sim::Sim;
@@ -320,6 +321,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         warm_s: Option<u64>,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
         rig.opening(warm_s.is_some());
+        if let Some((phase, _)) = commanded {
+            let rows = rows_most(phase, self.plan, self.tape.load().len());
+            self.samples.roomed(rows);
+        }
         let mut gate = Gate {
             clock: &mut self.clock,
             limit_us: self.plan.limit_us,
@@ -364,6 +369,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         tenure: Tenure<'s, 'a, R::Disk>,
         phase: &'static str,
     ) -> Result<(Tenure<'s, 'a, R::Disk>, u64), Cut> {
+        let rows = rows_most(phase, self.plan, self.tape.load().len());
+        self.samples.roomed(rows);
         let begun = self.now().and_then(|begin_us| {
             self.samples.begin(phase, begin_us, None)?;
             Ok(begin_us)

@@ -3520,6 +3520,104 @@ fn the_generator_spends_the_processor_time_of_its_pattern_s_compare_between_its_
     assert!(compared <= itself * 4, "{compared:?} {itself:?}");
 }
 
+/// The store of staged rows takes the rows of a phase inside the room that the runner gave ahead of it and grows for none of them. The row past the room grows the store inside the phase's span, and the phase stands with the count of its growths in what the record reads, also behind the shed that frees a whole run's rows and text: the record states it under `samples_grown`, and states no such member for a run whose phases stayed inside their rooms. A phase that no room was given counts none, since its store grows as it did before a runner gave rooms.
+#[test]
+fn a_row_past_the_room_given_ahead_of_a_phase_grows_the_store_and_the_record_names_the_phase() {
+    use super::ops::{Op, Outcome};
+    let header = Tape::parse(TAPE).unwrap().header().clone();
+    let row = |key: u64| super::timed::Sample {
+        intended_us: 10,
+        start_us: 10,
+        end_us: 10,
+        op: Op::Get,
+        key,
+        bytes: 4096,
+        outcome: Outcome::Hit,
+    };
+    let mut samples = Samples::bounded(FILE_LIMIT);
+    samples.header(&header, "made-run-1").unwrap();
+    samples.roomed(3);
+    samples.begin("steady", 10, None).unwrap();
+    let room = samples.staged_bytes();
+    assert_eq!(room, 3 * std::mem::size_of::<super::timed::Sample>());
+    for key in 0..3 {
+        samples.take(row(key)).unwrap();
+    }
+    assert_eq!(
+        (samples.staged_bytes(), samples.grown()),
+        (room, Vec::new())
+    );
+    samples.take(row(3)).unwrap();
+    assert!(samples.staged_bytes() > room);
+    assert_eq!(samples.grown(), [("steady", 1)], "the open phase's growth");
+    samples.end(11).unwrap();
+    samples.begin("saturation", 12, None).unwrap();
+    for key in 0..64 {
+        samples.take(row(key)).unwrap();
+    }
+    samples.end(13).unwrap();
+    assert_eq!(
+        samples.grown(),
+        [("steady", 1)],
+        "a phase with no room given counts none"
+    );
+    samples.roomed(64);
+    samples.begin("restart", 14, None).unwrap();
+    for key in 0..64 {
+        samples.take(row(key)).unwrap();
+    }
+    samples.end(15).unwrap();
+    assert_eq!(
+        samples.grown(),
+        [("steady", 1)],
+        "the restart stayed inside its room"
+    );
+
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let run = (&inputs, "made");
+    let judge = || Ok::<_, Unjudged>(Vec::new());
+    let stated = |ran: &Ran| {
+        let attached = Attached::scripted();
+        let ended = cell_ended(run, Ok(ran), released(), judge, provenance(), attached);
+        ended.record.get("samples_grown").cloned()
+    };
+    let whole = whole(&scratch);
+    assert_eq!(
+        stated(&whole),
+        None,
+        "each phase of the run stayed inside its room"
+    );
+    let plan = plan();
+    let load = Tape::parse(TAPE).unwrap().load().len();
+    let rooms = whole.samples.rooms();
+    let named: Vec<&str> = rooms.iter().map(|(phase, _)| *phase).collect();
+    assert_eq!(
+        named,
+        super::phases::PHASES,
+        "the runner gives each phase its room"
+    );
+    for &(phase, room) in rooms {
+        let most = super::phases::rows_most(phase, &plan, load);
+        assert!(
+            most > 0 && room as u64 >= most,
+            "{phase}: room for {room} of {most} rows"
+        );
+    }
+    let most = |phase: &str| super::phases::rows_most(phase, &plan, load);
+    let spans = [plan.rate * plan.steady_s, plan.rate * plan.restart_span_s];
+    assert_eq!([most("load"), most("refill")], [load as u64; 2]);
+    assert_eq!(
+        [most("steady"), most("restart")],
+        spans.map(|rows| 2 * rows)
+    );
+    assert_eq!(most("saturation"), plan.saturation_s * 524_288);
+    assert_eq!(most("fills-load"), 0, "a phase of fills writes no row");
+    let grew = super::measure::shed(Ran { samples, ..whole });
+    assert_eq!(grew.samples.staged_bytes(), 0);
+    assert_eq!(stated(&grew), Some(serde_json::json!({"steady": 1})));
+}
+
 #[test]
 fn a_span_states_the_compared_bytes_of_every_hit_of_its_phase_across_the_flushes_of_its_rows() {
     use super::ops::{Op, Outcome};

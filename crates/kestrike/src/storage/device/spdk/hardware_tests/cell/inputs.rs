@@ -669,6 +669,13 @@ KESTRIKE_CELL_CLOCK, KESTRIKE_CELL_JOURNAL, KESTRIKE_CELL_COMPARE and KESTRIKE_C
 them. The measure of io2 reads none of the last four: it keeps the journal closed, compares whole, draws each
 body ahead of its fill, runs five phases, attaches the cases' clock and keeps the harness's bounds where
 KESTRIKE_CELL_SHAPE is unset.
+Ahead of each phase the run gives the store of its samples room for the phase's rows: one fill of each of
+the tape's load rows for load and refill, a get and a fill for each row of the span of steady and of restart,
+and 524288 rows for each second of the saturation, which runs to a cutoff and has no count of the tape's. A
+phase whose rows pass its room grows the store inside its span, which copies every staged row on the owner's
+thread while the owner stands still. RECORD then states the phase with the count of its growths under
+samples_grown, and states no such member for a run whose phases stayed inside their rooms. The composed
+measure gives the same rooms.
 RECORD states under serving what the owner's serving authority did on a volume of shared reach, the kind ebs.
 The measure command's owner serves there under the soak's bounded tenancy: 2 registrants, 2 reservation commands,
 a deadline of 1000000 us for a Report and for a Register or an Acquire, a window of 10000000 us, a Report period

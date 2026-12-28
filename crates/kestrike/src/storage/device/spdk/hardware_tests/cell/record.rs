@@ -469,6 +469,14 @@ fn ended_with(
         ran.busy.iter().map(|(phase, _)| *phase).collect()
     });
     record["phases"] = json!(closed);
+    // A run states the member only where a phase grew the samples' store inside its span, behind the room it was given.
+    let grown = ran.map_or(Vec::new(), |ran| ran.samples.grown());
+    if !grown.is_empty() {
+        let grown: serde_json::Map<String, Value> = (grown.into_iter())
+            .map(|(phase, times)| (phase.to_owned(), json!(times)))
+            .collect();
+        record["samples_grown"] = json!(grown);
+    }
     Ended {
         exit,
         measures,
