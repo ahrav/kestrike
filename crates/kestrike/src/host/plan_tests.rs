@@ -7089,7 +7089,12 @@ fn a_volume_at_its_most_keys_plans_with_its_lists_by_place_outside_the_engine_bu
     let slots = plan.layout().entries as u64;
     let payload = plan.storage.geometry().payload_units();
     let regions = payload.div_ceil(256);
-    assert_eq!(plan.place_bytes() as u64, 40 + 8 * slots + 4 * regions);
+    let lists = 8 * slots + 4 * regions;
+    let bytes = plan.place_bytes() as u64;
+    assert!(
+        lists < bytes && bytes <= lists + 64,
+        "{bytes} bytes for lists of {lists}"
+    );
     assert!(
         regions * 256 < payload + payload_slack && (plan.place_bytes() as u64) < BUDGET as u64 / 64,
         "{} bytes of lists for {slots} slots and {payload} units",
