@@ -21,11 +21,14 @@
 //!
 //! HOST-RULES: [`Family::GenerationWait`] numbers a rule between two hosts. A displaced single-reach owner serves
 //! for at most the window ceiling of its build, and its successor on another host waits the generation wait of its
-//! own build before it serves (`failover::single_reach`). A build writes the version of its ceiling and wait, and
+//! own build before it serves (`failover::single_reach`). A version names a ceiling that stays as declared. A build
+//! writes the version whose declared ceiling bounds its own window ceiling, and
 //! reads each version whose ceiling its wait outlasts. Both sides of this rule are hosts, so [`compatible`]
 //! compares the family between two host builds in both directions. One side of each rule of LOOP-RULES is the
-//! zone's loop, so the deploy gate compares those families with its own build. The wait version rises when the
-//! window ceiling rises or the generation wait falls.
+//! zone's loop, so the deploy gate compares those families with its own build. A window ceiling above the version's
+//! declared ceiling takes a new version, and a lower window ceiling keeps its version. A generation wait that no
+//! longer outlasts a version's ceiling leaves that version out of the reads, and for the build's own version that
+//! takes a new version at a lower ceiling.
 
 use crate::failover::rollout::grade;
 use crate::failover::{
