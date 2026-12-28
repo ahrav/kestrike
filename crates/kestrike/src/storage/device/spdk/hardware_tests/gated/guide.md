@@ -1791,6 +1791,13 @@ refill, and one; it must stay at or under the capture's 4,096 slots, which leave
 the refills are spent the reads go on and the writes end, and the table no longer reads full. A tenure that
 stands behind an earlier start of its cycle sizes for the load and runs none.
 
+The load re-sends acknowledged rows for two reasons. The owner's channel serves one act at a time, so no command
+can hold 160 acts open, and the takeover's check reads the ledger as the pattern's order with one cut act, so
+rows in the order of 160 acknowledgments would not be judged by it. A refill of an acknowledged row is still an
+act the device can spoil: it can leave a torn new copy, a record published over it, or a lost old copy. Each of
+those reads at the next owner as a hit with the row's bytes or as no hit, and no check excuses a key for a
+refill that stood open on it.
+
 **The kill.** A cycle is the crash exercise's cycle at a point: `prepare`, `start`, `fill`, `kill`, the host's
 restart on a host with no IOMMU, `start`, `reuse`, `check` and `stop`, with `KESTRIKE_CELL_POINT=segment-write`
 and the three words on both starts and on `fill`. The hold of such a cycle waits for the count. It takes the
@@ -1835,13 +1842,21 @@ either. Behind those the rules of a point's cycle hold as they stand, and the re
 the trip record's member. The second start runs no load, so `reuse` and the check read and refill one key at
 a time, as in every cycle.
 
-**The takeover.** The steps are those of "The takeover's cases", with the three words on the former's `start`,
-on `mark` and on the successor's `successor_start`, and no point. The former's `fill` is the cell's own and
-returns behind the pattern's last acknowledgment, where the load begins; the caller asks for the detach as
-that `fill` returns. The detach is the provider's and comes at no turn the owner chooses, so the owner states
-its table as its turns read it, in `cell-table.<ordinal>` of the state directory: a first line of the tenure
-(`run`, `cycle`, `ordinal`, `session`), the count (`reads`, `writes`, `depth`) and `period_us`, and then one
-line for each 10,000 us of the turn clock in which the load ran:
+An owner that is killed with many writes open can meet a volume that is not ready at once: the next `start` may
+be refused by the device. The cell then asks for `start` again. The check judges the cycle's last start, and a
+judged open that reads refused is no result, with the open's word and code under `no_result`: a start the device
+refused is so kept apart from a failure of the cache, which is a `RESULT` whose `ok` reads false.
+
+**The takeover.** The steps are those of "The takeover's cases", with the three words on the former's `start`
+and `fill`, on `mark` and on the successor's `successor_start`, and no point. The former's `fill` is the crash
+exercise's, `storage::device::spdk::hardware_tests::gated::crash::fill`: it sends the pattern, waits until the
+owner's record counts each act as owed, and then reads the owner's table record until a window states the
+count. It prints that line as `FULL` and exits 0, and the caller asks for the detach at that line; where no
+window reaches the count inside `KESTRIKE_CELL_LIMIT_S` it exits 1. The detach is the provider's and comes at
+no turn the owner chooses, so the owner states its table as its turns read it, in `cell-table.<ordinal>` of the
+state directory: a first line of the tenure (`run`, `cycle`, `ordinal`, `session`), the count (`reads`,
+`writes`, `depth`) and `period_us`, and then one line for each 10,000 us of the turn clock in which the load
+ran, 2,000 lines at the most:
 
 | Member | Value |
 | --- | --- |
@@ -1870,21 +1885,24 @@ so the check excuses no key for a cut act and owes a hit of every key whose last
 refill at the detach left the old copy or the new one of the same key, version and bytes, and is no ground to
 excuse a miss.
 
-A takeover reads full only where the device leaves while the refills last. At a full table the payload
-writes complete at about a fifth of the volume's rate, so 3,815 refills last about 1.2 s on a volume of 16,000
-commands a second and about 6 s at 3,000; whether a detach lands inside that on a given volume is not
-established. A run where it does not is void and is run again. The `high` of a window is the peak of its
-turns: a closing window shows that the table reached the count inside the 20,000 us ahead of the end, and
-`low` and `last` show how far under it the other turns stood.
+A takeover reads full only where the device leaves while the refills last. At a full table the payload writes
+complete at about a fifth of the volume's commands, so 3,815 refills last about 5 s on a volume of 4,000
+commands a second and about 1.2 s at 16,000. A takeover's cycle therefore takes a volume of 4,000 operations and
+1,048,576,000 bytes a second, whose table is still 192 slots. A run whose device left behind the last refill is
+void and is run again. The `high` of a window is the peak of its turns: a closing window shows that the table
+reached the count inside the 20,000 us ahead of the end, and `low` and `last` show how far under it the other
+turns stood. An owner whose turns stand still behind a stalled volume closes its record late, past the age, and
+that cycle is void as well.
 
-**One run of each on `ebs`.** Both take `KESTRIKE_CELL_KEYS=64`, `KESTRIKE_CELL_VOLUME_IOPS` and
-`KESTRIKE_CELL_VOLUME_BYTES_PER_SEC` as the volume was created, and the cell's own words. For the kill:
-`KESTRIKE_CELL_POINT=segment-write KESTRIKE_CELL_LOAD_FILLS=512` on both starts and on `fill`; `fill` until its
-`INSTANT` line, then `kill`, the restart where the host has no IOMMU, `start`, `reuse`, `check`, `stop`. The run
-is one at a full table where `check` exits 0 and the `point.table` of its report states `reads` and `writes`
-that sum to the count. For the takeover: `KESTRIKE_CELL_LOAD_FILLS=3815` on the former's `start`, on `mark` and
-on `successor_start`; the detach is asked as the former's `fill` returns; `mark` must print `TABLE`, and the
-first `check` on the successor's host must exit 0.
+**One run of each on `ebs`.** Both take `KESTRIKE_CELL_KEYS=64`, the two words of the rate as the volume was
+created, and the cell's own words. For the kill: `KESTRIKE_CELL_POINT=segment-write
+KESTRIKE_CELL_LOAD_FILLS=512` on both starts and on `fill`; `fill` until its `INSTANT` line, then `kill`, the
+restart where the host has no IOMMU, `start`, and `start` again where the device refused it, `reuse`, `check`,
+`stop`. The run is one at a full table where `check` exits 0 and the `point.table` of its report states `reads`
+and `writes` that sum to the count. For the takeover, on a volume of 4,000 operations a second:
+`KESTRIKE_CELL_VOLUME_IOPS=4000 KESTRIKE_CELL_VOLUME_BYTES_PER_SEC=1048576000 KESTRIKE_CELL_LOAD_FILLS=3815` on
+the former's `start` and `fill`, on `mark` and on `successor_start`; the detach is asked at the `FULL` line of
+the former's `fill`; `mark` must print `TABLE`, and the first `check` on the successor's host must exit 0.
 
 ## The cases on a disk that one host reaches
 

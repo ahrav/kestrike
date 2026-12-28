@@ -15,6 +15,8 @@
 //! - WINDOW: a line states, of the turns since the line before it, the lowest and the highest count of
 //!   pending read commands and payload writes together, and the last turn's commands by kind with the free
 //!   slots.
+//! - BOUNDED: the record takes at most [`LINES`] sample lines and one closing line, so its text stays inside
+//!   what its readers take.
 //! - FULL-OR-VOID: [`judged`] returns `Ok` only for a record of the judged start whose closing line states no
 //!   requested stop, a window that reached the count of the record's head, and an end at most [`AGE_US`]
 //!   behind the window's last turn. Every other record is void: its reason opens with [`VOID`].
@@ -40,6 +42,9 @@ pub(crate) const PERIOD_US: u64 = 10_000;
 /// The most microseconds of the turn clock between the closing window's last turn and the tenure's end that
 /// [`judged`] admits: two periods.
 pub(crate) const AGE_US: u64 = 2 * PERIOD_US;
+/// The most sample lines a record takes ahead of its closing line: 20 s of a load. A window that falls due
+/// behind them is dropped, and the closing line still states the last one.
+pub(crate) const LINES: u32 = 2_000;
 
 /// The record's first line: the tenure, and the count its table reads full at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +150,8 @@ pub(super) struct Sampler {
     head: Head,
     journal: Option<Box<dyn Journal>>,
     window: Option<Sample>,
+    /// The sample lines appended (BOUNDED).
+    lines: u32,
     /// Whether the record takes no further line: its closing line stands, or a line did not append.
     done: bool,
 }
@@ -171,6 +178,7 @@ impl Sampler {
             },
             journal: None,
             window: None,
+            lines: 0,
             done: false,
         }
     }
@@ -220,7 +228,10 @@ impl Sampler {
             },
         };
         if window.to_us.saturating_sub(window.from_us) >= PERIOD_US {
-            self.append(&window, create);
+            if self.lines < LINES {
+                self.lines += 1;
+                self.append(&window, create);
+            }
             return;
         }
         self.window = Some(window);
@@ -248,6 +259,37 @@ impl Sampler {
             Ok(Err(_)) | Err(_) => self.done = true,
         }
     }
+}
+
+/// `reached` is the first sample line of the record of the start `ordinal` in `dir` whose window reached
+/// `count` pending read commands and payload writes, as its text, or `None` where no such line stands yet: no
+/// record, a record of a head alone, and lines that all stand under the count.
+///
+/// # Errors
+///
+/// The reason, for a record that does not read, a line that is no sample, and a closing line with no such
+/// window ahead of it: the tenure ended, and no later line comes.
+pub(crate) fn reached(dir: &Path, ordinal: u64, count: u64) -> Result<Option<String>, String> {
+    let name = record_name(KIND, ordinal);
+    let text = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let text = text.unwrap_or_default();
+    for line in text.split_inclusive('\n').skip(1) {
+        // A line whose line feed is not written yet is read at the next look.
+        let Some(whole) = line.strip_suffix('\n') else {
+            break;
+        };
+        let sample: Sample = serde_json::from_str(whole)
+            .map_err(|_| format!("{name} holds a line that is no sample"))?;
+        if sample.high >= count {
+            return Ok(Some(whole.to_owned()));
+        }
+        if sample.closing.is_some() {
+            return Err(format!(
+                "{name} is closed: the tenure ended ahead of a window that reached {count}"
+            ));
+        }
+    }
+    Ok(None)
 }
 
 /// What [`judged`] read of a record that shows a full table: the head, and the closing line.

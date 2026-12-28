@@ -58,7 +58,17 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
         acts: counted(&cycle.acts).fills + counted(&cycle.acts).invalidations,
     });
     if load.is_some() {
-        slowed(devices);
+        // Under a hold the devices are let go at 100 held commands, and the wrapper's stall fills the table
+        // from there. With no hold nothing else keeps a command pending, so the devices hold each one.
+        let pointed = (cycle.loaded.as_ref()).is_some_and(|loaded| loaded.given.instant.is_some());
+        let wide = sizing::Wide {
+            shape: &shape,
+            width,
+            ruled,
+        };
+        let payload = sizing::sized(&wide, cycle.sized_for(), &BOUNDS).unwrap();
+        let release_at = if pointed { 100 } else { usize::MAX };
+        slowed(devices, payload.layout.units, release_at);
     }
     let served = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
@@ -96,9 +106,10 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
 /// `slowed` makes the simulated devices of a loaded tenure slow enough for its load to pile up. The pattern's
 /// one act at a time leaves a device a payload write and a delta block at the most, so a service that finds 3
 /// commands with a device finds the load. From that service on each service holds every command the device
-/// has ready, so none completes. At 100 held commands the devices are let go for good, and from there the
-/// wrapper's own stall fills the table. The hook runs behind the one that stands, the kill's.
-fn slowed(devices: &Devices) {
+/// has ready that starts at or past `payload`, the first unit of the payload: the load's reads and writes
+/// complete no more, and the delta blocks still do. At `release_at` held commands the devices are let go for
+/// good. The hook runs behind the one that stands, the kill's.
+fn slowed(devices: &Devices, payload: u64, release_at: usize) {
     let devices = Rc::clone(devices);
     let (mut slow, mut released) = (false, false);
     let mut standing = SERVICING.with(|hook| hook.borrow_mut().take());
@@ -111,10 +122,19 @@ fn slowed(devices: &Devices) {
             if released || !slow {
                 continue;
             }
-            for token in device.ready(Stage::Execute) {
-                device.hold(token);
+            let stage = Stage::Execute;
+            for (token, command) in device
+                .ready(stage)
+                .into_iter()
+                .zip(device.candidates(stage))
+            {
+                let word = command.0;
+                let start = u64::from_be_bytes([0, 0, 0, 0, 0, word[13], word[14], word[15]]);
+                if start >= payload {
+                    device.hold(token);
+                }
             }
-            if device.held().len() >= 100 {
+            if device.held().len() >= release_at {
                 for held in device.held() {
                     device.release(held.token);
                 }
@@ -1313,4 +1333,71 @@ fn a_loaded_cycle_s_hold_is_void_without_a_table_at_the_rule_s_count() {
         let why = filled(Some(&loaded), waited, stated.as_ref()).unwrap_err();
         assert!(why.starts_with("void: "), "{row}: {why}");
     }
+}
+
+/// A fill with a load and no instant prints `FULL` once the table reads full. The cycle fills 48 keys, and its
+/// owner then keeps the rule's 128 reads and 32 refills open over a device that completes none of them. The
+/// fill sends the pattern, waits until the owner's record counts each act as owed, and then reads the owner's
+/// table record until a window states 160 pending read commands and payload writes: it prints that line as
+/// `FULL` and ends with 0. The record's head states the count, and the line is no closing line: the tenure
+/// still serves.
+#[test]
+fn a_fill_with_a_load_and_no_instant_prints_full_at_the_window_that_reached_the_count() {
+    let words = Given {
+        instant: None,
+        ..loaded_words(96)
+    };
+    let cycle = Cycle::loaded(48, words);
+    let (shape, width, ruled) = cycle.tenured();
+    let wide = sizing::Wide {
+        shape: &shape,
+        width,
+        ruled,
+    };
+    let arena = sizing::arena(&wide, TestPlatform::heap(4096)).unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    cycle.started(1, &words);
+    let (flags, devices) = (flags(), Devices::default());
+    let exercise = &cycle.exercise;
+    // The fill's settlement asks the owner's watch for its record.
+    let of = (1, exercise.keys);
+    let watch = Watch::of(cycle.dir(), cycle.base(), of, None, Box::new(|| {})).unwrap();
+    let _watching = watching(watch);
+    let tenure = (1, TIME_CEILING_NS, &devices);
+    let (_, (exit, out)) = served(
+        &cycle,
+        (&mut rig, &mut Doubled::new()),
+        tenure,
+        &flags,
+        |kill| {
+            let mut out = Vec::new();
+            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+            let exit = filling(
+                exercise,
+                own_euid(),
+                &words,
+                commands::remote,
+                timing,
+                &mut out,
+            );
+            kill.store(true, Ordering::Release);
+            (exit, String::from_utf8(out).unwrap())
+        },
+    );
+    assert_eq!(exit, 0, "{out}");
+    let full = tagged(&out, "FULL").unwrap_or_else(|| panic!("no FULL: {out}"));
+    assert_eq!(full["high"], json!(160), "{full}");
+    assert_eq!(
+        (&full["last"]["reads"], &full["last"]["writes"]),
+        (&json!(128), &json!(32)),
+        "{full}"
+    );
+    assert!(full.get("closing").is_none(), "{full}");
+    let name = record_name(super::super::table::KIND, 1);
+    let record = state::read(cycle.dir(), &name)
+        .unwrap()
+        .expect("the table record");
+    let head: Value = serde_json::from_str(record.lines().next().unwrap()).unwrap();
+    let count = ["reads", "writes", "depth"].map(|member| head[member].as_u64());
+    assert_eq!(count, [Some(128), Some(32), Some(192)], "{head}");
 }

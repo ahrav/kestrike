@@ -301,3 +301,46 @@ fn a_loaded_tenure_states_its_table_answers_its_channel_and_closes_its_record_at
     let void = judged(&dir, (&base, 1), (128, 32)).unwrap_err();
     assert!(void.contains("a requested stop"), "{void}");
 }
+
+/// The record takes 2,000 sample lines and no more: a load that runs on leaves the windows behind them out,
+/// and the closing line still states the last window, so the record's text stays inside the 1 MiB its readers
+/// take. `reached` returns the first line whose window reached the count, and refuses a record that closed
+/// with no such line.
+#[test]
+fn the_record_stops_at_its_line_bound_keeps_its_closing_line_and_names_the_first_full_window() {
+    use super::table::{LINES, reached};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.as_path(), based(&setup.state));
+    let mut sampler = sampler(dir, &base);
+    assert_eq!(reached(dir, 1, 160), Ok(None), "no record");
+    // Each pair of turns one period apart is one window; the third window is the first that reaches 160.
+    let windows = u64::from(LINES) + 50;
+    for window in 0..windows {
+        let held = if window < 2 { (128, 31) } else { (128, 32) };
+        let at = window * 2 * PERIOD_US;
+        sampler.turn(&turn(at, held), &filed);
+        sampler.turn(&turn(at + PERIOD_US, held), &filed);
+    }
+    let first = reached(dir, 1, 160)
+        .unwrap()
+        .expect("a window at the count");
+    let first: Sample = serde_json::from_str(&first).unwrap();
+    assert_eq!((first.from_us, first.high), (4 * PERIOD_US, 160));
+    assert_eq!(reached(dir, 1, 161), Ok(None));
+    assert_eq!(
+        lines(dir).len(),
+        1 + LINES as usize,
+        "the head and the bounded lines"
+    );
+    let end = windows * 2 * PERIOD_US;
+    sampler.turn(&turn(end, (128, 32)), &filed);
+    sampler.turn(&ending(end + 100, false), &filed);
+    let stated = lines(dir);
+    assert_eq!(stated.len(), 2 + LINES as usize);
+    let text = std::fs::read(dir.join(record_name(KIND, 1))).unwrap();
+    assert!(text.len() < 1 << 20, "{} bytes", text.len());
+    let shown = judged(dir, (&base, 1), (128, 32)).unwrap();
+    assert_eq!((shown.closing.from_us, shown.age_us()), (end, 100));
+    assert!(reached(dir, 1, 160).unwrap().is_some());
+    assert!(reached(dir, 1, 161).unwrap_err().contains("is closed"));
+}

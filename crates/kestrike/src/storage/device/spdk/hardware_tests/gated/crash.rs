@@ -536,6 +536,40 @@ pub(super) fn settled(
     }
 }
 
+/// `full` waits until the table record of the start `at` names states a window in which the pending read
+/// commands and payload writes reached the count of the rule's result under `given`'s rate, and prints that
+/// line as `FULL`. A caller that detaches the volume asks for the detach at that line. It looks once in
+/// [`WATCH`], by its `pause`, inside the command's limit.
+///
+/// # Errors
+///
+/// The rule's refusal of the rate, the record's refusal ([`super::table::reached`]), a clock that cannot be
+/// read, a limit that passes with no such window, and a line that does not print.
+fn full(
+    at: At<'_>,
+    given: &Given,
+    (clock, pause): Timing<'_>,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let (dir, base, last) = at;
+    let ruled = super::sizing::ruling(given)?;
+    let count = ruled.map_or(0, |ruled| u64::from(ruled.full()));
+    let limit_us = window(clock, base.limit_s)?;
+    loop {
+        if let Some(line) = super::table::reached(dir, last, count)? {
+            return tagged(out, "FULL", &line)
+                .map_err(|error| format!("standard output: {:?}", error.kind()));
+        }
+        if !inside(clock(), limit_us) {
+            return Err(format!(
+                "the command table reached no {count} pending read commands and payload writes inside \
+                 the limit"
+            ));
+        }
+        pause(WATCH);
+    }
+}
+
 pub(crate) fn fill_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     let read = stated_as(var, caller).and_then(|exercise| Ok((exercise, Given::read(var)?)));
@@ -763,9 +797,12 @@ pub(super) fn filling_with<C: Call>(
             claim,
         })
     };
+    // The watcher of an instant takes the fill's output; a fill with no instant keeps it for its own line.
+    let mut out = Some(out);
     let (standing, behind, relayed) = std::thread::scope(|threads| {
         let ended = Ended(done);
-        let watcher = (given.instant).map(|instant| {
+        let watched_by = (given.instant).and_then(|instant| Some((instant, out.take()?)));
+        let watcher = watched_by.map(|(instant, out)| {
             let (asks, ends) = ((asking, sent), (done, flushed));
             Box::new(move || {
                 let relayed = watched(at, (instant, session), asks, ends, out);
@@ -784,10 +821,18 @@ pub(super) fn filling_with<C: Call>(
         };
         let standing = commands::filled(exercise, noting);
         let behind = match (standing, given.instant) {
-            (0, None) => noted.session().and_then(|session| {
-                let counted = (noted.acked.get(), session);
-                settled(at, counted, (&mut *clock, &mut *pause))
-            }),
+            (0, None) => noted
+                .session()
+                .and_then(|session| {
+                    let counted = (noted.acked.get(), session);
+                    settled(at, counted, (&mut *clock, &mut *pause))
+                })
+                .and_then(|()| match out.as_deref_mut() {
+                    Some(out) if given.load != 0 => {
+                        full(at, given, (&mut *clock, &mut *pause), out)
+                    }
+                    _ => Ok(()),
+                }),
             (0, Some(Instant::Streaming)) if asking.load(Ordering::Acquire) == 0 => {
                 Err("the fill published no ask for the owner's record".to_owned())
             }
