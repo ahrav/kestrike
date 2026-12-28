@@ -514,6 +514,8 @@ pub struct ServeReport {
     pub completed: u64,
     /// GETs that a later GET or PUT BEGIN on their wire slot ended.
     pub superseded: u64,
+    /// Counts superseded GETs that sent all fragments of a nonempty manifest.
+    pub superseded_whole: u64,
     /// ERROR frames of admitted requests the send call reported consumed. Reply-ring ERRORs count in
     /// [`errors_by_status`](Self::errors_by_status) alone.
     pub errors: u64,
@@ -1885,7 +1887,11 @@ impl ServeCore {
             return false;
         };
         let (epoch, request, key) = (serve.epoch, serve.request, serve.fingerprint.key);
+        let whole = serve
+            .manifest
+            .is_some_and(|manifest| manifest.count() > 0 && serve.next == manifest.count());
         self.report.superseded += u64::from(!serve.ended);
+        self.report.superseded_whole += u64::from(!serve.ended && whole);
         // `requests.supersede` releases the binding, so `end_silently` preserves the slot's row for the next admission.
         self.end_silently(requests, id, Terminal::Error(Status::Cancelled), now_us);
         self.clear_replies(peer, epoch, request, &key);

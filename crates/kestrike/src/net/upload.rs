@@ -253,7 +253,6 @@ impl Upload {
             serial: self.serial,
             status: Status::Cancelled,
             operation: Operation::Put,
-            receipt: None,
         }
     }
 

@@ -74,6 +74,20 @@ impl<C: Retaining> Core<C> {
         self.serve.get(&mut self.requests, session, header, now_us)
     }
 
+    /// `take_get` must preserve the owner's GET processing order.
+    pub(super) fn take_get(
+        &mut self,
+        session: Admitted,
+        header: &Header,
+        now_us: u64,
+    ) -> GetOutcome {
+        let wire = RequestId::from_wire(header.request);
+        self.serve
+            .supersede(&mut self.requests, session.peer, wire, now_us);
+        self.serve.release_drained(&mut self.requests, |_| true);
+        self.serve.get(&mut self.requests, session, header, now_us)
+    }
+
     pub(super) fn read_started(&mut self, id: RequestId) {
         self.serve.read_started(&mut self.requests, id);
     }
@@ -4770,4 +4784,45 @@ fn late_frames_and_read_events_of_a_cancelled_request_change_nothing_of_its_succ
     );
     assert_eq!(core.release_drained(|id| id == old), 1);
     assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, Some(next));
+}
+
+#[test]
+fn a_superseded_get_counts_as_whole_only_with_every_fragment_sent() {
+    let mut core = core();
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    for (slot, grant) in [(0, 2), (1, 1)] {
+        let id = started(&mut core, &get(slot, 0, grant), 2);
+        core.chunk(id, manifest, 0..2 * 8192, payload(2 * 8192).into(), &[], 0);
+    }
+    assert_eq!(
+        kinds(&poll(&mut core, 0)),
+        [(Kind::Data, 0), (Kind::Data, 1), (Kind::Data, 0)],
+        "premise: slot 0 sent both fragments and slot 1 the one its grant admits"
+    );
+    let counts = |core: &Core<Chunk>| {
+        let report = core.report();
+        (report.superseded, report.superseded_whole, report.completed)
+    };
+    assert!(matches!(
+        core.take_get(session(2), &get(0, 1, 2), 0),
+        GetOutcome::Read { .. }
+    ));
+    assert_eq!(
+        counts(&core),
+        (1, 1, 0),
+        "every fragment of slot 0 was sent"
+    );
+    assert!(matches!(
+        core.take_get(session(2), &get(1, 1, 2), 0),
+        GetOutcome::Read { .. }
+    ));
+    assert_eq!(
+        counts(&core),
+        (2, 1, 0),
+        "slot 1's GET had a fragment unsent"
+    );
 }
