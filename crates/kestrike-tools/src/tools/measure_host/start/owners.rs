@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use super::gate::{Act, Gate, Heard};
 use crate::environ::{self, Environ};
-use crate::measure::sha256;
+use crate::measure::{input, sha256};
 use crate::process::{self, Interrupt, Overlong};
 use crate::text::escaped;
 
@@ -182,10 +182,11 @@ fn local(kind: &str, serial: &str) -> [Option<String>; 2] {
 
 fn first_line(path: &Path) -> Option<String> {
     let mut held = Vec::new();
-    let read = File::open(path).and_then(|file| file.take(SAID_MAX_BYTES).read_to_end(&mut held));
+    let file = input::open_regular(path).ok()?;
+    file.take(SAID_MAX_BYTES).read_to_end(&mut held).ok()?;
     let text = String::from_utf8_lossy(&held);
-    let line = text.lines().find(|line| !line.trim().is_empty())?;
-    read.is_ok().then(|| escaped(line))
+    let mut lines = text.lines().filter(|line| !line.trim().is_empty());
+    lines.next().map(escaped)
 }
 
 fn private(path: &Path) -> io::Result<File> {
@@ -304,10 +305,8 @@ impl Asked {
         std::thread::Builder::new().spawn(writes)?;
         let (program, environ) = (&self.program, &self.environ);
         let child = process::spawned_hooked(program, environ, Overlong::Refused, &mut set)?;
-        Ok(Started {
-            child,
-            go: Some(go_words),
-        })
+        let go = Some(go_words);
+        Ok(Started { child, go })
     }
 
     fn ended(&self, at: usize, owner: Option<&mut Started>, left: io::Result<Duration>) -> Ended {
