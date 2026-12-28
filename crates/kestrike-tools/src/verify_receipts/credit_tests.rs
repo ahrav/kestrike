@@ -101,6 +101,7 @@ impl World {
             ("evidence/peak-rss.txt", PEAK),
             ("evidence/extra.txt", "kept"),
             ("evidence/exit.txt", "0\n"),
+            ("evidence/commit.txt", &format!("{REVISION}\n")),
         ] {
             let path = top.0.join(file);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -308,6 +309,59 @@ fn campaigns(world: &World, edits: Edits<'_>) -> Refusals {
         .expect("credit judges the receipt");
     assert_eq!(records, ["alpha", "negative"]);
     refusals
+}
+
+#[test]
+fn a_run_is_credited_only_at_the_commit_that_its_lane_recorded() {
+    let unheld = "the lane run is held to no commit it ran on: its";
+    let absent = format!(
+        "{unheld} evidence holds no commit.txt, which the lane writes ahead of its first build in a checkout at one commit"
+    );
+    let ran = "89abcdef0123456789abcdef0123456789abcdef";
+    let moved =
+        format!("{unheld} commit.txt holds \"{ran}\\n\", and the judged commit is {REVISION}");
+    for (job, module, cfg) in [
+        ("campaigns", None, r#""qualified""#),
+        ("asan", None, r#""asan""#),
+        ("miri", None, r#""miri""#),
+        ("verus", None, "null"),
+        ("genmc", Some("pr"), "null"),
+        ("tag-compare-aarch64", None, "null"),
+        ("quint", None, "null"),
+    ] {
+        let world = World::new("credit-recorded-commit");
+        let record = world.evidence().join("commit.txt");
+        let quoted = module.map_or("null".to_owned(), |module: &str| format!("\"{module}\""));
+        let results = format!("\"{}\"", python::hexdigest(b"kept"));
+        fs::write(world.evidence().join("results.json"), "kept").unwrap();
+        let bound = [("inputs:results.json", results.as_str())];
+        let receipt = planted(honest(job, &quoted, cfg), &bound);
+        let refused = || {
+            let read = judge(&world, (job, module), &receipt, None, &Cell::new(0));
+            let (_, refusals) = read.expect("credit judges the receipt");
+            refusals
+        };
+        let standing = refused();
+        let behind = |why: &str| match job {
+            "quint" => standing.clone(),
+            _ => [one("unbound-revision", why), standing.clone()].concat(),
+        };
+        let unbound = |refusals: &Refusals| {
+            refusals
+                .iter()
+                .filter(|(code, ..)| code == "unbound-revision")
+                .count()
+        };
+        assert_eq!(unbound(&standing), 0, "{job}: {standing:?}");
+        let sorted = |mut refusals: Refusals| {
+            refusals.sort();
+            refusals
+        };
+        fs::write(&record, format!("{ran}\n")).unwrap();
+        assert_eq!(sorted(refused()), sorted(behind(&moved)), "{job}");
+        fs::remove_file(&record).unwrap();
+        assert_eq!(sorted(refused()), sorted(behind(&absent)), "{job}");
+    }
 }
 
 #[test]

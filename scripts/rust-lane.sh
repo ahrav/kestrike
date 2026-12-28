@@ -637,7 +637,10 @@ case ${1:-} in
       || EARLIER=("$RECORD" receipt.json selection.json
         {commit,exit,failure,run,pins,list,ignored,loom-env,contract,unheld,peak-rss}.txt)
     ;;
-  barriers | tag-compare-x86-64 | tag-compare-aarch64) EARLIER=(report.json receipt.json failure.txt) ;;
+  barriers | tag-compare-x86-64 | tag-compare-aarch64)
+    EARLIER=(report.json receipt.json failure.txt end.txt)
+    [ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || EARLIER+=(summary.md)
+    ;;
   *) [ -z "$RECORD" ] || EARLIER=("$RECORD" failure.txt) ;;
 esac
 if [ "${#EARLIER[@]}" -gt 0 ]; then
@@ -707,6 +710,8 @@ commit_record() {
   local top=${LAUNCHER%/scripts/tool.sh} found changed why=
   local -x GIT_NO_REPLACE_OBJECTS=1
   LANE_COMMIT=
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/commit.txt") \
+    || fail "the lane could not unlink commit.txt in the evidence, the commit of an earlier run"
   if ! found=$(deadline 60s git -C "$top" rev-parse --show-toplevel 2> /dev/null); then
     why="Git reads no repository at the lane's start"
   elif [ ! "$found" -ef "$top" ]; then
@@ -720,7 +725,7 @@ commit_record() {
     why=$changed
   fi
   if [ -n "$why" ]; then
-    echo "the lane writes no commit.txt, so verify-receipts row judges no stored run of this evidence: $why" >&2
+    echo "the lane writes no commit.txt, so verify-receipts credits no run of this evidence: $why" >&2
     return
   fi
   LANE_COMMIT=$found
@@ -945,6 +950,7 @@ native_identity() {
 
 preflight() {
   local listed modules
+  commit_record
   pins
   native_identity
   modules=$(bash scripts/tool.sh lane-read loom-modules)
@@ -1567,6 +1573,7 @@ workspace() {
 # runs on the same host.
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
+  commit_record
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
@@ -1657,6 +1664,7 @@ asan() {
     "$EVIDENCE"/{replay.txt,run.txt,report.json,build.txt,build-net.txt,build-failover.txt,build-storage.txt} \
     "$EVIDENCE"/{build-cell.txt,pkg-config.txt,measure.txt,native.txt,native-lineage.txt} \
     "$EVIDENCE"/{native-archives.txt,native-configure.txt,native-archive-rows.txt}
+  commit_record
   machine=$(uname -m)
   [[ $machine == x86_64 || $machine == aarch64 ]] || fail "the ASan lane needs a native x86-64 or aarch64 host, not $machine"
   target=$machine-unknown-linux-gnu
@@ -1776,6 +1784,7 @@ tsan() {
   run_reports=$EVIDENCE/tsan-run control_reports=$EVIDENCE/tsan-control
   rm -rf --one-file-system --preserve-root=all -- "$run_reports" "$control_reports"
   rm -f -- "$EVIDENCE"/{pins,pkg-config,replay,build,build-cell,list,run,exit,control,controls,failure}.txt
+  commit_record
   summary "- this step credits no obligation record; a clean run judges only the schedules that ran and is no evidence about reordering on a weakly ordered CPU"
   # The runtime splits TSAN_OPTIONS at whitespace, commas and colons and expands % patterns in log_path.
   case $EVIDENCE in *[[:space:],:%]*) fail "the evidence path $EVIDENCE holds a character TSAN_OPTIONS cannot carry in log_path" ;; esac
@@ -1888,6 +1897,7 @@ LITMUS_RUN_MINUTES=5
 # production strength and a positive count from the weakened twin.
 litmus() {
   local entry name ids=() line lines code
+  commit_record
   summary "- this step credits no obligation record; zero forbidden outcomes is a finite sample for one build on one CPU"
   [ "$(uname -m)" = aarch64 ] || fail "the litmus loops need a native AArch64 host, not $(uname -m)"
   local profile=(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only)
@@ -2044,6 +2054,7 @@ qemu() {
     || fail "the old guest output is a mount point: $EVIDENCE/guest"
   (trap - ERR; set +h; command -p rm -rf --one-file-system --preserve-root=all -- "$EVIDENCE/guest") \
     || fail "the old guest output holds an entry the lane could not remove: $EVIDENCE/guest"
+  commit_record
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"
   reference=$QEMU_REFERENCE/artifact-reference.json
   cat -- "$GUEST_ARTIFACT" > "$reference" || fail "copying the artifact reference $GUEST_ARTIFACT failed"
@@ -2204,6 +2215,7 @@ declared() {
 
 miri() {
   local ids
+  commit_record
   interpreter "$CORPUS_FLAGS"
   mapfile -t ids < <(declared miri tests)
   RUN=(cargo "+$NIGHTLY" miri test --locked -p kestrike --lib -- --exact "${ids[@]}" --test-threads=1)
@@ -2272,6 +2284,7 @@ miri_controls() {
 # run reported failing before the lane fails.
 miri_sweep() {
   local ids seeds flags seed
+  commit_record
   seeds=$(bash scripts/tool.sh json-field scripts/test-inventory.json miri_sweep seeds)
   flags="-Zmiri-many-seeds=0..$seeds $PROVENANCE_FLAG -Zthreads=1"
   interpreter "$flags"
@@ -2310,6 +2323,7 @@ herdtools() {
 rc11() {
   local herd set held log test name code options argv work cleared root=$PWD
   local -a chosen
+  commit_record
   herdtools
   herd=$(command -v herd7) || fail "herd7 is not installed"
   unset HERDLIB
@@ -2475,6 +2489,7 @@ kani() {
     "$EVIDENCE"/kani-run.json{,.tmp} "$EVIDENCE/kani-list.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
     "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt ${OWN_SUMMARY:+"$OWN_SUMMARY"})
+  commit_record
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
@@ -2649,6 +2664,7 @@ kani_compare() {
       "$EVIDENCE/compare-$arm.end" "$EVIDENCE/compare-$arm.json")
   done
   (trap - ERR; set +h; command -p rm -f -- "${stale[@]}")
+  commit_record
   kani_setup 2
   export CARGO_BUILD_BUILD_DIR="$KANI_TARGET/kani"
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
@@ -2699,6 +2715,7 @@ genmc() {
   local held record name
   local -A pinned=() counted=()
   shift
+  commit_record
   rm -f "$EVIDENCE/cargo-config.json"
   key=$({ printf '%s\n' "$NIGHTLY"; sha256sum verification/genmc/provision.sh verification/genmc/patches/*.patch crates/kestrike-tools/src/tools/genmc_record/record.rs; } \
     | sha256sum | cut -c1-16)
@@ -2812,6 +2829,7 @@ verus_install() {
 
 verus() {
   local url digest toolchain version prefix bin code=0 verdict=0 argv library refusal
+  commit_record
   refusal=$(bash scripts/tool.sh judge-verus command 2>&1 > "$EVIDENCE/verus.argv") \
     || fail "the Verus command declaration was refused${refusal:+: ${refusal##*$'\n'}}"
   mapfile -t argv < "$EVIDENCE/verus.argv"
@@ -3189,6 +3207,7 @@ quint() {
 # inventory row declares.
 fuzz() {
   local dir=crates/kestrike/fuzz seeds runs code listing lse=()
+  commit_record
   read -r FRAME_SECONDS CAMPAIGN_SECONDS RECORD_SECONDS WIRE_SECONDS < <(bash scripts/tool.sh lane-read fuzz-seconds "$1")
   toolchain_pins
   printf '%s\n' "${TOOLCHAIN_PINS[@]}" \
@@ -3359,6 +3378,7 @@ build_target_features() {
 # for sufficient fences in its linked function extent.
 barriers() {
   local exe code callers features
+  commit_record
   summary "### Barrier scan limits"
   bash scripts/tool.sh scan-barriers limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = aarch64 ] || fail "the barrier scan needs a native AArch64 host, not $(uname -m)"
@@ -3394,6 +3414,9 @@ barriers() {
   [ -f "$EVIDENCE/report.json" ] || fail "the barrier scan exited $code before writing report.json; see scan.txt"
   bash scripts/tool.sh lane-summary barriers "$EVIDENCE/report.json" "$GITHUB_STEP_SUMMARY" "$code"
   [ "$code" -eq 0 ] || fail "the barrier scan exited $code; see report.json"
+  lock_check
+  commit_check
+  printf '0\n' > "$EVIDENCE/end.txt"
 }
 
 # The tag comparison inspection on lane $1's native host: one library-test
@@ -3405,6 +3428,7 @@ barriers() {
 # credit step reads.
 tag_compare() {
   local lane=$1 arch=${1#tag-compare-} exe code callers features objdump version
+  commit_record
   summary "### Tag comparison inspection limits"
   bash scripts/tool.sh scan-tag-compare limits | sed 's/^/- /' >> "$GITHUB_STEP_SUMMARY"
   [ "$(uname -m)" = "${arch/x86-64/x86_64}" ] || fail "$lane inspects $arch code; this host is $(uname -m)"
@@ -3452,6 +3476,7 @@ tag_compare() {
 # receipt.
 hardware() {
   local code=0
+  commit_record
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir hardware
   # The job's whole evidence tree is the lane's artifacts directory: every file the job's steps write under
@@ -3492,6 +3517,7 @@ FIS_KILL_GRACE_SECONDS=900
 FIS_LEAST_BUDGET_SECONDS=3195
 fis() {
   local code=0
+  commit_record
   if [ -z "${KESTRIKE_FIS_OPERATOR:-}" ]; then
     # Only a registration provisioned with the contract carries the FIS job's label, so a host without one is
     # misprovisioned: red, as a host provisioned for no hardware role is.
@@ -3546,6 +3572,7 @@ fis() {
 }
 
 quarantine() {
+  commit_record
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir quarantine
   bash scripts/tool.sh lane-quarantine "$EVIDENCE" "$GITHUB_STEP_SUMMARY"
@@ -3603,12 +3630,13 @@ plants() {
   local code=0 workers run reason id place selected=() work=()
   [ "$GITHUB_STEP_SUMMARY" != "$EVIDENCE/summary.md" ] || rm -f "$GITHUB_STEP_SUMMARY"
   summary "- this lane credits no obligation record; a miss is one sample of one archive's seeds, and its cause is the store's own"
-  rm -f "$EVIDENCE"/{exit.txt,runner.txt,runner-err.txt,failure.txt,pins.txt,campaign.txt}
+  rm -f "$EVIDENCE"/{exit.txt,runner.txt,runner-err.txt,failure.txt,pins.txt,campaign.txt,commit.txt}
   [ "$EVIDENCE/score.json" -ef target/plants/score.json ] || rm -f "$EVIDENCE/score.json"
   for place in target target/plants; do
     [ ! -L "$place" ] || fail "$place is a link; the score's directory must be a directory of the checkout"
   done
   rm -f target/plants/score.json
+  commit_record
   export RUSTUP_TOOLCHAIN="$STABLE"
   target_dir plants
   workers=$(nproc)

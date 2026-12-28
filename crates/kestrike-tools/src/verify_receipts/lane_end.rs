@@ -1,5 +1,4 @@
-//! A checker's judge saves its receipt before the lane ends. [`end_gap`] reads the lane's end from the
-//! files `exit.txt` and `failure.txt` in the evidence directory.
+//! A checker's judge saves its receipt before the lane ends.
 
 use std::fs;
 use std::path::Path;
@@ -7,16 +6,19 @@ use std::path::Path;
 use super::checker::{Checker, TAG_COMPARE};
 use super::evidence::{opened, recorded};
 use super::fault::Fault;
+use super::ingest::BARRIERS;
 use crate::text::Text;
 
 const EXIT: &str = "exit.txt";
 const FAILURE: &str = "failure.txt";
 const SHARDS: &str = "shards";
+const BARRIER_END: &str = "end.txt";
 
 pub(super) fn end_gap(job: &str, join: bool, evidence: &Path) -> Result<Option<String>, Fault> {
-    if Checker::of(job).is_none() {
+    if Checker::of(job).is_none() && job != BARRIERS {
         return Ok(None);
     }
+    let end = if job == BARRIERS { BARRIER_END } else { EXIT };
     let own = if opened(evidence, FAILURE)?.is_some() {
         Some(format!(
             "the evidence holds {FAILURE}, which the lane writes where it fails"
@@ -24,15 +26,15 @@ pub(super) fn end_gap(job: &str, join: bool, evidence: &Path) -> Result<Option<S
     } else if TAG_COMPARE.contains(&job) {
         None
     } else {
-        match recorded(evidence, EXIT)? {
+        match recorded(evidence, end)? {
             Some(exit) if exit == b"0\n" => None,
             Some(exit) => Some(format!(
-                "{EXIT} holds \"{}\", where a lane that ends behind its judge's credit records 0",
+                "{end} holds \"{}\", where a lane that ends behind its judge's credit records 0",
                 exit[..exit.len().min(80)].escape_ascii()
             )),
             None if join => None,
             None => Some(format!(
-                "the evidence holds no {EXIT}, which the lane writes behind its judge"
+                "the evidence holds no {end}, which the lane writes behind its judge"
             )),
         }
     };

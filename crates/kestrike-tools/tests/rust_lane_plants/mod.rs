@@ -282,7 +282,7 @@ fn the_plants_lane_keeps_no_evidence_of_an_earlier_run_beside_a_build_that_fails
     );
     assert_eq!(
         entries(&run.evidence),
-        ["campaign.txt", "failure.txt", "pins.txt"]
+        ["campaign.txt", "commit.txt", "failure.txt", "pins.txt"]
     );
     assert!(!f.root.join("target/plants/score.json").exists());
 }
@@ -461,6 +461,7 @@ fn the_plants_lane_keeps_no_evidence_of_an_earlier_run_beside_a_link_it_refuses(
             entries(&run.evidence),
             [
                 "campaign.txt",
+                "commit.txt",
                 "exit.txt",
                 "pins.txt",
                 "runner-err.txt",

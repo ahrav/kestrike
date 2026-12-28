@@ -159,7 +159,7 @@ fn a_barrier_artifact_is_judged_from_its_scan_and_never_from_its_saved_receipt()
     let report =
         r#"{"credited": false, "reason": "the scan refused", "identity": {"revision": "r1"}}"#;
     let codes = |receipt: Option<&str>| {
-        let mut files = vec![("report.json", report)];
+        let mut files = vec![("report.json", report), ("commit.txt", "r1\n")];
         files.extend(receipt.map(|receipt| ("receipt.json", receipt)));
         let (scratch, evidence) = planted("evidence-barriers-77-2", &files);
         let Value::Object(document) =

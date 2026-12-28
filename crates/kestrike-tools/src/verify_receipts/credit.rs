@@ -22,6 +22,7 @@ use super::evidence::{opened, read_or_none};
 use super::fault::Fault;
 use super::lane_end::end_gap;
 use super::peak::{peak_gap, run_gap};
+use super::receipt::recorded_commit;
 use super::shared::{QUOTED, READ_LIMIT, cut, cut_note, line_cut, pin_lines};
 use super::values::{items, key, member, members, said};
 use super::workspace::{bound_bytes, contract_passed, raw_gaps};
@@ -745,6 +746,12 @@ pub fn credit<'a>(
     let required: Vec<&Text> = lane.committed.iter().chain(files).collect();
     let judged = input_refusals(lane, bound, &required, job == "qemu", &mut refusals)?;
     if completed || violation {
+        if job != "quint"
+            && let Err(why) = recorded_commit(lane.evidence, lane.revision.as_bytes())?
+        {
+            let reason = text!("the lane run is held to no commit it ran on: ", why);
+            refusals.refuse("unbound-revision", reason);
+        }
         let ahead = refusals.0.len();
         selection_refusals(lane, receipt, completed, &mut refusals)?;
         if completed

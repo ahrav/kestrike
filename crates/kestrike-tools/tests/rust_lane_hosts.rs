@@ -1,6 +1,4 @@
-//! Cases of three host checks of `scripts/rust-lane.sh`: the litmus step's loop selection and
-//! line judgment, the ISA lanes' architecture and feature refusals, and the ASan step's refusal of
-//! a host other than x86-64. Each litmus or ISA run has a [`Lane`] of its own, whose `evidence`
+//! Each litmus or ISA run has a [`Lane`] of its own, whose `evidence`
 //! and `summary.md` the support names, and starts a copy of the script in `root` of that `Lane`'s
 //! scratch directory; the ASan lane starts the checkout's script in the checkout and writes its
 //! evidence into the scratch directory.

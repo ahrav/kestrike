@@ -309,7 +309,7 @@ fn the_platform_check_and_both_builds_share_the_builds_allowance() {
     let allowance = step_seconds - 120 - least;
     let sleep = shell_word(&which("sleep"));
     let supervised = format!(
-        "if [ \"$1\" = lane-supervise ]; then\n  printf '%s\\n' \"$2\" >> \"$STUB_LIMITS\"\n  \
+        "if [ \"$1\" = lane-supervise ]; then\n  [ \"$3\" = git ] || printf '%s\\n' \"$2\" >> \"$STUB_LIMITS\"\n  \
          exec {} . \"$@\"\nfi\n",
         shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools")))
     );
@@ -452,7 +452,7 @@ fn the_fis_step_writes_only_under_the_artifacts_directory_the_cases_accept() {
         let log = fis.lane.read_path(&fis.root.join("evidence/fis.txt"));
         assert_eq!(step.code, Some(i32::from(stray)), "{step:?}; {log:?}");
         let expected = if stray {
-            "stray [evidence/fis-build.txt\nevidence/fis.txt\nevidence/toolchains.txt]\n"
+            "stray [evidence/commit.txt\nevidence/fis-build.txt\nevidence/fis.txt\nevidence/toolchains.txt]\n"
         } else {
             "stray []\n"
         };

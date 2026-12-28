@@ -58,8 +58,9 @@ fn ending(site: &Value) -> Result<Text, Stop> {
     Ok(line)
 }
 
-fn credited(report: &Value) -> Result<&'static str, Stop> {
-    Ok(if truthy(members(report, &["credited"])?) {
+fn verdict(report: &Value, code: &Text) -> Result<&'static str, Stop> {
+    let credited = truthy(members(report, &["credited"])?);
+    Ok(if credited && *code == "0" {
         "credited"
     } else {
         "red"
@@ -115,7 +116,7 @@ pub fn barriers(report: &OsStr, summary: &OsStr, code: &Text) -> Result<String, 
     let mut lines = vec![
         text!(
             "### Barrier scan: ",
-            credited(&report)?,
+            verdict(&report, &code)?,
             " (exit ",
             code,
             ")"
@@ -188,7 +189,7 @@ pub fn tag_compare(report: &OsStr, summary: &OsStr, code: &Text) -> Result<Strin
     let mut lines = vec![
         text!(
             "### Tag comparison inspection: ",
-            credited(&report)?,
+            verdict(&report, &code)?,
             " (exit ",
             code,
             ")"

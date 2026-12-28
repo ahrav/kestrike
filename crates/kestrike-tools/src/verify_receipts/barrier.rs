@@ -13,6 +13,8 @@ use super::credit::Refused;
 use super::domains::BARRIERS;
 use super::evidence::{named, opened, read_open};
 use super::fault::Fault;
+use super::lane_end::end_gap;
+use super::receipt::recorded_commit;
 use super::shared::{Crash, NUMBER_BYTES, READ_LIMIT, json_of, same_json, unopened, unreadable};
 use super::starts::{Limit, Starts};
 use super::values::{listed, member, members, said};
@@ -361,9 +363,7 @@ pub fn barrier_receipt(
 }
 
 /// `barrier_judgment` returns the receipt [`barrier_receipt`] derives and the refusals credit
-/// gives it: the scan's refusals, `unbound-input` where a `saved` receipt differs from the
-/// derived one by [`same_json`], and `unbound-revision` where the scan's revision is another
-/// than `revision`.
+/// gives it.
 ///
 /// # Errors
 ///
@@ -376,6 +376,11 @@ pub fn barrier_judgment(
     callers: &Callers<'_>,
 ) -> Result<(Value, Vec<Refused>), Fault> {
     let (derived, mut refusals) = barrier_receipt(top, evidence, callers)?;
+    if refusals.is_empty()
+        && let Some(why) = end_gap("barriers", false, evidence)?
+    {
+        refusals.push(refused("tool-failure", Value::String(why.into())));
+    }
     if saved.is_some_and(|saved| !same_json(saved, &derived)) {
         let reason = "the receipt differs from the receipt derived from the evidence";
         refusals.push(refused("unbound-input", Value::String(reason.into())));
@@ -388,6 +393,10 @@ pub fn barrier_judgment(
             ", expected ",
             revision
         );
+        refusals.push(refused("unbound-revision", Value::String(reason)));
+    }
+    if let Err(why) = recorded_commit(evidence, revision.as_bytes())? {
+        let reason = text!("the lane run is held to no commit it ran on: ", why);
         refusals.push(refused("unbound-revision", Value::String(reason)));
     }
     Ok((derived, refusals))

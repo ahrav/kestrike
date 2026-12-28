@@ -1,6 +1,7 @@
 //! Lane fixtures run the workflow's credit arguments with Cargo's `kestrike-tools` binary.
 
 use std::ffi::OsString;
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -13,6 +14,21 @@ use crate::rust_lane_workflows::workflow::receipt_credit;
 
 const CREDIT: Duration = Duration::from_secs(120);
 
+/// A lane that ran in a scratch tree with no repository wrote no `commit.txt`, and the verifier reads the
+/// checkout at `top`: the record names that checkout's commit.
+fn recorded(lane: &Lane, top: &Path) {
+    let evidence = lane.path("evidence");
+    if !evidence.is_dir() {
+        return;
+    }
+    let mut head = lane.command("git");
+    head.arg("-C").arg(top).args(["rev-parse", "HEAD"]);
+    let head = lane.run(head);
+    assert_eq!(head.code, Some(0), "{head:?}");
+    let record = evidence.join("commit.txt");
+    fs::write(record, head.stdout).expect("the lane's commit is written");
+}
+
 /// The verifier uses `own_path()` for `PATH` even when `env` supplies a `PATH` value.
 pub(crate) fn credit_command(lane: &Lane, job: &str, env: &[(&str, OsString)]) -> Command {
     let root = lane.dir();
@@ -24,6 +40,7 @@ pub(crate) fn credit_command(lane: &Lane, job: &str, env: &[(&str, OsString)]) -
         .parent()
         .and_then(Path::parent)
         .expect("the launcher is under the checkout's scripts directory");
+    recorded(lane, top);
     let credit = receipt_credit(job);
     let arguments = credit
         .strip_prefix("bash scripts/tool.sh ")

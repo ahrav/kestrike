@@ -1803,7 +1803,20 @@ when the step's test selection or the nightly pin changes.
   `<machine>-unknown-linux-gnu`, on aarch64 with `-Ctarget-feature=+lse` among
   its flags, and refuses another machine before it reads an install. A
   sanitized AArch64 program runs the sanitizer's constructors, priority 99,
-  ahead of the CPU check of `crates/spdk-sys/native/cpu.c`, priority 100. It runs
+  ahead of the CPU check of `crates/spdk-sys/native/cpu.c`, priority 100.
+  At one commit the two machines list the same cases of `net_unit`,
+  `failover_unit`, `storage_unit` and `cell_unit`. The library's target and
+  `spdk-sys` differ by the cases of code that one machine alone compiles. On
+  AArch64 alone stand `cpu_tests` of `spdk-sys`; the callers of
+  `storage::barrier_tests` and `storage::portable::segment_v2_barrier_tests`;
+  the kernels of `net::sha_lanes_tests`, `failover::report::sha256_tests` and
+  `storage::record::crc32c_tests` for that machine; the case that withholds
+  trust from a fresh segment; and the case of the places of a hosted entry. On
+  x86-64 alone stand the case of the AVX-512 pass of `index::lanes` and the case
+  that trusts a fresh segment. A green run on one machine says nothing of the
+  other's cases, and the lane compares no two listings. `spdk-sys` compiles
+  `doorbell_tests`, `kept_tests` and `sigbus_tests` under no sanitizer, so
+  neither machine's listing holds them. The lane runs
   the unit tests of
   `spdk-sys` and the five unit-test targets
   of `kestrike`, the library's, `net_unit`, `failover_unit`,
@@ -1950,9 +1963,10 @@ when the step's test selection or the nightly pin changes.
   `install.sh build` ends by writing its build's lineage into the
   checkout's record; leave that change
   uncommitted. A change of the install's headers needs the record made again
-  with `crates/spdk-sys/regenerate.sh` on an x86-64 host with Amazon Linux
-  2023, since the script takes the clang of that distribution alone
-  (`clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)`).
+  with `crates/spdk-sys/regenerate.sh` on a host of the install's own
+  architecture with Amazon Linux 2023: the script names the target and the
+  record from its host's machine, and takes the clang of that distribution
+  alone (`clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)`).
   `regenerate.sh` writes a record as its target line, header digest and
   output alone, so it takes the lineage out of a record that held one;
   `crates/spdk-sys/native/install.sh record`, run behind it on an install
@@ -2541,7 +2555,11 @@ x86-64, so they show the inputs and are no run of the lane.
 
 6. Measure before the lane can credit a run with new inputs. The envelope refuses a
    host whose machine, accelerator or `RUNNER_NAME` is another than those of
-   `verification/qemu/measurement.json`. A lane started on such a host builds the
+   `verification/qemu/measurement.json`. It compares no digest of the kernel or
+   the initrd with a measured one and no memory cap of the runner, so it takes a
+   listed host whose inputs or cap changed: the new measurement there is the
+   operator's rule. The record's build peak was read on a host with no cap
+   and does not show that the build fits a runner's 12 GiB. A lane started on such a host builds the
    test executable, writes the combined `evidence/guest-initrd.img` and then ends
    at the envelope, so take the record's seconds and memory from runs of the lane's
    `guest-binder` command over that initrd, under the runner's quota of four CPUs
@@ -2730,8 +2748,8 @@ deadline rests on the longest reading and none on a difference between
 them. On 27 December 2026 the run read 2,065 s on a host of the same kind
 that ran up to eight lanes at once, over 10,413 passed tests with no report
 file. `TSAN_RUN_MINUTES` stays at 178: it holds ten times the longest run
-of a host with nothing beside it, and five times this one, which is enough
-under that load. The workflow's step holds 320 minutes and the job 445. The LSE flag satisfies the aarch64 build guard. The sanitizer
+of a host with nothing beside it, and 5.2 times this one reading, which gives
+a ratio and no spread under such a load. The workflow's step holds 320 minutes and the job 445. The LSE flag satisfies the aarch64 build guard. The sanitizer
 replaces each atomic `load`, `store`, `swap` and `compare_exchange`, and each
 `fetch_add`, `fetch_sub`, `fetch_and`, `fetch_or`, `fetch_xor` and
 `fetch_nand`, with a call into its runtime. The pinned toolchain's pass leaves
@@ -7645,6 +7663,37 @@ pull request that cites a mutation report, follow
   a deadline or a stop ended a step; their receipt
   step runs behind the lane and binds that file, and `failure.txt` where one
   stands, by digest. The `exit.txt` of the barrier lane is its callers' exit.
+  That lane writes its own end, `0` in `end.txt`, behind a scan that exited 0,
+  its summary and the closing checks of the lock and the checkout. The
+  judgment of its evidence takes a credited `report.json` only beside that
+  file and no `failure.txt`, and otherwise refuses it as `tool-failure`. The
+  heading of a barrier scan or a tag comparison that ended with another exit
+  than 0 reads `red`, whatever its report credits.
+- A run counts for the commit that it ran on. Each lane of the table writes
+  `commit.txt` by `commit_record`, behind the removal of an earlier run's record
+  and ahead of its first build, and `commit_check` reads the checkout again at
+  its end, on the conditions that [the row judge](#the-row-judge) states. A lane
+  whose checkout is at no one commit, with a tracked change among them, writes
+  none and runs on. `verify-receipts credit` and `aggregate` refuse a completed
+  run as `unbound-revision` where its evidence holds no `commit.txt`, or one of
+  another commit than the judged one, for every lane that a record of
+  `verification/obligations.json` can name but `quint`, and for the barrier scan.
+
+  | Lane | Where its commit stands | What reads it |
+  | --- | --- | --- |
+  | `workspace`, `loom` | `commit.txt`, read again ahead of the selection's judgment | the receipt binds it; `credit`, `aggregate`, `row` |
+  | `tlc` | `commit.txt`, read again ahead of the judge | the judge's receipt binds it; `credit`, `aggregate`, `row` |
+  | `long-run`, `campaigns`, `search`, `search-nightly`, `isa-x86-64`, `isa-aarch64`, `miri`, `sweep`, `asan` | `commit.txt`, read again ahead of the selection's judgment | `credit`, `aggregate` |
+  | `qemu`, `fuzz`, `fuzz-smoke` | `commit.txt` | `credit`, `aggregate` |
+  | `rc11`, `verus`, `genmc` | `commit.txt`; the receipt names `HEAD` as the judge reads it behind the run | `credit`, `aggregate` |
+  | `kani` | `commit.txt`; `kani-run.json` names `HEAD` at each batch | `credit`, `aggregate`; the judge reads the run record |
+  | `tag-compare-x86-64`, `tag-compare-aarch64`, `barriers` | `commit.txt`; `identity.json` names `HEAD` behind the build | `credit`, `aggregate` |
+  | `quint` | no `commit.txt`; `results.json` names `HEAD` ahead of the cases, and the lane compares its sources with that commit ahead of them and behind | the judge of the lane |
+  | `preflight`, `tsan`, `litmus`, `kani-compare`, `quarantine`, `plants` | `commit.txt` | no tool: these earn no credit, and a reader compares it |
+  | `hardware`, `fis` | `commit.txt`; each role's receipt names its revision | `hardware-lane judge` reads the receipts |
+
+  `toolchains`, `herdtools`, `tlctools`, `quinttools`, `kani-toolchain`,
+  `plants-due` and `summary` judge no run and write none.
 - The start of `workspace`, `loom`, `tlc`, `verus`, `genmc`, `kani-compare` and
   of a tag comparison lane removes the records of an earlier run in `EVIDENCE`
   that its receipt binds or its end rests on, and the other lanes their earlier
@@ -7712,7 +7761,9 @@ pull request that cites a mutation report, follow
   in its own function, ends at the error trap's line.
   The barrier scan and the tag comparison lanes, whose report the lane itself
   prints, unlink `report.json`, `receipt.json` and `failure.txt` there as
-  well, so an inspection that ends ahead of its report prints none.
+  well, with `end.txt` and an earlier run's `summary.md` where the summary is
+  that file of the evidence, so an inspection that ends ahead of its report
+  prints none.
   `failure.txt`, `unheld.txt` and the Miri lanes' `miri-env.txt` are
   published by `ln -LT` of a descriptor the lane holds, so `EVIDENCE` stands
   on a filesystem that supports hard links. Each is created at a staging name

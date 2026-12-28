@@ -13,6 +13,7 @@ use rustix::fs::inotify;
 
 use super::{Checkout, Rejudges, bounds, imported, request};
 use crate::args::Parsed;
+use crate::environ::{self, Environ};
 use crate::heap::{self, refusals};
 use crate::json::{self, Text, Value};
 use crate::paths::tests::Scratch;
@@ -37,14 +38,46 @@ fn checkout() -> PathBuf {
 fn a_copy_below_another_repository_has_no_revision() {
     let repository = crate::paths::tests::Scratch::new("verify-copy");
     let copy = crate::kani::top::tests::copy_below_a_repository(&repository);
-    let fault = super::git_revision(&copy).expect_err("the copy has no commit");
+    let environ = std::env::vars_os().collect();
+    let fault = super::git_revision(&copy, &environ).expect_err("the copy has no commit");
     assert!(
         fault
             .to_string()
             .contains("returned non-zero exit status 128."),
         "{fault}"
     );
-    assert!(super::git_revision(&repository.0).is_ok());
+    assert!(super::git_revision(&repository.0, &environ).is_ok());
+}
+
+#[test]
+fn an_inherited_git_directory_of_another_repository_gives_the_checkout_s_own_revision() {
+    let own = Scratch::new("verify-own");
+    crate::kani::top::tests::copy_below_a_repository(&own);
+    let plain: Environ = std::env::vars_os().collect();
+    let revision = super::git_revision(&own.0, &plain).expect("the checkout's commit");
+    let other = checkout();
+    let named = super::git_revision(&other, &plain).expect("the other repository's commit");
+    assert_ne!(revision, named);
+    let git = Command::new("git")
+        .arg("-C")
+        .arg(&other)
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ])
+        .output()
+        .expect("git names the other repository");
+    let printed = String::from_utf8(git.stdout).expect("the paths are UTF-8");
+    let mut inherited = plain;
+    for (name, path) in ["GIT_DIR", "GIT_COMMON_DIR"]
+        .into_iter()
+        .zip(printed.lines())
+    {
+        environ::set(&mut inherited, name, path.into());
+    }
+    assert_eq!(super::git_revision(&own.0, &inherited).ok(), Some(revision));
 }
 
 fn record(id: &str, job: &str, tests: &str) -> String {

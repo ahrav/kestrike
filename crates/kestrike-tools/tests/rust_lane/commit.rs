@@ -195,7 +195,7 @@ fn a_start_that_is_no_checkout_at_one_commit_records_none() {
         let ceiling = [("GIT_CEILING_DIRECTORIES", above)];
         let step = started(&lane, start, &program(between), &ceiling);
         let said = format!(
-            "the lane writes no commit.txt, so verify-receipts row judges no stored run of this evidence: {why}\n"
+            "the lane writes no commit.txt, so verify-receipts credits no run of this evidence: {why}\n"
         );
         assert_eq!(
             (step.code, step.stdout.as_str(), step.stderr.as_str()),

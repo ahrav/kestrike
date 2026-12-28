@@ -52,6 +52,33 @@ fn each_recorded_summary_holds_the_program_s_lines() {
 }
 
 #[test]
+fn a_scan_that_ended_with_another_exit_than_0_is_red_whatever_its_report_credits() {
+    let scratch = Scratch::new("scan-heading");
+    let report = scratch.0.join("report.json");
+    let credited = r#"{"credited": true, "machine": "aarch64", "executable": "/t/kestrike-9f"}"#;
+    fs::write(&report, credited).expect("the report is written");
+    for (word, title) in [
+        ("barriers", "Barrier scan"),
+        ("tag-compare", "Tag comparison inspection"),
+    ] {
+        for (exit, verdict) in [("0", "credited"), ("120", "red"), ("-1", "red")] {
+            let summary = scratch.0.join(format!("{word}{exit}.md"));
+            let args = [
+                word.as_ref(),
+                report.as_os_str(),
+                summary.as_os_str(),
+                exit.as_ref(),
+            ];
+            let args: Vec<OsString> = args.into_iter().map(OsStr::to_owned).collect();
+            answer(&args, &nowhere()).expect("the summary is written");
+            let written = fs::read_to_string(&summary).expect("the summary");
+            let heading = format!("### {title}: {verdict} (exit {exit})\n");
+            assert!(written.starts_with(&heading), "{word}: {written}");
+        }
+    }
+}
+
+#[test]
 fn a_command_line_of_another_form_is_refused_with_the_usage() {
     for words in [
         &[][..],
