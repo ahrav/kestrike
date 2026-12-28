@@ -4812,22 +4812,27 @@ the same fio on SPDK's NVMe driver, the one that the cache uses, and `sweep --ro
 and names the better road of each load and size. The kernel's road adds its own time to a p99, so
 read a ceiling from `--road both` where the drive can be bound.
 
-The repository's installed SPDK is configured without fio and stays as it is. Build the engine in a
-directory of its own, from the top of this checkout:
+The repository's installed SPDK is configured without fio and stays as it is. Build the engine in a directory of its own, from the top of this checkout. Install libaio's
+development package first: fio's `configure` passes without it and leaves the kernel's engine out.
 
 ```sh
-work=$(mktemp -d)
-pin=$(sed -n 's/^SPDK_COMMIT=//p' crates/spdk-sys/native/install.sh)
-git clone --branch fio-3.32 --depth 1 https://github.com/axboe/fio "$work/fio"
-(cd "$work/fio" && ./configure && make -j"$(nproc)")
-git clone https://github.com/spdk/spdk "$work/spdk"
-git -C "$work/spdk" checkout "$pin"
-git -C "$work/spdk" submodule update --init dpdk isa-l isa-l-crypto
-bash scripts/tool.sh native-install apply crates/spdk-sys/native "$work/patches" "$work/spdk"
+work=$(mktemp -d) &&
+pin=$(sed -n 's/^SPDK_COMMIT=//p' crates/spdk-sys/native/install.sh) && [ -n "$pin" ] &&
+git clone --branch fio-3.32 --depth 1 https://github.com/axboe/fio "$work/fio" &&
+(cd "$work/fio" && ./configure && grep -Fqx CONFIG_LIBAIO=y config-host.mak && make -j"$(nproc)") &&
+git clone https://github.com/spdk/spdk "$work/spdk" &&
+git -C "$work/spdk" checkout "$pin" &&
+git -C "$work/spdk" submodule update --init dpdk isa-l isa-l-crypto &&
+bash scripts/tool.sh native-install apply crates/spdk-sys/native "$work/patches" "$work/spdk" &&
 (cd "$work/spdk" && ./configure --with-fio="$work/fio" --disable-tests --disable-unit-tests \
   --disable-apps --without-nvme-cuse --without-vhost --without-virtio \
-  && make -j"$(nproc)" && make -C app/fio/nvme)
+  && make -j"$(nproc)" && make -C app/fio/nvme) &&
+echo "built in $work"
 ```
+
+The last line prints only where every step passed. On a Neoverse V3 host, whose part number the pinned
+DPDK does not list, give the first `make` in `$work/spdk` the argument
+`DPDKBUILD_FLAGS=-Dplatform=v2`, as `install.sh` does.
 
 `$work/fio/fio` is the program for `--fio` and `$work/spdk/build/fio/spdk_nvme` the object for
 `--plugin`. The engine loads into the fio that it was built against. The record holds its digest.
