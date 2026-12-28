@@ -318,6 +318,34 @@ fn a_refused_start_with_no_function_left_running_lifts_its_mark() {
     }
 }
 
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_lift_fails_ends_as_released_and_its_mark_refuses_the_next_start() {
+    let _live = Live::enter();
+    let state = State::new();
+    let mut process = state.process();
+    let failed = vec![(RecordStep::Rename, Outcome::Errno(libc::EIO))];
+    let taken = watched(&process, failed);
+    let (ended, _) = process.served(None, None);
+    SCRIPT.set(None);
+    ended.body.expect("the start comes up");
+    let report = ended.release.expect("the release ran to its end");
+    let stopped = report.stages.contains(&ReleaseStage::PortStop);
+    assert!(stopped, "the premise: {:?}", report.stages);
+    let whole = process.script.counted.read();
+    assert_eq!(at(&taken, RecordStep::Rename), [whole], "the lift's rename");
+    assert_eq!(state.mark(), laid(), "a failed lift leaves the mark");
+    let mut next = Process::new();
+    next.lock = process.lock.take();
+    let (ended, log) = next.served(None, None);
+    let line = refusal(&next, ended, &log);
+    assert!(line.contains(REBOOT), "{line}");
+    assert_eq!(state.mark(), laid(), "the refused start");
+}
+
 /// A start that keeps the boot's mark itself and that its DMA policy refuses on the host's posture lays no mark: it takes no record step, and its directory holds no mark behind it. With the port back in the IOMMU posture, the directory's next start in the same boot is admitted, and lifts its own mark behind its port's proven stop. On a marked boot the mark refuses such a start ahead of its read of the posture, as it refuses a hosted start.
 ///
 /// The case rejects a start that lays its mark ahead of its read of the posture. No release lifts a mark behind that refusal, so the directory then holds this boot's mark and the next start is refused for it. It rejects a start that reads the posture ahead of the mark: on a marked boot that start is refused for its posture.

@@ -163,6 +163,7 @@
 //!   what the registration can still refuse: the environment chooses the
 //!   effective address mode, and VFIO's parameter can change between the
 //!   two reads, so the registration's own check of the mode stands.
+//! - With [`MarkKeeper::Start`], `run` writes the boot mark before the arena stage maps device memory. After a successful release, `lifted` attempts removal if the report records [`ReleaseStage::PortStop`], the arena stage failed, or the environment refused the start before probing. A retained mark blocks later starts in the same directory during the same boot.
 //!
 //! [`Stages`] binds each acquisition and release. [`Native`] binds the
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
@@ -341,6 +342,7 @@ pub enum StartError<E> {
     /// environment was given no address, so no device was probed, and this
     /// start gave its reservation back.
     Dma(DmaObserved),
+    /// Under [`MarkKeeper::Start`], if `admit_boot` or `lay_boot_mark` refuses the start, `run` returns the reservation before reporting `BootMark`, before the arena stage. `BootMark` stores the refusal's display text to preserve `StartError`'s `Clone` and `Eq` implementations: `BootMarkRefusal::Step` contains an `io::Error`.
     BootMark(String),
     Arena(ArenaFailure),
     /// The environment's initialization failed. A failure behind a started
@@ -407,6 +409,7 @@ impl<E> StartError<E> {
     /// core and a DMA policy that admits no address mode, which belong to
     /// none. An invalid arena configuration belongs to the arena's stage,
     /// though it is refused ahead of that stage's call.
+    /// `stage()` returns `None` for [`StartError::BootMark`] because boot-mark refusal precedes the arena stage.
     pub fn stage(&self) -> Option<Stage> {
         Some(match self {
             Self::Inventory(_)
@@ -526,6 +529,7 @@ pub struct Held<E> {
 /// start, an unreadable core, an invalid configuration, a DMA policy that
 /// admits no address mode, and an arena stage that failed with its rollback
 /// complete.
+/// `run` also returns an empty report with [`StartError::BootMark`], which it reports before the arena stage.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReleaseReport {
     pub stages: Vec<ReleaseStage>,
@@ -544,6 +548,12 @@ pub struct Ended<R, E> {
 }
 
 /// Who keeps the boot mark of the state directory whose lock a start borrows.
+///
+/// The lock must belong to the state directory that records the start's devices; the caller reads the start's mappings under it ([`OwnerLock::mappings`]), and `run` trusts that pairing.
+///
+/// The call borrows the lock, which blocks binds and releases of that directory while the dataplane is up. A caller whose start ends with a held release must keep the lock until its process exits: a release held before the port closes leaves the device with the port.
+///
+/// With `Start`, `run` calls `admit_boot` and `lay_boot_mark` before the arena stage. `lifted` attempts to lift the mark only if release succeeds and at least one condition holds: the report records `ReleaseStage::PortStop`, the arena stage failed, or the environment refused the start before probing. With `Caller`, the caller handles mark admission, placement, and removal.
 #[derive(Clone, Copy)]
 pub enum MarkKeeper<'l> {
     Start(&'l OwnerLock),
@@ -1377,6 +1387,11 @@ impl<P: Platform> Stages<P> for Native {
 /// `lines`: the environment's stage echoes it to the environment's stream
 /// on the calling thread, ahead of the port.
 ///
+/// `mark` selects the boot-mark keeper and lends the caller's state-directory lock for the call. The caller must read `mappings` under that lock and keep the lock until process exit if release is held.
+/// With [`MarkKeeper::Start`], `lifted` returns the original [`Ended`] even if `lift_boot_mark` fails. If the mark remains at its name, the directory's next start in the same boot can return [`StartError::BootMark`].
+///
+/// Under [`MarkKeeper::Start`], if the start unwinds or the process exits after `lay_boot_mark` succeeds but before `lifted` runs, the start leaves its boot mark in place.
+///
 /// The result holds the body's value and the release's outcome. A stage that
 /// refuses ends the start: the release runs for what was acquired, and the
 /// result holds that stage's [`StartError`] in the body's place. A start
@@ -1395,6 +1410,7 @@ impl<P: Platform> Stages<P> for Native {
 /// one environment given back, so a later start in the process is no second
 /// start. A claim the caller's stage took stays with that stage: this
 /// refusal calls neither the stage's stop nor its detach.
+/// With [`MarkKeeper::Start`], a start that `admit_boot` or `lay_boot_mark` refuses returns [`StartError::BootMark`] after the arena configuration's check and before any stage.
 ///
 /// A body that unwinds runs no release stage and returns no result, and so
 /// does a caller's attach, check or `completed` that unwinds. A caller's
@@ -1504,6 +1520,8 @@ where
 /// bring-up then uses that reservation and takes none of its own. A
 /// reservation handed over is given back where the start ends ahead of its
 /// use: at a stale inventory, at the role's refusal or at a refused claim.
+///
+/// With [`MarkKeeper::Start`], `run` uses `mark` to write the boot mark before the arena stage maps device memory. With `None`, the caller manages the boot mark.
 ///
 /// `lines` is the start's writer for its port's reset log, where the
 /// caller lends one: the port the start attaches then offers each

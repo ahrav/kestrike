@@ -52,8 +52,6 @@
 //!   cap, so no plan a layout fits refuses a load for either count. An equal layout does not show that a warm
 //!   load installs: the text of [`Plan::vet`] names the limits it leaves to the load.
 //!
-//! Configuration supplies the volume size in bytes, key count, and maximum object size. This module defines the
-//! remaining sizing constants.
 //! The recovery's I/O share is the whole host's, for a host of one owner. The storage is sized for a base page of
 //! 4 KiB, and on a host of another page size the storage's initialization refuses. The plan rounds its metadata
 //! prefix up to four units of 4 KiB, the root's largest unit, so the prefix is a whole number of blocks for an
@@ -225,11 +223,6 @@ const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncer
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
 const CHANGES_A_KEY: u64 = 4;
-/// The most delta blocks a layout asks, ahead of those three. A warm attach charges the start's budget
-/// ([`BUDGET`]) the storage's replay bound, so the region
-/// stays where that bound, the warm attach's other bounds and the capture policy's side list fit the budget
-/// together; a case of this module holds the sum with the storage's own estimate of the slot decode and the
-/// replay.
 const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
@@ -283,8 +276,8 @@ const _: () = assert!(ROLL_US > 0);
 /// A capture pass can write at most this many entries within the roll cap.
 const ROLL_PASS_ENTRIES: u64 = ROLL_US * 1_000 / CAPTURE_UNIT_NS * UNIT_ENTRIES;
 const _: () = assert!(ROLL_PASS_ENTRIES == 4_100_000);
-/// A bound roll that a record's `Instance` or `Attached` reach admits starts at least `ROLL_LEAST_US` microseconds
-/// after the tenure opens. The least wait is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
+/// When `record.standby` is `None`, `roll_starts` requires the tenure to have been open for at least `roll.least_us`
+/// microseconds. `ROLL_LEAST_US` is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
 const ROLL_LEAST_US: u64 = 50_000_000;
 
 /// The work of one storage poll.
@@ -691,6 +684,7 @@ fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
 pub struct Plan {
     shape: AttachShape,
     reach: Reach,
+    queue_pairs: u32,
     layout: Layout,
     /// The storage's validated configuration, with the maintenance watermarks [`Plan::owner`] holds a storage
     /// to and the node mask the arena is placed on.
@@ -735,9 +729,8 @@ impl Plan {
     ///   words; for a storage configuration with its maintenance watermarks that its constructor refuses, a
     ///   structural floor above the placeable ceiling and a free-slot floor that leaves no slot among them; for
     ///   a sizing that keeps no object of the largest size its storage places at rest, in the plan's words; and
-    ///   for an index, an engine charge or a capture policy its constructor refuses. The refusals at the
-    ///   guard's limit and at the engine budget say which keys lower the charge and that a sizing which needs
-    ///   them as they are needs more than one owner.
+    ///   for an index or capture policy that its constructor rejects.
+    /// - The sizing keys and `engine_bytes` for an engine charge above the engine budget.
     /// - No key for a reservation command count that leaves a write no slot of the command table, in the plan's
     ///   words; then the reservation pool's key for a report above the storage driver's largest command, in the
     ///   plan's words, and for arena pools [`BufferConfig::validate`] refuses, which no value of that key
@@ -755,6 +748,7 @@ impl Plan {
             AttachShape::expected(entry.kind, CHUNK)
         });
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
+        let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = (usize::try_from(config.object_bytes).ok())
@@ -891,6 +885,7 @@ impl Plan {
         let planned = Self {
             shape,
             reach,
+            queue_pairs,
             layout,
             storage,
             index,
@@ -990,10 +985,12 @@ impl Plan {
         self.budgets
     }
 
+    /// Returns the start's allowance in bytes.
     pub fn allowance(&self) -> usize {
         self.allowance
     }
 
+    /// Returns the capture's headroom in bytes.
     pub fn headroom(&self) -> usize {
         self.headroom
     }
@@ -1001,6 +998,7 @@ impl Plan {
     pub fn spdk(&self) -> SpdkConfig {
         SpdkConfig {
             queue_depth: u32::from(self.depth()),
+            queue_pairs: self.queue_pairs,
             timeout_io_us: 30_000_000,
             timeout_admin_us: 30_000_000,
         }
