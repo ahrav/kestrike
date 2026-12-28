@@ -6869,7 +6869,7 @@ fn a_failed_create_raises_the_attempt_and_the_next_token_creates_the_volume() {
         (&earlier, retired(&store, made.value().volume)),
     ] {
         assert_eq!(
-            reconciler(&store).abandon(&gate, sid(), observed, &volume, 0),
+            reconciler(&store).abandon(&gate, sid(), observed, &volume, 0, false),
             Err(ReconcileError::Stale),
             "{observed:?}"
         );
@@ -6877,14 +6877,14 @@ fn a_failed_create_raises_the_attempt_and_the_next_token_creates_the_volume() {
     assert_eq!(stored_receipt(&store), before);
     let witness = retired(&store, made.value().volume);
     let third = reconciler(&store)
-        .abandon(&gate, sid(), &before, &witness, 0)
+        .abandon(&gate, sid(), &before, &witness, 0, false)
         .unwrap();
     assert_eq!(
         (third.value().attempt, third.value().phase),
         (3, Phase::Open)
     );
     assert_eq!(
-        reconciler(&store).abandon(&gate, sid(), &before, &witness, 0),
+        reconciler(&store).abandon(&gate, sid(), &before, &witness, 0, false),
         Ok(third),
         "a retry after the abandon committed"
     );
@@ -6899,6 +6899,7 @@ fn a_failed_create_raises_the_attempt_and_the_next_token_creates_the_volume() {
             &observed,
             &retired(&store, remade.value().volume),
             1,
+            false,
         )
         .unwrap();
     assert_eq!(
@@ -6998,7 +6999,7 @@ fn abandon_follows_the_shard_record() {
     reconciler(&store).flip(&gate, sid(), target).unwrap();
     let witness = retired(&store, made);
     assert_eq!(
-        reconciler(&store).abandon(&gate, sid(), &observed, &witness, 0),
+        reconciler(&store).abandon(&gate, sid(), &observed, &witness, 0, false),
         Err(ReconcileError::Stale)
     );
     assert_eq!(stored_receipt(&store), observed);
@@ -7019,7 +7020,7 @@ fn abandon_follows_the_shard_record() {
         .unwrap();
     assert_eq!(shard_held(&store).spare, None);
     let next = reconciler(&store)
-        .abandon(&gate, sid(), &observed, &witness, 0)
+        .abandon(&gate, sid(), &observed, &witness, 0, false)
         .unwrap();
     assert_eq!((next.value().attempt, next.value().phase), (2, Phase::Open));
     let remade = create(&store, &mut provider).unwrap().value().volume;
@@ -7170,7 +7171,7 @@ fn the_last_attempt_refuses_another() {
                     .unwrap();
                 let witness = retired(&store, vol("vol-0c0"));
                 reconciler(&store)
-                    .abandon(&gate, sid(), &last, &witness, 0)
+                    .abandon(&gate, sid(), &last, &witness, 0, false)
                     .map(drop)
             }
         };
@@ -7546,7 +7547,7 @@ fn an_attempt_reopened_over_a_layout_the_created_rule_refuses_is_refused_at_its_
         assert_eq!(observed.phase, Phase::Created(made), "{units}");
         let witness = retired(&store, made);
         let next = reconciler(&store)
-            .abandon(&gate, sid(), &observed, &witness, 0)
+            .abandon(&gate, sid(), &observed, &witness, 0, false)
             .unwrap();
         assert_eq!(next.value(), &reopened(2), "{units}");
         assert_eq!(
@@ -7610,6 +7611,7 @@ fn a_correlated_hold_latches_until_the_operator_releases_it() {
             &observed,
             &retired(&store, made.value().volume),
             1,
+            false,
         )
         .unwrap();
     assert_eq!(
@@ -7740,7 +7742,14 @@ fn a_hold_latches_over_a_created_volume_until_the_release() {
     let held = receipt_after(&store, 1).value().clone();
     let witness = retired(&store, made);
     assert_eq!(
-        reconciler(&store).abandon(&StandbyGate::qualified(), sid(), &observed, &witness, 0),
+        reconciler(&store).abandon(
+            &StandbyGate::qualified(),
+            sid(),
+            &observed,
+            &witness,
+            0,
+            false
+        ),
         Err(ReconcileError::Held),
         "an abandon under the hold"
     );
