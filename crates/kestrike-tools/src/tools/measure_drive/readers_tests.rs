@@ -463,9 +463,14 @@ fn the_tape_s_reader_refuses_a_line_out_of_its_written_form_and_a_row_out_of_its
         let whole = format!("line {}: {refusal}", first_changed(&tape, &text));
         assert_eq!(refused, whole, "{what}");
     }
-    // A kind of 32 bytes, the most a header names, is read.
+    // A kind of 32 bytes, the most a header names, is read as the header names it.
     let widest = format!("\"kind\":\"{}\"", "k".repeat(32));
     let widest = written("\"kind\":\"io2-served\"", &widest);
     assert_ne!(widest, tape, "a kind of 32 bytes stands in the tape");
-    assert!(Tape::read(&widest, plan()).is_ok(), "a kind of 32 bytes");
+    let read = Tape::read(&widest, plan()).expect("a kind of 32 bytes");
+    assert_eq!(
+        read.kind(),
+        "k".repeat(32),
+        "the kind the tape was read with"
+    );
 }
