@@ -216,6 +216,10 @@ pub enum EarlierBoot {
         /// state of an unbound device.
         driver: Option<Option<String>>,
     },
+    Serial {
+        bdf: String,
+        found: Result<String, IdentityError>,
+    },
 }
 
 /// [`Binder::bind_earlier`] returns the replaced record's boot ID followed by the mappings from the bind
@@ -2858,7 +2862,7 @@ impl<K: Kernel> Binder<K> {
         let detached = volume.is_some_and(|(_, detached)| detached);
         let released = match earlier {
             true => {
-                self.check_clear(&devices)?;
+                self.check_clear(&devices, mappings.nvme.as_ref().filter(|_| detached))?;
                 let boot = mappings.boot.clone();
                 Released::Cleared { boot }
             }
@@ -2888,22 +2892,55 @@ impl<K: Kernel> Binder<K> {
 
     /// The caller must hold each recorded device's lock throughout
     /// `check_clear`.
-    fn check_clear(&self, devices: &[Recorded<'_>]) -> Result<(), BindError> {
+    fn check_clear(
+        &self,
+        devices: &[Recorded<'_>],
+        detached: Option<&NvmeBinding>,
+    ) -> Result<(), BindError> {
         for &(bdf, recorded, kernel, ids) in devices {
             let (pci, driver) = (self.host.pci_id(bdf), self.host.driver_link(bdf));
             let admitted = pci.is_some_and(|id| ids.contains(&id));
             let bound = matches!(&driver, Some(Some(driver)) if driver == kernel);
-            if !(admitted && bound && recorded == kernel) {
-                return Err(BindError::EarlierBoot(EarlierBoot::Device {
+            if admitted && bound && recorded == kernel {
+                continue;
+            }
+            let left = detached.filter(|nvme| {
+                &nvme.bdf == bdf && recorded == kernel && self.host.function_left(bdf)
+            });
+            let unmet = match left.and_then(|nvme| self.carrier(nvme)) {
+                Some(Err(IdentityError::NotFound)) => continue,
+                Some(found) => EarlierBoot::Serial {
+                    bdf: bdf.clone(),
+                    found: found.map(|controller| controller.bdf),
+                },
+                None => EarlierBoot::Device {
                     bdf: bdf.clone(),
                     kernel,
                     recorded: recorded.clone(),
                     pci,
                     driver,
-                }));
-            }
+                },
+            };
+            return Err(BindError::EarlierBoot(unmet));
         }
         Ok(())
+    }
+
+    /// `carrier` requests the recorded kind and volume from
+    /// [`Host::resolve`] and supplies the recorded serial for
+    /// `SerialRule::Stated`. It returns `None` when the host's identity rows
+    /// lack the recorded kind and PCI pair.
+    fn carrier(&self, nvme: &NvmeBinding) -> Option<Result<Controller, IdentityError>> {
+        let rows = self.host.identity_rows();
+        let row =
+            (rows.iter()).find(|row| row.kind == nvme.kind && row.identity.pci == nvme.pci)?;
+        let serial = (row.serial == SerialRule::Stated).then_some(nvme.serial.as_str());
+        let device = DeviceRequest {
+            kind: nvme.kind,
+            volume: &nvme.volume,
+            serial,
+        };
+        Some(self.host.resolve(&device))
     }
 
     /// `restore_checked` guards the VFIO group of each recorded device on
