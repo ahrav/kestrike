@@ -1,8 +1,8 @@
 //! The recording disk's desk: the ask that the owner's last look found, and the records of the disk that wait for
 //! their publication. The disk runs inside the cache's pick of completions, which may not block, so there it reads and
-//! writes the desk alone. The owner's turn runs on the thread that also picks, and it too reads and writes memory alone:
-//! it hands the tenure's [`Worker`] a look, at most one in [`ASK_PERIOD_US`], and each record that waits, and takes the
-//! answer at a later turn. The desk holds no path of the state directory, so neither can reach it.
+//! writes the desk alone. The disk's part of the owner's turn runs on the thread that also picks, and it too reads and
+//! writes memory alone: it hands the tenure's [`Worker`] a look, at most one in [`ASK_PERIOD_US`], and each record that
+//! waits, and takes the answer at a later turn. The desk holds no path of the state directory, so neither can reach it.
 
 use std::cell::RefCell;
 use std::path::PathBuf;

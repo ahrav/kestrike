@@ -392,9 +392,10 @@ buffers lower than an unarmed one.
 The disk writes only when a command asks. A command leaves its ask at `cell-takeover-ask.<start>`. The disk itself
 runs inside the cache's pick of completions, and there it neither reads nor writes the state directory. A worker
 thread of the armed tenure does both for it. The owner's turn hands the worker one piece at a time, a look for an ask
-or a record to publish, and takes the answer at a later turn, so a slow state directory delays an ask's answer and
-holds up no pick and no Report. Two looks start at least 10 ms apart. At the hand-back of the driver the owner waits
-for the worker's answer to each record it handed over. The disk takes
+or a record to publish, and takes the answer at a later turn. So the disk's own file work holds up no pick and no
+Report, however slow the state directory is, and delays an ask's answer. The hook of the instant still reads and
+writes its own records there on the owner's thread, inside the turn. Two looks start at least 10 ms apart. At the
+hand-back of the driver the owner waits for the worker's answer to each record it handed over. The disk takes
 an ask of the session that the start's accepted open record states, and of no other.
 
 `pending` runs behind the fill, on the host of the former, with the fill's `KESTRIKE_CELL_KEYS`. It waits until the
