@@ -4250,6 +4250,7 @@ fn the_record_line_stays_within_4874_bytes_with_every_count_and_both_patch_sets_
         other: u64::MAX,
     };
     ran.drained = super::phases::PHASES.map(|phase| (phase, most)).to_vec();
+    ran.concurrency = u32::MAX;
     let long = "\u{e9}".repeat(40_000);
     ran.cut = Some(Cut::new(long.clone()));
     let shape = serde_json::json!({
@@ -4287,7 +4288,6 @@ fn the_record_line_stays_within_4874_bytes_with_every_count_and_both_patch_sets_
         shape_selected: Some(false),
         notes: vec![note; 3],
         pool_bytes: Some(u64::MAX),
-        concurrency: u32::MAX,
         ..Attached::scripted()
     };
     let end = super::record::ended_attached(sets, run, &ran, refused, (noted, attached));
@@ -4683,6 +4683,33 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
     let attached = Attached::scripted();
     let plain = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
     let member = |end: &super::record::Ended, name: &str| end.record[name].clone();
+    assert_eq!(
+        (ran.concurrency, member(&plain, "concurrency")),
+        (2, 2.into())
+    );
+    let planned = |ran: Result<&Ran, String>| {
+        let attached = Attached {
+            concurrency: Some(7),
+            ..Attached::scripted()
+        };
+        let ended = cell_ended(run, ran, released(), judge, provenance(), attached);
+        member(&ended, "concurrency")
+    };
+    assert_eq!(planned(Ok(&ran)), 2, "the run's own count");
+    assert_eq!(
+        planned(Err("no tenure".to_owned())),
+        7,
+        "the plan's count where no run stood"
+    );
+    let unrun = cell_ended(
+        run,
+        Err("no tenure".to_owned()),
+        released(),
+        judge,
+        provenance(),
+        Attached::scripted(),
+    );
+    assert_eq!(member(&unrun, "concurrency"), serde_json::Value::Null);
     let names = ["clock", "compare", "journal"];
     let stated: Vec<_> = names.iter().map(|name| member(&plain, name)).collect();
     let expected = serde_json::json!(["scripted", "whole", "closed"]);
@@ -4696,7 +4723,7 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         shape_selected: None,
         notes: Vec::new(),
         pool_bytes: Some(1 << 31),
-        concurrency: 2,
+        concurrency: None,
         compare: "edges",
         end: super::phases::End::Saturation,
     };

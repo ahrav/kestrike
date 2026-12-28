@@ -130,7 +130,7 @@ pub(crate) struct Attached {
     pub(crate) shape_selected: Option<bool>,
     pub(crate) notes: Vec<Note>,
     pub(crate) pool_bytes: Option<u64>,
-    pub(crate) concurrency: u32,
+    pub(crate) concurrency: Option<u32>,
 }
 
 pub(crate) const JOURNAL: &str = "closed";
@@ -146,7 +146,7 @@ impl Attached {
             shape_selected: None,
             notes: Vec::new(),
             pool_bytes: None,
-            concurrency: 2,
+            concurrency: None,
         }
     }
 
@@ -385,7 +385,8 @@ fn ended_with(
     record["shape_selected"] = json!(attached.shape_selected);
     record["compare"] = json!(attached.compare);
     record["pool_bytes"] = json!(attached.pool_bytes);
-    record["concurrency"] = json!(attached.concurrency);
+    let slots = ran.map(|ran| ran.concurrency).or(attached.concurrency);
+    record["concurrency"] = json!(slots);
     record["journal"] = json!(JOURNAL);
     let closed: Vec<&str> = ran.map_or(Vec::new(), |ran| {
         ran.busy.iter().map(|(phase, _)| *phase).collect()

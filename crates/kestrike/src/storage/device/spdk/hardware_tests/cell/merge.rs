@@ -809,7 +809,8 @@ struct Record {
     compare: String,
     #[serde(deserialize_with = "stated")]
     pool_bytes: Option<u64>,
-    concurrency: u32,
+    #[serde(deserialize_with = "stated")]
+    concurrency: Option<u32>,
     phases: Vec<String>,
     journal: String,
     cpus: Keyed<Owned>,
@@ -1407,7 +1408,7 @@ impl Record {
             && paired(&self.class, &self.compare)
             && trusted(&self.class, &self.clock)
             && drawn(&self.compare, self.pool_bytes)
-            && self.concurrency > 0
+            && self.concurrency.is_some_and(|slots| slots > 0)
             && caused(
                 self.clock == "segment-untrusted",
                 self.clock_cause.as_deref(),

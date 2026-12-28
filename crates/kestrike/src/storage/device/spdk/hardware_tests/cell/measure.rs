@@ -3624,7 +3624,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             shape_selected: clocks.selected(),
             notes: clocks.notes(),
             pool_bytes,
-            concurrency: plan.shape.concurrency,
+            concurrency: Some(plan.shape.concurrency),
         },
     );
     let locked = sealing.is_some();
