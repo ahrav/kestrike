@@ -509,9 +509,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     if let Some(cuts) = cuts
                         && let Some(bytes) = self.bytes.as_mut()
                     {
+                        let ReadRecord { stage, .. } = &mut *record;
                         if bytes.walks() {
                             let _p = crate::probe::scope(crate::probe::CHECK);
-                            let row = match &mut record.stage {
+                            let row = match stage {
                                 Stage::Verifying(verifying) => {
                                     bytes.walk(cuts, (slot, generation), verifying);
                                     Some(verifying.done.buffer_index())
@@ -529,9 +530,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                                     (Some(bytes.windows(row)), None),
                                 );
                             }
-                        } else if let Stage::Verifying(verifying) =
-                            mem::replace(&mut record.stage, Stage::Lent)
-                        {
+                        } else if let Some(verifying) = take(stage, Stage::Lent) {
                             let _p = crate::probe::scope(crate::probe::BW_PUSH);
                             let lent = Lent {
                                 slot,
