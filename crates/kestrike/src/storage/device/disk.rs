@@ -368,6 +368,9 @@ pub unsafe trait Disk {
     /// Completions reach the caller only through [`pick_completions`](Self::pick_completions) (I2).
     fn service(&mut self) {}
 
+    /// Sends the reads a driver holds for its next pick. The measuring tree calls it at the end of a storage tick that submitted.
+    fn send_held(&mut self) {}
+
     /// `lost()` returns `true` while the driver runs with a latched device loss.
     /// Implementations return the latched loss state using only a bounded, nonblocking, allocation-free read of driver-held state.
     fn lost(&self) -> bool {

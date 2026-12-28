@@ -1912,7 +1912,13 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                                     }
                                 }
                                 None => {
-                                    let from = crate::probe::take_submit().unwrap_or(at);
+                                    let noted = crate::probe::take_submit();
+                                    let from = match crate::probe::dev_from_native() {
+                                        true => {
+                                            crate::probe::take_native(token.raw()).unwrap_or(at)
+                                        }
+                                        false => noted.unwrap_or(at),
+                                    };
                                     waiting.push((token, from + crate::probe::device_lag()));
                                 }
                             }

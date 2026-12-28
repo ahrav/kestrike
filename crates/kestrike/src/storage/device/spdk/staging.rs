@@ -166,8 +166,15 @@ impl Staging {
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
         let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
         let beside = (self.ranges.iter().zip(&self.placed))
-            .find(|&(range, &pair)| joins(range) && self.out[pair as usize] < self.commands);
-        let pair = beside.map_or_else(|| self.least(), |(_, &pair)| pair as usize);
+            .find(|&(range, &pair)| joins(range) && self.out[pair as usize] < self.commands)
+            .map(|(_, &pair)| pair as usize);
+        let pair = beside.unwrap_or_else(|| self.least());
+        if beside.is_some() {
+            crate::probe::count(crate::probe::C_QP_JOINED, 1);
+            if self.out[pair] > self.out[self.least()] {
+                crate::probe::count(crate::probe::C_QP_JOINED_FULLER, 1);
+            }
+        }
         self.accept_on(token, pair)
     }
 

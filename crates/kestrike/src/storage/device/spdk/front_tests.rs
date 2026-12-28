@@ -33,6 +33,41 @@ use crate::probe;
 const PAIRS: usize = 4;
 const ENTRIES: u32 = 128;
 const FAILED: u16 = 0x06 << 1;
+const STASHED: usize = 256;
+
+#[derive(Clone, Copy)]
+struct Stashed {
+    payload: usize,
+    token: u64,
+    device: DeviceRange,
+    memory: DmaRange,
+    at: u64,
+}
+
+struct Stash {
+    slots: [Option<Stashed>; STASHED],
+    next: usize,
+}
+
+impl Stash {
+    fn put(&mut self, stashed: Stashed) {
+        for _ in 0..STASHED {
+            let at = self.next;
+            self.next = if at + 1 == STASHED { 0 } else { at + 1 };
+            if self.slots[at].is_none() {
+                self.slots[at] = Some(stashed);
+                return;
+            }
+        }
+        panic!("more commands are out than the stash holds");
+    }
+
+    fn take(&mut self, payload: usize) -> Option<Stashed> {
+        let held = |slot: &Option<Stashed>| slot.is_some_and(|stashed| stashed.payload == payload);
+        let at = self.slots.iter().position(held)?;
+        self.slots[at].take()
+    }
+}
 
 type Callback = sys::spdk_nvme_cmd_cb;
 
@@ -76,7 +111,6 @@ struct Back {
 #[derive(Default)]
 struct Flags {
     sim: Cell<Option<NonNull<SimDisk>>>,
-    pending: Cell<Option<(u64, DeviceRange, DmaRange)>>,
     pick: Cell<u64>,
     out: Cell<u32>,
     parked: Cell<u32>,
@@ -88,6 +122,12 @@ thread_local! {
     static BACK: RefCell<Back> = RefCell::default();
     static FLAGS: Flags = Flags::default();
     static BATCH: RefCell<Vec<(Callback, *mut c_void, u16)>> = const { RefCell::new(Vec::new()) };
+    static STASH: RefCell<Stash> = const {
+        RefCell::new(Stash {
+            slots: [None; STASHED],
+            next: 0,
+        })
+    };
 }
 
 impl Back {
@@ -228,14 +268,16 @@ impl Back {
             self.out_reads[at] += 1;
             let other = if device.byte_len() == self.transfer {
                 let other = self.seconds.remove(&device.end());
-                if other.is_none() {
-                    self.firsts.insert(device.end(), at);
+                match other {
+                    Some(_) => probe::count(probe::C_QP_PIECES_SECOND_AHEAD, 1),
+                    None => _ = self.firsts.insert(device.end(), at),
                 }
                 other
             } else {
                 let other = self.firsts.remove(&device.start());
-                if other.is_none() {
-                    self.seconds.insert(device.start(), at);
+                match other {
+                    Some(_) => probe::count(probe::C_QP_PIECES_FIRST_AHEAD, 1),
+                    None => _ = self.seconds.insert(device.start(), at),
                 }
                 other
             };
@@ -254,16 +296,27 @@ impl Back {
 fn submit(
     write: bool,
     qpair: *mut sys::spdk_nvme_qpair,
+    payload: *mut c_void,
     callback: Callback,
     arg: *mut c_void,
 ) -> i32 {
     let pair = qpair.addr() - SCRIPTED_QPAIR;
     let _p = probe::scope(probe::DEV);
-    let (Some(sim), Some((token, device, memory))) =
-        FLAGS.with(|flags| (flags.sim.get(), flags.pending.take()))
-    else {
+    let stashed = STASH.with_borrow_mut(|stash| stash.take(payload.addr()));
+    let (Some(sim), Some(stashed)) = (FLAGS.with(|flags| flags.sim.get()), stashed) else {
         return -libc::EINVAL;
     };
+    let (token, device, memory) = (stashed.token, stashed.device, stashed.memory);
+    if probe::model() {
+        probe::note_native(token, probe::vnow());
+    }
+    if !write && probe::model() {
+        let waited = probe::vclock().saturating_sub(stashed.at);
+        probe::count(probe::C_QP_HOLD_NS, waited);
+        probe::count(probe::C_QP_HOLD_1US, u64::from(waited >= 1_000));
+        probe::count(probe::C_QP_HOLD_10US, u64::from(waited >= 10_000));
+        probe::qp_peak(12, waited);
+    }
     // SAFETY: as in `Back::pump`.
     let sim = unsafe { &mut *sim.as_ptr() };
     let token_of = CommandToken::from_raw(token);
@@ -303,25 +356,25 @@ unsafe impl Native for Front {
     unsafe fn read(
         _: *mut sys::spdk_nvme_ns,
         qpair: *mut sys::spdk_nvme_qpair,
-        _: *mut c_void,
+        payload: *mut c_void,
         _: u64,
         _: u32,
         callback: Callback,
         arg: *mut c_void,
     ) -> i32 {
-        submit(false, qpair, callback, arg)
+        submit(false, qpair, payload, callback, arg)
     }
 
     unsafe fn write(
         _: *mut sys::spdk_nvme_ns,
         qpair: *mut sys::spdk_nvme_qpair,
-        _: *mut c_void,
+        payload: *mut c_void,
         _: u64,
         _: u32,
         callback: Callback,
         arg: *mut c_void,
     ) -> i32 {
-        submit(true, qpair, callback, arg)
+        submit(true, qpair, payload, callback, arg)
     }
 
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
@@ -541,12 +594,18 @@ impl Fronted {
                 back.transfer = geometry.max_transfer;
                 back.scratch = Vec::with_capacity(2 * depth as usize + 16);
             });
-            SpdkDisk::<Front>::scripted_with(
+            let mut disk = SpdkDisk::<Front>::scripted_with(
                 "fronted:hit-beside",
                 (limits, pairs),
                 None,
                 Readiness::verified(),
-            )
+            );
+            if !probe::hold_off()
+                && let Some(facts) = sim.attach_facts().cloned()
+            {
+                disk.set_facts_as(crate::bind::DeviceKind::Nvme, facts);
+            }
+            disk
         });
         Self {
             sim: Box::new(sim),
@@ -578,9 +637,17 @@ impl Fronted {
         };
         spdk.mark_verified(memory);
         let sim = NonNull::from(&mut *self.sim);
-        FLAGS.with(|flags| {
-            flags.sim.set(Some(sim));
-            flags.pending.set(Some((token.raw(), device, memory)));
+        FLAGS.with(|flags| flags.sim.set(Some(sim)));
+        let payload = memory.addr().as_ptr().addr();
+        let at = if probe::model() { probe::vclock() } else { 0 };
+        STASH.with_borrow_mut(|stash| {
+            stash.put(Stashed {
+                payload,
+                token: token.raw(),
+                device,
+                memory,
+                at,
+            });
         });
         let _p = probe::scope(probe::DRV);
         // SAFETY: the caller's contract.
@@ -590,10 +657,11 @@ impl Fronted {
                 false => spdk.submit_read(token, device, memory),
             }
         };
-        if let Err(refusal) = &submitted
-            && refusal.reason == RefusalReason::QueueFull
-        {
-            probe::count(probe::C_QP_FULL, 1);
+        if let Err(refusal) = &submitted {
+            STASH.with_borrow_mut(|stash| _ = stash.take(payload));
+            if refusal.reason == RefusalReason::QueueFull {
+                probe::count(probe::C_QP_FULL, 1);
+            }
         }
         submitted
     }
@@ -697,6 +765,16 @@ unsafe impl Disk for Fronted {
 
     fn quiesce(&mut self) -> QuiesceStatus {
         self.sim.quiesce()
+    }
+
+    fn send_held(&mut self) {
+        let Some(spdk) = &mut self.spdk else {
+            return;
+        };
+        let sim = NonNull::from(&mut *self.sim);
+        FLAGS.with(|flags| flags.sim.set(Some(sim)));
+        let _p = probe::scope(probe::DRV);
+        spdk.send_held();
     }
 
     fn service(&mut self) {

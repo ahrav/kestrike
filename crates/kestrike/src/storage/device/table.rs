@@ -1356,6 +1356,13 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.disk.loss_word()
     }
 
+    /// See [`Disk::send_held`]; a stopped table never calls its driver.
+    pub fn send_held(&mut self) {
+        if custody::reaches_driver(self.admission) {
+            self.disk.send_held();
+        }
+    }
+
     /// See [`Disk::service`]; a stopped table never calls its driver.
     pub fn service_disk(&mut self) {
         if custody::reaches_driver(self.admission) {

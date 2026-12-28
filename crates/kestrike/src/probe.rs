@@ -258,7 +258,7 @@ pub fn turns() -> (u64, u64) {
 }
 
 // Counters: plain event counts, always on.
-pub const C: usize = 58;
+pub const C: usize = 64;
 pub const C_SENT: usize = 0;
 pub const C_RECV: usize = 1;
 pub const C_BUSY_SHARE: usize = 2;
@@ -317,6 +317,12 @@ pub const C_QP_FULL: usize = 54;
 pub const C_QP_READS_BESIDE_WRITES: usize = 55;
 pub const C_QP_TOUCH_OUT: usize = 56;
 pub const C_QP_TOUCH_SPLIT: usize = 57;
+pub const C_QP_PIECES_FIRST_AHEAD: usize = 58;
+pub const C_QP_PIECES_SECOND_AHEAD: usize = 59;
+pub const C_QP_HOLD_NS: usize = 60;
+pub const C_QP_HOLD_1US: usize = 61;
+pub const C_QP_HOLD_10US: usize = 62;
+pub const C_QP_TICK_NO_ROOM: usize = 63;
 
 pub const COUNT_NAMES: [&str; C] = [
     "frames_sent",
@@ -377,6 +383,12 @@ pub const COUNT_NAMES: [&str; C] = [
     "qp_reads_beside_writes",
     "qp_touch_out",
     "qp_touch_split",
+    "qp_pieces_first_ahead",
+    "qp_pieces_second_ahead",
+    "qp_hold_ns",
+    "qp_hold_1us",
+    "qp_hold_10us",
+    "qp_tick_no_room",
 ];
 
 thread_local! {
@@ -1846,19 +1858,19 @@ pub fn table_scope() -> Option<Scope> {
 }
 
 thread_local! {
-    static QP_PEAK: [Cell<u64>; 12] = const { [const { Cell::new(0) }; 12] };
+    static QP_PEAK: [Cell<u64>; 13] = const { [const { Cell::new(0) }; 13] };
 }
 
-/// Raises peak `at` to `value`: 0 to 3 the commands out on a pair, 4 to 7 its reads, 8 to 11 its writes.
+/// Raises peak `at` to `value`: 0 to 3 the commands out on a pair, 4 to 7 its reads, 8 to 11 its writes, 12 the longest hold of a read in ns of the model clock.
 #[inline(always)]
 pub fn qp_peak(at: usize, value: u64) {
     QP_PEAK.with(|peaks| peaks[at].set(peaks[at].get().max(value)));
 }
 
-pub fn qp_peaks() -> [u64; 12] {
+pub fn qp_peaks() -> [u64; 13] {
     QP_PEAK.with(|peaks| {
-        let mut out = [0; 12];
-        for at in 0..12 {
+        let mut out = [0; 13];
+        for at in 0..13 {
             out[at] = peaks[at].get();
         }
         out
@@ -1869,14 +1881,54 @@ pub fn qp_peaks_reset() {
     QP_PEAK.with(|peaks| peaks.iter().for_each(|peak| peak.set(0)));
 }
 
-static PLACE_ANY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static HOLD_OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// With `on`, the driver places a read on the pair of any read that is out and touches it.
-pub fn set_place_any(on: bool) {
-    PLACE_ANY.store(on, core::sync::atomic::Ordering::Relaxed);
+/// With `on`, the fronted driver states the kind `ebs`, so it sends each read at its submit.
+pub fn set_hold_off(on: bool) {
+    HOLD_OFF.store(on, core::sync::atomic::Ordering::Relaxed);
 }
 
 #[inline(always)]
-pub fn place_any() -> bool {
-    PLACE_ANY.load(core::sync::atomic::Ordering::Relaxed)
+pub fn hold_off() -> bool {
+    HOLD_OFF.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+static DEV_FROM_NATIVE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// With `on`, the model's device time of a command starts when the simulated device first holds it.
+pub fn set_dev_from_native(on: bool) {
+    DEV_FROM_NATIVE.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn dev_from_native() -> bool {
+    DEV_FROM_NATIVE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+thread_local! {
+    static NATIVE_AT: core::cell::RefCell<Vec<(u64, u64)>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes the model's clock at which the native layer took the command `token`.
+pub fn note_native(token: u64, at: u64) {
+    NATIVE_AT.with(|noted| noted.borrow_mut().push((token, at)));
+}
+
+pub fn take_native(token: u64) -> Option<u64> {
+    NATIVE_AT.with(|noted| {
+        let mut noted = noted.borrow_mut();
+        let at = noted.iter().position(|&(held, _)| held == token)?;
+        Some(noted.swap_remove(at).1)
+    })
+}
+
+static SEND_AT_TICK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// With `on`, a storage tick that submitted a command sends the driver's held reads at its end.
+pub fn set_send_at_tick(on: bool) {
+    SEND_AT_TICK.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline(always)]
+pub fn send_at_tick() -> bool {
+    SEND_AT_TICK.load(core::sync::atomic::Ordering::Relaxed)
 }

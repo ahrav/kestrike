@@ -251,6 +251,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if room {
             drained = self.pick();
             self.observe_recorded_loss();
+        } else {
+            crate::probe::count(crate::probe::C_QP_TICK_NO_ROOM, 1);
         }
         self.pick_drained.set(drained);
         // Only `close` moves the table toward `Stopped`, so an open volume skips the proof.
@@ -269,6 +271,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         {
             let mut report = self.work(now, out, full);
             report.submitted += flushed;
+            if report.submitted > 0 && crate::probe::send_at_tick() {
+                self.table.send_held();
+            }
             report
         } else {
             TickReport {

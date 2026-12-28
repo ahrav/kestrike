@@ -1975,7 +1975,9 @@ fn tenure_of(arm: Arm) {
     probe::set_old_shape(false);
     probe::set_with_duties(env("HB_DUTIES", 1) != 0);
     probe::set_pairs(env("HB_PAIRS", 0) as u32);
-    probe::set_place_any(env("HB_PLACE_ANY", 0) != 0);
+    probe::set_hold_off(env("HB_HOLD", 1) == 0);
+    probe::set_dev_from_native(env("HB_DEV_FROM_NATIVE", 0) != 0);
+    probe::set_send_at_tick(env("HB_SEND_AT_TICK", 0) != 0);
     let mut script = Script::new(arm);
     let config = Config {
         volume_bytes: env("HB_VOLUME", 1 << 26),

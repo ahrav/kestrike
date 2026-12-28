@@ -3181,6 +3181,10 @@ unsafe impl<N: Native> Disk for SpdkDisk<'_, N> {
         self.drained
     }
 
+    fn send_held(&mut self) {
+        self.submit_held();
+    }
+
     fn service(&mut self) {
         self.serve_statistics();
     }
