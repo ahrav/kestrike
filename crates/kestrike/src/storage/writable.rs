@@ -269,7 +269,7 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     checked: u64,
     /// The chunk of the oldest piece owed, while `stated` exceeds `checked`.
     check: u32,
-    /// [`lend`](Self::lend) caches [`Volume::lends_ahead`] on the first call that passes the refutation and fragment-length checks.
+    /// [`lend`](Self::lend) caches [`Volume::sends_ahead`] on the first call that passes the refutation and fragment-length checks.
     ahead: Option<bool>,
     admitted: bool,
     refuted: bool,
