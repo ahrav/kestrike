@@ -929,7 +929,7 @@ impl Words {
         match (values.next(), values.next()) {
             (Some(value), None) => Ok(value),
             (None, _) => Err(format!("{name} is required")),
-            (Some(_), Some(_)) => Err(format!("{name} is given once")),
+            (Some(_), Some(_)) => Err(format!("{name} is given twice")),
         }
     }
 

@@ -784,6 +784,20 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             assert_eq!(files(&dir), stood, "{row}");
         }
     }
+    // A start that holds a word of one value twice is refused on a line that names the word and says that it
+    // stands twice.
+    let mut twice = good.clone();
+    twice.extend(["--node", "1"].map(OsStr::new));
+    let output = client(&twice);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.starts_with(
+            "kestrike-client: --node is given twice\nusage: kestrike-client serve|start-fail"
+        ),
+        "{stderr}"
+    );
+    assert_eq!(files(&dir), stood, "a word given twice");
     let _ = fs::remove_dir_all(&dir);
 }
 
