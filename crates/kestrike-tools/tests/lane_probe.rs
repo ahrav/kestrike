@@ -110,9 +110,10 @@ fn a_command_that_ends_with_the_status_and_states_the_line_first_passes_with_its
 /// The helper's removal of exported functions, held end to end. This test executable is started again
 /// over the case above, whose programs call `echo`, with a function `echo` exported to that start alone
 /// that puts a word ahead of what `echo` writes; the case runs there and passes. Without the helper's
-/// loop the function reaches each program and that case fails on its first row. The programs' `bash` is
-/// found along `PATH`, so a helper that emptied the tool's environment fails here as well. The case
-/// shows the removal as `bash` reads it and sets no variable of this process.
+/// loop the function reaches each program and that case fails on its first row. The case
+/// shows the removal as `bash` reads it and sets no variable of this process. It does not hold the
+/// helper to the variables it leaves: a helper that emptied the tool's environment passes it, since the
+/// tool's start still finds `bash` along the system's default path.
 #[test]
 fn an_exported_shell_function_of_the_caller_reaches_no_command_of_the_cases() {
     const CASE: &str = "lane_probe::a_command_that_ends_with_the_status_and_states_the_line_first_passes_with_its_standard_error_copied";
