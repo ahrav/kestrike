@@ -177,6 +177,12 @@ impl Crash {
     pub fn found_no_room(&self) -> bool {
         self.0.found_no_room()
     }
+
+    /// `into_fault` hands over the fault this crash holds, whole, with its mark of a refused
+    /// reservation. The conversion of a crash into a [`Fault`] is its one caller.
+    pub(super) fn into_fault(self) -> Fault {
+        self.0
+    }
 }
 
 impl fmt::Display for Crash {
@@ -186,12 +192,6 @@ impl fmt::Display for Crash {
 }
 
 impl std::error::Error for Crash {}
-
-impl From<Crash> for Fault {
-    fn from(crash: Crash) -> Self {
-        crash.0
-    }
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unread {
