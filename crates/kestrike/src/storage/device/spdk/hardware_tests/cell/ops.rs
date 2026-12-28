@@ -204,6 +204,7 @@ impl Pattern {
 
 pub(crate) const BLOCK: usize = 64;
 pub(crate) const BLOCKS: usize = 8192;
+pub(crate) const RUN_BYTES: usize = 1 << 31;
 pub(crate) const STEP: usize = 8192;
 pub(crate) const VERSIONS: u64 = 4;
 pub(crate) const WHOLE_IN: u64 = 64;
@@ -215,6 +216,8 @@ pub(crate) struct Pool {
     heads: Vec<u8>,
     rests: Vec<u8>,
     longest: usize,
+    starts: usize,
+    stride: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,9 +237,28 @@ fn drawn(stream: &mut SplitMix64, len: usize) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+fn coprime(mut left: usize, mut right: usize) -> bool {
+    while right != 0 {
+        (left, right) = (right, left % right);
+    }
+    left == 1
+}
+
 impl Pool {
-    pub(crate) fn drawn(seed: u64, longest: usize) -> Option<Self> {
-        let rests = (BLOCKS * STEP).checked_add(longest.saturating_sub(BLOCK))?;
+    pub(crate) fn bytes(longest: usize, run: usize) -> Option<usize> {
+        let rests = run.checked_add(longest.saturating_sub(BLOCK))?;
+        rests.checked_add(BLOCKS * BLOCK)
+    }
+
+    pub(crate) fn drawn(seed: u64, longest: usize, run: usize) -> Option<Self> {
+        let starts = run / STEP;
+        if starts == 0 || !run.is_multiple_of(BLOCKS * BLOCK) {
+            return None;
+        }
+        let apart = longest.div_ceil(STEP).max(1);
+        let stride =
+            (apart..=apart.checked_add(starts)?).find(|&stride| coprime(stride, starts))?;
+        let rests = run.checked_add(longest.saturating_sub(BLOCK))?;
         let mut stream = SplitMix64::new(SplitMix64::new(seed ^ POOL_DRAW).next_u64());
         let heads = drawn(&mut stream, BLOCKS * BLOCK)?;
         let rests = drawn(&mut stream, rests)?;
@@ -245,19 +267,27 @@ impl Pool {
             heads,
             rests,
             longest,
+            starts,
+            stride: stride % starts,
         })
+    }
+
+    pub(crate) fn run_bytes(&self) -> u64 {
+        (self.starts * STEP) as u64
     }
 
     pub(crate) fn slice(&self, key: u64, version: u64, len: usize) -> Option<Slice> {
         if len > self.longest {
             return None;
         }
-        let pair = key.wrapping_mul(VERSIONS).wrapping_add(version % VERSIONS);
-        let blocks = BLOCKS as u64;
-        let (low, high) = (pair % blocks, pair / blocks % blocks);
+        let (starts, turned) = (self.starts as u64, version % VERSIONS);
+        let turn = (key / starts).wrapping_add(key).wrapping_mul(VERSIONS);
+        let block = turn.wrapping_add(turned) % BLOCKS as u64;
+        let along = u128::from(key % starts) * self.stride as u128;
+        let start = (along + u128::from(turned * (starts / VERSIONS))) % u128::from(starts);
         Some(Slice {
-            head: low as usize * BLOCK,
-            rest: ((high + low) % blocks) as usize * STEP,
+            head: block as usize * BLOCK,
+            rest: start as usize * STEP,
             len,
         })
     }

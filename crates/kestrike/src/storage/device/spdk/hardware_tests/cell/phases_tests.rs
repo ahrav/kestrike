@@ -84,6 +84,7 @@ pub(crate) fn planned(large: usize) -> Plan {
         refill_cap_s: 60,
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
+        fills: None,
     }
 }
 
@@ -2209,6 +2210,58 @@ fn load_and_refill_fill_the_population_at_a_concurrency_above_four() {
             "six fills in flight ahead of the first end: {text}"
         );
     }
+}
+
+#[test]
+fn load_and_refill_hold_the_plan_s_fills_in_flight_and_the_other_phases_the_shape_s_count() {
+    let record = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let mut plan = plan();
+    plan.shape.record = Some(super::shape::Record::parse(record.as_bytes()).unwrap());
+    assert_eq!(
+        (plan.shape.concurrency, plan.storing()),
+        (2, plan.shape.clone())
+    );
+    let together = |phase: &Phase| {
+        let beside = |row: &Row| {
+            let live = |other: &&Row| other.start_us <= row.start_us && row.start_us < other.end_us;
+            phase.rows.iter().filter(live).count()
+        };
+        phase.rows.iter().map(beside).max().unwrap_or(0)
+    };
+    let counts = |plan: &Plan| {
+        let watch = watched(plan, TAPE, &Scratch::new(), Faults::default());
+        assert_eq!(watch.ran.cut, None);
+        let text = watch.ran.samples.text();
+        let (_, _, phases) = form(text);
+        for phase in [&phases[0], &phases[4]] {
+            assert_eq!(times_each(acked(phase).into_iter()), [1; 8], "{text}");
+        }
+        let counts: Vec<usize> = phases.iter().map(together).collect();
+        <[usize; 5]>::try_from(counts).unwrap()
+    };
+    let [load, steady, saturation, restart, refill] = counts(&plan);
+    assert_eq!((load, saturation, refill), (2, 2, 2));
+    assert!(steady <= 2 && restart <= 2, "{steady} {restart}");
+
+    plan.fills = Some(6);
+    let sized = plan.storing();
+    assert_eq!(sized.concurrency, 6);
+    assert_eq!(
+        Shape {
+            concurrency: 2,
+            ..sized
+        },
+        plan.shape
+    );
+    assert_eq!(counts(&plan), [6, steady, saturation, restart, 6]);
+
+    plan.fills = Some(1);
+    assert_eq!(
+        plan.storing(),
+        plan.shape,
+        "the storage holds the larger count"
+    );
+    assert_eq!(counts(&plan), [1, steady, saturation, restart, 1]);
 }
 
 #[test]
@@ -5174,7 +5227,7 @@ fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_times_the_b
     let tape = Tape::parse(TAPE).unwrap();
     let (whole, _) = ran(&plan, &Scratch::new());
     let longest = plan.shape.largest().unwrap();
-    let pool = Pool::drawn(tape.header().seed, longest).unwrap();
+    let pool = Pool::drawn(tape.header().seed, longest, super::ops::BLOCKS * 1024).unwrap();
     let edges = run_taking(&plan, Some(&pool), End::Refill, STEP_US);
     assert_eq!((cut_of(&whole), cut_of(&edges)), (None, None));
     assert_eq!(edges.samples.text(), whole.samples.text());
@@ -5224,7 +5277,7 @@ fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_times_the_b
     assert_eq!(generator_timed(&edges.samples), stated);
     assert!(generator_timed(&whole.samples).is_null());
     assert!(generator_timed(&Samples::bounded(0)).is_null());
-    let other = Pool::drawn(tape.header().seed ^ 1, longest).unwrap();
+    let other = Pool::drawn(tape.header().seed ^ 1, longest, super::ops::BLOCKS * 1024).unwrap();
     let again = run_taking(&plan, Some(&other), End::Refill, STEP_US);
     assert_eq!(cut_of(&again), None);
     assert_eq!(again.samples.text(), whole.samples.text());
@@ -5255,6 +5308,13 @@ fn the_generator_of_the_edges_compare_states_the_time_of_67108864_bytes_at_the_c
         "samples: a counted close outside the saturation"
     );
     assert_eq!(steady.compare_ns(), None);
+    let mut unopened = Samples::bounded(FILE_LIMIT);
+    unopened.header(&header, "r").unwrap();
+    let outside = unopened.end_counted(2_000, counted).unwrap_err();
+    assert_eq!(
+        outside.what,
+        "samples: a counted close outside the saturation"
+    );
     let figures = timed(1 << 20, Some(500_000));
     let stated = serde_json::json!({
         "pattern_bytes": 67_108_864,

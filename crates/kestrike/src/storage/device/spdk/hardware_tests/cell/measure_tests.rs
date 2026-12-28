@@ -1201,7 +1201,7 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
     let sentences = [
         "The probe's form of generator is an object of exactly those six members, each an integer from 0 to 18446744073709551615.",
         "A run whose phases ran with no cut and whose generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE line, so a record of exit 0 holds a generator of the probe's form.",
-        "The generator's cut, behind the last phase and ahead of the judge: generator, where the five phases ran with no cut and generator is null or of another form.",
+        "The generator's cut, behind the last phase and ahead of the judge: generator, where the phases ran with no cut and generator is null or of another form.",
         "a phase was cut, generator is null or of another form behind uncut phases (the cut generator),",
         "a step of the teardown failed or left a driver or the environment standing,",
         "Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge exited 0 inside the limit with standard output the command takes, where none of the ends of exit 1 below stands. Where no end of exit 1 stands, a judge that exits 0 and prints no MEASURE line ends the command with exit 0, no MEASURE line and a RECORD whose measures is 0 and whose verdict is none.",
@@ -4007,11 +4007,11 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","class":"baseline","clock":"scripted","clock_cause":null,"commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","compare":"whole","concurrency":2,"coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"fills_in_flight":2,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
-        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"pool_bytes":null,"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"shape_selected":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -4276,7 +4276,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_4903_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4287,6 +4287,8 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
         other: u64::MAX,
     };
     ran.drained = super::phases::PHASES.map(|phase| (phase, most)).to_vec();
+    ran.concurrency = u32::MAX;
+    ran.fills = u32::MAX;
     let long = "\u{e9}".repeat(40_000);
     ran.cut = Some(Cut::new(long.clone()));
     let shape = serde_json::json!({
@@ -4320,9 +4322,10 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
     };
     let attached = Attached {
         clock: "segment-untrusted",
-        clock_cause: Some("absent MonotonicUnavailable".to_owned()),
+        clock_cause: Some(long.clone()),
         shape_selected: Some(false),
         notes: vec![note; 3],
+        pool_bytes: Some(u64::MAX),
         ..Attached::scripted()
     };
     let end = super::record::ended_attached(sets, run, &ran, refused, (noted, attached));
@@ -4354,7 +4357,6 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
     let line = format!("RECORD {}", amended.record);
     let members = [
         (r#""clock":"segment-untrusted""#, 1),
-        (r#""clock_cause":"absent MonotonicUnavailable""#, 1),
         (r#""shape_selected":false"#, 1),
         (r#""compare":"whole""#, 1),
         (r#""journal":"closed""#, 1),
@@ -4363,12 +4365,20 @@ fn the_record_line_stays_within_4586_bytes_with_every_count_and_both_patch_sets_
             1,
         ),
         (r#""clock_wait_us":18446744073709551615"#, 3),
+        (r#""pool_bytes":18446744073709551615"#, 1),
+        (r#""concurrency":4294967295"#, 1),
+        (r#""fills_in_flight":4294967295"#, 1),
         (r#""label":"committed""#, 3),
     ];
+    let caused = format!("\"clock_cause\":{}", amended.record["clock_cause"]);
+    assert_eq!(amended.record["clock_cause"], amended.record["cut"]);
     let added: usize = (members.iter())
         .map(|(member, times)| times * (member.len() + 1))
-        .sum();
-    assert_eq!(added, 362);
+        .sum::<usize>()
+        + caused.len()
+        + 1;
+    assert!((677..=679).contains(&added), "{added}");
+    assert_eq!(line.matches(&caused).count(), 1, "{caused}");
     for (member, times) in members {
         assert_eq!(line.matches(member).count(), times, "{member}");
     }
@@ -4753,6 +4763,33 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
     let attached = Attached::scripted();
     let plain = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
     let member = |end: &super::record::Ended, name: &str| end.record[name].clone();
+    assert_eq!(
+        (ran.concurrency, member(&plain, "concurrency")),
+        (2, 2.into())
+    );
+    let planned = |ran: Result<&Ran, String>| {
+        let attached = Attached {
+            concurrency: Some(7),
+            ..Attached::scripted()
+        };
+        let ended = cell_ended(run, ran, released(), judge, provenance(), attached);
+        member(&ended, "concurrency")
+    };
+    assert_eq!(planned(Ok(&ran)), 2, "the run's own count");
+    assert_eq!(
+        planned(Err("no tenure".to_owned())),
+        7,
+        "the plan's count where no run stood"
+    );
+    let unrun = cell_ended(
+        run,
+        Err("no tenure".to_owned()),
+        released(),
+        judge,
+        provenance(),
+        Attached::scripted(),
+    );
+    assert_eq!(member(&unrun, "concurrency"), serde_json::Value::Null);
     let names = ["clock", "compare", "journal"];
     let stated: Vec<_> = names.iter().map(|name| member(&plain, name)).collect();
     let expected = serde_json::json!(["scripted", "whole", "closed"]);
@@ -4765,6 +4802,9 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         clock_cause: None,
         shape_selected: None,
         notes: Vec::new(),
+        pool_bytes: Some(1 << 31),
+        concurrency: None,
+        fills_in_flight: None,
         compare: "edges",
         end: super::phases::End::Saturation,
         serving: None,
@@ -4838,7 +4878,7 @@ fn a_run_that_ends_behind_its_saturation_with_a_mismatched_get_is_refused_by_its
         "the short run's judge reads the count"
     );
     let wired = [
-        "pooled(compare, tape.header().seed, &plan).map_err(Untenured::refused)?;",
+        "let pool = pooled(compare, tape.header().seed, &plan, super::ops::RUN_BYTES)\n                    .map_err(Untenured::refused)?;\n                pool_bytes = pool.as_ref().map(Pool::run_bytes);",
         "Some(_) => generator_timed(&ran.samples),",
         "            compare: compare.word(),\n            end,\n",
     ];
@@ -4853,12 +4893,60 @@ fn the_edges_compare_refuses_a_workload_with_a_record_below_two_blocks() {
     use super::ops::{BLOCK, Class, Compare};
     let mut plan = plan();
     let seed = Tape::parse(TAPE).unwrap().header().seed;
-    assert!(pooled(Compare::Edges, seed, &plan).unwrap().is_some());
+    let run = super::ops::BLOCKS * 1024;
+    let drawn = pooled(Compare::Edges, seed, &plan, run).unwrap();
+    assert_eq!(drawn.map(|pool| pool.run_bytes()), Some(run as u64));
+    assert!(pooled(Compare::Edges, seed, &plan, run + 1).is_err());
+    assert_eq!(super::ops::RUN_BYTES, 1 << 31);
     let class = |metadata, body| Class { metadata, body };
     plan.shape.classes.push(class(48, 2 * BLOCK - 48));
-    assert!(pooled(Compare::Edges, seed, &plan).unwrap().is_some());
+    assert!(pooled(Compare::Edges, seed, &plan, run).unwrap().is_some());
     plan.shape.classes.push(class(48, 2 * BLOCK - 49));
-    let refused = pooled(Compare::Edges, seed, &plan).err();
+    let refused = pooled(Compare::Edges, seed, &plan, run).err();
     assert_eq!(refused.as_deref(), Some(POOL_SHORT));
-    assert!(pooled(Compare::Whole, seed, &plan).unwrap().is_none());
+    assert!(pooled(Compare::Whole, seed, &plan, run).unwrap().is_none());
+}
+
+#[test]
+fn the_edges_pool_is_drawn_where_memavailable_reads_its_bytes_or_more() {
+    use super::measure::{POOL_UNREAD, available_in, mem_available, pooled_within};
+    use super::ops::{Compare, Pool};
+    let plan = plan();
+    let seed = Tape::parse(TAPE).unwrap().header().seed;
+    let run = super::ops::BLOCKS * 1024;
+    let bytes = Pool::bytes(plan.shape.largest().unwrap(), run).unwrap() as u64;
+    let within = |compare, free: Option<u64>| pooled_within(compare, seed, &plan, run, &|| free);
+    assert!(within(Compare::Edges, Some(bytes)).unwrap().is_some());
+    let short = within(Compare::Edges, Some(bytes - 1)).err().unwrap();
+    let stated = format!(
+        "pool: the bodies of the edges compare take {bytes} bytes of memory and MemAvailable reads {}",
+        bytes - 1
+    );
+    assert_eq!(short, stated);
+    let unread = within(Compare::Edges, None).err();
+    assert_eq!(unread.as_deref(), Some(POOL_UNREAD));
+    assert!(
+        within(Compare::Whole, None).unwrap().is_none(),
+        "the whole compare draws no pool"
+    );
+
+    let meminfo = "MemTotal:       259000000 kB\nMemFree:        1 kB\nMemAvailable:   2097152 kB\nBuffers: 0 kB\n";
+    assert_eq!(available_in(meminfo), Some(1 << 31));
+    let unread = [
+        "MemTotal: 5 kB\n",
+        "MemAvailable: 5\n",
+        "MemAvailable: -5 kB\n",
+        "MemAvailable: 5 MB\n",
+        "MemAvailable:  kB\n",
+        "MemAvailable: 18014398509481984 kB\n",
+        "MemAvailable: 5 kB\nMemAvailable: 6 kB\n",
+        " MemAvailable: 5 kB\n",
+    ];
+    for text in unread {
+        assert_eq!(available_in(text), None, "{text:?}");
+    }
+    assert!(
+        mem_available().is_some_and(|free| free > 0),
+        "this host's reading"
+    );
 }

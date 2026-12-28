@@ -525,6 +525,7 @@ fn standing(batch: &Batch, dir: &Path) -> FirstTenure {
         refill_cap_s: 1,
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
+        fills: None,
     };
     let arena = batch.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &batch.shape);
