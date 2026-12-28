@@ -1153,7 +1153,7 @@ fn cold<'s, 'a, R: CellRig<'a>>(
 ) -> Result<RigVolume<'s, 'a, R::Disk>, Refused> {
     let wait = super::binding::generation_wait(&authority);
     let mut volume = rig.try_attach(storage, authority)?;
-    let mut out = Vec::with_capacity(EVENTS);
+    let mut out = Vec::with_capacity(super::binding::events(&volume));
     let opened = waited_behind::<R, _>(wait, || {
         if let Some(failure) = rig.read_failure() {
             return Some(Err(failure));
@@ -1208,7 +1208,7 @@ fn warm<'s, 'a, R: CellRig<'a>>(
     hooks: &mut Hooks<'_>,
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
     let mut volume = rig.try_attach(storage, authority)?;
-    let mut out = Vec::with_capacity(EVENTS);
+    let mut out = Vec::with_capacity(super::binding::events(&volume));
     let refused = |volume: &RigVolume<'s, 'a, R::Disk>| {
         let outcome = volume.metadata_outcome();
         let warm = volume.recovery_report().warm;
@@ -1674,7 +1674,7 @@ fn checkpoint<'a, R: CellRig<'a>>(
     }
     let scope = bound(rig, (shape.bytes, &line))?;
     retire_owner((&device, rig.serial()), dir).map_err(failed)?;
-    let mut out = Vec::with_capacity(EVENTS);
+    let mut out = Vec::with_capacity(super::binding::events(volume));
     let units = stage.units().len() as u32;
     let mut unit = 0;
     while unit < units {
