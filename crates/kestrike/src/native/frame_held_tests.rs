@@ -53,9 +53,9 @@ pub(super) fn open(host: &Host) {
 
 type Edit = fn(&Host);
 
-struct Scratch(Host, PathBuf);
+struct Rooted(Host, PathBuf);
 
-impl Scratch {
+impl Rooted {
     fn closed() -> Self {
         let (host, root) = dataplane_tests::host();
         close(&host);
@@ -63,14 +63,14 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Rooted {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.1);
     }
 }
 
 fn said(edit: impl FnOnce(&Host)) -> Result<(), String> {
-    let scratch = Scratch::closed();
+    let scratch = Rooted::closed();
     edit(&scratch.0);
     let fake = Fake::no_iommu();
     fake.over(&scratch.0);
@@ -275,7 +275,7 @@ fn a_registration_under_no_iommu_refuses_each_open_road_ahead_of_every_native_ca
         (open, OpenRoads(area, Some(OpenRoad::SoftOffline)), BOTH),
     ];
     for (edit, roads, words) in rows {
-        let scratch = Scratch::closed();
+        let scratch = Rooted::closed();
         edit(&scratch.0);
         let fake = Fake::no_iommu();
         fake.over(&scratch.0);
@@ -296,7 +296,7 @@ fn a_registration_under_no_iommu_refuses_each_open_road_ahead_of_every_native_ca
 
 #[test]
 fn with_an_iommu_a_registration_goes_on_with_both_roads_open_and_reads_neither() {
-    let scratch = Scratch::closed();
+    let scratch = Rooted::closed();
     open(&scratch.0);
     let fake = Fake::iommu();
     fake.over(&scratch.0);
@@ -314,7 +314,7 @@ fn with_an_iommu_a_registration_goes_on_with_both_roads_open_and_reads_neither()
 /// A host that the policy does not list is refused for its mode. No act on the two settings would admit it.
 #[test]
 fn a_policy_that_forbids_the_posture_refuses_the_mode_and_names_no_road() {
-    let scratch = Scratch::closed();
+    let scratch = Rooted::closed();
     open(&scratch.0);
     let fake = Fake::no_iommu();
     fake.over(&scratch.0);
