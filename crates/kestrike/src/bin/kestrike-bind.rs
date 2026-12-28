@@ -102,6 +102,7 @@ struct Arguments {
     action: Action,
     /// The volume a bind binds, or the volume a release expects its record to name.
     volume: Option<String>,
+    detached: bool,
     kind: Option<DeviceKind>,
     serial: Option<String>,
     eni: Option<String>,
@@ -121,7 +122,7 @@ impl Arguments {
 
 fn usage(message: &str) -> ExitCode {
     eprintln!(
-        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
+        "kestrike-bind: {message}; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...; --help prints the usage and requirements"
     );
     ExitCode::from(USAGE)
 }
@@ -200,6 +201,7 @@ struct Given {
     earlier_boot: bool,
     kind: bool,
     serial: bool,
+    detached: bool,
 }
 
 fn choose_one(given: &Given) -> Option<Slip> {
@@ -216,6 +218,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
             (given.kind, "--kind"),
             (given.serial, "--serial"),
             (given.others, "--other-state-dir"),
+            (given.detached, "--detached"),
         ];
         let named: Vec<&str> = (other.iter())
             .filter(|(on, _)| *on)
@@ -260,7 +263,19 @@ fn choose_one(given: &Given) -> Option<Slip> {
                 format!("drop {named} from the release, or drop --release to bind"),
             ));
         }
+        if given.detached && !given.volume {
+            parts.push((
+                "--detached came with no --volume".to_owned(),
+                "give --volume the ID of the detached volume, or drop --detached".to_owned(),
+            ));
+        }
     } else {
+        if given.detached {
+            parts.push((
+                "--detached came with no --release".to_owned(),
+                "give --detached with --release --volume <id> alone, or drop --detached".to_owned(),
+            ));
+        }
         if !given.volume && !given.eni {
             parts.push((
                 "the command gives none of --release, --volume and --eni".to_owned(),
@@ -348,13 +363,9 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
             format!("{at} grants its group or other users write permission (mode {mode:04o})"),
             planted("another user"),
         ),
-        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => Slip::of(
-            format!(
-                "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, \
-                 ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone"
-            ),
-            ruled,
-        ),
+        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => {
+            Slip::of(refused_type(&at, *kind), ruled)
+        }
         StateDirFault::Unexamined(PathFault::Unread, made) | StateDirFault::Create(made)
             if made.kind() == io::ErrorKind::NotADirectory =>
         {
@@ -387,6 +398,30 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
         StateDirFault::Untrusted(PathFault::Proc | PathFault::Unread)
         | StateDirFault::Create(_) => None,
     }
+}
+
+fn refused_type(at: &str, kind: i64) -> String {
+    format!(
+        "{at} stands on a file system of type {kind:#x}, and the tool admits tmpfs, ext2/3/4, XFS, \
+         Btrfs, F2FS, bcachefs and overlayfs alone"
+    )
+}
+
+fn other_state_dir_slip(refusal: &StateDirRefusal) -> Option<Slip> {
+    let at = format!("the --other-state-dir {}", escaped_path(refusal.path()));
+    let cause = match refusal.fault() {
+        StateDirFault::Untrusted(PathFault::FileSystem(kind)) => refused_type(&at, *kind),
+        StateDirFault::Unexamined(PathFault::Unread, error) => {
+            format!("the file system type of {at} was not read: {error}")
+        }
+        _ => return None,
+    };
+    Slip::of(
+        cause,
+        "give each --other-state-dir another owner's state directory; where this directory is \
+         one, escalate with this output to the owner of the host's bindings, and change no entry \
+         at it: its record was not read",
+    )
 }
 
 fn escaped(path: &Path) -> String {
@@ -1105,10 +1140,17 @@ fn bind_slip(
                  owner of the host's bindings; where the record names those devices and no other \
                  and their dataplane has stopped, release it with {}, and with --other-state-dir \
                  for each other owner's state directory that this command did not give; where \
+                 the record's volume was detached from the instance inside this boot, give that \
+                 release --volume with that volume's ID and --detached as well, so that it writes \
+                 to no controller that stands at the recorded address; where \
                  it records a binding of an earlier boot of this instance, as a reboot leaves it \
                  in a state directory that it keeps, run that same release, which clears the \
                  record where each device it names is on its kernel driver and prints cleared \
-                 the record of the earlier boot, and run this bind again; where \
+                 the record of the earlier boot, and run this bind again; where the volume of \
+                 such a record was detached from the instance and stays detached, give that \
+                 release --volume with that volume's ID and --detached, which clears the \
+                 record where no PCI function stands at the recorded address and no controller \
+                 on nvme carries the recorded serial; where \
                  this bind belongs to another directory, give that one as --state-dir; where \
                  that release refuses the record, or where the record, the binding or its stop \
                  cannot be confirmed, escalate with this output to the owner of the host's \
@@ -1123,6 +1165,9 @@ fn bind_slip(
             ),
             format!("give at most {MAX_PEERS} --peer addresses"),
         ),
+        BindError::Mappings(MappingsError::Io(read)) if StateDirRefusal::of(read).is_some() => {
+            other_state_dir_slip(StateDirRefusal::of(read)?)
+        }
         BindError::Mappings(MappingsError::Io(read)) if read.kind() == io::ErrorKind::NotFound => {
             let unlicensed = match arguments.earlier_boot {
                 true => {
@@ -1266,11 +1311,45 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
          as a bind of an earlier boot of this instance leaves it in a state directory that a \
          reboot keeps, and {takes}"
     );
+    let mut remedy = left_in_place(&record);
     let cause = match kept {
         EarlierBoot::BootId => format!(
             "{earlier} both IDs have the kernel's form, five groups of 8, 4, 4, 4 and 12 \
              lowercase hexadecimal digits joined by hyphens: one of the two has another form"
         ),
+        EarlierBoot::Serial { bdf, found } => {
+            let shown = match found {
+                Ok(at) => {
+                    remedy = format!(
+                        "the volume stands on this host, so it is not detached: where it is to \
+                         be bound again, bind it again with --earlier-boot, this directory and \
+                         each device that the record names, which binds it where it stands over \
+                         this record; otherwise escalate with this output to the owner of the \
+                         host's bindings, and leave the record {record} in place"
+                    );
+                    format!("the controller at {at} carries the recorded serial")
+                }
+                Err(
+                    error @ (IdentityError::Unverifiable(_)
+                    | IdentityError::Attribute("serial")
+                    | IdentityError::VolumeId
+                    | IdentityError::SerialGrammar),
+                ) => format!(
+                    "the look for a controller of the recorded serial ended with identity: \
+                     {error}, which does not show that no controller on nvme carries it"
+                ),
+                Err(error) => format!(
+                    "a controller of this host carries the recorded serial, and the look for \
+                     it ended with identity: {error}"
+                ),
+            };
+            format!(
+                "{earlier} each device it names is on its kernel driver, or, behind \
+                 --detached, where the controller's PCI function has left the host and no \
+                 controller on nvme carries the recorded serial: no PCI function stands \
+                 at the recorded address {bdf}, and {shown}"
+            )
+        }
         EarlierBoot::Device {
             bdf,
             kernel,
@@ -1295,6 +1374,14 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
                 }
                 false => "",
             };
+            if *kernel == "nvme" && pci.is_none() && !arguments.detached {
+                remedy = format!(
+                    "where the record's volume was detached from the instance and stays \
+                     detached, give this release --volume with that volume's ID and --detached, \
+                     which clears the record where no PCI function stands at the recorded \
+                     address and no controller on nvme carries the recorded serial; {remedy}"
+                );
+            }
             format!(
                 "{earlier} each device it names holds a PCI pair the record admits and is on \
                  its kernel driver, which the record names as its original driver: for the \
@@ -1303,7 +1390,7 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
             )
         }
     };
-    Slip::of(cause, left_in_place(&record))
+    Slip::of(cause, remedy)
 }
 
 /// `read_formats` returns each of `records` whose first line states another format, with that format, in
@@ -2079,6 +2166,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
     let (mut peers, mut release, mut allow_no_iommu) = (Vec::<Ipv4Addr>::new(), false, false);
     let mut move_kept = false;
     let mut earlier_boot = false;
+    let mut detached = false;
     let mut state_dir = None::<PathBuf>;
     let mut others = Vec::new();
     while let Some(arg) = args.next() {
@@ -2159,6 +2247,10 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
                 earlier_boot = true;
                 Ok(())
             }
+            "--detached" => {
+                detached = true;
+                Ok(())
+            }
             "--help" | "-h" => return Err(help()),
             other => Err(usage(&format!("unknown argument {other}"))),
         };
@@ -2178,6 +2270,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
         earlier_boot,
         kind: kind.is_some(),
         serial: serial.is_some(),
+        detached,
     };
     if let Some(slip) = choose_one(&given) {
         let code = usage("choose one action");
@@ -2205,6 +2298,7 @@ fn arguments(mut args: impl Iterator<Item = OsString>) -> Result<Asked, ExitCode
     Ok(Asked::Devices(Arguments {
         action,
         volume,
+        detached,
         kind,
         serial,
         eni,
@@ -2450,7 +2544,8 @@ fn released_line(
     arguments: &Arguments,
 ) -> (Result<String, BindError>, Vec<KeptStaging>) {
     if let Some(volume) = &arguments.volume {
-        let (released, kept) = binder.release_expecting(&arguments.others, volume);
+        let (released, kept) =
+            binder.release_expecting(&arguments.others, volume, arguments.detached);
         return (released.map(verdict), kept);
     }
     let (found, kept) = binder.release_found(&arguments.others);
@@ -3087,6 +3182,64 @@ mod tests {
     }
 
     #[test]
+    fn detached_is_a_word_of_a_release_that_names_a_volume_and_each_other_request_refuses_it() {
+        assert!(release_request(&["--volume", VOLUME, "--detached"]).detached);
+        assert!(!release_request(&["--volume", VOLUME]).detached);
+        let slips = [
+            (
+                Given {
+                    release: true,
+                    detached: true,
+                    ..Given::default()
+                },
+                "--detached came with no --volume",
+                "give --volume the ID of the detached volume, or drop --detached",
+            ),
+            (
+                Given {
+                    volume: true,
+                    manifest: true,
+                    detached: true,
+                    ..Given::default()
+                },
+                "--detached came with no --release",
+                "give --detached with --release --volume <id> alone, or drop --detached",
+            ),
+            (
+                Given {
+                    move_kept: true,
+                    state_dir: true,
+                    detached: true,
+                    ..Given::default()
+                },
+                "--move-kept came with --detached, which a bind or a release takes",
+                "drop --detached from the move, or drop --move-kept",
+            ),
+        ];
+        for (given, cause, remedy) in slips {
+            let slip = choose_one(&given).expect("the request chooses no one action");
+            assert_eq!((slip.cause.as_str(), slip.remedy.as_str()), (cause, remedy));
+        }
+        let refused: [&[&str]; 4] = [
+            &["--release", "--detached"],
+            &["--wc-manifest", MANIFEST, "--volume", VOLUME, "--detached"],
+            &["--move-kept", "--state-dir", STATE, "--detached"],
+            &[
+                "--release",
+                "--volume",
+                VOLUME,
+                "--detached",
+                "--kind",
+                "ebs",
+            ],
+        ];
+        for words in refused {
+            let read = arguments(words.iter().map(OsString::from));
+            assert!(read.is_err(), "{words:?}");
+        }
+    }
+
+    #[test]
     fn each_earlier_record_refusal_names_the_record_and_the_condition_it_fails() {
         let word = bind_request(&["--earlier-boot"]);
         let kept = "the record /run/kb/mappings in place";
@@ -3257,7 +3410,7 @@ mod tests {
             peers: true,
             ..Given::default()
         };
-        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
+        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot]; or --release [--volume <id> [--detached]]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
         let cases: [(&Given, &[&str], &[&str]); 6] = [
             (
                 &release,
@@ -3303,7 +3456,7 @@ mod tests {
 
     #[test]
     fn choose_one_action_refuses_exactly_the_requests_that_choose_no_one_action() {
-        for bits in 0u16..1 << 12 {
+        for bits in 0u16..1 << 13 {
             let on = |bit: u16| bits & (1 << bit) != 0;
             let given = Given {
                 release: on(0),
@@ -3318,12 +3471,14 @@ mod tests {
                 state_dir: on(9),
                 others: on(10),
                 earlier_boot: on(11),
+                detached: on(12),
             };
             let binding = given.volume || given.eni;
             let bind_option =
                 given.allow_no_iommu || given.manifest || given.peers || given.earlier_boot;
             let stated = given.kind || given.serial;
-            let alone = !(given.release || binding || bind_option || stated || given.others);
+            let released = given.release || given.detached;
+            let alone = !(released || binding || bind_option || stated || given.others);
             let bind_only = given.eni
                 || given.peers
                 || given.manifest
@@ -3334,16 +3489,18 @@ mod tests {
             let refused = match given.move_kept {
                 true => !(alone && given.state_dir),
                 false => match given.release {
-                    true => bind_only,
-                    false => !(given.volume || given.eni) || given.eni != given.peers,
+                    true => bind_only || (given.detached && !given.volume),
+                    false => {
+                        !(given.volume || given.eni) || given.eni != given.peers || given.detached
+                    }
                 },
             };
             let slip = choose_one(&given);
-            assert_eq!(slip.is_some(), refused, "{bits:012b}");
+            assert_eq!(slip.is_some(), refused, "{bits:013b}");
             if let Some(slip) = slip {
                 assert!(
                     !slip.cause.is_empty() && !slip.remedy.is_empty(),
-                    "{bits:012b}"
+                    "{bits:013b}"
                 );
             }
         }
@@ -4697,7 +4854,8 @@ mod tests {
                 "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
                 "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b, and with --other-state-dir for each other owner's state directory that this command did not give;",
                 "make a release or a bind below only where no hosted client ran on this boot of the host, as the Entry conditions of RB-bind-volume ask ahead of each, and where one ran or that cannot be shown, release nothing, leave the file in place and escalate with this output to the owner of the host's bindings;",
-                "where it records a binding of an earlier boot of this instance, as a reboot leaves it in a state directory that it keeps, run that same release, which clears the record where each device it names is on its kernel driver and prints cleared the record of the earlier boot, and run this bind again;",
+                "that this command did not give; where the record's volume was detached from the instance inside this boot, give that release --volume with that volume's ID and --detached as well, so that it writes to no controller that stands at the recorded address; where it records a binding of an earlier boot",
+                "where it records a binding of an earlier boot of this instance, as a reboot leaves it in a state directory that it keeps, run that same release, which clears the record where each device it names is on its kernel driver and prints cleared the record of the earlier boot, and run this bind again; where the volume of such a record was detached from the instance and stays detached, give that release --volume with that volume's ID and --detached, which clears the record where no PCI function stands at the recorded address and no controller on nvme carries the recorded serial; where this bind belongs to another directory",
                 "where this bind belongs to another directory, give that one as --state-dir",
                 "where that release refuses the record, or where the record, the binding or its stop cannot be confirmed, escalate",
             ],
@@ -4895,6 +5053,54 @@ mod tests {
         );
         let denied = BindError::Mappings(MappingsError::Io(io::ErrorKind::PermissionDenied.into()));
         assert_eq!(bind_lines(&denied, &release_request(&[]), None).len(), 1);
+    }
+
+    #[test]
+    fn an_other_state_directory_on_a_refused_or_an_unread_type_prints_the_state_directory_s_line() {
+        let other = ["--other-state-dir", "/run/b"];
+        let served = StateDirFault::Untrusted(PathFault::FileSystem(0x6573_5546));
+        let served = BindError::Mappings(MappingsError::Io(refused_at("/run/b", served)));
+        let remedy = [
+            "give each --other-state-dir another owner's state directory",
+            "escalate with this output to the owner of the host's bindings",
+        ];
+        for arguments in [bind_request(&other), release_request(&other)] {
+            assert_slip(
+                &bind_lines(&served, &arguments, None),
+                "kestrike-bind: /run/b must be root's or the owner's, writable by them alone, on a local file system type",
+                &[
+                    "the --other-state-dir /run/b stands on a file system of type 0x65735546",
+                    "tmpfs, ext2/3/4, XFS, Btrfs, F2FS, bcachefs and overlayfs alone",
+                ],
+                &remedy,
+            );
+        }
+        let unread = io::Error::from_raw_os_error(libc::EIO);
+        let odd = {
+            use std::os::unix::ffi::OsStringExt as _;
+            std::ffi::OsString::from_vec(b"/run/b\n\xff".to_vec())
+        };
+        let first = format!("kestrike-bind: /run/b\\n\\xff: {unread}");
+        let cause = format!(
+            "the file system type of the --other-state-dir /run/b\\n\\xff was not read: {unread}"
+        );
+        let unread = StateDirFault::Unexamined(PathFault::Unread, unread);
+        let unread = StateDirRefusal::new(PathBuf::from(&odd), unread);
+        let unread = BindError::Mappings(MappingsError::Io(unread.into()));
+        let bind = ["--wc-manifest", MANIFEST, "--volume", VOLUME];
+        for action in [&bind[..], &["--release"][..]] {
+            let words = action
+                .iter()
+                .chain(&["--state-dir", STATE, "--other-state-dir"]);
+            let words = words.map(std::ffi::OsString::from).chain([odd.clone()]);
+            let arguments = devices(words).expect("premise: a valid request");
+            assert_slip(
+                &bind_lines(&unread, &arguments, None),
+                &first,
+                &[&cause],
+                &remedy,
+            );
+        }
     }
 
     /// A release that names its volume and meets a record of another format could not compare a
@@ -5196,6 +5402,69 @@ mod tests {
                 "for the device at 0000:00:1f.0 the release read no PCI pair that could be read \
                  and a driver link that could not be read, the record names the original driver \
                  nvme, and the clear needs nvme",
+            ],
+            &kept,
+        );
+        let told = "where the record's volume was detached from the instance and stays detached, \
+                    give this release --volume with that volume's ID and --detached, which clears \
+                    the record where no PCI function stands at the recorded address and no \
+                    controller on nvme carries the recorded serial; where the binding meant";
+        assert!(unread[2].contains(told), "{unread:#?}");
+        let detached = release_request(&["--volume", VOLUME, "--detached"]);
+        let empty = || device("0000:00:1f.0", "nvme", None, None);
+        let again = bind_lines(&empty(), &detached, None);
+        assert!(!again[2].contains("--detached"), "{again:#?}");
+        let interface = device("0000:00:06.0", "ena", None, None);
+        let interface = bind_lines(&interface, &release_request(&[]), None);
+        assert!(!interface[2].contains("--detached"), "{interface:#?}");
+        let stands = BindError::EarlierBoot(EarlierBoot::Serial {
+            bdf: "0000:00:1f.0".into(),
+            found: Ok("0000:00:1d.0".into()),
+        });
+        assert_slip(
+            &bind_lines(&stands, &detached, None),
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                earlier,
+                "a release clears such a record only where each device it names is on its kernel \
+                 driver, or, behind --detached, where the controller's PCI function has left the \
+                 host and no controller on nvme carries the recorded serial: no PCI function \
+                 stands at the recorded address 0000:00:1f.0, and the controller at 0000:00:1d.0 \
+                 carries the recorded serial",
+            ],
+            &[
+                "the volume stands on this host, so it is not detached: where it is to be bound \
+                 again, bind it again with --earlier-boot, this directory and each device that \
+                 the record names, which binds it where it stands over this record; otherwise \
+                 escalate with this output to the owner of the host's bindings, and leave the \
+                 record /run/kb/mappings in place",
+            ],
+        );
+        let unlisted = BindError::EarlierBoot(EarlierBoot::Serial {
+            bdf: "0000:00:1f.0".into(),
+            found: Err(IdentityError::Unverifiable("controllers")),
+        });
+        assert_slip(
+            &bind_lines(&unlisted, &detached, None),
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                "no PCI function stands at the recorded address 0000:00:1f.0, and the look for a \
+                 controller of the recorded serial ended with identity: unverifiable \
+                 what=controllers, which does not show that no controller on nvme carries it",
+            ],
+            &kept,
+        );
+        let listless = BindError::EarlierBoot(EarlierBoot::Serial {
+            bdf: "0000:00:1f.0".into(),
+            found: Err(IdentityError::Namespaces(0)),
+        });
+        assert_slip(
+            &bind_lines(&listless, &detached, None),
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                "no PCI function stands at the recorded address 0000:00:1f.0, and a controller \
+                 of this host carries the recorded serial, and the look for it ended with \
+                 identity: namespaces count=0",
             ],
             &kept,
         );

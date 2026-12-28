@@ -555,7 +555,7 @@ pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use group::{GroupError, vfio_request};
 pub(crate) use held_directory::{
     Alias, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,
@@ -601,6 +601,8 @@ pub(crate) use mappings::{
 pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use names::NamesRefusal;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use owner_budgets::node_of;
 pub use owner_budgets::{BudgetsRefusal, OwnerBudgets};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};

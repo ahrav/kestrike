@@ -206,7 +206,7 @@ fn turn<S: Store>(
             VolumeState::Retired => steps.retire(at, volume)?,
             _ => steps.retire_created(&gate, &receipt)?,
         };
-        steps.abandon(&gate, at, &receipt, &retired, 0)?;
+        steps.abandon(&gate, at, &receipt, &retired, 0, false)?;
         return Ok(Turn::Went);
     }
     let disk = zone.disks.iter().find(|disk| disk.volume == volume);
@@ -2001,7 +2001,7 @@ fn an_abandon_beside_another_impaired_volume_holds_the_next_attempt_until_a_rele
         put_receipt(&store, made_of.clone());
         let mut steps = reconciler(&store);
         let retired = steps.retire_created(&gate, &made_of).unwrap();
-        let next = steps.abandon(&gate, shard(), &made_of, &retired, 1);
+        let next = steps.abandon(&gate, shard(), &made_of, &retired, 1, false);
         let opened = Receipt {
             attempt: 2,
             phase: Phase::Open,
@@ -2891,7 +2891,7 @@ fn every_entry_refuses_a_format_7_shard_record_ahead_of_its_first_write() {
             refused,
             "{phase:?}"
         );
-        let left = steps.abandon(&gate, shard(), &receipt, &retired, 0);
+        let left = steps.abandon(&gate, shard(), &receipt, &retired, 0, false);
         let abandoned = match phase {
             Phase::Created(_) => refused,
             Phase::Open | Phase::Issued => Err(ReconcileError::Stale),

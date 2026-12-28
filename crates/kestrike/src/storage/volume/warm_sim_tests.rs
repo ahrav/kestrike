@@ -781,7 +781,7 @@ fn tenure_on(
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     if STATES_PAIR.get() {
         cut.key(storage.index_key_pair().expect("an indexed storage"));
     }

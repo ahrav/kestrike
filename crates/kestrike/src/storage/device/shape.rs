@@ -8,18 +8,45 @@
 //! `max_transfer >= shape.buffer_bytes`; otherwise it calls `select(max_transfer, chunk)`.
 //! [`AttachShape::expected`] derives the pre-attach shape from the device kind
 //! and the record chunk length.
+//!
+//! SHAPE-FOLLOWS-GRANT: [`AttachShape::admit_serving`] derives the shape a start asks from the queue of its
+//! kind's row, from the largest transfer its driver states and the reservation limits' commands and Report
+//! deadline, and from its caller's [`HostGrant`], and requires the storage bounds, both arena buffer lengths and
+//! the table depth to match that shape exactly. It returns the shape the start attaches with. Where the driver
+//! keeps the asked table that is the asked shape. Where the driver keeps fewer commands it is the rule's result
+//! under the driver's own queue: the buffers are the asked ones, and each count is at or under the asked one, so
+//! the storage and the arena that stand hold it.
+//!
+//! ONE-RULE: [`AttachShape::derive`] is the one body that turns what the driver grants ([`DriverGrant`]), what
+//! the host grants and what is stated of the volume ([`HostGrant`]) into a [`Shaped`]: the attach shape with the
+//! write share, the buffer counts, the GETs and the PUTs that go with it. The kinds enter it as rows of data
+//! ([`KindFacts`]), and its body names no kind.
+//!
+//! SHARES-FIT: in every result the read, metadata, reservation and write shares sum to the table's depth, the
+//! depth is at most the driver's queue, the read buffers hold [`BUFFERS_PER_READ`] and one for each command read
+//! ahead for every GET, each PUT has a write command and a write buffer beside the commands' own, and the PUTs
+//! are at most [`PUTS_MAX`].
 
+use super::super::checkpoint::READ_DEPTH;
 use super::super::geometry::EXTENT_CHARGE_LIMIT;
 use super::super::os::Platform;
 use super::super::owner::Storage;
+use super::super::volume::MAX_READ_AHEAD;
 use super::acceptance::serving_selected;
 use super::arena::BufferArena;
 use super::config::PoolKind;
 use super::disk::Disk;
-use super::geometry::DeviceGeometry;
-use super::identify::AttachFacts;
+use super::geometry::{DeviceGeometry, ValidDeviceGeometry};
+use super::identify::{AttachFacts, ReadShare};
+use super::reservation::ReservationLimits;
 use super::table::{TableError, check_geometry};
 use crate::bind::DeviceKind;
+use crate::failover::records::UNIT_ENTRIES;
+use crate::net::BUFFERS_PER_READ;
+
+/// The most slots one walk turn of a capture pass visits, whatever the device kind.
+pub(crate) const WALK_SLOTS_MOST: u32 = 10 * UNIT_ENTRIES as u32;
+const _: () = assert!(WALK_SLOTS_MOST == 410);
 
 /// The bounds [`Volume::attach`](crate::storage::Volume::attach) takes from its storage, its arena and its table
 /// depth.
@@ -51,6 +78,16 @@ pub enum ShapeMember {
     TableDepth,
     MetadataCommands,
     WriteJoin,
+    /// [`Shaped::write_commands`]: the table slots the shares leave the writes.
+    WriteCommands,
+    /// [`Shaped::read_buffers`]: the count of the arena's read-response pool.
+    ReadBuffers,
+    /// [`Shaped::write_buffers`]: the count of the arena's receive-write pool.
+    WriteBuffers,
+    /// [`Shaped::puts`].
+    Puts,
+    /// [`Shaped::open_writes`].
+    OpenWrites,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +105,16 @@ pub enum ShapeRefusal {
     HeaderFit { granted: u32, chunk: u32 },
     /// [`CommandTable::check_driver`] refused a table of the attach's depth over the device.
     Table(TableError),
+    /// The rate stated of the volume holds the table to `bound` commands inside half the Report deadline, under
+    /// the `today` commands of the kind's shape of [`AttachShape::granted`].
+    ReportBound { bound: u32, today: u32 },
+    /// The grants give `member` the value `derived`, under the `today` of the kind's shape of
+    /// [`AttachShape::granted`] and the counts beside it.
+    BelowToday {
+        member: ShapeMember,
+        derived: u32,
+        today: u32,
+    },
 }
 
 /// `ShapeHeld` carries the [`ShapeMember`] values supplied by storage and the arena, and the storage's record
@@ -82,6 +129,251 @@ pub(crate) struct ShapeHeld {
     pub(crate) metadata_commands: u32,
     pub(crate) write_join: u32,
     pub(crate) chunk: u32,
+}
+
+/// The most PUTs a result holds. The retired allowance a plan sizes for its PUT cap is twice the cap's largest
+/// charges, and a layout keeps 64 spare object slots for the objects those charges retire, two for each PUT.
+pub const PUTS_MAX: u32 = 32;
+
+/// The counts beside the shape of [`AttachShape::granted`]: the read-response and the receive-write buffers of
+/// an owner's arena and its PUTs.
+const TODAY: (u32, u32, u32) = (64, 8, 4);
+
+/// What the rule takes of a device kind, one row a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KindFacts {
+    /// The largest transfer the kind's driver is expected to grant, in bytes.
+    pub(crate) transfer: u32,
+    pub(crate) queue: u32,
+    pub(crate) follows: Follows,
+    /// Whether the kind's fill writes may hold the read share's idle slots: the answer of
+    /// `DeviceAcceptance::read_share` for the kind.
+    pub(crate) read_share: ReadShare,
+    /// The work of one turn's maintenance call on the kind, in multiples of the storage's least
+    /// ([`Shaped::maintain`]).
+    pub(crate) maintain: u32,
+}
+
+/// Where a kind's shape follows its grants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Follows {
+    /// At no grant: the kind keeps the shape of [`AttachShape::granted`].
+    Never,
+    /// Where a rate is stated of the volume.
+    Stated,
+    /// Where a rate is stated of the volume, and at every grant of a device with no Reports.
+    Always,
+}
+
+/// The reservation share of a device with Reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReportShare {
+    /// Table slots the reservation commands hold.
+    pub commands: u32,
+    /// The Report deadline, in microseconds.
+    pub deadline_us: u64,
+}
+
+/// What the driver grants an attach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DriverGrant {
+    /// Commands the driver keeps accepted at once.
+    pub queue: u32,
+    /// The largest transfer one command carries, in bytes.
+    pub transfer: u32,
+    /// `None` on a device with no Reports.
+    pub report: Option<ReportShare>,
+}
+
+impl DriverGrant {
+    /// The grant a driver of `kind` is expected to give, ahead of its device: the queue and the transfer of the
+    /// kind's row. A start that holds no device derives its shape from this grant, and its attach derives again
+    /// from [`DriverGrant::of`].
+    pub fn expected(kind: DeviceKind, report: Option<ReportShare>) -> Self {
+        let facts = AttachShape::facts(kind);
+        Self {
+            queue: facts.queue,
+            transfer: facts.transfer,
+            report,
+        }
+    }
+
+    /// The grant a driver states: its geometry's queue depth and largest transfer, and the commands and the Report
+    /// deadline of its reservation limits.
+    pub fn of(geometry: ValidDeviceGeometry, reservation: Option<ReservationLimits>) -> Self {
+        Self {
+            queue: geometry.queue_depth(),
+            transfer: geometry.max_transfer(),
+            report: reservation.map(ReportShare::of),
+        }
+    }
+}
+
+impl ReportShare {
+    pub fn of(limits: ReservationLimits) -> Self {
+        Self {
+            commands: limits.commands(),
+            deadline_us: limits.report_timeout(),
+        }
+    }
+}
+
+/// What the host grants an owner, and what is stated of the owner's volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostGrant {
+    /// Bytes of read-response buffers.
+    pub read_bytes: u64,
+    /// Bytes of receive-write buffers.
+    pub write_bytes: u64,
+    /// The commands the volume is stated to complete in a second.
+    pub operations: Option<u64>,
+    /// The bytes the volume is stated to transfer in a second.
+    pub bytes: Option<u64>,
+    /// The owner's clients: the rule leaves a write command for each.
+    pub clients: u16,
+    /// The extents of the largest object the host admits. A read holds ahead the commands of that object beyond
+    /// its first, so the read-ahead follows the count when objects of more extents are admitted. Zero counts as
+    /// one.
+    pub extents: u32,
+    /// The most writes the host lets stand open at once, lent read slots counted. `None` leaves the count to the
+    /// rule. A caller sets it below the table's write share where a full table of writes delays a Report.
+    pub open_writes: Option<u32>,
+}
+
+impl HostGrant {
+    /// The grant of a start that states no rate and grants no bytes. Under it each kind of
+    /// [`AttachShape::facts`] keeps the shape of [`AttachShape::granted`].
+    pub const UNSTATED: Self = Self {
+        read_bytes: 0,
+        write_bytes: 0,
+        operations: None,
+        bytes: None,
+        clients: 0,
+        extents: 1,
+        open_writes: None,
+    };
+
+    pub(crate) const fn planned(kind: DeviceKind) -> Self {
+        let (read_bytes, write_bytes) = AttachShape::grant_bytes(kind);
+        Self {
+            read_bytes,
+            write_bytes,
+            ..Self::UNSTATED
+        }
+    }
+
+    /// The commands of at most `buffer` bytes the volume is stated to complete in a second: the lesser of the
+    /// stated operations and of the stated bytes over one command's, or `None` where neither is stated. Both
+    /// count, since a volume ends a command no sooner than either rate admits.
+    fn commands_a_second(&self, buffer: u32) -> Option<u64> {
+        let by_bytes = self.bytes.map(|bytes| bytes / u64::from(buffer.max(1)));
+        match (self.operations, by_bytes) {
+            (Some(operations), Some(by_bytes)) => Some(operations.min(by_bytes)),
+            (operations, by_bytes) => operations.or(by_bytes),
+        }
+    }
+}
+
+/// The one result of [`AttachShape::derive`]: the attach shape and the values an owner's start takes with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shaped {
+    pub shape: AttachShape,
+    /// Table slots the read, metadata and reservation shares leave the writes.
+    pub write_commands: u32,
+    /// Buffers of the arena's read-response pool, each of `shape.buffer_bytes`.
+    pub read_buffers: u32,
+    /// Buffers of the arena's receive-write pool, each of `shape.buffer_bytes`.
+    pub write_buffers: u32,
+    /// GETs the owner holds at once.
+    pub gets: u32,
+    /// PUTs the owner holds at once.
+    pub puts: u32,
+    /// The most writes that stand open at the device at once, lent read slots counted. For the kind's shape of
+    /// [`AttachShape::granted`] it is what the lending gives: the write share, the metadata slots a write may
+    /// take while no metadata command claims them and, on a kind that lends them, the idle read slots but one.
+    /// For a shape that follows its grants it is the commands the PUTs write at once, at most the lending's
+    /// count. A caller's [`HostGrant::open_writes`] holds either to its own. `Volume::bound_open_writes` holds
+    /// a volume to it.
+    pub open_writes: u32,
+    /// The work an owner funds one turn's maintenance call with, in multiples of its storage's least, which the
+    /// storage states once it is initialized. One funds the least; a kind's row sets more where its PUTs retire
+    /// more slots a turn than the least returns.
+    pub maintain: u32,
+}
+
+impl Shaped {
+    /// `shape` with the counts that stand beside the shape of [`AttachShape::granted`]: the write share its table
+    /// leaves beside `report`, a GET for each read operation, [`TODAY`], the open writes the lending of
+    /// `read_share` gives that shape, and the row's maintenance work.
+    fn today(
+        shape: AttachShape,
+        report: Option<ReportShare>,
+        (read_share, maintain): (ReadShare, u32),
+    ) -> Self {
+        let held = (shape.read_commands)
+            .saturating_add(shape.metadata_commands)
+            .saturating_add(report.map_or(0, |report| report.commands));
+        let (read_buffers, write_buffers, puts) = TODAY;
+        let write_commands = u32::from(shape.table_depth).saturating_sub(held);
+        Self {
+            shape,
+            write_commands,
+            read_buffers,
+            write_buffers,
+            gets: shape.read_ops,
+            puts,
+            open_writes: lent_to(&shape, write_commands, read_share),
+            maintain,
+        }
+    }
+
+    /// Buffers of the arena's maintenance pool, each of `shape.buffer_bytes`.
+    pub fn maintenance_buffers(&self) -> u32 {
+        self.shape.maintenance()
+    }
+}
+
+/// The most writes the volume's own lending lets stand open over `shape` with a write share of `write_commands`:
+/// the share, the metadata slots, and under [`ReadShare::Lent`] every read slot but one, which stays for an
+/// arriving read.
+fn lent_to(shape: &AttachShape, write_commands: u32, read_share: ReadShare) -> u32 {
+    let lent = match read_share {
+        ReadShare::Lent => shape.read_commands.saturating_sub(1),
+        ReadShare::Kept => 0,
+    };
+    write_commands
+        .saturating_add(shape.metadata_commands)
+        .saturating_add(lent)
+}
+
+/// The most commands a table holds on a device whose Report returns inside `deadline_us` microseconds, where the
+/// volume completes `rate` commands a second: the commands of half the deadline.
+///
+/// The argument is about availability. A Report takes a slot of its own, and the device ends it behind the
+/// commands it accepted earlier, at most the table's other slots. A volume that completes `rate` commands a
+/// second ends that many in half the deadline, so the Report returns with the other half left for its own
+/// service. A Report past its deadline makes the owner withdraw, which ends its serving and writes nothing: the
+/// bound keeps a full table from causing that, and no safety property rests on it. The stated rate is taken as
+/// a lower bound on what the volume completes, which holds where the provider provisions it.
+fn report_bound(deadline_us: u64, rate: u64) -> u32 {
+    let commands = u128::from(deadline_us) * u128::from(rate) / 2_000_000;
+    u32::try_from(commands).unwrap_or(u32::MAX)
+}
+
+impl ShapeHeld {
+    pub(crate) fn of<P: Platform>(storage: &Storage<P>, arena: &BufferArena<P>) -> Self {
+        let pools = arena.config();
+        Self {
+            read_ops: storage.read_ops,
+            read_commands: storage.read_commands,
+            read_ahead: storage.read_ahead,
+            read_buffer: pools.pool(PoolKind::ReadResponse).buffer_len,
+            receive_buffer: pools.pool(PoolKind::ReceiveWrite).buffer_len,
+            metadata_commands: storage.metadata_commands,
+            write_join: storage.write_join,
+            chunk: storage.record.chunk_len(),
+        }
+    }
 }
 
 impl AttachShape {
@@ -107,6 +399,16 @@ impl AttachShape {
         write_join: 0,
     };
 
+    /// `HDD` limits each joined write command to one buffer (256 KiB).
+    pub const HDD: Self = Self {
+        write_join: EXTENT_CHARGE_LIMIT as u32,
+        ..Self::EBS
+    };
+
+    /// The kind of a shard that holds no mapped entry, whose volume is a shared one: `ebs`. A start that plans
+    /// ahead of its device derives that shard's shape under this kind's row.
+    pub const UNMAPPED: DeviceKind = DeviceKind::Ebs;
+
     /// # Errors
     ///
     /// [`ShapeRefusal::Departs`] for the first member that differs from the shape, in the order of
@@ -117,6 +419,16 @@ impl AttachShape {
         geometry: DeviceGeometry,
         depth: u16,
     ) -> Result<(), ShapeRefusal> {
+        self.departs(held, depth)?;
+        check_geometry(geometry, depth).map_err(ShapeRefusal::Table)?;
+        Ok(())
+    }
+
+    /// # Errors
+    ///
+    /// [`ShapeRefusal::Departs`] for the first member of `held` and `depth` that differs from the shape, in the
+    /// order of [`ShapeMember`]'s variants.
+    fn departs(&self, held: &ShapeHeld, depth: u16) -> Result<(), ShapeRefusal> {
         let members = [
             (ShapeMember::ReadOps, held.read_ops, self.read_ops),
             (
@@ -155,7 +467,6 @@ impl AttachShape {
                 shape,
             });
         }
-        check_geometry(geometry, depth).map_err(ShapeRefusal::Table)?;
         Ok(())
     }
 
@@ -209,7 +520,12 @@ impl AttachShape {
     ) -> Result<Self, ShapeRefusal> {
         let geometry = (geometry.validate())
             .map_err(|error| ShapeRefusal::Table(TableError::Geometry(error)))?;
-        let granted = geometry.max_transfer();
+        Self::today(kind, geometry.max_transfer(), chunk)
+    }
+
+    /// The shape of `kind` where a transfer of `granted` bytes holds its buffer, and otherwise
+    /// [`select`](Self::select) of `granted`: the floor of [`derive`](Self::derive) (TODAY-IS-THE-FLOOR).
+    fn today(kind: Option<DeviceKind>, granted: u32, chunk: u32) -> Result<Self, ShapeRefusal> {
         let of_kind = kind.map(|kind| Self::expected(kind, chunk));
         match of_kind.filter(|shape| granted >= shape.buffer_bytes) {
             Some(shape) => Ok(shape),
@@ -217,12 +533,35 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn facts(kind: DeviceKind) -> KindFacts {
+        match kind {
+            DeviceKind::Ebs => KindFacts {
+                transfer: 262_144,
+                queue: 192,
+                follows: Follows::Stated,
+                read_share: ReadShare::Lent,
+                maintain: 1,
+            },
+            DeviceKind::Nvme => KindFacts {
+                transfer: 131_072,
+                queue: 96,
+                follows: Follows::Always,
+                read_share: ReadShare::Kept,
+                maintain: 1,
+            },
+            DeviceKind::Hdd => KindFacts {
+                transfer: 262_144,
+                queue: 192,
+                follows: Follows::Never,
+                read_share: ReadShare::Kept,
+                maintain: 1,
+            },
+        }
+    }
+
     /// The grant is the largest usable transfer expected for `kind`, in bytes.
     pub(crate) const fn expected_grant(kind: DeviceKind) -> u32 {
-        match kind {
-            DeviceKind::Nvme => 131_072,
-            DeviceKind::Ebs | DeviceKind::Hdd => 262_144,
-        }
+        Self::facts(kind).transfer
     }
 
     pub(crate) const fn queue_pairs(kind: DeviceKind) -> u32 {
@@ -239,11 +578,231 @@ impl AttachShape {
         }
     }
 
-    pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
-        match Self::select(Self::expected_grant(kind), chunk) {
-            Ok(shape) => shape,
-            Err(_) => Self::EBS,
+    pub(crate) const fn grant_bytes(kind: DeviceKind) -> (u64, u64) {
+        match kind {
+            DeviceKind::Nvme => (32 << 20, 8 << 20),
+            DeviceKind::Ebs | DeviceKind::Hdd => (64 << 20, 24 << 20),
         }
+    }
+
+    pub(crate) const fn batch(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => 32,
+            DeviceKind::Ebs | DeviceKind::Hdd => 16,
+        }
+    }
+
+    pub(crate) const fn suffix_flush_ns(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme => 250_000,
+            DeviceKind::Ebs | DeviceKind::Hdd => 1,
+        }
+    }
+
+    /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
+    pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Nvme => 256,
+            DeviceKind::Ebs | DeviceKind::Hdd => 64,
+        }
+    }
+
+    /// The slots one walk turn of a capture pass visits on a device of `kind`: the entries of ten checkpoint units
+    /// on an instance NVMe drive and of one unit on a volume and on a rotating disk.
+    pub(crate) const fn walk_slots(kind: DeviceKind) -> u32 {
+        match kind {
+            DeviceKind::Nvme => WALK_SLOTS_MOST,
+            DeviceKind::Ebs | DeviceKind::Hdd => UNIT_ENTRIES as u32,
+        }
+    }
+
+    pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
+        match (kind, Self::select(Self::expected_grant(kind), chunk)) {
+            (DeviceKind::Hdd, Ok(_)) => Self::HDD,
+            (_, Ok(shape)) => shape,
+            (_, Err(_)) => Self::EBS,
+        }
+    }
+
+    /// The maintenance buffers an arena holds for this shape, each of `buffer_bytes`: one for each read a warm
+    /// load keeps outstanding at the most, [`READ_DEPTH`] of them or the table's slots where those are fewer,
+    /// and no fewer than the metadata commands, each of which holds a buffer. The count is the shape's alone,
+    /// so every arena built for one shape holds one maintenance pool.
+    pub fn maintenance(&self) -> u32 {
+        (READ_DEPTH as u32)
+            .min(u32::from(self.table_depth))
+            .max(self.metadata_commands)
+    }
+
+    /// The shape of a device of `kind` under `driver`'s and `host`'s grants, with the values an owner's start takes
+    /// beside it (ONE-RULE). `chunk` is the record chunk length in bytes. A device whose driver states no kind
+    /// keeps [`select`](Self::select) of its transfer.
+    ///
+    /// # Errors
+    ///
+    /// [`ShapeRefusal::HeaderFit`] as [`select`](Self::select) returns it; then, for a kind that follows its grants,
+    /// [`ShapeRefusal::ReportBound`] and [`ShapeRefusal::BelowToday`] in the order [`follow`](Self::follow) gives;
+    /// then `BelowToday` of the open writes for a caller's bound of zero, under the one write a PUT needs.
+    pub fn derive(
+        kind: Option<DeviceKind>,
+        driver: &DriverGrant,
+        chunk: u32,
+        host: &HostGrant,
+    ) -> Result<Shaped, ShapeRefusal> {
+        let facts = kind.map(Self::facts);
+        Self::derive_by(facts.as_ref(), kind, driver, chunk, host)
+    }
+
+    /// [`derive`](Self::derive) with `facts` as the row of `kind`. The result's open writes are at most the
+    /// caller's [`HostGrant::open_writes`], for a result of today's shape as for a derived one.
+    pub(crate) fn derive_by(
+        facts: Option<&KindFacts>,
+        kind: Option<DeviceKind>,
+        driver: &DriverGrant,
+        chunk: u32,
+        host: &HostGrant,
+    ) -> Result<Shaped, ShapeRefusal> {
+        let shape = Self::today(kind, driver.transfer, chunk)?;
+        let row = facts.map_or((ReadShare::Kept, 1), |facts| {
+            (facts.read_share, facts.maintain)
+        });
+        let today = Shaped::today(shape, driver.report, row);
+        let shaped = match facts {
+            Some(facts) => Self::follow(facts, today, driver, host)?,
+            None => today,
+        };
+        // The caller's bound holds every result, the kind's shape of today among them.
+        let open_writes = shaped.open_writes.min(host.open_writes.unwrap_or(u32::MAX));
+        if open_writes == 0 {
+            return Err(ShapeRefusal::BelowToday {
+                member: ShapeMember::OpenWrites,
+                derived: 0,
+                today: 1,
+            });
+        }
+        Ok(Shaped {
+            open_writes,
+            ..shaped
+        })
+    }
+
+    /// The rule's body over one kind's row and that kind's `today`.
+    ///
+    /// A row returns `today` where it does not follow its grants ([`Follows`]): at every grant, where no rate is
+    /// stated of the volume, or on a device with Reports whose volume states none, since the bound on that
+    /// device's table is computed from the rate. Otherwise:
+    ///
+    /// - The table holds at most the driver's queue and, on a device with Reports, [`report_bound`] of the
+    ///   stated rate.
+    /// - A read holds ahead as many commands as the largest object the host admits has beyond its first, those of
+    ///   one extent for each of its extents, at most [`MAX_READ_AHEAD`]. The read buffers back a GET for each
+    ///   [`BUFFERS_PER_READ`] of them and one for each command ahead.
+    /// - The metadata commands and the reservation commands keep their slots. Of the rest the table keeps a
+    ///   quarter from the reads, rounded down, and no fewer than a slot for each client and than `today`'s write
+    ///   share. The reads take what is left, at most the commands the backed GETs hold at once.
+    /// - A PUT takes a write command and a write buffer of its own, at most half the write buffers and
+    ///   [`PUTS_MAX`]. The writes take the slots the reads leave, at most the write buffers the PUTs leave: a
+    ///   write command holds a buffer to its end, so a slot past them would stand empty.
+    /// - A GET holds one read command at the least, so the GETs are the backed ones, at most the read commands.
+    /// - The open writes are the commands the PUTs write at once, one object's for each PUT, and at most what
+    ///   the kind's lending gives the derived shares.
+    ///
+    /// # Errors
+    ///
+    /// In this order: [`ShapeRefusal::ReportBound`] for a bound under `today`'s table; then
+    /// [`ShapeRefusal::BelowToday`] for the first of the table depth, the read buffers, the write buffers, the
+    /// read operations, the read commands, the write commands and the PUTs that the grants hold under `today`'s.
+    fn follow(
+        facts: &KindFacts,
+        today: Shaped,
+        driver: &DriverGrant,
+        host: &HostGrant,
+    ) -> Result<Shaped, ShapeRefusal> {
+        let shape = today.shape;
+        let rate = host.commands_a_second(shape.buffer_bytes);
+        let granted = host.read_bytes != 0 || host.write_bytes != 0;
+        let follows = match facts.follows {
+            Follows::Never => false,
+            Follows::Stated => rate.is_some(),
+            Follows::Always => rate.is_some() || (granted && driver.report.is_none()),
+        };
+        if !follows {
+            return Ok(today);
+        }
+        let bound =
+            (driver.report.zip(rate)).map(|(report, rate)| report_bound(report.deadline_us, rate));
+        let floor = u32::from(shape.table_depth);
+        if let Some(bound) = bound.filter(|bound| *bound < floor) {
+            return Err(ShapeRefusal::ReportBound {
+                bound,
+                today: floor,
+            });
+        }
+        let below = |member, derived: u32, today: u32| match derived < today {
+            true => Err(ShapeRefusal::BelowToday {
+                member,
+                derived,
+                today,
+            }),
+            false => Ok(()),
+        };
+        below(ShapeMember::TableDepth, driver.queue, floor)?;
+        let table = (driver.queue)
+            .min(bound.unwrap_or(u32::MAX))
+            .min(u32::from(u16::MAX));
+        let buffer = u64::from(shape.buffer_bytes.max(1));
+        let buffers = |bytes: u64| u32::try_from(bytes / buffer).unwrap_or(u32::MAX);
+        let (read_buffers, write_buffers) = (buffers(host.read_bytes), buffers(host.write_bytes));
+        below(ShapeMember::ReadBuffers, read_buffers, today.read_buffers)?;
+        below(
+            ShapeMember::WriteBuffers,
+            write_buffers,
+            today.write_buffers,
+        )?;
+        // The commands of the largest object the host admits: those of one extent for each of its extents.
+        let commands =
+            (EXTENT_CHARGE_LIMIT.div_ceil(buffer)).saturating_mul(u64::from(host.extents.max(1)));
+        let commands = u32::try_from(commands).unwrap_or(u32::MAX);
+        let ahead = (commands.saturating_sub(1)).min(u32::from(MAX_READ_AHEAD));
+        let backed = read_buffers / (BUFFERS_PER_READ + ahead);
+        let reserved = driver.report.map_or(0, |report| report.commands);
+        let left = table.saturating_sub(shape.metadata_commands.saturating_add(reserved));
+        let kept = (left / 4)
+            .max(u32::from(host.clients))
+            .max(today.write_commands);
+        let reads = (backed.saturating_mul(1 + ahead)).min(left.saturating_sub(kept));
+        let rest = left - reads;
+        let puts = PUTS_MAX.min(write_buffers / 2).min(rest);
+        let writes = rest.min(write_buffers - puts);
+        let gets = backed.min(reads);
+        below(ShapeMember::ReadOps, gets, today.gets)?;
+        below(ShapeMember::ReadCommands, reads, shape.read_commands)?;
+        below(ShapeMember::WriteCommands, writes, today.write_commands)?;
+        below(ShapeMember::Puts, puts, today.puts)?;
+        let depth = reads + shape.metadata_commands + reserved + writes;
+        let shape = Self {
+            read_ops: gets,
+            read_commands: reads,
+            read_ahead: ahead as u8,
+            table_depth: depth as u16,
+            ..shape
+        };
+        // A PUT keeps its record until its writes end and writes the commands of one object, so the PUTs hold
+        // at most that many writes open, whatever slots the lending gives them. A Report waits behind stalled
+        // writes where many of them stand open: on one io2 volume at its host's limit each Report passed the
+        // volume's stalls with 46 writes open and waited through them with 93. This count stands under both.
+        let open_writes =
+            lent_to(&shape, writes, facts.read_share).min(puts.saturating_mul(commands));
+        Ok(Shaped {
+            shape,
+            write_commands: writes,
+            read_buffers,
+            write_buffers,
+            gets,
+            puts,
+            open_writes,
+            maintain: today.maintain,
+        })
     }
 
     /// # Errors
@@ -258,17 +817,7 @@ impl AttachShape {
         disk: &D,
         depth: u16,
     ) -> Result<Self, ShapeRefusal> {
-        let pools = arena.config();
-        let held = ShapeHeld {
-            read_ops: storage.read_ops,
-            read_commands: storage.read_commands,
-            read_ahead: storage.read_ahead,
-            read_buffer: pools.pool(PoolKind::ReadResponse).buffer_len,
-            receive_buffer: pools.pool(PoolKind::ReceiveWrite).buffer_len,
-            metadata_commands: storage.metadata_commands,
-            write_join: storage.write_join,
-            chunk: storage.record.chunk_len(),
-        };
+        let held = ShapeHeld::of(storage, arena);
         let kind = disk.attach_facts().map(|facts| facts.kind);
         Self::admit_granted_held(&held, disk.geometry(), kind, depth)
     }
@@ -287,19 +836,67 @@ impl AttachShape {
         Ok(shape)
     }
 
+    /// Holds the storage, the arena and `depth` to the shape the start asked of `disk`'s kind under `host`, and
+    /// returns the shape the start attaches with: that one, or the lower one of the driver's own answer
+    /// (SHAPE-FOLLOWS-GRANT).
+    ///
     /// # Errors
     ///
     /// `admit_serving` returns [`ShapeRefusal::Kind`] when the driver's attach facts report `DeviceKind::Nvme`
     /// or `DeviceKind::Hdd` and `serving_selected(kind)` is `false`, before shape validation. For every other driver it
-    /// returns the refusals of [`admit_granted`](Self::admit_granted).
+    /// returns the refusals of [`admit_derived`](Self::admit_derived).
     pub fn admit_serving<P: Platform, D: Disk>(
         storage: &Storage<P>,
         arena: &BufferArena<P>,
         disk: &D,
         depth: u16,
-    ) -> Result<Self, ShapeRefusal> {
+        host: &HostGrant,
+    ) -> Result<Shaped, ShapeRefusal> {
         Self::admit_kind(disk.attach_facts())?;
-        Self::admit_granted(storage, arena, disk, depth)
+        let held = ShapeHeld::of(storage, arena);
+        let kind = disk.attach_facts().map(|facts| facts.kind);
+        let granted = (disk.geometry(), disk.reservation_limits());
+        Self::admit_derived(&held, granted, kind, depth, host)
+    }
+
+    /// The comparison of `held` and `depth` with the shape a start asks, member for member, and the shape it
+    /// attaches with.
+    ///
+    /// A start asks the shape [`derive`](Self::derive) gives the queue of its kind's row under the driver's
+    /// transfer and reservation limits and under `host`, and asks the driver for that table. Where the driver
+    /// keeps the table, the start attaches with the shape it asked. Where the driver keeps fewer commands, the
+    /// rule runs again under the driver's own queue, and the start attaches with that result: the same
+    /// buffers, and counts at or under the ones it asked.
+    ///
+    /// # Errors
+    ///
+    /// In this order: `Table(Geometry(..))` for an invalid geometry; the refusals of [`derive`](Self::derive)
+    /// for the asked shape; [`ShapeRefusal::Departs`] for the first member of `held` and `depth` that differs
+    /// from the asked shape, in the order of [`ShapeMember`]'s variants; the refusals of `derive` under the
+    /// driver's own queue; [`ShapeRefusal::Table`] where [`CommandTable::check_driver`] refuses a table of the
+    /// returned shape's depth over the device.
+    pub(crate) fn admit_derived(
+        held: &ShapeHeld,
+        (geometry, reservation): (DeviceGeometry, Option<ReservationLimits>),
+        kind: Option<DeviceKind>,
+        depth: u16,
+        host: &HostGrant,
+    ) -> Result<Shaped, ShapeRefusal> {
+        let valid = (geometry.validate())
+            .map_err(|error| ShapeRefusal::Table(TableError::Geometry(error)))?;
+        let driver = DriverGrant::of(valid, reservation);
+        let row = DriverGrant {
+            queue: kind.map_or(driver.queue, |kind| Self::facts(kind).queue),
+            ..driver
+        };
+        let asked = Self::derive(kind, &row, held.chunk, host)?;
+        asked.shape.departs(held, depth)?;
+        let kept = match driver.queue < u32::from(depth) {
+            true => Self::derive(kind, &driver, held.chunk, host)?,
+            false => asked,
+        };
+        check_geometry(geometry, kept.shape.table_depth).map_err(ShapeRefusal::Table)?;
+        Ok(kept)
     }
 
     /// # Errors
@@ -356,7 +953,8 @@ mod tests {
     }
 
     #[test]
-    fn nvme_expects_the_24_command_shape_of_131_072_byte_buffers_and_ebs_and_hdd_the_ebs_shape() {
+    fn nvme_expects_the_24_command_shape_of_131_072_byte_buffers_ebs_the_ebs_shape_and_hdd_that_shape_with_a_join_of_262_144()
+     {
         let nvme = AttachShape {
             read_ops: 8,
             read_commands: 16,
@@ -367,13 +965,20 @@ mod tests {
             write_join: 0,
         };
         assert_eq!(AttachShape::expected(DeviceKind::Nvme, CHUNK), nvme);
-        for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
-            assert_eq!(
-                AttachShape::expected(kind, CHUNK),
-                AttachShape::EBS,
-                "{kind}"
-            );
-        }
+        let of_262_144 = |write_join| AttachShape {
+            read_ops: 8,
+            read_commands: 8,
+            read_ahead: 0,
+            buffer_bytes: 262_144,
+            table_depth: 16,
+            metadata_commands: 1,
+            write_join,
+        };
+        assert_eq!(AttachShape::expected(DeviceKind::Ebs, CHUNK), of_262_144(0));
+        assert_eq!(
+            AttachShape::expected(DeviceKind::Hdd, CHUNK),
+            of_262_144(262_144)
+        );
     }
 
     #[test]

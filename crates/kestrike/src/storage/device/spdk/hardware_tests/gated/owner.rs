@@ -10,7 +10,8 @@
 //!   over the layout to be seeded initializes.
 //! - PAIR-BEFORE-CONNECT: The connect hands out the rig's driver only when the host-local record holds the caller's
 //!   whole pair and the adapter's driver issues as that pair.
-//! - FENCE-BEFORE-MEDIUM: The tenure's first medium command follows its fence. The connect takes the fencer's driver
+//! - FENCE-BEFORE-MEDIUM: The tenure's first medium command follows its fence. Over a volume that two hosts reach,
+//!   the connect takes the fencer's driver
 //!   from [`Inside::gated`], and the device adapter's driver admits reads and writes at the gate pass for its own
 //!   pair.
 //! - SEED-ONCE: The owner seeds an empty store with shard and volume records and refuses a half-seeded store.
@@ -96,6 +97,7 @@ use crate::net::link::Faults;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::net::{Keys, OwnerConfig, PacketPool};
 use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::device::ShapeHeld;
 use crate::storage::device::spdk::connect::{
     Compared, ConnectError, FreshAdmission, SingleConnected, admit_fresh, connect_single_fresh,
     connect_single_restart,
@@ -469,7 +471,10 @@ pub(crate) fn shaped<'a, R: CellRig<'a>>(
     storage: &Stored,
 ) -> Result<(R::Disk, Attacher), Refused> {
     let depth = rig.planner().table_depth;
-    match AttachShape::admit_granted(storage, rig.arena(), &disk, depth) {
+    let held = ShapeHeld::of(storage, rig.arena());
+    let kind = disk.attach_facts().map(|facts| facts.kind);
+    let driver = (disk.geometry(), disk.reservation_limits());
+    match AttachShape::admit_derived(&held, driver, kind, depth, &sizing::grant()) {
         Ok(_) => Ok((disk, attacher)),
         Err(refusal) => {
             let refused = Refused {
@@ -2054,6 +2059,7 @@ where
             storage,
             clock: provider,
             depth: planner.table_depth,
+            grant: sizing::grant(),
             tick: planner.tick,
         },
         endpoint,
@@ -2062,7 +2068,11 @@ where
             plane: None,
             bounds: BOUNDS,
             periods,
-            capture: Some((captured, EngineBudget::unlimited(), 1)),
+            capture: Some((
+                captured,
+                EngineBudget::unlimited(),
+                (1, crate::failover::records::UNIT_ENTRIES as u32),
+            )),
             roll: None,
             requests: None,
             status_us: Some(STATUS_US),
