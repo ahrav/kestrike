@@ -1760,7 +1760,7 @@
         },
         {
           "test": "net::parked_tests::answers::negative_control_parked_gets_that_end_as_silent_give_up_their_places",
-          "violation": "the next GET's refusal by the owner within ten turns"
+          "violation": "the next GET's refusal by the owner at its first repeat"
         },
         {
           "test": "net::parked_tests::reads::negative_control_an_owner_that_queues_no_answer_fails_the_stalled_reads",
