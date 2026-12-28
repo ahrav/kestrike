@@ -2010,14 +2010,16 @@ fn read_neighbors(
     at: Instant,
 ) -> Result<(), EniError> {
     let unreadable = || EniError::Unverifiable("neighbors");
-    let proxies = ["neigh", "show", "proxy"];
-    let entries = ["neigh", "show", "dev", netdev, "nud", "all"];
-    let show = batch([&proxies[..], &entries[..]].map(|command| command.iter().copied()))
-        .ok_or_else(unreadable)?;
-    let output = kernel
-        .list_at("ip", &IP_NEIGHBORS, &show, at)
+    let proxies = batch([["neigh", "show", "proxy"]]).ok_or_else(unreadable)?;
+    let entries = batch([["neigh", "show", "dev", netdev, "nud", "all"]]).ok_or_else(unreadable)?;
+    let proxies = (kernel.start_settled_listing("ip", &IP_NEIGHBORS, None))
+        .and_then(|ip| ip.feed(&proxies).finish())
         .map_err(|_| unreadable())?;
-    let [proxies, entries] = listing::arrays(&output).map_err(|_| unreadable())?;
+    let entries = kernel
+        .list_at("ip", &IP_NEIGHBORS, &entries, at)
+        .map_err(|_| unreadable())?;
+    let [proxies] = listing::arrays(&proxies).map_err(|_| unreadable())?;
+    let [entries] = listing::arrays(&entries).map_err(|_| unreadable())?;
     let proxies = listing::proxies(&proxies).map_err(|_| unreadable())?;
     let entries = listing::neighbors(&entries, netdev).map_err(|_| unreadable())?;
     // A proxy entry of no device answers on every device, and one of another device on none of

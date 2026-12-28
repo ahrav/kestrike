@@ -7,7 +7,8 @@
 //! case scripts both listings the fixture's own neighbor table is empty,
 //! so a hop's MAC comes from the scripted listings alone. The case of the
 //! two builds holds the read to the command lines of `READ`, which the
-//! scripts answer.
+//! scripts answer, and to its two processes: the proxy listing is a
+//! settled listing run of its own, which the fake kernel answers once.
 
 use std::collections::VecDeque;
 use std::fs;
@@ -84,13 +85,16 @@ fn a_drained_reply_queue_hands_a_listing_back_to_the_fixture_s_table() {
     assert_eq!(*kernel.solicits.borrow(), ["10.0.1.9 dev ens6"]);
 }
 
-/// One read is one `ip` process fed the proxy listing of every device and
-/// the ordinary listing of the ENI's, each
-/// printed as one JSON array on a line of its own, and the hop's MAC is
+/// One read is two `ip` processes: the first is fed the proxy listing of
+/// every device, as a settled listing run, and the second the ordinary
+/// listing of the ENI's, as a plain one. Each prints one JSON array on a
+/// line of its own, and the hop's MAC is
 /// the `lladdr` member of its entry. The listings are those a build of
-/// iproute2 6.1.0 and one of 6.10.0 printed.
+/// iproute2 6.1.0 and one of 6.10.0 printed. A read that fed both
+/// listings to one process would run them as one plain listing run, and
+/// a proxy listing the kernel answered in parts would be read once.
 #[test]
-fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_two_json_arrays_of_one_process() {
+fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_one_json_array_from_each_of_two_processes() {
     let gateway = Ipv4Addr::new(10, 0, 1, 1);
     let (fixture, kernel, eni) = listed(LISTED[0], LISTED[1]);
     let (starts, runs) = (kernel.starts.borrow().len(), kernel.runs.borrow().len());
@@ -101,13 +105,13 @@ fn a_neighbor_read_of_iproute2_6_1_0_and_6_10_0_is_two_json_arrays_of_one_proces
     );
     assert_eq!(
         kernel.starts.borrow()[starts..],
-        ["ip -4 -json -N -batch -"]
+        ["ip -4 -json -N -batch -"; 2]
     );
     assert_eq!(kernel.runs.borrow()[runs..], READ);
     assert_eq!(
         kernel.processes.borrow()[processes..],
-        [runs],
-        "one process read both listings"
+        [runs, runs + 1],
+        "each listing has a process of its own, the proxy listing's first"
     );
     assert!(kernel.solicits.borrow().is_empty());
 }

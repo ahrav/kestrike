@@ -2027,13 +2027,18 @@ fn an_unconfirmed_next_hop_is_removed_once_and_refused() {
 
 /// The rounds wait by elapsed time on the kernel's clock: reads that take
 /// time shorten the waits after them, and a read slower than the next
-/// read's target skips that wait.
+/// read's target skips that wait. A read lists the proxy entries at once,
+/// ahead of its wait, and the ordinary entries no earlier than its
+/// target, so the time of its proxy listing counts toward its own wait:
+/// a round of four reads ends 20 ms behind its last target at 40 ms a
+/// read, and at 1,500 ms a read no read of a round waits.
 #[test]
 fn the_rounds_wait_by_elapsed_time() {
     let hop = Ipv4Addr::new(10, 0, 1, 9);
-    for (cost, total) in [(40, 5240), (1500, 31505)] {
+    for (cost, total) in [(40, 5140), (1500, 31500)] {
         let (fixture, kernel, eni) = resolving("");
-        // A read is two command lines, and the fake charges each its cost.
+        // A read is two command lines, one of each of its listings, and the fake charges each
+        // its cost.
         kernel.run_cost.set(Duration::from_millis(cost) / 2);
         let started = kernel.now();
         assert_eq!(

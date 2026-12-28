@@ -35,7 +35,8 @@
 //! of its replies, and such a listing can lack a route that stood
 //! throughout: `ip` prints the rest, nothing on its standard error, and
 //! ends with status 0. The two programs of a capture that list routes and
-//! rules and a release's route read are
+//! rules, a release's route read and the proxy listing of a bind's
+//! neighbor read are
 //! therefore settled listing runs ([`Kernel::start_settled_listing`]),
 //! which run the program again until two runs in a row agree and hold each
 //! line of the runs before them. The cases at the end of this file put
@@ -207,7 +208,9 @@ enum Read {
     /// A capture's address listing, the JSON of the device's addresses and
     /// names.
     Addresses,
-    /// A bind's listing of the ENI's neighbor entries.
+    /// A listing of a bind's neighbor read: the proxy entries of every
+    /// device, a settled listing run, then the ordinary entries of the
+    /// ENI's device, a plain one.
     Neighbors,
 }
 
@@ -1183,35 +1186,50 @@ fn a_bind_whose_capture_stand_in_is_stopped_at_its_deadline_fails_the_case_on_it
 
 /// A bind takes each peer's next hop from the ENI's neighbor entries, and
 /// refuses a hop with a proxy entry: a flagged listing may lack that
-/// entry. The bind refuses where `ip` flags the neighbor listing, as where
-/// the listing cannot be read, and leaves no record.
+/// entry. A neighbor read lists the proxy entries first and the ordinary
+/// entries behind them, each in a run of its own. The bind refuses where
+/// `ip` flags either listing, the second behind a first it does not flag,
+/// as where the listing cannot be read, and leaves no record.
 #[test]
 fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_record() {
-    let seen = bound_through(&[(Read::Neighbors, DUMP_INTERRUPTED)]);
-    assert_eq!(
+    let flagged = (Read::Neighbors, Ended::Flagged);
+    let rows: [(&[(Read, &str)], &[(Read, Ended)]); 2] = [
         (
-            seen.answer,
-            seen.wrote,
-            seen.recorded,
-            seen.driver.as_deref(),
-            &seen.unused[..],
-            &seen.ended[..]
+            &[(Read::Neighbors, DUMP_INTERRUPTED)],
+            std::slice::from_ref(&flagged),
         ),
         (
-            unverifiable("neighbors"),
-            false,
-            false,
-            Some("ena"),
-            &[][..],
-            &[(Read::Neighbors, Ended::Flagged)][..]
+            &[(Read::Neighbors, ""), (Read::Neighbors, DUMP_INTERRUPTED)],
+            &[(Read::Neighbors, Ended::Listed), flagged.clone()],
         ),
-        "{}",
-        failure(
-            &seen.ended,
-            "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took, each \
-             stand-in's run)"
-        )
-    );
+    ];
+    for (listings, ended) in rows {
+        let seen = bound_through(listings);
+        assert_eq!(
+            (
+                seen.answer,
+                seen.wrote,
+                seen.recorded,
+                seen.driver.as_deref(),
+                &seen.unused[..],
+                &seen.ended[..]
+            ),
+            (
+                unverifiable("neighbors"),
+                false,
+                false,
+                Some("ena"),
+                &[][..],
+                ended
+            ),
+            "{}",
+            failure(
+                &seen.ended,
+                "(the answer, a driver write, a record, the ENI's driver, the stand-ins no run took, \
+                 each stand-in's run)"
+            )
+        );
+    }
 }
 
 /// Text on a listing's standard error that is none of `ip`'s sentences
@@ -1248,7 +1266,8 @@ fn a_bind_whose_listings_print_other_text_on_standard_error_is_refused_as_one_ip
 }
 
 /// The control for the cases above: the first run of each listing a
-/// bind reads goes through a stand-in that writes nothing to its
+/// bind reads, the two of its neighbor read among them, goes through a
+/// stand-in that writes nothing to its
 /// standard error and ends with status 0, and the bind succeeds with its
 /// record written and the ENI on `vfio-pci`.
 #[test]
@@ -1257,6 +1276,7 @@ fn a_bind_whose_listings_print_nothing_on_standard_error_succeeds() {
         (Read::Capture, ""),
         (Read::Capture6, ""),
         (Read::Addresses, ""),
+        (Read::Neighbors, ""),
         (Read::Neighbors, ""),
     ]);
     assert_eq!(
@@ -1276,6 +1296,7 @@ fn a_bind_whose_listings_print_nothing_on_standard_error_succeeds() {
                 (Read::Capture, Ended::Listed),
                 (Read::Capture6, Ended::Listed),
                 (Read::Addresses, Ended::Listed),
+                (Read::Neighbors, Ended::Listed),
                 (Read::Neighbors, Ended::Listed)
             ][..]
         ),
