@@ -36,8 +36,8 @@ const PREFIX: &Query = &BUILD[2];
 #[test]
 fn the_reader_lists_the_build_s_eight_queries_and_the_lane_s_two() {
     let build: [(&[&str], Holds); 8] = [
-        (&["--variable=libdir", "libdpdk"], Holds::Word),
-        (&["--variable=includedir", "libdpdk"], Holds::Word),
+        (&["--variable=libdir", "libdpdk"], Holds::Directory),
+        (&["--variable=includedir", "libdpdk"], Holds::Directory),
         (&["--variable=prefix", "libdpdk"], Holds::Word),
         (
             &["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"],

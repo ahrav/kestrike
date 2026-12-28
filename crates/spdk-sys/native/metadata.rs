@@ -55,7 +55,8 @@ pub struct Answers {
 
 /// The values the build uses of what the eight queries of `answer::BUILD` gave, in their order:
 /// `asked` holds each query's checked words, or its refusal. The reader gives a query of one
-/// value exactly one word, which is the library directory, the include root and the prefix; the
+/// value exactly one word, which is the library directory, the include root and the prefix, and
+/// the first two open with a slash; the
 /// flags, the libraries and the search paths are the words of their answers. Every holder of the
 /// build reads these words and splits no answer.
 ///

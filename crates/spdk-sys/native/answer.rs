@@ -15,7 +15,8 @@
 //! | A3 | The answer's last byte is a line feed. |
 //! | A4 | Each byte ahead of that line feed is a space (0x20) or a word byte ([`word_byte`]): 0x21 to 0x7E without the backslash (0x5C). A second line feed is neither. |
 //! | A5 | A word is a maximal run of word bytes. Spaces part the words, and several spaces part as one does. |
-//! | A6 | The answer of a query of one value ([`Holds::Word`]) is exactly one word. |
+//! | A6 | The answer of a query of one value ([`Holds::Word`], [`Holds::Directory`]) is exactly one word. |
+//! | A7 | The answer of a directory variable ([`Holds::Directory`]), libdpdk's library directory and its include root, is one word that opens with a slash. The build, `native/install.sh record`, the lane script and the digest script would each resolve a relative path from a working directory of its own. |
 //!
 //! pkgconf 1.8.0, the `pkg-config` the rows were measured on, prints a variable's value byte for byte as
 //! the metadata file holds it. In a flags answer it writes a backslash ahead of a space inside one flag, a
@@ -36,14 +37,17 @@ use std::vec::Vec;
 /// The most bytes of an answer (row A2).
 pub const ANSWER_BYTES_MAX: usize = 65_536;
 
-/// What the reader takes of a query's answer (rows A1 and A6).
+/// What the reader takes of a query's answer (rows A1, A6 and A7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Holds {
     /// The exit status alone: `pkg-config --exists` prints nothing, and what a process prints for it
     /// is not read.
     Status,
-    /// Exactly one word: a variable's value or a module's version.
+    /// Exactly one word: the prefix variable's value or a module's version.
     Word,
+    /// Exactly one word that opens with a slash: the value of a variable that names a directory
+    /// which a holder opens.
+    Directory,
     /// Any count of words: compile flags, libraries or search paths.
     Words,
 }
@@ -61,10 +65,11 @@ const fn query(words: &'static [&'static str], holds: Holds) -> Query {
 
 /// The queries the build asks of the install, in the order `metadata::answers` takes what each gave:
 /// libdpdk's library directory, include root and prefix, the compile flags, SPDK's and libdpdk's static
-/// libraries, and the library search paths of the two SPDK modules.
+/// libraries, and the library search paths of the two SPDK modules. The prefix stays a word of any
+/// first byte: `select::record_directory` gives a relative prefix no record's directory.
 pub static BUILD: [Query; 8] = [
-    query(&["--variable=libdir", "libdpdk"], Holds::Word),
-    query(&["--variable=includedir", "libdpdk"], Holds::Word),
+    query(&["--variable=libdir", "libdpdk"], Holds::Directory),
+    query(&["--variable=includedir", "libdpdk"], Holds::Directory),
     query(&["--variable=prefix", "libdpdk"], Holds::Word),
     query(
         &["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"],
@@ -141,7 +146,7 @@ pub fn asked<const N: usize>(
 fn started(path: &OsStr, query: &Query) -> io::Result<Child> {
     let answer = match query.holds {
         Holds::Status => Stdio::null(),
-        Holds::Word | Holds::Words => Stdio::piped(),
+        Holds::Word | Holds::Directory | Holds::Words => Stdio::piped(),
     };
     Command::new("pkg-config")
         .args(query.words)
@@ -235,12 +240,19 @@ pub fn checked(
         .filter(|word| !word.is_empty())
         .map(|word| String::from_utf8_lossy(word).into_owned())
         .collect();
-    if query.holds == Holds::Word && words.len() != 1 {
+    if matches!(query.holds, Holds::Word | Holds::Directory) && words.len() != 1 {
         let what = std::format!(
             "answered {} words where the query has one value",
             words.len()
         );
         return refused("A6", &what);
+    }
+    let relative = |word: &&String| query.holds == Holds::Directory && !word.starts_with('/');
+    if let Some(word) = words.first().filter(relative) {
+        let what = std::format!(
+            "answered the word `{word}`, which opens with no slash where the query has a directory"
+        );
+        return refused("A7", &what);
     }
     Ok(words)
 }

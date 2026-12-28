@@ -98,9 +98,11 @@
 //! build reads `pkg-config`'s answers, which `native/answer.rs` states as a
 //! table: an answer is at most 65,536 bytes, words of the bytes 0x21 to 0x7E
 //! without the backslash, parted by spaces and ended by its one line feed,
-//! and a variable's answer is one word. The build refuses every other answer
-//! by its query and the row, so an install stands under a path of plain
-//! ASCII that holds no space. pkgconf 1.8.0, the `pkg-config` this was
+//! a variable's answer is one word, and the answer of a directory variable,
+//! the library directory and the include root, opens with a slash. The build
+//! refuses every other answer by its query and the row, so an install stands
+//! under a path of plain ASCII that holds no space.
+//! pkgconf 1.8.0, the `pkg-config` this was
 //! measured on, prints
 //! a variable's value as the metadata file holds it, and in the flags it
 //! writes a backslash ahead of a
