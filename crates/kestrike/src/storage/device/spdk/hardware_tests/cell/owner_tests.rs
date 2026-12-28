@@ -9746,21 +9746,19 @@ impl<'a> Rig<'a> for Relabeled<'_, 'a> {
 
 #[test]
 fn a_later_chunk_of_right_bytes_under_another_version_makes_its_get_mismatched() {
-    relabeled_chunks(2);
+    relabeled_chunks((2, 2));
 }
 
 #[test]
 fn a_later_chunk_of_right_bytes_under_another_key_at_one_version_makes_its_get_mismatched() {
-    relabeled_chunks(1);
+    relabeled_chunks((3, 1));
 }
 
-/// When `relabels` is true, later chunks of the get for key 2 carry the metadata from the first chunk of the get for key 3.
-fn relabeled_chunks(lender: u64) {
+/// The second get must report `Mismatched` when a later chunk carries the expected bytes under the first get's `(key, version)` pair.
+fn relabeled_chunks((key, version): (u64, u64)) {
+    assert!((key == 2) != (version == 1), "one of the two differs");
     for (relabels, outcome) in [(false, Outcome::Hit), (true, Outcome::Mismatched)] {
-        let mut tuned = Shape {
-            concurrency: 2,
-            ..wide(1)
-        };
+        let mut tuned = wide(1);
         tuned.classes.push(TWO_COMMANDS);
         let of = |op, key, version| Request {
             op,
@@ -9774,9 +9772,6 @@ fn relabeled_chunks(lender: u64) {
         let storages = Storages::default();
         let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
         let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
-        let fills = [of(Op::Fill, 2, 1), of(Op::Fill, 3, lender)];
-        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fills));
-        assert_eq!(acked, [Outcome::Acked; 2]);
         let mut relabeled = Relabeled {
             sim: &mut rig,
             relabels,
@@ -9784,8 +9779,14 @@ fn relabeled_chunks(lender: u64) {
             last: None,
         };
         let mut ops = Local::new(&mut relabeled, &mut tenure, SEED, &tuned.classes).unwrap();
-        for (id, key, version, outcome) in [(0, 3, lender, Outcome::Hit), (1, 2, 1, outcome)] {
-            assert_eq!(ops.start(id, of(Op::Get, key, version)), None);
+        let steps = [
+            (of(Op::Fill, 2, 1), Outcome::Acked),
+            (of(Op::Get, 2, 1), Outcome::Hit),
+            (of(Op::Fill, key, version), Outcome::Acked),
+            (of(Op::Get, key, version), outcome),
+        ];
+        for (id, (request, outcome)) in (0..).zip(steps) {
+            assert_eq!(ops.start(id, request), None);
             let mut ended = Vec::new();
             for _ in 0..65536 {
                 if !ended.is_empty() {
@@ -9796,7 +9797,7 @@ fn relabeled_chunks(lender: u64) {
             assert_eq!(
                 ended,
                 [(id, outcome)],
-                "relabels {relabels}, lender {lender}"
+                "relabels {relabels}, key {key}, version {version}"
             );
         }
         drop(ops);
