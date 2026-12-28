@@ -1127,6 +1127,55 @@ fn an_arrived_read_command_hints_its_first_two_lines_and_a_failed_one_hints_noth
     assert_eq!(hints() - before, 0);
 }
 
+/// A record of 100 metadata bytes and 10,200 body bytes has a header of 120 bytes, 108 fixed and three table entries of 4, so its 10,420 bytes arrive as one command that ends at the fixture's 512-byte block behind them, byte 10,752.
+///
+/// Under a budget of 1 MiB the arrival tick folds all 10,420 bytes, and its budget reaches the arrived bytes' end: it requests no line.
+/// Under a budget of 5,120 bytes the first call folds the header and 5,000 bytes of chunk 0, and ahead of them requests the cap of 64 lines of bytes 5,120 to 10,240. The second folds chunk 0's last 3,072 bytes and 2,048 of chunk 1 and requests the 8 lines of bytes 10,240 to 10,752. The third folds the last 180 bytes, and its budget reaches the end: no line.
+///
+/// A verify with no cap would request 88 lines, one that requested past the arrived bytes 192, one that requested the bytes of its own budget 136, and one that requested at each fold of a call 144.
+#[test]
+fn a_verify_call_requests_the_lines_of_the_next_budget_of_arrived_bytes_and_none_at_their_end() {
+    let ahead = || super::super::prefetch::AHEAD_HINTS.with(std::cell::Cell::get);
+    let folds = |validate_bytes: usize| {
+        let storage = storage(2);
+        let arena = arena();
+        let tick = TickConfig {
+            validate_bytes,
+            ..TICK
+        };
+        let (mut volume, control) = attach(&storage, &arena, tick);
+        let record = record(0, 100, 10_200, SESSION, 5);
+        place(&storage, &control, &record);
+        let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
+        let before = ahead();
+        let mut out = Vec::with_capacity(8);
+        let (mut folded, mut exposed, mut status) = (Vec::new(), Vec::new(), None);
+        for _ in 0..64 {
+            folded.push(turn(&mut volume, &control, 8, &mut out).validated_bytes);
+            for event in out.drain(..) {
+                match event {
+                    ReadEvent::Chunk { op: of, chunk, .. } => {
+                        assert_eq!(of, op);
+                        exposed.extend_from_slice(chunk.bytes());
+                        // The last chunk's grant finds the operation ended.
+                        let _ = volume.grant_read(op);
+                    }
+                    ReadEvent::Done { status: ended, .. } => status = Some(ended),
+                }
+            }
+            if status.is_some() {
+                break;
+            }
+        }
+        assert_eq!(status, Some(ReadStatus::Complete));
+        assert_eq!(exposed, record.payload);
+        folded.retain(|&bytes| bytes > 0);
+        (folded, ahead() - before)
+    };
+    assert_eq!(folds(1 << 20), (vec![10_420], 0));
+    assert_eq!(folds(5120), (vec![5120, 5120, 180], 64 + 8));
+}
+
 #[test]
 fn failed_and_short_reads_expose_nothing() {
     for (fault, expected) in [

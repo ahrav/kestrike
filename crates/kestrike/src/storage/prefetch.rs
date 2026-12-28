@@ -44,6 +44,9 @@ thread_local! {
     /// [`hint_read`] calls made on this thread.
     pub(crate) static READ_HINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 
+    /// [`hint_ahead`] calls made on this thread.
+    pub(crate) static AHEAD_HINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+
     /// The hints issued on this thread while a test keeps a log here, in call
     /// order: each hint's address and whether it asked for a store
     /// ([`hint`]) or for a load ([`hint_read`]). `None`, the initial value,
@@ -139,10 +142,54 @@ pub(crate) fn hint_read(address: *const u8) {
     };
 }
 
+/// Hints that the line at `address` is loaded a poll or more from now. The
+/// request is for the second cache level: a run of lines requested there a
+/// poll ahead of its loads leaves the loads of the meantime their speed,
+/// where the same run of [`hint_read`] requests slows them.
+#[cfg(all(target_arch = "aarch64", not(miri)))]
+#[inline]
+pub(crate) fn hint_ahead(address: *const u8) {
+    #[cfg(test)]
+    AHEAD_HINTS.with(|count| count.set(count.get() + 1));
+    // SAFETY: as for `hint`.
+    unsafe {
+        core::arch::asm!(
+            "prfm pldl2keep, [{0}]",
+            in(reg) address,
+            options(nostack, preserves_flags, readonly)
+        )
+    };
+}
+
+/// Hints that the line at `address` is loaded a poll or more from now, for
+/// the second cache level.
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+#[inline]
+pub(crate) fn hint_ahead(address: *const u8) {
+    #[cfg(test)]
+    AHEAD_HINTS.with(|count| count.set(count.get() + 1));
+    // SAFETY: as for `hint`.
+    unsafe {
+        core::arch::asm!(
+            "prefetcht1 [{0}]",
+            in(reg) address,
+            options(nostack, preserves_flags, readonly)
+        )
+    };
+}
+
 /// Interpreters and other targets have no hint to issue.
 #[cfg(any(miri, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
 #[inline(always)]
 fn write_hint(_address: *const u8) {}
+
+/// Interpreters and other targets have no hint to issue.
+#[cfg(any(miri, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
+#[inline]
+pub(crate) fn hint_ahead(_address: *const u8) {
+    #[cfg(test)]
+    AHEAD_HINTS.with(|count| count.set(count.get() + 1));
+}
 
 /// Interpreters and other targets have no hint to issue.
 #[cfg(any(miri, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]

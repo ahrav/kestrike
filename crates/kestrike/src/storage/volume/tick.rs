@@ -3,6 +3,7 @@
 //! One call applies at most `terminal_burst` terminals while the output has at least two spare slots and submits at most `submit_burst` commands.
 //! A tick can submit one joined command per open run in addition to the commands covered by `submit_burst`, up to the payload commands left in an owner turn's allowance where `begin_write_turn` set one. `TickReport::submitted` counts both groups.
 //! `serve` folds at most `validate_bytes` bytes of arrived reads per call into their running header and chunk checksums.
+//! A fold that leaves arrived bytes behind its call's budget first requests the cache lines of the next budget of them, at most `AHEAD_HINTS` lines, so the call that folds those bytes finds the device-written lines in the cache (Chen, Ailamaki, Gibbons and Mowry, *Improving Hash Join Performance through Prefetching*, ICDE 2004, group prefetching: a stage's requests stand one stage ahead of its loads).
 //! The call preserves the output's capacity; the `volume` module's Tick bounds invariant states the stages that allocate and their per-tick work.
 //! The attach bootstrap folds root blocks into checksums outside that budget: the block of a root probe's terminal, the root positions of an atomic area's root area copy (`elsewhere` in `recovery::root`) and the RESET root the metadata step seals.
 //! After the terminals, the metadata step submits the bootstrap's staged command, also on a tick with no read and no terminal; reads take the rest of the submit burst.
@@ -30,7 +31,7 @@ use super::super::device::{
 };
 use super::super::geometry::extent_count;
 use super::super::os::Platform;
-use super::super::prefetch::{LINE, hint_read};
+use super::super::prefetch::{LINE, hint_ahead, hint_read};
 use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::read::{
@@ -40,6 +41,9 @@ use super::read::{
 use super::write::Ending;
 
 const ARRIVAL_HINTS: usize = 2;
+
+/// The most lines one verify call requests ahead of the next: 4 KiB of arrived bytes, one request a line. A longer run of requests slows the fold it stands ahead of by more than the next call gains.
+const AHEAD_HINTS: usize = 64;
 
 /// `WithdrawOnUnwind` withdraws readiness while the call it guards unwinds.
 pub(super) struct WithdrawOnUnwind<'w>(pub(super) &'w super::super::readiness::Word);
@@ -486,7 +490,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                         record,
                         &mut tables,
                         (&self.record, self.crc),
-                        &mut budget,
+                        (&mut budget, self.tick.validate_bytes),
                         op,
                         out,
                         fold,
@@ -999,12 +1003,14 @@ enum Verdict {
 
 /// Verifies the arrived bytes of one operation, folding at most `budget` bytes into its running header and chunk checksums: the header first, then each chunk in order, handing off the buffer's chunks once all of them verified or the first failing one ended the operation; an extent that hands off its last chunk with an extent following advances the read to it.
 ///
+/// `pace` is the budget of one tick. Ahead of the first byte a call folds, it requests the lines of the arrived bytes behind the call's budget, at most `pace` bytes of them and at most [`AHEAD_HINTS`] lines: the bytes the next call folds first. The requests stand ahead of the call's fold, where they keep their effect over poll lengths at which requests behind the fold lose it. A call whose budget reaches the arrived bytes' end requests nothing, and neither does a call that folds no byte.
+///
 /// The current extent's header fields name its layout, checked against the extent's index and units, any lengths an earlier extent verified, the extent's end, the read's extent count and `config` before its crc is folded over the span they derive; the layout is fixed only once that crc and the identity verified.
 fn verify<'a>(
     record: &mut ReadRecord<'a>,
     tables: &mut ChunkTables<'_>,
     (config, crc): (&ValidRecordConfig, Crc32c),
-    budget: &mut usize,
+    (budget, pace): (&mut usize, usize),
     op: ReadOp,
     out: &mut Vec<ReadEvent<'a>>,
     folds: &mut dyn ChunkFold,
@@ -1033,10 +1039,19 @@ fn verify<'a>(
         running,
     } = verifying;
     let bytes = done.bytes();
+    let mut requested = false;
     // `fold` returns the CRC once it consumes all of `range`. For `payload = None`, it treats the header CRC field as zero. For `Some(start)`, `start` is the chunk's starting offset in the object payload; `folds.fold` receives each piece's starting offset in that payload.
     let mut fold = |range: Range<usize>, payload: Option<u64>| {
         let take = (range.len() - *fed).min(*budget);
         let piece = range.start + *fed..range.start + *fed + take;
+        if take > 0 && !requested {
+            requested = true;
+            let behind = piece.start.saturating_add(*budget);
+            let end = behind.saturating_add(pace).min(bytes.len());
+            for line in (behind..end).step_by(LINE).take(AHEAD_HINTS) {
+                hint_ahead(bytes.as_ptr().wrapping_add(line));
+            }
+        }
         match payload {
             None => feed_header(running, &bytes[..range.end], piece),
             Some(start) if take > 0 => {
