@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 82 |
+| Revision | 83 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -125,7 +125,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   ([a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)); `first-report` and `second-report` a Report that did not complete;
   `not-holding` and `not-sole` a Report that was no observation; `preempt` the self Preempt-and-Abort, and
   where a step's command passed its deadline the owner's open line and its last line read `deadline=passed`
-  behind the step's code, as in `restart::Check::Preempt failed=Failed(None) deadline=passed`;
+  behind the step's code, as in `restart::Check::Preempt failed=Failed(None) deadline=passed`; the stop behind a
+  Preempt that passed its deadline, which the supervisor's next start follows once it is proven, is shown by a
+  case over a scripted driver and on no device;
   `unobserved` a Report that counts more than `owner.registrant_max` registrants while the recorded pairs and the
   registrations under ended keys, with the own pair, account for every listed one, so the Report is no observation
   (`Check::Unobserved`): the table counts one above the bound with this host's own pair holding
@@ -313,7 +315,9 @@ command inside the 500 ms, and the stop of a deposed owner whose withdrawal name
 not wait. A killed owner, a crash and a panic make no disable at their own end, and the start behind a kill
 with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. A kill whose writes are still open at the next
 start's connect still makes such a disable: that connect disables the controller with the dead owner's
-commands open. In rounds of a small program on two `io2` volumes of one
+commands open. A restart behind a kill rests on that disable. The kill runs that show such a restart safe
+behind it, 331 kills, had one host attached to the volume each, and a restart beside a second attached host is
+read by other trials. In rounds of a small program on two `io2` volumes of one
 host such a connect took its usual time, and the first read behind it then waited above 1 s in 43 kills, up to
 279 s: on one volume 3, 9, 23, 48, 96 and 197 s in six rounds one behind another. No owner was started in that
 state. A kill is no better end for all that: on a host with no IOMMU the
@@ -322,7 +326,9 @@ device goes on with the commands it holds, and the owner's device memory stands 
 controller with 16 or more writes open
 and passed 30 s behind the tenth. Four readings say what follows a refusal. The owner's starts were refused
 for some five minutes and then came through with no act: in six runs, the supervisor starting again behind
-each refusal, the start passed 179 to 288 s behind the first refusal, and no bound is known. A detach and an
+each refusal, the start passed 179 to 288 s behind the first refusal, and no bound is known. Six refused starts
+in a row, and 216 s from a refusal to the start that passed, are the most seen in one series on one volume, and
+neither is a bound. A detach and an
 attach of the volume to the same host, with the owner stopped, cleared the wait at once: the three waits
 behind one read 92, 195 and 321 ms. A second host attached the same volume 65 times, each in 96 to 127 ms,
 while the first host's starts were refused, so a standby takes over with no wait. And the volume keeps what
