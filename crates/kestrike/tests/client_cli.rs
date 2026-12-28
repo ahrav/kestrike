@@ -1835,6 +1835,54 @@ fn a_start_waits_for_the_state_directory_s_lock_and_goes_on_once_its_holder_lets
     }
 }
 
+/// Sets this process's soft core limit to the lesser of `soft` and its hard limit, and returns the limit it
+/// replaced.
+fn soft_core_limit(soft: libc::rlim_t) -> libc::rlimit {
+    let mut held = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `held` is a valid `rlimit`, which `getrlimit` fills, and `setrlimit` reads `lowered` on this stack.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_CORE, &raw mut held), 0);
+        let lowered = libc::rlimit {
+            rlim_cur: soft.min(held.rlim_max),
+            rlim_max: held.rlim_max,
+        };
+        assert_eq!(libc::setrlimit(libc::RLIMIT_CORE, &raw const lowered), 0);
+    }
+    held
+}
+
+/// The state directory lock keeps the child alive while the test reads `/proc/<pid>/limits`. The child
+/// inherits a soft core limit of zero.
+#[test]
+fn a_start_bounds_its_core_at_one_byte_under_a_soft_limit_of_zero() {
+    let client = Locked::new("core-bound");
+    client.plant();
+    let (hard, limits, output) = alone(|| {
+        let held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
+        let inherited = soft_core_limit(0);
+        let child = client.waiting("serve");
+        soft_core_limit(inherited.rlim_cur);
+        let limits = fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
+        drop(held);
+        (
+            inherited.rlim_max,
+            limits,
+            child.wait_with_output().unwrap(),
+        )
+    });
+    let line = limits
+        .lines()
+        .find_map(|line| line.strip_prefix("Max core file size"))
+        .unwrap();
+    let read: Vec<&str> = line.split_whitespace().take(2).collect();
+    let bound = hard.min(1).to_string();
+    assert_eq!(read, [bound.as_str(), bound.as_str()], "{line}");
+    assert_eq!(output.status.code(), Some(1));
+}
+
 /// Whether a child of this process stays, as a zombie once it has exited,
 /// until this process waits for it: SIGCHLD is neither ignored nor set
 /// with `SA_NOCLDWAIT`. Under either the kernel reaps a child at its exit

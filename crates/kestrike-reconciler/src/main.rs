@@ -58,6 +58,10 @@ const FORMATS: [Format; 10] = [
 ];
 
 fn main() -> ExitCode {
+    if let Err(error) = kestrike::soak::core_bounded() {
+        cli::report(format_args!("core limit: {error}"));
+        return ExitCode::from(cli::EXIT_OPEN);
+    }
     if let Err(error) = kestrike::soak::limits_as_errors() {
         cli::report(format_args!("signal handlers: {error}"));
         return ExitCode::from(cli::EXIT_OPEN);

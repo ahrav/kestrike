@@ -3179,7 +3179,7 @@ mod plan_word {
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888\n\
-             layout units=1148 slots=4 slot_units=28 entries=1088 delta_blocks=1027\n\
+             layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099\n\
              engine charge_bytes={} budget_bytes=268435456\n\
              rest objects=1024 placed_bytes=253952\n",
             charge(1 << 30, 1024, 253_888)
@@ -3191,7 +3191,7 @@ mod plan_word {
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
             units_bind.lines().last(),
-            Some("rest objects=4125 placed_bytes=253952")
+            Some("rest objects=3875 placed_bytes=253952")
         );
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
@@ -3199,7 +3199,7 @@ mod plan_word {
             (ended, lines[1], lines[3]),
             (
                 Some(0),
-                "layout units=1148 slots=4 slot_units=28 entries=1088 delta_blocks=1027",
+                "layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099",
                 "rest objects=1024 placed_bytes=64"
             )
         );
@@ -3231,7 +3231,7 @@ mod plan_word {
             (Some(1), typed.to_owned(), String::new())
         );
         let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096\n\
-            the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 1148, max: 0 }\n";
+            the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 4220, max: 0 }\n";
         assert_eq!(
             plan("0", "1024", "4096"),
             (Some(1), unheld.to_owned(), String::new())
@@ -3239,7 +3239,7 @@ mod plan_word {
         let (ended, widest, said) = plan("18446744073709547520", "1024", "4096");
         assert_eq!((ended, said.as_str()), (Some(1), ""));
         let guard = "the values of volume_bytes, keys_max, object_bytes are refused: the warm load's guard for \
-            1088 object slots and 4503599627369347 payload units passes its limit of 67108864 bytes";
+            1088 object slots and 4503599627366275 payload units passes its limit of 67108864 bytes";
         let refusal = widest.lines().nth(1).expect("the refusal's line");
         assert!(refusal.starts_with(guard), "{refusal}");
     }

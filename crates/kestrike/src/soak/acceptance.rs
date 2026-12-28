@@ -141,6 +141,30 @@ pub fn limits_as_errors() -> std::io::Result<()> {
     }
 }
 
+/// When `setrlimit` succeeds, both `RLIMIT_CORE` limits are 1 byte. When the kernel refuses the call and the
+/// hard limit reads zero, the limit stays zero and `core_bounded` returns `Ok`.
+///
+/// # Errors
+///
+/// `core_bounded` returns the original `setrlimit` error if `getrlimit` fails or reports a nonzero hard limit.
+pub fn core_bounded() -> std::io::Result<()> {
+    let bound = libc::rlimit {
+        rlim_cur: 1,
+        rlim_max: 1,
+    };
+    // SAFETY: `setrlimit` reads `bound`, which lives on this stack through the call.
+    if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const bound) } == 0 {
+        return Ok(());
+    }
+    let refused = std::io::Error::last_os_error();
+    let mut held = bound;
+    // SAFETY: `getrlimit` writes `held`, which lives on this stack through the call.
+    match unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut held) } {
+        0 if held.rlim_max == 0 => Ok(()),
+        _ => Err(refused),
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Selected<T> {
     Ran(T),
