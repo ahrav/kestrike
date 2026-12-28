@@ -2738,7 +2738,7 @@ pub(crate) fn stopped_in(custody: Option<&OwnerLock>, sealed: &Path) -> PathBuf 
 /// `shed` frees the sample text when `ran.samples.whole()` returns true, preserving `cut` and `opens`.
 pub(crate) fn shed(mut ran: Ran) -> Ran {
     if ran.samples.whole() {
-        ran.samples = Samples::bounded(0);
+        ran.samples = ran.samples.shed();
     }
     ran
 }
