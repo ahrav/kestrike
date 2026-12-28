@@ -1391,9 +1391,9 @@ one page together: step F1 reads every shard of the zone.
     the owner's host `Live` and holds no refusal of the standby with an age inside the silent window (`fence_ends` in `crates/kestrike/src/failover/zone_loop/plan.rs`, which
     the plan and the end's own check both ask). Beside an owner whose host reads `Live` the shard's row then reads
     `Enrolling` with that host; detach nothing of it, since its enrollment, once it completes, ends this reading.
-    Where the owner's host reads lost or unknown, no step designates that host: the row reads `OwnerUnknown`,
+    Where the owner's host reads lost or unknown, no step designates that host while the named standby states a nomination of the record: the row reads `OwnerUnknown`,
     `Enrolling` with the named standby where the volume's listing omits that standby's instance, or `NoCandidate` with
-    `MoveBound` at the shard's move bound. While a whole listing omits the standby's instance the fence keeps the host's attach there too: the standby's attach request is the way on. Once a whole listing shows the standby's instance, the host's attach is eligible for the fence's end with the others, on a refusal of a fresh age while the owner's entry reads live and on the refusal
+    `MoveBound` at the shard's move bound. A named standby on a live host that states none for `nomination_due_us` beside a lost owner whose attach is live loses its place to another host, which the loop reserves and designates (LOST-OWNER-SUCCESSOR); the fence runs on the named standby's nomination alone, so no survey both designates that host and ends its attach. While a whole listing omits the standby's instance the fence keeps the host's attach there too: the standby's attach request is the way on. Once a whole listing shows the standby's instance, the host's attach is eligible for the fence's end with the others, on a refusal of a fresh age while the owner's entry reads live and on the refusal
     alone behind the owner's ended entry; an unread listing, a volume that reads impaired or an owner that serves anew stops that end. The
     causes that follow are read under a nomination. One of these holds the end: the listing shows the host's instance
     and omits the standby's, which is also the reading where the standby's entry binds no instance and its directory

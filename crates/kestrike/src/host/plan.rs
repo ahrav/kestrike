@@ -169,7 +169,8 @@ use crate::failover::records::{
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex, shard_room};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
 use crate::net::{
-    Caps, EndpointConfig, EndpointConfigError, FollowConfig, OwnerConfig, PutConfig, ServeConfig,
+    Caps, EndpointConfig, EndpointConfigError, FRAGMENT_LEN, FollowConfig, OwnerConfig, PutConfig,
+    ServeConfig,
 };
 
 use crate::storage::checkpoint::{
@@ -278,7 +279,7 @@ const ROLL_PASS_ENTRIES: u64 = ROLL_US * 1_000 / CAPTURE_UNIT_NS * UNIT_ENTRIES;
 const _: () = assert!(ROLL_PASS_ENTRIES == 4_100_000);
 /// When `record.standby` is `None`, `roll_starts` requires the tenure to have been open for at least `roll.least_us`
 /// microseconds. `ROLL_LEAST_US` is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
-const ROLL_LEAST_US: u64 = 50_000_000;
+pub(super) const ROLL_LEAST_US: u64 = 50_000_000;
 
 /// The work of one storage poll.
 pub const TICK: TickConfig = TickConfig {
@@ -537,6 +538,7 @@ fn arena_of<'p>(storage: &ValidatedConfig, pools: &'p [PoolSpec]) -> BufferConfi
 
 fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
     let peer_gets = if clients <= 1 { GETS } else { GETS / 2 };
+    let batch = 16;
     OwnerConfig {
         endpoint,
         caps: Caps {
@@ -553,7 +555,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
             replies: 12,
             max_wait_us: 30_000_000,
         },
-        batch: 16,
+        batch,
         lookup_retries: 3,
         lookup_work: 1024,
         request_slots: REQUESTS,
@@ -571,7 +573,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
             commands: 8,
             command_bytes: 1 << 20,
             window: 16,
-            copy_bytes: 1 << 16,
+            copy_bytes: (batch * FRAGMENT_LEN) as usize,
             publish_tries: 4,
             publish_work: 1 << 12,
         },
