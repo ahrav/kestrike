@@ -735,6 +735,7 @@ struct World {
     /// units of the cut's slot last took new bytes, read when the history recorded the cut ([`World::record_cut`]),
     /// and zero for the seeded cut, whose units were on the media before the record's first version.
     landings: Vec<(CutId, u64)>,
+    /// The device units that [`World::arm_lies`] arms a fault on, each with its [`Lie`].
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
     /// device, and the bytes its arming kept ([`Kept`]), which [`World::lies_spent`] holds to the media.

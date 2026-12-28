@@ -13,14 +13,10 @@ pub(super) struct Refused {
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let Self { kind, reach } = self;
-        let unruled = match reach {
-            Reach::Attached => "which is not ruled supported",
-            Reach::Instance | Reach::Shared => "where this kind is not ruled supported",
-        };
         let code = OpenReason::SingleReach(SingleReachCheck::Reach(*reach));
         write!(
             f,
-            "the mappings record kind {kind} on reach {reach:?}, {unruled}, so the soak opens no store for it: {code}"
+            "the mappings record kind {kind} on reach {reach:?}, where this kind is not ruled supported, so the soak opens no store for it: {code}"
         )
     }
 }
