@@ -993,7 +993,13 @@ period and one tick period, while each read of the report source returns the
 newest sealed report. A pause of the agent between the clock reading that it
 hands to `Agent::turn` and the delivery of that turn's report adds its length
 to the real age and is in no term: the seal dates the attempt by that
-reading. The end's last reads and its write follow the end's reading and are
+reading. A caller of `Agent::turn` hands over in that reading the time at
+which each datagram of the turn came: the turn gives it to the detector as
+the receipt time of every heartbeat (`Agent::admit`), so a datagram that
+waited for its turn counts as received at the reading, later than it came,
+and that reading dates the evidence that its sender was heard
+(`Watch::admit`). The end's last reads and its write follow the end's
+reading and are
 not counted, so neither figure is a deadline for the write.
 
 Behind the owner's ended entry the end of another displaced host needs the
@@ -2750,7 +2756,12 @@ Place a zone's hosts that are not retired in four partitions or more, with
 two hosts in each. That shape meets the rule for every owner and standby,
 and it recovers the loss of a whole partition by itself: two lost peers
 stay below a standby's self-suspicion threshold of three (`SELF_SUSPECT` in
-`crates/kestrike/src/host/agent.rs`). Past that loss the zone host hold
+`crates/kestrike/src/host/agent.rs`). A third host in a partition ends that,
+whatever the count of partitions: three lost peers reach the threshold, each
+survivor that watches them suspects itself, and the shards of that partition
+wait for a person. So a zone that has to recover the loss of a partition by
+itself grows by a partition of two hosts and keeps two hosts in each. Past
+that loss the zone host hold
 applies as in any zone: while more hosts read lost or unknown than the
 largest partition holds, and more than `host_hold` of the active hosts, the
 loop starts no new standby attach until those hosts read live again or a
@@ -2868,7 +2879,18 @@ directory holds `watermark`, the store
 client's durable watermark, which only `init` creates. `init` and `run` reach
 the files through the directory they opened and locked, so renaming the
 configured path while one of them runs leaves it working in the locked
-directory.
+directory. Ahead of the lock, the open holds the path of the opened
+directory in the calling thread's descriptor table,
+`/proc/thread-self/fd/<n>/.`, to the directory it opened, since the service
+names some of its files through that table. Where the path reaches another
+directory, as under a mount over `/proc/thread-self/fd`, the start exits 4
+with
+`state directory <path>: the mount of the file /proc/thread-self/fd/<n>/. or of its directory could not be read: the path reached another directory than the held one`,
+and where the path's open or the comparison fails, with that failure's
+error behind the same text. `<path>` is the configured directory and `<n>` a
+descriptor number of the service's process. The refused open took no lock
+and read no entry. Keep the unit stopped and follow step 3 of
+[RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service).
 
 Give `init` an empty directory. The root of an ext4 file system holds
 `lost+found`, so on a volume mounted for the service use a subdirectory of
@@ -2967,6 +2989,14 @@ removal; `status.json` holds the last tick alone, and `kestrike-record`
 reads the table that stands. This guide therefore gives no act for a table
 made again: keep the unit stopped and take the zone to the escalation that
 step W1 names.
+
+The table is the zone. A loop that starts over a table that holds records
+takes them for its own zone's, whatever its directory lists and over an
+empty watermark too: the key of a shard record holds the shard's number and
+no zone, and a record made in the table that the loop opened passes the
+client's `Namespace` check
+([Store restore](../runbooks/failover/RB-store-degraded.md#store-restore)).
+A zone that shall begin empty needs a table of its own.
 
 Nothing binds the watermark's marks to a table. The client holds a shard
 record to the opened table's `TableId` and each marked record to its mark.
