@@ -1490,6 +1490,66 @@ fn a_served_shard_whose_standby_is_gone_names_no_eligible_host_under_the_zone_ho
 }
 
 #[test]
+fn a_silent_standby_s_row_reads_standby_silent_under_the_zone_host_hold() {
+    let mut scene = Scene::new(vec![records(1, OWNER, Some(13), volume_record())]);
+    let silent = BTreeSet::from([shard(1)]);
+    let start = |plan: &Plan| match state_of(plan, 1) {
+        (
+            ShardState::Enrolling {
+                need: Need::Standby,
+                phase: EnrollPhase::Unreserved,
+                host,
+            },
+            blocker,
+        ) => (host.get(), blocker),
+        other => panic!("{other:?}"),
+    };
+    let free = plan_silent(&scene, &silent);
+    assert!(!free.holds.zone_host && !free.holds.operator);
+    let (chosen, blocker) = start(&free);
+    assert_eq!(blocker, Some(Blocker::StandbySilent));
+    assert_eq!(reserves(&free), [(1, chosen)]);
+    for n in [14, 15, 17, 19, 20] {
+        scene.verdicts.insert(n, HostEvidence::Unknown);
+    }
+    let held = plan_silent(&scene, &silent);
+    assert!(held.holds.zone_host && !held.holds.operator);
+    assert!(reserves(&held).is_empty());
+    assert_eq!(start(&held).1, Some(Blocker::StandbySilent));
+}
+
+#[test]
+fn a_standby_start_the_full_window_stops_behind_a_cleared_zone_host_hold_reads_the_window_s_limit()
+{
+    use crate::failover::zone_loop::status::Limit;
+    let mut scene = Scene::standby_needs(1);
+    let bounds = bounds_with(|config| config.attach_starts_per_window = 1);
+    let full = BTreeMap::from([((shard(2), host(16), volume(2)), START)]);
+    let plan_with = |scene: &Scene, starts: &BTreeMap<(Shard, Host, VolumeId), u64>| {
+        plan_at(&scene.observation(), &bounds, START, starts, false)
+    };
+    let doubted = [14, 15, 17, 19, 20];
+    for n in doubted {
+        scene.verdicts.insert(n, HostEvidence::Unknown);
+    }
+    let held = plan_with(&scene, &full);
+    assert!(held.holds.zone_host && !held.holds.operator);
+    assert!(reserves(&held).is_empty());
+    assert_eq!(state_of(&held, 1).1, Some(Blocker::NoEligibleHost));
+    assert_eq!(held.shards[0].limit, None);
+    for n in doubted {
+        scene.verdicts.insert(n, HostEvidence::Live);
+    }
+    let cleared = plan_with(&scene, &full);
+    assert!(!cleared.holds.zone_host && !cleared.holds.operator);
+    assert!(reserves(&cleared).is_empty());
+    assert_eq!(state_of(&cleared, 1).1, None);
+    assert_eq!(cleared.shards[0].limit, Some(Limit::AttachStartsPerWindow));
+    let open = plan_with(&scene, &BTreeMap::new());
+    assert_eq!(reserves(&open).len(), 1, "control: a window with room");
+}
+
+#[test]
 fn at_most_sixteen_new_attach_starts_are_admitted_in_any_window() {
     let mut scene = Scene::standby_needs(20);
     scene.listing.host_roles_max = 64;
@@ -10511,6 +10571,33 @@ fn a_standby_start_a_hold_stops_at_the_in_flight_limit_reads_no_census_full() {
             "operator {operator}: {:?}",
             state_of(&plan, 1)
         );
+    }
+}
+
+#[test]
+fn a_start_the_tick_s_census_refuses_reads_census_full_at_each_in_flight_limit() {
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    for held in [true, false] {
+        let mut scene = fresh_scene();
+        scene.census = Census::empty(ZONE);
+        let live = (scene.shards[1].active).push(EventKind::Attach, host(12), ERA);
+        live.unwrap();
+        bind(&mut scene.shards[1].active, 12);
+        for n in [14, 15, 17, 19, 20].into_iter().filter(|_| held) {
+            scene.verdicts.insert(n, HostEvidence::Unknown);
+        }
+        for units in [1, 2] {
+            let plan = scene.plan_under(&bounds_with(|config| {
+                config.population_cap = 1;
+                config.enroll_inflight_max = units;
+            }));
+            let holds = plan.holds;
+            assert!(holds.zone_host == held && !holds.operator, "{holds:?}");
+            assert_eq!(reserves(&plan), [(2, 12)], "held {held}, units {units}");
+            assert_eq!(state_of(&plan, 1), refused, "held {held}, units {units}");
+            let row = plan.shards.iter().find(|row| row.shard == shard(1));
+            assert_eq!(row.unwrap().limit, None, "held {held}, units {units}");
+        }
     }
 }
 
