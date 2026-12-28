@@ -85,6 +85,7 @@ fn machine(word: &str, serials: &[String], span: u64) -> String {
     let drives = serials.iter().map(|serial| {
         format!(
             "{{\"serial\": \"{serial}\", \"nsid\": 1, \"span_bytes\": {span}, \
+             \"processor_queues\": [[2, 1], [3, 2]], \
              \"write_cache\": \"write through\"}}"
         )
     });
@@ -389,7 +390,8 @@ fn sweep(serial: &str, load: &str, sizes: &[u8], span: u64) -> String {
         "{{{}, \"split\": {{\"workload_sha256\": \"{}\"}}, \"condition\": {{\"name\": \"fresh\"}}, \
          \"climbs\": [{{\"load\": \"{load}\", \"size\": \"workload\", \"bound\": \"drive\", \
          \"ceiling\": {{\"payload_bytes_per_s\": {PER_S}}}, \"held_rung\": 0, \
-         \"least_in_flight\": 64, \"rungs\": [{{\"road\": \"kernel\", \"depth\": 32, \
+         \"least_in_flight\": 64, \"rungs\": [{{\"road\": \"kernel\", \"serial\": \"{serial}\", \
+         \"load_ahead_s\": 50, \"depth\": 32, \
          \"queues\": 2, \"payload_bytes_per_s\": {PER_S}}}]}}]}}",
         machine("sweep", &[serial.to_owned()], span),
         sha256::hex(sizes)

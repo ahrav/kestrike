@@ -28,7 +28,8 @@ measure-host share. THE DATA OF EACH NAMED DRIVE IS LOST. Run it as root, with n
 KIND names a workload file of the kind ebs, nvme or hdd. A fill at saturation takes one drive.
 Each --ceiling is the record of measure-raw sweep for the --drive of its serial, made with --workload
 verification/measurement/targets/workload-KIND.json and a --span of whole GiB. That span is the owner's volume.
-Several drives, and a sweep of an earlier boot, take their ceiling from a raw point over all drives first.
+Several drives, a sweep of an earlier boot and one whose held rung stands fewer seconds into its load than
+--burst-s take their ceiling from a raw point over all drives first.
 CPUS are an owner's own processors, two or more below 128, and --raw-cpus those of the raw queues. PATH of
 --measure is kestrike-measure, built from COMMIT; --wc-manifest and --shape are its write-combining manifest
 and shape record. The command starts its owners from a copy in DIR. On a host with no IOMMU set KESTRIKE_ALLOW_NO_IOMMU=1 for this command, as the measure asks.
