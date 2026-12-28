@@ -333,11 +333,11 @@ fn a_put_that_waits_for_the_one_source_slot_is_supplied_while_later_puts_ask_for
         let (mut published, mut ended) = (0, None);
         for round in 0..600 {
             scene.round();
-            for at in 0..smalls.len() {
-                if let Taken::Done(terminal) = scene.take(smalls[at]) {
+            for held in &mut smalls {
+                if let Taken::Done(terminal) = scene.take(*held) {
                     assert_eq!(terminal.outcome, Outcome::Published);
                     published += 1;
-                    smalls[at] = small(&mut scene, next);
+                    *held = small(&mut scene, next);
                     next += 1;
                 }
             }
