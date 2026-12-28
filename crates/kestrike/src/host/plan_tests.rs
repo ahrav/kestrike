@@ -3208,6 +3208,91 @@ fn under_a_store_of_ten_milliseconds_a_put_behind_a_fresh_tenure_s_first_unit_wr
     assert_eq!(second, Some(UploadOutcome::Published));
 }
 
+#[test]
+fn under_a_store_of_ten_milliseconds_a_cold_restart_behind_a_power_cut_opens_its_log_inside_a_second_under_fills_alone()
+ {
+    const CUT_AT: u64 = 300;
+    const KEYS: u64 = 64;
+    const SECOND: u64 = 1_000_000 / ROUND_US;
+    let config = Config {
+        volume_bytes: 1 << 24,
+        keys_max: KEYS,
+        ..six_keys()
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let bytes = config.volume_bytes;
+    let object = vec![0x5A_u8; 8192];
+    let stepping = Stepping {
+        store_us: 10_000,
+        ..LAB
+    };
+    let filled = |role: Role, volume: &Volume, cut_at: Option<u64>, offered_from: u64| {
+        let (mut upload, mut sent, mut published) = (None, 0_u64, 0_u64);
+        let (mut rounds, mut first) = (0_u64, None);
+        let (mut opened, mut cut) = (None, None::<Volume>);
+        let script = &mut |round: &mut Round<'_, '_>| {
+            if cut.is_some() {
+                return;
+            }
+            rounds += 1;
+            if round.storage.with_suffix(|log| log.is_open()) == Ok(true) {
+                opened = Some((rounds, published, first));
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            }
+            if cut_at == Some(rounds) {
+                round.control.cut(7);
+                cut = Some(volume.copied());
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            }
+            if rounds == 10 * SECOND {
+                round.stop.store(true, Ordering::Relaxed);
+                return;
+            }
+            if rounds < offered_from {
+                return;
+            }
+            let named = (object_key((sent % KEYS) as u8 + 1), sent / KEYS);
+            let client = &mut round.clients[0];
+            if let (Some(outcome), _) = put(client, &mut upload, named, &object, round.now) {
+                sent += 1;
+                published += u64::from(outcome == UploadOutcome::Published);
+                first.get_or_insert(outcome);
+            }
+        };
+        let held = (role, volume);
+        let (_, warm) = tenure_under(&plan, bytes, held, (1, Some(stepping)), script);
+        (warm, opened, cut)
+    };
+    let cut_behind_fills = || {
+        let fresh = Volume::fresh(&plan, bytes);
+        let (_, opened, cut) = filled(Role::Fresh, &fresh, Some(CUT_AT), 0);
+        assert_eq!(
+            opened, None,
+            "premise: the power is cut ahead of the log's open"
+        );
+        cut.expect("the power was cut")
+    };
+    let (warm, quiet, _) = filled(Role::Restart, &cut_behind_fills(), None, u64::MAX);
+    assert!(!warm, "premise: the restart opens cold");
+    let (quiet_at, ..) = quiet.expect("a quiet restart's log opens inside ten seconds");
+    let offered_from = quiet_at.saturating_sub(750);
+    let (warm, opened, _) = filled(Role::Restart, &cut_behind_fills(), None, offered_from);
+    assert!(!warm, "premise: the restart opens cold");
+    let (at, ahead, first) = opened.expect("the restart's log opens inside ten seconds");
+    assert_eq!(
+        first,
+        Some(UploadOutcome::Failed(Status::ObjectPressure)),
+        "the first fill, offered from round {offered_from}, behind the restart's first unit write, is refused"
+    );
+    assert!(
+        at < SECOND,
+        "the restart's log opens at round {at} with {ahead} PUTs published ahead of it: inside a second of the \
+         fixture's clock, where the time ceiling is sixty"
+    );
+}
+
 /// A tenure of the lab configuration takes the changes its delta region holds and no more, and a restart behind
 /// its bound opens warm on its objects and takes a PUT again.
 /// With the suffix log idle and its head durable the power is cut,
