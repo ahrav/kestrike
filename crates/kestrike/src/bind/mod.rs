@@ -80,7 +80,7 @@
 //!   the name the link listing of the same read gives the device at its
 //!   index, and writes over no
 //!   route it read as another device's; a route gained behind the read, one
-//!   the kernel's listing left out while the route table changed, and the
+//!   that every run of the read left out, and the
 //!   route of a device that took the ENI's vacated name inside the read are
 //!   not seen as such, and a route's command can still fail on one or write
 //!   over it (`HostRoutes` in `eni.rs` lists what the read does not see). A
@@ -120,8 +120,10 @@
 //!   tools with a cleared environment and a fixed search path.
 //!   A bind and a release that name an ENI run under an `ip` of iproute2
 //!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
-//!   other `ip` process and a release ahead of its first driver write, and
-//!   a release reads each of its two link listings in the closed form of the
+//!   other `ip` process and a release ahead of its first driver write. A
+//!   bind reads the two listings of each neighbor read, the proxy entries
+//!   of every device and the ordinary entries of the ENI's, and
+//!   a release reads each of its two link listings, in the closed form of the
 //!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
 //!   once `vfio-pci` holds the ENA and the poll-mode driver has probed it:
@@ -276,6 +278,9 @@
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
 //!   (`supervise`, `descriptor`).
 
+mod aside;
+#[cfg(test)]
+mod aside_tests;
 #[cfg(test)]
 mod attachment_change_tests;
 mod authority;
@@ -333,11 +338,15 @@ mod entering_ring_tests;
 #[cfg(test)]
 mod entering_task_tests;
 #[cfg(test)]
+mod equated_names_tests;
+#[cfg(test)]
 mod expected_identity_tests;
 #[cfg(test)]
 mod fake_disk;
 #[cfg(test)]
 mod fake_links;
+#[cfg(test)]
+mod fake_neighbors;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
@@ -390,6 +399,8 @@ mod lock_held_tests;
 #[cfg(test)]
 mod lock_link_tests;
 #[cfg(test)]
+mod lock_name_tests;
+#[cfg(test)]
 mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
@@ -399,6 +410,8 @@ mod metadata;
 mod metadata_tests;
 #[cfg(test)]
 mod mount_order_tests;
+#[cfg(test)]
+mod neighbor_listing_tests;
 #[cfg(test)]
 mod network_tests;
 #[cfg(test)]
@@ -434,6 +447,8 @@ mod release_retry_record_tests;
 mod release_same_key_tests;
 #[cfg(test)]
 mod release_two_owners_tests;
+#[cfg(test)]
+mod release_volume_tests;
 #[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]
@@ -500,6 +515,8 @@ mod wc_tests;
 #[cfg(test)]
 mod wc_value_equals_tests;
 
+pub use aside::{ESCALATE, Unmoved, move_kept};
+pub(crate) use aside::{kept_record, kept_stage};
 pub use authority::FreshRecords;
 pub(crate) use authority::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
@@ -508,6 +525,7 @@ pub(crate) use authority::{
 };
 #[cfg(test)]
 pub(crate) use authority::{authority_directory, private_read};
+pub(crate) use behind_open::Opened;
 #[cfg(test)]
 pub(crate) use behind_open::STAND_IN_READ;
 pub use binder::SESSION_SPAN;
@@ -515,12 +533,12 @@ pub use binder::SESSION_SPAN;
 pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
-    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, mappings_path,
-    prepare_state_dir, private_state_dir, shell_word,
+    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir,
+    escaped_path, make_state_dir, mappings_path, prepare_state_dir, private_state_dir, shell_word,
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
-pub(crate) use binder::{Trusted, VFIO};
+pub(crate) use binder::{Trusted, VFIO, owned};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
@@ -549,8 +567,11 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
+#[cfg(test)]
+pub(crate) use lock::swept_name;
 pub use lock::{
-    DEVICE_LOCKS, DeviceLock, LOCK_NAME, LockOwnerRefusal, OverflowUserRefusal, OwnerLock,
+    DEVICE_LOCKS, DeviceLock, DirectoryLockRefusal, LOCK_NAME, LockNameRefusal, LockOwnerRefusal,
+    OverflowUserRefusal, OwnerLock, path_still_names,
 };
 pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 pub(crate) use mappings::DISPLACED_SUFFIX;
@@ -570,7 +591,7 @@ pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
-pub(crate) use tool::{Word, raw};
+pub(crate) use tool::{Word, idle, raw};
 pub use wc::{
     KernelFault, MANIFEST_BYTES, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest,
     WcModule,

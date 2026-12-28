@@ -585,7 +585,7 @@ fn room_refuses_a_flight_already_over_a_cap_or_holding_a_pair_together() {
 #[test]
 fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_recorded_tenure() {
     type Spoil = fn(&mut World);
-    let cases: [(&str, Spoil, Reason); 14] = [
+    let cases: [(&str, Spoil, Reason); 15] = [
         (
             "the listing's row of the active volume reads in use with no attachment",
             |world| {
@@ -637,6 +637,11 @@ fn admission_requires_an_enrolled_reporting_standby_and_owner_entries_at_the_rec
         (
             "standby entry that reads its volume detached",
             |world| world.detached.push(shard(1)),
+            Reason::Enrolling,
+        ),
+        (
+            "standby entry in phase parked",
+            |world| world.parked.push(shard(1)),
             Reason::Enrolling,
         ),
         (
@@ -749,6 +754,23 @@ fn a_transfer_is_admitted_and_delivered_only_over_a_listing_that_reads_and_shows
         let withheld = holding.deliverable(action.id, &world.observation());
         assert_eq!(withheld, Err(reason), "{name}");
     }
+}
+
+#[test]
+fn a_handoff_is_refused_over_a_named_standby_whose_entry_reads_the_phase_parked() {
+    let mut world = World::new();
+    let mut waiting = gate();
+    let command = handoff(&world, 1, 7);
+    let admitted = tick(&mut waiting, &mut world, vec![command]);
+    assert!(matches!(admitted.decisions[..], [Decision::Admitted(_)]));
+    assert_eq!(waiting.unreleased().count(), 1);
+    let mut world = World::new();
+    let mut parked = gate();
+    world.parked.push(shard(1));
+    let command = handoff(&world, 1, 7);
+    let refused = tick(&mut parked, &mut world, vec![command]);
+    assert_eq!(refused.decisions, [Decision::Refused(Reason::Enrolling)]);
+    assert_eq!(parked.unreleased().count(), 0);
 }
 
 #[test]
@@ -3059,7 +3081,7 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_
     const HELD: (ShardState, Option<Blocker>) = (ShardState::ReplacementHeld, None);
     const HOLDER: (ShardState, Option<Blocker>) =
         (ShardState::Protected, Some(Blocker::RecordedHolderHold));
-    let cases: [(&str, Spoil, Result<(), Reason>); 11] = [
+    let cases: [(&str, Spoil, Result<(), Reason>); 14] = [
         (
             "a held replacement on another shard",
             |world| {
@@ -3135,6 +3157,30 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_
                 world.states.insert(shard(2), HELD);
             },
             Err(Reason::ReplacementHeld),
+        ),
+        (
+            "a withdrawal by conflict on a host that reports the target digest",
+            |world| {
+                world.hosts.get_mut(&host(3)).unwrap().digest = Some(NEW);
+                world.entry(3).withdrawal = Some(Withdrawal::Conflict);
+            },
+            Err(Reason::Withdrawal),
+        ),
+        (
+            "the operator's zone hold beside the store alarm",
+            |world| {
+                world.inputs.operator = true;
+                world.inputs.store_alarm = true;
+            },
+            Err(Reason::OperatorHold),
+        ),
+        (
+            "the store alarm beside a record at a later tenure",
+            |world| {
+                world.inputs.store_alarm = true;
+                world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+            },
+            Err(Reason::StoreRegression),
         ),
     ];
     for (name, spoil, expected) in cases {
@@ -4583,7 +4629,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
     use Withdrawal::{
         ActivationRecord, Attachment, Conflict, Exhausted, Flipped, ForceDetach, HolderVolume,
         LaterTenure, Modification, NewerFence, Planned, PreemptAborted, RecordedHolder, Regression,
-        Report, RestartCheck, Unheld, Unverified,
+        Report, RestartCheck, Suspend, Unheld, Unverified,
     };
     let [planned, flipped, unverified, unheld, held, report] =
         [Planned, Flipped, Unverified, Unheld, RecordedHolder, Report].map(Some);
@@ -4616,6 +4662,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         Report | ForceDetach | Attachment | Modification | RestartCheck | Exhausted => true,
         RecordedHolder | Unheld | Conflict | PreemptAborted | ActivationRecord | Planned => false,
         Flipped | NewerFence | LaterTenure | Regression | Unverified | HolderVolume => false,
+        Suspend => false,
     };
     let every = [
         Report,
@@ -4636,6 +4683,7 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         Regression,
         Unverified,
         HolderVolume,
+        Suspend,
     ];
     let past = [Withdrawn, Waiting, Exited];
     let swept = (std::iter::once(None).chain(every.map(Some))).flat_map(|cause| {
@@ -4650,8 +4698,8 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         .chain(swept)
         .chain(stale)
         .collect();
-    // 15 named rows; 19 cause cases (18 labels and no cause) for each of 3 exit labels; 3 stale-report plays.
-    assert_eq!(rows.len(), 15 + 19 * 3 + 3);
+    // 15 named rows; 20 cause cases (19 labels and no cause) for each of 3 exit labels; 3 stale-report plays.
+    assert_eq!(rows.len(), 15 + 20 * 3 + 3);
     let mut read = Vec::new();
     let mut expected = Vec::new();
     for first in [Received, Draining] {
@@ -7673,4 +7721,233 @@ fn a_restart_held_at_a_device_check_grades_a_refused_restart_from_its_sealed_ent
         (State::Halted, Some(Reason::RestartRefused))
     );
     assert!(gate.unreleased().any(|kept| kept.id == restart.id));
+}
+
+#[test]
+fn an_ended_member_latches_no_load_damage_for_a_restart_or_a_transfer_and_an_omitted_one_beside_it_does()
+ {
+    type Row = (&'static str, u64, u64, Option<u64>, bool);
+    let rows: [Row; 6] = [
+        ("one ended member", 3, 0, Some(1), false),
+        ("most members ended and one live", 1, 0, Some(40), false),
+        (
+            "the largest known count of ended members",
+            1,
+            0,
+            Some(u64::from(u32::MAX - 1)),
+            false,
+        ),
+        (
+            "ended members beside one omitted entry",
+            3,
+            1,
+            Some(2),
+            true,
+        ),
+        (
+            "an account of unknown expiry with a positive omitted count",
+            3,
+            1,
+            None,
+            true,
+        ),
+        (
+            "an account of unknown expiry that omitted nothing",
+            3,
+            0,
+            None,
+            false,
+        ),
+    ];
+    for transfer in [false, true] {
+        for (name, installed, omitted, expired, halts) in rows {
+            let what = format!("{name}, transfer {transfer}");
+            let mut world = if transfer { World::new() } else { solo() };
+            let mut gate = gate();
+            let command = match transfer {
+                true => handoff(&world, 1, 7),
+                false => start(A, release(1, NEW)),
+            };
+            let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+            world.later(20);
+            world.complete(&action);
+            world.entry(1).retention = Some(Retention {
+                installed: Some(installed),
+                omitted: Some(omitted),
+                expired,
+                ..kept().unwrap()
+            });
+            let graded = grade(&action, &world.observation(), &bounds());
+            let ticked = tick(&mut gate, &mut world, Vec::new());
+            match halts {
+                true => {
+                    assert_eq!(graded, Grade::Unhealthy(Reason::LoadDamage), "{what}");
+                    let halted = (State::Halted, Some(Reason::LoadDamage));
+                    assert_eq!((ticked.state, ticked.reason), halted, "{what}");
+                }
+                false => {
+                    assert_eq!(graded, Grade::Healthy { full: true }, "{what}");
+                    assert_eq!(gate.halt(), None, "{what}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_slot_whose_members_have_all_ended_halts_for_want_of_progress_and_not_as_load_damage() {
+    for transfer in [false, true] {
+        let mut world = if transfer { World::new() } else { solo() };
+        let mut gate = gate();
+        let command = match transfer {
+            true => handoff(&world, 1, 7),
+            false => start(A, release(1, NEW)),
+        };
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(20);
+        world.complete(&action);
+        let entry = world.entry(1);
+        entry.served = Some(0);
+        entry.retention = Some(Retention {
+            installed: Some(0),
+            expired: Some(4),
+            ..kept().unwrap()
+        });
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Inconclusive,
+            "transfer {transfer}"
+        );
+        let mut reads = Vec::new();
+        for _ in 0..4 {
+            world.later(10_000);
+            let outcome = tick(&mut gate, &mut world, Vec::new());
+            reads.push((outcome.state, outcome.reason));
+        }
+        let halted = (State::Halted, Some(Reason::ProgressUnverified));
+        assert_eq!(
+            reads.last(),
+            Some(&halted),
+            "transfer {transfer}: {reads:?}"
+        );
+        assert!(
+            reads.iter().all(|read| read.1 != Some(Reason::LoadDamage)),
+            "transfer {transfer}: {reads:?}"
+        );
+    }
+}
+
+#[test]
+fn a_shard_whose_members_have_all_ended_is_released_behind_one_completed_read_at_the_record_s_tenure()
+ {
+    let ended = |omitted: u64| Retention {
+        installed: Some(0),
+        omitted: Some(omitted),
+        expired: Some(4),
+        ..kept().unwrap()
+    };
+    let halted = (State::Halted, Some(Reason::ProgressUnverified));
+    for transfer in [false, true] {
+        let open = || {
+            let mut world = if transfer { World::new() } else { solo() };
+            let mut gate = gate();
+            let command = match transfer {
+                true => handoff(&world, 1, 7),
+                false => start(A, release(1, NEW)),
+            };
+            let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+            world.later(20);
+            world.complete(&action);
+            (world, gate, action)
+        };
+        let held =
+            |gate: &Gate, action: &Action| gate.unreleased().any(|kept| kept.id == action.id);
+
+        let (mut world, mut gate, action) = open();
+        let entry = world.entry(1);
+        (entry.served, entry.retention) = (Some(1), Some(ended(0)));
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Healthy { full: true },
+            "transfer {transfer}: a refill read once"
+        );
+        tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(gate.halt(), None, "transfer {transfer}: a refill read once");
+        assert!(
+            !held(&gate, &action),
+            "transfer {transfer}: a refill read once"
+        );
+
+        let (mut world, mut gate, action) = open();
+        let entry = world.entry(1);
+        (entry.served, entry.retention) = (Some(0), Some(ended(0)));
+        world.later(bounds().progress_us() - 20);
+        let at_bound = tick(&mut gate, &mut world, Vec::new());
+        assert_ne!(at_bound.state, State::Halted, "transfer {transfer}");
+        world.later(1);
+        let past = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((past.state, past.reason), halted, "transfer {transfer}");
+
+        world.later(1);
+        let unread = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            unread.decisions,
+            [Decision::Accepted],
+            "transfer {transfer}"
+        );
+        assert_eq!(
+            (unread.state, unread.reason),
+            halted,
+            "transfer {transfer}: no read"
+        );
+
+        let (_, generation, attempts) = action.shard;
+        let (record, earlier) = (
+            world.entry(1).tenure,
+            ActivatedEpoch::new(attempts * 2).unwrap(),
+        );
+        let entry = world.entry(1);
+        (entry.served, entry.tenure) = (Some(1), Some((generation, earlier)));
+        world.later(1);
+        let stale = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(
+            (stale.state, stale.reason),
+            halted,
+            "transfer {transfer}: a read at the admitted tenure"
+        );
+        assert!(
+            held(&gate, &action),
+            "transfer {transfer}: a read at the admitted tenure"
+        );
+
+        world.entry(1).tenure = record;
+        world.later(1);
+        let read = tick(&mut gate, &mut world, vec![resumption()]);
+        assert_eq!(read.decisions, [Decision::Accepted], "transfer {transfer}");
+        assert_ne!(
+            read.state,
+            State::Halted,
+            "transfer {transfer}: one completed read"
+        );
+        assert_eq!(gate.halt(), None, "transfer {transfer}: one completed read");
+        assert!(
+            !held(&gate, &action),
+            "transfer {transfer}: one completed read"
+        );
+
+        for served in [Some(0), Some(1)] {
+            let (mut world, mut gate, action) = open();
+            let entry = world.entry(1);
+            (entry.served, entry.retention) = (served, Some(ended(1)));
+            let what = format!("transfer {transfer}: one absent pair, served {served:?}");
+            assert_eq!(
+                grade(&action, &world.observation(), &bounds()),
+                Grade::Unhealthy(Reason::LoadDamage),
+                "{what}"
+            );
+            let ticked = tick(&mut gate, &mut world, Vec::new());
+            let damaged = (State::Halted, Some(Reason::LoadDamage));
+            assert_eq!((ticked.state, ticked.reason), damaged, "{what}");
+        }
+    }
 }

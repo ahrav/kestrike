@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-never-written-block-reads-as-never-written-whatever-bytes-it-holds-look-before-activation",
+  "kind": "contract-change",
+  "changed": "The end of case 4 in the invariant of a-never-written-block-reads-as-never-written-whatever-bytes-it-holds in verification/obligations.json, with the look of the fresh first acquisition in crates/kestrike/src/failover/fresh.rs. The case stated that two of the fleet's six hosts take the shard once each, by the fresh activation and one takeover, with each start held back Unformatted. The first host's fresh acquisition now ends at its look, ahead of its activation write, since the replacement's root slots read invalid and the block led by the root magic holds a pattern; that host's restart is held back Unformatted, and so is the start behind one takeover. The count of held-back starts and of owners stands, and the shard's last record stands one attempt higher in each of the three walks: 3, 4 and 7 where it stood at 2, 3 and 6.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-never-written-block-reads-as-never-written-whatever-bytes-it-holds",
+    "reason": "The record states the acquisition's look ahead of the held-back restart in case 4; its test a_replacement_volume_led_by_the_root_magic_is_held_back_unformatted_and_serves_no_tenure holds the three walks to the attempts of the shard's last record, with Plant::MagicAlone as its control as before."
+  }
+}

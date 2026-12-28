@@ -1514,6 +1514,7 @@ impl Replay<'_> {
                 .release_attach(
                     &StandbyGate::qualified(),
                     &tenure,
+                    tenure.standby,
                     &witness,
                     &listings,
                     Settle {

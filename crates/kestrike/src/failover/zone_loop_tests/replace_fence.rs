@@ -1964,6 +1964,7 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
                 held: false,
                 released: true,
                 fence: None,
+                cause: crate::failover::loss::Cause::Loss,
                 judged: None,
             };
             let key = Key::Replacement(shard(1));
@@ -3395,7 +3396,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
     let witness = peer(&cell).displacement(&gate, shard(1), target, named, &peers, &[]);
     let witness = witness.unwrap();
     let owner = instance(lost.owner.get()).as_str().to_owned();
-    let (waiting, timed) = (BTreeSet::new(), BTreeSet::new());
+    let (waiting, timed, picks) = (BTreeSet::new(), BTreeSet::new(), BTreeMap::new());
     let tick = |fresh: BTreeMap<VolumeId, Vec<Vec<String>>>| Tick {
         view,
         ordered: view.shards.iter().collect(),
@@ -3409,7 +3410,9 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         fenced: BTreeSet::new(),
         marks: BTreeSet::new(),
         silent: &waiting,
+        taking: &waiting,
         failed: &timed,
+        picks: &picks,
     };
     let mut clean = tick(BTreeMap::new());
     let waited = cell

@@ -1,5 +1,5 @@
 //! `prepare` lays the state directory's host-local record, which a gated open reads in its preflight, once in a
-//! cycle.
+//! cycle. For a single-host disk, `prepare` writes the host key and the assignment before the record.
 //!
 //! Invariants:
 //!
@@ -8,7 +8,11 @@
 //!   readability, and the command exits with status 1. The rule holds among writers that hold the owner lock: the report and the writer's rename
 //!   are two calls, and the rename replaces an entry that a writer outside the lock places between them. Run
 //!   once a cycle behind the wipe, as the gated guide orders, a later start of the cycle meets the record its
-//!   first start met.
+//!   first start met. [`assigned`] writes all three files only when the local source reports `authority`
+//!   absent under the owner lock.
+//! - RECORD-LAST: [`assigned`] writes `host.key`, then `assignment`, then the record. If the run stops
+//!   between writes, `authority` remains absent. The gated open returns `local`, and the next run writes all
+//!   three files.
 //! - WORDS-BEFORE-LOCK: A word that is unset, not UTF-8 or outside its variable's rule ends the command with 2
 //!   ahead of the owner lock, as does a caller or a state directory that the cell's rule refuses, and a state
 //!   directory the command's hold refuses.
@@ -26,9 +30,11 @@
 //!   command. The sync makes the opened directory's own chain of names durable; it reads no link of the path
 //!   as configured, which may lead elsewhere by then.
 //! - OWN-WRITER: The record reaches the directory through `OwnerLock::persist_local` alone, under the owner lock.
+//!   `host.key` and `assignment` reach the directory through `Mappings::write_private_in`, under the owner lock.
 //! - READ-BACK: The command reports a record laid only where the local source of the same lock, behind the
 //!   writer's return, reads the record it wrote.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::super::cell::binding::{Host, OwnerLock, private_state_dir};
@@ -37,23 +43,30 @@ use super::super::cell::commands::{Var, own_euid, pinned, ruled, told};
 use super::super::cell::inputs::{Base, Placed, Reader, placed};
 use super::super::cell::measure::{persisted_by, state_rule, tagged};
 use super::super::cell::owner::Overlap;
+use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::{demanded, usage};
+use crate::bind::{ASSIGNMENT_NAME, HOST_KEY_NAME, Mappings};
+use crate::failover::assignment::{Assignment, Content};
 use crate::failover::attachments::InstanceId;
 use crate::failover::evidence::Pair;
+use crate::failover::identity::{Generation, is_az};
 use crate::failover::record::{Binding, LocalRecord};
-use crate::failover::records::VolumeId;
+use crate::failover::records::{Reach, VolumeId};
 use crate::failover::restart::{Local, LocalSource};
 
 pub(crate) const INSTANCE: &str = "INSTANCE";
 pub(crate) const VOLUME: &str = "VOLUME";
 pub(crate) const ATTACHMENT: &str = "ATTACHMENT";
+pub(crate) const ZONE: &str = "ZONE";
 
 const INSTANCE_RULE: &str =
     "the owner host's instance ID, i- and 8 or 17 lowercase hexadecimal digits";
 const VOLUME_RULE: &str = "the volume's ID, vol- and 1 to 17 lowercase hexadecimal digits";
 const ATTACHMENT_RULE: &str =
     "the control-plane attachment ID, 1 to 63 bytes of ASCII letters, digits and -_:./";
+const ZONE_RULE: &str =
+    "the owner host's availability zone, 1 to 63 lowercase letters, digits and -";
 
 /// What a wipe of the state directory waits for, with the one mark it never clears. Each reason of an exit of 1
 /// that names a wipe states it in these words, and the gated guide states the same rule for the step `wipe`.
@@ -82,6 +95,66 @@ pub(crate) enum Unlaid {
     /// reported the entry absent, or could not determine its presence. Refusal or a mismatched read confirms the
     /// entry was present at readback.
     Unread(String),
+    /// Signing the assignment or writing `host.key` or `assignment` failed before the record writer ran.
+    Unassigned(String),
+}
+
+/// The assignment fields `prepare` reads for a single-host disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Assigned {
+    zone: String,
+    reach: Reach,
+}
+
+impl Assigned {
+    pub(crate) fn new(zone: String, reach: Reach) -> Option<Self> {
+        (is_az(&zone) && reach != Reach::Shared).then_some(Self { zone, reach })
+    }
+
+    pub(crate) fn zone(&self) -> &str {
+        &self.zone
+    }
+
+    /// For `Reach::Attached`, the assignment requests volume retention with
+    /// `delete_on_termination = Some(false)`. For instance reach, the field is `None`.
+    pub(crate) fn kept(&self) -> Option<bool> {
+        (self.reach == Reach::Attached).then_some(false)
+    }
+
+    /// The assignment for `record`'s binding and key incarnation, with format permission for the cycle's
+    /// empty medium.
+    fn assignment(&self, record: &LocalRecord) -> Assignment {
+        let (binding, fixed) = (record.binding(), || "cell".to_owned());
+        Assignment {
+            id: [1; 16],
+            generation: Generation(1),
+            issuer: fixed(),
+            instance: binding.instance.clone(),
+            volume: binding.volume.clone(),
+            az: self.zone.clone(),
+            shard: fixed(),
+            owner: fixed(),
+            partition: fixed(),
+            color: fixed(),
+            attachment: binding.attachment.clone(),
+            incarnation: record.pair().key.incarnation(),
+            content: Content::Format,
+            delete_on_termination: self.kept(),
+            rollout: Generation(1),
+        }
+    }
+}
+
+/// `absent` passes when the local record's directory check admits the state directory and the local source
+/// reports the record absent.
+fn absent(lock: &crate::bind::OwnerLock) -> Result<(), Unlaid> {
+    let shown = |error: &dyn std::fmt::Debug| format!("{error:?}");
+    (lock.check_authority_directory()).map_err(|refused| Unlaid::Directory(shown(&refused)))?;
+    match LocalSource::local(lock) {
+        Err(Local::Absent) => Ok(()),
+        Ok(_) => Err(Unlaid::Standing("a record that reads".to_owned())),
+        Err(refused) => Err(Unlaid::Standing(shown(&refused))),
+    }
 }
 
 /// `laid` writes `record` as the local record of the directory `lock` holds, where that directory holds none,
@@ -94,14 +167,75 @@ pub(crate) enum Unlaid {
 /// `OwnerLock::persist_local` returns an error; `Unread` where the local source, behind the writer's return,
 /// refuses the entry or reads another record than `record`.
 pub(crate) fn laid(lock: &mut crate::bind::OwnerLock, record: &LocalRecord) -> Result<(), Unlaid> {
-    let shown = |error: &dyn std::fmt::Debug| format!("{error:?}");
-    (lock.check_authority_directory()).map_err(|refused| Unlaid::Directory(shown(&refused)))?;
-    match LocalSource::local(&*lock) {
-        Err(Local::Absent) => {}
-        Ok(_) => return Err(Unlaid::Standing("a record that reads".to_owned())),
-        Err(refused) => return Err(Unlaid::Standing(shown(&refused))),
-    }
+    absent(lock)?;
     written(lock, record)
+}
+
+/// `assigned` starts writing only after the directory check succeeds and `LocalSource::local` returns
+/// `Err(Local::Absent)`. `assigned` writes `key` as `host.key`, then the assignment that `key` signs for
+/// `record`'s binding as `assignment`, then `record`, and reads `record` back.
+///
+/// # Errors
+///
+/// `assigned` returns `Directory` or `Standing` before any write. `assigned` returns `Unassigned` if signing
+/// the assignment or writing `host.key` or `assignment` fails before the record writer runs. `assigned`
+/// returns `Unwritten` or `Unread` from the record's write and read-back.
+pub(crate) fn assigned(
+    lock: &mut crate::bind::OwnerLock,
+    record: &LocalRecord,
+    (signed, key): (&Assigned, &[u8; 32]),
+) -> Result<(), Unlaid> {
+    absent(lock)?;
+    filed(lock, HOST_KEY_NAME, key)?;
+    signed_over(lock, record, (signed, key))
+}
+
+fn filed(lock: &crate::bind::OwnerLock, name: &str, bytes: &[u8]) -> Result<(), Unlaid> {
+    Mappings::write_private_in(lock.directory(), OsStr::new(name), bytes)
+        .map_err(|error| Unlaid::Unassigned(format!("{name}: {:?}", error.kind())))
+}
+
+fn signed_over(
+    lock: &mut crate::bind::OwnerLock,
+    record: &LocalRecord,
+    (signed, key): (&Assigned, &[u8; 32]),
+) -> Result<(), Unlaid> {
+    let assignment = (signed.assignment(record).sign(key))
+        .map_err(|error| Unlaid::Unassigned(format!("{ASSIGNMENT_NAME}: {error:?}")))?;
+    filed(lock, ASSIGNMENT_NAME, &assignment)?;
+    written(lock, record)
+}
+
+pub(crate) fn standing_key(lock: &crate::bind::OwnerLock) -> Result<[u8; 32], String> {
+    let unread = |why: String| format!("{HOST_KEY_NAME}: {why}");
+    (lock.verified_assignment()).map_err(|error| format!("the standing assignment: {error:?}"))?;
+    let read = state::read_bounded(&lock.directory().anchored(), HOST_KEY_NAME, 32)
+        .map_err(|error| unread(format!("{:?}", error.kind())))?;
+    read.and_then(|key| key.try_into().ok())
+        .ok_or_else(|| unread("no key of 32 bytes stands".to_owned()))
+}
+
+pub(crate) fn rewritten(unlaid: &Unlaid) -> String {
+    match unlaid {
+        Unlaid::Unassigned(why) => format!("the assignment's write: {why}"),
+        Unlaid::Unwritten(why) => format!("the host-local record's write: {why}"),
+        Unlaid::Unread(why) => format!("a record that does not read back as written: {why}"),
+        Unlaid::Directory(_) | Unlaid::Standing(_) => reason(unlaid),
+    }
+}
+
+pub(crate) fn relaid(
+    lock: &mut crate::bind::OwnerLock,
+    record: &LocalRecord,
+    (signed, key): (&Assigned, &[u8; 32]),
+) -> Result<(), Unlaid> {
+    signed_over(lock, record, (signed, key))?;
+    let unread = |why: String| Unlaid::Unread(format!("{ASSIGNMENT_NAME}: {why}"));
+    match lock.verified_assignment() {
+        Ok(read) if *read.fields() == signed.assignment(record) => Ok(()),
+        Ok(_) => Err(unread("another assignment".to_owned())),
+        Err(error) => Err(unread(format!("{error:?}"))),
+    }
 }
 
 pub(crate) fn written(
@@ -126,30 +260,43 @@ pub(crate) fn record(binding: Binding, pair: Pair) -> LocalRecord {
 /// `inputs` states the case's own variables with their rules: the text a refusal with 2 prints between its
 /// reason and the cell's usage text, which names none of the three words.
 pub(crate) fn inputs() -> String {
+    inputs_for(false)
+}
+
+pub(crate) fn inputs_for(single: bool) -> String {
     let [state, instance, volume, attachment] =
         ["STATE", INSTANCE, VOLUME, ATTACHMENT].map(Reader::name);
+    let (count, zone) = match single {
+        true => ("four", format!("  {}: {ZONE_RULE}\n", Reader::name(ZONE))),
+        false => ("three", String::new()),
+    };
     format!(
-        "prepare reads {state}, the state directory of the text below, and three variables of its own; it \
+        "prepare reads {state}, the state directory of the text below, and {count} variables of its own; it \
          reads no other variable of that text:\n  {instance}: {INSTANCE_RULE}\n  {volume}: {VOLUME_RULE}\n  \
-         {attachment}: {ATTACHMENT_RULE}\nIts step and its exit statuses stand in the gated guide, \
+         {attachment}: {ATTACHMENT_RULE}\n{zone}Its step and its exit statuses stand in the gated guide, \
          hardware_tests/gated/guide.md."
     )
 }
 
-fn refused(why: &str) -> i32 {
-    usage(&format!("{why}\n{}", inputs()))
+fn refused(why: &str, single: bool) -> i32 {
+    usage(&format!("{why}\n{}", inputs_for(single)))
+}
+
+pub(crate) fn zoned(var: Var<'_>, reach: Reach) -> Result<Assigned, String> {
+    let zone = Reader(var).text(ZONE)?;
+    Assigned::new(zone, reach).ok_or_else(|| format!("{}: {ZONE_RULE}", Reader::name(ZONE)))
+}
+
+fn drawn() -> Option<[u8; 32]> {
+    let mut key = [0; 32];
+    for half in key.as_chunks_mut::<16>().0 {
+        crate::entropy::os_entropy(half).ok()?;
+    }
+    Some(key)
 }
 
 /// `stated_by` reads the state directory and the record the command lays, under the pair a gated open demands;
 /// `placed` classifies the state path's overlap with the cell's device directory.
-///
-/// # Errors
-///
-/// The variable's name for a word that is unset or not UTF-8, for a state path the reader refuses and for one
-/// whose `owner.sock` path fits no Unix socket address, which a gated start refuses in the same words; the name
-/// with its rule for an instance or a volume outside its ID form and for an attachment the record's encoding
-/// refuses; `device-directory view <kind>` where the overlap check cannot read the cell's device directory or
-/// that directory's parent, for a cause other than an absent entry.
 pub(crate) fn stated_by(
     var: Var<'_>,
     placed: Placed<'_>,
@@ -159,9 +306,7 @@ pub(crate) fn stated_by(
     if let Some(kind) = unread {
         return Err(format!("device-directory view {kind:?}"));
     }
-    if std::os::unix::net::SocketAddr::from_pathname(state.join(SOCKET)).is_err() {
-        return Err(Reader::name("STATE"));
-    }
+    Reader::socketed(&state)?;
     let binding = Binding {
         instance: reader.text(INSTANCE)?,
         volume: reader.text(VOLUME)?,
@@ -252,16 +397,6 @@ pub(crate) fn held_by(
 /// ahead of every such check, along the path as configured, through an open that can wait on a FIFO; this
 /// function therefore opens and checks by itself and syncs last. The sync follows the opened directory's own
 /// chain of names and no link of the path as configured.
-///
-/// # Errors
-///
-/// The state variable's name with the cause: for a path that names no directory or a link, for a directory of
-/// another owner than `owner` or another mode than 0700; for the opened directory, where its own path stands
-/// under `/run` or does not resolve, and where another user can write an ancestor of it; for the path as
-/// configured, where another user can write a directory on its route or retarget a link of it; and for a sync
-/// that fails, an entry that is no directory at a holder's name among them. The state variable's name alone
-/// where the opened directory's place overlaps the cell's device directory or cannot be read, and
-/// `device-directory view <kind>` as [`stated_by`] gives it.
 pub(crate) fn held_synced(
     state: &Path,
     owner: u32,
@@ -288,7 +423,8 @@ pub(crate) fn held_synced(
     match placed(&opened) {
         Overlap::Apart => {}
         Overlap::DeviceUnread(kind) => return Err(format!("device-directory view {kind:?}")),
-        Overlap::Overlapping | Overlap::StateUnread(_) => return Err(Reader::name("STATE")),
+        Overlap::Overlapping => return Err(Reader::misplaced(state, None)),
+        Overlap::StateUnread(kind) => return Err(Reader::misplaced(state, Some(kind))),
     }
     persisted_by(&own, sync).map_err(cause)?;
     Ok(held)
@@ -325,6 +461,9 @@ pub(crate) fn reason(unlaid: &Unlaid) -> String {
             "the authority record does not read back as laid ({found}); its entry may stand, and a wipe \
              removes it, only {QUIET}"
         ),
+        Unlaid::Unassigned(failed) => format!(
+            "{failed}: prepare laid no authority record; a wipe removes what the write left, only {QUIET}"
+        ),
     }
 }
 
@@ -344,6 +483,16 @@ pub(crate) fn locked(
     record: &LocalRecord,
     out: &mut impl std::io::Write,
 ) -> i32 {
+    locked_by(held, (record, None), out)
+}
+
+pub(crate) type Signing<'s> = (&'s Assigned, &'s [u8; 32]);
+
+pub(crate) fn locked_by(
+    held: &std::fs::File,
+    (record, signing): (&LocalRecord, Option<Signing<'_>>),
+    out: &mut impl std::io::Write,
+) -> i32 {
     let failed = |why: String| {
         told(format_args!("{why}"));
         1
@@ -352,17 +501,28 @@ pub(crate) fn locked(
         Ok(lock) => lock,
         Err(error) => return failed(unlocked(error.kind())),
     };
-    let laid = laid(&mut lock.0, record);
+    let laid = match signing {
+        Some(signing) => assigned(&mut lock.0, record, signing),
+        None => laid(&mut lock.0, record),
+    };
     // The report needs no lock: a reader that stalls on the line holds no other command off the directory.
     drop(lock);
     match laid {
         Ok(()) => {
             let binding = record.binding();
-            let line = serde_json::json!({
+            let mut line = serde_json::json!({
                 "instance": binding.instance,
                 "volume": binding.volume,
                 "attachment": binding.attachment,
             });
+            if let Some((signed, _)) = signing {
+                line["zone"] = signed.zone.as_str().into();
+                line["delete_on_termination"] = match signed.kept() {
+                    Some(false) => "false, stated and not read",
+                    _ => "unstated",
+                }
+                .into();
+            }
             match tagged(out, "AUTHORITY", &line.to_string()) {
                 Ok(()) => 0,
                 Err(error) => failed(format!(
@@ -389,19 +549,48 @@ pub(crate) fn locked(
 /// - the status of [`locked`] otherwise, over the directory [`held_by`] opened.
 pub(crate) fn prepared_by(
     var: Var<'_>,
+    caller: (u32, (u32, &Host)),
+    out: &mut impl std::io::Write,
+    placed: Placed<'_>,
+) -> i32 {
+    prepared_as(var, None, caller, out, placed)
+}
+
+pub(crate) type Single<'s> = (Reach, &'s dyn Fn() -> Option<[u8; 32]>);
+
+pub(crate) fn prepared_as(
+    var: Var<'_>,
+    single: Option<Single<'_>>,
     (owner, caller): (u32, (u32, &Host)),
     out: &mut impl std::io::Write,
     placed: Placed<'_>,
 ) -> i32 {
+    let refused = |why: &str| refused(why, single.is_some());
     let (state, record) = match stated_by(var, placed) {
         Ok(stated) => stated,
         Err(why) => return refused(&why),
     };
+    let signed = match single.map(|(reach, _)| zoned(var, reach)).transpose() {
+        Ok(signed) => signed,
+        Err(why) => return refused(&why),
+    };
     let base = based(state);
     let held = ruled(&base, owner, caller).and_then(|()| held_by(&base.state, owner, placed));
-    match held {
-        Ok(held) => locked(&held, &record, out),
-        Err(why) => refused(&why),
+    let held = match held {
+        Ok(held) => held,
+        Err(why) => return refused(&why),
+    };
+    let Some((signed, (_, draw))) = signed.zip(single) else {
+        return locked(&held, &record, out);
+    };
+    match draw() {
+        Some(key) => locked_by(&held, (&record, Some((&signed, &key))), out),
+        None => {
+            told(format_args!(
+                "the host key: the entropy source gave no bytes; prepare wrote no file"
+            ));
+            1
+        }
     }
 }
 
@@ -417,4 +606,9 @@ pub(crate) fn prepared(
 pub(crate) fn prepare_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     prepared(var, caller, &mut Printed)
+}
+
+pub(crate) fn prepare_single_command(var: Var<'_>, reach: Reach) -> i32 {
+    let caller = (0, (own_euid(), &Host::system()));
+    prepared_as(var, Some((reach, &drawn)), caller, &mut Printed, &placed)
 }

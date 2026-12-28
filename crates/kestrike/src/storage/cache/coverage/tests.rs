@@ -6,9 +6,9 @@ use std::num::{NonZeroU16, NonZeroU32};
 
 use super::super::super::seeded::SplitMix64;
 use super::{
-    Coverage, Draft, ENTRY_LEN, Entry, Fencing, GROUP_BYTES, Held, Interval, KeyHash, Limits,
-    Marks, Progress, REMOVAL_SHARE, SHRINKS, Withdraw, decode_entries, encode_entries,
-    loaded_within, merge, merge_each, merged, page_len, page_of,
+    Coverage, Draft, ENTRIES_READ, ENTRY_LEN, Entry, Fencing, GROUP_BYTES, Held, Interval, KeyHash,
+    Limits, Marks, Progress, SHRINKS, Withdraw, decode_entries, encode_entries, loaded_within,
+    merge, merge_each, merged, page_len, page_of,
 };
 use crate::failover::records::{CoveragePage, Record, ShardRecord, SuccessorRule};
 use crate::storage::store::sim::Shared;
@@ -196,6 +196,80 @@ fn merged_replaces_the_intervals_a_new_interval_contains() {
     assert_eq!(merged(&outer, (k, interval(2, 8)), limits), Some(outer));
 }
 
+fn intervals_on(page: &CoveragePage, key: &[u8; 32]) -> Vec<Interval> {
+    let mut held: Vec<Interval> = decode_entries(&page.entries)
+        .unwrap()
+        .into_iter()
+        .filter(|(other, _)| other == key)
+        .map(|(_, interval)| interval)
+        .collect();
+    held.sort_unstable();
+    held
+}
+
+#[test]
+fn touching_and_overlapping_intervals_of_one_key_take_one_entry() {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: page_len(8),
+    };
+    let k = key(&mut SplitMix64::new(0x1501), 1);
+    let mut page = CoveragePage::default();
+    let mut coverage = Coverage::new(PAGES, limits);
+    let steps: [(Interval, &[(u64, u64)]); 6] = [
+        (interval(1, 1), &[(1, 1)]),
+        (interval(2, 2), &[(1, 2)]),
+        (interval(3, 3), &[(1, 3)]),
+        (interval(5, 5), &[(1, 3), (5, 5)]),
+        (interval(4, 4), &[(1, 5)]),
+        (interval(4, 9), &[(1, 9)]),
+    ];
+    for (at, (next, held)) in steps.into_iter().enumerate() {
+        page = merged(&page, (k, next), limits).unwrap();
+        coverage.insert((k, next));
+        let held: Vec<Interval> = held
+            .iter()
+            .map(|&(low, high)| interval(low, high))
+            .collect();
+        assert_eq!(intervals_on(&page, &k), held, "the page behind step {at}");
+        assert_eq!(
+            page.entries.len(),
+            held.len() * ENTRY_LEN,
+            "the page behind step {at} holds the key's entries alone"
+        );
+        assert_eq!(
+            coverage.intervals_of(&k),
+            held,
+            "the coverage behind step {at}"
+        );
+    }
+    for version in 1..=9 {
+        assert!(
+            coverage.covers(&k, CacheVersion(version)),
+            "version {version}"
+        );
+    }
+    assert!(!coverage.covers(&k, CacheVersion(0)));
+    assert!(!coverage.covers(&k, CacheVersion(10)));
+}
+
+#[test]
+fn intervals_one_version_apart_keep_their_gap() {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: page_len(8),
+    };
+    let k = key(&mut SplitMix64::new(0x1502), 1);
+    let one = merged(&CoveragePage::default(), (k, interval(1, 1)), limits).unwrap();
+    let page = merged(&one, (k, interval(3, 3)), limits).unwrap();
+    assert_eq!(intervals_on(&page, &k), [interval(1, 1), interval(3, 3)]);
+    let mut coverage = Coverage::new(PAGES, limits);
+    coverage.insert((k, interval(1, 1)));
+    coverage.insert((k, interval(3, 3)));
+    assert_eq!(coverage.intervals_of(&k), [interval(1, 1), interval(3, 3)]);
+    assert!(!coverage.covers(&k, CacheVersion(2)));
+}
+
 /// Coverage bounds its in-memory state: a key's disjoint intervals past `intervals` become their hull, and a page
 /// whose held intervals would encode past `page_bytes` saturates.
 #[test]
@@ -228,12 +302,12 @@ fn coverage_holds_its_hull_and_page_bounds() {
 fn slots_of(coverage: &Coverage) -> BTreeMap<Entry, usize> {
     coverage
         .full_slots()
-        .map(|at| (coverage.slots[at], at))
+        .map(|at| (super::entry_in(&coverage.slots[at]), at))
         .collect()
 }
 
 #[test]
-fn saturation_frees_only_the_page_slots_in_place() {
+fn a_saturation_changes_no_slot_and_holds_none_of_its_page_s_entries() {
     let limits = Limits {
         intervals: 2,
         page_bytes: 1 << 20,
@@ -271,14 +345,15 @@ fn saturation_frees_only_the_page_slots_in_place() {
         table,
         "saturation keeps the table's allocation"
     );
-    let kept: BTreeMap<Entry, usize> = before
-        .into_iter()
-        .filter(|((key, _), _)| page_of(key, MANY) != 0)
+    assert_eq!(slots_of(&coverage), before, "every entry keeps its slot");
+    let mut kept: Vec<Entry> = (entries.iter().copied())
+        .filter(|(key, _)| page_of(key, MANY) != 0)
         .collect();
+    kept.sort_unstable();
     assert_eq!(
-        slots_of(&coverage),
+        coverage.entries(),
         kept,
-        "every other page's entry keeps its slot"
+        "the other pages' entries stay held"
     );
     assert_eq!(coverage.full, kept.len());
     assert_eq!(coverage.on_page[0], 0);
@@ -293,64 +368,42 @@ fn saturation_frees_only_the_page_slots_in_place() {
 }
 
 #[test]
-fn saturations_rebuild_once_per_share_of_removals() {
+fn the_entries_of_a_filled_page_leave_with_the_next_move_while_the_page_reads_closed() {
     let limits = Limits {
         intervals: 2,
-        page_bytes: 1 << 20,
+        page_bytes: page_len(300),
     };
-    let mut rng = SplitMix64::new(0x1289_0005);
+    let mut rng = SplitMix64::new(0x1695_0004);
     let mut coverage = Coverage::new(MANY, limits);
-    let mut entries: Vec<Entry> = (0..7168u16)
-        .map(|n| {
-            let page = n % MANY.get();
-            (
-                key_among(&mut rng, MANY, page),
-                interval(n.into(), n.into()),
-            )
-        })
-        .collect();
-    for &(key, interval) in &entries {
-        coverage.add(key, interval);
+    let filled: Vec<[u8; 32]> = (0..301).map(|_| key_among(&mut rng, MANY, 0)).collect();
+    for key in &filled {
+        coverage.insert((*key, interval(1, 1)));
     }
-    let groups = coverage.control.len();
-    assert_eq!(
-        coverage.full * 8,
-        groups * 8 * 7,
-        "the table is seven eighths full"
-    );
-    let mut rebuilds = 0;
-    for page in 0..MANY.get() - 1 {
-        let slots_at = coverage.slots.as_ptr();
-        coverage.saturate(page);
-        rebuilds += usize::from(coverage.slots.as_ptr() != slots_at);
-        assert!(
-            coverage.removed * REMOVAL_SHARE <= groups * 8 && coverage.deleted <= coverage.removed,
-            "page {page}: {} removed and {} deleted of {} slots",
-            coverage.removed,
-            coverage.deleted,
-            groups * 8
-        );
-        assert_eq!(coverage.control.len(), groups, "page {page}");
-        let fresh = (key_among(&mut rng, MANY, MANY.get() - 1), interval(9, 9));
-        coverage.add(fresh.0, fresh.1);
-        entries.push(fresh);
-        for &(key, interval) in &entries {
-            assert!(coverage.covers(&key, interval.low()), "page {page}");
-            assert_eq!(
-                coverage.covers(&key, CacheVersion(u64::MAX)),
-                page_of(&key, MANY) <= page,
-                "page {page}"
+    assert!(coverage.saturated[0], "301 entries pass a page of 300");
+    let table = coverage.slots.as_ptr();
+    let mut others = 0;
+    while coverage.slots.as_ptr() == table || coverage.full_slots().count() != coverage.full {
+        assert!(others < 4_096, "the move that follows the fill has no end");
+        let before = coverage.full_slots().count();
+        let page = 1 + others % (MANY.get() - 1);
+        coverage.insert((key_among(&mut rng, MANY, page), interval(1, 1)));
+        others += 1;
+        let placed = coverage.full_slots().count().saturating_sub(before);
+        assert!(placed <= 65, "insert {others} placed {placed} entries");
+        for key in [filled[0], filled[300], key_among(&mut rng, MANY, 0)] {
+            assert!(
+                coverage.covers(&key, CacheVersion(9)) && coverage.excludes(&key, CacheVersion(0)),
+                "insert {others}: the filled page reads open"
             );
         }
     }
-    let share = groups * 8 / REMOVAL_SHARE;
-    let per_page = 7168 / usize::from(MANY.get());
-    let per_rebuild = share / per_page + 1;
+    let left = slots_of(&coverage);
     assert_eq!(
-        rebuilds,
-        63 / per_rebuild,
-        "{rebuilds} rebuilds over 63 saturations of {per_page} entries with a share of {share} slots"
+        (left.len(), coverage.entries().len()),
+        (usize::from(others), usize::from(others)),
+        "the table holds the other pages' entries alone"
     );
+    assert!(left.keys().all(|(key, _)| page_of(key, MANY) != 0));
 }
 
 #[test]
@@ -369,6 +422,23 @@ fn entry_codec_bytes() {
     inverted[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
     assert_eq!(decode_entries(&inverted), None);
     assert_eq!(Interval::new(CacheVersion(5), CacheVersion(4)), None);
+}
+
+/// `run_of` returns the maximal contiguous interval that contains `interval` and lies within the union of
+/// `interval` and `held`.
+fn run_of(interval: Interval, held: impl Iterator<Item = Interval> + Clone) -> Interval {
+    let covers = |version: u64| {
+        held.clone()
+            .any(|other| other.contains(CacheVersion(version)))
+    };
+    let (mut low, mut high) = (interval.low().0, interval.high().0);
+    while low > 0 && covers(low - 1) {
+        low -= 1;
+    }
+    while covers(high + 1) {
+        high += 1;
+    }
+    self::interval(low, high)
 }
 
 /// SetModel stores an interval antichain for each key and tracks saturated pages.
@@ -401,6 +471,7 @@ impl SetModel {
             return;
         }
         let before = held.len();
+        let interval = run_of(interval, held.iter().copied());
         held.retain(|other| !other.within(interval));
         held.insert(interval);
         if held.len() > self.limits.intervals {
@@ -522,8 +593,156 @@ fn coverage_matches_a_set_model_through_growth_removal_and_saturation() {
     }
 }
 
-/// decoded_merge merges over decoded entries: it drops the key's intervals that the new one contains, appends it,
-/// and past the interval bound replaces the key's intervals with their hull.
+#[test]
+fn an_insert_places_at_most_sixty_four_moved_entries_beside_its_own() {
+    let limits = Limits {
+        intervals: 2,
+        page_bytes: usize::MAX,
+    };
+    let mut rng = SplitMix64::new(0x1695_0001);
+    let mut coverage = Coverage::new(MANY, limits);
+    let placed = |coverage: &mut Coverage, entry: Entry| {
+        let (table, groups) = (coverage.slots.as_ptr(), coverage.control.len());
+        let before = coverage.full_slots().count();
+        coverage.insert(entry);
+        let after = coverage.full_slots().count();
+        let replaced = coverage.slots.as_ptr() != table;
+        let placed = if replaced {
+            after
+        } else {
+            after.saturating_sub(before)
+        };
+        assert!(placed <= 65, "an insert placed {placed} entries");
+        (replaced, coverage.control.len() == groups)
+    };
+    let keys: Vec<[u8; 32]> = (0..7 * 1024 - 40)
+        .map(|n| key_among(&mut rng, MANY, n % MANY.get()))
+        .collect();
+    let mut doublings = 0;
+    for key in &keys {
+        let (replaced, _) = placed(&mut coverage, (*key, interval(1, 1)));
+        doublings += usize::from(replaced);
+    }
+    assert_eq!(
+        (doublings, coverage.control.len()),
+        (10, 1024),
+        "2 groups, then nine doublings"
+    );
+    assert_eq!(
+        coverage.full_slots().count(),
+        keys.len(),
+        "the last doubling's move has ended"
+    );
+    // A third interval apart from a key's two folds them into a hull. The fold can leave a deleted slot, and
+    // deleted slots use up the table's room until it is replaced at its own size.
+    let mut same_size = 0;
+    for key in &keys {
+        for low in [5, 9] {
+            let (replaced, kept) = placed(&mut coverage, (*key, interval(low, low)));
+            assert!(
+                !replaced || kept,
+                "the entry count stays under the doubling"
+            );
+            same_size += usize::from(replaced);
+        }
+    }
+    assert!(same_size > 0, "removals forced no replacement");
+    assert_eq!(coverage.entries().len(), keys.len());
+}
+
+#[test]
+fn coverage_matches_a_set_model_while_each_growth_moves_its_entries_by_steps() {
+    let mut rng = SplitMix64::new(0x1695_0002);
+    let limits = Limits {
+        intervals: 3,
+        page_bytes: page_len(700),
+    };
+    let mut coverage = Coverage::new(PAGES, limits);
+    let mut model = SetModel::new(limits);
+    let mut keys: Vec<[u8; 32]> = Vec::new();
+    let mut clones: Vec<(Coverage, Vec<Entry>)> = Vec::new();
+    let (mut since, mut behind_a_fill) = (usize::MAX, 0);
+    for step in 0..6_000 {
+        let table = coverage.slots.as_ptr();
+        let low = rng.below(48);
+        let (changed, entry) = if keys.is_empty() || rng.below(4) != 0 {
+            let page = [0, 0, 0, 1, 2, 3][rng.below(6) as usize];
+            keys.push(key(&mut rng, page));
+            (keys[keys.len() - 1], interval(low, low + rng.below(3)))
+        } else {
+            let held = keys[rng.below(keys.len() as u64) as usize];
+            (held, interval(low, low + rng.below(6)))
+        };
+        coverage.add(changed, entry);
+        model.add(changed, entry);
+        if coverage.slots.as_ptr() == table {
+            since = since.saturating_add(1);
+        } else {
+            since = 0;
+            behind_a_fill += usize::from(model.saturated.contains(&true));
+            clones.push((coverage.clone(), model.entries()));
+        }
+        assert_eq!(coverage.on_page, model.on_page, "step {step}");
+        assert_eq!(coverage.saturated, model.saturated, "step {step}");
+        let held = [0, 1].map(|_| keys[rng.below(keys.len() as u64) as usize]);
+        for probe in [changed, held[0], held[1], key(&mut rng, 0)] {
+            for version in [low, 7, 23, 47, 53] {
+                let version = CacheVersion(version);
+                assert_eq!(
+                    coverage.covers(&probe, version),
+                    model.covers(&probe, version),
+                    "step {step}: {version:?}"
+                );
+            }
+            let saturated = model.saturated[usize::from(page_of(&probe, PAGES))];
+            assert_eq!(
+                coverage.excludes(&probe, CacheVersion(0)),
+                saturated || model.keys.get(&probe).is_some_and(|held| !held.is_empty()),
+                "step {step}: version 0"
+            );
+        }
+        if since < 80 || step % 97 == 0 {
+            assert_eq!(coverage.entries(), model.entries(), "step {step}");
+        }
+    }
+    assert_eq!(coverage.entries(), model.entries());
+    assert!(
+        clones.len() >= 8 && behind_a_fill > 0,
+        "{} replacements of the table, {behind_a_fill} behind a filled page",
+        clones.len()
+    );
+    for (clone, entries) in clones {
+        assert_eq!(clone.entries(), entries);
+    }
+}
+
+#[test]
+fn a_reservation_for_a_load_s_pages_leaves_one_table() {
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: usize::MAX,
+    };
+    let mut rng = SplitMix64::new(0x1695_0003);
+    let mut coverage = Coverage::new(MANY, limits);
+    for n in 0..448 {
+        coverage.insert((key_among(&mut rng, MANY, n % MANY.get()), interval(1, 1)));
+    }
+    let loaded: Vec<Entry> = (0..2_000)
+        .map(|_| (key_among(&mut rng, MANY, 0), interval(1, 1)))
+        .collect();
+    let page = CoveragePage {
+        entries: encode_entries(&loaded),
+        ..CoveragePage::default()
+    };
+    coverage.reserve_for([&page]);
+    assert_eq!(
+        coverage.heap_bytes(),
+        coverage.successor_bytes(448 + 2_000, false)
+    );
+    assert_eq!(coverage.entries().len(), 448);
+}
+
+/// `decoded_merge` replaces the key's intervals contained in the maximal run with the run itself.
 fn decoded_merge(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<CoveragePage> {
     let mut entries = decode_entries(&page.entries)?;
     let (key, interval) = entry;
@@ -533,8 +752,10 @@ fn decoded_merge(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<Co
     if page.saturated || blocked {
         return Some(page.clone());
     }
-    entries.retain(|(other, held)| *other != key || !held.within(interval));
-    entries.push(entry);
+    let of_key = entries.iter().filter(|(other, _)| *other == key);
+    let run = run_of(interval, of_key.map(|&(_, held)| held));
+    entries.retain(|(other, held)| *other != key || !held.within(run));
+    entries.push((key, run));
     if entries.iter().filter(|(other, _)| *other == key).count() > limits.intervals {
         let hull = entries
             .iter()
@@ -922,6 +1143,42 @@ fn a_batch_merges_as_its_entries_one_by_one() {
     );
 }
 
+#[test]
+fn a_write_that_carries_one_key_twice_passes_over_its_page_once() {
+    let mut rng = SplitMix64::new(0x0695_0008);
+    let limits = Limits {
+        intervals: 4,
+        page_bytes: 1 << 20,
+    };
+    let keys: Vec<[u8; 32]> = (0..8000).map(|_| key(&mut rng, 0)).collect();
+    let stored: Vec<Entry> = keys.iter().map(|key| (*key, interval(1, 1))).collect();
+    let page = CoveragePage {
+        entries: encode_entries(&stored),
+        ..CoveragePage::default()
+    };
+    let pair = [(keys[0], interval(1, 2)), (keys[0], interval(1, 3))];
+    let others = keys[1..63].iter().map(|key| (*key, interval(1, 2)));
+    let batch: Vec<Entry> = pair.into_iter().chain(others).collect();
+    assert_eq!(batch.len(), 64);
+    let mut folded = page.clone();
+    for &entry in &batch {
+        folded = merged(&folded, entry, limits).expect("the page's entries decode");
+    }
+    let before = ENTRIES_READ.get();
+    let next = merge_each(&page, &batch, &[false; 64], limits, None, |_, _| {});
+    let visited = ENTRIES_READ.get() - before;
+    assert!(
+        visited <= 8000 + 64 * 64,
+        "{visited} entries visited: one pass over the page's 8,000 entries finds the write's keys, and each \
+         merge reads at most the 64 entries of the write"
+    );
+    assert!(
+        matches!(next, super::Next::Edited { .. }),
+        "the draft leaves the page's entries in place"
+    );
+    assert_eq!(next.over(&page), folded);
+}
+
 /// `Marks::insert` reports a mark new exactly once, through growth, for marks that repeat and for marks whose
 /// probes start in the table's last slots and wrap to its first; the table stays a power of two, at most half full
 /// and, past 8 slots, at least a quarter full.
@@ -1295,4 +1552,45 @@ fn admits_with_equals_admission_by_the_coverage_that_took_the_entry() {
         "the cases reach {contained} contained entries, {folded} folds, {saturating} saturations and \
          {admitted_above} admitted versions above an interval"
     );
+}
+
+#[test]
+fn a_fencing_changes_its_coverage_in_a_copy_while_a_clone_of_its_pointer_lives_and_in_place_once_none_does()
+ {
+    use std::sync::Arc;
+    let mut rng = SplitMix64::new(0x5A7E);
+    let pages = record().pages;
+    let keys = [0, 1, 2].map(|_| key_among(&mut rng, pages, 0));
+    let store = Shared::new();
+    let mut host = client(&store);
+    host.create_shard(record()).unwrap();
+    let mut fencing = Fencing::new(&record(), &session_at(3, 0), 4).unwrap();
+    for at in 0..pages.get() {
+        assert_eq!(fencing.fence(&mut host, at), Ok(Progress::Done));
+    }
+    let first = fencing.cover_page(&mut host, &[(keys[0], interval(1, 2))]);
+    assert_eq!(first, Ok(Progress::Done));
+    let source = Arc::clone(fencing.shared().expect("every page is fenced"));
+    let table = Arc::as_ptr(&source);
+    fencing.hold((keys[1], interval(3, 3)));
+    let own = fencing.shared().expect("every page is fenced");
+    assert!(
+        !std::ptr::eq(Arc::as_ptr(own), table),
+        "the change lands in a copy"
+    );
+    assert!(own.covers(&keys[0], CacheVersion(1)) && own.covers(&keys[1], CacheVersion(3)));
+    assert!(
+        source.covers(&keys[0], CacheVersion(1)) && !source.covers(&keys[1], CacheVersion(3)),
+        "the clone reads the table as it stood"
+    );
+    drop(source);
+    let kept = Arc::as_ptr(fencing.shared().expect("every page is fenced"));
+    let third = fencing.cover_page(&mut host, &[(keys[2], interval(4, 4))]);
+    assert_eq!(third, Ok(Progress::Done));
+    let own = fencing.shared().expect("every page is fenced");
+    assert!(
+        std::ptr::eq(Arc::as_ptr(own), kept),
+        "the change lands in place"
+    );
+    assert!(own.covers(&keys[2], CacheVersion(4)));
 }

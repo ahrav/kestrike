@@ -56,6 +56,8 @@ mod custody;
 pub(crate) mod custody_witness;
 #[cfg(test)]
 mod custody_witness_tests;
+#[cfg(test)]
+mod device_answer_bytes_tests;
 mod disk;
 #[cfg(test)]
 mod disk_contract;
@@ -158,6 +160,7 @@ pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::hdd_on_ebs;
 pub(crate) use acceptance::mechanism;
+pub(crate) use acceptance::one_queue;
 pub(crate) use acceptance::serves_kind;
 pub(crate) use acceptance::soaks_kind;
 pub use acceptance::{
@@ -169,7 +172,7 @@ pub use acceptance::{
 pub(crate) use acceptance::{Assumed, assume_label};
 pub use acceptance::{Exclusion, exclusion};
 pub(crate) use acceptance::{Named, OpenReport, Unreported};
-pub(crate) use arena::charged as arena_charged;
+pub(crate) use arena::admitted as arena_admitted;
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -230,7 +233,7 @@ pub(crate) use spdk::withheld;
 pub(crate) use spdk::{
     Call, Live, Scripted, bind_driver, calls, cell_cpus_of, grant_transfer, granted_transfer,
     isolated, on_detach, pause, recorded_attach, recorded_serving_attach, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded, scripted_qpair_requests,
+    scripted_connect_host_id, scripted_device_commanded, scripted_park, scripted_qpair_requests,
     scripted_registers, scripted_reserving, scripted_silent, scripted_silent_over, scripted_table,
     withdraw_with,
 };

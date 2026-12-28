@@ -464,10 +464,6 @@ const ZONE_LOST: &[&str] = &[
 /// The attach-closed layout's three lost hosts and the zone scenarios' lost zone raise the zone host hold, which
 /// stands while their shards' fresh-host needs wait (`fresh-held-zone-host`).
 ///
-/// The isolated owner's takeovers load at once, and the owner's deposed tenures withdraw while its records still name
-/// it owner, so its reports list no entry for those roles until the zone's hosts reread the shard records after each
-/// load ends (`producer-missing`, which rests on that reread, the harness's stand-in for the agents' record sync).
-///
 /// The scripted handoff ([`Scenario::Handoff`]) to a live, attached standby states no row. Its form whose target's
 /// attach ended ([`Scenario::HandoffEnded`]) parks the
 /// target, which publishes no status while it parks, so its host's reports list no entry for that process
@@ -512,11 +508,12 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
     let rows: &'static [&'static str] = match config.scenario {
         Impaired => &[
             "hold-device",
+            "moved-unserved",
             "owner-attach-ended",
             "producer-missing",
             "shard-blocked",
         ],
-        ImpairedBrief => &["shard-blocked"],
+        ImpairedBrief => &["hold-device", "shard-blocked"],
         Stall => &[
             "hold-device",
             "producer-missing",
@@ -552,6 +549,7 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         }
         WaveCase(WaveCase::Refused) => &[
             "hold-device",
+            "moved-unserved",
             "owner-attach-ended",
             "producer-missing",
             "shard-blocked",
@@ -584,12 +582,13 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         | StandbyAcrossFlip
         | SupervisedKill
         | ImpairedReread
-        | ColdFallback(_) => {
+        | ColdFallback(_)
+        | SingleLoss(_) => {
             return Expected::NotJudged;
         }
         Restarts | Reaches | HostLoss | PartitionLoss | FalseSuspicion | OwnerPause
         | StoreUnknown(_) | PageRegressed => &[],
-        OwnerIsolation => &["producer-missing", "self-suspect-host"],
+        OwnerIsolation => &["self-suspect-host"],
         PartitionLossAt => &["self-suspect-host"],
         RecordRegressed => &["store-regression"],
         RecordNamespace => &["store-instance-change"],
@@ -748,6 +747,7 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
     use super::handoff_faults::{Boundary, HandoffFault};
     match fault {
         HandoffFault::Refused => &["wave-halted"],
+        HandoffFault::StoreDown => &["store-unavailable-rate"],
         fault if fault.before() => &[],
         HandoffFault::TargetDies => &[
             "host-silent",

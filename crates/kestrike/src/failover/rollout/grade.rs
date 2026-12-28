@@ -7,17 +7,21 @@ use crate::failover::report::{
 };
 use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Reason, ShardFact};
 use crate::failover::serving::State as Serving;
+use crate::failover::zone_loop::evidence::waits;
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
-use crate::storage::Readiness;
+
+/// `VERSION` identifies the rules [`graded`] uses to grade an admitted action.
+pub(crate) const VERSION: u32 = 2;
 
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grade {
     /// Basic evidence holds; `full` when full evidence holds too.
     Healthy { full: bool },
-    /// A takeover by the serving host, a refused restart, a hold, a withdrawal other than the planned one, or a warm
-    /// load that ended refused or reports slot damage, a damaged suffix or omitted entries; `grade` tests these before
+    /// A takeover by the serving host, a refused restart, a hold, a withdrawal other than the planned one, or on a
+    /// renewed tenure a warm load that ended refused or reports slot damage, a damaged suffix or omitted entries, a
+    /// read defect, or a cold open where the record named a checkpoint at admission; `grade` tests these before
     /// basic evidence, behind the final entry of a hold on a `collided` or `metadata-failed` load, which grades
     /// [`Grade::Inconclusive`] whatever its account reports.
     Unhealthy(Reason),
@@ -271,7 +275,8 @@ pub(crate) fn owner_entry<'a>(
 
 /// The record's named standby and its fresh report, when the survey reads the shard protected, the active volume
 /// record shows the standby's live attach with an enrolled pair, and the standby's report holds the entry its wait
-/// publishes for the shard's active volume: the standby role, with the record read as naming the host standby.
+/// publishes for the shard's active volume. The entry must satisfy `evidence::waits` and read the record as naming
+/// the host standby.
 ///
 /// # Errors
 ///
@@ -298,9 +303,8 @@ pub(crate) fn standby_of<'a>(
     let listed = (report.entries.iter()).any(|entry| {
         entry.shard == record.shard
             && entry.volume == record.active
-            && entry.role == Some(RecordedRole::Standby)
             && entry.named == Some(true)
-            && entry.readiness != Some(Readiness::Detached)
+            && waits(entry)
     });
     if !(fact.enrolled && listed) {
         return Err(Reason::Enrolling);
@@ -333,7 +337,7 @@ pub(crate) fn at_tenure(entry: &VolumeEntry, generation: ShardGeneration, attemp
 
 /// The reason a serving host's entry grades unhealthy, by precedence: a refused restart or a hold; a withdrawal other
 /// than the planned one; then, on a `renewed` tenure, load damage, which is a retention account with slot damage, a
-/// damaged suffix or omitted entries, or a warm load that ended refused.
+/// damaged suffix or omitted entries, a warm load that ended refused, or a read defect.
 /// A cold open of a `renewed` tenure counts as load damage when `saved` shows that the record named a checkpoint at
 /// admission.
 ///

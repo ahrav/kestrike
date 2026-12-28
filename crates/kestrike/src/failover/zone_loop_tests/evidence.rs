@@ -1455,7 +1455,7 @@ fn a_failed_listing_and_a_gap_each_start_the_run_of_error_views_again_whatever_t
         observe(&mut memory, &[], far + 1);
         assert_eq!(
             memory.error_views(volume(1), far + 1),
-            Some(0),
+            None,
             "{status:?}: a whole listing without the volume"
         );
     }
@@ -2024,6 +2024,50 @@ fn judging_every_volume_at_once_leaves_each_shards_own_volumes_out() {
 }
 
 #[test]
+fn a_failed_volume_with_no_status_counts_as_known_and_impaired_for_an_attached_subject_alone() {
+    let in_use = |status| condition(ListedVolumeState::InUse, status);
+    let unvalued = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    let listing = [
+        (volume(1), unvalued),
+        (volume(2), in_use(VolumeStatus::Ok)),
+        (volume(3), in_use(VolumeStatus::Impaired)),
+        (volume(4), in_use(VolumeStatus::InsufficientData)),
+        (volume(6), unvalued),
+    ];
+    let mut memory = VolumeMemory::new(&bounds());
+    memory.observe(Ok(&listing), 0, at(0)).unwrap();
+    memory.observe(Ok(&listing), 1, at(1)).unwrap();
+    let (attached, shared, instance) = (Reach::Attached, Reach::Shared, Reach::Instance);
+    let (known, unknown): (&[u8], &[u8]) = (&[1, 2, 3, 6], &[1, 2, 3, 4, 6]);
+    let sound = Some(Health::Available);
+    for (set, subject, own, reach, health, others, complete) in [
+        (known, 2, &[2][..], attached, sound, 3, true),
+        (known, 2, &[2], shared, sound, 1, false),
+        (known, 2, &[2], instance, sound, 1, false),
+        (known, 1, &[1], attached, None, 2, true),
+        (known, 1, &[1], shared, None, 1, false),
+        (known, 1, &[1, 6], attached, None, 1, true),
+        (unknown, 2, &[2], attached, sound, 3, false),
+        (unknown, 4, &[4], attached, None, 3, true),
+    ] {
+        let subjects = [(volume(subject), named(own), reach)];
+        let expected = VolumeJudgement {
+            health,
+            others,
+            complete,
+            streak: 0,
+            confirmed: false,
+        };
+        let judged = memory.judge_each(&subjects, &named(set), 1);
+        assert_eq!(
+            judged,
+            [expected],
+            "{set:?}: {subject} with {own:?} at {reach:?}"
+        );
+    }
+}
+
+#[test]
 fn an_adverse_relist_in_one_tick_starts_no_count() {
     let mut zone = Zone::new();
     let now = START + 100 * S;
@@ -2514,4 +2558,101 @@ fn a_rekeyed_host_s_statement_is_carried_for_one_fresh_window_or_until_its_next_
     reports.accepted(next, BootAdmission::New { slot: 0 }, START + 20 * S);
     let stated = reports.stated(host(1), START + 20 * S, fresh);
     assert_eq!(stated, Some(instance(8)));
+}
+
+fn early_end(number: u32, at: u8, metadata: crate::failover::report::Metadata) -> VolumeEntry {
+    use crate::failover::report::{Ended, Phase, RecordedRole};
+    VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        metadata: Some(metadata),
+        phase: Some(Phase::Recovering),
+        ended: Some(Ended::Held),
+        ..VolumeEntry::unobserved(
+            volume(at),
+            crate::net::ownership::Shard::new(number).unwrap(),
+        )
+    }
+}
+
+#[test]
+fn an_unformatted_hold_is_kept_for_its_shard_and_volume_until_a_labelled_entry_of_that_volume_reads_otherwise()
+ {
+    use crate::failover::report::{Metadata, Phase, RecordedRole};
+    let kept = BootAdmission::Kept { slot: 0 };
+    let sealed = |sequence: u64, entries: Vec<VolumeEntry>| HostReport {
+        entries,
+        ..report(1, sequence)
+    };
+    let pair = |number: u32, at: u8| {
+        let shard = crate::net::ownership::Shard::new(number).unwrap();
+        (shard, volume(at))
+    };
+    let mut reports = ReportMemory::default();
+    reports.track(&directory(2, 1), START);
+    let held = early_end(1, 1, Metadata::Unformatted);
+    reports.accepted(sealed(1, vec![held]), BootAdmission::New { slot: 0 }, START);
+    assert_eq!(reports.unformatted(host(1)), [pair(1, 1)]);
+    assert!(reports.unformatted(host(2)).is_empty(), "another host");
+
+    reports.accepted(sealed(2, Vec::new()), kept, START + S);
+    assert_eq!(
+        reports.unformatted(host(1)),
+        [pair(1, 1)],
+        "a report with no entry"
+    );
+    let starting = VolumeEntry {
+        phase: Some(Phase::Starting),
+        metadata: None,
+        ended: None,
+        ..held
+    };
+    reports.accepted(sealed(3, vec![starting]), kept, START + 2 * S);
+    assert_eq!(
+        reports.unformatted(host(1)),
+        [pair(1, 1)],
+        "an entry of the volume with no metadata label"
+    );
+    let open = |number: u32, at: u8| VolumeEntry {
+        phase: Some(Phase::Serving),
+        ended: None,
+        ..early_end(number, at, Metadata::Open)
+    };
+    reports.accepted(sealed(4, vec![open(1, 2)]), kept, START + 3 * S);
+    assert_eq!(
+        reports.unformatted(host(1)),
+        [pair(1, 1)],
+        "an open entry of another volume"
+    );
+    reports.accepted(sealed(5, vec![open(1, 1)]), kept, START + 4 * S);
+    assert!(reports.unformatted(host(1)).is_empty(), "the volume opened");
+
+    let others: [fn(&mut VolumeEntry); 4] = [
+        |entry| entry.metadata = Some(Metadata::Unsupported),
+        |entry| entry.metadata = Some(Metadata::ForeignFormat),
+        |entry| entry.role = Some(RecordedRole::Standby),
+        |entry| entry.ended = None,
+    ];
+    for (at, change) in others.into_iter().enumerate() {
+        let mut other = held;
+        change(&mut other);
+        let sequence = 6 + at as u64;
+        reports.accepted(sealed(sequence, vec![other]), kept, START + 5 * S);
+        assert!(reports.unformatted(host(1)).is_empty(), "entry {at}");
+    }
+
+    reports.accepted(sealed(10, vec![held]), kept, START + 6 * S);
+    let next = early_end(1, 2, Metadata::Unformatted);
+    let beside = early_end(2, 3, Metadata::Unformatted);
+    reports.accepted(sealed(11, vec![next, beside]), kept, START + 7 * S);
+    assert_eq!(
+        reports.unformatted(host(1)),
+        [pair(1, 2), pair(2, 3)],
+        "a hold on the shard's next volume replaces the first"
+    );
+    let mut renamed = listing(2, 1);
+    renamed.hosts[0].instance = instance(9);
+    let keys = report_keys(&renamed);
+    let renamed = Directory::<ReconcilerProjection>::new(renamed, keys).unwrap();
+    reports.track(&renamed, START + 8 * S);
+    assert!(reports.unformatted(host(1)).is_empty(), "another instance");
 }

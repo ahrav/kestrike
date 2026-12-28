@@ -33,7 +33,7 @@ const UNITS: usize = 16;
 /// keeps this many free.
 const RESERVE: usize = crate::storage::IO_UNIT;
 
-fn watermarks(low_units: u64, min_free_slots: usize) -> VolumeWatermarks {
+pub(super) fn watermarks(low_units: u64, min_free_slots: usize) -> VolumeWatermarks {
     VolumeWatermarks {
         low_units,
         min_free_slots,
@@ -55,7 +55,7 @@ fn storage_on(units: usize, marks: Option<VolumeWatermarks>) -> Storage<TestPlat
 }
 
 /// As [`storage_on`], admitting bodies of up to `body_cap` bytes.
-fn storage_capped(
+pub(super) fn storage_capped(
     units: usize,
     marks: Option<VolumeWatermarks>,
     body_cap: usize,
@@ -83,7 +83,7 @@ pub(super) fn storage_arena(
     block_roots: usize,
     slots: usize,
 ) -> Storage<TestPlatform> {
-    let limits = vec![slots / shards; shards];
+    let limits = vec![crate::index::shard_room(slots, shards); shards];
     let fills = vec![2usize; shards];
     let index = IndexConfig {
         fills: &fills,
@@ -116,7 +116,7 @@ pub(super) fn ready(low_units: u64) -> Storage<TestPlatform> {
     storage_with(Some(watermarks(low_units, 1)))
 }
 
-fn generous() -> WorkBudget {
+pub(super) fn generous() -> WorkBudget {
     WorkBudget::new(1 << 16)
 }
 
@@ -127,7 +127,7 @@ fn open(result: Result<Maintained, MaintainError>) -> MaintainReport {
     }
 }
 
-fn maintain(storage: &Storage<TestPlatform>) -> MaintainReport {
+pub(super) fn maintain(storage: &Storage<TestPlatform>) -> MaintainReport {
     open(storage.maintain(&mut generous()))
 }
 
@@ -1271,9 +1271,9 @@ fn a_poisoned_commit_reports_its_selections_counts() {
         let storage = ready(2);
         let keys = fill_big(&storage);
         let mut reader = storage.register().unwrap();
-        let (_, older) = keys.split_last().unwrap();
-        let leases: Vec<_> = older
-            .iter()
+        let candidate = keys[keys.len() - 2];
+        let leases: Vec<_> = (keys.iter())
+            .filter(|&&n| n != candidate)
             .map(|&n| lookup(&mut reader, &key(n), RETRIES).unwrap())
             .collect();
         if poison {
@@ -1316,6 +1316,7 @@ fn a_corrupt_expiry_commit_is_counted() {
     super::attempt_tests::shard_control(&storage)
         .visible
         .store(0, std::sync::atomic::Ordering::Relaxed);
+    storage.pool().ask_sweep();
     let report = maintain(&storage);
     assert!(report.expiry.visited > 0, "{report:?}");
     assert_eq!(report.expired, 0, "{report:?}");
@@ -1401,6 +1402,7 @@ fn an_absent_expiry_commit_keeps_more_work() {
         assert!(calls < 50, "more_work never cleared");
     }
     storage.platform.ticks(&[Some(10 * 1_000_000_000)]);
+    storage.pool().ask_sweep();
     STORAGE.with(|cell| cell.set(Some(storage)));
     super::evict::INTERPOSE_BEFORE_COMMIT.with(|hook| {
         hook.set(Some(|| {
@@ -1644,10 +1646,10 @@ fn headroom_eviction_and_its_reclaim_debit_no_io() {
 /// in-flight unit meets the unit target while the slot target stays short;
 /// one headroom stage commits the four victims the slot target takes.
 /// Headroom eviction stops when free plus in-flight slots reach the slot
-/// target. Expiry then retires an expired member although both targets are
-/// met.
+/// target.
 #[test]
-fn headroom_commits_victims_up_to_the_slot_target_and_expiry_runs_past_the_targets() {
+fn headroom_commits_victims_up_to_the_slot_target_and_an_expired_member_stands_once_the_targets_are_met()
+ {
     let min_free_slots = SLOTS - 5;
     let storage = storage_with(Some(watermarks(8, min_free_slots)));
     for n in 1..=8u8 {
@@ -1672,13 +1674,13 @@ fn headroom_commits_victims_up_to_the_slot_target_and_expiry_runs_past_the_targe
         assert_eq!(maintain(&storage).evicted, 0);
     }
     assert_eq!(storage.maintain_totals().evicted, before);
-    // Past key 99's deadline, expiry removes it whatever the targets say.
     storage.platform.ticks(&[Some(6 * 1_000_000_000)]);
     let mut expired = 0;
     for _ in 0..10 {
         expired += maintain(&storage).expired;
     }
-    assert_eq!(expired, 1);
+    assert_eq!(expired, 0);
+    assert_eq!(storage.expired_in_place(), Some(1));
     drop(protected);
 }
 
@@ -1875,7 +1877,7 @@ fn a_shard_without_a_fill_table_is_charged_to_the_run() {
 
 fn wide_storage(slots: usize, records: usize) -> Storage<TestPlatform> {
     use super::publish_tests::storage_from;
-    let limits = [64; 16];
+    let limits = [crate::index::shard_room(slots, 16); 16];
     let fills = [records; 16];
     let index = IndexConfig {
         fills: &fills,
@@ -2317,7 +2319,7 @@ const RUN_SLOTS: usize = 160;
 const FRAGMENTED_LOW: u64 = 144;
 
 /// A publishable body whose record charges `units` units.
-fn resident(units: usize) -> Vec<u8> {
+pub(super) fn resident(units: usize) -> Vec<u8> {
     vec![7; units * crate::storage::IO_UNIT - 300]
 }
 
@@ -2475,7 +2477,7 @@ fn an_unread_or_fully_read_volume_places_the_object_without_waiting() {
 
 /// `reserve` returns `PayloadFull` for a 17-unit run while the reader pins returns.
 #[test]
-fn kept_run_eviction_stops_at_the_in_flight_credit_and_resumes_when_a_return_lands() {
+fn kept_run_eviction_stops_at_the_in_flight_credit_and_its_return_joins_the_run() {
     let storage = fragmented(|n| n % 2 == 0);
     let mut pinned = storage.register().unwrap();
     let protected = pinned.enter().unwrap();
@@ -2502,26 +2504,18 @@ fn kept_run_eviction_stops_at_the_in_flight_credit_and_resumes_when_a_return_lan
     );
     drop(protected);
     drop(pinned);
-    for _ in 0..40 {
-        let (free, evicted) = (
-            storage.domain_report().unwrap().free_units,
-            storage.maintain_totals().evicted,
-        );
-        maintain(&storage);
-        let domain = storage.domain_report().unwrap();
-        if domain.free_units > free {
-            assert!(
-                domain.longest_run < domain.kept_run,
-                "the return lands in a 16-unit hole between read residents: {domain:?}"
-            );
-            assert!(
-                storage.maintain_totals().evicted > evicted,
-                "the call that landed a return read the volume short"
-            );
-            return;
-        }
-    }
-    panic!("no return landed after the reader left");
+    assert_eq!(
+        evicted_by(&storage, 40),
+        0,
+        "the window's one victim is in flight"
+    );
+    let made = storage.domain_report().unwrap();
+    assert_eq!(
+        (made.longest_run, made.in_flight_units, made.free_units),
+        (48, 0, FRAGMENTED_LOW + 16),
+        "the victim held units 16 to 31 between the two lowest holes of 16 units, so its return joins them: \
+         {made:?}"
+    );
 }
 
 /// The promise reserves 127 of 144 free units in escrow, leaving 17 toward the watermark.
@@ -2734,7 +2728,7 @@ fn walled<'s>(
 }
 
 /// The victims `calls` maintenance calls evict.
-fn evicted_by(storage: &Storage<TestPlatform>, calls: usize) -> u64 {
+pub(super) fn evicted_by(storage: &Storage<TestPlatform>, calls: usize) -> u64 {
     let before = storage.maintain_totals().evicted;
     for _ in 0..calls {
         maintain(storage);
@@ -3280,18 +3274,22 @@ fn every_removed_member_has_exact_fingerprint_and_incarnation_in_stage_order() {
         std::sync::atomic::Ordering::Relaxed,
     );
     let (mut seen, mut count) = ([None; 4], 0);
-    let mut report = MaintainReport::default();
+    let mut removed = [(0, 0); 2];
     let before = crate::instrument::allocations();
-    let maintained = storage.maintain_into(&mut generous(), &mut report, |member| {
-        seen[count] = Some(member);
-        count += 1;
-    });
+    for removed in &mut removed {
+        let mut report = MaintainReport::default();
+        let maintained = storage.maintain_into(&mut generous(), &mut report, |member| {
+            seen[count] = Some(member);
+            count += 1;
+        });
+        assert_eq!(maintained, Ok(None));
+        *removed = (report.expired, report.evicted);
+    }
     assert_eq!(crate::instrument::allocations(), before);
-    assert_eq!(maintained, Ok(None));
     assert_eq!(
-        (report.expired, report.evicted),
-        (1, 2),
-        "three units short of low_units = 4, the expired member and two victims in flight cover the shortfall: {report:?}"
+        removed,
+        [(1, 0), (0, 2)],
+        "three units short of low_units = 4, the expired member in the first call and two victims in the second cover the shortfall"
     );
     assert_eq!(
         seen,
@@ -3325,9 +3323,9 @@ fn every_removed_member_has_exact_fingerprint_and_incarnation_in_stage_order() {
 
 #[test]
 fn maintenance_reports_the_exact_successor_after_reclaim_and_slot_reuse() {
-    let mut config = storage_config(2);
+    let mut config = storage_config(3);
     config.volume.maintenance = Some(watermarks(2, 1));
-    let limits = [2];
+    let limits = [3];
     let storage = super::publish_tests::storage_from(
         &config,
         &index_config(&limits, (1, 1), 1),
@@ -3336,27 +3334,33 @@ fn maintenance_reports_the_exact_successor_after_reclaim_and_slot_reuse() {
     storage.platform.ticks(&[Some(1)]);
     let old = super::lookup_tests::publish(&storage, key(1), u64::MAX, &[1; 100]);
     let survivor = super::lookup_tests::publish(&storage, key(2), u64::MAX, &[2; 100]);
-    storage
-        .invalidate(&key(1), RETRIES, &mut generous())
-        .unwrap();
-    for _ in 0..8 {
-        let _ = storage.certify(&mut generous()).unwrap();
-        storage.service(&mut generous()).unwrap();
-        let word = storage.live_pool().unwrap().records()[old.slot_index()]
-            .ident
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if super::word::state(word) == super::SlotState::Free {
-            break;
+    let filler = super::lookup_tests::publish(&storage, key(3), u64::MAX, &[4; 100]);
+    let returned = |n: u8, slot: usize| {
+        storage
+            .invalidate(&key(n), RETRIES, &mut generous())
+            .unwrap();
+        let state = || {
+            let word = storage.live_pool().unwrap().records()[slot]
+                .ident
+                .load(std::sync::atomic::Ordering::Relaxed);
+            super::word::state(word)
+        };
+        for _ in 0..8 {
+            let _ = storage.certify(&mut generous()).unwrap();
+            storage.service(&mut generous()).unwrap();
+            if state() == super::SlotState::Free {
+                break;
+            }
         }
-    }
-    let word = storage.live_pool().unwrap().records()[old.slot_index()]
-        .ident
-        .load(std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(super::word::state(word), super::SlotState::Free);
+        assert_eq!(state(), super::SlotState::Free);
+    };
+    returned(1, old.slot_index());
     let successor = super::lookup_tests::publish(&storage, key(1), u64::MAX, &[3; 100]);
     assert_eq!(successor.slot_index(), old.slot_index());
     assert!(successor.incarnation() > old.incarnation());
     assert!(successor.incarnation() > 1);
+    returned(3, filler.slot_index());
+    super::lookup_tests::publish(&storage, key(3), u64::MAX, &[4; 100]);
     let fingerprint = storage.route(&key(1)).unwrap().fingerprint();
     let mut reader = storage.register().unwrap();
     let retained = lookup(&mut reader, &key(2), RETRIES).unwrap();
@@ -3391,6 +3395,235 @@ fn maintenance_reports_the_exact_successor_after_reclaim_and_slot_reuse() {
         survivor
     );
     drop(retained);
+}
+
+struct Burst {
+    storage: Storage<TestPlatform>,
+    residents: u32,
+    published: Cell<u32>,
+}
+
+fn burst_key(n: u32) -> [u8; 32] {
+    let mut name = [0x6b; 32];
+    name[..4].copy_from_slice(&n.to_le_bytes());
+    name
+}
+
+impl Burst {
+    fn at_rest(residents: u32, min_free_slots: usize, premise_call: bool) -> Self {
+        let slots = residents as usize + min_free_slots;
+        let marks = watermarks(2, min_free_slots);
+        let storage = storage_arena(2 * slots + 2, Some(marks), 200, 1, 0, slots);
+        storage.platform.ticks(&[Some(1)]);
+        for n in 0..residents {
+            super::lookup_tests::publish(&storage, burst_key(n), u64::MAX, &[1; 100]);
+        }
+        let burst = Self {
+            storage,
+            residents,
+            published: Cell::new(residents),
+        };
+        if premise_call {
+            let rest = maintain(&burst.storage);
+            assert_eq!(
+                (rest.evicted, rest.domain.map(|domain| domain.free_slots)),
+                (0, Some(min_free_slots)),
+                "premise: the free slots meet the watermark and the call evicts nothing: {rest:?}"
+            );
+        }
+        burst
+    }
+
+    fn found(&self, n: u32) -> bool {
+        let mut reader = self.storage.register().unwrap();
+        lookup(&mut reader, &burst_key(n), RETRIES).is_ok()
+    }
+
+    fn publish(&self, fills: usize) -> std::ops::Range<u32> {
+        let claims: Vec<_> = (0..fills)
+            .map(|_| {
+                self.storage
+                    .reserve(Some(4), Some(100), &mut generous())
+                    .expect("premise: a free slot for each fill in flight")
+            })
+            .collect();
+        let first = self.published.get();
+        for mut claim in claims {
+            claim.mark_written();
+            let completed =
+                claim.complete(burst_key(self.published.get()), u64::MAX, &mut generous());
+            completed
+                .ok()
+                .unwrap()
+                .publish(RETRIES, &mut generous())
+                .unwrap();
+            self.published.set(self.published.get() + 1);
+        }
+        first..self.published.get()
+    }
+
+    fn call(&self, budget: &mut WorkBudget) -> (MaintainReport, Vec<u32>) {
+        let mut report = MaintainReport::default();
+        let mut removed = Vec::new();
+        let maintained = self.storage.maintain_into(budget, &mut report, |member| {
+            let n = (0..self.published.get()).find(|&n| {
+                self.storage.route(&burst_key(n)).unwrap().fingerprint() == member.fingerprint
+            });
+            removed.push(n.expect("a removed member holds a published key"));
+        });
+        assert_eq!(maintained, Ok(None));
+        (report, removed)
+    }
+}
+
+#[test]
+fn four_objects_published_ahead_of_one_call_stay_and_the_call_takes_four_older_members() {
+    for call_behind_each in [true, false] {
+        let burst = Burst::at_rest(8, 4, true);
+        (0..8).for_each(|n| assert!(burst.found(n)));
+        let mut removed = Vec::new();
+        if call_behind_each {
+            for _ in 0..4 {
+                burst.publish(1);
+                removed.extend(burst.call(&mut generous()).1);
+            }
+        } else {
+            burst.publish(4);
+            removed.extend(burst.call(&mut generous()).1);
+        }
+        let found: Vec<bool> = (8..12).map(|n| burst.found(n)).collect();
+        assert_eq!(
+            (removed, found),
+            (vec![0, 1, 2, 3], vec![true; 4]),
+            "a call behind each publication: {call_behind_each}. The hand clears the bit of each member \
+             read, keeps the four objects bound since the watermarks were last met and takes four \
+             older members"
+        );
+    }
+}
+
+#[test]
+fn the_hand_keeps_at_most_min_free_slots_members_at_the_head() {
+    let burst = Burst::at_rest(2, 2, false);
+    let mut reader = burst.storage.register().unwrap();
+    let lease = lookup(&mut reader, &burst_key(0), RETRIES).unwrap();
+    burst.publish(2);
+    let (report, removed) = burst.call(&mut generous());
+    assert_eq!(
+        (removed, report.blocked_by_readers_or_io),
+        (vec![1], true),
+        "four objects were bound and no call read the watermarks as met. Under a watermark of two \
+         slots the hand keeps the two newest, so it takes the unleased older member, and the leased \
+         one blocks the second victim: {report:?}"
+    );
+    assert_eq!([2, 3].map(|n| burst.found(n)), [true; 2]);
+    drop(lease);
+}
+
+#[test]
+fn a_volume_whose_older_members_are_leased_stays_short_and_refuses_a_claim_until_a_lease_ends() {
+    let burst = Burst::at_rest(2, 2, true);
+    let mut reader = burst.storage.register().unwrap();
+    let mut leases: Vec<_> = [0, 1]
+        .map(|n| lookup(&mut reader, &burst_key(n), RETRIES).unwrap())
+        .into();
+    burst.publish(2);
+    for call in 0..8 {
+        let (report, removed) = burst.call(&mut generous());
+        let short = report.domain.is_some_and(|domain| domain.short());
+        assert_eq!(
+            (removed, short, report.blocked_by_readers_or_io),
+            (vec![], true, true),
+            "call {call}: the two older members are leased and the two new ones are kept, so the stage \
+             reads the volume short, takes none and names the readers: {report:?}"
+        );
+        assert_eq!(
+            report.headroom.visited, 4,
+            "call {call}: one pass over the four members: {report:?}"
+        );
+    }
+    let claim = burst.storage.reserve(Some(4), Some(100), &mut generous());
+    assert_eq!(
+        claim.err(),
+        Some(ReserveError::ObjectSlotsFull),
+        "a claim behind the short reading finds no free slot"
+    );
+    drop(leases.pop());
+    let (report, removed) = burst.call(&mut generous());
+    assert_eq!(
+        removed,
+        vec![1],
+        "the lease's end leaves an older member to the hand: {report:?}"
+    );
+    assert_eq!([2, 3].map(|n| burst.found(n)), [true; 2]);
+    drop(leases);
+}
+
+#[test]
+fn a_volume_with_one_older_member_takes_it_and_then_the_oldest_of_the_new_members() {
+    let burst = Burst::at_rest(1, 4, true);
+    burst.publish(4);
+    let (report, removed) = burst.call(&mut generous());
+    let found: Vec<bool> = (1..5).map(|n| burst.found(n)).collect();
+    assert_eq!(
+        (removed, found),
+        (vec![0, 1, 2, 3], vec![false, false, false, true]),
+        "five slots under a watermark of four hold one object at rest. The hand keeps one member fewer \
+         than the domain holds, so the call takes the older member, then the oldest new member in each \
+         step, and the newest stays: {report:?}"
+    );
+    let rest = burst.call(&mut generous()).0;
+    assert!(
+        rest.domain.is_some_and(|domain| !domain.short()),
+        "the next call reads the watermarks as met: {rest:?}"
+    );
+}
+
+fn flood_of_four(read_again: bool, least: bool) -> (u32, u64) {
+    const ROUNDS: u32 = 32;
+    let burst = Burst::at_rest(64, 64, true);
+    let mut lost = 0;
+    for round in 0..ROUNDS {
+        let new = burst.publish(4);
+        let mut calls = 0;
+        loop {
+            let mut budget = match least {
+                true => WorkBudget::new(burst.storage.maintain_minimum()),
+                false => WorkBudget::new(1 << 12),
+            };
+            let report = burst.call(&mut budget).0;
+            calls += 1;
+            if report.domain.is_some_and(|domain| !domain.short()) {
+                break;
+            }
+            assert!(
+                calls < 1 << 20,
+                "round {round}: {calls} calls left the volume short: {report:?}"
+            );
+        }
+        lost += new.clone().filter(|&n| !burst.found(n)).count() as u32;
+        if read_again {
+            (0..new.start).for_each(|n| {
+                burst.found(n);
+            });
+        }
+    }
+    assert_eq!(burst.published.get(), burst.residents + 4 * ROUNDS);
+    (lost, burst.storage.maintain_totals().evicted)
+}
+
+#[test]
+fn a_flood_of_four_fills_a_round_under_a_watermark_of_sixty_four_slots_loses_no_object() {
+    for read_again in [true, false] {
+        for least in [false, true] {
+            assert_eq!(
+                flood_of_four(read_again, least),
+                (0, 128),
+                "read again: {read_again}, the least budget: {least}. Each of 32 rounds publishes four \
+                 fills ahead of its maintenance calls, and those calls take four older members"
+            );
+        }
+    }
 }
 
 /// `maintain_into` writes its caller's report on an open call alone. Over
@@ -3447,4 +3680,239 @@ fn maintain_into_writes_the_callers_report_on_an_open_call_alone() {
         Ok(Some(_))
     ));
     assert_eq!((report, removals), (MaintainReport::default(), 0));
+}
+
+#[test]
+fn an_expired_resident_stands_while_the_volume_has_room_and_leaves_ahead_of_the_living_once_it_is_short()
+ {
+    const SECOND: u64 = 1_000_000_000;
+    let storage = ready(2);
+    super::lookup_tests::publish(&storage, key(1), 10 * SECOND, &[1; 100]);
+    publish_big(&storage, 2);
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    for call in 0.. {
+        let report = maintain(&storage);
+        assert_eq!((report.expired, report.evicted), (0, 0), "{report:?}");
+        if !report.more_work {
+            break;
+        }
+        assert!(call < 50, "more_work never cleared");
+    }
+    assert_eq!(storage.maintain_totals().expired, 0);
+    assert_eq!(storage.expired_in_place(), Some(1));
+    assert_eq!(storage.domain_report().unwrap().members, 2);
+    let mut reader = storage.register().unwrap();
+    assert_eq!(
+        lookup(&mut reader, &key(1), RETRIES).err(),
+        Some(super::LookupError::Expired)
+    );
+    let mut living = vec![2u8];
+    while storage.pool_report().unwrap().ledger.unwrap().raw.free != RESERVE {
+        let n = living.len() as u8 + 2;
+        publish_big(&storage, n);
+        living.push(n);
+    }
+    let report = maintain(&storage);
+    assert_eq!((report.expired, report.evicted), (1, 0), "{report:?}");
+    assert_eq!(storage.expired_in_place(), Some(0));
+    for n in living {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+}
+
+#[test]
+fn a_fill_refused_for_its_index_has_the_sweep_take_the_expired_resident_of_a_volume_with_room() {
+    use super::publication_tests::reserved;
+    use super::writable::FillReserveError;
+    const SECOND: u64 = 1_000_000_000;
+    let fills = [2usize];
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&[1], (1, 1), 1)
+    };
+    let mut volume = crate::storage::test_volume(UNITS * crate::storage::IO_UNIT, SLOTS);
+    volume.maintenance = Some(watermarks(2, 1));
+    let config = StorageConfig {
+        lease_limit: 64,
+        volume,
+        ..storage_config(SLOTS)
+    };
+    let validated = config.validate().unwrap();
+    let index = index.validate(&validated).unwrap();
+    let placement = PlacementConfig { control_home: 0 };
+    let storage =
+        Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(PAGE))
+            .unwrap();
+    storage.platform.ticks(&[Some(1)]);
+    super::lookup_tests::publish(&storage, key(1), 10 * SECOND, &[1; 100]);
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    for call in 0.. {
+        if !maintain(&storage).more_work {
+            break;
+        }
+        assert!(call < 50, "more_work never cleared");
+    }
+    assert_eq!(storage.expired_in_place(), Some(1));
+    assert_eq!(
+        reserved(&storage, &key(2), &[2; 20]).err(),
+        Some(FillReserveError::IndexFull)
+    );
+    let mut expired = 0;
+    for _ in 0..4 {
+        expired += maintain(&storage).expired;
+    }
+    assert_eq!(expired, 1);
+    assert_eq!(storage.expired_in_place(), Some(0));
+    assert!(reserved(&storage, &key(2), &[2; 20]).is_ok());
+}
+
+fn settle(storage: &Storage<TestPlatform>) -> (usize, usize) {
+    let (mut expired, mut evicted) = (0, 0);
+    for _ in 0..50 {
+        let report = maintain(storage);
+        expired += report.expired;
+        evicted += report.evicted;
+        if !report.more_work {
+            return (expired, evicted);
+        }
+    }
+    panic!("more_work never cleared");
+}
+
+#[test]
+fn a_volume_two_units_short_loses_its_two_expired_residents_and_no_living_one() {
+    const SECOND: u64 = 1_000_000_000;
+    let storage = ready(3);
+    publish_big(&storage, 1);
+    for n in [2, 3] {
+        super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
+    }
+    for n in 4..=15 {
+        publish_big(&storage, n);
+    }
+    assert_eq!(
+        storage.pool_report().unwrap().ledger.unwrap().raw.free,
+        RESERVE
+    );
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    let first = maintain(&storage);
+    assert_eq!((first.expired, first.evicted), (1, 0), "{first:?}");
+    assert!(first.more_work, "{first:?}");
+    assert_eq!(settle(&storage), (1, 0));
+    assert_eq!(storage.expired_in_place(), Some(0));
+    let mut reader = storage.register().unwrap();
+    for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+}
+
+#[test]
+fn a_two_unit_publication_beside_one_unit_expired_residents_evicts_no_living_one() {
+    const SECOND: u64 = 1_000_000_000;
+    const UNIT: usize = crate::storage::IO_UNIT;
+    let storage = storage_capped(UNITS, Some(watermarks(5, 1)), UNIT + 1);
+    publish_big(&storage, 1);
+    for n in 2..=5 {
+        super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
+    }
+    let free = || storage.pool_report().unwrap().ledger.unwrap().raw.free;
+    let mut living = vec![1u8];
+    while free() != RESERVE + 2 * UNIT {
+        let n = living.len() as u8 + 5;
+        publish_big(&storage, n);
+        living.push(n);
+    }
+    super::lookup_tests::publish(&storage, key(200), u64::MAX, &vec![0; UNIT + 1]);
+    living.push(200);
+    assert_eq!(free(), RESERVE);
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    let first = maintain(&storage);
+    assert_eq!((first.expired, first.evicted), (1, 0), "{first:?}");
+    assert_eq!(settle(&storage), (3, 0));
+    assert!(!storage.domain_report().unwrap().short());
+    let mut reader = storage.register().unwrap();
+    for n in living {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
+}
+
+#[test]
+fn an_index_ask_ends_at_its_first_removal_and_the_next_refusal_asks_again() {
+    use super::publication_tests::reserved;
+    use super::writable::FillReserveError;
+    const SECOND: u64 = 1_000_000_000;
+    let fills = [2usize];
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&[2], (1, 1), 1)
+    };
+    let mut volume = crate::storage::test_volume(UNITS * crate::storage::IO_UNIT, SLOTS);
+    volume.maintenance = Some(watermarks(2, 1));
+    let config = StorageConfig {
+        lease_limit: 64,
+        volume,
+        ..storage_config(SLOTS)
+    };
+    let validated = config.validate().unwrap();
+    let index = index.validate(&validated).unwrap();
+    let placement = PlacementConfig { control_home: 0 };
+    let storage =
+        Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(PAGE))
+            .unwrap();
+    storage.platform.ticks(&[Some(1)]);
+    for n in [1, 2] {
+        super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
+    }
+    storage.platform.ticks(&[Some(10 * SECOND)]);
+    assert_eq!(settle(&storage), (0, 0));
+    for (n, standing) in [(3, 1), (4, 0)] {
+        assert_eq!(
+            reserved(&storage, &key(n), &[n; 20]).err(),
+            Some(FillReserveError::IndexFull)
+        );
+        assert_eq!(settle(&storage), (1, 0), "key {n}");
+        assert_eq!(storage.expired_in_place(), Some(standing), "key {n}");
+        super::lookup_tests::publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+}
+
+#[test]
+fn a_call_whose_allowance_ends_behind_its_expiry_leaves_headroom_deferred() {
+    const SECOND: u64 = 1_000_000_000;
+    let short_by_two = || {
+        let storage = ready(3);
+        publish_big(&storage, 1);
+        for n in [2, 3] {
+            super::lookup_tests::publish(&storage, key(n), 10 * SECOND, &[n; 100]);
+        }
+        for n in 4..=15 {
+            publish_big(&storage, n);
+        }
+        storage.platform.ticks(&[Some(10 * SECOND)]);
+        storage.maintain.stage.store(
+            MaintainStage::Expiry as usize,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        storage
+    };
+    let minimum = short_by_two().maintain_minimum();
+    let stopped = (minimum..minimum + 64).find_map(|allowance| {
+        let storage = short_by_two();
+        let mut budget = WorkBudget::new(allowance);
+        let report = open(storage.maintain(&mut budget));
+        (report.expired == 1).then(|| (storage, report, budget.remaining()))
+    });
+    let (storage, first, left) =
+        stopped.expect("an allowance whose sweep reaches an expired resident");
+    let headroom = storage.stage_minima()[MaintainStage::Headroom as usize];
+    assert!(
+        left < headroom,
+        "{left} steps left of {headroom}: {first:?}"
+    );
+    assert_eq!(first.evicted, 0, "{first:?}");
+    assert_eq!(settle(&storage), (1, 0));
+    let mut reader = storage.register().unwrap();
+    for n in (1..=15).filter(|n| ![2, 3].contains(n)) {
+        drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+    }
 }

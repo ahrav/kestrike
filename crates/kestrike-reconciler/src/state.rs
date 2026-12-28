@@ -66,13 +66,12 @@ impl StateError {
     }
 }
 
-const MOVE_ASIDE: &str = "with the service stopped, move each kept staging entry aside by hand, put no staging \
-                          entry in the place of `watermark`, restore a missing or damaged `watermark` as the \
-                          store-degraded runbook states, and open the directory again";
+const KEPT_STEP: &str = "with the service stopped, move no kept staging entry and put no file in the place of \
+                         `watermark` or under a staging name; see RB-control-plane step 3";
 
 const WRITER_FIRST: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                             and run the binary that wrote the `watermark`, which reads it or names its damage; \
-                            move aside by hand only a staging entry that binary keeps as well";
+                            a staging entry that binary keeps as well goes by that binary's own line";
 
 const KEPT_FAILED: &str = "with the service stopped, keep the `watermark` and each kept staging entry in place \
                            and restore nothing: the read of the `watermark` failed and told no format version";
@@ -111,7 +110,7 @@ impl fmt::Display for StateError {
             Self::Staging(directory, kept, loaded) => {
                 let reading = loaded.as_ref().map(|error| (LogReading::of(error), error));
                 let act = match reading {
-                    None | Some((LogReading::Known, _)) => MOVE_ASIDE.to_owned(),
+                    None | Some((LogReading::Known, _)) => KEPT_STEP.to_owned(),
                     Some((LogReading::Unread(cause), _)) => {
                         format!("the file `{WATERMARK}` states {cause}; {WRITER_FIRST}")
                     }
@@ -260,9 +259,25 @@ impl LockedState {
     }
 
     pub fn swept(self) -> Result<State, StateError> {
+        let path = self.state.path.clone();
+        let mut removed = Vec::new();
+        let swept = self.swept_into(&mut removed);
+        for line in &removed {
+            crate::cli::report(format_args!("{}", line.located(&path, "")));
+        }
+        swept
+    }
+
+    /// `swept_into` appends a `KeptStaging` record to `removed` for each entry the watermark's staging sweep
+    /// removes. `init` prints the records after the returned `State` drops and releases the directory's lock.
+    pub fn swept_into(
+        self,
+        removed: &mut Vec<kestrike::bind::KeptStaging>,
+    ) -> Result<State, StateError> {
         let State { path, handle } = &self.state;
         let log = FileLog::in_dir(handle.as_fd(), WATERMARK).map_err(StateError::Io)?;
-        let kept = log.swept(handle.as_fd());
+        let (gone, kept) = log.swept(handle.as_fd());
+        removed.extend(gone);
         if !kept.is_empty() {
             return Err(StateError::Staging(path.clone(), kept, log.load().err()));
         }

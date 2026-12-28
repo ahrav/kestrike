@@ -127,6 +127,8 @@ pub(crate) struct Fixture {
     pub(crate) headroom: Headroom,
     /// The build digest each host's report names, per host; a host absent from the map names none.
     pub(crate) digests: BTreeMap<u64, [u8; 32]>,
+    /// The build era each host's report names, per host; a host absent from the map keeps its report's own.
+    pub(crate) eras: BTreeMap<u64, u32>,
     /// The self-suspicion dwell each host's report names, per host; a host absent from the map names none.
     pub(crate) suspects: BTreeMap<u64, u64>,
     /// Each entry supplies the keyed host's report health; a missing entry yields `None`.
@@ -208,6 +210,7 @@ impl Fixture {
             listing: None,
             headroom: unavailable_headroom(),
             digests: (1..=hosts).map(|number| (number, BUILD)).collect(),
+            eras: BTreeMap::new(),
             suspects: BTreeMap::new(),
             health: BTreeMap::new(),
             stated: BTreeMap::new(),
@@ -232,6 +235,9 @@ impl Fixture {
             ..host_state()
         };
         state.build.digest = self.digests.get(&number).copied();
+        if let Some(&era) = self.eras.get(&number) {
+            state.build.era = era;
+        }
         state.detector.self_suspect_us = self.suspects.get(&number).copied();
         state.instance = self.stated.get(&number).copied();
         state.health = self.health.get(&number).copied();
@@ -1448,23 +1454,24 @@ fn a_repeat_of_a_returning_boot_s_report_ends_a_run_of_equal_refusals() {
     let (first, latest, returning) = (seal(0, 1), seal(1, 2), seal(0, 3));
     let refused = vec![];
     let reads = [
-        (&first, 0, true, 0),
-        (&latest, 0, true, 0),
-        (&returning, 0, true, 0),
-        (&refused, 1, true, 1),
-        (&returning, 0, true, 1),
-        (&refused, 1, true, 2),
-        (&latest, 1, false, 2),
-        (&refused, 1, true, 2),
-        (&returning, 0, true, 2),
-        (&refused, 1, true, 3),
+        (&first, 0, (true, true), 0),
+        (&latest, 0, (true, true), 0),
+        (&returning, 0, (true, false), 0),
+        (&refused, 1, (true, false), 1),
+        (&returning, 0, (true, false), 1),
+        (&refused, 1, (true, false), 2),
+        (&latest, 1, (false, false), 2),
+        (&refused, 1, (true, false), 2),
+        (&returning, 0, (true, false), 2),
+        (&refused, 1, (true, false), 3),
     ];
     let mut boots = Vec::new();
     for (at, (bytes, dropped, answered, lengths)) in reads.into_iter().enumerate() {
         fixture.world.reports.insert(host(1), bytes.clone());
         let observation = fixture.observe(START + at as u64 * 10 * S);
         assert_eq!(observation.dropped, dropped, "read {at}");
-        assert_eq!(zone(&observation).hosts[0].answered, answered, "read {at}");
+        let view = &zone(&observation).hosts[0];
+        assert_eq!((view.answered, view.read), answered, "read {at}");
         assert_eq!(
             fixture.zone.telemetry.events,
             refusals(&vec![ReportError::Length; lengths]),

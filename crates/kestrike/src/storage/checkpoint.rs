@@ -911,6 +911,7 @@ pub fn settled_floor(possible: &PossiblyNamed, committed: &ShardRecord) -> Optio
 /// suffix of another session than the set's tenure, a chain at its cap or a suffix ending past
 /// `min(floor, start) + J`, the appender's capacity over the read record's floor and the region's `J` blocks, before
 /// any request.
+/// With `certified = Some(end)`, the reservation requires an existing suffix for `suffix.session` and certifies its first such suffix through at least `end` in the same write.
 /// Before issuing a request, `reserve_suffix` returns `Layout` if the tenure and checkpoint checks pass but
 /// `possible.layout().check_floor()` fails.
 ///
@@ -923,6 +924,7 @@ fn reserve_suffix<S: Store, L: WatermarkLog>(
     possible: &mut PossiblyNamed,
     (read, own): (&Read<ShardRecord>, Target),
     suffix: Suffix,
+    certified: Option<u64>,
 ) -> Result<Read<ShardRecord>, WriteRefused> {
     if !possible.holds(read.value(), own) {
         return Err(WriteRefused::Tenure);
@@ -944,6 +946,9 @@ fn reserve_suffix<S: Store, L: WatermarkLog>(
     };
     rewrite_chain(client, possible, (read, own), |chain| {
         (suffix.session == session).then_some(())?;
+        if let Some(certified) = certified {
+            certified_in(chain, (suffix.session, certified))?;
+        }
         match chain
             .last_mut()
             .filter(|last| last.session == suffix.session)
@@ -968,7 +973,7 @@ pub(crate) fn reserve_unbound<S: Store, L: WatermarkLog>(
     tenure: (&Read<ShardRecord>, Target),
     suffix: Suffix,
 ) -> Result<Read<ShardRecord>, WriteRefused> {
-    reserve_suffix(client, possible, tenure, suffix)
+    reserve_suffix(client, possible, tenure, suffix, None)
 }
 
 /// Raises the certified end of the suffix of the set's own session to `certified`, the `durable` of the tenure's own
@@ -994,10 +999,14 @@ fn raise_certified<S: Store, L: WatermarkLog>(
     (session, certified): (u64, u64),
 ) -> Result<Read<ShardRecord>, WriteRefused> {
     rewrite_chain(client, possible, (read, own), |chain| {
-        let suffix = chain.iter_mut().find(|suffix| suffix.session == session)?;
-        suffix.certified = suffix.certified.max(certified);
-        Some(())
+        certified_in(chain, (session, certified))
     })
+}
+
+fn certified_in(chain: &mut [Suffix], (session, certified): (u64, u64)) -> Option<()> {
+    let suffix = chain.iter_mut().find(|suffix| suffix.session == session)?;
+    suffix.certified = suffix.certified.max(certified);
+    Some(())
 }
 
 /// Certifies each `(session, certified)` of `ends`, the ends a warm load established for the predecessor suffixes
@@ -1104,6 +1113,7 @@ impl SuffixBounds {
 /// Earlier committed writes remain committed.
 /// When `read.value().checkpoint` and `storage.block_write()` are both `Some`, `open_suffix` returns `WriteRefused::Tenure` before any store request if `storage.attached_pair() != Some(possible.tenure)` or `possible.holds(read.value(), own)` is `false`.
 /// `open_suffix` returns `WriteRefused::Tenure` before any store request if `ends` comes from an attach under a tenure other than `possible.tenure` or for a volume other than the active volume in `read`.
+/// It returns `WriteRefused::Tenure` at the same point if `ends` comes from a cold attach and `read` names a checkpoint or a suffix of another session: that attach established no certified end. A warm load that raised none passes.
 /// It then returns `WriteRefused::Layout` before any store request and any change of the log if `storage.admits_layout(possible.layout())` is `false` or `possible.layout().check_floor()` fails, so the log maps its blocks only by a layout the attached volume admits and that passes its floor.
 /// After the attachment and layout checks pass, `open_suffix` returns `WriteRefused::Bounds` before issuing a store request or changing the log if `bounds` fails [`SuffixBounds::admitted_over`] for the delta region of `possible.layout()`.
 /// It then returns `WriteRefused::Manifest` before any store request and any change of the log if the checkpoint `read` names has a slot or a unit count that does not fit `possible.layout()`, so this call reserves and opens a suffix only over a checkpoint whose coordinates fit the layout.
@@ -1151,6 +1161,11 @@ fn open_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     let own_attach = storage.attached_pair() == Some(possible.tenure)
         && ends.loaded_by(possible.tenure, read.value());
     if !own_attach || !possible.holds(read.value(), own) {
+        return (Err(WriteRefused::Tenure), false);
+    }
+    // A cold attach read no suffix, so it established no end for a predecessor. An opening behind it would close
+    // each inherited suffix at an end that no load of this tenure judged.
+    if !ends.of_warm_load() && inherited(read.value(), possible.tenure.1) {
         return (Err(WriteRefused::Tenure), false);
     }
     // The log maps each block to a prefix unit by the set's layout, so it opens only over a layout the attached
@@ -1226,7 +1241,7 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
             certified: start,
             end: start.saturating_add(bounds.step).min(super::LSN_LIMIT + 1),
         };
-        read = reserve_suffix(client, possible, (&read, own), suffix)?;
+        read = reserve_suffix(client, possible, (&read, own), suffix, None)?;
     }
     let last = own_last(read.value(), session);
     let opened = match (settled_floor(possible, read.value()), last) {
@@ -1256,8 +1271,8 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
     Ok((read, opened))
 }
 
-/// What an open suffix asks of its tenure once a store step ran: a planned handoff, due when the head lies
-/// within the margin of the tenure's bound of `J` blocks from its start, which only a new tenure clears; and a
+/// What an open suffix asks of its tenure once a store step ran: a planned handoff,
+/// which only a new tenure clears; and a
 /// checkpoint publication, due when the reserved end reached the capacity the settled floor allows below that bound
 /// and the head lies within the margin of it, which only a settled publish raising the floor clears.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1324,17 +1339,17 @@ struct Sampled {
 /// end dropped it and the cut lies below the tenure's bound of `J` blocks from its start, certifies the durable prefix once it passed the certified end, then records a reserved end
 /// `bounds.step` blocks past the head, at most the capacity, once the head lies within `bounds.margin` of the
 /// reserved end; each write reaches the log only after the store committed it, so the log never admits past what
-/// the store records, and a certification never waits on an extension. A dropped suffix whose cut reached the
-/// tenure's bound writes nothing. Returns the last committed read, or the first [`WriteRefused`] with the earlier
-/// writes committed and the log refusing at its reserved and certified ends, beside the signals the log raised before
-/// the writes, which a refusal does not drop. The step returns the signals only when `possible` holds `read` under
-/// `own`, and `None` for them otherwise. A step whose sample finds the storage in finalization, or fails its one try
-/// of the capture mutex on a held or poisoned mutex, samples nothing: it writes nothing and returns `read` with
-/// `None` for the signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
-/// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
-/// another, the step writes nothing and returns `read` with `None` for the signals, and the log keeps every field it
-/// had, the verdict its packer packs under included: the step sets an unused log's packer to the storage's verdict
-/// only behind that test of the pair.
+/// the store records. When certification and reservation are both due, one record write raises both ends.
+/// When a dropped suffix's cut reaches the tenure's bound, the step returns `read` unchanged.
+/// The step returns the last committed read or the first [`WriteRefused`]. On refusal, earlier writes remain committed, and the log refuses appends at its reserved and certified ends.
+/// The step returns the signals the log raised before the writes alongside either result.
+/// The step returns the signals only when `possible` holds `read` under `own`, and `None` for them otherwise.
+/// If sampling finds the storage in finalization or the single capture mutex attempt fails because the mutex is held or poisoned, the step returns `read` unchanged with `None` for the signals.
+/// If the storage is attached under the set's tenure and the log has never opened, the step samples the log and returns `read` unchanged with the log's signals.
+/// If the storage is attached under a different tenure from the set's or the log opened under a different tenure from the set's, the step returns `read` unchanged with `None` for the signals. It preserves every log field, including the packer's verdict.
+/// The step sets an unused log's packer to the storage's verdict only if the storage is attached under the set's tenure and the log is unopened or opened under that tenure.
+///
+/// When certification and reservation share one write and it returns `WriteRefused::Store`, the step returns that error and leaves the log's certified and reserved ends unchanged.
 ///
 /// The sample and each apply behind a commit are one try of the capture mutex apiece, and the step takes no
 /// second try. A try that finds the mutex held is counted in `lost` under its kind: a lost sample returns `read`
@@ -1429,10 +1444,15 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
                 log.covered(floor);
             }
         }
+        let (head, durable) = (log.head(), log.durable());
+        #[cfg(test)]
+        let (head, durable) = SUBMITTED
+            .with(std::cell::Cell::take)
+            .unwrap_or((head, durable));
         Some(Ok(Sampled {
             suffix: log.recorded(),
-            extension: log.extension(bounds.step, bounds.margin),
-            durable: log.durable(),
+            extension: log.extension_at((head, durable), bounds.step, bounds.margin),
+            durable,
             due: SuffixDue {
                 handoff: log.handoff_due(bounds.margin),
                 publication: log.publication_due(bounds.margin),
@@ -1472,7 +1492,7 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
                 end,
                 ..suffix
             };
-            let read = reserve_suffix(client, possible, (&read, own), continued)?;
+            let read = reserve_suffix(client, possible, (&read, own), continued, None)?;
             let applied = storage.with_suffix(|log| {
                 log.extend(end);
                 log.certified(cut);
@@ -1480,14 +1500,32 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
             count_lost(&mut lost.continuation, &applied);
             return Ok(read);
         }
-        if durable > suffix.certified {
+        let certifies = durable > suffix.certified;
+        if certifies && let Some(end) = extension {
+            let raised = Suffix { end, ..suffix };
+            match reserve_suffix(client, possible, (&read, own), raised, Some(durable)) {
+                Ok(read) => {
+                    let applied = storage.with_suffix(|log| log.certified(durable));
+                    count_lost(&mut lost.certification, &applied);
+                    let applied = storage.with_suffix(|log| log.extend(end));
+                    count_lost(&mut lost.extension, &applied);
+                    return Ok(read);
+                }
+                // `WriteRefused::Store` can follow a request that committed, so the step returns with both log ends
+                // unchanged.
+                Err(refused @ WriteRefused::Store(_)) => return Err(refused),
+                // Every other refusal precedes the request, and the certification below goes out alone.
+                Err(_) => {}
+            }
+        }
+        if certifies {
             read = certify(client, possible, (&read, own), durable)?;
             let applied = storage.with_suffix(|log| log.certified(durable));
             count_lost(&mut lost.certification, &applied);
         }
         if let Some(end) = extension {
             let extended = Suffix { end, ..suffix };
-            read = reserve_suffix(client, possible, (&read, own), extended)?;
+            read = reserve_suffix(client, possible, (&read, own), extended, None)?;
             let applied = storage.with_suffix(|log| log.extend(end));
             count_lost(&mut lost.extension, &applied);
         }
@@ -1609,6 +1647,8 @@ thread_local! {
     /// The reads [`SlotReader::completed_copy`] copied on this thread, for the tests that a late terminal copies none.
     pub(crate) static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAILED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The next step sample on this thread consumes the stored `(head, durable)` pair.
+    pub(crate) static SUBMITTED: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -1628,7 +1668,7 @@ fn planted_unknown() -> bool {
 /// applied its facts, and a suffix read from its issue until the read completes.
 pub const WINDOWS: usize = 2 * READ_DEPTH;
 
-const LOST_WINDOWS: u64 = 1;
+const LOST_UNITS: usize = 4;
 
 #[derive(Debug)]
 #[must_use]
@@ -1677,13 +1717,14 @@ pub struct SlotReader {
     blocks: Vec<(DeviceRange, u64)>,
     budget: Option<u32>,
     splits: Vec<Split>,
-    lost: u64,
+    lost: Vec<u32>,
 }
 
 struct Split {
     first: u32,
     bytes: Vec<u8>,
     units: Vec<UnitRead>,
+    second: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1711,11 +1752,13 @@ impl SlotReader {
         (limits, destinations): (&LoadLimits, usize),
         (read_len, windows): (u64, usize),
     ) -> Result<usize, ReaderRefusal> {
-        let blocks = replayed(ancestry, cut, layout)
-            .try_fold(0u64, |sum, lsns| {
-                sum.checked_add(lsns.end.saturating_sub(lsns.start))
-            })
+        let runs =
+            || replayed(ancestry, cut, layout).map(|lsns| lsns.end.saturating_sub(lsns.start));
+        runs()
+            .try_fold(0u64, u64::checked_add)
             .ok_or(ReaderRefusal::Slot)?;
+        let suffixes =
+            runs().try_fold(0usize, |sum, blocks| sum.checked_add(replay_bytes(blocks)?));
         let windows = (windows, read_len as usize);
         SlotDecode::bytes(
             (named.units, layout.slot_units),
@@ -1723,7 +1766,7 @@ impl SlotReader {
             destinations,
             windows,
         )
-        .zip(replay_bytes(blocks))
+        .zip(suffixes)
         .and_then(|(slot, suffix)| slot.checked_add(suffix))
         .ok_or(ReaderRefusal::Memory)
     }
@@ -1869,7 +1912,7 @@ impl SlotReader {
             blocks: Vec::new(),
             budget: None,
             splits: Vec::new(),
-            lost: 0,
+            lost: Vec::new(),
         })
     }
 
@@ -1967,10 +2010,15 @@ impl SlotReader {
         bytes.reserve_exact(len);
         bytes.resize(len, 0);
         let failures = u32::from(count == 1);
+        let class = |unit: u32| match self.lost.contains(&unit) {
+            true => UnitRead::Lost,
+            false => UnitRead::Due(failures),
+        };
         self.splits.push(Split {
             first,
             bytes,
-            units: vec![UnitRead::Due(failures); count as usize],
+            units: (first..first + count).map(class).collect(),
+            second: self.decode.rereads(first, count),
         });
         self.settled(self.splits.len() - 1)
     }
@@ -1992,15 +2040,20 @@ impl SlotReader {
     }
 
     fn settled(&mut self, at: usize) -> Taken {
-        let cap = LOST_WINDOWS * (self.read_len / IO_UNIT as u64);
+        let cap = LOST_UNITS.min(self.read_len as usize / IO_UNIT);
         let split = &mut self.splits[at];
-        for unit in &mut split.units {
+        // An earlier read returned bytes for each due unit of a second read's split. When `self.budget` is `Some`, the
+        // first failed read of each due unit marks that unit `UnitRead::Unread`.
+        let budget = (self.budget).map(|budget| if split.second { 1 } else { budget });
+        for (unit, read) in (split.first..).zip(&mut split.units) {
             let spent =
-                |budget: u32| matches!(unit, UnitRead::Due(failures) if *failures >= budget);
-            if self.budget.is_some_and(spent) {
-                let lost = self.lost < cap;
-                self.lost += u64::from(lost);
-                *unit = match lost {
+                |budget: u32| matches!(read, UnitRead::Due(failures) if *failures >= budget);
+            if budget.is_some_and(spent) {
+                let lost = !split.second && self.lost.len() < cap;
+                if lost {
+                    self.lost.push(unit);
+                }
+                *read = match lost {
                     true => UnitRead::Lost,
                     false => UnitRead::Unread,
                 };
@@ -2023,6 +2076,7 @@ impl SlotReader {
             first,
             bytes,
             units,
+            ..
         } = self.splits.swap_remove(at);
         let of = |class: UnitRead| {
             let places = (first..)
@@ -2113,7 +2167,7 @@ impl SlotReader {
                 }
                 bytes
             }
-            Ended::Unreadable if self.budget.is_some() && !self.decode.rereads(first, count) => {
+            Ended::Unreadable if self.budget.is_some() => {
                 return self.split(first, count);
             }
             Ended::Failed | Ended::Unreadable => {
@@ -2207,6 +2261,9 @@ impl SlotReader {
 #[cfg(test)]
 #[path = "checkpoint_key_pair_tests.rs"]
 mod key_pair_tests;
+#[cfg(test)]
+#[path = "checkpoint_pair_series_tests.rs"]
+mod pair_series_tests;
 #[cfg(test)]
 #[path = "checkpoint_tests.rs"]
 pub(crate) mod tests;

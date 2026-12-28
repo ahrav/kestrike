@@ -537,6 +537,11 @@
      "path": "crates/kestrike/src/bind/kind.rs",
      "symbol": "pub fn stated",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/connect.rs",
+     "symbol": "pub(crate) fn hold",
+     "sha256": null
     }
    ],
    "alarms": [],
@@ -2318,11 +2323,17 @@
      "path": "crates/kestrike/src/host/supervise.rs",
      "symbol": "pub struct Core",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/net/owner.rs",
+     "symbol": "pub enum DropReason",
+     "sha256": null
     }
    ],
    "alarms": [
     "exit-restarting",
     "exit-stuck",
+    "frames-other-version",
     "handoff-due",
     "report-label",
     "report-schema",
@@ -2381,10 +2392,43 @@
      "path": "crates/kestrike/src/failover/loss.rs",
      "symbol": "pub fn decide",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/authority.rs",
+     "symbol": "fn authority_report_on",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/serving.rs",
+     "symbol": "pub enum Denial",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub const STALE_US",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/bounds.rs",
+     "symbol": "pub struct Bounds",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/checkpoint.rs",
+     "symbol": "pub(super) fn stage_delta",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/serve.rs",
+     "symbol": "pub fn ended",
+     "sha256": null
     }
    ],
    "alarms": [
+    "block-disputed",
+    "owner-report-stale",
     "read-defect",
+    "unit-disputed",
     "volume-lost"
    ],
    "status": "DRAFT",
@@ -2596,12 +2640,23 @@
      "path": "crates/kestrike/src/failover/report/observed.rs",
      "symbol": "pub fn absent_pairs",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/plan.rs",
+     "symbol": "const CAPTURE_CEILING_NS",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/volume/checkpoint.rs",
+     "symbol": "pub(super) fn stage_delta",
+     "sha256": null
     }
    ],
    "alarms": [
     "absent-pair",
     "capture-side-list",
     "chain-at-cap",
+    "checkpoint-stale",
     "first-hit-slow",
     "load-refused",
     "load-refused-clock",
@@ -2610,7 +2665,8 @@
     "replacement-exhausted",
     "replacement-issued",
     "retention-damage",
-    "suffix-backlog-full"
+    "suffix-backlog-full",
+    "suffix-flush-lag"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -2925,6 +2981,16 @@
      "path": "crates/kestrike-reconciler/src/run.rs",
      "symbol": "pub fn serve",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "pub fn healthy",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/detect/host.rs",
+     "symbol": "fn braked",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2994,6 +3060,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/storage/cache/coverage.rs",
+     "symbol": "pub fn fenced",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/host/duties.rs",
      "symbol": "fn client_withdrawn",
      "sha256": null
@@ -3036,6 +3107,8 @@
    ],
    "alarms": [
     "mutation-backlog-full",
+    "store-refused-rate",
+    "store-unavailable-rate",
     "store-unknown-rate",
     "store-unknown-rate-reconciler"
    ],

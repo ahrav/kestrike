@@ -3,7 +3,9 @@
 //! redirect statuses as replies, and keeps at most `IDLE_CONNECTIONS` idle
 //! connections, each reused by a later send while it is younger than `IDLE_AGE`. A send
 //! on a reused connection reads the reply to its own request: ureq 3.5.2
-//! pools a connection only after consuming all input. `Https`
+//! pools or reuses a connection only while its `is_open` holds, which the
+//! transports of `dial` deny while unread bytes stand in the socket or the
+//! TLS layer. `Https`
 //! accepts a reply body only when the reply frames it with `Content-Length`
 //! or chunked transfer coding, and only up to the request's `body_cap`.
 //! `Https::new` restricts requests to `https`; the test-only `Https::plain`
@@ -162,9 +164,7 @@ pub trait Wire {
 /// late by up to its timer granularity, ureq gives each connect attempt at
 /// least 10 ms and splits the connect time among a host's addresses, and
 /// ureq gives each socket write of a body larger than the socket buffer
-/// the time left when the body write began. The check of a kept connection,
-/// which runs behind a reply and ahead of a send that reuses it, bounds a
-/// write that the TLS layer still owes by 100 ms of its own.
+/// the time left when the body write began.
 ///
 /// The agent asks `Lookup` for the host's addresses at every send, a send
 /// that reuses the idle connection included. `Lookup` answers from its kept

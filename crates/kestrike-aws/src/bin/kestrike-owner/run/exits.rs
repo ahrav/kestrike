@@ -54,11 +54,13 @@ pub(crate) enum End {
     /// that stood in no store call): the cycle ended, and the next start follows a reset.
     Cycle = 9,
     /// The admission of the boot's mark refused the start, with no memory of the dataplane taken and no
-    /// device touched: a mark of the running boot stands; a mark stands and the host's boot id was not read;
-    /// a mark of another boot stands and the host's boot id is malformed; the mark does not read or holds no
-    /// boot's id; or a mark of another boot was not removed. The run's line is the admission's refusal: it
-    /// says which refusal it is, and names the reboot where one is asked. The plan's storage, the engine's
-    /// memory, stands initialized ahead of the admission.
+    /// device touched: a mark of the running boot stands, at its name or at a name a removal set it aside
+    /// to; a mark stands and the host's boot id was not read; a mark of another boot stands and the host's
+    /// boot id is malformed; the mark does not read or holds no boot's id; a mark of another boot was not
+    /// removed; or the state directory did not list, so no name a removal sets a mark aside to was shown
+    /// free of one. The run's line is the admission's refusal: it says which refusal it is, and names the
+    /// reboot where one is asked. The plan's storage, the engine's memory, stands initialized ahead of the
+    /// admission.
     Marked = 10,
     Planned = 11,
 }
@@ -125,9 +127,10 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
         End::Marked,
         End::Marked.status(),
         "the mark of the boot in the state directory refused the start, with no memory of the dataplane \
-         taken and no device touched: a mark of this boot stands that no proven stop lifted, or the mark \
-         cannot be read, told stale or removed; the run's line says which refusal it is, and names the \
-         reboot where one is asked",
+         taken and no device touched: a mark of this boot stands that no proven stop lifted, at its name or \
+         where a removal set it aside, or the mark cannot be read, told stale or removed, or the directory \
+         cannot be listed for it; the run's line says which refusal it is, and names the reboot where one \
+         is asked",
     ),
     (
         End::Planned,
@@ -138,7 +141,7 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
 ];
 
 /// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
-/// start and behind an end by a signal, and the eight labels. The table is the one table of the exit labels'
+/// start and behind an end by a signal, and the labels. The table is the one table of the exit labels'
 /// words, which the supervisor's shell holds (`kestrike::bind::supervise`): the word a starter gives a run
 /// is the word the supervisor's record states for the volume's last end.
 pub(crate) use kestrike::bind::supervise::LABELS;

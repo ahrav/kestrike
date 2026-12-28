@@ -57,6 +57,7 @@ enum Process {
     Silent,
     SilentUntil(u64),
     Held,
+    HeldFrom(u64),
     Restarts {
         every: u64,
         ended: Option<Ended>,
@@ -99,15 +100,25 @@ struct Mail {
 
 struct Zone {
     now: u64,
+    b: WatchBounds,
     agents: Vec<Agent>,
     mail: Vec<Mail>,
     directory: Directory<HostProjection>,
     records: Vec<ShardRecord>,
     processes: Vec<(u32, u64, Process)>,
     outage: u64,
+    away: &'static [(u64, u64)],
+    unread: Option<(usize, u64, u64)>,
+    started: Option<(u64, u64)>,
     /// The times at which each host's health bit changed, starting from true.
     turned: Vec<Vec<u64>>,
     moved: Vec<Move>,
+}
+
+fn agent_of(b: WatchBounds, own: Host, boot: [u8; 16]) -> Agent {
+    let writer = reporting(own, 3 * SECOND);
+    let gate = (&HostGate::qualified(), &Source::INITIAL);
+    Agent::new(gate, (own, boot, 500), b, keys(own), writer).unwrap()
 }
 
 impl Zone {
@@ -118,17 +129,13 @@ impl Zone {
 
     fn out(b: WatchBounds, outage: u64, shards: &[(u32, u64, u64, Process)]) -> Self {
         let hosts: Vec<Host> = (1..=HOSTS).map(host).collect();
-        let agent = |own: &Host| {
-            let identity = (*own, boot_of(*own), 500);
-            let writer = reporting(*own, 3 * SECOND);
-            let gate = (&HostGate::qualified(), &Source::INITIAL);
-            Agent::new(gate, identity, b, keys(*own), writer).unwrap()
-        };
+        let agent = |own: &Host| agent_of(b, *own, boot_of(*own));
         let placement: Vec<(Host, Partition)> = (1..=HOSTS)
             .map(|n| (host(n), Partition(n as u32)))
             .collect();
         Self {
             now: 0,
+            b,
             agents: hosts.iter().map(agent).collect(),
             mail: vec![Default::default(); HOSTS as usize],
             directory: directory(1, &placement),
@@ -139,9 +146,17 @@ impl Zone {
                 .map(|&(shard, owner, _, process)| (shard, owner, process))
                 .collect(),
             outage,
+            away: &[],
+            unread: None,
+            started: None,
             turned: vec![Vec::new(); HOSTS as usize],
             moved: Vec::new(),
         }
+    }
+
+    fn gone(&self, now: u64) -> bool {
+        let away = |&(from, to): &(u64, u64)| (from..to).contains(&now);
+        self.away.iter().any(away)
     }
 
     fn fell(&self) -> Option<u64> {
@@ -187,6 +202,13 @@ impl Zone {
                     (each_second && now >= until).then(|| idle(1, Phase::Serving))
                 }
                 Process::Held => each_second.then(|| idle(1, Phase::Held)),
+                Process::HeldFrom(from) => {
+                    let phase = match now >= from {
+                        true => Phase::Held,
+                        false => Phase::Serving,
+                    };
+                    each_second.then(|| idle(1, phase))
+                }
                 Process::Restarts {
                     every,
                     ended,
@@ -233,8 +255,16 @@ impl Zone {
         let statuses = self.published();
         let mut next = vec![Mail::default(); HOSTS as usize];
         let mut nominated = Vec::new();
-        let synced = now == 0 || now >= self.outage;
+        if let Some((n, _)) = self.started.filter(|&(_, at)| at == now) {
+            let at = n as usize - 1;
+            self.agents[at] = agent_of(self.b, host(n), [n as u8 | 0xB0; 16]);
+            self.mail[at] = Mail::default();
+        }
+        let up = (now == 0 || now >= self.outage) && !self.gone(now);
+        let unread = self.unread;
         for (at, agent) in self.agents.iter_mut().enumerate() {
+            let unread = unread.is_some_and(|(n, from, to)| n == at && (from..to).contains(&now));
+            let synced = up && !unread;
             let Mail { beats, probes } = std::mem::take(&mut self.mail[at]);
             let inputs = Inputs {
                 statuses: &statuses[at],
@@ -277,12 +307,13 @@ impl Zone {
     }
 
     fn take(&mut self, by: Host, to: VolumeId, witness: Revalidated, unhealthy: &[bool]) {
+        let answers = self.now >= self.outage && !self.gone(self.now);
         let record = (self.records.iter_mut()).find(|r| r.shard == witness.shard);
         let record = record.unwrap();
         let named = record.standby == Some(by)
             && record.active == to
             && Target::of(record) == witness.target;
-        if named && self.now < witness.until_us && self.now >= self.outage {
+        if named && self.now < witness.until_us && answers {
             let owner_unhealthy = unhealthy[record.owner.get() as usize - 1];
             record.owner = by;
             record.standby = None;
@@ -420,12 +451,12 @@ fn a_host_that_reads_healthy_again_keeps_its_shards_beside_a_restarting_process(
 }
 
 #[test]
-fn a_shard_whose_owner_restarts_and_never_serves_moves_once_its_eighth_start_reads_silent() {
+fn a_shard_whose_owner_restarts_and_never_serves_moves_once_a_start_comes_more_than_one_grace_behind_the_first()
+ {
     for h in [SECOND, 2 * SECOND, 3 * SECOND] {
         let every = 5 * h / 2;
         let zone = Zone::new(bounds(h, h / 2), &[(LOOPING, STANDBY, restarts(h))]).run();
-        let renewed = 7 * every + (every - 1) / SECOND * SECOND;
-        let fell = renewed + RESTART_GRACE_US + TURN;
+        let fell = (RESTART_GRACE_US / every + 1) * every;
         assert_eq!(zone.fell(), Some(fell), "window {h}");
         let moved = zone.moved(LOOPING);
         assert!(
@@ -435,6 +466,11 @@ fn a_shard_whose_owner_restarts_and_never_serves_moves_once_its_eighth_start_rea
         assert!(zone.moved.iter().all(|m| m.owner_unhealthy), "window {h}");
     }
 }
+
+const FELL: u64 = 69 * SECOND;
+const _: () = assert!(
+    FELL - SECOND > RESTART_GRACE_US && FELL - SECOND - 8 * SECOND - TURN <= RESTART_GRACE_US
+);
 
 fn refused(count: usize, until: u64) -> [(u32, u64, u64, Process); 3] {
     let process = |n| match n < count {
@@ -450,24 +486,45 @@ fn refused(count: usize, until: u64) -> [(u32, u64, u64, Process); 3] {
 
 #[test]
 fn no_shard_moves_from_three_owners_that_serve_again_behind_a_store_outage() {
-    let outage = 120 * SECOND;
-    let (fell, serves) = (104 * SECOND, 125 * SECOND);
-    for h in [SECOND, 2 * SECOND, 3 * SECOND] {
-        for b in graced(h) {
-            let grace = b.arbiter.holder_grace;
-            let name = format!("window {h}, holder grace {grace}");
-            let zone = Zone::out(b, outage, &refused(3, outage)).run();
-            assert!(zone.moved.is_empty(), "{name}: {:?}", zone.moved);
-            for owner in 0..3 {
-                assert_eq!(
-                    zone.turned[owner],
-                    [fell, serves],
-                    "{name}: host {}",
-                    owner + 1
-                );
+    for (outage, serves) in [(120 * SECOND, 125 * SECOND), (300 * SECOND, 312 * SECOND)] {
+        for h in [SECOND, 2 * SECOND, 3 * SECOND] {
+            for b in graced(h) {
+                let grace = b.arbiter.holder_grace;
+                let name = format!("outage {outage}, window {h}, holder grace {grace}");
+                let zone = Zone::out(b, outage, &refused(3, outage)).run();
+                assert!(zone.moved.is_empty(), "{name}: {:?}", zone.moved);
+                for owner in 0..3 {
+                    assert_eq!(
+                        zone.turned[owner],
+                        [FELL, serves],
+                        "{name}: host {}",
+                        owner + 1
+                    );
+                }
+                assert!(zone.turned[3..].iter().all(Vec::is_empty), "{name}");
             }
-            assert!(zone.turned[3..].iter().all(Vec::is_empty), "{name}");
         }
+    }
+}
+
+#[test]
+fn a_store_away_for_five_minutes_moves_each_shard_of_two_restarting_owners_once() {
+    let outage = 300 * SECOND;
+    for h in [SECOND, 2 * SECOND, 3 * SECOND] {
+        let zone = Zone::out(bounds(h, h / 2), outage, &refused(2, outage)).run();
+        let mut shards: Vec<u32> = zone.moved.iter().map(|m| m.shard).collect();
+        shards.sort_unstable();
+        assert_eq!(shards, [1, 2], "window {h}: {:?}", zone.moved);
+        for m in &zone.moved {
+            assert!(
+                m.owner_unhealthy && (outage..=outage + 13 * TURN).contains(&m.at),
+                "window {h}: {m:?}"
+            );
+        }
+        for owner in 0..2 {
+            assert_eq!(zone.turned[owner].first(), Some(&FELL), "window {h}");
+        }
+        assert!(zone.turned[2..].iter().all(Vec::is_empty), "window {h}");
     }
 }
 
@@ -496,12 +553,7 @@ fn an_unhealthy_heartbeat_that_arrives_in_the_publishing_turn_confirms_as_its_ow
     let zone = Zone::out(bounds(SECOND, SECOND / 2), outage, &refused(3, outage)).run();
     let serves = 133 * SECOND + TURN;
     for owner in 0..3 {
-        assert_eq!(
-            zone.turned[owner],
-            [104 * SECOND, serves],
-            "host {}",
-            owner + 1
-        );
+        assert_eq!(zone.turned[owner], [FELL, serves], "host {}", owner + 1);
     }
     let served = |shard| Move {
         shard,
@@ -524,16 +576,16 @@ fn a_nomination_behind_a_rise_passes_at_the_end_of_its_wait_as_its_owner_serves(
         at,
         owner_unhealthy,
     };
-    let zone = run(145 * SECOND + TURN);
-    let serves = 150 * SECOND + TURN;
-    assert_eq!(zone.turned[0], [104 * SECOND, serves]);
+    let zone = run(137 * SECOND);
+    let serves = 142 * SECOND;
+    assert_eq!(zone.turned[0], [FELL, serves]);
     assert_eq!(
         zone.moved,
-        [taken(153 * SECOND, false)],
-        "an outage of 145.5 s: the owner's bit reads true from 150.5 s"
+        [taken(144 * SECOND, false)],
+        "an outage of 137 s: the owner's bit reads true from 142 s"
     );
     let zone = run(145 * SECOND);
-    assert_eq!(zone.turned[0], [104 * SECOND, 145 * SECOND + TURN]);
+    assert_eq!(zone.turned[0], [FELL, 145 * SECOND + TURN]);
     assert_eq!(
         zone.moved,
         [taken(145 * SECOND, true)],
@@ -545,22 +597,104 @@ fn a_nomination_behind_a_rise_passes_at_the_end_of_its_wait_as_its_owner_serves(
 fn every_shard_that_moves_behind_a_store_outage_leaves_an_owner_that_reads_unhealthy() {
     for h in [SECOND, 2 * SECOND, 3 * SECOND] {
         for count in 1..=3 {
-            for seconds in [104, 105, 110, 120, 150, 180] {
+            for seconds in [104, 105, 110, 120, 150, 180, 300] {
                 let outage = seconds * SECOND;
                 let zone = Zone::out(bounds(h, h / 2), outage, &refused(count, outage)).run();
-                assert!(
-                    zone.moved.iter().all(|m| m.owner_unhealthy),
-                    "window {h}, {count} owners, {seconds} s: {:?}",
-                    zone.moved
-                );
+                for m in &zone.moved {
+                    let turned = &zone.turned[m.shard as usize - 1];
+                    let behind = turned.get(1).map(|&served| m.at.saturating_sub(served));
+                    assert!(
+                        m.owner_unhealthy || behind.is_some_and(|behind| behind < h),
+                        "window {h}, {count} owners, {seconds} s: {m:?} behind {turned:?}"
+                    );
+                }
             }
         }
-        let outage = 120 * SECOND;
+        let outage = 150 * SECOND;
         let zone = Zone::out(bounds(h, h / 2), outage, &refused(1, outage)).run();
         let moved = zone.moved(1);
         assert!(
-            moved.is_some_and(|at| (outage..=outage + h).contains(&at)),
+            moved.is_some_and(|at| (outage..=outage + 2 * h).contains(&at)),
             "window {h}: the one restarting owner's shard moved at {moved:?}"
+        );
+        assert!(zone.moved.iter().all(|m| m.owner_unhealthy), "window {h}");
+    }
+}
+
+struct Order {
+    name: &'static str,
+    standbys: [u64; 3],
+    held_from: [u64; 3],
+    away: &'static [(u64, u64)],
+    unread: Option<(usize, u64, u64)>,
+    started: Option<(u64, u64)>,
+    moves_from: [u64; 3],
+}
+
+#[test]
+fn three_owners_that_hold_apart_each_lose_their_shard_on_their_host_s_own_word() {
+    const OUT: (u64, u64) = (5 * SECOND, 100 * SECOND);
+    let h = SECOND;
+    let orders = [
+        Order {
+            name: "between two store outages",
+            standbys: [4, 4, 5],
+            held_from: [102, 108, 114],
+            away: &[OUT, (118 * SECOND, 300 * SECOND)],
+            unread: None,
+            started: None,
+            moves_from: [102, 108, 300],
+        },
+        Order {
+            name: "in two store outages one answered read apart",
+            standbys: [4, 4, 5],
+            held_from: [40, 50, 110],
+            away: &[OUT, (OUT.1 + TURN, 130 * SECOND)],
+            unread: None,
+            started: None,
+            moves_from: [100, 100, 130],
+        },
+        Order {
+            name: "while their standby's own reads fail",
+            standbys: [4, 4, 4],
+            held_from: [40, 60, 80],
+            away: &[],
+            unread: Some((3, OUT.0, OUT.1)),
+            started: None,
+            moves_from: [40, 60, 80],
+        },
+        Order {
+            name: "beside a start of their standby's agent",
+            standbys: [4, 4, 4],
+            held_from: [110, 125, 140],
+            away: &[OUT],
+            unread: None,
+            started: Some((4, 127 * SECOND)),
+            moves_from: [110, 130, 140],
+        },
+    ];
+    for order in orders {
+        let process = |n: usize| Process::HeldFrom(order.held_from[n] * SECOND);
+        let shard = |n: usize| (n as u32 + 1, n as u64 + 1, order.standbys[n], process(n));
+        let shards: Vec<_> = (0..3).map(shard).collect();
+        let mut zone = Zone::out(bounds(h, h / 2), 0, &shards);
+        (zone.away, zone.unread, zone.started) = (order.away, order.unread, order.started);
+        let zone = zone.run();
+        for (shard, from) in (1..).zip(order.moves_from) {
+            let at = zone.moved(shard);
+            let within = |at: u64| (from * SECOND..=from * SECOND + 6 * h).contains(&at);
+            assert!(
+                at.is_some_and(within),
+                "{}: shard {shard} moved at {at:?}",
+                order.name
+            );
+        }
+        assert_eq!(zone.moved.len(), 3, "{}: {:?}", order.name, zone.moved);
+        assert!(
+            zone.moved.iter().all(|m| m.owner_unhealthy),
+            "{}: {:?}",
+            order.name,
+            zone.moved
         );
     }
 }

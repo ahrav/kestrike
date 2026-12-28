@@ -197,6 +197,9 @@ pub(crate) struct Domain {
     pub retired_units: u64,
     pub apart_units: u64,
     pub swept: bool,
+    /// Objects bound since the Headroom stage last read the volume as
+    /// meeting its watermarks.
+    pub bound_since: u32,
 }
 
 impl Domain {
@@ -212,6 +215,7 @@ impl Domain {
         retired_units: 0,
         apart_units: 0,
         swept: false,
+        bound_since: 0,
     };
 }
 

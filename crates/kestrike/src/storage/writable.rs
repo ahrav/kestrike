@@ -1169,7 +1169,12 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     if end >= layout.record_len() {
         buffer.bytes_mut()[(layout.record_len() - start) as usize..(end - start) as usize].fill(0);
     }
-    if let Err((buffer, refusal)) = volume.write_at(set, buffer, (start / unit) as u32) {
+    let submitted = if layout.payload_len() == 0 {
+        volume.write_empty_record(set, buffer)
+    } else {
+        volume.write_at(set, buffer, (start / unit) as u32)
+    };
+    if let Err((buffer, refusal)) = submitted {
         return Err((buffer, ReceiveError::of_submit(refusal, volume.is_lost())));
     }
     reservation.mark_written();
@@ -1486,7 +1491,7 @@ fn revalidate<P: Platform>(
 ) -> Result<(), FillReserveError> {
     let shard = record.shard;
     let index = storage.index().ok_or(FillReserveError::Superseded)?;
-    let (_, root) = storage.live().ok_or(FillReserveError::TornDown)?;
+    let (live, root) = storage.live().ok_or(FillReserveError::TornDown)?;
     let route = index
         .hasher
         .reroute_prefetching(record.fingerprint, &index.geometry, budget, Prefetch::NONE)
@@ -1530,6 +1535,9 @@ fn revalidate<P: Platform>(
     match outcome {
         Err(FillReserveError::Corrupt) => guard.poison(),
         _ => guard.release(),
+    }
+    if matches!(outcome, Err(FillReserveError::IndexFull)) {
+        live.ask_sweep();
     }
     outcome
 }
