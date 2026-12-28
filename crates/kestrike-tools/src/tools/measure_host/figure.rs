@@ -178,23 +178,25 @@ impl Shared {
         }
     }
 
+    fn ordered(&mut self) {
+        self.ended.sort_unstable();
+    }
+
     pub(super) fn settled(&self) -> Option<Settled> {
         let (begin, end) = self.window();
         let mut bytes = self.settled_bytes.clone();
         let begin_us = match self.burst {
             Burst::Seconds(seconds) => begin.checked_add(seconds * MICROS)?,
             Burst::Bytes(burst) => {
-                let mut ended = self.ended.clone();
-                ended.sort_unstable();
                 let mut left_out = 0;
-                let last = ended.iter().position(|(_, _, bytes)| {
+                let last = self.ended.iter().position(|(_, _, bytes)| {
                     left_out += u128::from(*bytes);
                     left_out >= u128::from(burst)
                 })?;
-                for (_, owner, own) in &ended[last + 1..] {
+                for (_, owner, own) in &self.ended[last + 1..] {
                     bytes[*owner] += u128::from(*own);
                 }
-                ended[last].0
+                self.ended[last].0
             }
         };
         let us = end.checked_sub(begin_us)?;
@@ -348,6 +350,7 @@ impl Figures {
                 shared.bytes.push(bytes);
             }
         }
+        phases.iter_mut().for_each(Shared::ordered);
         let mut shared = phases.iter();
         shared.try_for_each(|shared| shared.admitted(asked))?;
         let p99 = &QUANTILES[2..];
