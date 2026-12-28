@@ -996,7 +996,7 @@ fn an_edged_hold_writes_its_edges_only_while_it_is_its_buffer_s_one_device_refer
     drop(front);
     let mut plain = tail.hold().unwrap();
     assert!(
-        !plain.fronts(0) && !plain.put_front(&[]) && !plain.pad_back(),
+        !plain.fronts(0) && !plain.fronts(u32::MAX) && !plain.put_front(&[]) && !plain.pad_back(),
         "a hold without the access"
     );
     drop(plain);

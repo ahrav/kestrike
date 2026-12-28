@@ -1328,10 +1328,10 @@ impl NicHold<'_> {
     #[inline]
     pub(crate) fn fronts(&self, front: u32) -> bool {
         let unit = IO_UNIT as u32;
-        self.front == front
+        self.writes_edges()
+            && self.front == front
             && (self.offset - front).is_multiple_of(unit)
             && (self.offset + self.len).is_multiple_of(unit)
-            && self.writes_edges()
     }
 
     /// Whether [`pad_back`](Self::pad_back) would pad the range: it begins at an [`IO_UNIT`] boundary, its end rounded up to one lies inside the buffer, and the hold has write access to its edges and is its buffer's sole device reference.
