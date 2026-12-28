@@ -68,7 +68,8 @@
 //!   cap, so no plan a layout fits refuses a load for either count. An equal layout does not show that a warm
 //!   load installs: the text of [`Plan::vet`] names the limits it leaves to the load.
 //!
-//! The recovery's I/O share is the whole host's, for a host of one owner. The storage is sized for a base page of
+//! The host's recovery I/O share is the kind's pass share times `owners`, capped at `u64::MAX`. The storage is
+//! sized for a base page of
 //! 4 KiB, and on a host of another page size the storage's initialization refuses. The plan rounds its metadata
 //! prefix up to four units of 4 KiB, the root's largest unit, so the prefix is a whole number of blocks for an
 //! atomic persistence unit of 4, 8 or 16 KiB, and for sealed metadata, whose blocks are 4 KiB. An atomic unit
@@ -551,6 +552,7 @@ fn recovery(
     slots: usize,
     payload: usize,
     (buffer_bytes, share): (u32, u64),
+    owners: u8,
 ) -> Result<RecoveryLimits, String> {
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
         .and_then(|words| words.checked_mul(8));
@@ -569,9 +571,9 @@ fn recovery(
         output_bytes,
         adopt: jobs,
         io: HostShare {
-            bytes: share,
+            bytes: share.saturating_mul(u64::from(owners)),
             interval: 1_000_000,
-            owners: 1,
+            owners: u32::from(owners),
         },
     })
 }
@@ -1123,8 +1125,14 @@ impl Plan {
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,
-            recovery: self::recovery(recovery, slots, payload, (shape.buffer_bytes, pass.0))
-                .map_err(&sizing)?,
+            recovery: self::recovery(
+                recovery,
+                slots,
+                payload,
+                (shape.buffer_bytes, pass.0),
+                config.owners,
+            )
+            .map_err(&sizing)?,
         };
         let storage = StorageConfig {
             page_size: 4096,

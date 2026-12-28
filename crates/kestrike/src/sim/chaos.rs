@@ -275,7 +275,8 @@ const UNDER_GATE: &str = "under the pool gate no other thread writes the word, s
 
 #[cfg(test)]
 const NO_START: &str = "no profile enters the function: by the callers in the source, only \
-                        `OwnerBudgets::enter_within` calls it, and `OwnerBudgets::running` calls \
+                        `OwnerBudgets::enter_within` calls it, and `OwnerBudgets::running`, \
+                        `OwnerBudgets::admits` and `OwnerBudgets::grow` call \
                         `table` and `standing` as well; only `OwnerBudgets::enter`, the word \
                         `owners` of `kestrike-inspect` and \
                         the crate's tests call those; `run` of a lab build of the owner binary \

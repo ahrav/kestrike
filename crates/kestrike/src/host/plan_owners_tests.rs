@@ -6,7 +6,7 @@ use crate::failover::identity::Split;
 use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord};
 use crate::host::config::Config;
 use crate::host::recover_reach_tests::mapped;
-use crate::storage::{AttachShape, Slice};
+use crate::storage::{AttachShape, HostShare, Slice};
 
 const DRIVE: &str = "vol-0123456789abcde";
 const CAPACITY: u64 = 5_625_000_000_000;
@@ -180,4 +180,32 @@ fn a_plan_of_a_whole_device_refuses_several_owners_and_a_range_refuses_another_c
     };
     let refused = Plan::of_owner(&rated, cpus(), Some(&drive), 1).unwrap_err();
     assert_eq!(refused.keys, ["volume_iops", "volume_bytes_per_sec"]);
+}
+
+#[test]
+fn the_recovery_share_of_n_owners_is_n_times_the_kind_s_and_each_owner_s_part_is_the_kind_s() {
+    let share = |plan: &Plan| plan.storage.volume().recovery.io;
+    let of = |bytes: u64, owners: u32| HostShare {
+        bytes,
+        interval: 1_000_000,
+        owners,
+    };
+    let drive = entry(DeviceKind::Nvme, DRIVE);
+    let one = Plan::of_owner(&configured(), cpus(), Some(&drive), 0).expect("one owner plans");
+    assert_eq!(share(&one), of(200_000_000, 1));
+    let volume = entry(DeviceKind::Ebs, "vol-0a");
+    let shared = Plan::of_owner(&configured(), cpus(), Some(&volume), 0).expect("a volume plans");
+    assert_eq!(share(&shared), of(64 << 20, 1));
+    for owners in 2..=4u8 {
+        for index in 0..owners {
+            let plan = Plan::of_owner(&shared_by(owners), cpus(), Some(&drive), index);
+            let host = share(&plan.expect("a range plans"));
+            assert_eq!(
+                host,
+                of(u64::from(owners) * 200_000_000, u32::from(owners)),
+                "owner {index} of {owners}: one share divided holds 200,000,000 bytes for all its owners"
+            );
+            assert_eq!(host.part(0), Some(200_000_000), "owner {index} of {owners}");
+        }
+    }
 }
