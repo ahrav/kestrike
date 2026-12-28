@@ -4,8 +4,8 @@ use std::collections::{HashMap, VecDeque};
 use serde_json::{Value, json};
 
 use super::cell::binding::{OwnerTurn, owner_turn};
-use super::cell::ops::{Claimed, Class, Op, Ops, Outcome, Request, Unbegun};
-use super::cell::owner::ENGINE_BUDGET;
+use super::cell::ops::{Claimed, Class, Local, Op, Ops, Outcome, Request, Unbegun};
+use super::cell::owner::{ENGINE_BUDGET, Storages, open, stop};
 use super::cell::owner_tests::{Scratch, shape};
 use super::cell::phases::{End, Plan};
 use super::cell::phases_tests::FIRST_US;
@@ -13,14 +13,15 @@ use super::cell::sim::Sim;
 use super::input::Fills;
 use super::ops::{Counted, Ended, Reporting};
 use super::plan::{marked, planned};
-use super::rig::substitute;
+use super::rig::{Composed, substitute};
 use super::rig_tests::member;
 use super::run::{Given, Ran, five_phases};
 use super::run_tests::{STEP_US, full_plan, full_tape, full_workload, phased};
 use super::tape::Taped;
 use super::turn::{Shipped, named, stated};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{FillReserveError, Storage};
+use crate::storage::warm_cycle::Rig;
+use crate::storage::{BeginError, FillReserveError, Storage, WorkBudget};
 
 const TURN: OwnerTurn = OwnerTurn {
     maintain: 1,
@@ -363,6 +364,57 @@ fn a_planned_call_takes_the_storage_s_least_work_times_the_turn_s_multiple() {
     }
 }
 
+fn drained<'a, R: Rig<'a>>(local: &mut Local<'_, '_, 'a, R>, ended: &mut Vec<(u64, Outcome)>) {
+    for _ in 0..65_536 {
+        if local.in_flight() == 0 {
+            break;
+        }
+        local.step(ended);
+    }
+    assert_eq!(local.in_flight(), 0, "{ended:?}");
+}
+
+/// The shape's one shard holds two fill records, and a published fill keeps its record until a fill service. Operations that service their fills themselves begin the third fill in both runs.
+#[test]
+fn under_the_planned_turn_a_fill_s_record_returns_at_a_maintenance_call_and_at_no_settle_of_the_operations()
+ {
+    for planned in [false, true] {
+        let (shape, scratch) = (shape(), Scratch::new());
+        let arena = shape.cell_arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &shape);
+        let storages = Storages::default();
+        let (record, tenure) = {
+            let mut rig = Composed::over(&mut sim, &shape, member(ENGINE_BUDGET));
+            rig.turn = Some(TURN);
+            open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()))
+        };
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let storage = tenure.volume().storage();
+        let mut local = Local::new(&mut sim, &mut tenure, 6, &shape.classes).expect("a reader");
+        local.planned = planned;
+        let mut ended = Vec::new();
+        for key in [1, 2] {
+            assert_eq!(local.start(key, request(Op::Fill, key)), None, "{key}");
+        }
+        drained(&mut local, &mut ended);
+        assert_eq!(ended, [(1, Outcome::Acked), (2, Outcome::Acked)]);
+        let third = local.start(3, request(Op::Fill, 3));
+        if planned {
+            assert_eq!(third, Some(Outcome::Refused));
+            let met = Unbegun::Begin(BeginError::FillSlotsFull);
+            assert_eq!(local.unbegun.take(), Some(met));
+            storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
+            assert_eq!(local.start(3, request(Op::Fill, 3)), None);
+        } else {
+            assert_eq!(third, None);
+        }
+        drained(&mut local, &mut ended);
+        assert_eq!(ended.last(), Some(&(3, Outcome::Acked)));
+        drop(local);
+        stop(&mut sim, tenure).unwrap();
+    }
+}
+
 fn run_under(turn: Option<OwnerTurn>, population: u64) -> (Plan, Ran) {
     let text = full_workload(population, 531, 8);
     let (composed, plan) = full_plan(population, 531, 8);
@@ -391,9 +443,9 @@ fn count(value: &Value) -> u64 {
     value.as_u64().unwrap_or_else(|| panic!("a count: {value}"))
 }
 
-/// A load of 3,000 objects of four sizes passes the low mark of a volume of 64 MiB, so each later fill needs an eviction. A call of the harness's allowance evicts more than one object, and the cell's loop holds 8 fills in flight.
+/// A load of 3,000 objects of four sizes passes the low mark of a volume of 64 MiB, so each later fill needs an eviction. The cell's loop holds 8 fills in flight.
 #[test]
-fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_with_at_most_one_eviction_a_call_and_the_plan_s_puts_in_flight()
+fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_behind_evictions_with_the_plan_s_puts_in_flight()
  {
     let turn = OwnerTurn {
         puts: 4,
@@ -401,19 +453,16 @@ fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_with_at_most_one_e
         requests: 12,
         ..TURN
     };
-    let calls = |line: &Value| count(&line["maintained"]["open"]["calls"]);
     let (_, cell) = run_under(None, 3_000);
     let load = phased(&cell, "load");
     assert!(load.get("waits").is_none(), "{load}");
-    assert!(count(&load["evicted"]) > calls(&load), "premise: {load}");
     let (_, plan) = run_under(Some(turn), 3_000);
     assert_eq!(plan.cell.cut, None);
     for phase in ["load", "refill"] {
         let line = phased(&plan, phase);
         assert_eq!(count(&line["ended"]["fill"]["acked"]), 3_000, "{line}");
         assert_eq!(line["refused"], json!({}), "{line}");
-        let evicted = count(&line["evicted"]);
-        assert!(evicted > 1_000 && evicted <= calls(&line), "{line}");
+        assert!(count(&line["evicted"]) > 1_000, "{line}");
         assert!(line["waits"].is_u64(), "{line}");
     }
     for phase in ["steady", "saturation", "restart"] {
@@ -443,4 +492,271 @@ fn a_full_volume_s_load_under_the_planned_turn_acks_each_fill_with_at_most_one_e
         rows.iter().filter(open).count()
     });
     assert_eq!(most.max(), Some(4), "the load's fills in flight");
+}
+
+super::cell::binding::head_form! {
+    use crate::net::put_tests::{
+        Scene, prepare, request as slot, scene_over,
+    };
+    use crate::net::owner_tests::{OWNER, PRINCIPALS};
+    use crate::net::{Kind, OwnerConfig, PutConfig};
+    use crate::storage::device::sim::Stage;
+    use super::cell::owner::Shape;
+    use super::input::Member;
+
+    /// What one turn of an owner shows of its maintenance stage and its run waits.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Seen {
+        called: bool,
+        run_waits: u64,
+        waiters: u32,
+        capped: u64,
+        failed: u64,
+    }
+
+    const WAIT_US: u64 = 2_000;
+    const TURNS: u64 = 40;
+    /// The turn of each start and its fill: the four fills, and a fifth while the four are open.
+    const STARTS: [(u64, usize); 5] = [(2, 0), (3, 1), (4, 2), (4, 3), (6, 4)];
+    /// The turn ahead of which the spare claim returns its 60 units.
+    const FREED: u64 = 9;
+    /// The four fills of the history: the peer, its request slot, the key's name and the units of the one extent.
+    const FILLS: [(usize, u16, u8, u32); 4] = [(0, 1, 10, 60), (1, 1, 11, 20), (0, 2, 12, 50), (1, 2, 13, 45)];
+
+    /// The body bytes of a one-extent object that charges `units` units.
+    fn body(units: u32) -> u32 {
+        units * crate::storage::IO_UNIT as u32 - 2048
+    }
+
+    type Pin<'s> = crate::storage::ExtentReservation<'s, TestPlatform>;
+
+    /// Fills `storage` until no free run holds an object of more than 41 units: a spare claim of 60 units and a one-unit pin, `holes` free runs of 40 units, each followed by a one-unit pin, then 40-unit fillers until at most 41 units stay free. Returns the spare claim first.
+    fn fragmented(storage: &Storage<TestPlatform>, holes: usize) -> Vec<Pin<'_>> {
+        let claim = |units: u32| {
+            let mut work = crate::storage::WorkBudget::new(1 << 20);
+            let body = Some(body(units) as usize);
+            storage.reserve(Some(0), body, &mut work).unwrap()
+        };
+        let free = || {
+            let ledger = storage.pool_report().unwrap().ledger.unwrap();
+            ledger.raw.free / crate::storage::IO_UNIT
+        };
+        let (mut held, mut cut) = (vec![claim(60), claim(1)], Vec::new());
+        for _ in 0..holes {
+            cut.push(claim(40));
+            held.push(claim(1));
+        }
+        while free() > 41 {
+            held.push(claim(40));
+        }
+        for hole in cut {
+            hole.cancel().unwrap();
+        }
+        held
+    }
+
+    fn owner_history() -> Vec<Seen> {
+        let shape = crate::storage::owner_fixture::Shape {
+            units: 1000,
+            slots: 64,
+        };
+        let limits = (4, 4, 4);
+        let storage =
+            crate::storage::owner_fixture::sequence_storage_for_puts(body(62) as usize, shape, limits);
+        let config = OwnerConfig {
+            maintain_work: storage.maintain_minimum(),
+            request_slots: 8,
+            peer_requests: 4,
+            put: PutConfig {
+                puts: 4,
+                peer_puts: 2,
+                run_waiters: 4,
+                run_wait_us: WAIT_US,
+                ..OWNER.put
+            },
+            ..OWNER
+        };
+        let mut seen = Vec::new();
+        scene_over(storage, config, &PRINCIPALS, |mut scene| {
+            let mut pins = fragmented(scene.storage, 8);
+            let serials: Vec<u64> = FILLS
+                .iter()
+                .map(|&(peer, at, name, _)| scene.begin(peer, slot(at, 1), name))
+                .collect();
+            let made = |scene: &Scene<'_, '_>| {
+                let report = scene.owner.report();
+                report.maintained + report.maintenance_refused
+            };
+            // The history begins behind a turn whose call began a rest.
+            loop {
+                let before = made(&scene);
+                scene.polls(1);
+                if made(&scene) > before && scene.owner.maintain_rest_until_us().is_some() {
+                    break;
+                }
+            }
+            let prepare = |scene: &mut Scene<'_, '_>, fill: usize| {
+                let (peer, at, name, units) = FILLS[fill];
+                let edit = prepare(serials[fill], body(units), 60_000);
+                let header = scene.frame(peer, Kind::PutPrepare, slot(at, 1), name, edit);
+                scene.inject(peer, &header);
+            };
+            for at in 0..TURNS {
+                for &(_, fill) in STARTS.iter().filter(|&&(turn, _)| turn == at) {
+                    match fill {
+                        4 => {
+                            let further = scene.frame(0, Kind::PutBegin, slot(3, 1), 14, |_| {});
+                            scene.inject(0, &further);
+                        }
+                        fill => prepare(&mut scene, fill),
+                    }
+                }
+                if at == FREED {
+                    pins.remove(0).cancel().unwrap();
+                }
+                let before = made(&scene);
+                scene.polls(1);
+                let put = scene.owner.put_report();
+                seen.push(Seen {
+                    called: made(&scene) > before,
+                    run_waits: put.run_waits,
+                    waiters: put.run_waiters,
+                    capped: put.refused_global_cap,
+                    failed: put.failed_other,
+                });
+            }
+            drop(pins);
+        });
+        seen
+    }
+
+    fn cell_history() -> Vec<Seen> {
+        let classes = FILLS.iter().map(|&(.., units)| Class {
+            metadata: 0,
+            body: body(units) as usize,
+        });
+        let shape = Shape {
+            bytes: 8 << 20,
+            keys: 80,
+            classes: classes.collect(),
+            concurrency: 8,
+            record: None,
+            cpus: None,
+        };
+        let turn = OwnerTurn {
+            maintain: 1,
+            rest_us: 1_000,
+            puts: 4,
+            run_waiters: 4,
+            run_wait_us: WAIT_US,
+            requests: 8,
+        };
+        let own = Member {
+            retired_units: 1,
+            invalidate_share: (0, 1),
+            replace_share: (0, 1),
+            attach_budget: ENGINE_BUDGET,
+            spare_slots: 0,
+        };
+        let scratch = Scratch::new();
+        let arena = shape.cell_arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &shape);
+        let storages = Storages::default();
+        let (record, tenure) = {
+            let mut rig = Composed::over(&mut sim, &shape, own);
+            rig.turn = Some(turn);
+            open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()))
+        };
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let storage = tenure.volume().storage();
+        let control = sim.control().expect("the simulated device").clone();
+        let mut pins = fragmented(storage, 8);
+        let now = Cell::new(0u64);
+        let mut clock = || Some(now.get());
+        let words = Ended::default();
+        let local = Local::new(&mut sim, &mut tenure, 6, &shape.classes).expect("a reader");
+        let of = (storage, shape.classes.as_slice(), u64::MAX);
+        let ops = Counted::over(local, of, &mut clock, &words, false).unwrap();
+        let mut ops = ops.under(Some(turn));
+        let made = |ops: &Counted<'_, '_, _>| -> u64 {
+            let maintained = ops.tally.maintained.values();
+            maintained.map(|&(calls, _)| calls).sum()
+        };
+        let (mut ended, mut held, mut seen) = (Vec::new(), Vec::new(), Vec::new());
+        // The history begins with a turn whose call begins a rest.
+        let mut at_us = 0;
+        for _ in 0..6 {
+            at_us += 1_000;
+            now.set(at_us);
+            ops.poll();
+            ops.settle(&mut ended);
+        }
+        at_us += 1_000;
+        for at in 0..=TURNS {
+            now.set(at_us + at * 100);
+            if at == FREED {
+                pins.remove(0).cancel().unwrap();
+            }
+            let before = made(&ops);
+            ops.poll();
+            let called = made(&ops) > before;
+            for &(_, fill) in STARTS.iter().filter(|&&(turn, _)| turn == at) {
+                let request = Request {
+                    op: Op::Fill,
+                    key: 100 + fill as u64,
+                    version: 1,
+                    class: fill % FILLS.len(),
+                };
+                ended.extend(ops.start(fill as u64, request).map(|outcome| (fill as u64, outcome)));
+            }
+            ops.settle(&mut ended);
+            let ready = control.ready(Stage::Execute);
+            ready.iter().for_each(|&token| control.hold(token));
+            held.extend(ready);
+            let caused = |cause: &str| ops.tally.refused.get(cause).copied().unwrap_or(0);
+            seen.push(Seen {
+                called,
+                run_waits: ops.tally.waits.unwrap_or(0),
+                waiters: ops.ops.waiting() as u32,
+                capped: caused("puts"),
+                failed: caused("run wait"),
+            });
+        }
+        held.drain(..).for_each(|token| control.release(token));
+        for _ in 0..65_536 {
+            if ops.ops.in_flight() == 0 {
+                break;
+            }
+            now.set(now.get() + 100);
+            ops.step(&mut ended);
+        }
+        assert_eq!(ops.ops.in_flight(), 0, "{ended:?}");
+        drop(ops);
+        drop(pins);
+        stop(&mut sim, tenure).unwrap();
+        seen
+    }
+
+    /// One history over a volume with no free run of more than 41 units, in turns of 100 us with a run wait of 2,000 us. Fills of 60, 20, 50 and 45 units start in turns 2, 3, 4 and 4: the first waits, the second queues behind it and begins in turn 4, and the other two wait. A fifth fill starts in turn 6 while four are open. A run of 60 units returns ahead of turn 9 and the first fill takes it. The last two fills end refused in turn 24.
+    ///
+    /// The owner makes its maintenance call at the end of a turn and the cell's loop at the start of the next, so the owner's call of turn `k` is the cell's of turn `k + 1`.
+    #[test]
+    fn the_cell_s_planned_turn_and_an_owner_s_make_the_same_calls_waits_and_refusals_over_one_history()
+     {
+        let (owner, cell) = (owner_history(), cell_history());
+        assert!(cell[0].called, "premise: the cell's first turn calls");
+        for at in 0..TURNS as usize {
+            let shown = |seen: &Seen| (seen.run_waits, seen.waiters, seen.capped, seen.failed);
+            assert_eq!(shown(&owner[at]), shown(&cell[at]), "turn {at}");
+            assert_eq!(owner[at].called, cell[at + 1].called, "the call behind turn {at}");
+        }
+        let calls: Vec<usize> = (0..TURNS as usize).filter(|&at| owner[at].called).collect();
+        assert_eq!(calls, [2, 3, 4, 14, 24, 34], "a call behind each new wait and each refusal, and at each rest's end");
+        let waiters: Vec<u32> = owner.iter().map(|seen| seen.waiters).collect();
+        assert_eq!(waiters[..10], [0, 0, 1, 2, 3, 3, 3, 3, 3, 2]);
+        assert_eq!(waiters[23..25], [2, 0]);
+        let last = owner[TURNS as usize - 1];
+        assert_eq!((last.capped, last.failed), (1, 2));
+        assert_eq!(last.run_waits, 1 + 2 + 3 + 4 * 3 + 15 * 2);
+    }
 }

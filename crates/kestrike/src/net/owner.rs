@@ -5742,7 +5742,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// When maintenance rests until, or `None` while it has more work.
     #[cfg(test)]
-    pub(super) fn maintain_rest_until_us(&self) -> Option<u64> {
+    pub(crate) fn maintain_rest_until_us(&self) -> Option<u64> {
         self.maintain_rest_until_us
     }
 

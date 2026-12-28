@@ -897,6 +897,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> usize {
+        self.claims.len()
+    }
+
     /// `unclaim` drops the claim kept under `id` with its attempt.
     #[cfg(test)]
     pub(crate) fn unclaim(&mut self, id: u64) {
