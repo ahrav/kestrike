@@ -72,7 +72,11 @@ fn noted(kernel: &FakeKernel) -> (Vec<String>, usize, bool) {
 /// the first assertion fails where the release replays the record, since
 /// the fake kernel then holds `ip route replace 10.9.0.0/16 proto 4 scope
 /// 253 dev if6` among its command lines. The record stays byte for byte,
-/// and no group file is opened: the check answers ahead of the guards.
+/// and no group file is opened: the check answers ahead of the guards. The
+/// fake kernel notes a process when it is fed, so the count of its starts
+/// is held beside it to its reading behind the setup bind: a release that
+/// started a listing ahead of the check and dropped it would feed it
+/// nothing.
 #[test]
 fn a_release_on_a_host_whose_names_bend_a_handed_word_runs_no_command_and_keeps_its_record() {
     for (files, refusal) in [NUMBERS, TABLE_0, TABLE_ALL] {
@@ -89,12 +93,14 @@ fn a_release_on_a_host_whose_names_bend_a_handed_word_runs_no_command_and_keeps_
         binder.kernel.runs.borrow_mut().clear();
         binder.kernel.processes.borrow_mut().clear();
         binder.kernel.writes.borrow_mut().clear();
+        let started = binder.kernel.starts.borrow().len();
         let answer = binder.release(&[]).map_err(|error| error.to_string());
         assert_eq!(
             noted(&binder.kernel),
             (Vec::new(), 0, true),
             "(the command lines, the ip processes, no driver write) of a release beside {files:?}"
         );
+        assert_eq!(binder.kernel.starts.borrow().len(), started, "{files:?}");
         assert!(binder.kernel.group_opens.borrow().is_empty(), "{files:?}");
         assert_eq!(answer, Err(refusal.to_owned()));
         assert_eq!(fs::read(&record).ok(), Some(written), "{files:?}");
