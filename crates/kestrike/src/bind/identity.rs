@@ -142,6 +142,12 @@ const _: () = {
                     || a.identity.pci.1 != b.identity.pci.1,
                 "two IDENTITIES rows hold one kind and PCI pair"
             );
+            assert!(
+                a.identity.pci.0 != b.identity.pci.0
+                    || a.identity.pci.1 != b.identity.pci.1
+                    || a.reach as u8 != b.reach as u8,
+                "two IDENTITIES rows of one PCI pair hold one reach"
+            );
             j += 1;
         }
         i += 1;

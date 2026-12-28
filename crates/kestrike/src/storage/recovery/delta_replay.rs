@@ -74,6 +74,9 @@ pub struct SuffixReport {
     pub damage: Vec<Hole>,
     /// The first hole of each suffix that ends its unflushed tail.
     pub tails: Vec<Hole>,
+    /// `behind` contains `(hole.lsn, count)` for each tail hole when at least one later block in the same suffix
+    /// passes its identity and crc checks; `count` is the number of such blocks.
+    pub behind: Vec<(u64, u64)>,
     /// The LSNs whose unit the device could not read, the region's end of each suffix recorded longer than it, and,
     /// when the replay refuses its limits, the first LSN it leaves unread.
     pub unread: Vec<u64>,
@@ -152,6 +155,8 @@ struct FirstHole {
     hole: Hole,
     damaged: bool,
     limited: bool,
+    kept: (usize, usize),
+    behind: u64,
 }
 
 /// `Checked` stores one inclusive LSN range for each suffix whose first hole takes its class from other blocks: the
@@ -537,6 +542,19 @@ pub fn replayed<'a>(
 #[cfg(test)]
 pub fn replay(
     reader: (Crc32c, Shard, u64),
+    bounds: (&Layout, &LoadLimits),
+    entries: Vec<CaptureEntry>,
+    cut: u64,
+    ancestry: &[Suffix],
+    read: impl FnMut(u64, &mut [u8; UNIT_LEN]) -> bool,
+) -> Result<SuffixLoad, LoadRefusal> {
+    replay_runs(1, reader, bounds, entries, cut, ancestry, read)
+}
+
+#[cfg(test)]
+pub fn replay_runs(
+    run: u64,
+    reader: (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     mut entries: Vec<CaptureEntry>,
     cut: u64,
@@ -549,7 +567,7 @@ pub fn replay(
     });
     let unfit: Vec<Identity> = unfit.map(|entry| identity_of(&entry)).collect();
     let (entries, levels, mut report, _) = records(
-        BlockWrite::Atomic,
+        (BlockWrite::Atomic, run),
         reader,
         (layout, limits),
         entries,
@@ -570,7 +588,7 @@ pub fn replay(
 ///
 /// `Limits` when `limits` are invalid.
 pub fn patch(
-    write: BlockWrite,
+    write: (BlockWrite, u64),
     reader: (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     cut: u64,
@@ -639,7 +657,7 @@ pub fn bytes(blocks: u64) -> Option<usize> {
 ///
 /// `Limits` when `limits` are invalid.
 fn records(
-    write: BlockWrite,
+    (write, run): (BlockWrite, u64),
     (crc, shard, reader): (Crc32c, Shard, u64),
     (layout, limits): (&Layout, &LoadLimits),
     mut entries: Vec<CaptureEntry>,
@@ -667,6 +685,8 @@ fn records(
                     hole: Hole { lsn, cause },
                     damaged: false,
                     limited: false,
+                    kept: (load.excluded.len(), load.dropped.len()),
+                    behind: 0,
                 });
                 break;
             }
@@ -707,6 +727,11 @@ fn records(
             let missed = missed && !planted(Plant::HideUnread);
             load.unread.extend(missed.then_some(lsn));
             if let (Some(first), true) = (first.as_mut(), passed) {
+                first.behind = first.behind.saturating_add(1);
+            }
+            let apart = |first: FirstHole| lsn.saturating_sub(first.hole.lsn);
+            let classes = passed && first.is_some_and(|first| apart(first) >= run.max(1));
+            if let (Some(first), true) = (first.as_mut(), classes) {
                 if !first.damaged && first.hole.cause != BlockHole::Unread {
                     debug_assert!(
                         range.is_none(),
@@ -764,15 +789,17 @@ fn records(
                 if first.is_none() {
                     range = from.map(|from| (from, lsn));
                 }
-                first.get_or_insert(FirstHole {
-                    hole,
-                    damaged,
-                    limited,
-                });
                 #[cfg(test)]
                 if planted(Plant::PartialRecord) {
                     load.excluded.extend(assembler.open_removal());
                 }
+                first.get_or_insert(FirstHole {
+                    hole,
+                    damaged,
+                    limited,
+                    kept: (load.excluded.len(), load.dropped.len()),
+                    behind: 0,
+                });
                 // A record failure resets the assembler at the record; a later record of the block stays open.
                 if decoded.is_err() {
                     assembler.reset();
@@ -793,11 +820,20 @@ fn records(
                 hole,
                 damaged: true,
                 limited,
+                ..
             }) => {
                 load.damage.push(hole);
                 load.limited.extend(limited.then_some(hole.lsn));
             }
-            Some(FirstHole { hole, .. }) => load.tails.push(hole),
+            Some(FirstHole {
+                hole, kept, behind, ..
+            }) => {
+                load.tails.push(hole);
+                load.behind
+                    .extend((behind > 0).then_some((hole.lsn, behind)));
+                load.excluded.truncate(kept.0);
+                load.dropped.truncate(kept.1);
+            }
             None if assembler.open.is_some() => {
                 load.damage.push(Hole { lsn, cause });
                 range = began.map(|from| (from, lsn));

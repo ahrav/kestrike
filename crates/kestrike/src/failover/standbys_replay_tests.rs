@@ -725,6 +725,7 @@ impl Replay<'_> {
                         key: attachment_key(seq).ok_or("key")?,
                     },
                     attach: seq,
+                    limits: None,
                 });
             }
         }
