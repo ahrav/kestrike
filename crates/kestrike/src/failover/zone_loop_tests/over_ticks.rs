@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::failover::records::Host;
-use crate::failover::zone_loop::actuate::{Outcome, Verdict};
+use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::observe::{HostView, ObservationId};
@@ -14,7 +14,8 @@ use super::actuate::Cell;
 use super::observe::S;
 use super::survey::state_of;
 use super::takeover_fence::{
-    FRESH_US, advanced_end, fenced_cell, marked, nominated_tick, nomination, plans_end, requested,
+    FRESH_US, advanced_end, end_alarmed, fenced_cell, marked, nominated_tick, nomination,
+    plans_end, requested,
 };
 
 const MS: u64 = 1_000;
@@ -90,6 +91,8 @@ struct Fence {
     live: usize,
     surveys: usize,
     alarms: usize,
+    fences: usize,
+    fenced: Option<usize>,
     overdue: usize,
     rows: BTreeMap<String, usize>,
 }
@@ -129,6 +132,13 @@ fn fence_in(
         seen.live += usize::from(view.verdict == HostEvidence::Live);
         let alarmed = |outcome: &&Outcome| matches!(outcome.verdict, Verdict::Alarm(_));
         seen.alarms += outcomes.iter().filter(alarmed).count();
+        for outcome in outcomes.iter().filter(alarmed) {
+            let fence = Verdict::Alarm(Reason::Fence);
+            assert_eq!(outcome.verdict, fence, "survey {at}: {:?}", outcome.step);
+        }
+        let fence = end_alarmed(owner, Reason::Fence);
+        seen.fences += outcomes.iter().filter(|outcome| fence(outcome)).count();
+        note(&mut seen.fenced, at, outcomes.iter().any(&fence));
         let row = survey.status().shards[0];
         seen.overdue += usize::from(row.overdue);
         let label = format!("{:?}", state_of(survey.plan(), 1));
@@ -215,6 +225,8 @@ fn ticks_that_ran_over_fence_at_the_first_survey_up_to_the_age_bound_and_never_p
             // The standing nomination's wait alarms once it reaches the fence's bound of 900 s.
             let waited = (900 * S).div_ceil(spacing_us) as usize;
             assert_eq!((seen.alarms, seen.overdue), (90 - waited, 0), "{row}");
+            let fenced = (90 - waited, Some(waited + 1));
+            assert_eq!((seen.fences, seen.fenced), fenced, "{row}");
             assert_eq!(seen.rows, protected, "{row}");
         }
     }

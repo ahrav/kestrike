@@ -57,6 +57,7 @@ pub(crate) struct Stage<'w, D: crate::storage::Disk = Reserving> {
     pub(crate) rounds: Rounds<'w>,
     pub(crate) store: Shared,
     pub(crate) storage: &'w Storage<TestPlatform>,
+    pub(crate) arena: &'w BufferArena<TestPlatform>,
     pub(crate) media: Media,
     pub(crate) registry: Control,
     /// The volume clock repeats `TRUSTED` (or the caller's reading under `staged_reading_on`) until a test queues
@@ -182,6 +183,10 @@ impl Rounds<'_> {
     /// Replacing the faults toward the owner ends any drawn burst in that direction and keeps its resend window.
     pub(crate) fn fault_toward_owner(&self, faults: Faults) {
         self.net.borrow_mut().set_faults(OWNER_END, faults);
+    }
+
+    pub(crate) fn inject_toward_owner(&self, bytes: &[u8]) {
+        self.net.borrow_mut().inject(OWNER_END, bytes);
     }
 
     /// The carried ordinal the network gives its next datagram: a datagram sent after this call carries it or a
@@ -712,6 +717,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         rounds,
         store,
         storage: &storage,
+        arena: &arena,
         media,
         registry,
         clock: script,

@@ -683,8 +683,15 @@ fn each_mark_s_writer_is_held_by_its_own_ceiling_alone() {
     use crate::storage::store::Tracked;
     let [unmarked, fenced, judged] = one_mark_each();
     let key = Key::Replacement(unmarked.request.shard);
-    let writes =
-        || [&fenced, &judged].map(|next| (next.admits(&unmarked), next.creation(&key).map(drop)));
+    let store = crate::storage::store::sim::Shared::new();
+    let writes = || {
+        [&fenced, &judged].map(|next| {
+            (
+                next.admits(&unmarked),
+                next.creation(&key, &store).map(drop),
+            )
+        })
+    };
     let (open, held) = (
         (Ok(()), Ok(())),
         (Err(SuccessorRule::State), Err(CodecError::Version)),
@@ -1768,6 +1775,7 @@ fn the_stored_settle_origin_counts_a_detach_whose_binding_the_displaced_record_d
     let sent = Sent {
         at_us: returned,
         returned_us: Some(returned),
+        undated: false,
     };
     cell.zone.detached.insert((lost.active, dropped), sent);
     let counted = turn(&mut cell);
@@ -3384,9 +3392,23 @@ fn the_loss_fence_refuses_a_contradicted_row_that_its_listing_shows_and_passes_o
 /// leaves the parked flip to commit beside the listed instance.
 #[test]
 fn a_relisting_by_the_instance_that_a_displaced_host_states_bars_a_parked_flip() {
+    relisting_by_a_stated_instance(false);
+}
+
+#[test]
+fn a_relisting_by_the_instance_that_a_host_states_against_its_entry_s_binding_bars_a_parked_flip() {
+    relisting_by_a_stated_instance(true);
+}
+
+fn relisting_by_a_stated_instance(bound: bool) {
     let (mut cell, lost) = lost_zone();
     let third = unrecorded_hosts(&cell, lost.active)[0];
     unbound_ended(&cell, &lost, third);
+    let bound = bound.then(|| instance(third.get()));
+    plant_record(&cell, lost.active, |held| {
+        let ended = held.events.iter_mut().find(|entry| entry.host == third);
+        ended.unwrap().instance = bound;
+    });
     let stated = instance(99);
     cell.fixture.stated.insert(third.get(), stated);
     named(&mut cell);
@@ -3414,6 +3436,48 @@ fn a_relisting_by_the_instance_that_a_displaced_host_states_bars_a_parked_flip()
         cell.store().release(),
         [Written::NotCommitted(Refusal::Condition)],
         "the parked flip commits behind the stated instance's relisting"
+    );
+    assert!(!flipped(&cell, &lost));
+}
+
+#[test]
+fn a_relisting_that_a_displaced_host_first_states_beside_a_failed_records_read_bars_a_parked_flip()
+{
+    let (mut cell, lost) = lost_zone();
+    rebind(&cell, lost.owner, None);
+    named(&mut cell);
+    let mut kept = None;
+    for _ in 0..FLIP_TICKS {
+        kept = cell.zone.fence_kept(shard(1));
+        if kept.is_some() {
+            break;
+        }
+        turn(&mut cell);
+    }
+    let kept = kept.expect("the fence keeps a first listing");
+    while cell.now_us < kept + SETTLE_US {
+        turn(&mut cell);
+    }
+    park(&cell, Key::Shard(shard(1)));
+    let parked = turn(&mut cell);
+    assert_eq!(verdict(&parked), Some(Verdict::Wait(Reason::Unknown)));
+    assert_eq!(cell.store().0.borrow().parked().len(), 1);
+    let stated = instance(99);
+    cell.fixture.world.attach(lost.active, stated);
+    cell.fixture.stated.insert(lost.owner.get(), stated);
+    let spare = cell.shard(1).spare.unwrap();
+    cell.faults.borrow_mut().unread = Some(Key::Volume(spare.0));
+    let unread = turn(&mut cell);
+    assert_eq!(
+        verdict(&unread),
+        None,
+        "the plan holds no step for the shard"
+    );
+    assert_eq!(unread.detaches, []);
+    assert_eq!(
+        cell.store().release(),
+        [Written::NotCommitted(Refusal::Condition)],
+        "the parked flip commits beside the instance that the owner states"
     );
     assert!(!flipped(&cell, &lost));
 }

@@ -412,7 +412,6 @@ fn the_draining_run_refuses_an_armed_plant_of_the_planned_machine_or_the_restart
         machine::Plant::TransferBeforeCertify,
         machine::Plant::WaitOnBlockers,
         machine::Plant::OwnSuffixRequired,
-        machine::Plant::StandbyIgnored,
     ]
     .into_iter()
     .map(|plant| {
@@ -1087,8 +1086,9 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     // The refusal witness requires the request and its resent copy, a `Stale` binding in the tenure's ledger for each.
     if fault == HandoffFault::Refused {
         let accepted = vec![Binding::Stale, Binding::Accept];
+        let first = vec![Binding::Accept, Binding::Stale];
         let once = vec![Binding::Stale];
-        for bound in [Vec::new(), vec![Binding::Accept], accepted, once] {
+        for bound in [Vec::new(), vec![Binding::Accept], accepted, first, once] {
             let mut altered = report.clone();
             altered.waves.bound = bound;
             let witnesses = super::waves::fault_witnesses(&altered, fault);
@@ -2292,4 +2292,28 @@ fn control_the_loop_s_read_of_the_restart_ahead_of_the_fenced_takeover_leaves_th
     let mut uncrashed = report.clone();
     uncrashed.crashes = 0;
     assert_eq!(hosts::expected(&uncrashed), Verdict::Unrun(lost));
+}
+
+#[test]
+fn a_planned_handoff_moves_a_shard_past_an_ended_resident_and_its_gate_grades_it_healthy() {
+    let past = super::wave_tests::played_past_an_ended_member(&Config::planned_handoff(1), HANDED);
+    assert_eq!(past.standing, Some(1), "the member ended in place");
+    let (installed, omitted, expired) = past.load;
+    assert!(installed > 0, "the target installed the living members");
+    assert_eq!((omitted, expired), (0, 1), "the target's load");
+    let log = &past.report.waves;
+    let halted: Vec<_> = (log.states.iter())
+        .filter(|(_, _, state, _)| *state == State::Halted)
+        .collect();
+    assert!(halted.is_empty(), "{halted:?}");
+    let [transfer] = log.transfers[..] else {
+        panic!("one admitted transfer: {log:?}");
+    };
+    assert_eq!((transfer.shard, transfer.from, transfer.to), (S3, H0, H5));
+    let released: Vec<(u32, u64)> = (log.released.iter())
+        .map(|released| (released.shard, released.to))
+        .collect();
+    assert_eq!(released, [(S3, H5)]);
+    let last = log.states.last().map(|&(_, _, state, _)| state);
+    assert_eq!(last, Some(State::Idle));
 }

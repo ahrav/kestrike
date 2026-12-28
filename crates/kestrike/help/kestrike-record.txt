@@ -16,7 +16,8 @@ Standard input holds the bytes of the item's val, the record's encoding, at
 most 409600 bytes, the store's item limit. The command reads no store, no
 file and no credential. In bash, a strongly consistent read of the store,
 under the operator file's store-read profile, Region and table, gives the
-item's ver, val and wid from one reply, as in the commands below. Enter the
+table's name, in the reply's consumed capacity, and the item's pk, ver, val
+and wid from one reply, as in the commands below. Enter the
 commands whole, then type or paste the key, as shard#7, on one line where
 they wait. The commands read the key in their own subshell, into a name they
 unset there first, as a name reference and then as a variable, so no value,
@@ -37,16 +38,23 @@ listed and escalate it.
     probe=0; refusal=$(printf x | kestrike-record "$pk" 2>&1) || probe=$?
     expected="kestrike-record: the 1 bytes do not decode as the record of $pk"
     case $probe in
-      1) [ "$refusal" = "$expected: Length" ] || { echo 'no decoder'; exit 2; };;
-      0|2) echo 'key refused'; exit 2;; *) echo 'no decoder'; exit 2;;
+      1) [ "$refusal" = "$expected: Length" ] || probe='no decoder';;
+      0|2) probe='key refused';; *) probe='no decoder';;
     esac
+    [ "$probe" = 1 ] || { refusal=${refusal%%$'\n'*}
+      printf '%s\n' "$refusal" >&2; echo "$probe"; exit 2; }
     echo "pk: $pk"
     reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true command aws dynamodb \
         get-item --profile <profile> --region <region> --table-name <table> \
-        --consistent-read --key "{\"pk\":{\"S\":\"$pk\"}}" \
-        --query 'Item.[ver.N, val.B, wid.B]' --output text && echo .) ||
+        --consistent-read --return-consumed-capacity TOTAL --key "{\"pk\":{\"S\":\"$pk\"}}" \
+        --query '[ConsumedCapacity.TableName, Item.pk.S, Item.ver.N, Item.val.B, Item.wid.B]' \
+        --output text && echo .) ||
       { echo 'read failed'; exit 2; }
-    [ "$reply" != $'None\n.' ] || { echo "no item: $pk"; exit 2; }
+    [ "${reply%%$'\t'*}" = '<table>' ] || { echo 'item unreadable'; exit 2; }
+    reply=${reply#*$'\t'}
+    [ "$reply" != $'None\tNone\tNone\tNone\n.' ] || { echo "no item: $pk"; exit 2; }
+    [ "${reply%%$'\t'*}" = "$pk" ] || { echo 'item unreadable'; exit 2; }
+    reply=${reply#*$'\t'}
     row=$'^([1-9][0-9]{0,19})\t([A-Za-z0-9+/]+={0,2})'
     row+=$'\t[A-Za-z0-9+/]{21}[AQgw]==\n\\.$'
     [[ $reply =~ $row && ${BASH_REMATCH[2]} != None ]] ||
@@ -71,7 +79,14 @@ standard error names: enter the key again on one whole line, in a new shell
 for a read-only name. Status 2 is the command's status for a key it takes as
 no key of a store record, and the command ends with 2 as well where it
 cannot set up its process or read standard input, so behind that status the
-word can name a fault of the host and none of the key. One check that reads
+word can name a fault of the host and none of the key. Where the key check
+ran, the commands print on standard error, ahead of the word and ahead of
+`no decoder`, the first line that the check wrote. A line that quotes the
+key, as
+`kestrike-record: "shard#7 " is no key of a store record` does for a key
+with a space behind it, is the command's refusal of the key as the commands
+read it: correct the key. An empty line is a check that wrote nothing, as a
+process whose setup fails does. One check that reads
 no store tells the two apart: `printf x | kestrike-record 'shard#1'` gives
 the command one byte under a key it takes. Where that ends with status 1 and
 the line `kestrike-record: the 1 bytes do not decode as the record of
@@ -85,16 +100,23 @@ another message than its refusal of the one byte it is given, and no read is
 made. The key check runs
 the command on one byte and reads on only where it exits 1 with the refusal
 of that byte for the key, so a check that the shell could not run prints
-`no decoder` whatever status it gives. `read failed` leaves the record
+`no decoder` whatever status it gives, behind the first line it wrote: the
+shell's line for a name it does not find, or the loader's line for a shared
+library the host lacks. `read failed` leaves the record
 unread. `no item:` and the key the read asked for is a reading of that
-key as written: the strongly consistent read shows that no item stands
-under it. `item unreadable` leaves the record unread as well: the reply
-is not the one line of a version, a value and a 16-byte write ID that the
-store writes. Each ends with exit 2 before the value is decoded. The read
+key as written: the reply holds its consumed capacity under the table's
+name and no item, and the strongly consistent read shows that no item
+stands under the key. `item unreadable` leaves the record unread as well:
+the reply does not open with the table's name, as the output for an HTTP
+200 with an empty or a cut body does not, or it is not, behind that name,
+the one line of the key entered, a version, a value and a 16-byte write ID
+that the store writes; an item that holds its pk and none of the three
+reads so. Each ends with exit 2 before the value is decoded. The read
 ignores the endpoint URLs that the shell's environment and the profile's
 configuration set, so it goes to the Region's own endpoint; that selects
 the endpoint and authenticates no table. The example checks the item's
-ver, val and wid as the store client reads them, and a wid that does not
+pk, ver, val and wid as the store client reads them, and a pk that is not
+the key entered or a wid that does not
 decode to 16 bytes reads `item unreadable`. Behind the `ver:` line the
 example prints the command's fields only where the conversion and the
 command both exit 0, and its exit status is then the command's where the
@@ -145,9 +167,13 @@ Compound values can share a line. Collections print a count and item lines:
   tenure whose device was judged lost, at the shard and the generation
   before the receipt's: its owner, its attempt counter and its label,
   committed, or uncommitted for a pending label and for no label; none
-  stands for no judged tenure) and `token`, the create request's token.
-  Format 1 carries neither mark, format 2 carries the fence's mark and
-  format 3 carries the judged tenure.
+  stands for no judged tenure), `cause` (loss, or owner-lost-unfenced
+  with the owner the loop read lost, its attempt counter and the run of
+  generations in a row so replaced) and `token`, the create request's
+  token. Format 1 carries neither mark and the cause loss, format 2
+  carries the fence's mark, format 3 carries the judged tenure, and
+  format 4 carries the cause owner-lost-unfenced with the fence's mark
+  where one stands.
 
 Hosts print by their fleet number, volumes and instances by their IDs. A
 session prints as the number g * 2^32 + a of its generation g and epoch a,

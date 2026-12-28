@@ -265,26 +265,24 @@ fn an_idle_connection_older_than_the_idle_age_is_replaced() {
     );
 }
 
+fn framed(body: &[u8]) -> Vec<u8> {
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+    [head.as_bytes(), body].concat()
+}
+
 #[test]
 fn a_reply_written_behind_another_is_never_the_next_sends_reply() {
-    let framed = |body: &str| {
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .into_bytes()
-    };
     let chunked =
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n".to_vec();
     let long = "x".repeat(1000);
     let firsts = [
-        ("a short reply", framed("{}"), b"{}".to_vec()),
+        ("a short reply", framed(b"{}"), b"{}".to_vec()),
         ("a chunked reply", chunked, b"{}".to_vec()),
-        ("a long body", framed(&long), long.into_bytes()),
+        ("a long body", framed(long.as_bytes()), long.into_bytes()),
     ];
     for (name, first, body) in firsts {
-        let unasked = framed("{\"unasked\":1}");
-        let own = framed("{\"own\":2}");
+        let unasked = framed(b"{\"unasked\":1}");
+        let own = framed(b"{\"own\":2}");
         let count = AtomicUsize::new(0);
         let server = serve(move |_| match count.fetch_add(1, Ordering::SeqCst) {
             0 => Answer::Keep([first.clone(), unasked.clone()].concat()),
@@ -1267,6 +1265,11 @@ fn an_address_change_whose_earlier_address_refuses_loses_one_tick() {
     let send = || send_to(&wire, "moved.invalid:80", Duration::from_secs(1)).0;
     assert_eq!(send().unwrap().body, b"earlier");
     once.join().unwrap();
+    let closed = ADDRESSES.lock().unwrap()[0];
+    assert!(
+        eventually(|| TcpStream::connect(closed).is_err()),
+        "premise: the earlier address refuses, once no child that another case forked holds its listener"
+    );
     CLOCK.set(Duration::from_secs(10));
     assert_eq!(
         send(),
@@ -1321,20 +1324,25 @@ fn a_send_to_a_kept_address_verifies_the_certificate_for_the_requests_host() {
 
 type Script = dyn Fn(usize) -> Vec<Vec<u8>> + Send + Sync;
 
+const CLOSE_NOTIFY: Vec<u8> = Vec::new();
+
 fn kept_tls(
     gap: Duration,
     script: impl Fn(usize) -> Vec<Vec<u8>> + Send + Sync + 'static,
 ) -> KeptTls {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+    let counts: Arc<[AtomicUsize; 3]> = Arc::default();
     let (config, script, served) = (untrusted_config(), Arc::new(script), Arc::clone(&counts));
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { return };
             served[0].fetch_add(1, Ordering::SeqCst);
             let (config, script, served) = (config.clone(), script.clone(), served.clone());
-            thread::spawn(move || keep_tls(stream, config, gap, &*script, &served[1]));
+            thread::spawn(move || {
+                keep_tls(stream, config, gap, &*script, &served[1]);
+                served[2].fetch_add(1, Ordering::SeqCst);
+            });
         }
     });
     KeptTls { address, counts }
@@ -1352,13 +1360,8 @@ fn keep_tls(
         .unwrap();
     let mut session = rustls::ServerConnection::new(config).unwrap();
     loop {
-        let (mut request, mut byte) = (Vec::new(), [0]);
-        while !request.ends_with(b"\r\n\r\n{}") {
-            let mut tls = rustls::Stream::new(&mut session, &mut stream);
-            if !matches!(tls.read(&mut byte), Ok(1)) {
-                return;
-            }
-            request.push(byte[0]);
+        if !read_request(&mut session, &mut stream) {
+            return;
         }
         let (mut records, mut closed) = (Vec::new(), false);
         for (nth, message) in script(requests.fetch_add(1, Ordering::SeqCst))
@@ -1372,7 +1375,7 @@ fn keep_tls(
                 records.clear();
                 thread::sleep(gap);
             }
-            if message.is_empty() {
+            if *message == CLOSE_NOTIFY {
                 session.send_close_notify();
                 closed = true;
             } else {
@@ -1386,15 +1389,30 @@ fn keep_tls(
             return;
         }
         if closed {
-            let _ = stream.read_to_end(&mut Vec::new());
+            while read_request(&mut session, &mut stream) {
+                requests.fetch_add(1, Ordering::SeqCst);
+            }
             return;
         }
     }
 }
 
+/// `read_request` treats the first `\r\n\r\n{}` as the request boundary.
+fn read_request(session: &mut rustls::ServerConnection, stream: &mut TcpStream) -> bool {
+    let (mut request, mut byte) = (Vec::new(), [0]);
+    while !request.ends_with(b"\r\n\r\n{}") {
+        let mut tls = rustls::Stream::new(&mut *session, &mut *stream);
+        if !matches!(tls.read(&mut byte), Ok(1)) {
+            return false;
+        }
+        request.push(byte[0]);
+    }
+    true
+}
+
 struct KeptTls {
     address: SocketAddr,
-    counts: Arc<[AtomicUsize; 2]>,
+    counts: Arc<[AtomicUsize; 3]>,
 }
 
 impl KeptTls {
@@ -1415,20 +1433,27 @@ impl KeptTls {
     }
 
     fn counts(&self) -> (usize, usize) {
-        let [connections, requests] = &*self.counts;
+        let [connections, requests, _] = &*self.counts;
         (
             connections.load(Ordering::SeqCst),
             requests.load(Ordering::SeqCst),
         )
     }
+
+    fn counts_once_each_thread_ended(&self, wire: Https) -> (usize, usize) {
+        drop(wire);
+        let [connections, _, ended] = &*self.counts;
+        let all_ended = || ended.load(Ordering::SeqCst) == connections.load(Ordering::SeqCst);
+        assert!(
+            eventually(all_ended),
+            "premise: the thread of each accepted connection ends once the wire is dropped"
+        );
+        self.counts()
+    }
 }
 
 #[test]
 fn a_reply_written_behind_another_over_tls_is_never_the_next_sends_reply() {
-    let framed = |body: &[u8]| {
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
-        [head.as_bytes(), body].concat()
-    };
     let clean = kept_tls(Duration::ZERO, move |_| vec![framed(b"{}")]);
     let wire = anchored();
     for _ in 0..2 {
@@ -1499,21 +1524,99 @@ fn a_reply_held_inside_tls_behind_another_is_never_the_next_sends_reply() {
 
 #[test]
 fn a_connection_whose_peer_sent_close_notify_behind_a_reply_serves_no_later_send() {
-    let own = |body: &str| {
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
-        (head + body).into_bytes()
-    };
-    let alert = Vec::new();
     let server = kept_tls(Duration::ZERO, move |nth| match nth {
-        0 => vec![own("{\"own\":1}"), alert.clone()],
-        _ => vec![own("{\"own\":2}")],
+        0 => vec![framed(b"{\"own\":1}"), CLOSE_NOTIFY],
+        _ => vec![framed(b"{\"own\":2}")],
     });
     let wire = anchored();
+    let began = Instant::now();
     let sends = [server.try_send(&wire), server.try_send(&wire)];
+    assert!(
+        began.elapsed() < IDLE_AGE,
+        "premise: the second send began inside the idle age"
+    );
     let bodies = sends.map(|sent| sent.map(|reply| String::from_utf8(reply.body).unwrap()));
     let expected = ["{\"own\":1}", "{\"own\":2}"].map(|body| Ok(body.to_owned()));
     assert_eq!(bodies, expected);
-    assert_eq!(server.counts(), (2, 2));
+    assert_eq!(server.counts_once_each_thread_ended(wire), (2, 2));
+}
+
+/// A TLS 1.2 peer writes a HelloRequest behind its reply, in one flight.
+/// rustls has a pending `no_renegotiation` alert when the pool checks the
+/// connection. The check closes the connection while rustls still holds
+/// the alert: the peer reads end-of-stream with 0 bytes behind the
+/// request, and the next send opens a second connection.
+#[test]
+fn a_connection_whose_tls_layer_owes_a_write_closes_with_the_write_unsent() {
+    use rustls::crypto::cipher::{OutboundChunks, OutboundPlainMessage};
+    use rustls::{ConnectionTrafficSecrets, ContentType, ProtocolVersion, SupportedCipherSuite};
+    let tls12 = CryptoProvider {
+        cipher_suites: vec![
+            rustls::crypto::ring::cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+        ],
+        ..ring()
+    };
+    let mut extracting = Arc::unwrap_or_clone(tls_config(&UNTRUSTED_CERTIFICATE, tls12));
+    extracting.enable_secret_extraction = true;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = thread::spawn(move || {
+        let mut stream = accept_one(&listener).unwrap();
+        let mut session = rustls::ServerConnection::new(Arc::new(extracting)).unwrap();
+        assert!(read_request(&mut session, &mut stream));
+        session.writer().write_all(&framed(b"{\"own\":1}")).unwrap();
+        let mut flight = Vec::new();
+        while session.wants_write() {
+            session.write_tls(&mut flight).unwrap();
+        }
+        let Some(SupportedCipherSuite::Tls12(suite)) = session.negotiated_cipher_suite() else {
+            panic!("the session is TLS 1.2");
+        };
+        let (sequence, secrets) = session.dangerous_extract_secrets().unwrap().tx;
+        let ConnectionTrafficSecrets::Aes256Gcm { key, iv } = secrets else {
+            panic!("the suite is AES-256-GCM");
+        };
+        let (salt, explicit) = iv.as_ref().split_at(4);
+        let hello_request = OutboundPlainMessage {
+            typ: ContentType::Handshake,
+            version: ProtocolVersion::TLSv1_2,
+            payload: OutboundChunks::Single(&[0; 4]),
+        };
+        let mut encrypter = suite.aead_alg.encrypter(key, salt, explicit);
+        let record = encrypter.encrypt(hello_request, sequence).unwrap();
+        flight.extend(record.encode());
+        stream.write_all(&flight).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut behind = Vec::new();
+        let ended = stream
+            .read_to_end(&mut behind)
+            .map_err(|error| error.kind());
+        if let Some(second) = accept_one(&listener) {
+            let script = move |_| vec![framed(b"{\"own\":2}")];
+            let requests = AtomicUsize::new(0);
+            keep_tls(
+                second,
+                untrusted_config(),
+                Duration::ZERO,
+                &script,
+                &requests,
+            );
+        }
+        (ended, behind.len())
+    });
+    let server = KeptTls {
+        address,
+        counts: Arc::default(),
+    };
+    let wire = anchored();
+    let sends = [server.try_send(&wire), server.try_send(&wire)];
+    drop(wire);
+    assert_eq!(peer.join().unwrap(), (Ok(0), 0));
+    let bodies = sends.map(|sent| sent.map(|reply| String::from_utf8(reply.body).unwrap()));
+    let expected = ["{\"own\":1}", "{\"own\":2}"].map(|body| Ok(body.to_owned()));
+    assert_eq!(bodies, expected);
 }
 
 const SWITCHING: &str =
@@ -1532,14 +1635,10 @@ const INTERIMS: [(&str, bool); 4] = [
 ];
 
 fn behind_an_interim(interim: &'static str, followed: bool, nth: usize) -> Vec<Vec<u8>> {
-    let own = |body: &str| {
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
-        (head + body).into_bytes()
-    };
     match (nth, followed) {
-        (0, true) => vec![interim.as_bytes().to_vec(), own("{\"own\":1}")],
+        (0, true) => vec![interim.as_bytes().to_vec(), framed(b"{\"own\":1}")],
         (0, false) => vec![interim.as_bytes().to_vec()],
-        _ => vec![own("{\"own\":2}")],
+        _ => vec![framed(b"{\"own\":2}")],
     }
 }
 
@@ -1596,11 +1695,7 @@ fn the_requests_of_one_call_are_out_together_and_keep_their_positions() {
     let server = serve(move |head| {
         together.wait();
         let nth = crate::loopback::header(head, "x-nth").unwrap_or("none");
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{nth}",
-            nth.len()
-        );
-        Answer::Keep(reply.into_bytes())
+        Answer::Keep(framed(nth.as_bytes()))
     });
     let host = server.host();
     let headers: Vec<Vec<(String, String)>> = (0..4)
@@ -1670,11 +1765,7 @@ fn requests<'r>(host: &'r str, headers: &'r [Vec<(String, String)>]) -> Vec<Requ
 fn echo() -> crate::loopback::Server {
     serve(|head| {
         let nth = crate::loopback::header(head, "x-nth").unwrap_or("none");
-        let reply = format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{nth}",
-            nth.len()
-        );
-        Answer::Keep(reply.into_bytes())
+        Answer::Keep(framed(nth.as_bytes()))
     })
 }
 
@@ -1696,6 +1787,35 @@ fn one_lookup_serves_the_sixteen_requests_of_a_call() {
         assert_eq!(bodies, numbers, "call {round}");
         assert_eq!(CALL_LOOKUPS.load(Ordering::SeqCst), 1, "call {round}");
         assert_eq!(server.served.requests(), 16 * round);
+    }
+}
+
+#[test]
+fn a_call_of_sixty_four_requests_is_out_together_and_a_second_call_opens_no_connection() {
+    const OUT: usize = 64;
+    let together = Arc::new(std::sync::Barrier::new(OUT));
+    let server = serve(move |head| {
+        together.wait();
+        let nth = crate::loopback::header(head, "x-nth").unwrap_or("none");
+        Answer::Keep(framed(nth.as_bytes()))
+    });
+    let host = server.host();
+    let headers = numbered(&host, OUT);
+    let requests = requests(&host, &headers);
+    let wire = Https::plain();
+    for round in 1..=2 {
+        let replies = wire.send_all(&requests, Instant::now() + Duration::from_secs(5));
+        let bodies: Vec<Vec<u8>> = replies
+            .into_iter()
+            .map(|reply| reply.map(|reply| reply.body).unwrap_or_default())
+            .collect();
+        let numbers: Vec<Vec<u8>> = (0..OUT).map(|nth| nth.to_string().into_bytes()).collect();
+        assert_eq!(bodies, numbers, "call {round}");
+        assert_eq!(
+            (server.served.connections(), server.served.requests()),
+            (OUT, OUT * round),
+            "call {round}"
+        );
     }
 }
 

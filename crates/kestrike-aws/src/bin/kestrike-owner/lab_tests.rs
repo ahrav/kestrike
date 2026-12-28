@@ -147,6 +147,7 @@ fn configured(attachment: &str) -> Config {
         volume_bytes: 1 << 30,
         keys_max: 1024,
         object_bytes: 1 << 20,
+        engine_bytes: 1 << 28,
         attachment: InstanceId::new(attachment).expect("an instance ID"),
     }
 }
@@ -1416,6 +1417,8 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         "1",
         "--ended",
         "none",
+        "--takeover",
+        "unsettled",
     ];
     let lines: [&[&str]; 3] = [&run, &[], &["status"]];
     for line in lines {

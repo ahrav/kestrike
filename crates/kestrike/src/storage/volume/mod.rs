@@ -99,6 +99,8 @@ mod fence;
 #[cfg(test)]
 mod first_attach_tests;
 #[cfg(test)]
+mod first_format_tests;
+#[cfg(test)]
 mod label_tests;
 #[cfg(test)]
 pub(crate) use fence::gated;
@@ -289,6 +291,8 @@ pub(crate) mod write_guard;
 mod write_guard_tests;
 #[cfg(test)]
 mod write_join_tests;
+#[cfg(test)]
+mod write_order_tests;
 #[cfg(test)]
 mod write_room_metadata_tests;
 #[cfg(test)]

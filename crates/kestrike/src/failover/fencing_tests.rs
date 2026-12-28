@@ -22,7 +22,7 @@
 //! Each test computes what the step left into plain values, lets the store
 //! and the fixtures go, and asserts last.
 
-use core::num::NonZeroU16;
+use core::num::{NonZeroU16, NonZeroU32};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -32,9 +32,10 @@ use super::fresh::tests::{
 use super::fresh::{Check, FENCE_ROUNDS, Refusals};
 use super::records::{CodecError, Namespace, ShardRecord};
 use crate::storage::page_coverage::{
-    FENCE_CALL_US, FENCE_SPAN_US, FenceRefused, Fencing, Progress, Withdraw, fence_calls,
-    fence_fits,
+    FENCE_CALL_US, FENCE_SPAN_US, FENCE_WAIT_US, FenceRefused, Fencing, Progress, Withdraw,
+    fence_calls, fence_fits,
 };
+use crate::storage::seeded::SplitMix64;
 use crate::storage::session_at;
 use crate::storage::store::sim::{Arm, Counting, MemLog, Requests, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
@@ -637,4 +638,706 @@ fn the_re_reads_of_a_page_job_reach_the_store_in_one_call() {
     let pages: Vec<u16> = replies.iter().map(|reply| reply.page()).collect();
     assert_eq!(pages, [0, 1, 2, 3]);
     assert_eq!(reads.borrow()[before..], [4]);
+}
+
+#[derive(Clone)]
+struct Metered {
+    store: Shared,
+    now: Rc<Cell<u64>>,
+    call_us: u64,
+    units: u64,
+    page: u64,
+    most: usize,
+    reserve: Rc<Cell<(u64, u64)>>,
+    asked: Rc<Cell<usize>>,
+    calls: Rc<Cell<usize>>,
+    writes: Sizes,
+    throttled: Rc<Cell<usize>>,
+    waits: Sizes,
+}
+
+impl Metered {
+    fn over(store: &Shared, (units, page): (u64, u64), call_us: u64) -> Self {
+        Self {
+            store: store.clone(),
+            now: Rc::default(),
+            call_us,
+            units,
+            page,
+            most: usize::MAX,
+            reserve: Rc::new(Cell::new((units * 1_000_000, 0))),
+            asked: Rc::default(),
+            calls: Rc::default(),
+            writes: Sizes::default(),
+            throttled: Rc::default(),
+            waits: Sizes::default(),
+        }
+    }
+
+    fn call(&self, writes: Option<usize>) {
+        self.now.set(self.now.get() + self.call_us);
+        self.calls.set(self.calls.get() + 1);
+        self.asked.set(0);
+        if let Some(writes) = writes {
+            self.writes.borrow_mut().push(writes);
+        }
+    }
+
+    fn written(&mut self, key: &Key, write: &Write) -> Outcome {
+        if !matches!(key, Key::Page(..)) {
+            return self.store.write(key, write);
+        }
+        let (asked, at) = (self.asked.get(), self.now.get());
+        self.asked.set(asked + 1);
+        let (held, since) = self.reserve.get();
+        let held = (held + self.units * (at - since)).min(self.units * 1_000_000);
+        let cost = self.page * 1_000_000;
+        if asked >= self.most || cost > held {
+            self.reserve.set((held, at));
+            self.throttled.set(self.throttled.get() + 1);
+            return Outcome::Throttled;
+        }
+        self.reserve.set((held - cost, at));
+        self.store.write(key, write)
+    }
+}
+
+impl Store for Metered {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.call(None);
+        self.store.read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.call(None);
+        keys.iter().map(|key| self.store.read(key)).collect()
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.call(Some(1));
+        self.written(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        self.call(Some(writes.len()));
+        let written = writes.iter().map(|(key, write)| self.written(key, write));
+        written.collect()
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.now.set(self.now.get() + us);
+        if us > 0 {
+            self.waits.borrow_mut().push(us as usize);
+        }
+        Some(self.now.get())
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.namespace()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Start {
+    ended: bool,
+    fenced: usize,
+    calls: usize,
+    sent: usize,
+    throttled: usize,
+    elapsed_us: u64,
+}
+
+fn started_at(pages: u16, table: (u64, u64), call_us: u64, starts: u32) -> Vec<Start> {
+    const GAP_US: u64 = 60_000_000;
+    let record = record_of(pages);
+    let store = seeded_with(record);
+    let metered = Metered::over(&store, table, call_us);
+    let sent = |metered: &Metered| metered.writes.borrow().iter().sum::<usize>();
+    let started = |start| {
+        let session = session_at(record.generation.get(), start);
+        let mut client = Client::open(metered.clone(), MemLog::default()).unwrap();
+        let before = (
+            metered.now.get(),
+            metered.calls.get(),
+            sent(&metered),
+            metered.throttled.get(),
+        );
+        let ended =
+            Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS).is_ok();
+        let fenced = (0..pages)
+            .filter(|&page| crate::storage::store_tests::page(&store, page).fence == session.get());
+        let start = Start {
+            ended,
+            fenced: fenced.count(),
+            calls: metered.calls.get() - before.1,
+            sent: sent(&metered) - before.2,
+            throttled: metered.throttled.get() - before.3,
+            elapsed_us: metered.now.get() - before.0,
+        };
+        metered.now.set(metered.now.get() + GAP_US);
+        start
+    };
+    (0..starts).map(started).collect()
+}
+
+#[test]
+fn a_fence_of_1024_pages_of_400_kb_ends_on_its_first_start_at_a_table_of_40000_write_units() {
+    let start = started_at(1_024, (40_000, 400), 10_000, 1)[0];
+    assert!(start.ended && start.fenced == 1_024, "{start:?}");
+    let least = (1_024 * 400 - 40_000) * 1_000_000 / 40_000;
+    let within = least..FENCE_SPAN_US / 2;
+    assert!(within.contains(&start.elapsed_us), "{start:?}");
+}
+
+#[test]
+fn a_fence_of_1024_pages_of_400_kb_at_a_table_of_4000_write_units_is_refused_at_its_span_on_each_start()
+ {
+    for start in started_at(1_024, (4_000, 400), 10_000, 2) {
+        assert!(!start.ended, "{start:?}");
+        let span = FENCE_SPAN_US..FENCE_SPAN_US + 1_000_000;
+        assert!(span.contains(&start.elapsed_us), "{start:?}");
+        assert!((250..=311).contains(&start.fenced), "{start:?}");
+        assert!(start.throttled <= 1_024 + 2 * start.fenced, "{start:?}");
+    }
+}
+
+#[test]
+fn a_fence_with_no_write_throttled_goes_on_past_its_span_and_fences_a_page_whose_first_write_had_no_reply()
+ {
+    let most = NonZeroU16::new(2_400).unwrap();
+    assert_eq!(fence_calls(most) * FENCE_CALL_US, FENCE_SPAN_US);
+    let record = record_of(most.get());
+    let store = seeded_with(record);
+    let metered = Metered::over(&store, (1_000_000, 1), FENCE_CALL_US);
+    let mut client = Client::open(metered.clone(), MemLog::default()).unwrap();
+    let session = session_at(record.generation.get(), 0);
+    let mut arms = vec![Arm::Pass; 2_400];
+    arms.push(Arm::Unavailable);
+    schedule(&store, &arms);
+    let (from, before) = (metered.now.get(), metered.calls.get());
+    let ended = Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS).is_ok();
+    let (elapsed, calls) = (metered.now.get() - from, metered.calls.get() - before);
+    let (throttled, waits) = (metered.throttled.get(), metered.waits.take());
+    let commits = commits(&store, most.get());
+    assert!(ended, "{calls} calls in {elapsed} us");
+    assert_eq!((throttled, waits), (0, vec![]));
+    assert_eq!(
+        calls as u64,
+        fence_calls(most) + 2,
+        "page 0 is read and written again"
+    );
+    assert_eq!(elapsed, FENCE_SPAN_US + 2 * FENCE_CALL_US);
+    assert_eq!(commits, vec![2; 2_400]);
+}
+
+fn fenced_with(
+    pages: u16,
+    most: usize,
+    arms: &[Arm],
+) -> (bool, Vec<usize>, Vec<usize>, Vec<usize>) {
+    let record = record_of(pages);
+    let store = seeded_with(record);
+    let metered = Metered {
+        most,
+        ..Metered::over(&store, (1_000_000, 1), 10_000)
+    };
+    let mut client = Client::open(metered.clone(), MemLog::default()).unwrap();
+    let session = session_at(record.generation.get(), 0);
+    schedule(&store, arms);
+    let ended = Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS).is_ok();
+    let (writes, waits) = (metered.writes.take(), metered.waits.take());
+    (ended, writes, waits, commits(&store, pages))
+}
+
+#[test]
+fn a_fence_pass_behind_one_the_store_throttled_waits_and_carries_as_many_pages_as_that_one_committed()
+ {
+    let (ended, writes, waits, commits) = fenced_with(64, 1, &[]);
+    assert!(ended);
+    assert_eq!(writes[..9], [16, 16, 16, 16, 4, 1, 2, 1, 2], "{writes:?}");
+    assert!(writes[5..].iter().all(|&pages| pages <= 2), "{writes:?}");
+    let throttled = 2 + (writes.len() - 5) / 2;
+    assert_eq!(waits, vec![FENCE_WAIT_US as usize; throttled], "{writes:?}");
+    assert_eq!(commits, vec![2; 64]);
+}
+
+#[test]
+fn a_throttled_fence_write_fences_its_page_by_the_next_pass_at_a_store_with_a_clock_and_ends_the_fence_at_one_with_none()
+ {
+    for commit in [false, true] {
+        let arms = [Arm::Pass, Arm::Throttled { commit }];
+        let (ended, writes, waits, commits) = fenced_with(1, usize::MAX, &arms);
+        assert!(ended, "commit {commit}");
+        assert_eq!((writes, waits), (vec![1, 1], vec![FENCE_WAIT_US as usize]));
+        assert_eq!(commits, [2 + usize::from(commit)], "commit {commit}");
+
+        let (outcome, _, commits) = fenced_under(1, &arms);
+        assert_eq!(outcome, Err(FenceRefused::Unresolved { page: 0 }));
+        assert_eq!(commits, [1 + usize::from(commit)], "commit {commit}");
+    }
+}
+
+const WIDE_CALL_US: u64 = 10_000;
+
+#[derive(Clone)]
+struct Wide {
+    store: Shared,
+    width: usize,
+    now: Rc<Cell<u64>>,
+    reads: Sizes,
+    writes: Sizes,
+    waits: Sizes,
+    release: Rc<Cell<bool>>,
+    read_rate: u64,
+    call_bytes: usize,
+    reserve: Rc<Cell<(u64, u64)>>,
+}
+
+impl Wide {
+    fn over(store: &Shared, width: usize, seed: u64) -> Self {
+        store.0.borrow_mut().shuffled = Some(SplitMix64::new(seed));
+        Self {
+            store: store.clone(),
+            width,
+            now: Rc::default(),
+            reads: Sizes::default(),
+            writes: Sizes::default(),
+            waits: Sizes::default(),
+            release: Rc::default(),
+            read_rate: 0,
+            call_bytes: usize::MAX,
+            reserve: Rc::default(),
+        }
+    }
+
+    fn called(&self, sizes: &Sizes, size: usize) {
+        self.now.set(self.now.get() + WIDE_CALL_US);
+        sizes.borrow_mut().push(size);
+    }
+
+    fn admitted(&self, asked: usize) -> usize {
+        if self.read_rate == 0 {
+            return asked;
+        }
+        let ((held, since), now) = (self.reserve.get(), self.now.get());
+        let held = (held + self.read_rate * (now - since)).min(self.read_rate * 1_000_000);
+        let admitted = asked.min((held / 1_000_000) as usize);
+        self.reserve.set((held - admitted as u64 * 1_000_000, now));
+        admitted
+    }
+}
+
+impl Store for Wide {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.called(&self.reads, 1);
+        self.store.read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.called(&self.reads, keys.len());
+        let mut read = self.store.read_all(&keys[..self.admitted(keys.len())]);
+        read.resize_with(keys.len(), || Err(Unavailable));
+        read
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.called(&self.writes, 1);
+        self.store.write(key, write)
+    }
+
+    fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
+        if self.release.replace(false) {
+            self.store.release();
+        }
+        self.called(&self.writes, writes.len());
+        self.store.write_all(writes)
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        self.now.set(self.now.get() + us);
+        if us > 0 {
+            self.waits.borrow_mut().push(us as usize);
+        }
+        Some(self.now.get())
+    }
+
+    fn at_once(&self) -> usize {
+        self.width
+    }
+
+    fn call_bytes(&self) -> usize {
+        self.call_bytes
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.namespace()
+    }
+}
+
+struct Run {
+    fenced: Result<Fencing, FenceRefused>,
+    session: u64,
+    reads: Vec<usize>,
+    writes: Vec<usize>,
+    waits: Vec<usize>,
+    elapsed_us: u64,
+    fences: Vec<u64>,
+}
+
+impl Run {
+    fn held(&self) -> Result<Held, FenceRefused> {
+        self.fenced.as_ref().map(held).map_err(|&refused| refused)
+    }
+
+    fn under(&self, session: u64) -> Vec<u16> {
+        let pages = (0..).zip(&self.fences);
+        pages
+            .filter(|&(_, &fence)| fence == session)
+            .map(|(page, _)| page)
+            .collect()
+    }
+}
+
+fn started_wide(
+    store: &Shared,
+    record: &ShardRecord,
+    start: u32,
+    (width, seed): (usize, u64),
+    release: bool,
+) -> Run {
+    let wide = Wide::over(store, width, seed);
+    wide.release.set(release);
+    started_over(wide, record, start)
+}
+
+fn started_over(wide: Wide, record: &ShardRecord, start: u32) -> Run {
+    let store = &wide.store;
+    let session = session_at(record.generation.get(), start);
+    let mut client = Client::open(wide.clone(), MemLog::default()).unwrap();
+    let fenced = Fencing::fenced(&mut client, record, &session, INTERVALS, FENCE_ROUNDS);
+    let fences: Vec<u64> = (0..record.pages.get())
+        .map(|page| crate::storage::store_tests::page(store, page).fence)
+        .collect();
+    let serves = (fenced.as_ref()).is_ok_and(|fencing| fencing.coverage().is_some());
+    assert!(
+        !serves || fences.iter().all(|&fence| fence == session.get()),
+        "a start that holds its coverage left a stored page under another fence: {fences:?}"
+    );
+    Run {
+        fenced,
+        session: session.get(),
+        reads: wide.reads.take(),
+        writes: wide.writes.take(),
+        waits: wide.waits.take(),
+        elapsed_us: wide.now.get(),
+        fences,
+    }
+}
+
+fn key_on(page: u16) -> [u8; 32] {
+    let mut key = [0x40; 32];
+    key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
+    key
+}
+
+#[test]
+fn a_fence_reaches_its_store_class_in_calls_of_the_requests_the_class_holds_in_flight() {
+    let rows: [(u16, usize, Vec<usize>, u64); 5] = [
+        (64, 16, vec![16; 4], 80_000),
+        (64, 64, vec![64], 20_000),
+        (100, 64, vec![64, 36], 40_000),
+        (1_024, 16, vec![16; 64], 1_280_000),
+        (1_024, 64, vec![64; 16], 320_000),
+    ];
+    for (pages, width, calls, elapsed_us) in rows {
+        for seed in [1, 2] {
+            let record = record_of(pages);
+            let store = seeded_with(record);
+            let run = started_wide(&store, &record, 0, (width, seed), false);
+            let row = format!("{pages} pages at {width}, seed {seed}");
+            assert_eq!(
+                run.held(),
+                Ok(all_fenced(run.session, pages.into())),
+                "{row}"
+            );
+            assert_eq!((&run.reads, &run.writes), (&calls, &calls), "{row}");
+            assert_eq!(run.elapsed_us, elapsed_us, "{row}");
+            assert_eq!(commits(&store, pages), vec![2; pages.into()], "{row}");
+            assert_eq!(run.waits, Vec::<usize>::new(), "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_store_class_that_states_one_request_in_flight_gets_calls_of_sixteen() {
+    let record = record_of(64);
+    let store = seeded_with(record);
+    let run = started_wide(&store, &record, 0, (1, 1), false);
+    assert_eq!(run.held(), Ok(all_fenced(run.session, 64)));
+    assert_eq!((run.reads, run.writes), (vec![16; 4], vec![16; 4]));
+}
+
+/// A predecessor's held coverage write of page 40 commits between the successor's reads and its first write call,
+/// so the successor's write of page 40 fails its version condition while the other 63 writes of that call commit.
+#[test]
+fn a_fence_write_refused_in_the_middle_of_a_wide_call_leaves_its_page_to_the_next_pass_which_carries_the_entry_that_refused_it()
+ {
+    use crate::storage::CacheVersion;
+    use crate::storage::page_coverage::Interval;
+    let record = record_of(128);
+    let store = seeded_with(record);
+    let mut first_client = client(&store);
+    let earlier = session_at(record.generation.get(), 0);
+    let mut first = Fencing::fenced(
+        &mut first_client,
+        &record,
+        &earlier,
+        INTERVALS,
+        FENCE_ROUNDS,
+    )
+    .unwrap();
+    let late = (
+        key_on(40),
+        Interval::new(CacheVersion(5), CacheVersion(9)).unwrap(),
+    );
+    store.schedule(Arm::Hold);
+    let held_back = first.cover_page(&mut first_client, &[late]);
+    let run = started_wide(&store, &record, 1, (64, 3), true);
+    let carried = run.fenced.as_ref().is_ok_and(|fencing| {
+        let coverage = fencing.coverage().expect("a complete fencing");
+        (5..=9).all(|version| coverage.covers(&late.0, CacheVersion(version)))
+    });
+    let mut expected = vec![3; 128];
+    expected[40] = 4;
+    assert_eq!(held_back, Ok(Progress::Unresolved));
+    assert_eq!(run.held(), Ok(all_fenced(run.session, 128)));
+    assert_eq!((run.reads, run.writes), (vec![64, 64, 1], vec![64, 64, 1]));
+    assert_eq!(commits(&store, 128), expected);
+    assert!(carried, "the entry that committed under the fence's read");
+}
+
+#[test]
+fn a_fence_write_of_a_wide_call_whose_reply_is_lost_is_written_again_by_the_next_pass() {
+    for commit in [false, true] {
+        let record = record_of(128);
+        let store = seeded_with(record);
+        let mut arms = vec![Arm::Pass; 128 + 20];
+        arms.push(Arm::Timeout { commit });
+        schedule(&store, &arms);
+        let run = started_wide(&store, &record, 0, (64, 4), false);
+        let mut commits = commits(&store, 128);
+        commits.sort_unstable();
+        let mut expected = vec![2; 128];
+        expected[127] += usize::from(commit);
+        assert_eq!(
+            run.held(),
+            Ok(all_fenced(run.session, 128)),
+            "commit {commit}"
+        );
+        assert_eq!(
+            (run.reads, run.writes),
+            (vec![64, 64, 1], vec![64, 64, 1]),
+            "commit {commit}"
+        );
+        assert_eq!(commits, expected, "commit {commit}");
+    }
+}
+
+#[test]
+fn a_wide_call_the_store_throttles_leaves_the_call_behind_it_going_and_the_next_pass_waits_and_carries_what_the_pass_answered()
+ {
+    let rows: [(u16, usize, bool, Vec<usize>); 5] = [
+        (128, 64, false, vec![64, 64, 64]),
+        (128, 64, true, vec![64, 64, 64]),
+        (128, 16, false, vec![64, 64, 16]),
+        (64, 32, false, vec![64, 32]),
+        (64, 48, false, vec![64, 16, 32]),
+    ];
+    for (pages, throttled, commit, calls) in rows {
+        let record = record_of(pages);
+        let store = seeded_with(record);
+        let mut arms = vec![Arm::Pass; pages.into()];
+        arms.extend(vec![Arm::Throttled { commit }; throttled]);
+        schedule(&store, &arms);
+        let run = started_wide(&store, &record, 0, (64, 5), false);
+        let row = format!("{throttled} of {pages} throttled, commit {commit}");
+        let mut commits = commits(&store, pages);
+        commits.sort_unstable();
+        let mut expected = vec![2; usize::from(pages) - throttled];
+        expected.extend(vec![2 + usize::from(commit); throttled]);
+        assert_eq!(
+            run.held(),
+            Ok(all_fenced(run.session, pages.into())),
+            "{row}"
+        );
+        assert_eq!((&run.reads, &run.writes), (&calls, &calls), "{row}");
+        assert_eq!(run.waits, [FENCE_WAIT_US as usize], "{row}");
+        assert_eq!(commits, expected, "{row}");
+    }
+}
+
+#[test]
+fn a_start_cut_off_at_any_request_of_a_wide_fence_holds_no_coverage_and_the_next_start_fences_every_page()
+ {
+    let record = record_of(128);
+    let mut apart = 0;
+    for taken in (0..=256).step_by(8).chain([129, 191, 193, 255]) {
+        let store = seeded_with(record);
+        let mut arms = vec![Arm::Pass; taken];
+        arms.extend(vec![Arm::Unavailable; 8 * 128]);
+        schedule(&store, &arms);
+        let cut = started_wide(&store, &record, 0, (64, 6), false);
+        store.0.borrow_mut().unschedule();
+        let written = taken.saturating_sub(128);
+        let under = cut.under(cut.session);
+        let next = started_wide(&store, &record, 1, (64, 7), false);
+        let expected: Vec<usize> = (0..128)
+            .map(|page| 2 + usize::from(under.contains(&page)))
+            .collect();
+        apart += usize::from(!under.iter().copied().eq(0..written as u16));
+        assert_eq!(under.len(), written, "{taken} requests");
+        assert_eq!(cut.fenced.is_ok(), taken == 256, "{taken} requests");
+        assert_eq!(
+            next.held(),
+            Ok(all_fenced(next.session, 128)),
+            "{taken} requests"
+        );
+        assert_eq!(commits(&store, 128), expected, "{taken} requests");
+    }
+    assert!(
+        apart >= 16,
+        "{apart} cuts left the fenced pages apart from a prefix of the pages"
+    );
+}
+
+#[test]
+fn a_page_under_a_newer_fence_in_the_middle_of_a_wide_call_ends_the_start_with_no_write_and_no_call_behind_it()
+ {
+    let record = record_of(128);
+    let store = seeded_with(record);
+    let later = session_at(record.generation.get(), 1);
+    let mut holder = Fencing::new(&record, &later, INTERVALS).unwrap();
+    let held_page = holder.fence(&mut client(&store), 40);
+    let run = started_wide(&store, &record, 0, (64, 8), false);
+    let mut expected = vec![1; 128];
+    expected[40] = 2;
+    assert_eq!(held_page, Ok(Progress::Done));
+    assert_eq!(
+        run.held(),
+        Err(FenceRefused::Fence(Withdraw::NewerFence {
+            page: 40,
+            fence: later.get()
+        }))
+    );
+    assert_eq!((run.reads, run.writes), (vec![64], vec![]));
+    assert_eq!(commits(&store, 128), expected);
+}
+
+#[test]
+fn a_fence_at_a_table_short_of_read_capacity_waits_behind_its_unread_pages_and_ends_fenced_at_either_width()
+ {
+    for width in [16, 64] {
+        let record = record_of(1_024);
+        let store = seeded_with(record);
+        let wide = Wide {
+            read_rate: 400,
+            ..Wide::over(&store, width, 9)
+        };
+        let run = started_over(wide, &record, 0);
+        let asked: usize = run.reads.iter().sum();
+        assert_eq!(run.held(), Ok(all_fenced(run.session, 1_024)), "at {width}");
+        assert!(
+            (2_560_000..3_500_000).contains(&run.elapsed_us),
+            "at {width}: {} us",
+            run.elapsed_us
+        );
+        assert!(!run.waits.is_empty(), "at {width}");
+        assert!(asked <= 3 * 1_024, "at {width}: {asked} reads");
+        assert_eq!(commits(&store, 1_024), vec![2; 1_024], "at {width}");
+    }
+}
+
+#[test]
+fn a_fence_at_a_store_class_with_a_clock_that_answers_no_read_asks_one_page_a_pass_and_ends_at_its_span()
+ {
+    let record = record_of(128);
+    let store = seeded_with(record);
+    schedule(&store, &vec![Arm::Unavailable; 128 + 272]);
+    let run = started_wide(&store, &record, 0, (64, 10), false);
+    let mut reads = vec![64, 64];
+    reads.extend(vec![1; 272]);
+    assert_eq!(run.held(), Err(FenceRefused::Unresolved { page: 0 }));
+    assert_eq!((run.reads, run.writes), (reads, vec![]));
+    assert_eq!(run.waits, vec![FENCE_WAIT_US as usize; 273]);
+    assert_eq!(run.elapsed_us, FENCE_SPAN_US + 40_000);
+    assert_eq!(commits(&store, 128), vec![1; 128]);
+}
+
+#[test]
+fn a_fence_pass_that_left_fewer_than_half_of_its_pages_unread_keeps_the_next_pass_at_its_size() {
+    let record = record_of(256);
+    let store = seeded_with(record);
+    let mut arms = vec![Arm::Pass; 64];
+    arms.extend(vec![Arm::Unavailable; 192]);
+    arms.extend(vec![Arm::Pass; 64 + 40]);
+    arms.extend(vec![Arm::Unavailable; 24]);
+    schedule(&store, &arms);
+    let run = started_wide(&store, &record, 0, (64, 11), false);
+    assert_eq!(run.held(), Ok(all_fenced(run.session, 256)));
+    assert_eq!(run.reads, [64, 64, 64, 64, 64, 64, 64, 24]);
+    assert_eq!(run.writes, [64, 40, 64, 64, 24]);
+    assert_eq!(run.waits, [FENCE_WAIT_US as usize; 2]);
+    assert_eq!(commits(&store, 256), vec![2; 256]);
+}
+
+#[test]
+fn a_fence_whose_store_answers_no_read_and_then_every_read_doubles_its_passes_from_one_page_and_ends_fenced_past_its_span()
+ {
+    for (dark, elapsed_us) in [(5, 830_000), (271, FENCE_SPAN_US + 90_000)] {
+        let record = record_of(128);
+        let store = seeded_with(record);
+        schedule(&store, &vec![Arm::Unavailable; 128 + dark]);
+        let run = started_wide(&store, &record, 0, (64, 12), false);
+        let grown = [1, 2, 4, 8, 16, 32, 64, 1];
+        let mut reads = vec![64, 64];
+        reads.extend(vec![1; dark]);
+        reads.extend(grown);
+        assert_eq!(
+            run.held(),
+            Ok(all_fenced(run.session, 128)),
+            "{dark} passes"
+        );
+        assert_eq!((run.reads, run.writes), (reads, grown.to_vec()));
+        assert_eq!(run.waits, vec![FENCE_WAIT_US as usize; 1 + dark]);
+        assert_eq!(run.elapsed_us, elapsed_us, "{dark} passes");
+        assert_eq!(commits(&store, 128), vec![2; 128], "{dark} passes");
+    }
+}
+
+#[test]
+fn a_fence_reaches_a_store_class_that_states_the_bytes_of_a_call_in_calls_of_the_pages_those_bytes_hold_at_the_shard_s_page_cap()
+ {
+    let rows: [(u32, usize, Vec<usize>); 5] = [
+        (409_554, 6_553_600, vec![16; 4]),
+        (409_600, 6_553_600, vec![16; 4]),
+        (172_003, 6_553_600, vec![38, 26]),
+        (102_400, 6_553_600, vec![64]),
+        (409_554, 409_554, vec![16; 4]),
+    ];
+    for (page_cap, call_bytes, calls) in rows {
+        let record = ShardRecord {
+            page_cap: NonZeroU32::new(page_cap).unwrap(),
+            ..record_of(64)
+        };
+        let store = seeded_with(record);
+        let wide = Wide {
+            call_bytes,
+            ..Wide::over(&store, 64, 13)
+        };
+        let run = started_over(wide, &record, 0);
+        let row = format!("a cap of {page_cap} at {call_bytes} bytes a call");
+        assert_eq!(run.held(), Ok(all_fenced(run.session, 64)), "{row}");
+        assert_eq!((&run.reads, &run.writes), (&calls, &calls), "{row}");
+        assert_eq!(commits(&store, 64), vec![2; 64], "{row}");
+    }
 }

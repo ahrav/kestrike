@@ -1001,7 +1001,7 @@ pub(crate) fn filled_behind<C: Call>(
         exercise,
         connect,
         |call, book, (open, last, session), pattern| match held_under(var, open)? {
-            None => exercise::filled(call, book, session, pattern),
+            None => commands::filled_line(call, book, session, pattern, out),
             Some(instant) => {
                 let (at, _) = held_act(pattern).ok_or(NO_ACT)?;
                 let start = (&exercise.base, last, session);
@@ -1315,6 +1315,7 @@ pub(crate) fn held_check<C: Call>(
     out: &mut impl Write,
     instant: Instant,
 ) -> i32 {
+    let _said = super::said::Deferred::begin();
     let configured = outside_state(&exercise.base.state, &inputs(&exercise));
     let held = match configured.and_then(|()| state_held(&exercise.base.state, owner)) {
         Ok(held) => held,

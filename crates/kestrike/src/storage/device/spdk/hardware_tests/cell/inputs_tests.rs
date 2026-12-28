@@ -9,8 +9,8 @@ use std::path::Path;
 
 use super::binding::without_eni;
 use super::inputs::{Inputs, Reader, Workload};
-use super::measure::cell_checked;
-use super::measure_tests::{WORKLOAD, on_low_cpus, variables};
+use super::measure::handed_closed;
+use super::measure_tests::{WORKLOAD, cell_checked, on_low_cpus, variables};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, five_phases};
 use super::phases_tests::{TAPE, held_on};
@@ -47,6 +47,28 @@ pub(crate) fn given(
 pub(crate) fn refusal(whole: &HashMap<String, String>, changes: &[(&str, &str)]) -> Option<String> {
     let changed = given(whole, changes);
     on_low_cpus(|| cell_checked(&|name| changed.get(name).cloned().map(Into::into)).err())
+}
+
+pub(crate) fn unread(short: &str, path: &str, kind: &str) -> Option<String> {
+    let rule = "a regular file of at most 1048576 bytes, its last name no symbolic link";
+    Some(format!(
+        "KESTRIKE_CELL_{short}: {path}: {rule}: the read gave {kind}"
+    ))
+}
+
+pub(crate) fn kept(short: &str, path: &str) -> Option<String> {
+    let rule = "a path at or below no name this command keeps in the state directory";
+    Some(format!("KESTRIKE_CELL_{short}: {path}: {rule}"))
+}
+
+pub(crate) fn overlapped(state: &Path) -> String {
+    let rule = "a directory apart from the device directory /var/lib/kestrike-cell: none at, inside or holding it";
+    format!("KESTRIKE_CELL_STATE: {}: {rule}", state.display())
+}
+
+pub(crate) fn unresolved(state: &Path, kind: &str) -> String {
+    let state = state.display();
+    format!("KESTRIKE_CELL_STATE: {state}: a path that resolves: the read gave {kind}")
 }
 
 /// On timeout or channel disconnect, `probed` attempts a nonblocking writer open on `fifo` to unblock a waiting reader before panicking.
@@ -113,9 +135,8 @@ fn a_special_or_oversized_input_file_is_refused_before_any_effect() {
                 .collect();
             probed(&whole, &pairs, Path::new(&at("fifo")))
         };
-        let named = Some(format!("KESTRIKE_CELL_{name}"));
-        assert_eq!(waited(&special), named);
-        assert_eq!(changes(&long), named);
+        assert_eq!(waited(&special), unread(name, &at("fifo"), "InvalidData"));
+        assert_eq!(changes(&long), unread(name, &at("long"), "InvalidData"));
     }
     let targets = [("CLASS", "candidate"), ("TARGETS", &at("workload.json"))];
     assert_eq!(refusal(&whole, &targets), None);
@@ -132,6 +153,10 @@ fn each_variable_is_read_once() {
     whole.insert("KESTRIKE_CELL_SHAPE".to_owned(), "/s.json".to_owned());
     whole.insert("KESTRIKE_CELL_STEP".to_owned(), "3,4".to_owned());
     whole.insert("KESTRIKE_CELL_HUGEPAGES".to_owned(), "9".to_owned());
+    whole.insert(
+        "KESTRIKE_CELL_ADMITTED_SERIAL".to_owned(),
+        "vol0a".to_owned(),
+    );
     let lookups = RefCell::new(HashMap::<String, u32>::new());
     let counted = |name: &str| {
         *lookups.borrow_mut().entry(name.to_owned()).or_default() += 1;
@@ -142,14 +167,16 @@ fn each_variable_is_read_once() {
     assert_eq!(read.targets, Some("/t.json".into()));
     assert_eq!(read.shape, Some("/s.json".into()));
     assert_eq!((read.step, read.hugepages), (Some((3, 4)), Some(9)));
+    assert_eq!(read.admitted_serial.as_deref(), Some("vol0a"));
     let lookups = lookups.into_inner();
     assert_eq!(lookups.len(), whole.len());
     assert!(lookups.values().all(|&count| count == 1), "{lookups:?}");
 
-    for (name, first) in [
-        ("KESTRIKE_CELL_DEVICE", "/dev/../etc/passwd"),
-        ("KESTRIKE_CELL_TARGETS", "relative.json"),
-        ("KESTRIKE_CELL_SHAPE", "relative.json"),
+    let node = "/dev/<name> with a name of letters and digits";
+    for (name, first, rule) in [
+        ("KESTRIKE_CELL_DEVICE", "/dev/../etc/passwd", node),
+        ("KESTRIKE_CELL_TARGETS", "relative.json", "an absolute path"),
+        ("KESTRIKE_CELL_SHAPE", "relative.json", "an absolute path"),
     ] {
         let asked = RefCell::new(0);
         let changing = |asked_name: &str| {
@@ -162,7 +189,8 @@ fn each_variable_is_read_once() {
                 _ => whole.get(asked_name).cloned().map(OsString::from),
             }
         };
-        assert_eq!(Inputs::read(&changing), Err(name.to_owned()));
+        let refused = format!("{name}: {first}: {rule}");
+        assert_eq!(Inputs::read(&changing), Err(refused));
     }
 }
 
@@ -178,17 +206,18 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
         })
     };
     let (run, targets) = ("KESTRIKE_CELL_RUN", "KESTRIKE_CELL_TARGETS");
+    let lossy = |name: &str| Err(format!("{name}: /t\u{fffd}: a value in UTF-8"));
     assert_eq!(whole.get("KESTRIKE_CELL_CLASS").unwrap(), "baseline");
     assert_eq!(read(&[]).map(|read| read.targets), Ok(None));
     assert_eq!(
         read(&[targets]),
-        Err(targets.to_owned()),
+        lossy(targets),
         "an optional variable of a class that takes none"
     );
-    assert_eq!(read(&[run]), Err(run.to_owned()), "a required variable");
+    assert_eq!(read(&[run]), lossy(run), "a required variable");
     assert_eq!(
         read(&[targets, run]),
-        Err(run.to_owned()),
+        lossy(run),
         "the first variable in the usage text's order"
     );
     assert_eq!(without_eni(&|_| None), Ok(()));
@@ -200,7 +229,7 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
         "a lossy decoding of the value is an absolute path"
     );
     for name in ["KESTRIKE_CELL_STATE", "KESTRIKE_CELL_TOP"] {
-        assert_eq!(read(&[name]), Err(name.to_owned()), "a path's variable");
+        assert_eq!(read(&[name]), lossy(name), "a path's variable");
     }
     let mut candidate = whole.clone();
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
@@ -210,9 +239,11 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
     });
     assert_eq!(
         asked,
-        Err(targets.to_owned()),
+        lossy(targets),
         "the targets of a class that takes them"
     );
+    let clause = "(a value that is not UTF-8 is refused by its variable's name, the value's lossy decoding and that rule, for this and each other KESTRIKE_CELL variable)";
+    assert_eq!(usage_words().matches(clause).count(), 1);
     let source = include_str!("measure.rs");
     assert!(
         source.contains("command(&|name| std::env::var_os(name), &ebs)")
@@ -250,24 +281,54 @@ fn the_reader_admits_a_run_where_the_ledger_s_form_holds_it_and_refuses_every_ot
         "made`run",
         "made{run",
     ];
+    let rule = "1 to 64 of A-Z a-z 0-9 . _ -";
     for run in inside.into_iter().chain(outside) {
         let var = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from(run));
         let named = super::ledger::named(run);
         assert_eq!(named, inside.contains(&run), "the ledger's form: {run:?}");
         let read = named.then(|| run.to_owned());
-        let refused = "KESTRIKE_CELL_RUN".to_owned();
+        let refused = format!("KESTRIKE_CELL_RUN: {run}: {rule}");
         assert_eq!(Reader(&var).run(), read.ok_or(refused), "{run:?}");
+    }
+    // A refusal includes up to 200 bytes of the input, ending at a UTF-8 character boundary. If truncated, the refusal reports the included and total byte counts.
+    let (whole, cut) = ("r".repeat(200), "r".repeat(199));
+    let long = [
+        (whole.clone(), whole.clone()),
+        (
+            format!("{whole}r"),
+            format!("{whole} (the first 200 of 201 bytes)"),
+        ),
+        (
+            format!("{cut}\u{e4}r"),
+            format!("{cut} (the first 199 of 202 bytes)"),
+        ),
+    ];
+    for (run, shown) in long {
+        let var = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from(&run));
+        let refused = format!("KESTRIKE_CELL_RUN: {shown}: {rule}");
+        assert_eq!(Reader(&var).run(), Err(refused), "{} bytes", run.len());
     }
     let mut admitted = Vec::new();
     for byte in 0..=127_u8 {
         let word = matches!(byte, b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'.' | b'_' | b'-');
         let character = char::from(byte);
-        for run in [character.to_string(), format!("made{character}run")] {
+        let shown = match byte {
+            b'\t' => "\\t".to_owned(),
+            b'\n' => "\\n".to_owned(),
+            b'\r' => "\\r".to_owned(),
+            0..=31 | 127 => format!("\\u{{{byte:x}}}"),
+            _ => character.to_string(),
+        };
+        let runs = [
+            (character.to_string(), shown.clone()),
+            (format!("made{character}run"), format!("made{shown}run")),
+        ];
+        for (run, shown) in runs {
             let named = super::ledger::named(&run);
             assert_eq!(named, word, "the ledger's form: byte {byte} in {run:?}");
             let var = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from(&run));
             let read = named.then(|| run.clone());
-            let refused = "KESTRIKE_CELL_RUN".to_owned();
+            let refused = format!("KESTRIKE_CELL_RUN: {shown}: {rule}");
             assert_eq!(Reader(&var).run(), read.ok_or(refused), "byte {byte}");
         }
         if word {
@@ -1209,7 +1270,7 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
         let read = reader.base_by(&placed);
         read.map(|(base, unread)| (base.state, unread))
     };
-    let refused = Err("KESTRIKE_CELL_STATE".to_owned());
+    let (apart, denied) = (overlapped(&state), unresolved(&state, "PermissionDenied"));
     let link = scratch.path().join("looping");
     std::os::unix::fs::symlink(&link, &link).unwrap();
     let looping = std::fs::metadata(&link).unwrap_err().kind();
@@ -1218,16 +1279,16 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
     assert_eq!(unread, Overlap::DeviceUnread(looping));
     let rows = [
         (&state, Overlap::Apart, Ok((state.clone(), None))),
-        (&state, Overlap::Overlapping, refused.clone()),
+        (&state, Overlap::Overlapping, Err(apart)),
         (
             &state,
             Overlap::StateUnread(ErrorKind::PermissionDenied),
-            refused.clone(),
+            Err(denied),
         ),
         (
             &state,
             Overlap::StateUnread(ErrorKind::InvalidInput),
-            refused.clone(),
+            Err(unresolved(&state, "InvalidInput")),
         ),
         (
             &state,
@@ -1239,13 +1300,17 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
             Overlap::StateUnread(ErrorKind::InvalidInput),
             Ok((stepped.clone(), None)),
         ),
-        (&stepped, Overlap::Overlapping, refused.clone()),
+        (&stepped, Overlap::Overlapping, Err(overlapped(&stepped))),
         (
             &stepped,
             Overlap::StateUnread(ErrorKind::PermissionDenied),
-            refused.clone(),
+            Err(unresolved(&stepped, "PermissionDenied")),
         ),
-        (&stepped, Overlap::StateUnread(looping), refused.clone()),
+        (
+            &stepped,
+            Overlap::StateUnread(looping),
+            Err(unresolved(&stepped, "FilesystemLoop")),
+        ),
         (
             &stepped,
             Overlap::DeviceUnread(looping),
@@ -1265,17 +1330,23 @@ fn the_reader_refuses_an_overlap_or_an_unread_state_path_and_returns_the_kind_of
     let turned = link.join("../state");
     let unread = super::owner::overlap(&turned, &device);
     assert_eq!(unread, Overlap::StateUnread(looping));
+    let looped = unresolved(&turned, "FilesystemLoop");
     assert_eq!(
         read(&turned),
-        refused,
+        Err(looped.clone()),
         "a parent step behind a looping link"
     );
     let unread = super::owner::overlap(&stepped, &device);
     assert_eq!(unread, Overlap::StateUnread(ErrorKind::InvalidInput));
     assert_eq!(read(&stepped), Ok((stepped.clone(), None)));
-    for state in [&stepped, &turned] {
+    let upward = format!(
+        "KESTRIKE_CELL_STATE: {}: the state directory is a path with no .. component",
+        stepped.display()
+    );
+    let rows = [(&stepped, upward.as_str()), (&turned, looped.as_str())];
+    for (state, named) in rows {
         let refused = refusal(&whole, &[("STATE", state.to_str().unwrap())]);
-        assert_eq!(refused.as_deref(), Some("KESTRIKE_CELL_STATE"), "{state:?}");
+        assert_eq!(refused.as_deref(), Some(named), "{state:?}");
     }
     assert!(!scratch.path().join("missing").exists());
     let source = include_str!("inputs.rs");
@@ -1331,18 +1402,17 @@ fn the_input_reader_refuses_a_state_path_at_inside_or_above_the_fixed_device_dir
         link.join(".kestrike-cell.staging.7/state"),
     ];
     for state in &overlapping {
-        let refused = Err("KESTRIKE_CELL_STATE".to_owned());
-        assert_eq!(read(state), refused, "{state:?}");
+        assert_eq!(read(state), Err(overlapped(state)), "{state:?}");
     }
 }
 
 #[test]
 fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_before_any_effect() {
     use std::io::{Read, Write};
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsRawFd, IntoRawFd};
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
-    let form = Some("KESTRIKE_CELL_STEP".to_owned());
+    let rule = "<go>,<ready>: two different descriptor numbers, each 3 to 2147483647 in digits alone with no leading zero";
     let forms = [
         "",
         "3",
@@ -1357,6 +1427,7 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         "3,2147483648",
     ];
     for pair in forms {
+        let form = Some(format!("KESTRIKE_CELL_STEP: {pair}: {rule}"));
         assert_eq!(refusal(&whole, &[("STEP", pair)]), form, "{pair:?}");
     }
     let quiet;
@@ -1407,18 +1478,19 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
     }));
     assert_eq!(refusal(&whole, &[("STEP", &pair)]), one);
     assert_eq!(status(), before);
-    // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
-    let closing = unsafe { libc::fcntl(release.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
-    assert_eq!(closing, 0);
+    for number in [go.as_raw_fd(), release.as_raw_fd()] {
+        // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
+        let closing = unsafe { libc::fcntl(number, libc::F_SETFD, libc::FD_CLOEXEC) };
+        assert_eq!(closing, 0);
+    }
     assert!(!scratch.path().join("state").exists());
 
-    let numbers = [go.as_raw_fd(), ready.as_raw_fd()];
     let mut changed = whole.clone();
-    changed.insert(
-        "KESTRIKE_CELL_STEP".to_owned(),
-        format!("{go_fd},{ready_fd}"),
-    );
     for _ in 0..2 {
+        let ends = (go.try_clone().unwrap(), ready.try_clone().unwrap());
+        let numbers = [ends.0.as_raw_fd(), ends.1.as_raw_fd()];
+        let handed = format!("{},{}", numbers[0], numbers[1]);
+        changed.insert("KESTRIKE_CELL_STEP".to_owned(), handed);
         for number in numbers {
             // SAFETY: `F_SETFD` takes only the descriptor, command and flag arguments.
             assert_eq!(unsafe { libc::fcntl(number, libc::F_SETFD, 0) }, 0);
@@ -1428,8 +1500,16 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
         let checked = checked.unwrap_or_else(|why| panic!("{why}"));
         assert!(checked.step.is_some());
         for (number, on_pipe) in numbers.into_iter().zip([held_on(&go), held_on(&ready)]) {
+            assert!(
+                on_pipe.len() == 4 && on_pipe.contains(&number),
+                "{on_pipe:?}"
+            );
+        }
+        // SAFETY: `into_raw_fd` gives up the sole ownership of each open descriptor.
+        unsafe { handed_closed((ends.0.into_raw_fd(), ends.1.into_raw_fd())) };
+        for (number, on_pipe) in numbers.into_iter().zip([held_on(&go), held_on(&ready)]) {
             assert_eq!(on_pipe.len(), 3, "{on_pipe:?}");
-            assert!(on_pipe.contains(&number), "{number} {on_pipe:?}");
+            assert!(!on_pipe.contains(&number), "{number} {on_pipe:?}");
             for fd in on_pipe {
                 // SAFETY: `F_GETFD` takes only the descriptor and command arguments.
                 let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
@@ -1438,6 +1518,13 @@ fn a_malformed_step_or_a_descriptor_that_is_no_pipe_end_of_its_side_is_refused_b
             }
         }
     }
+    let pair = format!("{go_fd},{ready_fd}");
+    // No host holds this many free pages of 2 MiB.
+    let most = u64::MAX.to_string();
+    let refused = refusal(&whole, &[("STEP", &pair), ("HUGEPAGES", &most)]);
+    let refused = refused.unwrap_or_default();
+    assert!(refused.starts_with("hugepages: "), "{refused}");
+    assert_eq!([held_on(&go).len(), held_on(&ready).len()], [2, 2]);
     drop(quiet);
     let (mut release, mut word, mut heard) = (release, word, [0u8; 1]);
     release.write_all(b"g").unwrap();
@@ -1455,11 +1542,91 @@ fn a_hugepage_share_of_another_form_is_refused_by_its_name() {
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
     for count in ["", "0", "x", "-1", "+1", " 1", "18446744073709551616"] {
-        let named = Some("KESTRIKE_CELL_HUGEPAGES".to_owned());
+        let rule = "a whole number of digits alone, 1 to 18446744073709551615";
+        let named = Some(format!("KESTRIKE_CELL_HUGEPAGES: {count}: {rule}"));
         assert_eq!(refusal(&whole, &[("HUGEPAGES", count)]), named, "{count:?}");
     }
     assert!(!scratch.path().join("state").exists());
 }
+
+#[test]
+fn an_admitted_serial_of_another_form_is_refused_by_its_name() {
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let read = |serial: &str| {
+        let changed = given(&whole, &[("ADMITTED_SERIAL", serial)]);
+        Inputs::read(&|name| changed.get(name).cloned().map(Into::into))
+    };
+    let twenty = "vol0123456789abcdef0";
+    for serial in [
+        "",
+        " vol0a",
+        "vol0a ",
+        "vol 0a",
+        "vol0a\n",
+        "vol=0a",
+        "vol0123456789abcdef01",
+    ] {
+        let shown = serial.replace('\n', "\\n");
+        let rule = "1 to 20 printable ASCII characters with no space and no =";
+        let named = Err(format!("KESTRIKE_CELL_ADMITTED_SERIAL: {shown}: {rule}"));
+        assert_eq!(read(serial).map(drop), named, "{serial:?}");
+    }
+    assert_eq!(
+        read(twenty).unwrap().admitted_serial.as_deref(),
+        Some(twenty)
+    );
+    let unset = Inputs::read(&|name| whole.get(name).cloned().map(Into::into)).unwrap();
+    assert_eq!(unset.admitted_serial, None);
+    assert!(!scratch.path().join("state").exists());
+}
+
+const NUMBER: Option<&str> = Some("a whole number of digits alone, at most 18446744073709551615");
+const ABSOLUTE: Option<&str> = Some("an absolute path");
+pub(crate) const EMPTIED: [(&str, Option<&str>); 18] = [
+    ("RUN", Some("1 to 64 of A-Z a-z 0-9 . _ -")),
+    ("CYCLE", NUMBER),
+    (
+        "DEVICE",
+        Some("/dev/<name> with a name of letters and digits"),
+    ),
+    ("BYTES", NUMBER),
+    ("STATE", ABSOLUTE),
+    ("LIMIT_S", NUMBER),
+    ("WC_MANIFEST", ABSOLUTE),
+    ("WORKLOAD", ABSOLUTE),
+    ("SEED", NUMBER),
+    ("COMMIT", Some("40 lowercase hexadecimal digits")),
+    ("TOOLS", ABSOLUTE),
+    ("TOP", ABSOLUTE),
+    (
+        "CLASS",
+        Some("baseline, noise, characterization or candidate"),
+    ),
+    (
+        "TARGETS",
+        Some(
+            "a targets file beside the class candidate alone, and KESTRIKE_CELL_CLASS reads baseline",
+        ),
+    ),
+    ("SHAPE", ABSOLUTE),
+    (
+        "STEP",
+        Some(
+            "<go>,<ready>: two different descriptor numbers, each 3 to 2147483647 in digits alone with no leading zero",
+        ),
+    ),
+    (
+        "HUGEPAGES",
+        Some("a whole number of digits alone, 1 to 18446744073709551615"),
+    ),
+    (
+        "ADMITTED_SERIAL",
+        Some("1 to 20 printable ASCII characters with no space and no ="),
+    ),
+];
+
+const BEHIND: [(&str, &str); 2] = [("COMPARE", "whole or edges"), ("ENDS", "saturation")];
 
 /// `Inputs::read` reports the first empty variable in `USAGE` order.
 #[test]
@@ -1472,34 +1639,27 @@ fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
             Some(&named[..end.unwrap_or(named.len())])
         })
         .collect();
-    let order = [
-        "RUN",
-        "CYCLE",
-        "DEVICE",
-        "BYTES",
-        "STATE",
-        "LIMIT_S",
-        "WC_MANIFEST",
-        "WORKLOAD",
-        "SEED",
-        "COMMIT",
-        "TOOLS",
-        "TOP",
-        "CLASS",
-        "TARGETS",
-        "SHAPE",
-        "STEP",
-        "HUGEPAGES",
-    ];
-    assert_eq!(listed, order);
+    let read: Vec<&str> = EMPTIED.iter().map(|(name, _)| *name).collect();
+    let behind: Vec<&str> = BEHIND.iter().map(|(name, _)| *name).collect();
+    assert_eq!(listed, [read, behind].concat());
     let scratch = Scratch::new();
     let whole = admitted(&scratch);
-    for (at, first) in listed.iter().enumerate() {
+    for (at, (first, rule)) in BEHIND.into_iter().enumerate() {
+        let emptied: Vec<(&str, &str)> = (listed[EMPTIED.len() + at..].iter())
+            .map(|name| (*name, ""))
+            .collect();
+        let refused = format!("KESTRIKE_CELL_{first}: : {rule}");
+        assert_eq!(refusal(&whole, &emptied), Some(refused), "{first}");
+    }
+    for (at, (first, rule)) in EMPTIED.into_iter().enumerate() {
         let emptied: Vec<(&str, &str)> = listed[at..].iter().map(|name| (*name, "")).collect();
         let changed = given(&whole, &emptied);
         let read = Inputs::read(&|name| changed.get(name).cloned().map(Into::into));
-        let named = format!("KESTRIKE_CELL_{first}");
-        assert_eq!(read.err(), Some(named), "{first}");
+        let refused = match rule {
+            Some(rule) => format!("KESTRIKE_CELL_{first}: : {rule}"),
+            None => format!("KESTRIKE_CELL_{first}"),
+        };
+        assert_eq!(read.err(), Some(refused), "{first}");
     }
     assert!(!scratch.path().join("state").exists());
 }
@@ -1515,10 +1675,10 @@ fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {
     let absent = absent.to_str().unwrap();
     let state = std::fs::canonicalize(scratch.path()).unwrap().join("state");
     assert!(!super::measure::collides(&state, &below).unwrap());
-    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
     let shape = ("SHAPE", below.to_str().unwrap());
-    assert_eq!(refusal(&whole, &[shape]), named);
-    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let read = unread("SHAPE", shape.1, "NotADirectory");
+    assert_eq!(refusal(&whole, &[shape]), read);
+    let read = unread("WORKLOAD", absent, "NotFound");
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
     assert!(!state.exists());
 
@@ -1531,6 +1691,7 @@ fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {
     let below = reserved.join("below");
     assert!(super::measure::collides(&state, &below).unwrap());
     let shape = ("SHAPE", below.to_str().unwrap());
+    let named = kept("SHAPE", shape.1);
     assert_eq!(refusal(&whole, &[shape]), named);
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
     let walk = "The check walks the longest leading part of the path whose entries it reads, with each symbolic link that part crosses, and joins the rest of the path by its spelling to that part's resolved path; it refuses a path where an entry that walk visits, or the joined path, stands at or below such a name, and a path where that walk or that resolution fails.";
@@ -1556,14 +1717,49 @@ fn a_path_below_a_kept_name_that_no_entry_stands_at_collides_by_its_spelling() {
     assert!(super::measure::collides(&state, &below).unwrap());
     assert!(!super::measure::collides(&state, &beside).unwrap());
     let shape = ("SHAPE", below.to_str().unwrap());
-    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
+    let named = kept("SHAPE", shape.1);
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
     let shape = ("SHAPE", beside.to_str().unwrap());
-    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let read = unread("WORKLOAD", absent, "NotFound");
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
     assert!(!state.exists());
     let spelled = "The check compares each path's spelling with the state directory's resolved path; an input that reaches an entry at or below such a name through another mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file under it, is the operator's to keep out of a run.";
     assert_eq!(usage_words().matches(spelled).count(), 1);
+}
+
+#[test]
+fn a_kept_name_under_any_spelling_of_the_staging_suffix_collides() {
+    use super::measure::owned;
+    let state = Path::new("/state");
+    let at = |name: &str| owned(state, &state.join(name).join("workload.json"));
+    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
+    for staged in [
+        "mappings.tmp",
+        "mappings.TMP",
+        "mappings.Tmp",
+        "mappings.t\u{ad}mp",
+        "mappings.tmp\u{ad}",
+        "mappings.tmp.",
+        "cell-record.TMP",
+        "soak-store.TMP",
+    ] {
+        let either = staged.ends_with(".tmp") || staged.starts_with("soak-store.");
+        assert_eq!(at(staged), either || !start_form, "{staged:?}");
+    }
+    for apart in [
+        "mappings.tm",
+        "mappings.tmpx",
+        "mappings.displaced",
+        "other.TMP",
+    ] {
+        assert!(!at(apart), "{apart:?}");
+    }
+    let bytes: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"mappings.\xfftmp");
+    assert_eq!(
+        owned(state, &state.join(bytes)),
+        !start_form,
+        "a name outside UTF-8"
+    );
 }
 
 #[test]
@@ -1587,10 +1783,10 @@ fn a_hard_link_outside_the_state_directory_to_a_kept_file_passes_the_collision_c
     assert_eq!(identity(&link), identity(&kept));
     assert!(super::measure::collides(&state, &kept).unwrap());
     assert!(!super::measure::collides(&state, &link).unwrap());
-    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
     let shape = ("SHAPE", kept.to_str().unwrap());
+    let named = self::kept("SHAPE", shape.1);
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
-    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let read = unread("WORKLOAD", absent, "NotFound");
     let shape = ("SHAPE", link.to_str().unwrap());
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
 }

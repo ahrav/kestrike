@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::super::TICK;
 use super::binding::OwnerLock;
-use super::commands_tests::private_scratch;
+use super::commands_tests::{private_scratch, stalled, stalled_child_root};
 use super::measure::{PATTERN_BYTES, generator, hugepaged, published, sealed, share_ppm};
 use super::measure_tests::{WORKLOAD, inputs, provenance};
 use super::merge::{
@@ -19,7 +19,7 @@ use super::merge::{
 use super::owner::{Shape, cpus, cpus_of};
 use super::owner_tests::Scratch;
 use super::phases::{PHASES, Plan, Ran, Step, gated};
-use super::phases_tests::{SAMPLES, TAPE, gate, plan};
+use super::phases_tests::{PipeLock, SAMPLES, TAPE, captured, gate, line_of as word_of, plan};
 use super::record::{IDENTITY, RECORD, ended, identity};
 use super::samples::{FILE_LIMIT, Samples, header_line};
 use super::sim::Sim;
@@ -108,6 +108,9 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         provenance,
     );
     assert_eq!(end.exit, 0);
+    let mut end = end;
+    assert_eq!(end.record["phases"], json!([]), "a record of no timed loop");
+    end.record["phases"] = json!(super::phases::PHASES);
     inputs.state = unit.anchored();
     let end = sealed(&inputs, end, true);
     end.record
@@ -685,23 +688,45 @@ fn a_malformed_variable_or_a_run_directory_of_a_unit_is_a_usage_refusal_with_no_
         );
         (exit, out.is_empty())
     };
+    let read_given = |variables: &HashMap<&str, String>| {
+        let given = super::merge::given(&|name| variables.get(name).cloned().map(Into::into));
+        given.map(drop)
+    };
     for unit in units {
         variables.insert("KESTRIKE_CELL_UNITS", unit.clone());
         assert_eq!(exit(&variables), (2, true), "{unit}");
+        let shown = match unit.len() > 200 {
+            true => format!("{} (the first 200 of {} bytes)", &unit[..200], unit.len()),
+            false => unit.clone(),
+        };
+        let refused = format!("KESTRIKE_CELL_UNITS: {shown}: {UNITS_RULE}");
+        assert_eq!(read_given(&variables), Err(refused), "{unit}");
     }
     variables.insert("KESTRIKE_CELL_UNITS", format!("{one}:{two}"));
-    for bound in ["0", "1000001", "x", ""] {
+    let number = "a whole number of digits alone, at most 18446744073709551615";
+    let bounds = [
+        ("0", "1 to 1000000"),
+        ("1000001", "1 to 1000000"),
+        ("x", number),
+        ("", number),
+    ];
+    for (bound, rule) in bounds {
         variables.insert("KESTRIKE_CELL_GENERATOR_PPM", bound.to_owned());
         assert_eq!(exit(&variables), (2, true), "{bound}");
+        let refused = format!("KESTRIKE_CELL_GENERATOR_PPM: {bound}: {rule}");
+        assert_eq!(read_given(&variables), Err(refused), "{bound}");
     }
     variables.remove("KESTRIKE_CELL_GENERATOR_PPM");
-    for state in [
-        "relative".to_owned(),
-        one.to_owned(),
-        format!("{one}/../run"),
+    let upward = "the run's directory is a path with no .. component";
+    for (state, rule) in [
+        ("relative".to_owned(), Some("an absolute path")),
+        (one.to_owned(), None),
+        (format!("{one}/../run"), Some(upward)),
     ] {
         variables.insert("KESTRIKE_CELL_STATE", state.clone());
         assert_eq!(exit(&variables), (2, true), "{state}");
+        let refused = rule.map(|rule| format!("KESTRIKE_CELL_STATE: {state}: {rule}"));
+        assert_eq!(read_given(&variables).err(), refused, "{state}");
     }
     let kept = read(pair.units[0].path(), RECORD).unwrap();
     assert_eq!(kept, format!("{}\n", pair.records[0]));
@@ -778,7 +803,7 @@ fn unit_run(
     dir: &Path,
     serial: &str,
     mask: &[usize],
-    clock: &AtomicU64,
+    (clock, limit_us): (&AtomicU64, u64),
     step: Option<Step>,
 ) -> Value {
     CpuSet::from_cpus(mask).unwrap().apply_current().unwrap();
@@ -789,6 +814,7 @@ fn unit_run(
             cpus: Some(pair),
             ..base.shape.clone()
         },
+        limit_us,
         ..base
     };
     let tape = Tape::parse(TAPE).unwrap();
@@ -852,7 +878,7 @@ fn stepped_units(
         for (k, (dir, mask)) in dirs.into_iter().zip(masks).enumerate() {
             let ((release, word), step) = gate();
             ends.push((Some(release), BufReader::new(word)));
-            let clock = &clock;
+            let clock = (&clock, u64::MAX);
             let serial = format!("vol0e{k}");
             units.push(scope.spawn(move || unit_run(dir, &serial, mask, clock, Some(step))));
         }
@@ -1014,6 +1040,39 @@ fn a_unit_whose_go_closes_at_saturation_is_cut_with_step_and_the_merge_writes_no
 }
 
 #[test]
+fn a_unit_whose_gate_s_worker_a_peer_holds_in_the_pipe_lock_ends_with_step_held_in_its_record() {
+    let permitted = four_cpus();
+    let _quiet = super::binding::spawn_quiet();
+    let unit = Scratch::new();
+    let ((mut release, mut word), step) = gate();
+    release.write_all(b"lo").unwrap();
+    let lock = PipeLock::on_write(release.try_clone().unwrap());
+    let clock = AtomicU64::new(5_000_000);
+    let limit_us = 6_000_000_000;
+    let (done, ended) = std::sync::mpsc::channel();
+    let (heard, record, behind) = std::thread::scope(|scope| {
+        let (dir, mask, clock) = (unit.path(), &permitted[..2], &clock);
+        scope
+            .spawn(move || done.send(unit_run(dir, "vol0e0", mask, (clock, limit_us), Some(step))));
+        let heard = word_of(&mut word, std::time::Instant::now() + WALL);
+        clock.fetch_max(limit_us, Ordering::SeqCst);
+        let record = ended.recv_timeout(WALL);
+        let soon = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let behind = captured(&mut word, soon);
+        drop(lock);
+        (heard, record, behind)
+    });
+    assert_eq!(heard.as_deref(), Some("load\n"));
+    let record = record.expect("the unit's record ahead of the peer's end");
+    assert_eq!(
+        (&record["cut"], &record["exit"]),
+        (&json!("limit; stop step-held"), &json!(1)),
+        "{record}"
+    );
+    assert_eq!(behind, Some(Vec::new()), "ready ends with the gate");
+}
+
+#[test]
 fn two_ungated_units_run_one_behind_the_other_are_refused_as_not_in_step() {
     let permitted = four_cpus();
     let _quiet = super::binding::spawn_quiet();
@@ -1021,7 +1080,7 @@ fn two_ungated_units_run_one_behind_the_other_are_refused_as_not_in_step() {
     let dirs = [units[0].path(), units[1].path()];
     let clock = AtomicU64::new(5_000_000);
     for (k, mask) in [&permitted[..2], &permitted[2..4]].into_iter().enumerate() {
-        let (dir, clock) = (dirs[k], &clock);
+        let (dir, clock) = (dirs[k], (&clock, u64::MAX));
         let serial = format!("vol0e{k}");
         let record = std::thread::scope(|scope| {
             scope
@@ -2588,6 +2647,10 @@ fn a_third_unit_of_an_earlier_unit_s_device_or_owner_cpu_is_refused_and_three_un
 
 fn recast(pair: &mut Pair, at: usize, key: &str, value: Value) {
     let (dir, record) = pair.unit(at);
+    recast_in(dir, record, key, value);
+}
+
+fn recast_in(dir: &Path, record: &mut Value, key: &str, value: Value) {
     record[key] = value;
     let mut base = inputs(dir).base();
     base.run = record["run"].as_str().unwrap().to_owned();
@@ -2671,6 +2734,8 @@ fn a_phase_that_begins_at_the_reading_the_phase_ahead_ended_at_merges_and_one_re
     }
 }
 
+const UNITS_RULE: &str = "1 to 64 absolute paths with no .. component joined by ':', each once and none at, inside or holding the device directory";
+
 #[test]
 fn the_merge_takes_64_units_and_refuses_65() {
     let listed = |count: usize| {
@@ -2684,10 +2749,13 @@ fn the_merge_takes_64_units_and_refuses_65() {
     };
     assert_eq!(listed(1), Ok(1));
     assert_eq!(listed(64), Ok(64));
-    assert_eq!(listed(65), Err("KESTRIKE_CELL_UNITS".to_owned()));
+    let shown: String = (0..=20).map(|unit| format!("/units/{unit}:")).collect();
+    assert_eq!(shown.len(), 200, "premise: the cut stands behind a unit");
+    let refused =
+        format!("KESTRIKE_CELL_UNITS: {shown} (the first 200 of 639 bytes): {UNITS_RULE}");
+    assert_eq!(listed(65), Err(refused));
 }
 
-/// `given` returns `Err("KESTRIKE_CELL_STATE")` for a run directory at, inside or holding the device directory, or at or inside a staging name beside it, and `Err("KESTRIKE_CELL_UNITS")` for a unit's directory so placed. `command` exits 2 for such a run directory and calls none of its effects. `given_by` returns `device-directory view <kind>` for a run directory placed `Overlap::DeviceUnread`, the variable's name for one placed `Overlap::StateUnread`, and `Err("KESTRIKE_CELL_UNITS")` for a unit placed `Overlap::Overlapping` or `Overlap::DeviceUnread`; a unit placed `Overlap::StateUnread` stays listed.
 #[test]
 fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_as_the_inputs_are_read()
  {
@@ -2719,10 +2787,10 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
         staging.join("run"),
     ];
     for row in &rows {
-        let state = Err("KESTRIKE_CELL_STATE".to_owned());
+        let state = Err(super::inputs_tests::overlapped(row));
         assert_eq!(read(row, &unit), state, "{row:?}");
-        let units = Err("KESTRIKE_CELL_UNITS".to_owned());
-        assert_eq!(read(&apart, row), units, "{row:?}");
+        let units = format!("KESTRIKE_CELL_UNITS: {}: {UNITS_RULE}", row.display());
+        assert_eq!(read(&apart, row), Err(units), "{row:?}");
     }
 
     let inside = device.join("run");
@@ -2747,17 +2815,20 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     let denied = ErrorKind::PermissionDenied;
     let view = Err("device-directory view PermissionDenied".to_owned());
     assert_eq!(by(&|_| Overlap::DeviceUnread(denied)), view);
-    let state = Err("KESTRIKE_CELL_STATE".to_owned());
+    let state = Err(super::inputs_tests::unresolved(&apart, "PermissionDenied"));
     assert_eq!(by(&|_| Overlap::StateUnread(denied)), state);
     let of_unit = |kind: Overlap| by(&|dir| if dir == unit { kind } else { Overlap::Apart });
-    let units = Err("KESTRIKE_CELL_UNITS".to_owned());
+    let units = Err(format!(
+        "KESTRIKE_CELL_UNITS: {}: {UNITS_RULE}",
+        unit.display()
+    ));
     assert_eq!(of_unit(Overlap::DeviceUnread(denied)), units);
     assert_eq!(of_unit(Overlap::Overlapping), units);
     let listed = Ok((apart.clone(), vec![unit.clone()]));
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 39] = [
+const RECORD_KEYS: [&str; 45] = [
     "form",
     "run",
     "cycle",
@@ -2768,6 +2839,8 @@ const RECORD_KEYS: [&str; 39] = [
     "executable_sha256",
     "tools_sha256",
     "rustc",
+    "install_patches",
+    "commit_patches",
     "load_source",
     "load_start",
     "load_end",
@@ -2797,6 +2870,10 @@ const RECORD_KEYS: [&str; 39] = [
     "authority",
     "coverage",
     "exit",
+    "clock",
+    "compare",
+    "journal",
+    "phases",
 ];
 const IDENTITY_KEYS: [&str; 6] = ["form", "run", "cycle", "bytes", "serial", "namespace"];
 
@@ -2876,8 +2953,11 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 32] = [
+    let typed: [(&str, Value); 35] = [
         ("rustc", 1.into()),
+        ("install_patches", 1.into()),
+        ("commit_patches", Value::Null),
+        ("commit_patches", 1.into()),
         ("load_source", Value::Null),
         ("load_start", 1.into()),
         ("load_end", json!([])),
@@ -2925,6 +3005,8 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
     }
     let mut pair = recorded(0, |record| {
         record["rustc"] = "another compiler".into();
+        record["install_patches"] = Value::Null;
+        record["commit_patches"] = "start-form".into();
         record["load_source"] = "elsewhere".into();
         (record["load_start"], record["load_end"]) = (Value::Null, Value::Null);
         record["io"] = json!({"depth": 8});
@@ -3434,7 +3516,7 @@ fn a_shape_whose_pools_do_not_build_is_charged_as_an_error() {
             shape[*member] = (*value).into();
         }
         let shape: super::merge::Shaped = serde_json::from_value(shape).unwrap();
-        shape.charged()
+        shape.charged(super::shape::Arena::Cell)
     };
     assert_eq!(
         charged(&[]),
@@ -3859,23 +3941,65 @@ fn two_spellings_of_one_volume_id_are_one_device_under_a_volume_kind_and_two_und
     let again = refused(&pair, None);
     assert_eq!(again, refusal, "a merge over its own mixed-kind refusal");
     drop(pair);
-    let (mut pair, third) = (Pair::golden(), Scratch::new());
-    recast(&mut pair, 0, "kind", super::binding::KIND.into());
-    planted(&third, SAMPLES, "vol-0b", 4);
-    let units = [pair.units[0].path(), pair.units[1].path(), third.path()];
-    let other_kind = unit_named(&pair, 1, "differs from unit 1 in kind");
-    for merge in ["first", "second"] {
-        state::publish(&pair.run.anchored(), CELL_SAMPLES, b"stale\n").unwrap();
-        let (exit, record) = merging(pair.run.path(), &units, None);
-        let read_back = (exit, &record["refusal"]);
-        assert_eq!(
-            read_back,
-            (1, &other_kind.as_str().into()),
-            "{merge}: {record}"
-        );
-        assert_eq!(read(pair.run.path(), CELL_SAMPLES), None, "{merge}");
+    let ebs = super::binding::KIND;
+    type Unit<'u> = (&'u str, &'u str, u64);
+    let orders: [(&[Unit<'_>], &str); 3] = [
+        (
+            &[
+                (ebs, "vol0a", 0),
+                ("made", "vol0b", 0),
+                ("made", "vol-0b", 0),
+            ],
+            "units 2 and 3 hold one device",
+        ),
+        (
+            &[
+                ("made", "vol0a", 0),
+                ("made", "vol-0a", 0),
+                (ebs, "vol-0a", 0),
+            ],
+            "units 1 and 2 hold one device",
+        ),
+        (
+            &[
+                (ebs, "vol0a", 0),
+                (ebs, "vol0b", 1),
+                ("made", "vol0c", 0),
+                ("made", "vol-0c", 0),
+            ],
+            "units 3 and 4 hold one device",
+        ),
+    ];
+    for (order, refusal) in orders {
+        let _quiet = super::binding::spawn_quiet();
+        let run = private_scratch();
+        let units: Vec<Scratch> = (order.iter().zip((0..).step_by(2)))
+            .map(|(&(kind, serial, reseeded), owner)| {
+                let unit = Scratch::new();
+                let mut record = planted(&unit, SAMPLES, serial, owner);
+                let seed = record["seed"].as_u64().unwrap() + reseeded;
+                recast_in(&unit.anchored(), &mut record, "kind", kind.into());
+                recast_in(&unit.anchored(), &mut record, "seed", seed.into());
+                unit
+            })
+            .collect();
+        let units: Vec<&Path> = units.iter().map(Scratch::path).collect();
+        let merges = ["first", "second"].map(|_| {
+            state::publish(&run.anchored(), CELL_SAMPLES, b"stale\n").unwrap();
+            let (exit, record) = merging(run.path(), &units, None);
+            let stored = read(run.path(), RECORD).unwrap();
+            let stored: Value = serde_json::from_str(&stored).unwrap();
+            assert_eq!(stored, record, "{order:?}");
+            let listed = record["units"].as_array().unwrap().iter();
+            let listed: Vec<_> = listed.map(|unit| unit["state"].as_str()).collect();
+            let states: Vec<_> = units.iter().map(|unit| unit.to_str()).collect();
+            assert_eq!(listed, states, "the record that the next merge reads");
+            let left = read(run.path(), CELL_SAMPLES);
+            (exit, record["refusal"].clone(), left)
+        });
+        let expected = (1, Value::from(refusal), None);
+        assert_eq!(merges, [expected.clone(), expected], "{order:?}");
     }
-    drop(pair);
     let serials = [
         ("vol-0a", "vol0a"),
         ("vol-0a", "vol-0a"),
@@ -3943,7 +4067,7 @@ fn two_units_of_one_device_or_owner_cpu_are_refused_ahead_of_every_samples_file_
     let shapes = [shape("a", 0), shape("b", 1)];
     let arenas = shapes.each_ref().map(|shape| {
         let read: super::merge::Shaped = serde_json::from_value(shape.clone()).unwrap();
-        read.charged().unwrap()
+        read.charged(super::shape::Arena::Cell).unwrap()
     });
     let pages = [(0, 2, 6), (1, 3, 7)].map(|(at, more, free)| {
         let arena = arenas[at];
@@ -4106,7 +4230,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
     drop(golden);
     let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&unitless).len(), 17);
+    assert_eq!(keys_of(&unitless).len(), 20);
     let form = unitless["form"].as_u64().unwrap();
     let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
@@ -6700,6 +6824,36 @@ fn hugepages_beside_a_stated_shape_merge_at_the_shape_s_arena_alone() {
     }
     let (exit, record) = unshaped.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    drop(unshaped);
+
+    use super::shape::Arena;
+    let stand = hugepaged(Some(64), measured.pools(), |_| Some(128));
+    let stand = stand.unwrap().unwrap()["arena"].as_u64().unwrap();
+    assert!(
+        stand < arena,
+        "the stand's arena, {stand}, and the cell's, {arena}"
+    );
+    let parsed: super::merge::Shaped = serde_json::from_value(shaped.clone()).unwrap();
+    let charges = [Arena::Cell, Arena::Stand].map(|arena| parsed.charged(arena));
+    assert_eq!(charges, [Ok(arena), Ok(stand)]);
+    let ran_over = ["io2", "ebs", "nvme", "hdd", "made"].map(Arena::of);
+    let cell = Arena::Cell;
+    assert_eq!(ran_over, [Arena::Stand, cell, cell, cell, cell]);
+    let mut pair = Pair::golden();
+    reshaped(&mut pair, &shaped);
+    for at in 0..2 {
+        recast(&mut pair, at, "kind", "io2".into());
+        set(&mut pair, at, "hugepages", with(stand));
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    for at in 0..2 {
+        set(&mut pair, at, "hugepages", with(arena));
+    }
+    let why = format!(
+        "cell-record holds hugepages of an arena of {arena} pages, and its shape's pools take {stand}"
+    );
+    assert_eq!(refused(&pair, None), unit_named(&pair, 0, &why));
 }
 
 #[test]
@@ -6732,4 +6886,196 @@ fn a_unit_whose_root_names_another_directory_takes_its_rewritten_record_in_the_d
     for name in [RECORD, CELL_SAMPLES] {
         assert!(held.contains(&name.into()), "{name}: {held:?}");
     }
+}
+
+#[test]
+fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_states_is_refused() {
+    let other = "cell-record is not of the form the measure command writes";
+    for (key, value) in [
+        ("clock", json!("shipped")),
+        ("clock", json!("")),
+        ("compare", json!("sampled")),
+        ("journal", json!("none")),
+    ] {
+        let refusal = form_refused(key, value.clone());
+        assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
+    }
+    for (key, value) in [
+        ("clock", json!(null)),
+        ("compare", json!(1)),
+        ("journal", json!(["none"])),
+        ("phases", json!("load")),
+        ("phases", json!([1])),
+    ] {
+        let refusal = form_refused(key, value.clone());
+        assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
+    }
+    let five =
+        "cell-record names other phases than the five, and the merge takes units of five phases";
+    for phases in [
+        json!(["load", "steady", "saturation"]),
+        json!([]),
+        json!(["load", "steady", "saturation", "refill", "restart"]),
+        json!([
+            "load",
+            "steady",
+            "saturation",
+            "restart",
+            "refill",
+            "refill"
+        ]),
+    ] {
+        let refusal = form_refused("phases", phases.clone());
+        assert!(refusal.ends_with(five), "{phases}: {refusal}");
+    }
+    for (key, value) in [("compare", json!("edges")), ("journal", json!("open"))] {
+        let mut pair = Pair::golden();
+        set(&mut pair, 1, key, value.clone());
+        let refusal = refused(&pair, None);
+        let unlike = format!("differs from unit 1 in {key}");
+        assert!(refusal.contains(&unlike), "{key}: {refusal}");
+        set(&mut pair, 0, key, value.clone());
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+        assert_eq!(record[key], value, "the run's record states {key}");
+    }
+    let pair = Pair::golden();
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    let stated = (&record["clock"], &record["compare"], &record["journal"]);
+    assert_eq!(
+        stated,
+        (&json!("scripted"), &json!("whole"), &json!("closed"))
+    );
+    assert_eq!(record["phases"].as_array().unwrap().len(), 5);
+}
+
+#[test]
+fn compared_bytes_below_the_hit_bytes_merge_under_the_edges_compare_alone() {
+    let (hit_bytes, span_us) = saturation();
+    let read = hit_bytes / 2;
+    assert!(read > 0);
+    let below = json!({
+        "pattern_bytes": PATTERN_BYTES,
+        "pattern_us": 1,
+        "hit_bytes": hit_bytes,
+        "compared_bytes": read,
+        "span_us": span_us,
+        "share_ppm": share_ppm(read, 1, span_us).unwrap(),
+    });
+    let whole = form_refused("generator", below.clone());
+    let unstated = "cell-record holds a generator whose share_ppm its members do not state";
+    assert!(whole.ends_with(unstated), "{whole}");
+    let mut pair = Pair::golden();
+    for at in 0..2 {
+        set(&mut pair, at, "compare", json!("edges"));
+        set(&mut pair, at, "generator", below.clone());
+    }
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["compare"], "edges");
+    assert_eq!(record["units"][1]["generator"]["compared_bytes"], read);
+    let stored: Value = serde_json::from_str(&read_record(&pair)).unwrap();
+    assert_eq!(stored, record);
+    let mut other = stored.clone();
+    other["compare"] = json!("whole");
+    state::publish(
+        &pair.run.anchored(),
+        RECORD,
+        format!("{other}\n").as_bytes(),
+    )
+    .unwrap();
+    let (exit, _) = pair.merged(None);
+    assert_eq!(
+        exit, 2,
+        "a run's record of a whole compare below its hit bytes is no merge's"
+    );
+}
+
+#[test]
+fn a_refusal_of_units_of_two_compares_is_replaced_by_the_next_merge() {
+    let (hit_bytes, span_us) = saturation();
+    let read = hit_bytes / 2;
+    let below = json!({
+        "pattern_bytes": PATTERN_BYTES,
+        "pattern_us": 1,
+        "hit_bytes": hit_bytes,
+        "compared_bytes": read,
+        "span_us": span_us,
+        "share_ppm": share_ppm(read, 1, span_us).unwrap(),
+    });
+    let mut pair = Pair::golden();
+    set(&mut pair, 1, "compare", json!("edges"));
+    set(&mut pair, 1, "generator", below.clone());
+    let refusal = refused(&pair, None);
+    assert!(
+        refusal.contains("differs from unit 1 in compare"),
+        "{refusal}"
+    );
+    set(&mut pair, 0, "compare", json!("edges"));
+    set(&mut pair, 0, "generator", below);
+    let (exit, record) = pair.merged(None);
+    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+    assert_eq!(record["compare"], "edges");
+}
+
+fn read_record(pair: &Pair) -> String {
+    read(pair.run.path(), RECORD).unwrap()
+}
+
+fn merged_over_a_directory_at_the_record_s_staging_name(root: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let noted = |path: &Path, bytes: &[u8]| {
+        let mut file = std::fs::File::create_new(path).unwrap();
+        file.write_all(bytes).unwrap();
+    };
+    let pair = Pair::golden();
+    let run = pair.run.path();
+    std::fs::create_dir(run.join(format!("{RECORD}.tmp"))).unwrap();
+    noted(&root.join("state"), run.as_os_str().as_bytes());
+    let mut locking = |state: &Path| {
+        let lock = OwnerLock::acquire(state)?;
+        noted(&root.join("held"), b"");
+        Ok(lock)
+    };
+    let effects = Effects {
+        built: &executable,
+        placed: &super::merge::identity,
+        lock: &mut locking,
+        publish: &mut state::publish,
+        remove: &mut state::remove,
+        told: &mut super::merge::told,
+    };
+    let units = [pair.units[0].path(), pair.units[1].path()];
+    let (exit, _) = merging_with(run, &units, None, effects);
+    noted(&root.join("ended"), exit.to_string().as_bytes());
+}
+
+#[test]
+fn a_merge_frees_the_owner_lock_ahead_of_the_stalled_line_of_its_refusal() {
+    use std::os::unix::ffi::OsStringExt;
+    const ROOT: &str = "KESTRIKE_CELL_CASE_STALLED_MERGE";
+    if let Some(root) = stalled_child_root(ROOT) {
+        merged_over_a_directory_at_the_record_s_staging_name(&root);
+        return;
+    }
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::merge_tests::",
+        "a_merge_frees_the_owner_lock_ahead_of_the_stalled_line_of_its_refusal",
+    );
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let state = || {
+        let path = std::fs::read(root.join("state"))?;
+        Ok::<_, std::io::Error>(std::path::PathBuf::from(std::ffi::OsString::from_vec(path)))
+    };
+    let (text, ended) = stalled(case, (ROOT, root), || OwnerLock::acquire(&state()?));
+    let usage = super::merge::USAGE;
+    assert_eq!(
+        text,
+        format!("merge: {RECORD}.tmp: no regular file\n{usage}\n")
+    );
+    let exit = std::fs::read_to_string(root.join("ended"));
+    assert_eq!(exit.as_deref().ok(), Some("2"), "the child's end: {ended}");
+    assert!(ended.success(), "{ended}");
 }

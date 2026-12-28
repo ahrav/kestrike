@@ -116,12 +116,14 @@ pub enum ShardState {
     /// The need has no host to enroll; the blocker names the filter or the evidence that left none.
     NoCandidate,
     /// `Closed` applies when either condition holds:
-    /// - [`Attach::of`](crate::failover::standbys::Attach::of) returns `Closed` for the host of the shard's current
-    ///   census slot, or for every candidate host that reached the attach check when the shard has no current slot;
+    /// - [`Closed::reserving`] names a bound, or a pending receipt's flip is owed the row the attach would take, for
+    ///   the host of the shard's current census slot, or for every candidate host that reached the attach check when
+    ///   the shard has no current slot;
     ///   the slot's host, or the lowest-numbered such candidate, names the cause. A stale slot's live incumbent
     ///   that has not failed is the one candidate, so its bound names the cause. Each host classified as `Closed`
     ///   needs a new attach that the active volume blocks, or holds an unpaired live attach that cannot enroll: the
-    ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair.
+    ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair. Or its attach
+    ///   leaves the volume's record no row for a mark the takeover fence owes.
     /// - The active volume's record blocks census reservations: it is neither fresh nor active, or its provisioned
     ///   origin changed. Such a shard names no cause.
     Closed,
@@ -222,11 +224,6 @@ pub enum Blocker {
     /// A designation is displaced while the shard's census entry names another host and the named standby holds a
     /// live attach of the active volume.
     PerHostCap,
-    /// The owner reads lost, and the named standby's possible probers, counted from the zone's directory, this
-    /// tick's verdicts and a retired host's instance and report evidence, span fewer than
-    /// [`QUORUM_MIN`](crate::failover::arbiter::QUORUM_MIN) partitions, so the standby can gather fresh replies from
-    /// too few partitions for any detector quorum to nominate its takeover (QUORUM-PREMISE in `plan`, which states
-    /// what the count leaves out, the votes the standby already holds among them).
     QuorumUnreachable,
     /// The owner's report holds the diagnostic entry of a restart held after a bump whose reply is unknown at the
     /// record's tenure or one attempt below it (HELD-RESTART-MATCH in `observe`), so the shard is unserved until the
@@ -423,7 +420,8 @@ pub struct ShardStatus {
     /// a slot for it.
     pub target: Option<Target>,
     /// The bound the shard's active volume stands at for the host the plan judged, when the plan reads the shard
-    /// [`ShardState::Closed`] for that reason (`zone_loop::plan::ShardPlan::closed`).
+    /// [`ShardState::Closed`] for that reason, or `EntryCap` on a `Protected` or an `Enrolling` row that waits for a
+    /// row of the volume's record (`zone_loop::plan::ShardPlan::closed`).
     pub closed: Option<Closed>,
     /// The age of the shard's open exposure clock, `Some(0)` on the tick that opens it, and `None` while the clock is
     /// closed.
@@ -481,7 +479,17 @@ pub struct Exposure {
     // Each entry pairs the shard's last observed target with the time of the first consecutive observation of
     // that target.
     owners: BTreeMap<Shard, (Target, u64)>,
+    served: BTreeMap<Shard, Served>,
+    parked: BTreeMap<Shard, (Target, u64)>,
     turns: BTreeMap<Shard, u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Served {
+    target: Target,
+    /// The `read_us` of the `serve` call that opened this entry.
+    since_us: u64,
+    waits: bool,
 }
 
 impl Exposure {
@@ -512,6 +520,47 @@ impl Exposure {
         self.owners.insert(shard, (target, since_us));
     }
 
+    pub(super) fn served_us(&self, shard: Shard, target: Target, read_us: u64) -> u64 {
+        let owner = |target: Target| (target.generation, target.owner);
+        let stands = |held: &&Served| {
+            held.target == target || (held.waits && owner(held.target) == owner(target))
+        };
+        let held = self.served.get(&shard).filter(stands);
+        held.map_or(read_us, |held| held.since_us)
+    }
+
+    pub(super) fn serve(
+        &mut self,
+        shard: Shard,
+        serving: Option<(Target, u64)>,
+        advanced_us: Option<u64>,
+    ) {
+        if let Some((target, read_us)) = serving {
+            let served = Served {
+                target,
+                since_us: self.served_us(shard, target, read_us),
+                waits: true,
+            };
+            self.served.insert(shard, served);
+        }
+        if let Some(served) = self.served.get_mut(&shard) {
+            served.waits &= advanced_us.is_some_and(|at_us| at_us <= served.since_us);
+        }
+    }
+
+    pub(super) fn parked_us(&self, shard: Shard, target: Target, now_us: u64) -> u64 {
+        let held = self.parked.get(&shard).filter(|(kept, _)| *kept == target);
+        held.map_or(now_us, |&(_, since_us)| since_us)
+    }
+
+    pub(super) fn park(&mut self, shard: Shard, target: Target, refused: bool, now_us: u64) {
+        let since_us = self.parked_us(shard, target, now_us);
+        match refused {
+            true => drop(self.parked.insert(shard, (target, since_us))),
+            false => drop(self.parked.remove(&shard)),
+        }
+    }
+
     pub fn turn(&self, shard: Shard) -> Option<u64> {
         self.turns.get(&shard).copied()
     }
@@ -523,6 +572,8 @@ impl Exposure {
     pub fn retain(&mut self, listed: impl Fn(Shard) -> bool) {
         self.since.retain(|&shard, _| listed(shard));
         self.owners.retain(|&shard, _| listed(shard));
+        self.served.retain(|&shard, _| listed(shard));
+        self.parked.retain(|&shard, _| listed(shard));
         self.turns.retain(|&shard, _| listed(shard));
     }
 }

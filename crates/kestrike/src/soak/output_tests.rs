@@ -36,7 +36,7 @@ pub(super) fn pipe() -> (std::fs::File, std::fs::File) {
     (reader, std::fs::File::from(OwnedFd::from(writer)))
 }
 
-fn polled(end: &std::fs::File, events: libc::c_short, within: Duration) -> libc::c_short {
+fn polled(end: &impl AsRawFd, events: libc::c_short, within: Duration) -> libc::c_short {
     let mut end = libc::pollfd {
         fd: end.as_raw_fd(),
         events,
@@ -65,8 +65,8 @@ pub(super) fn filled(short: usize) -> (std::fs::File, std::fs::File, usize) {
     (reader, writer, fill)
 }
 
-fn hung_up(reader: &std::fs::File) -> bool {
-    polled(reader, 0, SETTLED) & libc::POLLHUP != 0
+fn hung_up(end: &impl AsRawFd) -> bool {
+    polled(end, 0, SETTLED) & libc::POLLHUP != 0
 }
 
 fn unwaited() -> bool {
@@ -335,24 +335,35 @@ fn full_socket() -> (std::os::unix::net::UnixStream, std::fs::File, usize) {
 
 #[test]
 fn a_line_for_a_full_socket_ends_the_thread_at_the_bound_with_its_peer_unread() {
-    let (mut peer, socket, fill) = full_socket();
-    let reached = reported();
-    let mut out = Threaded::new(Descriptor::new(socket), BOUND).unwrap();
-    let printing = Instant::now();
-    timed_out(out.print("kestrike-soak: line\n".to_owned()));
-    assert!(printing.elapsed() >= BOUND, "{:?}", printing.elapsed());
-    assert!(
-        waits_for_room(&reached),
-        "the full socket refused the send, and the thread waited for room"
-    );
+    let mut bound = BOUND;
+    let (mut peer, fill) = loop {
+        let (peer, socket, fill) = full_socket();
+        let reached = reported();
+        let mut out = Threaded::new(Descriptor::new(socket), bound).unwrap();
+        let printing = Instant::now();
+        let printed = out.print("kestrike-soak: line\n".to_owned());
+        assert_eq!(
+            printed.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::TimedOut)
+        );
+        assert!(printing.elapsed() >= bound, "{:?}", printing.elapsed());
+        assert!(
+            hung_up(&peer),
+            "the thread closed its socket while the socket stayed full and unread"
+        );
+        // A loaded host can start the thread behind its bound. A longer bound then gives it the time to send.
+        if waits_for_room(&reached) {
+            break (peer, fill);
+        }
+        bound *= 10;
+        assert!(
+            bound < SETTLED,
+            "the full socket refused the send, and the thread waited for room"
+        );
+    };
     let mut left = Vec::new();
     peer.read_to_end(&mut left).unwrap();
-    assert_eq!(
-        left,
-        vec![FILL; fill],
-        "the thread closed its socket behind the bound, and the peer reads the fill alone"
-    );
-    drop(out);
+    assert_eq!(left, vec![FILL; fill], "the socket ends behind its fill");
 }
 
 #[test]

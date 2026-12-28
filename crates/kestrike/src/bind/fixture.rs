@@ -38,11 +38,13 @@ use super::fake_disk::Disks;
 #[cfg(test)]
 use super::fake_links;
 #[cfg(test)]
+use super::fake_neighbors;
+#[cfg(test)]
 use super::group::VIABLE;
 #[cfg(test)]
 use super::host::{CHUNK, Fed, Host};
 #[cfg(test)]
-use super::host::{Kernel, Started};
+use super::host::{Kernel, Started, run_once_finished};
 #[cfg(test)]
 use super::lock::{DEVICE_LOCKS, DeviceLock};
 #[cfg(test)]
@@ -814,10 +816,11 @@ impl Fixture {
         fixture
     }
 
-    /// Adds `line` to the neighbor entries of `netdev`, as `ip neigh` prints them.
+    /// Adds `line` to the neighbor entries of `netdev`: one entry's JSON
+    /// object and a newline, as [`neighbor_entry`] renders it.
     pub(super) fn neighbor(&self, netdev: &str, line: &str) {
         let path = self.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
+        let table = neighbor_table(&path).unwrap();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, format!("{table}{line}")).unwrap();
     }
@@ -1534,14 +1537,6 @@ pub(super) fn lock_requests(locks: &Path) -> Vec<(String, bool)> {
     requests.collect()
 }
 
-/// `None` for every path. A ring reading opens each record itself, as
-/// [`Host::regular`] opens a file, which refuses a FIFO at the record's
-/// path.
-#[cfg(test)]
-pub(super) fn piped_record(_record: &Path) -> Option<io::Result<File>> {
-    None
-}
-
 /// Holds one read end of each FIFO that appears at `fifos` until
 /// `finished` answers true, so a writer that opens one of them after the
 /// check has ended, or makes it again, still opens. A path that names no
@@ -1566,18 +1561,32 @@ pub(super) fn hold_readers(fifos: &[&Path], finished: impl Fn() -> bool) {
     }
 }
 
-/// One neighbor entry as `ip -4 neigh show dev <netdev>` prints it; `ip`
-/// prints kernel state zero, `NONE`, as an empty state list.
+/// The text of the fixture's neighbor table at `path`, and no text for a
+/// table no test wrote. A table that stands and cannot be read as text is
+/// an error, which a listing of it fails with and a writer of it panics
+/// on with the table's bytes as they were.
 #[cfg(test)]
-pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &str) -> String {
-    let mut entry = address.to_owned();
+fn neighbor_table(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        table => table,
+    }
+}
+
+/// One line of a fixture's neighbor table: the entry's JSON object as
+/// `ip -4 -json -N neigh show dev <netdev>` prints it, and a newline. The
+/// state `NONE` is the kernel's state zero, for which `ip` prints no
+/// `state` member.
+#[cfg(test)]
+pub(super) fn neighbor_entry(address: &str, mac: Option<&str>, state: &'static str) -> String {
+    let mut entry = fake_neighbors::Entry::at(address);
     if let Some(mac) = mac {
-        entry += &format!(" lladdr {mac}");
+        entry = entry.lladdr(mac);
     }
     if state != "NONE" {
-        entry += &format!(" {state}");
+        entry = entry.state(state);
     }
-    entry + "\n"
+    entry.line()
 }
 
 /// The fixture ENI's address line as `ip -4 -o addr show dev ens6` prints it.
@@ -1590,13 +1599,14 @@ pub(super) const ENS6_LINK: &str = "3: ens6: <BROADCAST,MULTICAST,UP,LOWER_UP> m
 
 /// The command lines of the route read a restore of the fixture's ENI runs
 /// between its addresses and its routes, in the order it runs them: the
-/// ENI's routes by its interface index, every IPv4 route of the host and
-/// the host's links. The last two name no device.
+/// ENI's routes by its interface index and every IPv4 route of the host,
+/// from one process, and the host's links, from a second. The last two
+/// name no device.
 #[cfg(test)]
 pub(super) const ROUTE_READ: [&str; 3] = [
     "ip -4 -o route show table all dev if6",
     "ip -4 -o route show table all",
-    "ip -4 -o link show",
+    fake_links::LINKS,
 ];
 
 /// The local-table entry the kernel derives from the ENI's address, as the
@@ -1645,7 +1655,9 @@ pub(super) struct FakeKernel {
     pub(super) runs: RefCell<Vec<String>>,
     /// Each tool process the binder started, as its program and
     /// arguments, in order. A process that was started and never fed
-    /// stands here and not in `runs`.
+    /// stands here and not in `runs`. A settled listing run is one entry
+    /// here and in `processes`, however many times the system kernel
+    /// would start its program.
     pub(super) starts: RefCell<Vec<String>>,
     /// The length of `runs` when each tool process began, in order: the
     /// commands one process read are the `runs` from its entry up to the
@@ -1687,6 +1699,11 @@ pub(super) struct FakeKernel {
     /// An action run once, when the command line next runs and before its
     /// answer, modelling a change another actor makes while the command runs.
     pub(super) during_run: RefCell<Option<(String, Action)>>,
+    /// Whether a program [`Kernel::start`] starts runs at its finish, through
+    /// [`run_once_finished`], where it otherwise runs whole at its feed. A
+    /// change [`during_run`](Self::during_run) makes then falls behind the
+    /// feed of every program started beside it.
+    pub(super) at_finish: Cell<bool>,
     /// Each run that was started holding an open file
     /// ([`Kernel::run_holding`]): its input, and the inode of that file.
     pub(super) holding: RefCell<Vec<(String, u64)>>,
@@ -1830,6 +1847,7 @@ impl FakeKernel {
             guarded_unbinds: RefCell::new(Vec::new()),
             after_write: RefCell::new(None),
             during_run: RefCell::new(None),
+            at_finish: Cell::new(false),
             holding: RefCell::new(Vec::new()),
             before_write: RefCell::new(None),
             journal: RefCell::new(None),
@@ -1840,34 +1858,73 @@ impl FakeKernel {
 
 #[cfg(test)]
 impl FakeKernel {
-    /// A line in `outputs` or `queued` takes precedence over the fixture's
+    /// A line in `outputs`, or one with a reply still queued, takes
+    /// precedence over the fixture's
     /// `neigh/<netdev>` and `proxy/<netdev>` files, so a test can make a
-    /// listing fail or print malformed text. As in the kernel, proxy entries
-    /// are a table of their own: `proxy/<netdev>` answers only
-    /// `neigh show proxy`, and `neigh/<netdev>` only the `nud all` listing.
+    /// listing fail or print a text outside the form. Each file holds one
+    /// entry's JSON object a line, and a listing prints them as one array. As
+    /// in the kernel, proxy entries
+    /// are a table of their own: `neigh/<netdev>` answers only the `nud all`
+    /// listing of its device, and `proxy/<netdev>` only a `neigh show proxy`.
+    /// Asked by a device, that listing prints the device's file alone.
+    /// Asked by none, it prints
+    /// the entries of every `proxy/<netdev>` file, each with its device's
+    /// name as the member `dev`, and then those of the file
+    /// [`fake_neighbors::PROXIES_OF_NO_DEVICE`], which the kernel answers
+    /// for on every device, with no such member.
     fn neighbors(&self, line: &str) -> Option<io::Result<String>> {
         let words: Vec<&str> = line.split_whitespace().collect();
-        if self.outputs.borrow().contains_key(line) || self.queued.borrow().contains_key(line) {
+        let queued = |line: &str| {
+            let queued = self.queued.borrow();
+            queued.get(line).is_some_and(|replies| !replies.is_empty())
+        };
+        if self.outputs.borrow().contains_key(line) || queued(line) {
             return None;
         }
+        let root = &self.host.root;
+        let listed = |table: &str, netdev: &str| {
+            let table = neighbor_table(&root.join(table).join(netdev));
+            Some(table.map(|table| fake_neighbors::json(&table)))
+        };
+        let proxies = || -> io::Result<String> {
+            let tables = fs::read_dir(root.join("proxy")).into_iter().flatten();
+            let mut tables: Vec<PathBuf> = tables.map(|table| table.unwrap().path()).collect();
+            tables.sort();
+            let mut entries = String::new();
+            for table in tables {
+                let device = table.file_name().unwrap().to_str().unwrap();
+                for entry in neighbor_table(&table)?.lines() {
+                    entries += &fake_neighbors::of_device(entry, device);
+                }
+            }
+            entries += &neighbor_table(&root.join(fake_neighbors::PROXIES_OF_NO_DEVICE))?;
+            Ok(fake_neighbors::json(&entries))
+        };
         match words[..] {
             [
                 "ip",
                 "-4",
-                "-o",
+                "-json",
+                "-N",
                 "neigh",
                 "show",
                 "dev",
                 netdev,
                 "nud",
                 "all",
-            ] => Some(Ok(fs::read_to_string(
-                self.host.root.join("neigh").join(netdev),
-            )
-            .unwrap_or_default())),
-            ["ip", "-4", "-o", "neigh", "show", "proxy", "dev", netdev] => Some(Ok(
-                fs::read_to_string(self.host.root.join("proxy").join(netdev)).unwrap_or_default(),
-            )),
+            ] => listed("neigh", netdev),
+            ["ip", "-4", "-json", "-N", "neigh", "show", "proxy"] => Some(proxies()),
+            [
+                "ip",
+                "-4",
+                "-json",
+                "-N",
+                "neigh",
+                "show",
+                "proxy",
+                "dev",
+                netdev,
+            ] => listed("proxy", netdev),
             ["ip", "-4", "neigh", "flush", "to", hop, "dev", netdev] => {
                 self.remove_neighbor(netdev, hop.parse().unwrap());
                 Some(Ok(String::new()))
@@ -1879,11 +1936,12 @@ impl FakeKernel {
     /// Removes `hop`'s entry from `netdev`'s neighbor file, reporting whether it had one.
     fn remove_neighbor(&self, netdev: &str, hop: Ipv4Addr) -> bool {
         let path = self.host.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
-        let address = hop.to_string();
+        let table = neighbor_table(&path).unwrap();
+        // Each line is one entry's object, which opens with its address.
+        let own = format!("{{\"dst\":\"{hop}\"");
         let kept: String = table
             .lines()
-            .filter(|entry| entry.split_whitespace().next() != Some(address.as_str()))
+            .filter(|entry| !entry.starts_with(&own))
             .map(|entry| format!("{entry}\n"))
             .collect();
         let removed = kept.len() != table.len();
@@ -1978,11 +2036,28 @@ impl Kernel for FakeKernel {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         let started = std::iter::once(program).chain(args.iter().copied());
         (self.starts.borrow_mut()).push(started.collect::<Vec<_>>().join(" "));
+        if self.at_finish.get() {
+            return Ok(run_once_finished(self, program, args, None));
+        }
         Ok(Box::new(Deferred {
             kernel: self,
             program: program.to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         }))
+    }
+
+    /// The fake answers each listing from its one scripted table, which no
+    /// other program writes between two answers, so one answer is whole: a
+    /// settled listing run is its plain listing run. It stands in `starts`
+    /// and in `processes` as one entry, which is one read and not one
+    /// process: the system kernel starts the program of a settled listing
+    /// run at least twice.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.start_listing(program, args, None)
     }
 
     /// A directory at `path` stands for a group file another process holds.
@@ -2039,7 +2114,7 @@ impl Kernel for FakeKernel {
         };
         self.remove_neighbor(netdev, hop);
         let path = self.host.root.join("neigh").join(netdev);
-        let table = fs::read_to_string(&path).unwrap_or_default();
+        let table = neighbor_table(&path)?;
         fs::create_dir_all(path.parent().unwrap())?;
         fs::write(path, format!("{table}{entry}"))?;
         if self.solicit_fails.get() {
@@ -2139,12 +2214,8 @@ impl Kernel for FakeKernel {
             match answer.as_ref() {
                 Some(Some(text)) => stdout.push_str(text),
                 Some(None) => return Err(io::Error::other("refused")),
-                // A link listing no case scripted shows the fixture's devices: the lines a restore's
-                // route read lists through `ip -4 -o link show`, and the JSON of a restore's first
-                // listing.
-                None if line == ROUTE_READ[2] => {
-                    stdout.push_str(&fake_links::printed(&self.links()));
-                }
+                // A link listing no case scripted shows the fixture's devices, in each of the two
+                // listings a restore reads.
                 None if line == fake_links::LINKS => {
                     stdout.push_str(&fake_links::json(&self.links()));
                 }
