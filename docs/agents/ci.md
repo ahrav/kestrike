@@ -1623,6 +1623,25 @@ when the step's test selection or the nightly pin changes.
   fourth batch, and the budget of 39 cut five batches of 13, 8, 2, 15
   and 16 with every other harness in its batch. No figure of a `pr` run
   of that cut is recorded here.
+  With the session policy's proof and its control
+  (`one_decision_keeps_the_session_policys_bounds_over_every_record_signal_and_time`
+  and
+  `the_planted_decision_that_opens_on_an_unrouted_refusal_differs_from_the_rule`,
+  weight 1 each) beside the two harnesses of the host supervisor, the
+  profile held 56 harnesses, and the budget of 39 cut five batches of 13,
+  8, 2, 17 and 16: the four sorted into the fourth batch. Held to four
+  processors by affinity, at two workers under `CARGO_BUILD_JOBS` of 4, on
+  a 16-processor aarch64 host with no scope and no memory maximum, whose
+  other processors ran Cargo builds and tests of the workspace, one run of
+  that cut verified the five batches in 1,202 seconds on the lane's clock,
+  inside the 30-minute deadline; the largest sum of the resident sets of
+  the lane's process tree, sampled twice a second, was 8.27 GiB. Measured
+  the same way on that host, three runs of the 54-harness cut of 13, 8, 2,
+  15 and 16, which held the policy's two harnesses without the host
+  supervisor's, took 1,124, 869 and 838 seconds and peaked at 8.27, 8.57
+  and 8.02 GiB, against 8.27 GiB and 933 seconds for one run of the
+  52-harness cut. No run measured these cuts inside a scope of the
+  runner's limits.
   Later changes brought the profile to the 62 harnesses it holds, which
   the budget of 39 cuts into five batches of 13, 9, 2, 22 and 16; no
   figure of a `pr` run of that cut is recorded here.
