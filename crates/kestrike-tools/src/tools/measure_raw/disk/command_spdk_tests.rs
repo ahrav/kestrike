@@ -272,8 +272,17 @@ fn an_ebs_volume_is_bound_by_its_id_and_no_serial() {
 #[test]
 fn a_binder_s_refusal_is_told_from_a_binder_that_gives_no_answer() {
     for (said, status, refuses) in [
-        ("Posture", 1, true),
-        ("identity: kind-model", 1, true),
+        (
+            "identity: kind-model kind=nvme model=\"Another model\"",
+            1,
+            true,
+        ),
+        ("identity: kind-pci kind=ebs pci=1d0f:0065", 1, true),
+        ("identity: namespaces count=2", 1, true),
+        ("identity: kind-model kind=nvme model=unreadable", 1, false),
+        ("identity: kind-pci kind=nvme pci=unreadable", 1, false),
+        ("Group", 1, false),
+        ("Posture", 1, false),
         ("identity: unverifiable what=rings-moving", 1, false),
         ("Wc(Kernel)", 1, false),
         ("Lock(Kind(WouldBlock))", 75, false),
@@ -538,6 +547,49 @@ fn a_host_with_hugepages_outside_its_pools_is_refused_ahead_of_any_act() {
 }
 
 #[test]
+fn a_pool_that_opens_while_the_binder_runs_keeps_fio_from_the_drive() {
+    let cell = seated("measure-raw-pool-opens");
+    let opens = format!(
+        "[ $1 = --release ] || echo 1 > \"$dir/{}\"\n",
+        OUTSIDE_POOLS[0]
+    );
+    cell.write("binder-behavior", &opens);
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a pool that can grow");
+    let expected = format!("--allow-no-iommu: {} reads 1 and not 0", OUTSIDE_POOLS[0]);
+    assert_eq!(refusal, expected);
+    assert_eq!(lines(&cell, "order"), ["bind wc-manifest", "bind release"]);
+    assert_eq!(state_dirs(&cell), 0);
+}
+
+#[test]
+fn no_bind_is_asked_again_once_the_command_has_to_end() {
+    let cell = seated("measure-raw-asks-end");
+    let in_use = "echo 'kestrike-bind: identity: in-use' >&2; exit 1\n";
+    cell.write("binder-behavior", in_use);
+    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+    let asked = asked(&cell, Word::Point, "spdk", &line);
+    let end = Instant::now() + Duration::from_secs(60);
+    let drive = cell.at("drive0").display().to_string();
+    let mut drives = [Drive::marked(&cell.host, &drive, "SERIAL0", end).expect("the drive")];
+    let interrupt = Interrupt::new();
+    let spdk = asked.spdk.as_ref().expect("the road through SPDK");
+    let mut seats = Seats::admitted(&cell.host, spdk, &drives, &interrupt).expect("the seat");
+    let half_a_pause = Duration::from_millis(100);
+    let allowed = || {
+        let first = fs::metadata(cell.at("binds")).and_then(|asks| asks.modified());
+        match first.map(|first| first.elapsed().unwrap_or_default() >= half_a_pause) {
+            Ok(true) => Err("the end".to_owned()),
+            _ => Ok((Duration::from_secs(60), "the bound".to_owned())),
+        }
+    };
+    let ended = seats.run(&mut drives, "fio", &[], 0, allowed);
+    let ended = ended.expect_err("a drive in use");
+    assert!(ended.contains("identity: in-use"), "{ended}");
+    assert_eq!(lines(&cell, "binds").len(), 1);
+}
+
+#[test]
 fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
     let within = "trap 'kill -KILL $$' INT\nsleep 20 & wait; wait\n";
     for (behavior, cause) in [
@@ -763,4 +815,16 @@ fn each_size_of_a_paced_point_polls_on_processors_of_its_own() {
         .iter()
         .filter_map(|word| word.strip_prefix("--cpus_allowed="));
     assert_eq!(cpus.collect::<Vec<_>>(), ["0,1", "2,3", "4,5"]);
+    let shared = seated("measure-raw-shared-queue");
+    shared.write("queue-ids", "1 2 1 4 5 6\n");
+    shared.write("proc/self/status", "Cpus_allowed_list:\t0-5\n");
+    for cpu in 2..6 {
+        shared.fact(0, &format!("mq/{}/cpu{cpu}", cpu % 2), "");
+    }
+    let line = line("0-5").replace(&drive, &shared.drive(0));
+    let refusal = ran(&shared, Word::Point, "spdk", &line).expect_err("a queue of two jobs");
+    assert!(
+        refusal.contains("names the queues [1, 4] for its 2"),
+        "{refusal}"
+    );
 }

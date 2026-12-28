@@ -35,12 +35,10 @@ const ENV: &str = "/usr/bin/env";
 const PLUGIN_MAX_BYTES: u64 = 1 << 30;
 const RECORD_MAX_BYTES: u64 = 1 << 20;
 const REBOOT: &str = "reboot the host ahead of the next bind";
-const REFUSALS: [&str; 5] = [
+const REFUSALS: [&str; 3] = [
     "kestrike-bind: identity: kind-model",
     "kestrike-bind: identity: kind-pci",
     "kestrike-bind: identity: namespaces",
-    "kestrike-bind: Group",
-    "kestrike-bind: Posture",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,11 +203,13 @@ impl Seat {
         loop {
             self.asks += 1;
             let bound = self.bind_once(asked);
-            let in_use = matches!(bound, Err((Answer::InUse, _)));
-            if !in_use || Instant::now() >= cutoff || ended() {
+            if !matches!(bound, Err((Answer::InUse, _))) {
                 return bound;
             }
             thread::sleep(ASK_AGAIN);
+            if Instant::now() >= cutoff || ended() {
+                return bound;
+            }
         }
     }
 
@@ -243,7 +243,7 @@ impl Seat {
                 let says = |codes: &[&str]| codes.iter().any(|code| said.contains(code));
                 let answer = match status.code() {
                     Some(1) if says(&["identity: in-use", "Identity(OpenFile("]) => Answer::InUse,
-                    Some(1) if says(&REFUSALS) => Answer::Refused,
+                    Some(1) if says(&REFUSALS) && !says(&["=unreadable"]) => Answer::Refused,
                     _ => Answer::Silent,
                 };
                 return Err((answer, format!("{status}: {said}")));
@@ -375,6 +375,13 @@ impl<'c> Seats<'c> {
         }
     }
 
+    fn pages(&self, buffers: u64) -> Result<u64, String> {
+        if self.asked.allow_no_iommu {
+            pooled(self.host)?;
+        }
+        self.memory_mib(buffers)
+    }
+
     fn bind(
         &mut self,
         drives: &mut [Drive],
@@ -417,11 +424,9 @@ impl<'c> Seats<'c> {
         buffers: u64,
         allowed: impl Fn() -> Result<(Duration, String), String>,
     ) -> Result<Vec<Group>, String> {
-        let memory_mib = self.memory_mib(buffers)?;
-        if self.asked.allow_no_iommu {
-            pooled(self.host)?;
-        }
+        self.pages(buffers)?;
         self.bind(drives, &|| allowed().map(drop))?;
+        let memory_mib = self.pages(buffers)?;
         let engine = Engine::Spdk { memory_mib };
         let mut arguments = vec![
             "--ignore-signal=XFSZ".to_owned(),

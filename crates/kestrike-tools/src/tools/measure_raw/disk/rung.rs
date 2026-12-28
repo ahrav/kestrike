@@ -274,7 +274,7 @@ pub(super) fn groups_on(
     let given = |line: &str| {
         jobs.iter().enumerate().find_map(|(at, job)| {
             let queue = line.strip_prefix(&format!("job {}: {} qid ", job.name, job.word))?;
-            Some((at, queue.parse::<u64>().ok()?))
+            Some((at, queue.parse::<u16>().ok()?.into()))
         })
     };
     while let Some((notice, rest)) = json.split_once('\n') {
@@ -296,10 +296,12 @@ pub(super) fn groups_on(
         Value::Array(entries) if entries.len() == jobs.len() => entries.iter(),
         _ => return Err(format!("the output holds no list of {} groups", jobs.len())),
     };
+    let mut held = BTreeSet::new();
     let read = jobs.iter().zip(entries).zip(queue_ids).enumerate();
     let read = read.map(|(at, ((job, entry), queue_ids))| {
-        let distinct: BTreeSet<_> = queue_ids.iter().filter(|id| **id > 0).collect();
-        let counts = [queue_ids.len(), distinct.len()].map(|count| count as u64);
+        let own = queue_ids.iter().filter(|id| **id > 0);
+        let own = own.filter(|id| held.insert((&job.word, **id))).count();
+        let counts = [queue_ids.len(), own].map(|count| count as u64);
         if engine != Engine::Libaio && counts != [job.queues; 2] {
             return Err(format!(
                 "{}: the engine names the queues {queue_ids:?} for its {}",

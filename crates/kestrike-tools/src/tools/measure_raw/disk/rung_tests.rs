@@ -264,6 +264,8 @@ fn a_recorded_output_of_spdk_s_engine_reads_to_its_queues_and_fio_s_own_percenti
         let expected = format!("read: the engine names the queues [1, {id}] for its 2");
         assert_eq!(refused(engine, &other), expected);
     }
+    let above = SPDK_RECORDED.replacen(" qid 2\n", " qid 65536\n", 1);
+    assert!(refused(engine, &above).starts_with("the output: "));
     let noted = |text: &str| format!("fio: a notice\n{text}");
     assert!(refused(engine, &noted(SPDK_RECORDED)).starts_with("the output: "));
     let kernel = groups(noted(RECORDED).as_bytes(), &[job(Load::Mixed)], ran);
