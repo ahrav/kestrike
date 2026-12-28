@@ -96,7 +96,7 @@ impl Made {
     fn machine(&self, word: &str) -> String {
         let drives = (0..self.drives).map(|at| {
             format!(
-                "{{\"serial\": \"DRIVE{at}\", \"nsid\": 1, \"processor_queues\": [[8, 9], [9, 10], [10, 11]], \"write_cache\": \"write through\", \
+                "{{\"serial\": \"DRIVE{at}\", \"nsid\": 1, \"processor_queues\": [[8, 9], [9, 10], [10, 11], [11, 12]], \"write_cache\": \"write through\", \
                  \"span_bytes\": {SPAN}}}"
             )
         });
