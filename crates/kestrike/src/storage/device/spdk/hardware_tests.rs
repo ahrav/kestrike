@@ -2152,16 +2152,20 @@ fn reaped_to_its_end<N: Native>(
     }
 }
 
-/// A reaping poll hands over what the device finished and releases no command to it: a read that a submit
-/// wrote stays off the device through every reaping poll and goes to it at the next ordinary poll.
+/// Through the reaping polls of a window no completion comes of a read that a submit wrote and no ordinary poll
+/// followed, and behind one ordinary poll a reaping poll takes that read's completion whole.
 ///
-/// The first read is the case's own control. Its submit writes it, one ordinary poll rings it, and reaping
-/// polls alone then bring its terminal: a reaping poll hands over a rung command's completion. The time from
-/// that ring to the terminal gives the window, [`UNRUNG_WINDOW`]. The second read, of the same range, is
-/// written and not rung. Each reaping poll through the window takes no completion from the device and hands
-/// nothing over. One ordinary poll then releases it, and reaping polls alone bring its terminal, with the
-/// bytes the first read gave. A reaping poll that rang would bring the second read's terminal inside the
-/// window.
+/// The first read is the case's own control. Its submit writes it, one ordinary poll follows, and reaping
+/// polls alone then bring its terminal: a reaping poll hands over a completion that stands at the device. The
+/// time from that ordinary poll to the terminal gives the window, [`UNRUNG_WINDOW`]. The second read, of the
+/// same range, is written, and the case makes no ordinary poll behind its submit until the window has passed.
+/// The case counts the reaping polls it makes inside the window and fails where it made none. Each of them
+/// takes no completion from the device and hands nothing over. One ordinary poll follows, which hands over
+/// nothing, and reaping polls alone then bring the second read's terminal, with the bytes the first read gave.
+///
+/// The case observes completions and reads no doorbell, so a read that a poll of the window released and that
+/// the device finished behind the window's end would pass it. That no reaping poll writes the submission
+/// doorbell rests on the native case over the scripted registers, `crates/spdk-sys/src/reap_tests.rs`.
 ///
 /// The `reaping polls:` line states the two times and the polls counted. Its result applies to the driver
 /// and the disk of that run.
@@ -2205,6 +2209,11 @@ fn a_read_written_and_not_rung_stays_off_the_device_through_reaping_polls_until_
         assert!(!table.recorded_loss(), "the table lost its device");
         held += 1;
     }
+    assert!(
+        held > 0,
+        "the window of {window:?} behind the second read's submit held no reaping poll, so the case observed \
+         nothing of that read inside it"
+    );
     assert_eq!(
         table.poll(&mut Vec::with_capacity(1)).delivered,
         0,
@@ -2232,7 +2241,10 @@ fn a_read_written_and_not_rung_stays_off_the_device_through_reaping_polls_until_
         arena.release(),
         Ok(crate::storage::Released::Complete)
     ));
-    eprintln!("no reaping poll released the read that no poll rang, and one ordinary poll did");
+    eprintln!(
+        "through the counted reaping polls of the window no completion of the second read came, and behind one \
+         ordinary poll a reaping poll took it whole"
+    );
 }
 
 #[cfg(test)]
