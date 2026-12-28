@@ -33,6 +33,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Object, Value};
+use kestrike_tools::python::hexdigest;
 use kestrike_tools::text::Text;
 
 use super::fixture::{ROW, STATE, State, at, parsed, text};
@@ -890,6 +891,87 @@ fn a_word_of_the_read_behind_a_case_changed_in_the_receipt_alone_earns_no_credit
         (1, unlogged),
         "the entry's exit event is changed to match its word"
     );
+}
+
+/// The lane writes the digest of its read behind a case into the case's exit event where it is
+/// another than the digest it read ahead of the case, and the judge refuses a case whose exit
+/// event holds it. The reset role's stand-in rewrites its mappings file within the format's byte
+/// limit while its case runs, and the release role's writes another record at the record's path
+/// behind its release. Each role ends credited by the lane, which compares no digest, and its
+/// entry records both digests and no `mappings_unread`; the judge refuses the receipt as the
+/// lane left it by the pass's sentence on the digest at the case's end. The receipt's
+/// `mappings_after` alone is then set back to the digest ahead of the case, the log and the
+/// transcripts standing as the run left them: the pass finds two equal digests and no word, the
+/// release's two observations stand in the log and in its transcripts, and the judge refuses by
+/// the exit event, which holds the second digest. A judge that takes the entry's two digests
+/// credits both edited receipts, and a lane that writes the member for a release alone, or for
+/// no case, leaves the reset role's credited.
+#[test]
+fn an_end_digest_set_back_in_the_receipt_alone_earns_no_credit_beside_the_exit_event_s_digest() {
+    let (state, reset, root) = super::reset_role();
+    let before = fs::read_to_string(state.at("mappings")).expect("the mappings file reads");
+    let after = before.replace("nvme.kind=ebs", "nvme.kind=hdd");
+    assert_ne!(after, before, "the rewrite changes the bytes");
+    fs::write(state.at("next"), &after).expect("the second bytes are planted");
+    let rewrite = format!("/usr/bin/cat '{root}/next' > '{root}/mappings'\n");
+    fs::write(state.at("plan.then"), rewrite).expect("the stand-in's rewrite is planned");
+    let digests = [&before, &after].map(|bytes| hexdigest(bytes.as_bytes()));
+    let rewritten = (state, reset.profile, reset.case, digests);
+    let digests = [RECORD_SHA256, OTHER_SHA256].map(str::to_owned);
+    let replaced = release_ending(RELEASES, "replace\n");
+    let replaced = (replaced, RELEASE, RELEASE_CASE.to_owned(), digests);
+    for (mut state, profile, case, [first, second]) in [rewritten, replaced] {
+        let observer = state.observer();
+        let ran = state.lane(profile, &["--observer", &observer]);
+        assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+        let receipt = ran.receipt_path();
+        let by_the_pass = format!(
+            "{profile}: not credited: role owner uncredited by its evidence: {case} names a \
+             mappings file that has another digest at the case's end than before it, or none\n"
+        );
+        assert_eq!(
+            state.judge(profile, &[&receipt]),
+            (1, by_the_pass),
+            "{profile}: the receipt as the lane left it"
+        );
+        let log = log_of(&receipt);
+        let events = fs::read_to_string(&log).expect("the observer's log reads");
+        let mut whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+        let entry = first_case(&mut whole);
+        let Value::Object(mappings) = member(entry, "mappings") else {
+            panic!("the case records the mappings file it started over: {entry:?}")
+        };
+        let recorded = (
+            member(&mappings, "sha256"),
+            member(entry, "mappings_after"),
+            entry.get("mappings_unread").cloned(),
+        );
+        assert_eq!(recorded, (text(&first), text(&second), None), "{profile}");
+        entry.insert("mappings_after", text(&first));
+        fs::write(&receipt, json::text(&Value::Object(whole))).expect("the receipt is written");
+        let reason = format!(
+            "{case} ended on another mappings digest than it started on: its exit event holds \
+             '{second}'"
+        );
+        assert_eq!(
+            state.judge(profile, &[&receipt]),
+            refused_by_its_files(profile, &reason),
+            "{profile}: the end digest alone is set back"
+        );
+        assert_eq!(
+            fs::read_to_string(&log).expect("the observer's log reads"),
+            events,
+            "the log stands as the run left it"
+        );
+        let exits = events.lines().map(parsed);
+        let mut exits = exits.filter(|event| member(event, "kind") == text("exit"));
+        let exit = exits.next().expect("the log holds the case's exit event");
+        assert_eq!(
+            exit.get("mappings_changed"),
+            Some(&text(&second)),
+            "{profile}: the exit event holds the second digest"
+        );
+    }
 }
 
 /// The judge's line for the owner's receipt of `profile` refused by `reason` over its run's files.

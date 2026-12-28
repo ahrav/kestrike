@@ -264,7 +264,9 @@ const OPTIONS: [Opt; 5] = [
 /// the recorded case's `exit`, or does not hold the exit event the case records under `end`, which
 /// is null in a receipt of a role that ran with no observer directory; a case whose entry's
 /// `mappings_unread`, the lane's word of a read behind the case that gave no digest, is not what
-/// that exit event holds, the same value or no member in both; and, for a case that is a
+/// that exit event holds, the same value or no member in both; a case whose exit event holds
+/// `mappings_changed`, the digest of that read where the lane found another than the one it read
+/// ahead of the case; and, for a case that is a
 /// release by its declaration, whatever `mappings_after` it records, a log that does not hold the
 /// start event the case
 /// records under `start`, or the case's two observations of the released record, one of each name

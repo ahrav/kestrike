@@ -53,6 +53,17 @@
 //! hold none and pass this read. A writer who changes the log as well as the receipt is not
 //! refused, and the callers of the pass that read no file of a run take the entry's word.
 //!
+//! The exit event holds the other half of that read as well. The entry's two digests,
+//! `mappings.sha256` ahead of the case and `mappings_after` behind it, are both the receipt's
+//! own, and the pass takes them where they are equal. So where the lane's read behind the case
+//! gives another digest than its read ahead of it, the lane writes that second digest into the
+//! exit event as `mappings_changed`, and a case whose exit event holds the member has a defect,
+//! whatever its entry records: a receipt whose `mappings_after` alone was set back to the first
+//! digest is refused so, and so is one whose `mappings.sha256` was set to the second. An event
+//! of a lane that wrote no such member holds none, so its absence there does not show that the
+//! two reads gave one digest; a writer who changes the log as well as the receipt is not
+//! refused; and the callers of the pass that read no file of a run take the entry's digests.
+//!
 //! The reads hold the role to its end as well. The lane appends the role's `end` event behind the
 //! last case, with the role's code at that append as `status`: 0 for a role it credits then, and
 //! another status for each cause that leaves nothing in a case's entry, as a signal behind the
@@ -227,6 +238,10 @@ const OBSERVER: &str = "observer";
 /// a release by what the manifest declares, and the pass's words for a null do not hold of it.
 const DECLARED: &str = "is a release by its declared inputs";
 
+/// The member of a case's exit event in which the lane writes the digest of its read of the
+/// mappings file behind the case, where it is another digest than the one it read ahead of it.
+const MAPPINGS_CHANGED: &str = "mappings_changed";
+
 /// The pairs of transcripts the cases of one judgment have claimed, each by the identity of the
 /// receipt's directory, its device and inode, and the case's stem. The identity is the directory's
 /// own, so another spelling of its path and a link to it name the same claim; a transcript's own
@@ -325,7 +340,10 @@ struct Events {
 ///    under the same episode, of the same status, does not stand for it. The lane writes its word
 ///    of a read behind the case that gave no digest, `mappings_unread`, into that event as into
 ///    the case's entry, so the entry's member must be the event's: the same value, or no member
-///    in both. The defect names the entry's word and the event's.
+///    in both. The defect names the entry's word and the event's. The lane also writes the
+///    digest of that read into the event, as `mappings_changed`, where it is another than the
+///    digest it read ahead of the case: an event that holds the member is a defect of the case,
+///    whatever `mappings_after` the entry records, and the defect names the event's digest.
 /// 7. For a case that is a release by its declaration, by [`releases`], whatever `mappings_after`
 ///    its entry records: the case's `start`, the start event the
 ///    lane's observer appended ahead of the case, and the log's events of kind `observed` that
@@ -851,6 +869,17 @@ fn case_defect<'a>(
             recorded,
             " of its read behind the case, and its exit event holds ",
             logged
+        ));
+    }
+    // The lane writes this member only where its read behind the case gave another digest than
+    // the one ahead of it, so the exit event of no credited case holds it, whatever the entry
+    // records as its two digests.
+    let event = shape::object(end).ok();
+    if let Some(changed) = event.and_then(|event| event.get(MAPPINGS_CHANGED)) {
+        return Some(text!(
+            name,
+            " ended on another mappings digest than it started on: its exit event holds ",
+            repr(changed)
         ));
     }
     let mut declared = held.declared.iter();
