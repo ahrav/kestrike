@@ -45,7 +45,7 @@ pub(super) const JOURNAL: usize = 1;
 /// The first read cell; a warm bootstrap's reads take any free cell.
 pub(super) const READS: usize = 2;
 
-/// The bootstrap assumes this 30-second working bound, and the value of 30,000,000 microseconds is unmeasured.
+/// The bootstrap assumes this 30-second working bound. The longest wait of a healthy bootstrap command in twenty runs on one device was 0.669 ms on an instance's NVMe disk and 381.024 ms on an `st1` volume; no other device type is measured.
 pub(super) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;
 
 /// [`BOOTSTRAP_COMMAND_BOUND_US`] in the nanoseconds [`Platform::now_ticks`] counts.

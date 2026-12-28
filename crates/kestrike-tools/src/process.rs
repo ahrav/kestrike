@@ -19,6 +19,7 @@
 //! While a child runs, the following waits check the record: [`capture`] in `weaken-orderings`;
 //! [`captured`] in `weaken-orderings`, `plant-runner`, `mutants-diff` and `red-green`;
 //! [`exited_within`] in `plant-runner`; [`captured_within`] in `chaos-receipt-replay`;
+//! [`kept_within`] in `probe-fence`;
 //! [`captured_from`] in the startup probes of `quint-check`; the check that `mutants-diff` passes to
 //! [`leader_left_within`] and that the library modules `test_run`, `bounded_start` and `quint_check`
 //! pass to [`leader_left_by`]; and a poll of its own in `weaken-orderings`, `suite-with-selection`
@@ -851,7 +852,9 @@ fn spawnable(version: &std::ffi::CStr, linked: bool, command: &Command) -> bool 
 /// command its arguments, streams, working directory, process group and further variables, and
 /// leaves its `arg0`, the clearing of its environment and, for a searched program, its `PATH` as
 /// they are. A `pre_exec` hook that `set` registers, and a user id, a group id, supplementary
-/// groups or a root directory that it sets, moves the library's start to `fork` and `execvp`.
+/// groups or a root directory that it sets, moves the library's start to `fork` and `execvp`:
+/// the `set` of a caller of `spawned` holds none of them, and [`spawned_hooked`] starts a command
+/// whose `set` does.
 ///
 /// # Errors
 ///
@@ -1358,10 +1361,10 @@ pub(crate) enum Held {
 /// Two calls of the stop pass an id whose child may be reaped: [`Identity::of`] where the open
 /// fails with `ESRCH`, `EINVAL` or `ENOENT`, and [`stop_opened`] where it fails with `EMFILE`,
 /// `ENFILE` or `ENOMEM`. There [`Held::Gone`] shows that the id names no child of this process
-/// that this wait reports. Every other answer, a failed one included, counts as a child at the id
-/// that may be another
-/// than the leader: [`Identity::of`] refuses the stop, and [`stop_by_id`] requests SIGKILL for the
-/// group the id names.
+/// that this wait reports. [`Held::Running`] and [`Held::Ended`] establish that the id names a
+/// child, which may differ from the leader: [`Identity::of`] refuses the stop, and [`stop_by_id`]
+/// requests SIGKILL for the group the id names. If `held(pid)` returns `Err(_)`, [`Identity::of`]
+/// refuses the stop and [`stop_by_id`] returns before its first signal.
 ///
 /// # Errors
 ///
@@ -1714,7 +1717,8 @@ pub(crate) fn pidfd(pid: u32) -> io::Result<OwnedFd> {
         let text = format!("pidfd_open returned 0, and descriptor 0 names no process {pid}");
         return Err(io::Error::other(text));
     }
-    // SAFETY: `opened` is the descriptor `pidfd_open` just returned, and the result alone owns it.
+    // SAFETY: `pidfd_open` returned `opened`. If `opened == 0`, `zero_names(pid)` identified the
+    // descriptor as a process descriptor of `pid`. The result alone owns it.
     Ok(unsafe { OwnedFd::from_raw_fd(opened) })
 }
 
@@ -2304,8 +2308,8 @@ fn awaited(child: &mut Child) -> io::Result<ExitStatus> {
 }
 
 /// `stop_by_id` is the stop behind [`Unheld::Scarce`], by the id and through `child`, and returns
-/// the error [`unheld`] formats. `held` contains the result of `held(pid)`: [`Held::Gone`]
-/// withholds every signal and wait, and a failed answer counts as a held child. `stop_by_id` then
+/// the error [`unheld`] formats. If `held(pid)` returns [`Held::Gone`] or `Err(_)`, `stop_by_id`
+/// returns before its first signal and wait. For [`Held::Running`] and [`Held::Ended`] it
 /// requests SIGKILL for the group by the id and calls `child.try_wait()`. Only behind `Ok(None)`
 /// does it call `kill(child)`, for which [`stop_opened`] passes `Child::kill`, and behind a kill
 /// that succeeds it waits through `child` under the stop's bound, with `child.wait()` where the
@@ -2319,8 +2323,13 @@ fn stop_by_id(
     send: &mut dyn FnMut(libc::pid_t, i32) -> io::Result<bool>,
     kill: &mut dyn FnMut(&mut Child) -> io::Result<()>,
 ) -> io::Error {
-    if matches!(held, Ok(Held::Gone)) {
-        return unheld(child.id(), Cleaned::Gone, error);
+    let withheld = match held {
+        Ok(Held::Running | Held::Ended(_)) => None,
+        Ok(Held::Gone) => Some(Cleaned::Gone),
+        Err(_) => Some(Cleaned::Unread),
+    };
+    if let Some(cleaned) = withheld {
+        return unheld(child.id(), cleaned, error);
     }
     let group = libc::pid_t::try_from(child.id()).expect("a process id fits pid_t");
     let _ = send(group, libc::SIGKILL);
@@ -2344,18 +2353,21 @@ fn stop_by_id(
 enum Cleaned {
     /// The answer by the id was [`Held::Gone`], so [`stop_by_id`] sent zero signals.
     Gone,
+    /// `held(pid)` returned an error, so [`stop_by_id`] took the error path before signaling.
+    Unread,
     /// [`stop_by_id`] requested SIGKILL for the group and discarded the result.
     Requested,
 }
 
 /// `unheld` is the error of a stop whose identity `pidfd_open` refused for want of a descriptor or
 /// of memory. It preserves `error.kind()`. The message names the leader `pid` and `error`, and says
-/// what `cleaned` records of the cleanup by the id: that the stop requested SIGKILL for the group,
-/// or that the id named no child of this process.
+/// what `cleaned` records of the cleanup by the id. The message distinguishes a confirmed
+/// `Held::Gone` result from a failed `waitid` query.
 fn unheld(pid: u32, cleaned: Cleaned, error: &io::Error) -> io::Error {
     let did = match cleaned {
         Cleaned::Requested => "so the stop requested SIGKILL for its group by its id",
         Cleaned::Gone => "and its id names no child of this process, so the stop sent no signal",
+        Cleaned::Unread => "and waitid gave no answer for its id, so the stop sent no signal",
     };
     let text = format!(
         "the leader {pid} could not be held by a process descriptor, {did}: pidfd_open: {error}"
@@ -2778,6 +2790,9 @@ pub(crate) fn captured(
 
 type Drained = (Vec<u8>, Option<Instant>);
 
+/// A reaped child's output with the later of its two readers' samples.
+type Ended = (Output, Option<Instant>);
+
 type Slot = Arc<Mutex<Option<io::Result<Drained>>>>;
 
 struct Readers {
@@ -2787,16 +2802,17 @@ struct Readers {
 }
 
 impl Readers {
-    /// `of` starts one reader thread for the child's stdout and then one for its stderr.
+    /// `of` starts one reader thread for the child's stdout and then one for its stderr. Each keeps
+    /// at most `keep` bytes of its stream, as [`drained`] states.
     ///
     /// # Errors
     ///
     /// `of` returns the thread-start error. If the stderr thread fails to start, `of` also sets
     /// `abandoned` for the stdout reader.
-    fn of(child: &mut Child) -> io::Result<Self> {
+    fn of(child: &mut Child, keep: usize) -> io::Result<Self> {
         let abandoned = Arc::new(AtomicBool::new(false));
-        let started = abandonable(child.stdout.take(), &abandoned)
-            .and_then(|out| Ok((out, abandonable(child.stderr.take(), &abandoned)?)));
+        let started = abandonable(child.stdout.take(), &abandoned, keep)
+            .and_then(|out| Ok((out, abandonable(child.stderr.take(), &abandoned, keep)?)));
         match started {
             Ok((out, err)) => Ok(Self {
                 out,
@@ -2898,13 +2914,65 @@ pub(crate) fn captured_from(
     limit: Duration,
     interrupt: &Interrupt,
 ) -> Result<io::Result<Option<Output>>, Interrupted> {
-    let cutoff = Instant::now().checked_add(limit);
-    let readers = match Readers::of(child) {
+    let kept = kept_from(child, limit, usize::MAX, interrupt)?;
+    Ok(kept.map(|kept| kept.map(|(output, _)| output)))
+}
+
+/// `kept_within` is [`captured_within`] under each of its rules, with a bound on what it keeps and
+/// with the time of the end it saw. Each reader keeps the first `keep` bytes of its stream and reads
+/// what the child writes behind them to the stream's end without keeping it, as [`drained`] states:
+/// the capture holds at most `keep` bytes of a stream beside its readers' chunks, and the child meets
+/// no full pipe, so it runs to its end or to the deadline as under [`captured_within`]. The returned
+/// output holds those first bytes of each stream, and each whole stream of at most `keep` bytes.
+///
+/// The instant beside the output is the time at which the capture saw the child's end: the latest of
+/// the two readers' samples and of a reading of the same clock taken behind the poll that reaped the
+/// child. A stream the child was started without has no sample. Each of the three follows what it
+/// reads, so the instant is no earlier than the child's exit or than the end of a stream, and the
+/// pauses of the capture's turns and the capture's return add nothing to it. A caller that judges a
+/// deadline of its own by this instant reads no clock behind the capture's return.
+///
+/// # Errors
+///
+/// The errors of [`captured_within`].
+pub(crate) fn kept_within(
+    mut child: Child,
+    limit: Duration,
+    keep: usize,
+    interrupt: &Interrupt,
+) -> Result<io::Result<Option<(Output, Instant)>>, Interrupted> {
+    kept_from(&mut child, limit, keep, interrupt)
+}
+
+/// `kept_from` is the capture of [`captured_within`], [`captured_from`] and [`kept_within`]: its
+/// readers keep at most `keep` bytes of a stream, which is `usize::MAX` for a caller that names no
+/// bound, and its output comes with the time of the end as [`kept_within`] states it.
+fn kept_from(
+    child: &mut Child,
+    limit: Duration,
+    keep: usize,
+    interrupt: &Interrupt,
+) -> Result<io::Result<Option<(Output, Instant)>>, Interrupted> {
+    let entered = Instant::now();
+    let cutoff = entered.checked_add(limit);
+    let readers = match Readers::of(child, keep) {
         Ok(readers) => readers,
-        Err(error) => return unread(child, error, interrupt, &mut killed),
+        Err(error) => {
+            let unread = unread(child, error, interrupt, &mut killed)?;
+            return Ok(unread.map(|never| match never {}));
+        }
     };
-    let mut poll = |child: &mut Child| child.try_wait();
-    turns(
+    // `turns` returns an output only behind a poll that gave the child's status, so the entry's
+    // reading reaches no caller.
+    let mut reaped = entered;
+    let mut poll = |child: &mut Child| {
+        let exited = child.try_wait()?;
+        if exited.is_some() {
+            reaped = Instant::now();
+        }
+        Ok(exited)
+    };
+    let turned = turns(
         child,
         readers,
         cutoff,
@@ -2912,18 +2980,26 @@ pub(crate) fn captured_from(
         &mut poll,
         &Instant::now,
         &thread::sleep,
-    )
+    )?;
+    Ok(turned.map(|ended| {
+        ended.map(|(output, streams)| {
+            (
+                output,
+                streams.map_or(reaped, |streams| streams.max(reaped)),
+            )
+        })
+    }))
 }
 
 /// `unread` checks `interrupt` only after `end(child)` succeeds, so the check includes signals
 /// recorded during cleanup. A failed `end` returns its own error, a recorded signal returns the
-/// outer `Err`, and `start` is the inner error otherwise.
+/// outer `Err`, and `start` is the inner error otherwise: `unread` returns no output.
 fn unread(
     child: &mut Child,
     start: io::Error,
     interrupt: &Interrupt,
     end: &mut dyn FnMut(&mut Child) -> io::Result<()>,
-) -> Result<io::Result<Option<Output>>, Interrupted> {
+) -> Result<io::Result<Infallible>, Interrupted> {
     match end(child) {
         Ok(()) => interrupt.check().map(|()| Err(start)),
         Err(cleanup) => Ok(Err(cleanup)),
@@ -2931,7 +3007,8 @@ fn unread(
 }
 
 /// `poll` must reap `child` whenever it returns a status. `now`, `cutoff` and the readers' instants
-/// must come from one clock.
+/// must come from one clock. An output comes with the later of its two readers' samples, which is
+/// `None` for a child started without both streams.
 fn turns(
     child: &mut Child,
     readers: Readers,
@@ -2940,7 +3017,7 @@ fn turns(
     poll: &mut dyn FnMut(&mut Child) -> io::Result<Option<ExitStatus>>,
     now: &dyn Fn() -> Instant,
     sleep: &dyn Fn(Duration),
-) -> Result<io::Result<Option<Output>>, Interrupted> {
+) -> Result<io::Result<Option<Ended>>, Interrupted> {
     let Readers {
         out,
         err,
@@ -2978,15 +3055,16 @@ fn turns(
             (Some(status), Some(first), Some(second)) => {
                 let drained = first.and_then(|stdout| Ok((stdout, second?)));
                 return Ok(drained.map(|((stdout, first), (stderr, second))| {
-                    let late = first
-                        .max(second)
+                    let ended = first.max(second);
+                    let late = ended
                         .zip(cutoff)
                         .is_some_and(|(ended, cutoff)| ended > cutoff);
-                    (!late).then_some(Output {
+                    let output = Output {
                         status,
                         stdout,
                         stderr,
-                    })
+                    };
+                    (!late).then_some((output, ended))
                 }));
             }
             (_, first, second) => (stdout, stderr) = (first, second),
@@ -3007,6 +3085,7 @@ fn turns(
 fn abandonable(
     stream: Option<impl Read + Send + 'static>,
     abandoned: &Arc<AtomicBool>,
+    keep: usize,
 ) -> io::Result<Slot> {
     let Some(stream) = stream else {
         return Ok(Arc::new(Mutex::new(Some(Ok((Vec::new(), None))))));
@@ -3016,7 +3095,7 @@ fn abandonable(
     let stored = Arc::clone(&slot);
     thread::Builder::new().spawn(move || {
         let mut stream = stream;
-        let drained = drained(&mut stream, &abandoned);
+        let drained = drained(&mut stream, &abandoned, keep);
         // The reader stores its result under the slot's lock and drops `stored`, its handle of the
         // slot, when this closure ends, behind the store. `taken` rests on that order.
         *stored.lock().unwrap_or_else(PoisonError::into_inner) = Some(drained);
@@ -3024,10 +3103,13 @@ fn abandonable(
     Ok(slot)
 }
 
-/// `drained` reads `stream` to its end and returns its bytes with the clock's reading behind the read
-/// that found the end. A read that returns once `abandoned` holds ends the reader with no bytes and no
-/// reading. The caller closes the stream after storing the result.
-fn drained(stream: &mut impl Read, abandoned: &AtomicBool) -> io::Result<Drained> {
+/// `drained` reads `stream` to its end and returns its first `keep` bytes with the clock's reading
+/// behind the read that found the end. It reads what the stream holds behind those bytes in the same
+/// chunk and keeps none of it, so the stream's writer meets no full pipe and the reader holds at most
+/// `keep` bytes of the stream beside its chunk: the buffer of the kept bytes doubles as it fills and
+/// is never asked to hold more than `keep`. A read that returns once `abandoned` holds ends the
+/// reader with no bytes and no reading. The caller closes the stream after storing the result.
+fn drained(stream: &mut impl Read, abandoned: &AtomicBool, keep: usize) -> io::Result<Drained> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 8192];
     loop {
@@ -3042,7 +3124,12 @@ fn drained(stream: &mut impl Read, abandoned: &AtomicBool) -> io::Result<Drained
         if count == 0 {
             return Ok((bytes, Some(Instant::now())));
         }
-        bytes.extend_from_slice(&chunk[..count]);
+        let kept = count.min(keep - bytes.len());
+        if bytes.capacity() - bytes.len() < kept {
+            let doubled = bytes.capacity().saturating_mul(2).min(keep);
+            bytes.reserve_exact(doubled.max(bytes.len() + kept) - bytes.len());
+        }
+        bytes.extend_from_slice(&chunk[..kept]);
     }
 }
 

@@ -1,7 +1,7 @@
 use std::io;
 use std::time::Duration;
 
-use super::{caught, encoded, look, unconfirmed};
+use super::{caught, look, unconfirmed};
 use crate::fis_controller::failure::Failure;
 use crate::fis_controller::marker::Progress;
 use crate::fis_controller::seam::Case;
@@ -203,23 +203,6 @@ fn a_case_whose_look_fails_or_panics_reads_as_one_that_may_still_run() {
     assert_eq!(look(&mut Look::Loud), None);
 }
 
-#[test]
-fn the_verdict_line_carries_a_byte_that_is_no_utf_8_as_that_byte() {
-    let line = Text::from_os(std::os::unix::ffi::OsStrExt::from_bytes(
-        b"p: INVALID: /d/\xff \xc3\xa9",
-    ));
-    assert_eq!(encoded(&line), b"p: INVALID: /d/\xff \xc3\xa9\n");
-    assert_eq!(line.to_string(), "p: INVALID: /d/\\udcff \u{e9}");
-}
-
-#[test]
-fn a_verdict_line_with_a_surrogate_that_stands_for_no_byte_is_written_escaped() {
-    let Ok(Value::String(line)) = crate::json::parse(r#""p: INVALID: \ud800 \udcff""#) else {
-        panic!("the line is a string");
-    };
-    assert_eq!(encoded(&line), b"p: INVALID: \\ud800 \\udcff\n");
-}
-
 /// Builds an episode over the checked-in profiles in a scratch directory and hands it to `body` with
 /// that directory.
 fn with_episode<T>(
@@ -313,12 +296,10 @@ fn a_final_marker_that_cannot_be_composed_passes_out_with_no_marker_and_no_quara
     });
 }
 
-#[test]
-fn the_verdict_line_of_an_episode_writes_a_path_s_byte_that_is_no_utf_8_as_that_byte() {
+/// The bytes an episode of the profile `p` writes to standard output for the verdict `INVALID`
+/// with `reason` as its first failure. The episode writes no line to standard error.
+fn verdict_line(reason: Text) -> Vec<u8> {
     with_episode(|episode, _| {
-        let reason = Text::from_os(std::os::unix::ffi::OsStrExt::from_bytes(
-            b"/d/\xff is refused",
-        ));
         episode.section.fail(
             crate::fis_controller::section::Verdict::Invalid,
             reason,
@@ -332,9 +313,41 @@ fn the_verdict_line_of_an_episode_writes_a_path_s_byte_that_is_no_utf_8_as_that_
         closing
             .lines(&Text::from("p"), false, &mut out, &mut err)
             .expect("the lines are written");
-        assert_eq!(out, b"p: INVALID: /d/\xff is refused\n");
         assert!(err.is_empty());
-    });
+        out
+    })
+}
+
+#[test]
+fn the_verdict_line_of_an_episode_writes_a_path_s_byte_that_is_no_utf_8_as_its_escape() {
+    let reason = Text::from_os(std::os::unix::ffi::OsStrExt::from_bytes(
+        b"/d/\xff \xc3\xa9",
+    ));
+    assert_eq!(
+        verdict_line(reason),
+        "p: INVALID: /d/\\udcff \u{e9}\n".as_bytes()
+    );
+}
+
+#[test]
+fn a_verdict_line_with_a_surrogate_that_stands_for_no_byte_is_written_escaped() {
+    let Ok(Value::String(reason)) = crate::json::parse(r#""\ud800 \udcff""#) else {
+        panic!("the reason is a string");
+    };
+    assert_eq!(verdict_line(reason), b"p: INVALID: \\ud800 \\udcff\n");
+}
+
+/// The verdict's line is one line whatever its first failure holds. The failure holds a carriage
+/// return and a line feed, U+2028 and the no-break space U+00A0. An episode that writes the line
+/// as it stands writes more than one line here. One that replaces a line feed alone leaves the
+/// carriage return and U+2028, at each of which a reader of lines ends a line, and one that writes
+/// the line through `Text::repr` writes U+00A0 as `\xa0`.
+#[test]
+fn a_first_failure_that_holds_a_line_feed_leaves_the_verdict_line_whole() {
+    assert_eq!(
+        verdict_line(Text::from("a\r\nb\u{2028}c\u{a0}d")),
+        "p: INVALID: a\\r\\nb\\u2028c\u{a0}d\n".as_bytes()
+    );
 }
 
 #[test]
