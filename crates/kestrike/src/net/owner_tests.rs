@@ -4152,13 +4152,13 @@ fn a_lone_hit_of_one_frame_reads_the_serving_clock_for_each_deadline_pass_and_ea
     let sending = turns.iter().filter(|turn| turn.2 > 0).count();
     assert_eq!(
         (turns.len(), commands, sending),
-        (4, 1, 2),
-        "premise: the hit takes four owner turns, one read command and two turns that send: {turns:?}"
+        (8, 1, 1),
+        "premise: the hit takes eight owner turns, one read command and one turn that sends: the GET's turn, the DATA frame's, the turn of the client's outcome and the five of the gap wait, whose last brings the final ACK: {turns:?}"
     );
     assert_eq!(
         turns.iter().map(|turn| turn.0).sum::<u64>(),
-        8,
-        "four deadline passes at the turns' heads, the read command's admission, the deadline pass ahead of its terminal and the two transport calls: {turns:?}"
+        11,
+        "eight deadline passes at the turns' heads, the read command's admission, the deadline pass ahead of its terminal and the one transport call: {turns:?}"
     );
 }
 
