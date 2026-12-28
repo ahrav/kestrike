@@ -77,6 +77,10 @@ mod sequence;
 mod summary;
 #[cfg(test)]
 mod summary_rate_tests;
+#[cfg(test)]
+mod two_choice;
+#[cfg(test)]
+mod two_choice_tests;
 
 pub use bucket::{
     BucketLayout, BucketLayoutMismatch, CONTROL_MASK, FILTER_MASK, Identity, LANE_BITS,
