@@ -948,7 +948,8 @@ another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
 `Lock(Kind(WouldBlock))`;
 `Request` for more
-than 65535 peers; `AlreadyBound`; an absent record or `--other-state-dir`
+than 65535 peers; `AlreadyBound`; `OtherOwner`; an absent record or
+`--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
 no directory (`Mappings(Format("state directory"))`); a record of another
 format than this build writes (`Mappings(Version)`, and
@@ -1255,7 +1256,20 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   `Lock(Kind(PermissionDenied))` stands, among others, for a device lock
   directory that its group or other users can reach.
 - `OtherOwner { bdf: .., state_dir: .. }`: the mappings file of that
-  `--other-state-dir` records the device at that address.
+  `--other-state-dir` holds the device of this command at that address.
+  A record of the running boot of this instance holds the device at each
+  address it names. A record of an earlier boot of this instance, where
+  its boot ID and the host's have the kernel's form, holds the device
+  that carries each serial or ENI ID it names, wherever that device
+  stands, and a bind or a release that names another serial and another
+  ENI ID passes at an address it names. One release is held to such an
+  address as well: a release of a record of the running boot whose own
+  device there is on another driver than `vfio-pci` or on none. Every
+  other record, as one of another instance, holds the device at each
+  address it names. The `cause:` line names the record, its boot and
+  what it names, and the `remedy:` line names what opens the way. Where
+  a directory of `--other-state-dir` holds a record and the host's
+  instance ID or boot ID cannot be read, the refusal is `Host`.
 - `RecordChanged { state_dir: .. }`: a lookup of that
   `--other-state-dir`'s record found an entry, and its read found none.
 - `AlreadyBound: a mappings record exists in "<state-dir>"; the requested bind of volume "<volume>" was not performed`,
@@ -1612,9 +1626,12 @@ lock it binds as a bind without the option does, with every check, and
 that bind finds each device by its identity: a controller that came back
 at another address binds, and a device that is absent or on another
 driver refuses as at every bind. The consult of another owner's record
-compares addresses, whatever boot that record is of, so a controller that
-came back at an address which the record of an `--other-state-dir` names
-is refused with `OtherOwner`. A state directory that a reboot empties, as
+reads a record of an earlier boot by the serial and the ENI ID it names
+and a record of the running boot by its addresses. So a controller that
+came back at an address which the earlier boot's record of an
+`--other-state-dir` names for another device binds, and a device whose
+serial or ENI ID such a record names is refused with `OtherOwner`
+wherever it stands. A state directory that a reboot empties, as
 each one under `/run` and `/var/run` is, the default among them, holds no
 record behind the reboot, and a bind with the option refuses there for an
 absent record at each boot. A bind with the option reads the record
