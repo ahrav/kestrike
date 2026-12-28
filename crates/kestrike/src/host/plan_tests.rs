@@ -2120,6 +2120,28 @@ fn single_reach_tenure_on(
 }
 
 #[test]
+fn the_plan_asks_two_queue_pairs_of_an_nvme_device_and_one_of_every_other() {
+    let config = Config {
+        volume_bytes: 1 << 24,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let on = |kind| planned_on(&config, kind).expect("the configuration plans");
+    assert_eq!(
+        on(DeviceKind::Nvme).spdk().queue_pairs,
+        2,
+        "the first two queues of the controller, one of an odd and one of an even id"
+    );
+    assert_eq!(on(DeviceKind::Hdd).spdk().queue_pairs, 1);
+    let shared = planned(&configured()).expect("the lab configuration plans");
+    assert_eq!(
+        shared.spdk().queue_pairs,
+        1,
+        "a shared volume, which is ebs"
+    );
+}
+
+#[test]
 fn an_owner_from_an_nvme_plan_is_live_under_the_serving_gate_and_publishes_a_put_of_each_client() {
     let config = Config {
         volume_bytes: 1 << 24,

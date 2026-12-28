@@ -1056,6 +1056,7 @@ pub(super) fn served_alone(
 /// The SPDK driver's configuration on the owner's volume.
 pub(super) const SPDK: crate::storage::SpdkConfig = crate::storage::SpdkConfig {
     queue_depth: 10,
+    queue_pairs: 1,
     timeout_io_us: 30_000_000,
     timeout_admin_us: 30_000_000,
 };

@@ -684,6 +684,7 @@ fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
 pub struct Plan {
     shape: AttachShape,
     reach: Reach,
+    queue_pairs: u32,
     layout: Layout,
     /// The storage's validated configuration, with the maintenance watermarks [`Plan::owner`] holds a storage
     /// to and the node mask the arena is placed on.
@@ -747,6 +748,7 @@ impl Plan {
             AttachShape::expected(entry.kind, CHUNK)
         });
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
+        let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = (usize::try_from(config.object_bytes).ok())
@@ -883,6 +885,7 @@ impl Plan {
         let planned = Self {
             shape,
             reach,
+            queue_pairs,
             layout,
             storage,
             index,
@@ -995,6 +998,7 @@ impl Plan {
     pub fn spdk(&self) -> SpdkConfig {
         SpdkConfig {
             queue_depth: u32::from(self.depth()),
+            queue_pairs: self.queue_pairs,
             timeout_io_us: 30_000_000,
             timeout_admin_us: 30_000_000,
         }
