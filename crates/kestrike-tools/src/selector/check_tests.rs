@@ -10727,17 +10727,20 @@ const NET_ROOT: &str = "#[cfg(test)]\nmacro_rules! unit_test {\n    ($($test:tt)
 /// alone, each named below the crate's `src`, and the prefixes of the tests that it takes for the
 /// library target's.
 fn net_library_of(files: &[(&str, &str)]) -> (Vec<String>, Vec<String>) {
+    let found = super::net_library(&crate_of(files).loaded()).expect("the rule reads its inputs");
+    let found = found.unwrap_or_else(|problem| panic!("{problem}"));
+    (shown(&found.problems), found.kept.into_iter().collect())
+}
+
+/// `crate_of` returns a checkout whose cache crate holds `files` alone.
+fn crate_of(files: &[(&str, &str)]) -> Top {
     let scratch = Top::new();
     let crates = scratch.scratch.0.join("crates");
     fs::remove_file(&crates).expect("the link is removed");
     for (file, text) in files {
-        let path = crates.join("kestrike/src").join(file);
-        fs::create_dir_all(path.parent().expect("a parent")).expect("the directory is made");
-        fs::write(&path, text).expect("the file is written");
+        put(&crates.join("kestrike/src"), file, text.as_bytes());
     }
-    let found = super::net_library(&scratch.loaded()).expect("the rule reads its inputs");
-    let found = found.unwrap_or_else(|problem| panic!("{problem}"));
-    (shown(&found.problems), found.kept.into_iter().collect())
+    scratch
 }
 
 #[test]
@@ -10971,37 +10974,38 @@ fn a_wrap_above_the_unit_test_of_a_tree_is_a_problem() {
 }
 
 /// A test that names a root macro itself goes to that root's target, whatever the `unit_test!` in scope
-/// says, so below a wrap no target keeps it.
+/// says, so below a wrap no target may keep it. An import under another name and a file of another suffix
+/// hide no such name, and a comment and a string hold none.
 #[test]
 fn a_test_handed_to_a_root_macro_by_name_is_a_problem() {
+    const CALL: &str = "crate::library_unit_test! { fn direct() {} }\n";
+    let quoted = "// library_unit_test!\nconst A: &str = \"library_unit_test\";\n";
     let root = format!("{NET_ROOT}#[cfg(test)]\ntest_module! {{ mod probe; }}\n");
-    let problem = format!("{}probe.rs{}", super::NET, super::DIRECT);
     let rows = [
-        ("crate::library_unit_test! { fn direct() {} }\n", true),
-        ("use crate::library_unit_test as kept;\n", true),
-        (
-            "// crate::library_unit_test!\n#[test]\nfn ordinary() {}\n",
-            false,
-        ),
+        ("net/probe.rs", CALL),
+        ("net/cases.inc", CALL),
+        ("net/probe.rs", "use crate::{net_unit_test as a};\n"),
+        ("net/probe.rs", "pub(crate) use unit_test as a;\n"),
     ];
-    for (probe, refused) in rows {
-        let files = [
-            ("mod.rs", WRAPPER),
-            ("net/mod.rs", &*root),
-            ("net/probe.rs", probe),
-        ];
-        let expected = Vec::from_iter(refused.then(|| problem.clone()));
-        assert_eq!(net_library_of(&files), (expected, vec![]), "{probe}");
+    for (file, text) in rows {
+        let (net, probe) = (("net/mod.rs", &*root), ("net/probe.rs", quoted));
+        let files = [("mod.rs", WRAPPER), net, probe, (file, text)];
+        let problem = format!("crates/kestrike/src/{file}{}", super::DIRECT);
+        assert_eq!(net_library_of(&files), (vec![problem], vec![]), "{text}");
     }
 }
 
-/// The crate's roots define the root macros by name, and no file beside them names one so.
+/// The crate's roots define the root macros by name, and no other file names one so: none that quotes a
+/// root's `include!`, and none with a root's name in another directory. One nested too deep to read is a fault.
 #[test]
 fn a_root_macro_named_outside_the_four_trees_is_a_problem() {
-    let scratch = Top::new();
-    assert_eq!(rule(&scratch, super::outside_keepers), [""; 0]);
-    let beside = with_net(&scratch).with_file_name("beside.rs");
-    fs::write(&beside, "crate::net_unit_test! { fn direct() {} }\n").expect("the file is written");
-    let problem = format!("crates/kestrike/src/beside.rs{}", super::DIRECT);
-    assert_eq!(rule(&scratch, super::outside_keepers), [problem]);
+    assert_eq!(rule(&Top::new(), super::outside_keepers), [""; 0]);
+    let named = "/*\n::core::include!(\"mod.rs\");\n*/\nuse crate::net_unit_test as a;\n";
+    let files = ["beside.rs", "cases.inc", "mod.rs", "sim/lib.rs"];
+    let scratch = crate_of(&files.map(|file| (file, named)));
+    let problems = files.map(|file| format!("crates/kestrike/src/{file}{}", super::DIRECT));
+    assert_eq!(rule(&scratch, super::outside_keepers), problems);
+    let deep = format!("{named}{}{}", "(".repeat(129), ")".repeat(129));
+    let scratch = crate_of(&[("beside.rs", &deep)]);
+    assert!(super::outside_keepers(&scratch.loaded()).is_err());
 }

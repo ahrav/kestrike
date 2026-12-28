@@ -4357,20 +4357,32 @@ fn net_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
 
 const LINKED: &str = " is a symbolic link, an entry whose target this check leaves unread";
 const OTHER_NAME: &str = " holds the words of a unit_test! definition under a name that does not end in .rs, a file this check leaves unread";
-const DIRECT: &str = " names a root macro other than through $crate, and a root macro hands a test to its own target, not to the one of the unit_test! in scope";
+const DIRECT: &str = " holds a name that ends in _unit_test, as each root macro's does, other than through $crate, or names unit_test! other than to define or call it: a test handed on by such a name can go to another target than the one of the unit_test! in scope";
 
-/// `names_root` is true where an identifier of `text` ends in `_unit_test`, as the name of each root macro
-/// does, with no `$crate::` ahead of it. A `unit_test!` definition names its root macro behind `$crate::`,
-/// and [`unit_tests`] reads that form; another macro's body that holds it is read by neither.
-fn names_root(path: &Path, text: &str) -> bool {
-    text.contains("_unit_test")
-        && tokens_of(path, text).is_ok_and(|tokens| {
-            tokens.entries().iter().any(|entry| {
-                matches!(entry.kind(), Token::Ident { .. })
-                    && word(text, entry).ends_with("_unit_test")
-                    && !text[..entry.range().start].ends_with("$crate::")
-            })
-        })
+/// `names_root` is true where an identifier of the file at `path` ends in `_unit_test`, as the name of each
+/// root macro does, with no `$crate::` ahead of it, or is `unit_test` where the file neither defines nor
+/// calls that macro, as an import that renames it. A `unit_test!` definition names its root macro behind
+/// `$crate::`, and [`unit_tests`] reads that form; another macro's body that holds it is read by neither. A
+/// Rust file that does not tokenize is a fault, in the words of [`rust_source`] where that refuses it.
+fn names_root(path: &Path) -> Result<bool, Error> {
+    let text = read(path).unwrap_or_default();
+    if !text.contains("unit_test") {
+        return Ok(false);
+    }
+    let tokens = match tokens_of(path, &text) {
+        Err(_) if !rust_file(path) => return Ok(false),
+        Err(fault) => return Err(rust_source(path).err().unwrap_or(fault)),
+        Ok(tokens) => tokens,
+    };
+    let all = tokens.entries();
+    let mark = |at: usize| all.get(at).is_some_and(|entry| word(&text, entry) == "!");
+    Ok((0..all.len()).any(|at| {
+        let name = unraw(word(&text, &all[at]));
+        let ahead = &text[..all[at].range().start];
+        matches!(all[at].kind(), Token::Ident { .. })
+            && (name.ends_with("_unit_test") && !ahead.ends_with("$crate::")
+                || name == "unit_test" && !mark(at + 1) && !mark(at.wrapping_sub(1)))
+    }))
 }
 
 struct Census {
@@ -4426,10 +4438,10 @@ fn own_unit_tests(
             }
             let file = path.strip_prefix(directory).unwrap_or(&path);
             let file = file.to_string_lossy().into_owned();
+            if names_root(&path)? {
+                unread.push((file.clone(), DIRECT));
+            }
             if rust_file(&path) {
-                if read(&path).is_ok_and(|text| names_root(&path, &text)) {
-                    unread.push((file.clone(), DIRECT));
-                }
                 if path != directory.join("mod.rs") && mounted(&file)? {
                     let items = unit_tests(&path, &rust_source(&path)?)?;
                     if !items.is_empty() {
@@ -4595,20 +4607,23 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                     .any(|name| path.file_name().is_some_and(|last| last == *name));
             if kind.is_dir() && !tree {
                 pending.push(path);
-            } else if kind.is_file() && rust_file(&path) && path != source.join("mod.rs") {
+            } else if kind.is_file() {
                 files.push(path);
             }
         }
     }
     files.sort();
     let mut problems = Vec::new();
+    // The crate's roots define the root macros. A new root joins the list.
+    let roots = "lib.rs worker.rs net_unit.rs failover_unit.rs storage_unit.rs cell_unit.rs";
     for path in files {
         let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
-        let root = "\n::core::include!(\"mod.rs\");\n";
-        if read(&path).is_ok_and(|text| !text.contains(root) && names_root(&path, &text)) {
+        let file = path.strip_prefix(&source).unwrap_or(&path);
+        let root = roots.split(' ').any(|root| file == Path::new(root));
+        if !root && names_root(&path)? {
             problems.push(text!(shown.display().to_string(), DIRECT));
         }
-        if !may_keep(&path) {
+        if !rust_file(file) || file == Path::new("mod.rs") || !may_keep(&path) {
             continue;
         }
         if !unit_tests(&path, &rust_source(&path)?)?.is_empty() {
