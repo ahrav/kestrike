@@ -1,8 +1,8 @@
 //! The program `kestrike-end-to-end`: the measuring driver of the tools crate, run over the hosted
-//! client through an adapter, with the driver's samples file as its output. The root under
-//! `src/bin` takes this module by a `path` attribute, and this module takes the driver's eight
-//! files the same way, beside each other in one module, as those files are written to be
-//! compiled outside their crate.
+//! client through an adapter, with the driver's samples file as its output. The root beside this
+//! file, which one bin table of the crate's manifest names, takes this module by a `path`
+//! attribute, and this module takes the driver's eight files the same way, beside each other in
+//! one module, as those files are written to be compiled outside their crate.
 //!
 //! Invariants owned by this module:
 //!

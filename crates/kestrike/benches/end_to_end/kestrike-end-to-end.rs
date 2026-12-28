@@ -4,10 +4,11 @@
 //! ```
 //!
 //! The end-to-end benchmark's program: the measuring driver, run over a hosted client. This
-//! root holds its entry alone; the program's files stand under `benches/end_to_end/`, whose
-//! module states the words, the run and its exit status.
+//! root holds its entry alone and stands with the program's files under `benches/end_to_end/`,
+//! where one bin table of the crate's manifest names it; the module beside it states the words,
+//! the run and its exit status.
 
-#[path = "../../benches/end_to_end/mod.rs"]
+#[path = "mod.rs"]
 mod end_to_end;
 
 fn main() -> std::process::ExitCode {

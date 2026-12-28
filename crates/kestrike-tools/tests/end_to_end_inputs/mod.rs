@@ -2,9 +2,9 @@
 //! The cases of the tool `end-to-end-inputs` over a planted miniature workspace that the host's
 //! Cargo checks: a package `kestrike` with a library, the one bin table and the root beside its
 //! module. Each case starts the built binary on such a workspace, so the record it judges is
-//! the one the host's compiler wrote, and reads the tool's exit status and its two streams. One
-//! case more reads the checkout's own sources: it holds the set of candidates to the files
-//! that the orderings check and the atomics check list.
+//! the one the host's compiler wrote, and reads the tool's exit status and its two streams. Two
+//! cases more read the checkout: one runs the check on it, and one holds the set of candidates
+//! to the files that the orderings check and the atomics check list.
 
 use std::ffi::OsString;
 use std::fs;
@@ -37,6 +37,33 @@ const TABLE: &str = "\n[[bin]]\nname = \"kestrike-end-to-end\"\npath = \
 const ROOT: &str =
     "#[path = \"mod.rs\"]\nmod end_to_end;\n\nfn main() {\n    end_to_end::main();\n}\n";
 const MODULE: &str = "pub(crate) fn main() {}\n";
+
+/// The exit status and the two streams of `end-to-end-inputs check` for the checkout at `top`,
+/// under this process's environment without each variable that shapes a build and with `set`,
+/// and with the directory of the Cargo that runs this test first on `PATH`. The profile values
+/// a test run is started with shape the test's own build and would be refused by the check.
+fn checked(top: &Path, set: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let mut command = Command::new(BINARY);
+    command.arg(top).args(["end-to-end-inputs", "check"]);
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(shapes_as_variable) {
+            command.env_remove(name);
+        }
+    }
+    if let Some(cargo) = std::env::var_os("CARGO") {
+        let mut path = OsString::from(Path::new(&cargo).parent().expect("a file's directory"));
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap_or_default());
+        command.env("PATH", path);
+    }
+    command.envs(set.iter().copied());
+    let done = command.output().expect("the tool starts");
+    (
+        done.status.code(),
+        String::from_utf8_lossy(&done.stdout).into_owned(),
+        String::from_utf8_lossy(&done.stderr).into_owned(),
+    )
+}
 
 /// A planted workspace: its scratch directory, which is removed with the value, and its top.
 struct Planted {
@@ -90,30 +117,9 @@ impl Planted {
         self.write(&format!("{PROGRAM}/mod.rs"), &format!("{MODULE}{lines}"));
     }
 
-    /// The exit status and the two streams of `end-to-end-inputs check` for the workspace,
-    /// under this process's environment without each variable that shapes a build and with
-    /// `set`, and with the directory of the Cargo that runs this test first on `PATH`.
+    /// [`checked`] for the workspace with `set`.
     fn checked_with(&self, set: &[(&str, &str)]) -> (Option<i32>, String, String) {
-        let mut command = Command::new(BINARY);
-        command.arg(&self.top).args(["end-to-end-inputs", "check"]);
-        for (name, _) in std::env::vars_os() {
-            if name.to_str().is_some_and(shapes_as_variable) {
-                command.env_remove(name);
-            }
-        }
-        if let Some(cargo) = std::env::var_os("CARGO") {
-            let mut path = OsString::from(Path::new(&cargo).parent().expect("a file's directory"));
-            path.push(":");
-            path.push(std::env::var_os("PATH").unwrap_or_default());
-            command.env("PATH", path);
-        }
-        command.envs(set.iter().copied());
-        let done = command.output().expect("the tool starts");
-        (
-            done.status.code(),
-            String::from_utf8_lossy(&done.stdout).into_owned(),
-            String::from_utf8_lossy(&done.stderr).into_owned(),
-        )
+        checked(&self.top, set)
     }
 
     fn checked(&self) -> (Option<i32>, String, String) {
@@ -359,4 +365,14 @@ fn the_candidates_hold_the_files_that_the_orderings_check_and_the_atomics_check_
         .filter(|path| !held(path))
         .collect();
     assert_eq!(lacking, Vec::<&String>::new());
+}
+
+/// The checkout's own program stands inside the boundary: `check` on the checkout exits 0 with
+/// no line on either stream. The case builds the binary `kestrike-end-to-end` fresh, as the
+/// check does, so it fails at the landing that gives the program a library source, a second
+/// root outside the library's sources or a root at another place, and where the check cannot
+/// read what it judges.
+#[test]
+fn the_checkout_s_program_compiles_no_library_source() {
+    assert_eq!(checked(&checkout(), &[]), pass());
 }

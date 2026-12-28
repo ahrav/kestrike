@@ -3013,6 +3013,7 @@ fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_si
 #[test]
 fn each_planted_opening_fails_its_own_clause() {
     const MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
+    const END_TO_END: &str = "crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs";
     const AWS: &str = "crates/kestrike-aws/Cargo.toml";
     // A test of the tools crate, the cases of the lane's probe: a file whose cases start programs.
     const PROBE_CASES: &str = "crates/kestrike-tools/tests/lane_probe.rs";
@@ -3045,7 +3046,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 167] = [
+    let plants: [(&str, &str, &str, &str); 168] = [
         (
             WITHHELD,
             "#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
@@ -4024,6 +4025,15 @@ fn each_planted_opening_fails_its_own_clause() {
             ENTERS,
             "fn main() -> ExitCode {\n    let _gate: kestrike::host::HostGate = unsafe { std::mem::zeroed() };",
             "clause 5: crates/kestrike-aws/src/bin/kestrike-owner/main.rs holds `unsafe`, in a binary source that names a subject",
+        ),
+        // The end-to-end program's root is a binary source by one bin table of the cache crate's
+        // manifest alone, which names it under `benches`: a rule that knew a binary source by
+        // its place under `src` would pass this row.
+        (
+            END_TO_END,
+            "fn main() -> std::process::ExitCode {",
+            "fn main() -> std::process::ExitCode {\n    let _gate: kestrike::host::HostGate = unsafe { std::mem::zeroed() };",
+            "clause 5: crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs holds `unsafe`, in a binary source that names a subject",
         ),
         (
             "crates/kestrike/src/host/mod.rs",

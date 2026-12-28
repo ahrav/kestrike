@@ -220,9 +220,7 @@ Beside the section, three rules hold:
   alone; from another host, run it on a Linux host on the same tree.
   After a change to the ledger, the project file or a
   receipt, render the claim again as
-  [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows: into a
-  new file that `mktemp` makes in `chaos/`, which `chmod 644` and
-  `mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
+  [the chaos guide](docs/agents/chaos.md#the-readiness-claim) shows.
   After a change under `crates/kestrike-tools/src/chaos_contract/`,
   `crates/kestrike-tools/src/chaos_harness/`,
   `crates/kestrike-tools/src/chaos_judges/` or `chaos/receipts/`, to
@@ -297,6 +295,8 @@ Beside the section, three rules hold:
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
   pre-push hook runs those cases on the pushed tips that need them.
+- Before pushing a change to the end-to-end benchmark's program or its bin table, run
+  `bash scripts/tool.sh end-to-end-inputs check`; its `-h` lists the paths and what a pass leaves unread.
 - Before pushing a change to the step-record checker under
   `crates/kestrike-tools/src/tools/activation_records/`, to its cases and
   fixtures under `crates/kestrike-tools/tests/activation_records/`, or to

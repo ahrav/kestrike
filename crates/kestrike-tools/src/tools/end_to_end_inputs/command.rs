@@ -23,7 +23,9 @@ Run check ahead of a push that changes crates/kestrike/Cargo.toml, a file under
 crates/kestrike/benches/end_to_end/, one of the measuring driver's eight files, which the
 program compiles from crates/kestrike-tools/src/tools/measure_drive/, or this tool's sources
 under crates/kestrike-tools/src/tools/end_to_end_inputs/, with no profile value and no other
-variable that shapes a build in the environment.
+variable that shapes a build in the environment. No hook row runs it. The case
+end_to_end_inputs::the_checkout_s_program_compiles_no_library_source of the tools crate's test
+target tools runs it on the checkout with the workspace's cases.
 
 check takes no option. It runs these steps in the checkout the tool is started for:
   1. It refuses a variable of the environment or an entry of the Cargo configuration that

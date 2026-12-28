@@ -256,6 +256,9 @@ bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . \
   --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md
 ```
 
+After a change to the ledger, the project file or a receipt, render the claim again: into a
+new file that `mktemp` makes in `chaos/`, which `chmod 644` and
+`mv -T` then put in place of `chaos/READINESS.md` once the validator exits 0.
 The first command writes the claim to a new file that `mktemp` creates in `chaos/`
 and, only when the validator exits 0, replaces the claim entry itself with it
 (`mv -T`); a directory at `chaos/READINESS.md` makes the render fail. The render runs under
