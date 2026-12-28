@@ -185,6 +185,31 @@ fn a_unit_0_that_goes_unread_leaves_each_data_unit_s_marked_rows_decoded() {
 }
 
 #[test]
+fn a_unit_0_damaged_at_rest_in_one_read_with_marked_data_units_leaves_their_rows_decoded() {
+    let entries = entries(100);
+    let every: Vec<usize> = (0..100).collect();
+    let thirds: Vec<usize> = (0..100).filter(|&at| third(at)).collect();
+    for write in BOTH {
+        let hand = (Some(writer()), Some(HAND));
+        let mut units = encoded(write, checkpoint(5), &entries, hand);
+        assert!(units.len() >= 2, "{write:?}: the slot holds a data unit");
+        units[0].fill(0);
+        let named = units.len() as u32;
+        let mut fed = Fed::reading_under(write, units.len(), (limits(), named), 4, (SESSION, 5));
+        fed.land_window(0, &units);
+        let load = fed.finish();
+        let damage = load.damage.clone().expect("the slot is damaged");
+        assert_eq!(
+            (damage.failed, damage.unread),
+            (vec![0], vec![]),
+            "{write:?}"
+        );
+        assert_eq!((load.slot_found, load.hand), (100, None), "{write:?}");
+        assert_eq!(marks(&load), (every.clone(), thirds.clone()), "{write:?}");
+    }
+}
+
+#[test]
 fn a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mark() {
     let entries = entries(100);
     let old = &entries[3];

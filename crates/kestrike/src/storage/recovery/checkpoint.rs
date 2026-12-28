@@ -3448,7 +3448,7 @@ impl Context {
             tally.form(form, 0);
             Ok(0)
         } else {
-            let marks = self.marks.get().is_some_and(|marks| *marks);
+            let marks = self.marks.get().is_none_or(|marks| *marks);
             let filled = u32::from_le_bytes(payload[..4].try_into().unwrap()) as usize;
             let mask = payload[5];
             let Some(form) = Form::of(u32::from(payload[4])) else {

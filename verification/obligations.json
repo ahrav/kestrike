@@ -30879,6 +30879,7 @@
         "storage::recovery::read_mark_tests::a_slot_that_states_no_hand_restores_every_member_with_a_clear_mark_and_gives_no_hand",
         "storage::recovery::read_mark_tests::a_read_mark_under_a_unit_0_that_states_no_hand_fails_its_unit_s_content_check",
         "storage::recovery::read_mark_tests::a_unit_0_that_goes_unread_leaves_each_data_unit_s_marked_rows_decoded",
+        "storage::recovery::read_mark_tests::a_unit_0_damaged_at_rest_in_one_read_with_marked_data_units_leaves_their_rows_decoded",
         "storage::recovery::read_mark_tests::a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mark",
         "host::plan::tests::an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each_of_eight_tenures",
         "host::plan::tests::an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_of_a_popular_set",

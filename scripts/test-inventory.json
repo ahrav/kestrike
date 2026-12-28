@@ -7704,6 +7704,7 @@
             "storage::recovery::read_mark_tests::a_slot_that_states_no_hand_restores_every_member_with_a_clear_mark_and_gives_no_hand",
             "storage::recovery::read_mark_tests::a_read_mark_under_a_unit_0_that_states_no_hand_fails_its_unit_s_content_check",
             "storage::recovery::read_mark_tests::a_unit_0_that_goes_unread_leaves_each_data_unit_s_marked_rows_decoded",
+            "storage::recovery::read_mark_tests::a_unit_0_damaged_at_rest_in_one_read_with_marked_data_units_leaves_their_rows_decoded",
             "storage::recovery::read_mark_tests::a_member_the_suffix_binds_to_a_marked_member_s_slot_restores_with_a_clear_mark",
             "storage::checkpoint::key_pair_tests::a_window_read_ahead_of_unit_0_waits_and_routes_under_the_pair_unit_0_states",
             "storage::checkpoint::key_pair_tests::a_unit_0_that_fails_both_of_its_reads_leaves_the_routing_to_the_reader_s_hasher",
