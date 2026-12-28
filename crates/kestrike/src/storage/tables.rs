@@ -39,6 +39,12 @@
 //! states the protocol. A search for the next flagged slot therefore reads
 //! summary and bitmap words and loads a record's word only behind a set
 //! parked bit.
+//! The start index lists every slot that holds a direct extent under the bin
+//! of 64 units that holds the extent's first unit, in a pair of links per
+//! slot and a head per bin (the `starts` module); the claim, a restore's
+//! fold and the extent's return keep it in the hold that changes what the
+//! slot holds, so a holder finds the holders of a span of units from the
+//! span's bins.
 //! Only the gate holder, or a restore lane worker it starts and joins within
 //! its hold (`word` module), changes a slot's incarnation or state: the claim
 //! installs the next incarnation after the slot's extent is reserved. A
@@ -68,6 +74,7 @@ use super::portable::PortableExpiry;
 use super::prefetch::{LINE, hint, hint_read};
 use super::recovery::{JournalHold, JournalWords, NO_RECORD};
 use super::slot::Record;
+use super::starts::{self, Starts};
 use super::volume::VolumeWatermarks;
 use super::word;
 
@@ -374,6 +381,11 @@ pub(crate) struct TableImage {
     versions: Field<AtomicU64>,
     /// Membership steps remain shared across views because `Pool` also exposes them without the gate.
     steps: Field<AtomicU64>,
+    /// The start index's `[next, prev]` pair of each slot, as the `starts` module states; read and written
+    /// only under the gate.
+    start_links: Field<[u32; 2]>,
+    /// The start index's head of each bin of 64 units, gate-owned as the pairs are.
+    start_heads: Field<u32>,
     /// The headroom watermarks, `None` without maintenance; written once at
     /// initialization.
     watermarks: Field<Option<VolumeWatermarks>>,
@@ -493,6 +505,10 @@ pub(crate) struct Tables<'a> {
     versions: &'a [AtomicU64],
     /// Every view keeps atomic accesses shared with gate-free membership bookkeeping.
     steps: &'a [AtomicU64],
+    /// The start index's pair of each slot.
+    start_links: &'a mut [[u32; 2]],
+    /// The start index's head of each bin.
+    start_heads: &'a mut [u32],
     /// The layout and mapping the sequence arena's tables are derived from
     /// when a hold reaches the arena.
     image: &'a TableImage,
@@ -860,6 +876,27 @@ impl Tables<'_> {
         FreeSlots::attach(self.free_slots, self.records.len())
     }
 
+    /// The start index over its tables.
+    #[inline(always)]
+    pub(crate) fn starts(&mut self) -> Starts<'_> {
+        Starts::attach(self.start_heads, self.start_links)
+    }
+
+    /// Lists `slot` in the start index when its record's locator is a direct extent; the claim calls it in
+    /// the hold that stores the locator.
+    #[inline(always)]
+    pub(crate) fn link_start(&mut self, slot: usize) {
+        if let Some(Held::Direct(extent)) = Held::decode(self.records[slot].locator()) {
+            self.starts().link(slot, extent.start_unit());
+        }
+    }
+
+    /// Takes `slot` off the start index; the extent's return calls it in the hold that frees the slot.
+    #[inline(always)]
+    pub(crate) fn unlink_start(&mut self, slot: usize) {
+        self.starts().unlink(slot);
+    }
+
     /// The sequence arena over its tables.
     #[inline(always)]
     pub(crate) fn blocks(&mut self) -> BlockArena<'_> {
@@ -949,6 +986,8 @@ impl TableImage {
         let generations = layout.field::<AtomicU64>(slot_count)?;
         let versions = layout.field::<AtomicU64>(slot_count)?;
         let steps = layout.field::<AtomicU64>(slot_count)?;
+        let start_links = layout.field::<[u32; 2]>(slot_count)?;
+        let start_heads = layout.field::<u32>(starts::bins(config.geometry().payload_units()))?;
         let watermarks = layout.field::<Option<VolumeWatermarks>>(1)?;
         let block_lists = layout.field::<ArenaLists>(1)?;
         layout.align_to(LINE)?;
@@ -983,6 +1022,8 @@ impl TableImage {
             generations,
             versions,
             steps,
+            start_links,
+            start_heads,
             watermarks,
             block_lists,
             block_words,
@@ -1124,6 +1165,9 @@ impl TableImage {
             self.generations.init(control, |_| AtomicU64::new(0));
             self.versions.init(control, |_| AtomicU64::new(0));
             self.steps.init(control, |_| AtomicU64::new(0));
+            self.start_links
+                .init(control, |_| [starts::UNLISTED, starts::UNLISTED]);
+            self.start_heads.init(control, |_| starts::NONE);
             self.watermarks.init(control, |_| volume.maintenance);
             self.block_lists.init(control, |_| ArenaLists::EMPTY);
             self.block_words.init(control, |_| 0);
@@ -1472,6 +1516,8 @@ impl PoolAccess<'_> {
                 generations: image.generations.as_slice(control),
                 versions: image.versions.as_slice(control),
                 steps: image.steps.as_slice(control),
+                start_links: &mut *image.start_links.slice_ptr(control).as_ptr(),
+                start_heads: &mut *image.start_heads.slice_ptr(control).as_ptr(),
                 image,
                 control,
             }

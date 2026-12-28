@@ -507,7 +507,8 @@ pub(super) fn claimable(free: u64, reserve: u64, escrow: u64) -> u64 {
 }
 
 /// Installs a taken slot's `Filling` word, its locator and its record tail
-/// of `record_len`, and moves it from free to filling in the ledger.
+/// of `record_len`, lists a slot that holds a direct extent in the start
+/// index, and moves it from free to filling in the ledger.
 ///
 /// # Panics
 ///
@@ -551,6 +552,7 @@ pub(super) fn install_filling(
         panic!("a free slot's word changed under the pool gate");
     }
     record.set_locator(locator);
+    tables.link_start(slot);
     // The record's tail, so every gate holder derives the payload the
     // ledger names from the slot's own tables until the return.
     tables.tails[slot] = (record_len % IO_UNIT as u64) as u16;
@@ -685,7 +687,8 @@ fn release_slot(tables: &mut Tables<'_>, slot: usize) {
 /// count, which the caller proved zero, so the returned identity can never
 /// be current again and the word is the `Free` value the next claim
 /// expects. The record keeps the returned locator, or the sequence handle
-/// naming the freed block, until the next claim overwrites it. Returns the units
+/// naming the freed block, until the next claim overwrites it, and a slot
+/// that held a direct extent leaves the start index. Returns the units
 /// returned, how many joined the free set, and the visits the extent allocator and the
 /// arena counted, at most [`Pool::held_work`] for what the slot holds, for
 /// the caller to debit.
@@ -737,6 +740,7 @@ pub(crate) fn return_extent(
     tables.queue().clear(slot, units, previous);
     tables.clear_naming(slot);
     tables.state.ledger.free += 1;
+    tables.unlink_start(slot);
     release_slot(tables, slot);
     match phase {
         HeldPhase::Reserved => tables.state.ledger.filling -= 1,

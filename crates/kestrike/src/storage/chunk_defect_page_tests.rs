@@ -31,7 +31,7 @@ const PAGE: usize = 4096;
 const CHUNK_PAGES: usize = 1024;
 
 /// Slots that lay the control mapping out over more than one chunk and at most two.
-const SLOTS: usize = 70_000;
+const SLOTS: usize = 64_000;
 
 /// What one initialization left in the platform's log, and its outcome.
 struct Seen {

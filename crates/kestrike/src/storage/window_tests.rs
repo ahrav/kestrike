@@ -184,21 +184,17 @@ fn a_round_of_four_spans_with_no_position_rests_for_twelve_passes_of_steps() {
         assert!(named.is_none(), "{named:?}");
         (stepped, scanned)
     };
-    let round = ROUND as usize * SLOTS / 10;
+    // The volume's 32 units lie in one bin of the start index, which lists the 27 leased residents, so each of
+    // the round's four passes reads 27 records.
+    let round = ROUND as usize * leases.len();
     let rest = REST_PASSES as usize * SLOTS / 10;
-    assert_eq!((round, rest), (16, 48));
+    assert_eq!((round, rest), (108, 48));
     for cycle in 0..2 {
-        for n in 1..=round {
-            let stepped = match n == round {
-                true => Stepped::Resting,
-                false => Stepped::Passing,
-            };
-            assert_eq!(
-                step(),
-                (stepped, 10),
-                "cycle {cycle}, step {n} of the round"
-            );
-        }
+        assert_eq!(
+            step(),
+            (Stepped::Resting, round),
+            "cycle {cycle}, the round's one step"
+        );
         for n in 1..=rest {
             assert_eq!(
                 step(),
@@ -378,28 +374,22 @@ fn a_new_object_is_given_up_behind_a_whole_round_that_found_no_position() {
     let id = publish(&storage, key(40), u64::MAX, &resident(2));
     assert_eq!(held_units(&storage, id), (8, 2));
     let live = storage.live_pool().unwrap();
-    let step = || {
-        let mut access = live.lock().unwrap();
-        let stepped = storage.maintain.window().step(
-            &mut access.tables(),
-            live,
-            KEPT as u32,
-            10,
-            (met, &|_| false),
-        );
-        access.release();
-        stepped
-    };
-    let whole = (ROUND as usize + 1) * SLOTS / 10;
-    assert_eq!(whole, 20);
-    for n in 1..whole {
-        assert!(
-            matches!(step(), (Stepped::Passing, 10, None)),
-            "step {n}: the round's four spans hold the new object or a leased unit in every position"
-        );
-    }
-    let (stepped, scanned, named) = step();
-    assert_eq!((stepped, scanned), (Stepped::Named, 10));
+    let mut access = live.lock().unwrap();
+    let (stepped, scanned, named) = storage.maintain.window().step(
+        &mut access.tables(),
+        live,
+        KEPT as u32,
+        10,
+        (met, &|_| false),
+    );
+    access.release();
+    // The one bin lists 26 slots: the 31 published less the four freed and the two evicted, and the new object.
+    // The round's four spans hold the new object or a leased unit in every position, and the fifth pass, over
+    // the span around the free run, yields the new object.
+    assert_eq!(
+        (stepped, scanned),
+        (Stepped::Named, (ROUND as usize + 1) * 26)
+    );
     assert_eq!(
         named.map(|(victim, units)| (victim.id, units)),
         Some((id, 2)),
@@ -562,73 +552,41 @@ fn a_window_names_its_victims_outward_from_the_free_run() {
 }
 
 #[test]
-fn a_slot_reused_behind_the_pass_closes_the_positions_over_its_unit() {
+fn a_window_names_a_holder_whose_extent_begins_in_the_bin_below_its_span() {
+    // Two bins of the start index: units 0 to 63 and 64 to 95.
     let storage = storage_arena(
-        UNITS,
+        96,
         Some(watermarks(5, 1)),
         KEPT as usize * IO_UNIT - 2048,
         1,
         0,
-        31,
+        100,
     );
-    for n in 1..=31u8 {
-        let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
-        assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
+    for n in 1..=93u8 {
+        let (body, at) = match n {
+            1..=63 => (vec![n; 100], (u64::from(n) - 1, 1)),
+            64 => (resident(3), (63, 3)),
+            _ => (vec![n; 100], (u64::from(n) + 1, 1)),
+        };
+        let id = publish(&storage, key(n), u64::MAX, &body);
+        assert_eq!(held_units(&storage, id), at);
     }
-    free(&storage, &[11, 12]);
-    let mut reader = storage.register().unwrap();
-    let old = lookup(&mut reader, &key(9), RETRIES).unwrap().id();
-    drop(reader);
-    let live = storage.live_pool().unwrap();
-    let step = || {
-        let mut access = live.lock().unwrap();
-        let stepped = storage.maintain.window().step(
-            &mut access.tables(),
-            live,
-            KEPT as u32,
-            10,
-            (u64::MAX, &|_| false),
-        );
-        access.release();
-        stepped
-    };
-    for n in 1..=3 {
-        assert!(matches!(step(), (Stepped::Passing, 10, None)), "step {n}");
-    }
-    free(&storage, &[9]);
-    let new = publish(&storage, key(60), u64::MAX, &[60; 100]);
+    free(&storage, &[65, 66, 80, 90]);
     assert_eq!(
-        (new.slot(), held_units(&storage, new)),
-        (old.slot(), (8, 1)),
-        "every other slot is taken and unit 8 is the one run of one unit below the reserve's"
+        runs(&storage),
+        (5, 2, 0),
+        "units 66 and 67, 81, 91 and the reserve's 95"
     );
-    assert_ne!(new.incarnation(), old.incarnation());
-    let (stepped, scanned, named) = step();
-    assert_eq!((stepped, scanned), (Stepped::Named, 1));
+    refuse_four(&storage);
     assert_eq!(
-        named.map(|(victim, units)| (victim.id.slot().0, units)),
-        Some((9, 1)),
-        "the window at unit 8 holds a unit of an incarnation the pass did not read; of those at 9 and 10, each \
-         two residents, the lower, and its unit 9 lies beside the free run"
+        evicted_by(&storage, 60),
+        1,
+        "the span of units 64 to 69 lies in the second bin; of its windows the one at unit 64 holds the \
+         three-unit resident alone, whose extent begins at unit 63, in the first bin, and those at 65 and 66 \
+         hold two residents"
     );
-    let victims = [(); 2].map(|()| {
-        let stepped = storage
-            .removal_step(&mut generous(), |_, _| Admit::Place(KEPT as u32))
-            .unwrap();
-        match stepped.commit {
-            Some(Commit::Evicted { victim, .. }) => victim.slot().0,
-            other => panic!("a victim of the window at unit 9 ended {other:?}"),
-        }
-    });
-    assert_eq!(victims, [9, 12], "the slots of keys 10 and 13");
-    free(&storage, &[]);
-    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 13]);
-    assert_eq!(
-        missing(&storage, 60..=60),
-        [0u8; 0],
-        "the new holder of the slot stays"
-    );
-    assert_eq!(runs(&storage), (5, 4, 0), "units 9 to 12 are one run");
+    assert_eq!(missing(&storage, 1..=93), [64, 65, 66, 80, 90]);
+    assert_eq!(runs(&storage), (8, 5, 0), "units 63 to 67 are one run");
 }
 
 #[test]

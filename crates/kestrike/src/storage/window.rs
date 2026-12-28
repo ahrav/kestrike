@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use super::evict::{Victim, room_beside};
 use super::held::{DIRECT_UNITS, Held};
 use super::owner::Pool;
+use super::starts::bins_over;
 use super::tables::{SlotState, Tables};
 use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};
 
@@ -13,6 +14,9 @@ const SPAN: usize = 2 * DIRECT_UNITS as usize;
 pub(super) const PASS: usize = 4096;
 
 pub(super) const ROUND: u32 = 4;
+
+/// The passes one step runs at most: a round that spares the new objects and a round that yields them.
+const PASSES: u32 = 2 * ROUND;
 
 pub(super) const REST_PASSES: u64 = 12;
 
@@ -74,7 +78,6 @@ pub(super) struct Window {
     units: u32,
     start: u64,
     len: u32,
-    cursor: usize,
     class: [u8; SPAN],
     holders: [Holder; SPAN],
     count: usize,
@@ -96,7 +99,6 @@ impl Window {
             units: 0,
             start: 0,
             len: 0,
-            cursor: 0,
             class: [UNNAMED; SPAN],
             holders: [Holder {
                 slot: 0,
@@ -133,7 +135,7 @@ impl Window {
         (self.start, self.len) = (start, len);
         self.origin = (0, 0);
         self.class = [UNNAMED; SPAN];
-        (self.count, self.cursor) = (0, 0);
+        self.count = 0;
         self.phase = Phase::Pass;
     }
 
@@ -182,11 +184,17 @@ impl Window {
         self.span(start, self.units);
     }
 
-    fn pass(&mut self, live: &Pool, run: usize) {
+    /// Classes each unit of the span that a slot's direct extent holds and names the holders an eviction can
+    /// free, from the start index's bins over the span, and returns the slot records it read. A unit that no
+    /// listed slot holds keeps its class, and no position covers it.
+    fn pass(&mut self, tables: &mut Tables<'_>, live: &Pool) -> usize {
         let records = live.records();
         let end = self.start + u64::from(self.len);
-        let stretch = records.iter().enumerate().skip(self.cursor).take(run);
-        for (slot, record) in stretch {
+        let starts = tables.starts();
+        let mut read = 0;
+        for slot in bins_over(self.start, end).flat_map(|bin| starts.in_bin(bin)) {
+            read += 1;
+            let record = &records[slot];
             let current = record.ident.load(Ordering::Relaxed);
             let state = current & STATE;
             if state == SlotState::Free.bits() || state == SlotState::Quarantined.bits() {
@@ -220,7 +228,7 @@ impl Window {
                 self.class[(unit - self.start) as usize] = class;
             }
         }
-        self.cursor += run;
+        read
     }
 }
 
@@ -370,17 +378,16 @@ impl Window {
         if self.units != units {
             self.end();
         }
-        let mut scanned = 0;
+        let (mut scanned, mut passes) = (0, 0);
         loop {
             match self.phase {
                 Phase::Idle => self.open(tables, slots, units),
                 Phase::Pass => {
-                    let run = (steps - scanned).min(slots - self.cursor);
-                    self.pass(live, run);
-                    scanned += run;
-                    if self.cursor < slots {
+                    if passes == PASSES {
                         return (Stepped::Passing, scanned, None);
                     }
+                    passes += 1;
+                    scanned += self.pass(tables, live);
                     self.decide(tables, live, held);
                 }
                 Phase::Commit => {
@@ -389,13 +396,15 @@ impl Window {
                     }
                 }
                 Phase::Wait => {
-                    if self.in_flight(live) || scanned == steps {
+                    if self.in_flight(live) || passes == PASSES {
                         return (Stepped::Waiting, scanned, None);
                     }
                     self.end();
                 }
                 Phase::Rest => {
-                    self.rest = self.rest.saturating_sub((steps - scanned).max(1) as u64);
+                    self.rest = self
+                        .rest
+                        .saturating_sub(steps.saturating_sub(scanned).max(1) as u64);
                     if self.rest == 0 {
                         self.end();
                     }

@@ -85,6 +85,7 @@ fn serial(tables: &mut Tables<'_>, live: &Pool, restored: &Restored) {
     let capture = live.capture_lock().unwrap();
     tables.free_slots().take(slot);
     record.set_locator(restored.locator);
+    tables.link_start(slot);
     record.set_fingerprint(restored.fingerprint);
     record.set_expires_at_s(restored.expires_at_s);
     tables.tails[slot] = restored.tail;
@@ -122,6 +123,8 @@ enum Plant {
     OneSplice,
     /// The fold skips the slot ledger.
     NoLedger,
+    /// The fold lists no installed slot in the start index.
+    NoStarts,
     /// Lane `k` installs the bindings of lane `k + 1`.
     Shifted,
     /// The load's last fold receives `None` for its writer session.
@@ -182,14 +185,26 @@ fn parallel(
     if plant == Plant::NoLedger {
         tables.state.ledger = ledger;
     }
+    if plant == Plant::NoStarts {
+        for binding in restored {
+            tables.starts().unlink(binding.id.slot_index());
+        }
+    }
 }
 
 /// Every word the install writes, in one vector per table, slot order.
 fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
     let live = storage.live_pool().unwrap();
     let mut access = live.lock().unwrap();
-    let tables = access.tables();
+    let mut tables = access.tables();
     let records = live.records();
+    // The bin whose list holds each slot, or `u64::MAX` for a slot on no list.
+    let mut listed = vec![u64::MAX; records.len()];
+    for bin in 0..tables.start_heads.len() {
+        for slot in tables.starts().in_bin(bin) {
+            listed[slot] = bin as u64;
+        }
+    }
     let atomics = |words: &[std::sync::atomic::AtomicU64]| {
         words
             .iter()
@@ -236,6 +251,7 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Vec<Vec<u64>> {
         atomics(tables.generations),
         atomics(tables.versions),
         atomics(tables.steps),
+        listed,
         vec![
             u64::from(tables.domain.head),
             u64::from(tables.domain.tail),
@@ -325,11 +341,17 @@ fn a_range_split_install_equals_the_one_at_a_time_install_in_lane_order() {
 }
 
 /// Controls: a fold that skips the emptied words' summary bits, one that splices only the first lane's policy
-/// sublist, and one that skips the slot ledger each leave tables the one-at-a-time install does not.
+/// sublist, one that skips the slot ledger and one that lists no slot in the start index each leave tables the
+/// one-at-a-time install does not.
 #[test]
 fn a_fold_that_skips_summaries_a_splice_or_the_ledger_differs_from_the_one_at_a_time_install() {
     let restored = bindings(&mut SplitMix64::new(7), SLOTS, SLOTS);
-    for plant in [Plant::NoSummaries, Plant::OneSplice, Plant::NoLedger] {
+    for plant in [
+        Plant::NoSummaries,
+        Plant::OneSplice,
+        Plant::NoLedger,
+        Plant::NoStarts,
+    ] {
         let (split, one) = both(SLOTS, &restored, 4, plant);
         assert_ne!(split, one, "control {plant:?}");
         if plant == Plant::OneSplice {

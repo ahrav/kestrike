@@ -13,7 +13,8 @@
 //! - FOLD-ONCE: [`Tables::fold_lanes`] applies every effect a lane leaves pending exactly once: the summary bits of
 //!   each level-0 word a lane emptied, the lane's policy sublist spliced at the domain head in lane order, the slot
 //!   ledger, the capture membership count, the insertion clock at the last step a lane gave, the earliest
-//!   deadline and, as the pool's kept run, the units of the longest `Held::Direct` extent a lane installed.
+//!   deadline, the start index's entry of each slot a lane installed with a direct extent and, as the pool's kept
+//!   run, the units of the longest `Held::Direct` extent a lane installed.
 //!   A lane installs with the capture lock and the pool gate held by the caller, so a fold whose `turn` is `None`
 //!   equals installing the same bindings one at a time in lane order.
 //! - TAIL-BY-SESSION: at a load's last install tick, the fold receives the load's writer session and, once every
@@ -33,6 +34,7 @@ use super::super::policy::{POLICY_NONE, PolicySlot};
 use super::super::record::{RecordIdentity, admits};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
+use super::super::starts::Starts;
 use super::super::tables::SlotState;
 use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY};
 use super::Tables;
@@ -175,6 +177,7 @@ impl<'t> Tables<'t> {
     ) -> bool {
         let slots = self.records.len();
         let mut free = super::super::free::FreeSlots::attach(self.free_slots, slots);
+        let mut starts = Starts::attach(self.start_heads, self.start_links);
         let (mut installed, mut rows, mut earliest, mut clock) =
             (0, 0, u32::MAX, live.insert_step.load(Ordering::Relaxed));
         let mut longest = 0;
@@ -183,6 +186,18 @@ impl<'t> Tables<'t> {
                 free.emptied(emptied);
             }
             if fold.installed > 0 {
+                // The lane's sublist names the slots it installed, from its head to its tail.
+                let mut member = fold.head;
+                loop {
+                    let slot = member as usize;
+                    if let Some(Held::Direct(extent)) = Held::decode(self.records[slot].locator()) {
+                        starts.link(slot, extent.start_unit());
+                    }
+                    if member == fold.tail {
+                        break;
+                    }
+                    member = self.policy_next[slot];
+                }
                 let head = self.domain.head;
                 self.policy_next[fold.tail as usize] = head;
                 if head == POLICY_NONE {
