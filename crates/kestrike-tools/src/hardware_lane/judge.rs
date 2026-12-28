@@ -288,7 +288,8 @@ const OPTIONS: [Opt; 5] = [
 /// `host` or no `monotonic_ns` that is an integer of 64 unsigned bits, which the lane's observer
 /// writes into every event; a case of its own whose recorded exit event reads its host's clock
 /// ahead of the start event the case records, where that event holds the two members too and
-/// names the same host, the one of these reasons that such a receipt judged alone can have; a log
+/// names the same host, read from the receipt's copy of the exit event and from the log's event
+/// that equals it, the one of these reasons that such a receipt judged alone can have; a log
 /// beside it that does not hold the exit event of a recorded case of one of those receipts, equal
 /// in every member, by that event's role and case; or a log beside it that holds, for the
 /// episode, profile, role and case of such a recorded event, another exit event that does not

@@ -4386,11 +4386,17 @@ fn stamped(base: u64) -> Value {
 /// owner in one log, the earlier ended with 0 and the later, a hundred readings on, with 5. The
 /// earlier receipt credits and the later is refused by its `end` event. The later receipt that
 /// keeps its own start events and names the earlier run's exit events is refused: each exit
-/// event reads its host's clock ahead of the start event its case records. The same receipt
+/// event reads its host's clock ahead of the start event its case records. So is that receipt
+/// with the readings of the exit events it names spelled as equal floats, `2.0` for the log's
+/// `2`: the copy still equals the log's event by Python's `==`, and the judge reads the log's
+/// event beside it. And so is the receipt with integer readings beside a log that spells them as
+/// floats, by its own copy. The same receipt
 /// keeps the credit the earlier run's `end` event gives it where its start events hold no clock
 /// reading, where it records no start event, and where its start events name another host: the
 /// check compares two stamped events of one host and nothing else. A judge that gives a receipt
-/// judged alone no such reason credits the first of the four.
+/// judged alone no such reason credits the first of the four, one that compares the receipt's
+/// copy of an exit event alone credits the float spelling, and one that compares the log's event
+/// alone credits the integers beside a log of floats.
 #[test]
 fn a_receipt_judged_alone_whose_exit_event_reads_ahead_of_its_start_event_is_refused() {
     let (earlier, later) = (stamped(0), stamped(100));
@@ -4415,6 +4421,37 @@ fn a_receipt_judged_alone_whose_exit_event_reads_ahead_of_its_start_event_is_ref
     ));
     let given = given_exits(&later, &[first, last], again, "given.json");
     assert_eq!(judged(&given), ahead, "the earlier run's exit events");
+    let float = |exit: &String| {
+        let reading = json::text(member(object(&parsed(exit)), "monotonic_ns"));
+        let integer = format!(r#""monotonic_ns": {reading}"#);
+        let spelled = exit.replacen(&integer, &format!("{integer}.0"), 1);
+        assert_ne!(&spelled, exit, "the exit event holds its reading");
+        spelled
+    };
+    let floats = [float(first), float(last)];
+    let spelled = given_exits(&later, &[&floats[0], &floats[1]], again, "floats.json");
+    let written = fs::read_to_string(&spelled).expect("the receipt reads");
+    assert!(
+        written.contains(r#""monotonic_ns":2.0"#),
+        "the receipt spells a reading as a float: {written}"
+    );
+    assert_eq!(
+        judged(&spelled),
+        ahead,
+        "the earlier run's exit events, their readings as equal floats"
+    );
+    let floated = format!(
+        "{}\n{}\n{end}\n{first_again}\n{last_again}\n{five}\n",
+        floats[0], floats[1]
+    );
+    fs::write(&runs.log, floated).expect("the log is written");
+    assert_eq!(
+        judged(&given),
+        ahead,
+        "integer readings in the receipt beside equal floats in the log"
+    );
+    let log = format!("{first}\n{last}\n{end}\n{first_again}\n{last_again}\n{five}\n");
+    fs::write(&runs.log, log).expect("the log is written");
     let with_starts = |key: &str, told: &dyn Fn(&Value) -> Value| {
         let mut other = later.clone();
         for case in cases_mut(&mut other) {

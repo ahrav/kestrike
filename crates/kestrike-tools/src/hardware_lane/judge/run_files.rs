@@ -167,7 +167,9 @@
 //! on no wall reading, which can step back. No exit event it records may read its host's clock
 //! ahead of the start event its case records, where that event holds a host and a reading too
 //! and names the same host: the lane appends a case's start event ahead of its exit event, and
-//! the check compares the two readings of one case and no two roles' clocks. The
+//! the check compares the two readings of one case and no two roles' clocks. It reads the
+//! receipt's copy of the exit event and each event of the log that equals that copy, since a
+//! copy whose reading is spelled as an equal float equals the log's event by Python's `==`. The
 //! log it is held to must hold the exit event of every recorded case of every such receipt, equal
 //! in every member, and not of its own receipt alone. And that log must hold no other exit event
 //! of the episode, profile, role and case of a recorded one that does not equal it, as another
@@ -447,13 +449,17 @@ impl Judgment {
     ///    step back, so an event without the two members ties its receipt to no run. The check
     ///    asks that the two members stand and does not show that the lane wrote them.
     /// 2. A case of its own whose recorded exit event reads its host's clock ahead of the start
-    ///    event the case records: the start event holds a text `host` and such a `monotonic_ns`
+    ///    event the case records, by the receipt's copy of the exit event or by an event of the
+    ///    log that equals that copy: the start event holds a text `host` and such a
+    ///    `monotonic_ns`
     ///    as well, the two events name the same host, and the exit event's reading is below the
     ///    start event's. The lane appends a case's start event ahead of the case and its exit
     ///    event behind it, so such a pair is of no one execution of the case. The check compares
     ///    the two readings of one case and no two roles' clocks. Equal readings give no reason,
     ///    and neither does a case that records no start event, one whose start event lacks one
-    ///    of the two members, or one whose two events name two hosts.
+    ///    of the two members, or one whose two events name two hosts. The log's event is read
+    ///    beside the copy because a copy equals it by Python's `==` with its reading spelled as
+    ///    an equal float, which is no integer to compare.
     /// 3. A recorded exit event of any such receipt that the log this receipt was held to does not
     ///    hold, equal in every member by Python's `==`: the log must hold the exit event of every
     ///    recorded case of every such receipt, and not of its own receipt alone.
@@ -514,7 +520,11 @@ impl Judgment {
                     " records an exit event with no host or no clock reading of its run"
                 ));
             }
-            if let Some(case) = held.cases.iter().find(|case| case.reversed()) {
+            let reversed = |case: &&Recorded| {
+                let mut logged = held.exits.iter().filter(|event| equal(event, &case.end));
+                case.reversed(&case.end) || logged.any(|event| case.reversed(event))
+            };
+            if let Some(case) = held.cases.iter().find(reversed) {
                 return Some(text!(
                     case.id,
                     " records an exit event that reads its host's clock ahead of its start event"
@@ -616,14 +626,15 @@ fn stamped(event: &Value) -> bool {
 }
 
 impl Recorded {
-    /// Whether the exit event the case records reads its host's clock ahead of the start event it
-    /// records: both stamped, by [`stamped`], with one `host`, and the `monotonic_ns` of the exit
-    /// event below that of the start event.
-    fn reversed(&self) -> bool {
+    /// Whether the exit event `end` reads its host's clock ahead of the start event the case
+    /// records: both stamped, by [`stamped`], with one `host`, and the `monotonic_ns` of `end`
+    /// below that of the start event. `end` is the receipt's copy of the case's exit event or an
+    /// event of the log that equals it: Python's `==` takes a reading spelled `2.0` for the
+    /// log's `2`, and such a copy is not stamped.
+    fn reversed(&self, end: &Value) -> bool {
         let Some(start) = &self.start else {
             return false;
         };
-        let end = &self.end;
         let reading = |event| member(event, "monotonic_ns");
         let below = matches!(
             (reading(end), reading(start)),
