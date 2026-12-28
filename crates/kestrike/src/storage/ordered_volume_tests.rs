@@ -20,19 +20,25 @@
 //! leaving out the last stretch, which the end of the measurement cuts.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 
 use super::allocation::ExtentReservation;
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
 use super::evict::{Commit, EvictReport, SELECT_CONTROLS, SELECT_PER_VISIT};
 use super::evict_tests::{drain, generous};
-use super::layout::IO_UNIT;
+use super::layout::{IO_UNIT, record_len};
 use super::lookup_tests::lookup;
 use super::owner::Storage;
 use super::owner_fixture::held_units;
+use super::portable::PortableExpiry;
+use super::publish::{Pair, publish_restored};
 use super::publish_tests::{PAGE, RETRIES, TRIES, index_config, storage_config, storage_from};
+use super::reserve::Restored;
 use super::seeded::SplitMix64;
+use super::tables::SlotIndex;
 use super::test_platform::TestPlatform;
+use super::word;
 use super::{AllocationId, ExtentLease};
 use crate::index::{IndexConfig, Key};
 
@@ -371,4 +377,133 @@ fn a_step_keeps_its_allowance_past_a_hundred_leased_members() {
         drain(&storage);
     }
     drop(leases);
+}
+
+const RESTORED_SESSION: u64 = (1 << 32) | 2;
+const WRITER: u64 = (1 << 32) | 4;
+
+/// A warm load of `from`'s members into a new storage, by the load's own steps: the allocator restored with the
+/// members' extents held, each member installed in slot order through one lane, the fold of the load's last
+/// install tick, and the members' pairs published. Open reservations are not members, so their units are free.
+/// Each member takes a slot drawn at random, as a key's hash gives a slot; the reservations of `Fills` name no
+/// key and take their slots in placement order.
+fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s> {
+    let source = from.storage.live_pool().expect("a live storage");
+    let mut restored = Vec::new();
+    let (mut held, mut units_held, mut payload_held) = (Vec::new(), 0, 0);
+    let mut drawn: Vec<usize> = (0..SLOTS).collect();
+    for at in (1..SLOTS).rev() {
+        drawn.swap(at, from.rng.below(at as u64 + 1) as usize);
+    }
+    let mut members = BTreeMap::new();
+    {
+        let mut access = source.lock().expect("the pool gate");
+        let tables = access.tables();
+        for ((&slot, &number), &drawn) in from.members.iter().zip(&drawn) {
+            let locator = tables.held_locator(slot);
+            let (start, units) = (locator.start_unit(), locator.len_units());
+            let tail = tables.tails[slot];
+            let payload = (source.image.record)
+                .payload_of(record_len(units, tail))
+                .expect("premise: a member's record length names its payload");
+            let word = source.records()[slot].ident.load(Ordering::Relaxed);
+            let route = into.route(&key(number)).expect("premise: an index");
+            held.push((start, start + u64::from(units)));
+            units_held += units as usize;
+            payload_held += payload as usize;
+            members.insert(drawn, number);
+            restored.push(Restored {
+                id: AllocationId::new(SlotIndex(drawn), word::incarnation(word)),
+                session: RESTORED_SESSION,
+                version: 1,
+                key: key(number),
+                fingerprint: route.fingerprint(),
+                expiry: PortableExpiry {
+                    deadline_ns: 1 << 40,
+                    lifetime_ms: 1000,
+                },
+                expires_at_s: 1 << 30,
+                locator,
+                tail,
+            });
+        }
+        access.release();
+    }
+    held.sort_unstable();
+    restored.sort_unstable_by_key(|binding| binding.id.slot_index());
+    let live = into.live_pool().expect("a live storage");
+    let mut access = live.lock().expect("the pool gate");
+    let mut tables = access.tables();
+    assert!(
+        tables.restore_runs(held.iter().copied(), (units_held, payload_held)),
+        "premise: the members' extents restore"
+    );
+    let capture = live.capture_lock().expect("the capture lock");
+    let reserve = [restored.len() as u64];
+    let mut lane = tables
+        .lanes(live, &capture, SLOTS, &reserve)
+        .next()
+        .expect("one lane");
+    for binding in &restored {
+        lane.install(binding, WRITER).expect("premise: the install");
+    }
+    let folds = vec![lane.done()];
+    if tables.fold_lanes(live, &capture, folds, Some(WRITER)) {
+        live.publish_deadline_bound(tables.state.earliest_deadline);
+    }
+    drop(capture);
+    // The lowest longest gap between the held extents is where the allocator goes on, and the queue runs from the
+    // first member behind that gap's start to the last member before it, by first unit.
+    let ends = held.iter().map(|&(_, end)| end);
+    let starts = held.iter().map(|&(start, _)| start);
+    let gaps = std::iter::once(0)
+        .chain(ends)
+        .zip(starts.chain([UNITS as u64]));
+    let (_, cursor) = gaps.fold((0, 0), |longest, (low, high)| {
+        if high - low > longest.0 {
+            (high - low, low)
+        } else {
+            longest
+        }
+    });
+    let oldest = held.partition_point(|&(start, _)| start < cursor) % held.len();
+    let expected: Vec<u64> = (held[oldest..].iter().chain(&held[..oldest]))
+        .map(|&(start, _)| start)
+        .collect();
+    let queue: Vec<u64> = (tables.queue().members().iter().rev())
+        .map(|&slot| tables.held_locator(slot).start_unit())
+        .collect();
+    assert_eq!(queue, expected, "the restored queue from its tail");
+    access.release();
+    let pairs: Vec<Pair> = restored
+        .iter()
+        .map(|binding| Pair {
+            fingerprint: binding.fingerprint,
+            tag: binding.id.record_tag(),
+        })
+        .collect();
+    publish_restored(into, &pairs, &mut WorkBudget::new(1 << 24)).expect("premise: the pairs");
+    Fills {
+        storage: into,
+        rng: from.rng,
+        open: Vec::new(),
+        members,
+        placed: Vec::new(),
+        count: from.count,
+        evicted: from.evicted,
+    }
+}
+
+/// The restored queue takes the members by their extents' first units from the cursor on, so the fills behind a
+/// warm load meet the bound of the load in order.
+#[test]
+fn two_laps_behind_a_warm_restart_fill_whole_stretches() {
+    for seed in 1..=3 {
+        let (first, second) = (storage(), storage());
+        let mut fills = Fills::new(&first, seed);
+        fills.fill_volume();
+        let mut fills = restart(fills, &second);
+        let placed = fills.laps(2, |_| {});
+        assert_whole(&placed, 0, &format!("seed {seed}"));
+    }
 }

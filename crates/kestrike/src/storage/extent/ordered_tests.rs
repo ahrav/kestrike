@@ -50,7 +50,7 @@ impl Tables {
 
     fn ordered(&mut self) -> ExtentAllocator<'_> {
         let mut allocator = self.best_fit();
-        allocator.place_in_order();
+        allocator.place_in_order(1);
         allocator
     }
 }
