@@ -1105,7 +1105,7 @@ the loss flip in `crates/kestrike/src/failover/reconcile.rs`; the words of SOURC
 the words of `slot-contradiction` in `crates/kestrike/src/storage/recovery/mod.rs` on two forms and on the
 cold load's cause; the cold fallback row's line of `fall_back`'s documentation on the owner's report and
 the two lines of `fall_back_owner` that pair the refusal with its cause and record them; the words of
-`Storage::cut_intact` in `crates/kestrike/src/storage/capture.rs` on a storage with no attached volume.
+`Storage::cut_intact` in `crates/kestrike/src/storage/capture.rs` on a storage with no attached volume; the words of `NoAckBeforeAuthoritative` in `crates/kestrike/src/net/owner.rs` on a page committed saturated; and, in the point on the pass at the open of a cold tenure, the line of `Duties::start` in `crates/kestrike/src/host/duties_capture.rs` on the time test: it passes at or after `start_at`, or earlier if `ceiling_ends_hold` is set and the policy is due with `false` passed for both `planned_restart` and `fill_stopped`.
 The guarantees keep that date unless amended by
 decision; the later wording of the close clause does not move it. At the end of 2026-12-15 (UTC), the date the
 decisions give for the guarantees and the recovery behavior retained by the 2026-12-16 decision in
