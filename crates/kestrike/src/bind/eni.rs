@@ -91,8 +91,12 @@
 //! witness of the IPv4 listings says nothing of the IPv6 listing. That
 //! program prints JSON under `-details`, where a listing of every table
 //! holds the member `table` on each route and a listing of one table on
-//! none: a route without the member refuses with `"tables"`, and the
-//! judgment by a witness stands beside it, in members. Where
+//! none: a route without the member refuses with `"tables"`. For a listing
+//! that holds a route the member already shows that the listing is of
+//! every table. The witness of a route outside the main table is kept
+//! from the printed read all the same, in members, and it refuses a
+//! namespace with an IPv6 address whose IPv6 routes all stand in the main
+//! table. Where
 //! the network namespace holds an IPv6 address, whose local-table entry a
 //! listing of every table holds, the capture refuses with
 //! `"tables"` where no route of the IPv6 listing stands in another table
