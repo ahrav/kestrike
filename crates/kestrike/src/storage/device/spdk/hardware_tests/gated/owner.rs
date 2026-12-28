@@ -183,7 +183,7 @@ thread_local! {
 
 pub(crate) const BOUNDS: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
-        flush_ns: 1,
+        flush_ns: 2_000_000,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 64,
