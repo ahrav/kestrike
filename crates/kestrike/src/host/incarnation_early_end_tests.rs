@@ -16,10 +16,10 @@ use crate::storage::page_coverage::Withdraw;
 use crate::storage::{MetadataOutcome, Slot};
 
 /// What one turn of an agent sealed: every entry of the report, its producer gauge and its health bit.
-struct Sealed {
-    entries: Vec<VolumeEntry>,
-    missing: Members,
-    health: Option<Health>,
+pub(super) struct Sealed {
+    pub(super) entries: Vec<VolumeEntry>,
+    pub(super) missing: Members,
+    pub(super) health: Option<Health>,
 }
 
 /// The gauge of a host whose one owned role no sealed entry credits.
@@ -27,7 +27,7 @@ const MISSING: Members = Members::Known { used: 1, limit: 1 };
 
 /// One turn of `agent` at `now` over `statuses` and a sync of `store`'s shard record, and what the report it
 /// seals reads through the report's reader.
-fn turned(
+pub(super) fn turned(
     (agent, placement): (&mut Agent, &[(Host, Partition)]),
     store: &Shared,
     now: u64,
@@ -92,7 +92,7 @@ fn watched() -> Watched {
 /// The absent fields are those of the report cases' own fixture, which writes each field out and does not call
 /// [`VolumeEntry::unobserved`], so a value that constructor would supply for a field no end observed fails the
 /// comparison of the decoded entry.
-fn early(phase: Phase, ended: Label) -> VolumeEntry {
+pub(super) fn early(phase: Phase, ended: Label) -> VolumeEntry {
     let fixed = inputs();
     let volume = fixed.holder().volume;
     VolumeEntry {
@@ -106,7 +106,7 @@ fn early(phase: Phase, ended: Label) -> VolumeEntry {
 
 /// The final status of an early end of run 2 that carries `entry`: the entry's phase and exit label, no tenure
 /// and `target`.
-fn final_of(entry: VolumeEntry, target: Option<Target>) -> Status {
+pub(super) fn final_of(entry: VolumeEntry, target: Option<Target>) -> Status {
     let phase = entry.phase.expect("an early end's entry states its phase");
     Status {
         target,

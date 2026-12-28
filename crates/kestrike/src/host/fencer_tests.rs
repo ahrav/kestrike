@@ -1966,6 +1966,7 @@ fn a_last_poll_follows_a_reading_past_the_deadline_alone_and_judges_its_terminal
 struct Twice {
     now: Cell<u64>,
     registry: Control,
+    control: SimControl,
     nth: usize,
     stand: u64,
     stood: Cell<u8>,
@@ -1974,7 +1975,13 @@ struct Twice {
 impl ServingClock for Twice {
     fn now_us(&self) -> Option<u64> {
         let stands = match self.stood.get() {
-            0 => self.registry.borrow().log.len() == self.nth,
+            0 => {
+                let mut registry = self.registry.borrow_mut();
+                if registry.log.len() + 1 == self.nth {
+                    registry.ticks_before_pick = Some(self.control.clone());
+                }
+                registry.log.len() == self.nth && registry.ticks_before_pick.is_none()
+            }
             1 => {
                 self.registry.borrow_mut().budget = None;
                 true
@@ -1993,9 +2000,10 @@ impl ServingClock for Twice {
 
 #[test]
 fn a_preempt_that_completes_behind_two_stands_of_its_owner_reaches_fb() {
-    let twice = |registry: &Control| Twice {
+    let twice = |registry: &Control, control: &SimControl| Twice {
         now: Cell::new(0),
         registry: Rc::clone(registry),
+        control: control.clone(),
         nth: 2,
         stand: limits().preempt_timeout(),
         stood: Cell::new(0),
@@ -2003,9 +2011,9 @@ fn a_preempt_that_completes_behind_two_stands_of_its_owner_reaches_fb() {
     let store = records(shard_record(4), with_c());
     let registry = shared_table(vec![registrant(own(), 1, true)]);
     registry.borrow_mut().budget = Some(1);
-    let (disk, _control) = host(&registry, own(), 1);
+    let (disk, control) = host(&registry, own(), 1);
     let arena = reserving_arena();
-    let clock = twice(&registry);
+    let clock = twice(&registry, &control);
     let mut fencer = fencer_of(disk, own(), &arena, &clock);
     let restarted = restart_tests::restart()
         .run(&mut client(&store), &sample(), &mut fencer)
@@ -2023,9 +2031,9 @@ fn a_preempt_that_completes_behind_two_stands_of_its_owner_reaches_fb() {
         registrant(c_pair(), 9, false),
     ]);
     registry.borrow_mut().budget = Some(1);
-    let (disk, _control) = host(&registry, c_pair(), 9);
+    let (disk, control) = host(&registry, c_pair(), 9);
     let arena = reserving_arena();
-    let clock = twice(&registry);
+    let clock = twice(&registry, &control);
     let mut fencer = fencer_of(disk, c_pair(), &arena, &clock);
     let taken = takeover_of(&store, c_host())
         .run(&mut client(&store), &stored_c(), &mut fencer)
@@ -2614,6 +2622,7 @@ fn the_fresh_rows_agree_between_the_card_and_the_fencer() {
             }
             "report silent" => registry.borrow_mut().budget = Some(2),
             "alias" => registry.borrow_mut().after_acquire = Some(registrant(alias, 2, false)),
+            "write late" | "read late" => registry.borrow_mut().unrung = true,
             _ => {}
         }
         let one_block = (row == "look area refused").then(|| {
