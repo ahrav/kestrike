@@ -32,6 +32,7 @@ fn soak<'s, 'a>(
     arena: &'a BufferArena<TestPlatform>,
     config: SoakConfig,
 ) -> (SimSoak<'s, 'a>, SimControl) {
+    let _run = crate::storage::device::sim::Run::hold(config.seed);
     let Device { volume, control } = Device::new(storage, arena);
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(storage, volume, reader, config, Vec::new());
@@ -1857,16 +1858,16 @@ fn a_fill_whose_receive_the_lost_volume_refuses_fails_the_soak_at_once() {
     );
 }
 
-/// Publishes objects, then settles every fill and read.
+/// `settled_publications` publishes objects and returns only after every fill, read and lease settles.
 fn settled_publications(soak: &mut SimSoak<'_, '_>) {
     run(soak, 300);
     for _ in 0..2_000 {
         if soak.unsettled() == 0 {
             break;
         }
-        soak.poll();
+        let _ = soak.step();
     }
-    assert_eq!(soak.unsettled(), 0, "every fill and read settled");
+    assert_eq!(soak.unsettled(), 0, "every fill, read and lease settled");
 }
 
 #[test]

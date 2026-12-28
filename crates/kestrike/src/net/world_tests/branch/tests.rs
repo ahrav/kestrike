@@ -1392,8 +1392,17 @@ fn a_waiting_step_is_not_complete_and_only_a_mixed_run_counts_steps() {
 /// boundary the parent's probe reaches.
 #[test]
 fn turn_and_script_children_keep_the_prefix_and_change_only_after_it() {
-    let c4 = bundle("c4");
-    let h5 = bundle("h5-put");
+    let under = |profile: &str| {
+        let platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+        let mut lines =
+            crate::sim::manifest_tests::sample_lines(profile, &"a".repeat(64), &platform);
+        lines[2].1 = "8".to_owned();
+        let text = crate::sim::manifest_tests::text(&lines);
+        let manifest = Manifest::parse(&text).expect("the sample manifest under root 8");
+        traced(admit(&manifest).expect("an admitted manifest"), Vec::new()).sink
+    };
+    let c4 = under("c4");
+    let h5 = under("h5-put");
     let children = |original: &[u8], name: &str| {
         let probe = diverged(original, name, None).unwrap().0;
         (0..2)

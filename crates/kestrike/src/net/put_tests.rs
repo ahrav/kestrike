@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::sim::round::{Act, Actor, afresh, push_each, round};
-use crate::storage::device::sim::{Event, Fault, Unwind};
+use crate::storage::device::sim::{Event, Fault, Run, Unwind};
 use crate::storage::owner_fixture::write_tokens;
 use crate::storage::owner_fixture::{
     BODY_CAP, Device, FIXTURE, INTERPOSE_BEFORE_REVALIDATION, PUTS, SimControl, SimDisk,
@@ -384,6 +384,7 @@ fn scene_incarnations(
     successors: Vec<Successor>,
     body: impl for<'s, 'm> FnOnce(Scene<'s, 'm>, Vec<super::restart::Fresh<'s, 'm>>),
 ) {
+    let _run = drawn.as_ref().map(device_run);
     let later = successors.len();
     // A successor's owner starts under the first scene's configuration, or under `OWNER` where the restart fixture launches it by itself. Its arena holds the read-response buffers `read_buffers` gives the first scene's configuration, two a request slot, which cover the slots past its PUT cap over a volume that reads no command ahead and whose floor of sixteen serves `OWNER` too, and the four receive-write buffers of `arena` or the count its attach requires where that is more.
     let later_buffers: Vec<_> = successors
@@ -500,6 +501,7 @@ pub(super) fn scenes_drawn(
     put: &[u32],
     body: impl for<'s, 'm> FnOnce(&mut dyn Iterator<Item = Scene<'s, 'm>>),
 ) {
+    let _run = cells.first().map(|(_, _, drawn)| device_run(drawn));
     let arenas: Vec<_> = cells
         .iter()
         .map(|(storage, attach, _)| {
@@ -520,6 +522,13 @@ pub(super) fn scenes_drawn(
     body(&mut scenes);
     assert_eq!(links.len(), 2 * cells.len(), "the body took every scene");
     recorded(&links);
+}
+
+fn device_run(drawn: &Drawn<'_>) -> Run {
+    let seed = drawn.nonces[0]
+        .first_chunk()
+        .expect("a nonce of sixteen bytes");
+    Run::hold(u64::from_le_bytes(*seed))
 }
 
 /// Asserts that no link of `links` still holds a draw the chooser refused.
