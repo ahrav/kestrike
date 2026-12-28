@@ -21,6 +21,7 @@ mod planted_compare_tests;
 mod planted_loop_tests;
 mod read_back_tests;
 mod readers_tests;
+mod repeat_tests;
 mod retry_tests;
 mod rows_tests;
 mod samples_tests;

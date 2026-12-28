@@ -11,7 +11,7 @@ use super::gate_fixture::{
 };
 use super::journal_tests::storage_with;
 use crate::failover::evidence::Registrant;
-use crate::failover::serving::{Cause, Denial, Machine, Operation, State, Token};
+use crate::failover::serving::{Cause, Denial, Machine, MetadataKind, Operation, State, Token};
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -40,6 +40,7 @@ struct Shown {
     state: State,
     refusal: Option<AuthorityRefusal>,
     gates: [Result<Token, Denial>; 4],
+    metadata: [bool; 2],
     window: (Option<u64>, Option<u64>),
     out: Option<u64>,
     asked: usize,
@@ -64,6 +65,8 @@ impl Tenure<'_, '_> {
                 },
             ]
             .map(|operation| self.volume.admit_authority(operation, Some(token))),
+            metadata: [MetadataKind::CheckpointRoot, MetadataKind::CheckpointUnit]
+                .map(|kind| self.volume.metadata_authorized(kind)),
             window: (
                 self.volume.authority.machine.window_start(),
                 self.volume.authority.machine.window_end(),
@@ -132,12 +135,13 @@ fn serving<'s, 'a>(
     assert_eq!(
         tenure.shown(arena),
         open(token, None, 0),
-        "premise: the Report submitted at GOOD opened [GOOD, END) and every gate admits"
+        "premise: the Report submitted at GOOD opened [GOOD, END), and every gate admits, a root command and a \
+         checkpoint unit among them"
     );
     assert_eq!(
         tenure.volume.authority_report_counts(),
         counts(2, 2, 0),
-        "premise: the gate's Report and the Report of GOOD were submitted and certified"
+        "premise: the gate's Report and the Report of GOOD were submitted and ended"
     );
     tenure
 }
@@ -147,6 +151,7 @@ fn open(token: Token, out: Option<u64>, asked: usize) -> Shown {
         state: State::Serving,
         refusal: None,
         gates: [Ok(token); 4],
+        metadata: [true; 2],
         window: (Some(GOOD), Some(END)),
         out,
         asked,
@@ -160,6 +165,7 @@ fn ended(shown: Shown) -> Shown {
     Shown {
         refusal: Some(AuthorityRefusal::ReportTimeout),
         gates: [Err(Denial::WindowExpired); 4],
+        metadata: [false; 2],
         ..shown
     }
 }
@@ -333,7 +339,7 @@ fn a_report_never_answered_ends_admission_at_the_window_s_end_and_keeps_the_tenu
     assert_eq!(
         tenure.volume.authority_report_counts(),
         counts(3, 2, 0),
-        "the Report of ASKED is pending: submitted, and neither certified nor given up"
+        "the Report of ASKED is pending: submitted, and neither ended nor given up"
     );
     tenure.silent(TIMED);
     assert_eq!(
@@ -401,15 +407,15 @@ fn a_report_never_answered_ends_admission_at_the_window_s_end_and_keeps_the_tenu
     assert_eq!(
         tenure.volume.authority_report_counts(),
         counts(5, 3, 2),
-        "the late terminals certify nothing, and the Report behind them is submitted and certified"
+        "a late terminal counts in neither, and the Report behind them is submitted and ended"
     );
     tenure.volume.close();
 }
 
-fn counts(submitted: u64, certified: u64, given_up: u64) -> ReportCounts {
+fn counts(submitted: u64, ended: u64, given_up: u64) -> ReportCounts {
     ReportCounts {
         submitted,
-        certified,
+        ended,
         given_up,
     }
 }
@@ -467,9 +473,10 @@ fn a_report_naming_another_holder_behind_a_late_one_withdraws_at_its_terminal() 
         DEPOSED,
         "the second Report's terminal, inside its deadline, withdraws the tenure with the flip request"
     );
+    let shown = tenure.shown(&arena);
     assert_eq!(
-        tenure.shown(&arena).gates,
-        [Err(Denial::NotServing(State::Withdrawn)); 4]
+        (shown.gates, shown.metadata),
+        ([Err(Denial::NotServing(State::Withdrawn)); 4], [false; 2])
     );
     tenure.volume.close();
 }

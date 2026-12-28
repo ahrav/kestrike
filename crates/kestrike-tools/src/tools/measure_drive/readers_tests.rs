@@ -185,6 +185,14 @@ fn a_plan_holds_no_class_whose_buffer_one_allocation_of_the_target_cannot_take()
     assert!(on(32, 8, top - 16).is_ok(), "a buffer of 2^31 - 8 bytes");
     assert_eq!(on(32, 8, top - 8), refused, "a sum of 2^31 bytes");
     assert_eq!(on(32, 4, top - 9), refused, "a sum that rounds up to 2^31");
+    // A sum of 2^32 bytes, and one of 2^32 - 4 that rounds up to 2^32, are above that bound
+    // too: a sum or a rounding computed in 32 bits wraps to 0 and takes each.
+    assert_eq!(on(32, top, top), refused, "a sum of 2^32 bytes");
+    assert_eq!(
+        on(32, top - 4, top),
+        refused,
+        "a sum that rounds up to 2^32"
+    );
     // A count of 0 reads as 1, a pointer whose one allocation takes no byte.
     assert_eq!(on(0, 0, 1), refused);
     // This build's target takes a plan's largest class where its pointer has 64 bits, and a
