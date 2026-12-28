@@ -174,16 +174,15 @@ impl Drive {
         }
     }
 
-    fn capture(self) -> Option<(CaptureConfig, EngineBudget, u32)> {
+    fn capture(self) -> Option<(CaptureConfig, EngineBudget, (u32, u32))> {
         let names = self.steps().contains(&Step::Names);
         names.then(|| {
-            let (config, headroom, run_units) =
-                super::capturing().capture.expect("a capture policy");
+            let (config, headroom, pass) = super::capturing().capture.expect("a capture policy");
             let config = CaptureConfig {
                 time_ceiling_ns: 1_000_000,
                 ..config
             };
-            (config, headroom, run_units)
+            (config, headroom, pass)
         })
     }
 

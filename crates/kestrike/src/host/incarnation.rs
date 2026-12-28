@@ -1130,10 +1130,11 @@ pub struct Serving {
     pub plane: Option<Plane>,
     pub bounds: SuffixBounds,
     pub periods: Periods,
-    /// The capture policy's configuration and the capture's own headroom (`Duties::capturing`). The policy's side
+    /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`), and the most units
+    /// one unit command of a pass carries with the slots one walk turn visits. The policy's side
     /// list is charged to the engine budget ([`Composition::budget`]), and its time ceiling starts at the turn
     /// clock's reading behind the lane's start.
-    pub capture: Option<(CaptureConfig, EngineBudget, u32)>,
+    pub capture: Option<(CaptureConfig, EngineBudget, (u32, u32))>,
     /// The cap of a roll at the tenure's bound (`Duties::rolling`).
     ///
     /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
@@ -1180,12 +1181,13 @@ fn unserved(
     if serving.next_start.is_none() && serving.requests.is_some() {
         return Err(Exit::Fault(UNCOMPOSED.to_owned()));
     }
-    let Some((config, headroom, run_units)) = serving.capture else {
+    let Some((config, headroom, (run_units, walk_slots))) = serving.capture else {
         return CaptureRefusal::of_arena(arena).map_or(Ok(0), |refused| Err(uncaptured(refused)));
     };
     let ahead = engine.used();
     let policy = CapturePolicy::new(config, 0, &mut engine)
         .and_then(|policy| policy.in_runs(run_units))
+        .and_then(|policy| policy.walking(walk_slots))
         .map_err(uncaptured)?;
     let refused = CaptureRefusal::of(&policy, headroom, (arena, indexed));
     refused.map_or(Ok(engine.used().saturating_sub(ahead)), |refused| {
@@ -1232,11 +1234,12 @@ where
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
     ));
-    if let Some((config, headroom, run_units)) = capture {
+    if let Some((config, headroom, (run_units, walk_slots))) = capture {
         // The engine budget retains its original value if policy creation or installation fails.
         let mut charged = *budget;
         let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), &mut charged)
             .and_then(|policy| policy.in_runs(run_units))
+            .and_then(|policy| policy.walking(walk_slots))
             .map_err(uncaptured)?;
         duties.set_capturing(policy, headroom).map_err(uncaptured)?;
         *budget = charged;

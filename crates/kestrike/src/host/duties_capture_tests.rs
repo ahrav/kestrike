@@ -5275,7 +5275,12 @@ fn a_walk_counts_the_kept_units_against_the_capture_budget() {
                     (yielded, kept) = (true, 0);
                     budget
                 });
-                match walk_turn(storage, held, counter, cut) {
+                match walk_turn(
+                    storage,
+                    held,
+                    (counter, crate::failover::records::UNIT_ENTRIES as usize),
+                    cut,
+                ) {
                     Walked::More(more) => cut = more,
                     Walked::Done(done, input) => break Ok((done.len(), input)),
                     Walked::Abandoned { .. } => break Err(()),
@@ -5299,6 +5304,40 @@ fn a_walk_counts_the_kept_units_against_the_capture_budget() {
         assert_eq!(walk(input + kept - 1, kept, true), (Err(()), false));
         assert_eq!(walk(input - 1, kept, false).0, Err(()));
         assert_eq!(walk(input - 1, 0, false), (Err(()), false));
+    });
+}
+
+/// A walk visits its batch of slots a turn, empty slots included. A walk of one slot a turn counts the storage's
+/// slots, and the walks of 7, of 41 and of 410 slots a turn copy the same members in that count's share of turns.
+#[test]
+fn a_walk_takes_the_storage_s_slots_over_its_batch_in_turns_and_copies_the_same_members() {
+    use super::capture::{Walked, walk_turn};
+    use crate::storage::checkpoint::Cut;
+    staged_over(warm_volume_certified(0), |stage| {
+        let storage = stage.storage;
+        let walk = |slots: usize| {
+            let mut policy = policy();
+            let counter = storage
+                .try_start_capture(&mut policy, 1_000_000_000, false, false, true)
+                .unwrap()
+                .unwrap()
+                .counter;
+            let (mut cut, mut turns) = (Cut::new(), 0_usize);
+            let copied = loop {
+                match walk_turn(storage, EngineBudget::unlimited(), (counter, slots), cut) {
+                    Walked::More(more) => (cut, turns) = (more, turns + 1),
+                    Walked::Done(done, input) => break (done.len(), input),
+                    Walked::Abandoned { .. } => panic!("a walk under no budget ends"),
+                }
+            };
+            storage.finish_capture(&mut policy, counter).unwrap();
+            (turns, copied)
+        };
+        let (slots, copied) = walk(1);
+        assert!(slots > 41 && copied.0 > 0, "{slots} slots, {copied:?}");
+        for batch in [7, 41, 410] {
+            assert_eq!(walk(batch), (slots.div_ceil(batch), copied), "{batch}");
+        }
     });
 }
 

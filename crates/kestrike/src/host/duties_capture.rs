@@ -42,8 +42,9 @@
 //!   released bytes.
 //! - `SideListCoversSnapshot`: [`Duties::capturing`] admits a policy whose side list holds at least
 //!   `min(n_max, slot_bound)` entries, the most members of one pass's snapshot. An owner removes up to
-//!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits [`UNIT_ENTRIES`] slots
-//!   a turn, so removals ahead of the cursor can reach every member of the snapshot.
+//!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits the policy's
+//!   `walk_slots` a turn, [`UNIT_ENTRIES`] or the plan's 410, so removals ahead of the cursor can reach every member
+//!   of the snapshot.
 //! - The epoch the owner thread reads before the submit is the one [`checkpoint::publish`] requires its caller to
 //!   read at the call. A pass starts only once the open reached `Opened`, which follows `Live`; a storage attaches
 //!   once, and its attach, every restored install and its load commit run before `Live`. So no replacement of the
@@ -162,7 +163,7 @@ pub(super) struct Capture {
 #[derive(Debug)]
 pub(super) enum Pass {
     Idle,
-    /// The walk visits [`UNIT_ENTRIES`] slots a turn into `cut`.
+    /// The walk visits the policy's `walk_slots` slots a turn into `cut`.
     Walking {
         counter: u32,
         cut: Cut,
@@ -884,7 +885,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 budget
             }
         };
-        match walk_turn(owner.storage(), held, counter, cut) {
+        let slots = self.counts().policy.walk_slots() as usize;
+        match walk_turn(owner.storage(), held, (counter, slots), cut) {
             Walked::More(cut) => Pass::Walking { counter, cut },
             Walked::Done(cut, input) => Pass::Walked {
                 counter,
@@ -1441,7 +1443,7 @@ pub(super) fn turn_budget(budget: EngineBudget, kept: usize, cut: &Cut) -> Optio
     })
 }
 
-/// Visits one batch of slots, then, once the cursor passed the last slot, takes the side list. The copy packs each
+/// Visits one batch of `slots` slots, then, once the cursor passed the last slot, takes the side list. The copy packs each
 /// member into word chunks of a fixed size, so a turn's copy moves no member of an earlier turn, and it reserves a
 /// chunk only when the budget holds the copy with it: a copy the budget or the allocator cannot hold ends the pass
 /// abandoned. The side list's entries move into the cut under the policy's own charge. The encode later checks the
@@ -1449,11 +1451,11 @@ pub(super) fn turn_budget(budget: EngineBudget, kept: usize, cut: &Cut) -> Optio
 pub(super) fn walk_turn<P: Platform>(
     storage: &crate::storage::Storage<P>,
     budget: EngineBudget,
-    counter: u32,
+    (counter, slots): (u32, usize),
     mut cut: Cut,
 ) -> Walked {
     let mut copied = true;
-    let visited = storage.capture_visit_marked(counter, UNIT_ENTRIES as usize, |entry| {
+    let visited = storage.capture_visit_marked(counter, slots, |entry| {
         copied = copied && cut.push(entry, &budget).is_ok();
     });
     match visited {

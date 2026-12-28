@@ -2061,7 +2061,11 @@ where
             plane: None,
             bounds: BOUNDS,
             periods,
-            capture: Some((captured, EngineBudget::unlimited(), 1)),
+            capture: Some((
+                captured,
+                EngineBudget::unlimited(),
+                (1, crate::failover::records::UNIT_ENTRIES as u32),
+            )),
             roll: None,
             requests: None,
             status_us: Some(STATUS_US),

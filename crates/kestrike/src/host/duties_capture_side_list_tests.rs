@@ -443,7 +443,7 @@ fn a_walk_turn_ends_a_pass_with_the_mark_its_visit_read_and_raises_the_flag_for_
         walked(walk_turn(
             storage,
             EngineBudget::unlimited(),
-            counter,
+            (counter, crate::failover::records::UNIT_ENTRIES as usize),
             Cut::new(),
         ))
     };
