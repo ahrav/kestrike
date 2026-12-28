@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 99 |
+| Revision | 101 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -106,8 +106,8 @@
   `status.json` (`state` `Protected`); read the `build.digest` of the fresh report of the owner host and of the
   target ([reading a host report](README.md#reading-a-host-report)) and record both. The gate admits a handoff
   between two hosts on one build, and between two builds only under an installed release whose format list holds
-  one set for each, where the two sets each read every version the other writes (step 2's Deviation, the third
-  cause). Each digest names the build of the process that sealed its report, and the gate's inputs hold no other
+  one set for each, where the two sets pass
+  [the comparison of two builds](RB-rollback.md#the-comparison-of-two-builds) (step 2's Deviation, the third cause). Each digest names the build of the process that sealed its report, and the gate's inputs hold no other
   build of a host: where the shard's owner process, or the process that waits on its volume on the target, runs
   another build than its host's report names, the gate compares by the sealing builds. The read of those two
   processes' executables is `TBD - BLOCKS EXECUTION`. The comparison is of the two ends of this handoff alone: a
@@ -213,7 +213,13 @@
   is part of the decision's readback, and without it the submission stays unaccounted for.
 - **Expected invariant:** at most `{wave_handoffs}` transfers in flight; an owner and its standby are never in
   flight together (APART in `failover/rollout/gate.rs`), beside the residual of a shard the directory omits that
-  [RB-wave](RB-wave.md)'s What the code does states.
+  [RB-wave](RB-wave.md)'s What the code does states. Where the fresh reports of the owner host and of the target
+  name two builds, the gate admits the handoff only under an installed release whose format list holds one set
+  for each: a gate rebuilt from the controller's action log alone holds no release until it accepts a `Start` or
+  a `Rollback`, so such a handoff reads `Refused` with `digest` there (Deviation, the third cause). Apart from
+  that comparison of the two ends, the gate admits a handoff only where, for each shard the owner host owns, the
+  shard record write range of the build that the standby's fresh report names holds the record's stored format
+  (`standby_ready`; Deviation, the second cause, with its one exception).
 - **Timeout:** the request's deadline, `{handoff_deadline}`: `TBD - BLOCKS EXECUTION` until the owner sets it.
   The value has a floor, the time of the drain it bounds: a transfer that has not withdrawn inside its deadline resumes
   `resumed-deadline`. Where the shard record names a checkpoint of the owner's tenure, the tenure's log stands at
@@ -296,8 +302,7 @@
   in the same file); a decision with no detail does not say which of the first two it met, so read the inputs of
   both. The first is the zone's build input, which holds every handoff of the zone, whatever shard it names. A
   release is installed, and a fresh report of a listed host names a build that the release lists no format set
-  for, or lists two sets that differ for, which reads `digest`, or a build whose listed set and the target's do
-  not each read every version the other writes, which reads `incompatible` (`Gate::host_halt`; the gate passes
+  for, or lists two sets that differ for, which reads `digest`, or a build whose listed set fails [the comparison of two builds](RB-rollback.md#the-comparison-of-two-builds) with the target's, in the direction of the command that installed the release, which reads `incompatible` (`Gate::host_halt`; the gate passes
   over a report that is not fresh and a report that names no build). While a rebuilt gate holds an unfinished
   wave or an unreleased action, the tick latches a standing halt input ahead of its commands (`Gate::latch`): the
   handoff reads `halted`, and the published `gate` reads `Halted` with the reason the tick latched, `digest` or
@@ -336,7 +341,7 @@
   shown: record that, leave the shard on its owner and escalate the same way. The third cause is the handoff's
   own two ends (`ends_read` in the same file): the fresh reports of the owner host and of the target name two
   builds, and the gate holds no one format set for one of them, which reads `digest`, or the two sets it holds
-  do not each read every version the other writes, which reads `incompatible`. The gate holds a format set for a
+  fail that comparison, which reads `incompatible`. The gate holds a format set for a
   build from the format list of an installed release alone. So with no release installed, as on a gate that was
   rebuilt from the controller's action log alone and has installed no `Start` since, two ends on two builds read
   `digest` whatever the two builds are, and two ends on one build pass this check. The detail tells the two

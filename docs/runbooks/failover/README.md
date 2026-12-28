@@ -361,9 +361,11 @@ names the member at fault as a path from the index's top.
   `a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks` of
   `cargo test -p kestrike-tools --test tools -- readiness_words` holds them.
 - A step of RB-wave, RB-rollback or RB-emergency-stop holds what a person reads, waits for, decides, records,
-  sends and escalates, with the condition of each act. A rule for the deploy controller's own record, reads,
-  waits and sends stands in [the deploy controller's document](../../agents/deploy-controller.md) under the
-  step's name, and a sentence that states what the code does and gives nobody an act stands in the runbook's
+  sends and escalates, with the condition of each act. A sentence whose actor is the deploy controller, its
+  record, its log or its queue stands in [the deploy controller's document](../../agents/deploy-controller.md) under the
+  step's name, except where a person of the step reads, waits, decides, records or escalates by it: such a
+  sentence stays in the step, and that document names the passages of step 3 that stay with the reason of each.
+  A sentence that states what the code does and gives nobody an act stands in the runbook's
   section "What the code does" under the heading "The code at step" with the step's number. The step links
   both. A sentence moves between the three places word for word, with the rows of the word tables that hold
   it. A change to a step's part of that document revises the runbook in the same change and raises its
@@ -1076,7 +1078,14 @@ A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
 branch for a refused value; a refusal from a build of `main`'s head takes that
-branch. A coverage page holds no shard or page number of its own, so a page
+branch. The branch holds whatever range a build declares for the record's
+family: a refusal behind which the decoder's line `kestrike-record: cause:`
+names a format field inside the range that its `--version` prints for that
+family shows a value of a format the decoder reads that it still refuses, as
+a cut value and a volume record in format 4 with no shard are, so a read
+range that holds a record's format shows no decode of the record; keep the
+`val:` line and the refusal's lines with the decode's record. A coverage page
+holds no shard or page number of its own, so a page
 value read under another page's key decodes and prints as that key's page:
 only the key says which page the value is.
 
@@ -1601,7 +1610,9 @@ of any repair.
 
 The journal is evidence of the cause and decides nothing. A line on a file that is refused or not read stands in
 `journalctl _SYSTEMD_INVOCATION_ID=<the recorded ID>` as `tick <n>: directory file <path>: ...`, with the document's
-`tick` for `<n>`. The `admitted` line holds no number and stands behind its tick's status line. In the run that held
+`tick` for `<n>`. Make that read under `timeout 10` and give it up where the bound ends it, at status 124: the end of
+the edit stands on the documents alone.
+The `admitted` line holds no number and stands behind its tick's status line. In the run that held
 the former file, on the build that part 4 ran, it holds part 4's phrases, and for a change of the version alone the
 version and the count alone; a run's first admission names the version alone.
 
