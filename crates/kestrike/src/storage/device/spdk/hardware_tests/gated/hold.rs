@@ -262,17 +262,13 @@ impl Header {
     }
 }
 
-/// `preceded` is the lowest start below `ordinal` that entered a tenure of `base`'s run and cycle, by the
-/// cell's owner records in `dir` ([`ran`]), or `None` where no start below it did. The cell's owner
-/// publishes its tenure record ahead of its first device step, so a start that left none of an owner's
-/// records passed no write to the device, and the lowest start that left one is the cycle's first tenure.
-/// The records are the cell's own: this reads them and writes no entry of its own.
+/// `tenures` lists, from the lowest, the starts below `ordinal` whose owner entered a tenure, by the names of the
+/// cell's owner records in `dir`: the tenure record and those of [`OWNED`].
 ///
 /// # Errors
 ///
-/// The reason, where the directory's owner records do not list, and as [`ran`] for a start below
-/// `ordinal`: such an entry states a tenure this cycle cannot place.
-pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u64>, String> {
+/// The reason, where the directory's owner records do not list.
+pub(super) fn tenures(dir: &Path, ordinal: u64) -> Result<Vec<u64>, String> {
     let mut below = Vec::new();
     for kind in ["tenure"].into_iter().chain(OWNED) {
         let listed = ordinals(dir, kind);
@@ -281,12 +277,35 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
     }
     below.sort_unstable();
     below.dedup();
-    for start in below {
-        if ran(dir, start, base)? {
-            return Ok(Some(start));
-        }
-    }
-    Ok(None)
+    Ok(below)
+}
+
+/// `preceded` is the lowest start below `ordinal` that entered a tenure of `base`'s run and cycle, by the
+/// cell's owner records in `dir` ([`tenures`]), or `None` where no start below it did. The cell's owner
+/// publishes its tenure record ahead of its first device step, so a start that left none of an owner's
+/// records passed no write to the device, and the lowest start that left one is the cycle's first tenure.
+/// The records are the cell's own: this reads them and writes no entry of its own.
+///
+/// # Errors
+///
+/// The reason, as [`tenures`] and [`lowest`].
+pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u64>, String> {
+    lowest(dir, base, &tenures(dir, ordinal)?)
+}
+
+/// `lowest` is the first of the starts `listed`, which [`tenures`] named. The listing saw a record that only an
+/// entered owner writes, so the start counts, also where that entry has left its name since.
+///
+/// # Errors
+///
+/// The reason, where the tenure record of that start does not read or is not the run's and cycle's: such an entry
+/// states a tenure this cycle cannot place.
+pub(super) fn lowest(dir: &Path, base: &Base, listed: &[u64]) -> Result<Option<u64>, String> {
+    let Some(&first) = listed.first() else {
+        return Ok(None);
+    };
+    entered(dir, first, base)?;
+    Ok(Some(first))
 }
 
 /// Kinds of records that the cell's owner of a start writes behind that start's tenure record, and that no

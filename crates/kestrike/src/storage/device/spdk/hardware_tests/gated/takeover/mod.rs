@@ -1,15 +1,19 @@
-//! The exercise "a takeover" on the gated owner: a former keeps writes of known bytes out up to its end, and a
+//! The exercise "a takeover" on the gated owner: a former keeps writes of known bytes in flight up to its end, and a
 //! successor preempts its registration. `KESTRIKE_CELL_TAKEOVER` arms it for every start of a cycle.
 //!
 //! Invariants:
 //!
 //! - ARMED-ONLY: the word names the form of the takeover. With the word unset a tenure runs over the shape it
 //!   would have without this module, and leaves no record of it.
-//! - SAME-FORM: every start of a cycle takes the word of the cycle's first accepted start, or no word where that
-//!   start took none. A start of another word is refused ahead of its launch, and its owner ahead of its
-//!   tenure: a tenure over the longer shape could place an object in the named extents.
+//! - SAME-FORM: every start of a cycle takes the word of each earlier start whose owner entered a tenure, or no word
+//!   where those took none. A start of another word is refused ahead of its launch, and its owner ahead of its
+//!   tenure: a tenure over the longer shape could place an object in the named extents. A start reads the history that
+//!   stands ahead of its launch, and its owner reads it again. The rule compares the records of one state directory.
+//! - OWN-RECORD: the owner that enters a start writes the record of its form, under the owner lock and ahead of its
+//!   tenure record, or refuses a record of a form that it was not given. So the record beside a tenure states that
+//!   tenure's form, and shows by itself no entered tenure.
 //! - APART: the named extents are the four units directly below the owner's byte bound. An armed tenure's
-//!   shape ends below them, so no extent of the cache's layout names one.
+//!   shape ends below them, so no extent of the cache's layout names one. The driver's cap stays at the byte bound.
 
 mod form;
 mod form_tests;

@@ -1683,7 +1683,7 @@ pub(crate) fn served_by(
 ) -> i32 {
     let mut road = Return::new((base.run.clone(), base.cycle, ordinal), probe);
     let (mut judged, mut passed) = (None, false);
-    let exit = commands::owner_held(base, ordinal, |lock| {
+    let exit = commands::owner_held(base, ordinal, None, |lock| {
         let (handed, after) = tenure(&mut road, lock);
         judged = road.published(base, (instance, after), put);
         passed = handed && judged == Some(0);
