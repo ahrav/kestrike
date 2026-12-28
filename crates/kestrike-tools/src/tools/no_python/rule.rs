@@ -28,9 +28,9 @@ pub enum Finding {
     /// A line that [`starts`] takes, in a regular file that [`scanned`] takes and that [`source`]
     /// does not take or [`shell`] takes by its first line, a shell text, which both readings
     /// of a Rust source read as well, where a comment line of the shell that holds a form of
-    /// theirs is a finding and a line that [`starts`] takes is this one, or a line that
-    /// [`invokes`] takes and [`launches`] does not, in a Rust source outside the rule's own two
-    /// directories: the path and the line without its line feed.
+    /// theirs is a finding and a line that [`starts`] takes is this one unless [`launches`]
+    /// takes it, or a line that [`invokes`] takes and [`launches`] does not, in a Rust source
+    /// outside the rule's own two directories: the path and the line without its line feed.
     Starts(Vec<u8>, Vec<u8>),
     /// A line that [`launches`] takes, in a regular file that [`source`] takes: the path and the
     /// line without its line feed. No row of the port list passes it.
@@ -75,7 +75,7 @@ pub fn shell(path: &[u8], first: &[u8]) -> bool {
 /// and a file under `scripts/` whose name ends in neither `.json` nor `.jsonl`. A Rust source
 /// that [`source`] takes is read by [`launches`] and [`invokes`] alone, whatever this function
 /// says of it, but for one whose first line is a shell's by [`shell`]: that file is a shell
-/// text, which the rule reads line by line as well, as this function says, ahead of the two,
+/// text, which the rule reads line by line as well, as this function says, beside the two,
 /// which read it as a Rust source and so take a comment line of the shell that holds a form
 /// of theirs.
 pub fn scanned(path: &[u8], first: &[u8]) -> bool {
@@ -1590,7 +1590,8 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
 }
 
 /// The most bytes that the pieces of one Rust source and the lists read from them take while
-/// the rule reads it.
+/// the rule reads it, and, counted apart from those, the most that the list of a shell text's
+/// lines takes in [`forms`].
 pub const SCRATCH: usize = 1 << 27;
 
 /// Why [`bounded`] gives no findings, [`faults_within`] no lines and [`listed`] no rows.
@@ -1601,7 +1602,8 @@ pub enum Spent {
     /// or the place of a fault line of a range's comparison in its list.
     Room,
     /// The pieces of a Rust source and the lists read from them take more than [`SCRATCH`]
-    /// bytes, or their memory is refused.
+    /// bytes, or the list of a shell text's lines that [`forms`] makes does, or the memory for
+    /// either is refused.
     Scratch,
     /// The rows of a port list and the lists made of them take more than the room given,
     /// [`LISTED`] bytes for a tree, or their memory is refused.
@@ -1990,7 +1992,7 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
 /// `forms` returns each line of the entry at `path` with the bytes `held` that [`invokes`]
 /// takes, where the entry is a Rust source outside the rule's own two directories, and no line
 /// for any other entry but a shell text in a file whose name ends in `.rs`, which
-/// [`bounded`] tells by the file's first line and reads line by line as well: of such a file
+/// it tells by the file's first line and reads line by line as well: of such a file
 /// it returns the lines that [`starts`] takes with those that [`invokes`] takes outside the
 /// rule's own two directories, each once and in the file's order. It reads the source as
 /// [`bounded`] does, behind an interpreter line
@@ -1999,12 +2001,18 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
 /// them, where [`bounded`] gives it as a finding of that class alone, and a line that
 /// [`launches`] alone takes does not.
 ///
-/// The range check asks it, through `started_of` of `tree.rs`, of a file of a commit's first
-/// parent in which the read found a line of the class, at the path of a row that the commit's
-/// list gains. A line that both readings take then counts as a line the parent holds, so its
-/// row enters where the commit takes the cause of the class's finding away and keeps the line.
-/// A shell text can hold a line of the class, on a line that the shell reads as a comment, and
-/// the lines that [`starts`] takes of it count beside that line as they count without it.
+/// [`bounded`] asks it of each Rust source for the starting lines, and leaves out each line
+/// that [`launches`] takes as well, which it knows by the address at which the line opens: a
+/// line that `forms` returns is a whole line of `held`, at its place there.
+///
+/// The range check asks it as well, through `started_of` of `tree.rs`, of a file of a commit's
+/// first parent in which the read found a line of the class, at the path of a row that the
+/// commit's list gains. A line that both readings take then counts as a line the parent holds,
+/// so its row enters where the commit takes the cause of the class's finding away and keeps the
+/// line.
+/// A shell text can hold a line of the class, on a line that the shell reads as a comment or
+/// on one that [`starts`] takes, and each line that [`starts`] takes of it counts whether the
+/// class takes it or not.
 ///
 /// `None` stands for a source whose pieces or lists [`invokes`] does not hold within
 /// [`SCRATCH`] bytes, and for a shell text whose list of lines takes more than that or is
@@ -2056,7 +2064,8 @@ pub fn copied(bytes: &[u8]) -> Result<Vec<u8>, Spent> {
 /// `findings` reads the entry at `path`. `held` is the bytes of a regular file and `None` for a
 /// link, a submodule and every other entry, which the rule reads by its path alone. It charges
 /// the findings to no room and gives the cause where [`bounded`] gives one: a Rust source whose
-/// pieces or lists it does not hold has no list of findings, and no empty one.
+/// pieces or lists it does not hold, and a shell text whose list of lines it does not hold,
+/// have no list of findings, and no empty one.
 pub fn findings(path: &[u8], held: Option<&[u8]>) -> Result<Vec<Finding>, Spent> {
     let mut room = u64::MAX;
     bounded(path, held, &mut room)
@@ -2116,16 +2125,18 @@ fn interpreted(held: &[u8]) -> bool {
 /// matching line.
 /// `bounded` returns [`Spent::Room`] at the first finding whose charge exceeds `room`, and at
 /// the first finding for whose place among the findings, or for whose copy of the path or of
-/// the line, the allocator refuses the reservation: a finding of a path or of a line takes its
-/// place and its copies ahead of its charge, and the shell finding its place ahead of the
-/// charge and the copy that [`shells`] makes. It returns
+/// the line, the allocator refuses the reservation: a finding takes its place and its copies
+/// ahead of its charge. It returns
 /// [`Spent::Scratch`] for a Rust source whose pieces or lists [`launches`] or [`invokes`] does
-/// not hold. Of a Rust source that opens with an interpreter line, by [`interpreted`], both
-/// read the bytes behind that line, and the check of a file's first line reads the line.
+/// not hold, and for a shell text whose list of lines [`forms`] does not hold. Of a Rust
+/// source that opens with an interpreter line, by [`interpreted`], both read the bytes behind
+/// that line, and the check of a file's first line reads the line.
 /// A file whose name ends in `.rs` and whose first line is a shell's, by [`shell`], is a shell
-/// text: [`starts`] reads it line by line, and the two read it behind that as they read a Rust
-/// source, where a line that [`starts`] took is that one finding. A comment line of the shell
-/// that holds a form of either is a finding by that.
+/// text: [`starts`] reads it line by line, and the two read it as they read a Rust source. A
+/// line that several of the three take is one finding: of the class of [`launches`] where that
+/// takes the line, and else a starting line. A comment line of the shell that holds a form of
+/// [`launches`] is a finding by that, and so is one that holds a form of [`invokes`] outside
+/// the rule's own two directories, in which [`forms`] does not ask [`invokes`].
 /// On failure, `room` retains only the deductions for earlier findings.
 pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<Finding>, Spent> {
     let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok();
@@ -2187,49 +2198,41 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
     // start nothing, so a Rust source is read by its own two readings alone. A file whose name
     // ends in `.rs` and whose first line is a shell's is a shell text: the two readings cut it
     // by Rust's comments and quotes, where a `/*`, a `//` or a quote mark of a shell line hides
-    // what follows, so it is read line by line as well, as a file of any other name with that
-    // first line is. The compiler reads no token of an interpreter line, so such a file can be
-    // a Rust source too, in which the line scan takes an attribute's line for a comment: the
-    // two readings read it below as they read each Rust source.
-    let text = source(path) && shell(path, first);
-    if text || !source(path) && scanned(path, first) {
-        for line in std::iter::once(first).chain(lines) {
-            if starts(line) {
-                lined(&mut found, line, Finding::Starts)?;
-            }
-        }
-    }
-    // A line of a shell text that the line scan took is that one finding, and each other line
-    // of the two readings is a finding of its reading's class. The cost is a comment line of
-    // the shell that holds a form of either reading, which is a finding.
-    let given = |line: &[u8]| text && starts(line);
+    // what follows, so [`forms`] reads it line by line as well, as a file of any other name
+    // with that first line is read. The compiler reads no token of an interpreter line, so such
+    // a file can be a Rust source too, in which the line scan takes an attribute's line for a
+    // comment: the two readings read it as they read each Rust source. The cost is a comment
+    // line of the shell that holds a form of either reading, which is a finding.
     if source(path) {
         // The compiler reads no token of an interpreter line that opens a source, where a
-        // quote or the opening of a comment would take the code below it, so both readings
-        // are handed the bytes behind that line. Their lines stay lines of the source.
-        let held = if interpreted(held) {
+        // quote or the opening of a comment would take the code below it, so [`launches`] is
+        // handed the bytes behind that line, as [`forms`] hands them to [`invokes`]. The lines
+        // of both stay lines of the source.
+        let behind = if interpreted(held) {
             &held[first.len()..]
         } else {
             held
         };
-        let launched = launches(held, SCRATCH).ok_or(Spent::Scratch)?;
+        let launched = launches(behind, SCRATCH).ok_or(Spent::Scratch)?;
         for line in &launched {
-            if !given(line) {
-                lined(&mut found, line, Finding::Launches)?;
-            }
+            lined(&mut found, line, Finding::Launches)?;
         }
         // A line that names an interpreter as a program to start is a finding of that class
-        // alone, so one line gives one fault. Both readings give their lines in the source's
-        // order.
+        // and no starting line, whichever other reading takes it, so no row of the port list
+        // spares it. Both lists stand in the source's order.
         let classed = |line: &[u8]| {
             let place = |taken: &&[u8]| taken.as_ptr();
             launched.binary_search_by_key(&line.as_ptr(), place).is_ok()
         };
-        if !OWN.iter().any(|own| path.starts_with(own)) {
-            for line in invokes(held, SCRATCH).ok_or(Spent::Scratch)? {
-                if !classed(line) && !given(line) {
-                    lined(&mut found, line, Finding::Starts)?;
-                }
+        for line in forms(path, held).ok_or(Spent::Scratch)? {
+            if !classed(line) {
+                lined(&mut found, line, Finding::Starts)?;
+            }
+        }
+    } else if scanned(path, first) {
+        for line in std::iter::once(first).chain(lines) {
+            if starts(line) {
+                lined(&mut found, line, Finding::Starts)?;
             }
         }
     }
@@ -2238,14 +2241,20 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
 
 /// `shells` returns the `Finding::Shell` of the entry at `path` where [`shell`] takes it, by
 /// its path or by `first`, a regular file's first line, and charges it to `room` as [`bounded`]
-/// charges a finding. It is all that the range check compares of an entry of a commit's first
-/// parent: it reads no line behind the first and no Rust source.
+/// charges a finding. It gives [`Spent::Room`] where `room` does not hold the charge and, ahead
+/// of the charge, where the allocator refuses the finding's place or the copy of its path, and
+/// each leaves `room` as it was. It is all that the range check compares of an entry of a
+/// commit's first parent: it reads no line behind the first and no Rust source.
 pub fn shells(path: &[u8], first: &[u8], room: &mut u64) -> Result<Vec<Finding>, Spent> {
     if !shell(path, first) {
         return Ok(Vec::new());
     }
+    let mut found = Vec::new();
+    found.try_reserve_exact(1).map_err(|_| Spent::Room)?;
+    let place = copied(path)?;
     taken(path.len() + size_of::<Finding>() + 2 * ALLOCATION, room)?;
-    Ok(vec![Finding::Shell(path.to_vec())])
+    found.push(Finding::Shell(place));
+    Ok(found)
 }
 
 /// The most bytes of a path and of a line that a fault or a refusal shows, counted as
@@ -2495,13 +2504,14 @@ pub fn listed(source: &str, spare: &mut usize) -> Option<Result<Vec<(String, Str
 
 #[cfg(test)]
 mod tests {
-    use super::{Finding, Spent, bounded, forms};
+    use super::{Finding, Spent, bounded, forms, shells};
     use crate::heap::limited;
 
-    /// The reading that the range check asks of a first parent's file gives, for a shell text
-    /// in a file whose name ends in `.rs`, the lines that the line scan takes with the lines
-    /// that the reading of a Rust source's forms takes, each once and in the file's order, and
-    /// no line that the class on a program's name alone takes. The lines are written by hand
+    /// `forms` gives, for a shell text in a file whose name ends in `.rs`, the lines that the
+    /// line scan takes with the lines that the reading of a Rust source's forms takes, each
+    /// once and in the file's order, and no line that the class on a program's name alone takes.
+    /// `bounded` asks it for the starting lines of each Rust source, and the range check for
+    /// those of a first parent's file. The lines are written by hand
     /// from the file: the attribute's line holds a start of the class alone, the second a form
     /// of a literal's text that the line scan does not take, the third the bare name, which no
     /// form takes, and the fourth both. A reading that gives no line for a shell text drops
@@ -2510,7 +2520,11 @@ mod tests {
     /// shell text of the first three of those lines gives the third alone, the line of the
     /// line scan: a reading that asks the forms there gives the second as well. The fourth
     /// line behind a first line that is no shell's stands in a Rust source, and is the one
-    /// line of the reading there.
+    /// line of the reading there. In the last text one line stands twice with the same bytes,
+    /// in a block comment and in the code, and opens with `#`, so the second alone is a line of
+    /// the reading of the forms. The line that `forms` returns opens at the second's place, by
+    /// which `bounded` knows it as a line of the class. A reading that matches a line by its
+    /// bytes gives the first.
     #[test]
     fn the_reading_of_a_first_parent_s_source_gives_the_lines_of_a_shell_text_once_each() {
         let classed: &[u8] =
@@ -2526,6 +2540,11 @@ mod tests {
         let held = |first: &[u8]| [first, b"\n", line, b"\n"].concat();
         assert_eq!(forms(path, &held(b"#!/bin/sh")), Some(vec![line]));
         assert_eq!(forms(path, &held(b"#!/usr/bin/env run")), Some(vec![line]));
+        let both = br##"#[cfg(unix)] fn run() { Command::new("python3").arg("exec python3"); }"##;
+        let text = [&b"#!/bin/sh\n/*"[..], both, b"*/", both].join(&b"\n"[..]);
+        let second = text[text.len() - both.len()..].as_ptr();
+        let opens = |lines: Vec<&[u8]>| lines.iter().map(|line| line.as_ptr()).collect();
+        assert_eq!(forms(path, &text).map(opens), Some(vec![second]));
     }
 
     /// The place of an entry's shell finding among its findings, and the copy of the path of a
@@ -2538,9 +2557,12 @@ mod tests {
     /// room holds the charges of the 128 findings of a line and none for the shell finding: a
     /// charge is the size of a finding, 32 bytes for the allocator's record of each of its two
     /// buffers, and the bytes it copies. A path longer than the limit ends an entry whose name
-    /// is a Python file's, and one whose first line names an interpreter, the same way, with
-    /// no charge. A reading that extends the list by the shell finding, or copies such a path,
-    /// with no reservation ends the test executable at the refused request.
+    /// is a Python file's, one whose name is a shell file's, and one whose first line names an
+    /// interpreter, the same way, with no charge, and a shell file's path as long as the limit
+    /// is its finding. The range check asks `shells` alone for a shell finding, and a limit of
+    /// one byte less than a finding refuses the finding's place there, with no charge. A reading
+    /// that extends the list by the shell finding, or copies such a path, with no reservation
+    /// ends the test executable at the refused request.
     #[test]
     fn a_refused_place_of_a_shell_finding_and_a_refused_copy_of_a_path_are_a_spent_room() {
         let limit = 128 * size_of::<Finding>();
@@ -2569,6 +2591,12 @@ mod tests {
             read(&long[..limit + 1], Some(script)),
             (Err(Spent::Room), 0)
         );
+        let long = [vec![b'a'; limit], b".sh".to_vec()].concat();
+        assert_eq!(read(&long, None), (Err(Spent::Room), 0));
+        assert_eq!(read(&long[3..], None), (Ok(1), (record + limit) as u64));
+        let mut room = u64::MAX;
+        let refused = limited(size_of::<Finding>() - 1, || shells(path, b"", &mut room));
+        assert_eq!((refused, room), (Err(Spent::Room), u64::MAX));
     }
 
     /// The copy of a finding's line stands behind a reservation that can fail, and a line
@@ -2593,5 +2621,31 @@ mod tests {
             (granted, u64::MAX - room),
             (Ok(vec![Finding::Starts(path.to_vec(), line)]), charge)
         );
+    }
+
+    /// The list of a shell text's starting lines stands behind reservations that can fail, and
+    /// a shell text whose list the memory refuses has no findings: the entry ends with the
+    /// cause of a source that the rule does not hold, and no line of it passes. Below its first
+    /// line the file opens a block comment that never closes, so the two readings of a Rust
+    /// source cut no code of it, and each line below is one that the line scan takes. `forms`
+    /// asks for 32 slots of a line and then for as many more as its list holds, so the 65th
+    /// line asks for the list's growth to 128 slots, the one request above the limit of one
+    /// byte less. Under the same limit the file of 31 such lines gives its 32 findings, the
+    /// shell finding among them, whose 32 places are a smaller request. A reading that takes a
+    /// refused list for an empty one gives the shell finding alone for the 65 lines. One that
+    /// puts each line among the findings as it reads it, or that keeps the lines ahead of the
+    /// refused request, ends with the cause of a spent room, at the 64 places that the 33rd
+    /// finding asks for.
+    #[test]
+    fn a_refused_list_of_a_shell_text_s_lines_is_a_source_the_rule_does_not_hold() {
+        let path = b"tools/run.rs";
+        let text =
+            |lines: usize| [&b"#!/bin/sh\n/*\n"[..], &b"python3 tool\n".repeat(lines)].concat();
+        let read = |held: &[u8]| {
+            let found = || bounded(path, Some(held), &mut { u64::MAX });
+            limited(128 * size_of::<&[u8]>() - 1, found).map(|found| found.len())
+        };
+        assert_eq!(read(&text(31)), Ok(32));
+        assert_eq!(read(&text(65)), Err(Spent::Scratch));
     }
 }

@@ -24,6 +24,9 @@ mod admission_tests;
 #[path = "duties_transfer_writes_tests.rs"]
 mod writes_tests;
 
+#[path = "handoff_replay_tests.rs"]
+mod handoff_replay_tests;
+
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {

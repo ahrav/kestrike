@@ -114,12 +114,17 @@ impl SlotPartition {
 pub struct PoolLedger {
     pub raw: super::extent::RawPartition,
     pub slots: SlotPartition,
-    /// Free runs the extent allocator's full run index has left out since
-    /// initialization. Each stays free and reachable through first fit; a
-    /// count that keeps rising shows free runs outnumbering the index's
-    /// `slot_count.div_ceil(8)` entries.
-    /// A request that only unindexed runs fit is placed by address-ordered
-    /// first fit through the summaries.
+    /// Free runs the extent allocator's run index has left out since
+    /// initialization: a run that a full index refused or evicted, and on a
+    /// payload of several parts a segment of a returned extent across a
+    /// part's edge whose offer the return's work bound did not cover. Each
+    /// stays free in the bitmap; a count that keeps rising shows free runs
+    /// outnumbering the index's `slot_count.div_ceil(8)` entries.
+    /// On a payload of one part, a request that only unindexed runs fit is
+    /// placed by address-ordered first fit through the summaries. On
+    /// several parts the search reads the free stretches of its length in
+    /// address order for one that holds it inside one part, and refuses
+    /// where its visits reach the reservation's work bound.
     pub index_drops: u64,
 }
 
