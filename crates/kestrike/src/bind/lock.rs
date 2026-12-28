@@ -147,9 +147,8 @@
 //!   Each of the three, a release's replay, a rollback's replay and a
 //!   bind's capture and move, takes the lock last, behind its owner lock
 //!   and each device lock that its release or bind holds, and acquires no
-//!   lock under it. It waits, and the owner lock and the device locks
-//!   refuse at once, so its holder waits for no lock and a waiter holds
-//!   only locks that refuse at once:
+//!   lock under it. It waits. Its holder waits for no lock, and a waiter
+//!   holds only its owner lock and device locks, which refuse at once:
 //!   it closes no cycle. A bind lets its hold go ahead of its own
 //!   rollback, whose replay takes the lock on another open file. Its
 //!   entry is held to one name ahead of the lock
