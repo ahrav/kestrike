@@ -100,7 +100,7 @@
 # query over the install's metadata and prints the words of its answer one a
 # line, as the crate's build takes them (the reader of that word), and `record`
 # stops with the word's exit code at a query that failed and at an answer
-# outside that file's table. The install's prefix is the `prefix` variable
+# outside the reader's table. The install's prefix is the `prefix` variable
 # of its libdpdk metadata, and the record's is its include root without the
 # final `/include`; where the install's include root is another path than its
 # prefix and `/include`, or the record's does not end in `/include`, the

@@ -23,22 +23,28 @@
 #
 # The compiler that lists the headers starts as the shim's compile starts (build.rs, compile_shim): in the crate
 # directory, with -Inative ahead of the install's flags and the source by its path native/bindings.h, under PATH,
-# HOME and TMPDIR alone. A forced include or a header of a relative search directory, which a compiler looks up
-# from its working directory, is so the same file to both. The shim's compile searches the build's copy of the
-# selected output as well, which this script cannot name, since its digest selects that output; a header that
-# only that copy holds fails this compile. The include root is an absolute path: a relative one
-# names one directory to the compiler and another to this script's caller.
+# HOME and TMPDIR alone. A forced include, which a compiler looks up from its working directory first, is so the
+# same file to both. The shim's compile searches the build's copy of the selected output as well, which this
+# script is not given: regenerate.sh takes the digest before an output exists, and install.sh record runs
+# outside a build. That copy holds bindings.rs, layout.inc and layout_table.rs alone, so a forced include of one
+# of those names is the copy's file to the shim, whose compile then fails. The include root is an absolute path:
+# a relative one names one directory to the compiler and another to this script's caller.
+#
+# Two things the digest does not cover. It covers the install headers that GCC lists for native/bindings.h under
+# the install's flags; the bindings come from a Clang pass of regenerate.sh without the core flag, and no check
+# compares the headers that pass opens with this listing. And it reads the text of each header: a precompiled
+# file that a compiler takes in a header's place (NAME.gch, and NAME.pch for Clang) is not looked for.
 #
 # cc writes the listing, a text this script does not write. The listing's closed form is this table, and the
 # script refuses every listing outside it by the row it does not meet, ahead of any read of a header:
 #
 # | Row | The closed form of the listing |
 # | --- | --- |
-# | L1 | The driver `cc` is GCC, whose form of a listing the rows below state: it preprocesses `__GNUC__` to a number and leaves `__clang__` and `__clang_version__` as they stand. Clang writes a slash where a name holds a backslash, so no row below would see such a name. |
+# | L1 | The listing has GCC's form, which the rows below state. The script asks the driver `cc` to preprocess three names and reads a listing only where the answer is GCC's: a number for `__GNUC__`, and `__clang__` and `__clang_version__` as they stand. The answer refuses Clang, which writes a slash where a name holds a backslash, so that no row below would see such a name, and every driver that answers otherwise. It does not prove who made the driver: one that answers so and lists in another form is read as GCC. |
 # | L2 | The listing holds at most LISTING_BYTES_MAX bytes, a working value: the listing of a pinned install holds 13,686. The read ends one byte past the bound. |
 # | L3 | The listing is one Make rule, and its first line opens with the rule's one target and a colon, `x:`. A listing of no line holds no rule. |
 # | L4 | Each line of the rule but its last ends in a space and a backslash, the continuation as GCC writes it, and the rule's last line is the listing's last. A line behind the rule's end is refused: a phony target of `-MP`, a second rule, a blank line, and the rest of a name that holds a line feed. |
-# | L5 | Ahead of its continuation a line holds names parted by spaces, and no backslash and no dollar sign: GCC writes a backslash ahead of a space, a tab or a `#` that a name holds, and two dollar signs for one. A name with such a byte, or with a backslash of its own, is refused by the name, since split at spaces it falls into parts, and a file at a part's name would be hashed in the header's place. A backslash that ends a line with no space ahead of it is the last byte of such a name and no continuation. A NUL byte, which the shell would drop from a text it keeps, is read as a dollar sign in the listing and in the driver's answer of row L1, so a name that holds one is refused by this row with a dollar sign in the byte's place. |
+# | L5 | Ahead of its continuation a line holds names parted by spaces, and no backslash and no dollar sign: GCC writes a backslash ahead of a space, a tab or a `#` that a name holds, and two dollar signs for one. A name with such a byte, or with a backslash of its own, is refused by the name: split at spaces, a name with a space falls into parts, and a name with another of these bytes is listed under another spelling than the file's, so a file at a part's name or at the listed spelling would be hashed in the header's place. A backslash that ends a line with no space ahead of it is the last byte of such a name and no continuation. A NUL byte, which the shell would drop from a text it keeps, is read as a dollar sign in the listing and in the driver's answer of row L1, so a name that holds one is refused by this row with a dollar sign in the byte's place. |
 # | L6 | Each file the flags force in with `-include`, as the word behind that flag or as the rest of a word that opens with it, is listed under the include root, as spelled or by its physical path. A forced include that the compiler found in the crate directory or under another search directory is compiled against and stands outside the digest, so it is refused. The listing does not say which of its names a flag forced in: a name outside the include root that is a forced word, or ends in a slash and one, is refused as that include. A flag that forces a file in by another spelling is refused ahead of the compiler, since the script reads no file of it: `--include` and `--imacros`, each also with `=` and a name, `-imacros` with its name behind it or joined to it, a word that opens with `-Wp,`, the word `-Xpreprocessor`, and a response file, a word that opens with `@`. The row covers these spellings and no other way in which a driver takes a file. |
 # | L7 | A listed name that is no absolute path is one of the crate's own two headers, `native/bindings.h` and `native/shim.h`. Any other is a file that the compiler found from the crate directory, under `native/`, in the crate directory itself or through a relative search directory, where an install header is read: this listing and the shim's compile search `native/` ahead of the install's flags and `regenerate.sh` searches it behind them, so a header of one name in both places would be one file to the digest and another to the bindings. With the row no listed header is a file of the crate, and both orders name the same files. A name that a tab or a number sign leads, which GCC writes behind a backslash, is no absolute path either. |
 #
@@ -166,13 +172,13 @@ relative=$(printf '%s' "$listing" | ROOT="$includedir/" PHYSICAL="$physical/" FO
     }
   }
   END {
+    if (NR == 0) { row = "L3"; what = "cc lists no rule of the one target x on its first line: " }
     if (row == "" && NR > 0 && !ended) { row = "L4"; what = "cc lists a rule whose last line ends in a continuation" }
     count = split(ENVIRON["FORCED"], forced, "\n")
     for (i = 1; i < count && row == ""; i++) {
       found = 0
       for (name in listed) {
         if (name != forced[i] && substr(name, length(name) - length(forced[i])) != ("/" forced[i])) continue
-    if (NR == 0) { row = "L3"; what = "cc lists no rule of the one target x on its first line: " }
         if (index(name, ENVIRON["ROOT"]) == 1 || index(name, ENVIRON["PHYSICAL"]) == 1) found = 1
         else {
           row = "L6"

@@ -18,7 +18,7 @@
 //! | A4 | Each byte ahead of that line feed is a space (0x20) or a word byte ([`word_byte`]): 0x21 to 0x7E without the backslash (0x5C). A second line feed is neither. |
 //! | A5 | A word is a maximal run of word bytes. Spaces part the words, and several spaces part as one does. |
 //! | A6 | The answer of a query of one value ([`Holds::Word`], [`Holds::Directory`]) is exactly one word. |
-//! | A7 | The answer of a directory variable ([`Holds::Directory`]), libdpdk's library directory and its include root, is one word that opens with a slash. The build, `native/install.sh record`, the lane script and the digest script would each resolve a relative path from a working directory of its own. |
+//! | A7 | The answer of a directory variable ([`Holds::Directory`]), libdpdk's library directory and its include root, is one word that opens with a slash. The build and the lane script ask both, `native/install.sh record` and `regenerate.sh` the include root alone, and the digest script is given it: each would resolve a relative path from a working directory of its own. |
 //!
 //! pkgconf 1.8.0, the `pkg-config` the rows were measured on, prints a variable's value byte for byte as
 //! the metadata file holds it. In a flags answer it writes a backslash ahead of a space inside one flag, a

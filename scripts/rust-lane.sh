@@ -882,7 +882,10 @@ native_identity() {
   # of the tool `native-install` reads it from the record's stored bytes. The crate's build refuses every record
   # for one whose target line is other than words of the answers' bytes parted by single spaces
   # (crates/spdk-sys/native/select.rs, spaced), and the word refuses such a record by its path, so the lane ends
-  # here where a build would end.
+  # here where a build would end for that line. The word judges a target line that is present: for a record
+  # that holds none it gives an empty line, which the lane reads as the record of another install, where the
+  # build refuses the record. It reads a record as the word `named-output` does, a regular file of at most 1 MiB
+  # that is no link, so the lane ends here at a linked record, which the build follows.
   stored=$(bash scripts/tool.sh native-install target-line "${installs[@]}" 2>"$EVIDENCE/pkg-config.txt") \
     || fail "an install record's target line: $(cat "$EVIDENCE/pkg-config.txt")"
   mapfile -t targets <<<"$stored"

@@ -25,7 +25,14 @@
 //! prerequisite, when the metadata, an archive, the pinned version or the
 //! headers the checked-in bindings were generated from are absent or differ,
 //! and reruns when the metadata, a linked archive or an installed header
-//! changes.
+//! changes. The headers differ where the digest of the install's headers is
+//! not the selected record's, by the stream the paragraph on the header check
+//! below states, and the check claims no more. The `cc` that `PATH` names is
+//! GCC, whose form of a listing alone `native/header-digest.sh` reads: the
+//! build fails by row L1 of that script's table for another driver. A change
+//! of `PATH` alone, and a header that appears in the crate directory, where a
+//! compiler looks for a forced include first, rerun no script: the script's
+//! next run reads them.
 //!
 //! The build hands the crate two digests of a patch set, which the library
 //! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
@@ -887,6 +894,13 @@ fn checks_cpu(target: &str) -> bool {
 /// the final link drop unused shims, and `-pipe` overlaps each source's
 /// assembly with its compilation. Compiler stderr becomes cargo warnings
 /// only when every source compiles.
+///
+/// `native/header-digest.sh` starts its compiler in the form of these
+/// compiles: in the crate directory, with `-Inative` ahead of the install's
+/// flags and the source by its path under `native/`. A change of one of the
+/// three here changes it there, since a forced include must be one file to
+/// both; the script does not search the build's copy of the output, which
+/// these compiles search between `-Inative` and the flags.
 fn compile_shim(
     out: &Path,
     generated: &Path,
