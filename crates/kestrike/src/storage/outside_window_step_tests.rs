@@ -72,6 +72,7 @@ fn outside_the_kept_run_s_repair_by_slot_count() {
         part.parse().expect("digits")
     };
     let (slots, body, generous_work, barred) = (number(), number(), number(), number());
+    let twice = parts.next().is_some_and(|word| word == "1");
     let units = slots - 7;
     let residents = units - 1;
     let build = Instant::now();
@@ -136,9 +137,27 @@ fn outside_the_kept_run_s_repair_by_slot_count() {
     }
     let after = storage.maintain_totals();
     let domain = storage.domain_report().unwrap();
-    let claimed = storage
-        .reserve(Some(0), Some(body), &mut generous())
-        .is_ok();
+    let claimed = if twice && stood {
+        publish(&storage, key_of(residents + 1), u64::MAX, &vec![7; body]);
+        true
+    } else {
+        storage
+            .reserve(Some(0), Some(body), &mut generous())
+            .is_ok()
+    };
+    let (mut again, mut again_pass, mut again_ns) = (0usize, 0usize, 0u64);
+    let mut again_stood = false;
+    while twice && stood && again < cap {
+        let (ns, visited, _) = timed(&storage, work);
+        (again, again_ns) = (again + 1, again_ns + ns);
+        again_pass += usize::from(visited >= PASS);
+        let domain = storage.domain_report().unwrap();
+        if domain.longest_run >= kept as u64 && domain.in_flight_units == 0 {
+            again_stood = true;
+            break;
+        }
+    }
+    let second = storage.maintain_totals();
     passing.sort_unstable();
     other.sort_unstable();
     println!(
@@ -146,7 +165,9 @@ fn outside_the_kept_run_s_repair_by_slot_count() {
          built_s={built:.1} settle={settle} idle_p50={} idle_p90={} free_before={} longest_before={} \
          calls={calls} stood={stood} first_victim={first_victim:?} pass_calls={} scanned={scanned} \
          pass_p10={} pass_p50={} pass_p90={} pass_sum={} other_calls={} other_p50={} other_p90={} \
-         whole_ns={whole} evicted={} placed={} free={} longest={} in_flight={} claimed={claimed}",
+         whole_ns={whole} evicted={} placed={} free={} longest={} in_flight={} claimed={claimed} \
+         again_calls={again} again_pass_calls={again_pass} again_ns={again_ns} again_stood={again_stood} \
+         again_evicted={} again_placed={}",
         at(&idle, 50),
         at(&idle, 90),
         before.free_units,
@@ -164,5 +185,7 @@ fn outside_the_kept_run_s_repair_by_slot_count() {
         domain.free_units,
         domain.longest_run,
         domain.in_flight_units,
+        second.evicted - after.evicted,
+        second.placed - after.placed,
     );
 }
