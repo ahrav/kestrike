@@ -4812,8 +4812,9 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
 ///
 /// The case holds the process's one environment start across the mode, so no initialization can be entered
 /// and no device probed: a mode that went on to its environment would end with that stage's refusal. The mode's
-/// arena has no stand-in, so the case holds the end ahead of the arena by the returned line: on a host with no
-/// hugepages a mode that asked for its arena ahead of the check ends with the arena's line.
+/// arena has no stand-in. The returned line separates the two orders only where the arena was asked ahead of the
+/// check and its map failed, as on a host with no hugepages; on a host with hugepages the case does not separate
+/// a check placed behind the arena.
 #[test]
 fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
 {

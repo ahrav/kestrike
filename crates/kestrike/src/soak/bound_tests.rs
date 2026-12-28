@@ -5354,8 +5354,9 @@ fn the_shipped_steps_attach_twice_under_shares_of_the_run_s_claim_and_the_device
 ///
 /// The case holds the process's one environment start across the run, so no initialization can be entered and
 /// no device probed: a run that went on to its environment would end with that stage's refusal. The run's storage
-/// and arena have no stand-in, so the case holds the end ahead of the storage by the returned line: on a host
-/// with no hugepages a run that built its storage ahead of the check ends with its arena's line.
+/// has no stand-in, so every row's volume has no bytes: the run's admission passes such a volume, and the
+/// storage's configuration refuses it ahead of every mapping. A run that reached its storage ahead of the check
+/// would therefore end on `metadata units: past the volume`, on a host with hugepages and on one with none.
 ///
 /// In the third row the run's admission refuses a zero run, over a posture that no policy admits. The run ends on
 /// the admission's line with no read of the posture: a run that held its policy to the posture ahead of its
@@ -5385,11 +5386,20 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                 guest_iommu: None,
                 vfio_no_iommu: Some(false),
             };
+            let quick = BoundConfig {
+                raw_bytes: 0,
+                ..QUICK_BOUND
+            };
+            assert_eq!(
+                admit(&PATIENT, &quick),
+                Ok(()),
+                "premise: the run's admission passes a volume of no bytes"
+            );
             let rows = [
                 (
                     BoundConfig {
                         allow_no_iommu: false,
-                        ..QUICK_BOUND
+                        ..quick
                     },
                     DmaObserved {
                         guest_iommu: Some(false),
@@ -5402,7 +5412,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                 (
                     BoundConfig {
                         allow_no_iommu: true,
-                        ..QUICK_BOUND
+                        ..quick
                     },
                     unreadable,
                     "DMA policy: DmaPolicy { allow_no_iommu: true } admits no address mode for \
@@ -5412,7 +5422,7 @@ fn the_bound_run_ends_ahead_of_its_storage_where_its_policy_admits_no_address_mo
                 (
                     BoundConfig {
                         run: Duration::ZERO,
-                        ..QUICK_BOUND
+                        ..quick
                     },
                     unreadable,
                     "run: zero seconds",
