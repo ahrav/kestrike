@@ -624,6 +624,13 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn splits(kind: DeviceKind) -> bool {
+        match kind {
+            DeviceKind::Nvme => true,
+            DeviceKind::Ebs | DeviceKind::Hdd => false,
+        }
+    }
+
     /// The suffix-log writer emits run form 0.
     pub(crate) const RUN_FORM_WRITTEN: u32 = 0;
 
