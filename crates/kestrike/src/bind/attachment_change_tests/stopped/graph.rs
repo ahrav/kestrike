@@ -41,11 +41,26 @@ struct Edge {
     foreign: Vec<(String, String)>,
 }
 
-fn layout(at: [Option<&'static str>; 2]) -> Layout {
-    let mut layout: Layout = vec![
-        (Device::DiskOf(false), at[0]),
-        (Device::DiskOf(true), at[1]),
-    ];
+fn slot(sets: [Holds; 2], b: bool) -> Device {
+    match sets[usize::from(b)].disk {
+        Some(_) => Device::DiskOf(b),
+        None => Device::EniOf(b),
+    }
+}
+
+fn interface_leaves(world: &World, b: bool, bdf: &str) {
+    let host = &world.fixture.host;
+    let on_vfio = world.driver(bdf).as_deref() == Some("vfio-pci");
+    strip_eni(&world.fixture, if b { "ens7" } else { ENI_NETDEV }, bdf);
+    if on_vfio {
+        fs::remove_file(world.group_node(bdf)).unwrap();
+        let group = format!("class/vfio/noiommu-{}", group_of(bdf));
+        fs::remove_dir_all(host.sys.join(group)).unwrap();
+    }
+}
+
+fn layout(sets: [Holds; 2], at: [Option<&'static str>; 2]) -> Layout {
+    let mut layout: Layout = vec![(slot(sets, false), at[0]), (slot(sets, true), at[1])];
     for device in [Device::Root, Device::Primary] {
         layout.push((device, Some(recorded(device))));
     }
@@ -55,7 +70,7 @@ fn layout(at: [Option<&'static str>; 2]) -> Layout {
 impl Graph {
     fn start(&self) -> Live {
         let at = [Some(X), Some(Y)];
-        let mut host = Host::new(self.sets, &layout(at), self.boots[0], false);
+        let mut host = Host::new(self.sets, &layout(self.sets, at), self.boots[0], false);
         host.names = self.names;
         host.one = self.one;
         Live { host, at, boots: 0 }
@@ -87,10 +102,13 @@ impl Graph {
             }
             Event::Leave(b) => {
                 let at = live.at[usize::from(b)].take().unwrap();
-                live.host.world.leave(at);
+                match slot(self.sets, b) {
+                    Device::DiskOf(_) => live.host.world.leave(at),
+                    _ => interface_leaves(&live.host.world, b, at),
+                }
             }
             Event::Arrive(b, at) => {
-                live.host.place(Device::DiskOf(b), at);
+                live.host.place(slot(self.sets, b), at);
                 live.at[usize::from(b)] = Some(at);
             }
             Event::Reboot(a, b) => {
@@ -99,7 +117,7 @@ impl Graph {
                 let walk = Walk {
                     sets: self.sets,
                     records,
-                    layout: layout([a, b]),
+                    layout: layout(self.sets, [a, b]),
                     replaced: false,
                     boot: self.boots[boots],
                 };
@@ -125,7 +143,9 @@ impl Graph {
         let mut events = Vec::new();
         for b in [false, true] {
             events.extend([Act::Unit(b), Act::Bind(b), Act::Release(b)].map(Event::Call));
-            events.push(Event::Detached(b));
+            if self.sets[usize::from(b)].disk.is_some() {
+                events.push(Event::Detached(b));
+            }
             match live.at[usize::from(b)] {
                 Some(_) => events.push(Event::Leave(b)),
                 None => events.extend(
@@ -155,9 +175,11 @@ fn key(live: &Live) -> Key {
         })
     });
     let named = [false, true].map(|b| {
-        live.host
-            .record(b)
-            .map(|record| (record.nvme.unwrap().bdf, record.boot == live.host.boot))
+        live.host.record(b).map(|record| {
+            let disk = record.nvme.map(|nvme| nvme.bdf);
+            let named = disk.or(record.eni.map(|eni| eni.eni.bdf));
+            (named.unwrap(), record.boot == live.host.boot)
+        })
     });
     (held, named)
 }
@@ -313,7 +335,10 @@ fn walked_whole(sets: [Holds; 2], names: [bool; 2], one: bool) {
         .map(|((held, named), _)| {
             (named.iter()).all(|record| record.as_ref().is_none_or(|(_, now)| !now))
                 && named.iter().any(Option::is_some)
-                && (held.iter()).all(|at| at.as_ref().is_none_or(|(_, driver, _)| driver == "nvme"))
+                && (held.iter()).all(|at| {
+                    at.as_ref()
+                        .is_none_or(|(_, driver, _)| driver != "vfio-pci")
+                })
         })
         .collect();
     let every_record: Vec<bool> = (states.iter().zip(&behind_a_reboot))
@@ -337,7 +362,7 @@ fn walked_whole(sets: [Holds; 2], names: [bool; 2], one: bool) {
             count(&|i| behind_a_reboot[i]),
             count(&|i| every_record[i]),
         );
-        for i in (0..states.len()).filter(|&i| !reach[i] && every_record[i]) {
+        for i in (0..states.len()).filter(|&i| !reach[i] && (every_record[i] || name == "calls")) {
             println!(
                 "STATE | {head} | by {name} | {:?} | {:?}",
                 states[i].0, states[i].1
@@ -375,4 +400,11 @@ fn two_owners_who_do_not_name_each_other_through_every_order() {
 #[test]
 fn one_volume_and_two_directories_through_every_order() {
     walked_whole([EBS, EBS], [true, true], true);
+}
+
+#[test]
+fn owners_of_interfaces_through_every_order() {
+    for sets in [[ENI_ALONE, ENI_ALONE], [EBS, ENI_ALONE]] {
+        walked_whole(sets, [true, true], false);
+    }
 }
