@@ -25,7 +25,7 @@ use super::super::device::BlockWrite;
 use super::super::extent::ExtentLocator;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::record::{
-    Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordIdentity, encode_header,
+    Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordIdentity, encode_header, framing,
     header_bytes, verify_header,
 };
 use super::capture::CaptureEntry;
@@ -57,6 +57,13 @@ pub fn sectored_key(shard: Shard) -> [u8; 32] {
     let mut key = key(shard);
     key[..8].copy_from_slice(&SECTORED_KEY_PREFIX);
     key
+}
+
+/// `claims` tests shard and session membership using only the key and session from the header prefix.
+pub fn claims(unit: &[u8], shard: Shard, floor: u64) -> bool {
+    framing(unit).is_some_and(|(named, session, ..)| {
+        session >= floor && (named == key(shard) || named == sectored_key(shard))
+    })
 }
 
 /// Which block a unit must hold: the shard, the writing tenure's session and the LSN.
@@ -355,6 +362,12 @@ pub const fn room() -> usize {
     ROOM
 }
 
+pub const PAYLOAD_BLOCKS: u64 = 1027;
+
+pub const fn payload_cap() -> u64 {
+    PAYLOAD_BLOCKS * ROOM as u64
+}
+
 /// The payload bytes of one block under `write`.
 pub const fn room_under(write: BlockWrite) -> usize {
     match write {
@@ -547,6 +560,7 @@ pub fn seal(crc: Crc32c, block: Block, payload: &[u8]) -> Box<[u8; UNIT_LEN]> {
     unit
 }
 
+/// The cause of a hole in a suffix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockHole {
     /// The record header failed: magic, crc, or an identity of another LSN, session or shard.

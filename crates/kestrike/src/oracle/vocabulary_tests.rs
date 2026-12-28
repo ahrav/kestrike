@@ -19,7 +19,7 @@ use super::obligation::Obligation;
 use super::outcome::{Failure, LoadCause, NoInformation, Outcome, OutcomeFamily, VisibilityCause};
 use super::row::{Field, Report, ReportKind, ReportState, Row};
 use super::tenure::Place;
-use super::verdict::{Activations, Inconclusive, Verdict, Violation};
+use super::verdict::{Activations, Inconclusive, RuleText, Verdict, Violation};
 
 const KEY: KeyId = KeyId(0);
 const LABEL: Label = Label(1);
@@ -543,7 +543,7 @@ fn a_row_on_an_open_decision_is_inconclusive_naming_it() {
             Verdict::Violation(Violation {
                 obligation: Obligation::Restart,
                 op: admitted.rows()[1].op,
-                rule: "fresh acquisition after exclusion",
+                rule: RuleText::unlisted("fresh acquisition after exclusion"),
             })
         });
         assert_eq!(violation, verdict);
@@ -706,7 +706,7 @@ fn only_pass_with_every_declared_obligation_active_satisfies_a_gate() {
     let violation = Verdict::Violation(Violation {
         obligation: Obligation::History,
         op: OpId(1),
-        rule: "fresh acquisition of an invalidated label",
+        rule: RuleText::unlisted("fresh acquisition of an invalidated label"),
     });
     assert!(!violation.satisfies(&[]));
     assert!(!Verdict::Inconclusive(Inconclusive::Truncated).satisfies(&[]));

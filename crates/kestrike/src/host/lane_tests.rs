@@ -17,7 +17,7 @@ use crate::storage::store::{
 use crate::storage::store_tests::{client, record, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{layout, storage};
-use crate::storage::{Bomb, CpuSet, Dropped, Storage};
+use crate::storage::{Bomb, CpuSet, Dropped, LoadedEnds, Storage};
 
 /// Returns once the lane thread of `lane` has sent the completion of every job outstanding, or its body ended, and
 /// adopts none: the next [`Lane::poll`] finds each, and the lane thread is between jobs until the next submit. An
@@ -28,6 +28,10 @@ use crate::storage::{Bomb, CpuSet, Dropped, Storage};
 /// When 60 s pass with a completion unsent.
 pub(crate) fn landed<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>) {
     landed_or(lane, || false);
+}
+
+pub(crate) fn threaded<S, L, P: crate::storage::Platform>(lane: &Lane<'_, S, L, P>) -> bool {
+    matches!(lane.mode, Mode::Thread { .. })
 }
 
 /// [`landed`], which also returns once `held` reads true: for a test whose store holds a job's request until the
@@ -74,6 +78,7 @@ pub(crate) struct Request {
 pub(crate) struct Locked {
     store: Arc<Mutex<SimStore>>,
     requests: Arc<Mutex<Vec<Request>>>,
+    batches: Arc<Mutex<Vec<Vec<Key>>>>,
     panic: Arc<AtomicBool>,
     bomb: Arc<AtomicBool>,
     dropped: Dropped,
@@ -84,6 +89,7 @@ impl Locked {
         Self {
             store: Arc::new(Mutex::new(shared.0.borrow().clone())),
             requests: Arc::default(),
+            batches: Arc::default(),
             panic: Arc::default(),
             bomb: Arc::default(),
             dropped: Arc::default(),
@@ -119,6 +125,11 @@ impl Store for Locked {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.issue(false, key);
         self.store.lock().unwrap().read(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.batches.lock().unwrap().push(keys.to_vec());
+        keys.iter().map(|key| self.read(key)).collect()
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -199,11 +210,16 @@ fn set() -> PossiblyNamed {
     PossiblyNamed::new((shard(), 2), layout(), None)
 }
 
+fn raised_none(session: u64) -> LoadedEnds {
+    LoadedEnds::assumed((shard(), session), record().active, &[])
+}
+
 fn view() -> Job {
     Job::View {
         volume: volume_id(),
         shard: shard(),
         sent_at: 7,
+        paired: false,
     }
 }
 
@@ -224,7 +240,7 @@ fn open(store: &Locked) -> Job {
         possible: set(),
         read,
         own,
-        ends: Vec::new(),
+        ends: raised_none(2),
         bounds: bounds(),
     }
 }
@@ -382,7 +398,7 @@ fn each_job_kind_runs_on_the_lane_thread_and_completes_once() {
             possible,
             read: confirmed,
             own,
-            ends: Vec::new(),
+            ends: raised_none(SESSION),
             bounds: bounds(),
         })
         .unwrap();
@@ -397,7 +413,7 @@ fn each_job_kind_runs_on_the_lane_thread_and_completes_once() {
         assert_eq!(last.map(|suffix| suffix.session), Some(SESSION));
         assert!(issued(&store).contains(&(true, Key::Shard(shard()))));
         lane.submit(Job::Page {
-            request: PageRequest::reread(shard(), 0),
+            requests: vec![PageRequest::reread(shard(), 0)],
         })
         .unwrap();
         assert!(matches!(lane.wait(), Some(Done::Page { .. })));
@@ -451,6 +467,43 @@ fn viewed(
         }) => (volume, shard),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_paired_view_sends_its_two_reads_in_one_call_and_an_unpaired_view_in_two() {
+    let shared = crate::storage::store_tests::seeded();
+    client(&shared)
+        .create(Key::Volume(volume_id()), volume_record())
+        .unwrap();
+    let store = Locked::of(&shared);
+    let storage: Storage<TestPlatform> = storage(1);
+    let mut lane = Lane::inline(locked_client(&store), &storage);
+    let keys = [Key::Volume(volume_id()), Key::Shard(shard())];
+    let unpaired = viewed(&mut lane);
+    let sent = |store: &Locked| -> Vec<Key> {
+        let requests = store.requests().into_iter();
+        requests.map(|request| request.key).collect()
+    };
+    assert_eq!(sent(&store), keys);
+    assert!(store.batches.lock().unwrap().is_empty());
+    let paired = Job::View {
+        volume: volume_id(),
+        shard: shard(),
+        sent_at: 9,
+        paired: true,
+    };
+    lane.submit(paired).unwrap();
+    match lane.poll() {
+        Some(Done::View {
+            sent_at: 9,
+            volume: Ok(volume),
+            shard: Ok(shard),
+        }) => assert_eq!((volume, shard), unpaired),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(sent(&store), [keys, keys].concat());
+    assert_eq!(*store.batches.lock().unwrap(), [keys.to_vec()]);
+    drop(lane.end());
 }
 
 /// VOLUME-MEMO: a serving owner's Views of a volume record that no write changed between them decode its stored
@@ -1216,6 +1269,7 @@ fn a_transfer_runs_on_the_lane_thread_and_returns_its_gate() {
         keys,
         [
             (false, Key::Volume(volume_id())),
+            (false, Key::Replacement(shard())),
             (true, Key::Shard(shard()))
         ]
     );
@@ -1236,6 +1290,17 @@ fn transfer_on_lane(
     Vec<(bool, Key)>,
     Locked,
 ) {
+    transfer_with(shared, arm.map(|arm| vec![arm]))
+}
+
+fn transfer_with(
+    shared: &Shared,
+    arms: Option<Vec<Arm>>,
+) -> (
+    Result<crate::storage::store::Transferred, StoreError>,
+    Vec<(bool, Key)>,
+    Locked,
+) {
     use crate::failover::reconcile::StandbyGate;
     use crate::failover::takeover::tests::c_host;
     use crate::storage::Session;
@@ -1245,7 +1310,7 @@ fn transfer_on_lane(
     let session = Session::activate(owner.bump(&read).unwrap()).unwrap();
     let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     let store = Locked::of(shared);
-    if let Some(arm) = arm {
+    for arm in arms.into_iter().flatten() {
         store.store.lock().unwrap().schedule(arm);
     }
     let transferred = started(&store, |lane| {
@@ -1299,6 +1364,90 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
             [(false, Key::Volume(volume_id()))],
             "{refused:?}: one volume read and no shard write"
         );
+    }
+}
+
+#[test]
+fn a_transfer_over_a_volume_with_a_recorded_modification_writes_nothing() {
+    use crate::failover::records::Modification;
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{c_host, shard_record, with_c};
+    let rows = [
+        (None, None),
+        (Some(Modification::InProgress), Some(Stale::Target)),
+        (Some(Modification::Completed), Some(Stale::Target)),
+    ];
+    for (modification, stale) in rows {
+        let held = VolumeRecord {
+            modification,
+            ..with_c()
+        };
+        assert!(held.enrolled(c_host()).is_some());
+        let shared = crate::failover::restart::tests::store(shard_record(), held);
+        let (transferred, keys, _) = transfer_on_lane(&shared, None);
+        let refused = transferred.map(drop).err();
+        assert_eq!(refused, stale.map(StoreError::Stale), "{modification:?}");
+        let wrote = keys.iter().any(|(write, _)| *write);
+        assert_eq!(wrote, stale.is_none(), "{modification:?}: {keys:?}");
+    }
+}
+
+#[test]
+fn a_transfer_reads_the_receipt_of_a_named_spare_and_refuses_the_one_that_awaits_its_flip() {
+    use crate::failover::loss::{Decision, Health, Phase, Receipt, decide};
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{shard_record, with_c};
+    let record = shard_record();
+    let (spare, _) = record.spare.expect("the fixture's spare");
+    let Decision::Provision(request) = decide(&record, (record.active, Health::Lost), 0) else {
+        panic!("a lone loss provisions");
+    };
+    let receipt = |phase| Receipt {
+        request,
+        layout: crate::failover::sim::layout(),
+        attempt: 1,
+        phase,
+        held: false,
+        released: false,
+        fence: None,
+        judged: None,
+        cause: crate::failover::loss::Cause::Loss,
+    };
+    let awaits = receipt(Phase::Created(spare));
+    let another = crate::failover::records::VolumeId::new("vol-0e").unwrap();
+    let mut later = request;
+    later.generation =
+        crate::net::ownership::ShardGeneration::new(later.generation.get() + 1).unwrap();
+    let held = Receipt {
+        held: true,
+        ..awaits.clone()
+    };
+    let of_a_later_flip = Receipt {
+        request: later,
+        ..awaits.clone()
+    };
+    let refused = Some(StoreError::Stale(Stale::Target));
+    let rows = [
+        (None, None, None),
+        (Some(receipt(Phase::Issued)), None, None),
+        (Some(receipt(Phase::Created(another))), None, None),
+        (Some(of_a_later_flip), None, None),
+        (Some(awaits), None, refused),
+        (Some(held), None, refused),
+        (None, Some(Arm::Unavailable), Some(StoreError::Unavailable)),
+    ];
+    for (stored, arm, expected) in rows {
+        let shared = crate::failover::restart::tests::store(record, with_c());
+        if let Some(stored) = &stored {
+            let key = Key::Replacement(shard());
+            client(&shared).create(key, stored.clone()).unwrap();
+        }
+        let (transferred, keys, _) = transfer_with(&shared, arm.map(|arm| vec![Arm::Pass, arm]));
+        let case = format!("{stored:?} {arm:?}");
+        assert_eq!(transferred.map(drop).err(), expected, "{case}");
+        assert_eq!(keys[1], (false, Key::Replacement(shard())), "{case}");
+        let wrote = keys.iter().any(|(write, _)| *write);
+        assert_eq!(wrote, expected.is_none(), "{case}: {keys:?}");
     }
 }
 
@@ -1383,7 +1532,9 @@ fn a_transfer_over_a_volume_record_that_reads_retired_or_deleted_writes_nothing(
         let volume_read = (false, Key::Volume(volume_id()));
         if state == VolumeState::Active {
             assert!(transferred.is_ok(), "{transferred:?}");
-            assert_eq!(issued, [volume_read, (true, Key::Shard(shard()))]);
+            let receipt_read = (false, Key::Replacement(shard()));
+            let written = (true, Key::Shard(shard()));
+            assert_eq!(issued, [volume_read, receipt_read, written]);
             assert_eq!((left.owner, left.standby), (c_host(), None));
         } else {
             let refused = Some(StoreError::Stale(Stale::Target));
@@ -1424,17 +1575,7 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
     ];
     for (named, commits, by_the_role_read) in rows {
         let shared = crate::failover::restart::tests::store(shard_record(), with_c());
-        if named.is_some() {
-            let mut writer = client(&shared);
-            let held = writer
-                .read::<VolumeRecord>(Key::Volume(volume_id()))
-                .unwrap();
-            let next = VolumeRecord {
-                shard: named,
-                ..held.value().clone()
-            };
-            writer.replace(&held, next).unwrap();
-        }
+        crate::failover::restart::tests::rename(&shared, named);
         let stored = client(&shared)
             .read::<VolumeRecord>(Key::Volume(volume_id()))
             .unwrap();
@@ -1461,9 +1602,10 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
         match commits {
             true => {
                 assert!(transferred.is_ok(), "naming {named:?}: {transferred:?}");
+                let receipt_read = (false, Key::Replacement(shard()));
                 assert_eq!(
                     issued,
-                    [volume_read, (true, Key::Shard(shard()))],
+                    [volume_read, receipt_read, (true, Key::Shard(shard()))],
                     "naming {named:?}: the transfer"
                 );
                 assert_eq!(

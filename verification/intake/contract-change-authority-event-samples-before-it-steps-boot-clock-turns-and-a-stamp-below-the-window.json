@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-authority-event-samples-before-it-steps-boot-clock-turns-and-a-stamp-below-the-window",
+  "kind": "contract-change",
+  "changed": "Two texts of the obligation record authority-event-samples-before-it-steps change, and its invariant stays word for word. First, the transition states the 4,096 owner turns of the boot-clock row as an upper bound: the case the_boot_clock_s_readings_are_accepted_at_every_owner_turn_pass_and_check of crates/kestrike/src/storage/volume/clock_step_back_tests.rs stops judging at the first read the boot clock refuses and passes on one judged turn or more. Before, the transition read as though every run judged 4,096 turns. Second, the LIMITS of the reference said that no case reads the admission at own of a stamp dated before the window's start. The case a_record_basis_volume_refuses_a_metadata_admission_at_the_window_s_end_and_admits_it_behind_a_naming_read of single_reach_gate_tests.rs in the same directory now dispatches a root read stamped 9 on a window opened at 10 with the serving clock at 12, which the record basis admits at its own sample with no fault recorded, so the sentence names that admission beside the refusal of a stamp below own at or past the window's end as what holds the record-basis raise. Evidence: over a tree whose Volume::authority_event takes the own sample for a metadata stamp at or below own on a clock fault alone, that case, run by cargo test -p kestrike --test storage_unit, fails: the stamp of 9 is rejected as WindowNotStarted.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's invariant is unchanged. The two texts state what the record's cases read: the turn count of the boot-clock row as a bound, and the admission of a stamp below the window's start as a reading the record now holds."
+  }
+}

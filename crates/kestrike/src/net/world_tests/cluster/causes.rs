@@ -95,6 +95,9 @@ const FAULT_TABLE: &str = "the fault table of the `storage::device::sim` module 
 /// The fault table row of a status fault that moves no byte.
 const ERROR_STATUS: &str = "Error status, no bytes";
 
+/// The fault table row of a failure status over a write that moved every byte.
+const LANDED_STATUS: &str = "Error status, all new bytes";
+
 /// The fault table row of the corrupt success and the misdirections.
 const CORRUPT: &str = "Corrupt success; misdirected read or write";
 
@@ -130,6 +133,7 @@ fn named(op: Operation, fault: Fault) -> (&'static str, &'static str) {
             Operation::Read => ("read error", ERROR_STATUS),
         },
         Fault::Short { .. } => ("short count", "Short count"),
+        Fault::LandedStatus(_) => ("write error over all new bytes", LANDED_STATUS),
         Fault::CorruptSuccess => ("corrupt success", CORRUPT),
         Fault::TornWrite { .. } => ("torn write", "Torn write"),
         Fault::PartialReadFailure { .. } => ("partial read", "Partial read failure"),
@@ -174,7 +178,7 @@ const fn undrawn(
 
 /// The committed table: the drawn kinds, then the kinds no generated
 /// profile draws.
-pub(crate) const CAUSES: [Cause; 34] = [
+pub(crate) const CAUSES: [Cause; 35] = [
     drawn_row(
         "loss",
         Device::Link,
@@ -220,7 +224,7 @@ pub(crate) const CAUSES: [Cause; 34] = [
     drawn_row(
         "failing call",
         Device::Link,
-        "the ENA transport refuses a send with `EIO` while a chain it may have kept after a failed native post is quarantined, and a send or a receive with `ESTALE` while the shared registration is unverified",
+        "the ENA transport refuses a send or a receive with `ESTALE` while the shared registration is unverified. A send while a chain it may have kept after a failed native post is quarantined is no failing call: the transport answers it `DatagramError::RecoveryDue`, takes nothing and fails nothing",
         "the `native::burst` module documentation",
     ),
     drawn_row(
@@ -270,6 +274,12 @@ pub(crate) const CAUSES: [Cause; 34] = [
         Device::Table(ERROR_STATUS),
         LYING,
         LYING_SOURCE,
+    ),
+    undrawn(
+        "write error over all new bytes",
+        Device::Table(LANDED_STATUS),
+        "the cluster's device faults carry no rate for it, so no cluster shape draws one: a drawn write error attaches the no-byte status, the other outcome the landing rule allows behind an error status on a qualified range, and the device's and the bootstrap's cases script this one",
+        "`net::world_tests::cluster::DeviceFaults`; the `storage::device::profile` module documentation (landing rule); the fault table of the `storage::device::sim` module documentation, row `Error status, all new bytes`; the `storage::device::persistence_tests` module; `storage::volume::bootstrap_tests::a_reset_write_that_fails_over_all_new_bytes_retries_at_its_slot_and_the_volume_opens`",
     ),
     undrawn(
         "short count",
@@ -405,6 +415,7 @@ fn drawn_kinds(shapes: &[Shape]) -> BTreeMap<&'static str, Device> {
             first_version: _,
             compact: _,
             uploads: _,
+            attach: _,
         } = *shape;
         let Faults {
             loss,

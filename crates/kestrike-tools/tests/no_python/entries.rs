@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kestrike_tools::tools::no_python::{LEFT_PATH, NAME, tips};
@@ -42,7 +42,7 @@ struct Change {
     faults: &'static [&'static str],
 }
 
-const CHANGES: [Change; 6] = [
+const CHANGES: [Change; 7] = [
     Change {
         name: "a new .py file",
         stage: |repo| added(repo, "tools/new.py", "x = 1\n"),
@@ -89,6 +89,17 @@ const CHANGES: [Change; 6] = [
         faults: &[
             "tools/src/start.rs: the line of Rust source names a Python interpreter as a program \
              to start:     std::process::Command::new(\"python3\");",
+        ],
+    },
+    Change {
+        name: "a Rust source whose literal execs an interpreter",
+        stage: |repo| {
+            let text = "fn plant() -> &'static str {\n    \"exec python3 \\\"$@\\\"\\n\"\n}\n";
+            added(repo, "tools/src/plant.rs", text);
+        },
+        faults: &[
+            "tools/src/plant.rs: the line starts a Python interpreter:     \"exec python3 \
+             \\\"$@\\\"\\n\"",
         ],
     },
 ];
@@ -489,10 +500,13 @@ fn the_ref_lines_name_each_pushed_tip_once_and_no_deleted_ref() {
     }
 }
 
+/// `with_rows` is the port list of [`ROWS`] and `more` rows behind them.
+fn with_rows(more: &[(&str, &str)]) -> String {
+    list(&[&ROWS[..], more].concat())
+}
+
 fn with_row(path: &str, line: &str) -> String {
-    let mut rows = ROWS.to_vec();
-    rows.push((path, line));
-    list(&rows)
+    with_rows(&[(path, line)])
 }
 
 /// A tree is held to the port list it holds itself. A row added to the tree's own list admits
@@ -1082,6 +1096,30 @@ fn a_python_file_added_and_deleted_within_a_push_fails_the_hosted_step() {
     );
 }
 
+/// A graft file gives Git other parents for a commit than the commit stores. The tip here
+/// deletes a Python file that its parent added, and a graft names the base as the tip's
+/// parent, so Git's own walk from the tip lists the tip alone, whose tree passes. The tool
+/// starts Git with no graft file: the range holds the commit between the two and draws its
+/// fault at exit 1, as it does before the graft is written. A reader whose Git children read
+/// the repository's graft file judges the tip alone and passes the range at exit 0.
+#[test]
+fn a_graft_file_hides_no_commit_of_a_range() {
+    let repo = passing("no-python-range-graft");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    added(&repo, "tools/new.py", "x = 1\n");
+    let held = repo.commit(NOTHING);
+    repo.git(&["rm", "-q", "--", "tools/new.py"]);
+    let tip = repo.commit(NOTHING);
+    let fault = "tools/new.py: the file's name is a Python file's";
+    let judged = (Some(1), String::new(), lines(&held, &[fault]));
+    assert_eq!(read(step(&repo, &base)), judged);
+    let info = repo.repo.join(".git/info");
+    fs::create_dir_all(&info).expect("the directory of the graft file is made");
+    fs::write(info.join("grafts"), format!("{tip} {base}\n")).expect("the graft file is written");
+    assert_eq!(repo.git(&["rev-list", &tip, &format!("^{base}")]), tip);
+    assert_eq!(read(step(&repo, &base)), judged);
+}
+
 fn gained(path: &str, line: &str) -> String {
     format!("{path}: the port list holds a row that the first parent's list lacks: {line}")
 }
@@ -1190,6 +1228,814 @@ fn a_second_copy_of_a_listed_row_fails_the_hosted_step_once() {
     );
 }
 
+/// The workflow of the cases on a row that enters the list, and its starting line.
+const WORKFLOW: &str = ".github/workflows/demo.yml";
+const START: &str = "      - run: python3 tools/demo";
+
+/// `started` is the text of a workflow that holds [`START`] `lines` times.
+fn started(lines: usize) -> String {
+    format!(
+        "jobs:\n  a:\n    steps:\n{}",
+        format!("{START}\n").repeat(lines)
+    )
+}
+
+/// The first parent's tree holds a starting line twice and lists neither, as a tree does that
+/// the rule came to read only behind it. The commit that lists both passes the hosted step: a
+/// comparison of the two lists alone faults each row.
+#[test]
+fn a_row_for_each_starting_line_the_first_parent_holds_passes_the_hosted_step() {
+    let repo = passing("no-python-range-held");
+    added(&repo, WORKFLOW, &started(2));
+    let parent = repo.commit(NOTHING);
+    let fault = format!("{WORKFLOW}: the line starts a Python interpreter: {START}");
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        (Some(1), String::new(), lines(&parent, &[&fault, &fault]))
+    );
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(WORKFLOW, START), (WORKFLOW, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(step(&repo, &parent)), passed(&tip));
+}
+
+/// The first parent holds the line in another file alone. The row of that file enters, and the
+/// row of the file that the commit adds with its line is a fault: a comparison that asks only
+/// whether the parent holds the line anywhere passes both.
+#[test]
+fn a_row_for_a_starting_line_the_first_parent_lacks_at_its_path_fails_the_hosted_step() {
+    let repo = passing("no-python-range-lacked");
+    let other = ".github/workflows/other.yml";
+    added(&repo, other, &started(1));
+    let parent = repo.commit(NOTHING);
+    added(&repo, WORKFLOW, &started(1));
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(other, START), (WORKFLOW, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (
+            Some(1),
+            String::new(),
+            lines(&tip, &[&gained(WORKFLOW, START)])
+        )
+    );
+}
+
+/// The first parent holds the line once. The commit holds it twice and lists it twice, so one
+/// row enters and the second is a fault: a comparison that asks only whether the parent holds
+/// the line passes both.
+#[test]
+fn a_second_row_for_a_starting_line_the_first_parent_holds_once_fails_the_hosted_step_once() {
+    let repo = passing("no-python-range-second");
+    added(&repo, WORKFLOW, &started(1));
+    let parent = repo.commit(NOTHING);
+    added(&repo, WORKFLOW, &started(2));
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(WORKFLOW, START), (WORKFLOW, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (
+            Some(1),
+            String::new(),
+            lines(&tip, &[&gained(WORKFLOW, START)])
+        )
+    );
+}
+
+/// A row enters for a starting line of a shell text in a file whose name ends in `.rs`, once
+/// for each time the first parent's tree holds the line there. The first parent holds such a
+/// file with the line once and lists it not, so its tree fails for the line. The commit holds
+/// the line twice and lists it twice: its own tree passes, one row enters and the second is a
+/// fault, written by hand. A comparison that reads the first parent's file as a Rust source
+/// finds no starting line in it, since the name stands with neither `exec` nor `env` ahead of
+/// it, and faults both rows.
+#[test]
+fn a_row_for_a_starting_line_of_a_shell_text_whose_name_ends_rs_enters_once() {
+    let repo = passing("no-python-range-shell-text");
+    let (path, line) = ("tools/demo.rs", "python3 tools/demo");
+    let text = |lines: usize| format!("#!/bin/sh\n{}", format!("{line}\n").repeat(lines));
+    added(&repo, path, &text(1));
+    let parent = repo.commit(NOTHING);
+    let fault = format!("{path}: the line starts a Python interpreter: {line}");
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        (Some(1), String::new(), lines(&parent, &[&fault]))
+    );
+    added(&repo, path, &text(2));
+    added(&repo, LEFT_PATH, &with_rows(&[(path, line); 2]));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (Some(1), String::new(), lines(&tip, &[&gained(path, line)]))
+    );
+}
+
+/// A shell text in a file whose name ends in `.rs` can be a Rust source to the compiler, which
+/// reads no token of its first line, and a start on an attribute's line of it fails the tree,
+/// though the line scan takes such a line for a comment. The file is committed alone on a
+/// passing tree, and the tool gives the commit one line for it, of the class on a program's
+/// name: the line that the tool gave such a file while it read every file of that name as a
+/// Rust source alone, written by hand. A tool that reads a shell text line by line alone
+/// passes the commit.
+#[test]
+fn a_start_on_an_attribute_s_line_of_a_shell_text_whose_name_ends_rs_fails_its_commit() {
+    let repo = passing("no-python-shell-text-source");
+    let path = "tools/b.rs";
+    let line = r##"#[cfg(unix)] fn run() { std::process::Command::new("python3"); }"##;
+    added(&repo, path, &format!("#!/bin/sh\n{line}\n"));
+    let tip = repo.commit(NOTHING);
+    let fault = format!(
+        "{path}: the line of Rust source names a Python interpreter as a program to start: {line}"
+    );
+    assert_eq!(
+        read(tool(&repo, &["--commit", &tip], "")),
+        (Some(1), String::new(), lines(&tip, &[&fault]))
+    );
+}
+
+/// A row enters for a line of a shell text in a file whose name ends in `.rs` that the line
+/// scan takes, also where the first parent's file holds a line of the class on a program's
+/// name beside it. The first parent holds such a file with a start on an attribute's line,
+/// which the class takes, and the bare name on the line below, which the line scan takes. The
+/// commit takes the attribute's line out, keeps the line below and lists it once: its own
+/// tree passes, and the hosted step passes it, since the parent held the line. A comparison
+/// whose second read of the parent's file gives no line for a shell text faults the row.
+#[test]
+fn a_row_for_a_line_of_a_shell_text_enters_beside_a_line_of_the_class_in_the_first_parent() {
+    let repo = passing("no-python-range-shell-text-classed");
+    let (path, line) = ("tools/demo.rs", "python3 tools/demo");
+    let attribute = r##"#[cfg(unix)] fn run() { std::process::Command::new("python3"); }"##;
+    added(&repo, path, &format!("#!/bin/sh\n{attribute}\n{line}\n"));
+    let parent = repo.commit(NOTHING);
+    added(&repo, path, &format!("#!/bin/sh\n{line}\n"));
+    added(&repo, LEFT_PATH, &with_row(path, line));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(read(step(&repo, &parent)), passed(&tip));
+}
+
+/// The first parent holds the line once and lists it. The commit indents the line by one space
+/// more and rewrites its row to those bytes, so its own tree passes. The hosted step faults the
+/// rewritten row, whose bytes the parent neither lists nor holds: a comparison that keys a row
+/// by its path alone, or that passes over white space, admits the rewritten line with its row.
+#[test]
+fn a_listed_line_rewritten_together_with_its_row_fails_the_hosted_step() {
+    let repo = passing("no-python-range-rewritten");
+    added(&repo, WORKFLOW, &started(1));
+    added(&repo, LEFT_PATH, &with_row(WORKFLOW, START));
+    let parent = repo.commit(NOTHING);
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        passed(&parent)
+    );
+    let indented = format!(" {START}");
+    added(&repo, WORKFLOW, &started(1).replace(START, &indented));
+    added(&repo, LEFT_PATH, &with_row(WORKFLOW, &indented));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (
+            Some(1),
+            String::new(),
+            lines(&tip, &[&gained(WORKFLOW, &indented)])
+        )
+    );
+}
+
+/// For a row that enters, the comparison reads of the first parent the file at the row's path
+/// and no other, and it reads that parent's own tree, in the range or outside it. The first
+/// parent of the range here holds the starting line three times and, beside it, a Rust source
+/// of 4,000,014 pieces, more than the limit on one source holds, so the tool has no verdict on
+/// it. The first commit deletes that source, holds the line twice and lists it once, so its
+/// own tree fails for the line it does not list and its row enters. The second holds the line
+/// three times and lists it three times, so its own tree passes; its first parent, which the
+/// chain holds, lists the line once and holds it twice, so one of its two new rows enters and
+/// the other is a fault, written by hand. A comparison that reads the parent's whole tree once
+/// a row enters ends with the parent's refusal; one that asks a first parent of the chain for
+/// its list alone faults both of the second commit's new rows; and one that reads, for a first
+/// parent of the chain, the commit's own tree or the tree of the range's base, which each hold
+/// the line three times, admits both. A piece's slot is four words, so the pieces pass the
+/// limit at 32 bytes a slot and fit it where a pointer has 32 bits, where the tool has a
+/// verdict on that parent.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_row_that_enters_has_the_first_parent_read_at_the_row_s_path_alone() {
+    let repo = passing("no-python-range-entered");
+    added(&repo, WORKFLOW, &started(3));
+    let start = "fn run() {\n    Command::new(\"python3\");\n}\n";
+    added(
+        &repo,
+        "src/wide.rs",
+        &format!("{start}{}\n", ";".repeat(4_000_000)),
+    );
+    let parent = repo.commit(NOTHING);
+    let refusal =
+        "src/wide.rs: the pieces of the Rust source and the lists read from them take more";
+    no_verdict(&repo, &["--commit", &parent], "", refusal);
+    repo.git(&["rm", "-q", "--", "src/wide.rs"]);
+    added(&repo, WORKFLOW, &started(2));
+    added(&repo, LEFT_PATH, &with_row(WORKFLOW, START));
+    let first = repo.commit(NOTHING);
+    added(&repo, WORKFLOW, &started(3));
+    added(&repo, LEFT_PATH, &with_rows(&[(WORKFLOW, START); 3]));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    let fault = format!("{WORKFLOW}: the line starts a Python interpreter: {START}");
+    let faults = lines(&first, &[&fault]) + &lines(&tip, &[&gained(WORKFLOW, START)]);
+    assert_eq!(read(step(&repo, &parent)), (Some(1), String::new(), faults));
+}
+
+/// The lists that the comparison keeps for a row that enters stand in the room of the commit's
+/// lists, the first parent's starting lines among them, which the range check reads here from
+/// the parent's tree. The first parent holds the starting line twice in a workflow and lists
+/// neither; the tip lists both beside the scratch tree's three rows, so both rows enter and the
+/// tip passes. The tip's five rows hold 263 bytes of paths and lines and the parent's three
+/// hold 149; the workflow's path and the line hold 57. Each list asks once for 32 slots: the
+/// rows of a list six words a slot, with 32 bytes for each of a row's two buffers beside the
+/// row's bytes, the view of the verdict four words, a count five, the rows that the parent
+/// lacks four, their paths two, and the parent's starting lines six, with 32 bytes for each of
+/// a line's two buffers beside its bytes. A room of the tip's rows, view and count, the
+/// parent's rows and the count of them, the rows that the parent lacks and their paths, the two
+/// starting lines and the count of them gives the range its verdict to the byte, and with one
+/// byte less the range has no verdict. A comparison that keeps one of those lists outside the
+/// room, the parent's starting lines among them, gives the verdict with one byte less.
+#[test]
+fn the_lists_of_a_row_that_enters_are_charged_to_the_room_of_a_commit_s_lists() {
+    use std::process::Stdio;
+
+    use kestrike_tools::tools::no_python::{FOUND, ranged};
+
+    use super::rule::LISTS_FULL;
+
+    let repo = passing("no-python-range-entered-room");
+    added(&repo, WORKFLOW, &started(2));
+    let parent = repo.commit(NOTHING);
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(WORKFLOW, START), (WORKFLOW, START)]),
+    );
+    let tip = repo.commit(NOTHING);
+    let start = |args: &[&str], piped: bool| {
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        let mut git = repo.command("git");
+        git.args(args).stdin(input);
+        git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    };
+    let since = |most: usize| ranged(&start, &tip, &parent, most, &mut { FOUND });
+    let word = size_of::<usize>();
+    let rows = |count: usize, bytes: usize| 32 * 6 * word + count * 2 * 32 + bytes;
+    let (view, count) = (32 * 4 * word, 32 * 5 * word);
+    let lacked = 32 * 4 * word + 32 * 2 * word;
+    let lines = 32 * 6 * word + 2 * (2 * 32 + 57);
+    let most = rows(5, 263) + view + count + rows(3, 149) + count + lacked + lines + count;
+    assert_eq!(since(most), Ok(vec![(tip.clone(), Vec::new())]));
+    assert_eq!(since(most - 1), Err(LISTS_FULL.to_owned()));
+}
+
+/// A row beyond those that enter draws its fault line in the room of the run's fault lines and
+/// takes nothing of the room of the commit's lists. The first parent holds the starting line
+/// twice in a workflow and lists it not at all; the tip holds it three times and lists it three
+/// times beside the scratch tree's three rows, so its own tree passes, two rows enter and the
+/// third is a fault, written by hand. The tip's six rows hold 320 bytes of paths and lines and
+/// the parent's three hold 149; the workflow's path and the line hold 57. The lists are those
+/// of the case above with the tip's sixth row: the tip's rows, view and count, the parent's
+/// rows and the count of them, the rows that the parent lacks and their paths, the parent's two
+/// starting lines and the count of them. In a room of those requests to the byte the range
+/// gives the tip its one fault, and the room of the fault lines is charged for that line alone:
+/// its bytes, the three words of its `String` and 32 bytes. With one byte less of the room of
+/// the lists the range has no verdict, in the one line of a commit's lists, and no fault line
+/// is charged. A comparison that charges its fault lines to the room of a commit's lists as
+/// well has no verdict in the room of the lists alone.
+#[test]
+fn a_row_beyond_those_that_enter_draws_its_fault_in_the_exact_room_of_a_commit_s_lists() {
+    use std::process::Stdio;
+
+    use kestrike_tools::tools::no_python::{FOUND, ranged};
+
+    use super::rule::LISTS_FULL;
+
+    let repo = passing("no-python-range-third-row");
+    added(&repo, WORKFLOW, &started(2));
+    let parent = repo.commit(NOTHING);
+    added(&repo, WORKFLOW, &started(3));
+    added(&repo, LEFT_PATH, &with_rows(&[(WORKFLOW, START); 3]));
+    let tip = repo.commit(NOTHING);
+    let start = |args: &[&str], piped: bool| {
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        let mut git = repo.command("git");
+        git.args(args).stdin(input);
+        git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    };
+    let since = |most: usize| {
+        let mut room = FOUND;
+        let judged = ranged(&start, &tip, &parent, most, &mut room);
+        (judged, FOUND - room)
+    };
+    let word = size_of::<usize>();
+    let rows = |count: usize, bytes: usize| 32 * 6 * word + count * 2 * 32 + bytes;
+    let (view, count) = (32 * 4 * word, 32 * 5 * word);
+    let lacked = 32 * 4 * word + 32 * 2 * word;
+    let lines = 32 * 6 * word + 2 * (2 * 32 + 57);
+    let most = rows(6, 320) + view + count + rows(3, 149) + count + lacked + lines + count;
+    let fault = gained(WORKFLOW, START);
+    let charge = (fault.len() + 3 * word + 32) as u64;
+    assert_eq!(since(most), (Ok(vec![(tip.clone(), vec![fault])]), charge));
+    assert_eq!(since(most - 1), (Err(LISTS_FULL.to_owned()), 0));
+}
+
+/// The listing of a first parent's tree, which the range check asks for a row that enters, is
+/// held under a cap in bytes. The first parent holds the starting line once in a workflow. The
+/// bytes of its listing are counted here in the output of Git itself, by the command that the
+/// read names in its refusal: under a cap of exactly those bytes the read gives the parent's
+/// one starting line, and under a cap of one byte less it gives no lines and ends with the
+/// standing sentence of an output above its bound, written by hand. A read that lists the tree
+/// with no cap gives the line under both, and one that refuses a listing at its cap gives it
+/// under neither. A run's cap is 16,777,216 bytes.
+#[test]
+fn the_listing_of_a_first_parent_for_a_row_that_enters_is_held_under_a_cap_in_bytes() {
+    use std::process::Stdio;
+
+    use kestrike_tools::tools::no_python::{PARENT_LISTING, Tree, started_of};
+
+    let repo = passing("no-python-range-listing-cap");
+    added(&repo, WORKFLOW, &started(1));
+    let parent = repo.commit(NOTHING);
+    let start = |args: &[&str], piped: bool| {
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        let mut git = repo.command("git");
+        git.args(args).stdin(input);
+        git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    };
+    let words = ["ls-tree", "-r", "-t", "-z", "--full-tree", parent.as_str()];
+    let listing = repo.command("git").args(words).output();
+    let bytes = listing.expect("Git lists the tree").stdout.len() as u64;
+    let read = |most: u64| {
+        let paths = [WORKFLOW.as_bytes()];
+        started_of(&start, Tree::Commit(&parent), &paths, most, &mut {
+            usize::MAX
+        })
+    };
+    let line = (WORKFLOW.as_bytes().to_vec(), START.as_bytes().to_vec());
+    assert_eq!(read(bytes), Ok(vec![line]));
+    let above = format!(
+        "git ls-tree -r -t -z --full-tree {parent}: Git wrote more than {} bytes to standard \
+         output and is stopped",
+        bytes - 1
+    );
+    assert_eq!(read(bytes - 1), Err(above));
+    assert_eq!(PARENT_LISTING, 16_777_216);
+}
+
+/// The line of the cases on a first parent's line that the class on a program's name takes: a
+/// start through the constant `RUNNER` with an `exec` of the interpreter in a literal behind it.
+const BOTH: &str = "    Command::new(RUNNER).arg(\"exec python3 run\");";
+
+/// A line that both readings take is a finding of the class on a program's name alone, and it
+/// is a line the tree holds all the same. The first parent, outside the range, holds
+/// [`BOTH`] under a constant that names the interpreter, so its own tree fails for the line by
+/// the class, which no row passes. The commit changes the constant's value alone, which takes
+/// the class's finding away, keeps the line and its path byte for byte and lists the line: its
+/// own tree passes, and the hosted step passes it, since the parent held the line. A
+/// comparison that counts of a first parent the starting lines of its read alone faults the
+/// row as new. A second row for the line is still a fault, behind the tree's own fault for a
+/// row that no line takes: the parent holds the line once.
+#[test]
+fn a_row_for_a_line_that_the_class_on_a_name_took_in_the_first_parent_enters_once() {
+    let repo = passing("no-python-range-classed");
+    let path = "src/run.rs";
+    let source =
+        |runner: &str| format!("const RUNNER: &str = \"{runner}\";\n\nfn run() {{\n{BOTH}\n}}\n");
+    added(&repo, path, &source("python3"));
+    let parent = repo.commit(NOTHING);
+    let classed = format!(
+        "{path}: the line of Rust source names a Python interpreter as a program to start: {BOTH}"
+    );
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        (Some(1), String::new(), lines(&parent, &[&classed]))
+    );
+    added(&repo, path, &source("runner"));
+    added(&repo, LEFT_PATH, &with_row(path, BOTH));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(read(step(&repo, &parent)), passed(&tip));
+    restored(&repo, &parent);
+    added(&repo, path, &source("runner"));
+    added(&repo, LEFT_PATH, &with_rows(&[(path, BOTH), (path, BOTH)]));
+    let twice = repo.commit(NOTHING);
+    let unheld = format!(
+        "{path}: the port list names a line the file does not hold; remove its row from the \
+         list: {BOTH}"
+    );
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (
+            Some(1),
+            String::new(),
+            lines(&twice, &[&unheld, &gained(path, BOTH)])
+        )
+    );
+}
+
+/// The lines counted of a first parent are the lines that a form of a literal's text or of the
+/// code stands on, each once, whatever the class on a program's name takes of them. The first
+/// parent holds [`BOTH`] under a constant that names the interpreter in four sources. In the
+/// first the line stands twice with the same bytes: in the code, where both readings take it,
+/// and inside a raw literal, where the reading of a literal's text takes it alone. The second
+/// holds it in one of the rule's own two directories, where no literal's text is read. The
+/// third holds a start through the constant with no literal behind it, which the class alone
+/// takes. The fourth opens with an interpreter line that opens a block comment for a reader
+/// that cuts it as code. The read for the four paths gives the first source's two lines, the
+/// fourth's one and no other. A count of the starting lines of the read alone gives one line
+/// for the first source; a count that adds each line of both readings whose bytes a finding of
+/// the class names gives three for it; a count of every line of the class gives the third
+/// source's line, one that reads a literal's text in the rule's own directories gives the
+/// second's, and one whose second read cuts a source's interpreter line as code gives none
+/// for the fourth.
+#[test]
+fn a_first_parent_s_lines_are_those_of_a_form_once_each_whatever_the_class_takes() {
+    use std::process::Stdio;
+
+    use kestrike_tools::tools::no_python::{PARENT_LISTING, Tree, started_of};
+
+    let repo = passing("no-python-range-classed-count");
+    let runner = "const RUNNER: &str = \"python3\";\n\n";
+    let (own, alone, both, headed) = (
+        "crates/kestrike-tools/tests/no_python/own.rs",
+        "src/alone.rs",
+        "src/both.rs",
+        "src/headed.rs",
+    );
+    added(&repo, own, &format!("{runner}fn run() {{\n{BOTH}\n}}\n"));
+    let call = "fn run() {\n    Command::new(RUNNER);\n}\n";
+    added(&repo, alone, &format!("{runner}{call}"));
+    let text = format!("fn run() {{\n{BOTH}\n    plant(r#\"set -e\n{BOTH}\n\"#);\n}}\n");
+    added(&repo, both, &format!("{runner}{text}"));
+    let header = "#!/usr/bin/env -S cargo /* script\n";
+    let body = format!("{runner}fn run() {{\n{BOTH}\n}}\n");
+    added(&repo, headed, &format!("{header}{body}"));
+    let parent = repo.commit(NOTHING);
+    let start = |args: &[&str], piped: bool| {
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        let mut git = repo.command("git");
+        git.args(args).stdin(input);
+        git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    };
+    let paths = [
+        own.as_bytes(),
+        alone.as_bytes(),
+        both.as_bytes(),
+        headed.as_bytes(),
+    ];
+    let tree = Tree::Commit(&parent);
+    let line = (both.as_bytes().to_vec(), BOTH.as_bytes().to_vec());
+    let behind = (headed.as_bytes().to_vec(), BOTH.as_bytes().to_vec());
+    assert_eq!(
+        started_of(&start, tree, &paths, PARENT_LISTING, &mut { usize::MAX }),
+        Ok(vec![line.clone(), line, behind])
+    );
+}
+
+/// `git_in` starts Git in `repo` as a read of the range check asks for it: with pipes as its
+/// standard output and standard error, and with a pipe as its standard input where `piped` is
+/// set.
+fn git_in(repo: &Repo) -> impl Fn(&[&str], bool) -> std::io::Result<std::process::Child> + '_ {
+    move |args, piped| {
+        use std::process::Stdio;
+        let input = if piped { Stdio::piped() } else { Stdio::null() };
+        let mut git = repo.command("git");
+        git.args(args).stdin(input);
+        git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+    }
+}
+
+/// The text of a source that holds [`BOTH`] under a constant that names the interpreter, so
+/// that the read of a tree gives the line as a finding of the class on a program's name alone
+/// and the count of a first parent's lines reads the file a second time.
+fn classed() -> String {
+    format!("const RUNNER: &str = \"python3\";\n\nfn run() {{\n{BOTH}\n}}\n")
+}
+
+/// A line that the second read of a first parent's file gives is charged to the room of a
+/// commit's lists, as a line of the first read is. The first parent holds the source of
+/// [`classed`], so the one line it counts is a line of the second read. The list of the lines
+/// asks once for 32 slots of two buffers, six words a slot, and the line takes the 10 bytes of
+/// its path and its own bytes with 32 bytes for the allocator's record of each of its two
+/// buffers. A room of that request and that charge holds the line and is left empty, and with
+/// one byte less the read gives no line, in the one sentence of a commit's lists. A read that
+/// keeps a line of the second read outside the room leaves the room as it was given.
+#[test]
+fn a_line_of_a_first_parent_s_second_read_is_charged_to_the_room_of_a_commit_s_lists() {
+    use kestrike_tools::tools::no_python::{PARENT_LISTING, Tree, started_of};
+
+    use super::rule::LISTS_FULL;
+
+    let repo = passing("no-python-range-classed-room");
+    let path = "src/run.rs";
+    added(&repo, path, &classed());
+    let parent = repo.commit(NOTHING);
+    let start = git_in(&repo);
+    let read = |mut spare: usize| {
+        let paths = [path.as_bytes()];
+        let lines = started_of(
+            &start,
+            Tree::Commit(&parent),
+            &paths,
+            PARENT_LISTING,
+            &mut spare,
+        );
+        lines.map(|lines| (lines, spare))
+    };
+    let line = (path.as_bytes().to_vec(), BOTH.as_bytes().to_vec());
+    let charge = 32 * 6 * size_of::<usize>() + 2 * 32 + 10 + BOTH.len();
+    assert_eq!(read(charge), Ok((vec![line], 0)));
+    assert_eq!(read(charge - 1), Err(LISTS_FULL.to_owned()));
+}
+
+/// Where the second read of a first parent's file fails, the count of that parent's lines ends
+/// in an error and gives no line, so the comparison has no verdict: a file that cannot be read
+/// is not one that holds no starting line. The first parent holds the source of [`classed`],
+/// so its file is read a second time, by its id, and the Git of the case answers that one read
+/// in three ways. It does not start: the count ends with the error of the start. It writes one
+/// byte more than the 134,217,728 bytes that the rule holds of one file: the count ends with
+/// the standing sentence of an output above its bound. It writes that source with 4,000,000
+/// semicolons behind it, more pieces than the limit on one source holds: the count ends with
+/// the sentence of such a source.
+/// Each sentence is written by hand. A count that passes over a second read that failed, that
+/// holds the read under no bound, or that takes a source it cannot cut for one with no form
+/// gives an empty list in the error's place. A piece's slot is four words, so the pieces pass
+/// the limit at 32 bytes a slot and fit it where a pointer has 32 bits.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_first_parent_s_file_that_cannot_be_read_a_second_time_gives_an_error_and_no_line() {
+    use std::io;
+    use std::process::{Child, Stdio};
+
+    use kestrike_tools::tools::no_python::{PARENT_LISTING, Tree, started_of};
+
+    let repo = passing("no-python-range-classed-unread");
+    let path = "src/run.rs";
+    added(&repo, path, &classed());
+    let parent = repo.commit(NOTHING);
+    let id = repo.git(&["rev-parse", &format!("{parent}:{path}")]);
+    let wide = repo.blob(format!("{}{}\n", classed(), ";".repeat(4_000_000)).as_bytes());
+    let git = git_in(&repo);
+    let read = |again: &dyn Fn() -> io::Result<Child>| {
+        let start = |args: &[&str], piped: bool| match args {
+            ["cat-file", "blob", _] => again(),
+            _ => git(args, piped),
+        };
+        let paths = [path.as_bytes()];
+        started_of(
+            &start,
+            Tree::Commit(&parent),
+            &paths,
+            PARENT_LISTING,
+            &mut { usize::MAX },
+        )
+    };
+    let gone = || Err(io::Error::other("the object store is gone"));
+    assert_eq!(
+        read(&gone),
+        Err(format!("git cat-file blob {id}: the object store is gone"))
+    );
+    let zeros = || {
+        let mut head = repo.command("head");
+        head.args(["-c", "134217729", "/dev/zero"]);
+        head.stdin(Stdio::null()).stdout(Stdio::piped());
+        head.stderr(Stdio::piped()).spawn()
+    };
+    assert_eq!(
+        read(&zeros),
+        Err(format!(
+            "git cat-file blob {id}: Git wrote more than 134217728 bytes to standard output and \
+             is stopped"
+        ))
+    );
+    let wider = || git(&["cat-file", "blob", &wide], false);
+    assert_eq!(
+        read(&wider),
+        Err(format!(
+            "{path}: the pieces of the Rust source and the lists read from them take more than \
+             the 134217728 bytes the rule holds for one file, or the memory for them is refused"
+        ))
+    );
+}
+
+/// A line that a literal's text makes a starting line waits in a row as every starting line
+/// does, and its row enters by the same comparison: the first parent holds the line in a Rust
+/// source and lists it not, and the commit that lists it passes the hosted step. A comparison
+/// that reads no Rust source of a first parent for a row at its path faults the row. The
+/// second range holds a commit whose list gains no row: its first parent holds, at the listed
+/// path, a source of more pieces than the limit on one source holds, and the range passes the
+/// commit all the same. A comparison that reads a first parent's file at each listed path,
+/// and not at the paths of the rows that enter alone, ends with that source's refusal. The
+/// tool has no verdict on that parent by its own tree, where the reading of a literal's text
+/// alone cuts the source into its pieces: a piece's slot is four words, so the pieces pass the
+/// limit at 32 bytes a slot and fit it where a pointer has 32 bits.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_row_for_a_line_of_a_literal_s_text_enters_and_a_listed_source_is_read_for_no_other_commit() {
+    let repo = passing("no-python-range-literal");
+    let (path, line) = ("src/plant.rs", "    script(\"exec python3\");");
+    let source = format!("fn plant() {{\n{line}\n}}\n");
+    added(&repo, path, &source);
+    let parent = repo.commit(NOTHING);
+    let fault = format!("{path}: the line starts a Python interpreter: {line}");
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        (Some(1), String::new(), lines(&parent, &[&fault]))
+    );
+    added(&repo, LEFT_PATH, &with_row(path, line));
+    let listed = repo.commit(NOTHING);
+    assert_eq!(read(step(&repo, &parent)), passed(&listed));
+    added(&repo, path, &format!("{source}{}\n", ";".repeat(4_000_000)));
+    let wide = repo.commit(NOTHING);
+    let refusal =
+        "src/plant.rs: the pieces of the Rust source and the lists read from them take more";
+    no_verdict(&repo, &["--commit", &wide], "", refusal);
+    added(&repo, path, &source);
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(step(&repo, &wide)), passed(&tip));
+}
+
+/// Where the first parent's file at the path of a row that enters passes a bound of the
+/// reader, the range has no verdict: the comparison cannot tell whether the parent holds the
+/// row's line. The first parent holds, at the row's path, the line in a source of more pieces
+/// than the limit on one source holds, and the commit holds the line in a source the reader
+/// holds and lists it, so its own tree passes. The hosted step ends with the refusal of the
+/// parent's source, in one line and with no verdict on the commit. A comparison that takes a
+/// file it cannot read for one that holds no starting line faults the row as new, and one
+/// that takes it for one that holds the line passes the commit. A piece's slot is four words,
+/// so the pieces pass the limit at 32 bytes a slot and fit it where a pointer has 32 bits.
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_row_at_a_path_the_first_parent_holds_over_a_limit_leaves_the_range_without_a_verdict() {
+    let repo = passing("no-python-range-refused");
+    let (path, line) = ("src/plant.rs", "    script(\"exec python3\");");
+    let source = format!("fn plant() {{\n{line}\n}}\n");
+    added(&repo, path, &format!("{source}{}\n", ";".repeat(4_000_000)));
+    let parent = repo.commit(NOTHING);
+    let refusal =
+        "src/plant.rs: the pieces of the Rust source and the lists read from them take more";
+    no_verdict(&repo, &["--commit", &parent], "", refusal);
+    added(&repo, path, &source);
+    added(&repo, LEFT_PATH, &with_row(path, line));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    let run = step(&repo, &parent);
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(2), ""),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(refusal), "{}", run.stderr);
+    assert_eq!(run.stderr.matches('\n').count(), 1, "{}", run.stderr);
+}
+
+/// A row for one line of a literal's text covers no start on another line of that literal. The
+/// first parent holds a literal whose opening line execs the interpreter, and lists that line.
+/// The commit keeps that line and its row byte for byte and adds a second start on the
+/// literal's next line: its tree fails for the line that no row holds, in the tool's verdict on
+/// the commit and in the hosted step alike. A reading that reports the forms of a literal once,
+/// at the line on which the literal opens, passes the commit on the row that stands.
+#[test]
+fn a_second_start_in_a_listed_literal_fails_the_hosted_step_on_the_row_that_stands() {
+    let repo = passing("no-python-range-literal-second");
+    let path = "src/plant.rs";
+    let opener = "    script(\"exec python3 first";
+    let source = |more: &str| format!("fn plant() {{\n{opener}\n{more}\");\n}}\n");
+    added(&repo, path, &source(""));
+    added(&repo, LEFT_PATH, &with_row(path, opener));
+    let parent = repo.commit(NOTHING);
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        passed(&parent)
+    );
+    let second = "env python3 second";
+    added(&repo, path, &source(&format!("{second}\n")));
+    let tip = repo.commit(NOTHING);
+    let fault = format!("{path}: the line starts a Python interpreter: {second}");
+    let refused = || (Some(1), String::new(), lines(&tip, &[&fault]));
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), refused());
+    assert_eq!(read(step(&repo, &parent)), refused());
+}
+
+/// A row for a line of a literal's text stands for that line's bytes, on a later line of the
+/// literal as on the first. The first parent holds a literal whose second line execs the
+/// interpreter, and lists that line. The commit rewrites the command on that line and its row
+/// to the new bytes and leaves the literal's opening line as it stood, so its own tree passes.
+/// The hosted step faults the row, whose bytes the first parent neither lists nor holds. A
+/// reading that keys the forms of a literal by the line on which the literal opens holds the
+/// first parent to a row of that line, and fails the parent's own tree here.
+#[test]
+fn a_start_rewritten_in_a_listed_literal_together_with_its_row_fails_the_hosted_step() {
+    let repo = passing("no-python-range-literal-rewritten");
+    let path = "src/plant.rs";
+    let source = |start: &str| format!("fn plant() {{\n    script(\"set -e\n{start}\n\");\n}}\n");
+    let (first, other) = ("exec python3 first", "exec python3 other");
+    added(&repo, path, &source(first));
+    added(&repo, LEFT_PATH, &with_row(path, first));
+    let parent = repo.commit(NOTHING);
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        passed(&parent)
+    );
+    added(&repo, path, &source(other));
+    added(&repo, LEFT_PATH, &with_row(path, other));
+    let tip = repo.commit(NOTHING);
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
+    assert_eq!(
+        read(step(&repo, &parent)),
+        (Some(1), String::new(), lines(&tip, &[&gained(path, other)]))
+    );
+}
+
+/// The path and the first line of the source of the two cases below, whose literal a backslash
+/// at that line's end carries on to the next line of the source: the two are one line of the
+/// literal's text.
+const CARRIED: (&str, &str) = ("src/plant.rs", "    script(\"set -e; \\");
+
+/// The text of the source at [`CARRIED`] whose literal goes on with `behind` on its next line.
+fn carried(behind: &str) -> String {
+    format!("fn plant() {{\n{}\n{behind}\n}}\n", CARRIED.1)
+}
+
+/// A row for one line of the source stands for no other line that a backslash carries the same
+/// line of a literal's text on to. The first parent holds a literal whose first line of text
+/// stands on two lines of the source, with an `exec` of the interpreter on the second, and
+/// lists both lines: its tree passes. The commit rewrites the second line to two other starts
+/// and keeps the first line and both rows byte for byte: its tree fails for the line that no
+/// row holds and for the row that no line takes, in the tool's verdict on the commit and in
+/// the hosted step alike. A reading that reports the forms of such a line of the text on the
+/// line of the source on which it opens holds the first parent to the row of that line alone,
+/// and passes the commit's start on that row.
+#[test]
+fn a_start_rewritten_on_a_line_that_a_listed_line_is_carried_on_to_fails_the_hosted_step() {
+    let repo = passing("no-python-range-carried-rewritten");
+    let (path, opener) = CARRIED;
+    let first = "        exec python3 first\");";
+    let other = "        exec python3 other; exec python3 third\");";
+    added(&repo, path, &carried(first));
+    added(
+        &repo,
+        LEFT_PATH,
+        &with_rows(&[(path, opener), (path, first)]),
+    );
+    let parent = repo.commit(NOTHING);
+    assert_eq!(
+        read(tool(&repo, &["--commit", &parent], "")),
+        passed(&parent)
+    );
+    added(&repo, path, &carried(other));
+    let tip = repo.commit(NOTHING);
+    let started = format!("{path}: the line starts a Python interpreter: {other}");
+    let gone = format!(
+        "{path}: the port list names a line the file does not hold; remove its row from the \
+         list: {first}"
+    );
+    let refused = || (Some(1), String::new(), lines(&tip, &[&started, &gone]));
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), refused());
+    assert_eq!(read(step(&repo, &parent)), refused());
+}
+
+/// Each line of the source that holds text of such a line needs its own row. The first parent
+/// holds the two lines and lists neither. The commit lists the first of the two alone: its
+/// tree fails for the second line, which no row holds, in the tool's verdict on the commit and
+/// in the hosted step alike, where the one row enters for a line that the first parent holds. A
+/// reading that reports the form on the first of the two lines alone passes the commit.
+#[test]
+fn a_line_that_a_listed_line_is_carried_on_to_fails_the_hosted_step_without_a_row_of_its_own() {
+    let repo = passing("no-python-range-carried-unlisted");
+    let (path, opener) = CARRIED;
+    let second = "        exec python3 first\");";
+    added(&repo, path, &carried(second));
+    let parent = repo.commit(NOTHING);
+    added(&repo, LEFT_PATH, &with_row(path, opener));
+    let tip = repo.commit(NOTHING);
+    let fault = format!("{path}: the line starts a Python interpreter: {second}");
+    let refused = || (Some(1), String::new(), lines(&tip, &[&fault]));
+    assert_eq!(read(tool(&repo, &["--commit", &tip], "")), refused());
+    assert_eq!(read(step(&repo, &parent)), refused());
+}
+
 #[test]
 fn a_range_the_tool_cannot_read_has_no_verdict() {
     let repo = passing("no-python-range-unread");
@@ -1210,32 +2056,75 @@ fn a_range_the_tool_cannot_read_has_no_verdict() {
     );
 }
 
-/// The tool's run in a clone of the scratch repository, made in a directory of its own. `tip`
-/// and `base` are the words that `git clone` and the fetch of the branch `base` take ahead of
-/// the source, a depth among them.
-fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -> Run {
+/// A root commit is told by its stored header, which the tool holds within a bound: it reads
+/// each line behind the first to its end and keeps at most seven bytes of it, enough to tell
+/// the word `parent `, and it holds no byte of the message. The root here has a tree that
+/// passes the rule, a signature of 5,000 lines in its header and a message of two megabytes,
+/// and its range passes. A reader that holds the
+/// commit within a count of bytes gives the range no verdict, for a reply larger than the
+/// count or for a header that the count cuts.
+#[test]
+fn a_root_with_a_long_header_and_a_long_message_is_read_as_a_root() {
+    let repo = passing("no-python-range-signed-root");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let person = "t <t@example.com> 1 +0000";
+    let stored = format!(
+        "tree {tree}\nauthor {person}\ncommitter {person}\ngpgsig -----BEGIN PGP SIGNATURE-----\n{} \
+         -----END PGP SIGNATURE-----\n\n{}\n",
+        " a line of the signature\n".repeat(5_000),
+        "m".repeat(2 << 20)
+    );
+    let file = repo.temp.join("commit");
+    fs::write(&file, stored).expect("the commit's bytes are written");
+    let file = file.to_str().expect("the scratch path is UTF-8");
+    let root = repo.git(&["hash-object", "-t", "commit", "-w", file]);
+    assert_eq!(
+        read(tool(&repo, &["--commit", &root, "--since", &head], "")),
+        passed(&root)
+    );
+}
+
+/// A clone of the scratch repository, made in a directory of its own. `tip` and `base` are the
+/// words that `git clone` and the fetch of the branch `base` take ahead of the source, a depth
+/// among them. The source is the repository's path with `--no-local`: Git copies a local
+/// source whole otherwise, whatever depth the clone names.
+fn clone_of(repo: &Repo, name: &str, tip: &[&str], base: &[&str]) -> PathBuf {
     let clone = repo.temp.join(name);
     let path = clone.to_str().expect("the scratch path is UTF-8");
-    let source = format!("file://{}", repo.repo.display());
-    let first: &[&str] = &["clone", "-q"];
-    repo.git(&[first, tip, &[source.as_str(), path]].concat());
+    let source = repo.repo.to_str().expect("the scratch path is UTF-8");
+    let first: &[&str] = &["clone", "-q", "--no-local"];
+    repo.git(&[first, tip, &[source, path]].concat());
     let second: &[&str] = &["-C", path, "fetch", "-q"];
     repo.git(&[second, base, &["origin", "base:base"]].concat());
+    clone
+}
+
+/// The tool's run with `clone` as its working directory.
+fn run_in(repo: &Repo, clone: &Path, args: &[&str]) -> Run {
     let mut command = repo.command(BINARY);
     command
-        .current_dir(&clone)
+        .current_dir(clone)
         .arg(&repo.temp)
         .arg(NAME)
         .args(args);
     finished(spawn_with_input(&mut command, ""))
 }
 
+/// The tool's run in a clone that [`clone_of`] makes.
+fn cloned(repo: &Repo, name: &str, tip: &[&str], base: &[&str], args: &[&str]) -> Run {
+    run_in(repo, &clone_of(repo, name, tip, base), args)
+}
+
 /// A shallow history leaves out the parents of its boundary commits, and Git then gives such a
 /// commit no parent, as it gives a root. The tip here adds a shell file against its parent:
-/// with the whole history the range draws that fault. A shallow clone of depth one holds the
-/// tip as a boundary commit and the base as a ref of its own, and there the range has no
-/// verdict in one line that names the commit, whose stored header names its parent. A range
-/// that takes such a commit for a root reads it by its tree alone and passes it.
+/// with the whole history the range draws that fault. A clone of depth one holds the tip as
+/// a boundary commit and, behind a fetch of the base with its history, the base whole. There
+/// the range has no verdict in one line that names the commit, whose stored header names its
+/// parent. A range that takes such a commit for a root reads it by its tree alone and passes
+/// it. With a commit above the tip, a clone of depth two holds a range of two commits whose
+/// older one stands at the boundary, and the range has no verdict in the same line: a range
+/// that reads the stored header of its newest commit alone passes both.
 #[test]
 fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
     let repo = passing("no-python-range-shallow");
@@ -1253,7 +2142,13 @@ fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
     );
     let depth = ["--depth", "1"];
     assert_eq!(
-        read(cloned(&repo, "shallow", &depth, &depth, &range)),
+        read(cloned(&repo, "shallow", &depth, &[], &range)),
+        (Some(2), String::new(), refusal.clone())
+    );
+    repo.commit(&[("notes.txt", "m\n")]);
+    let depth = ["--depth", "2"];
+    assert_eq!(
+        read(cloned(&repo, "older", &depth, &[], &range)),
         (Some(2), String::new(), refusal)
     );
 }
@@ -1266,7 +2161,10 @@ fn a_range_that_a_shallow_history_cuts_has_no_verdict() {
 /// first commit in the range. The tool gives the range no verdict in one line that names the
 /// base and the first commit, the oldest listed, and asks for the base's history. A range
 /// that judges what Git lists reads the first commit by its tree alone, as a root, and
-/// reports `old.py` as a fault of this range at exit 1.
+/// reports `old.py` as a fault of this range at exit 1. Where the tip then joins the base as
+/// its second parent, the tip reaches the cut commit and the first commit still stands
+/// below the cut: the range keeps its line, and a range that asks the tip for descent in
+/// the place of its oldest commit judges the first commit.
 #[test]
 fn a_range_whose_base_is_cut_from_its_history_has_no_verdict() {
     let repo = passing("no-python-range-base-cut");
@@ -1286,6 +2184,11 @@ fn a_range_whose_base_is_cut_from_its_history_has_no_verdict() {
     );
     assert_eq!(
         read(cloned(&repo, "cut", &[], &["--depth", "1"], &range)),
+        (Some(2), String::new(), refusal.clone())
+    );
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join", "base"]);
+    assert_eq!(
+        read(cloned(&repo, "joined", &[], &["--depth", "1"], &range)),
         (Some(2), String::new(), refusal)
     );
 }
@@ -1308,6 +2211,130 @@ fn a_range_above_the_cut_of_a_shallow_base_keeps_its_verdict() {
     assert_eq!(read(tool(&repo, &range, "")), judged);
     let depth = ["--depth", "2"];
     assert_eq!(read(cloned(&repo, "above", &depth, &depth, &range)), judged);
+}
+
+/// A file of the working directory takes no verdict from a range by its name. The clone here
+/// is that of the case above, cut below the place where the range leaves its base, and its
+/// working directory holds a file named as the range's head and one named as its base. The
+/// range gives the tip's fault at exit 1, as it does with no such file. Git refuses a revision
+/// that is a file's name as well where no `--` ends the revisions: a listing of the range
+/// without it gives the range no verdict by the first file, and a read of the commits at
+/// which the base's history ends without it by the second.
+#[test]
+fn a_file_named_as_the_head_or_the_base_of_a_range_takes_no_verdict_from_it() {
+    let repo = passing("no-python-range-named-ends");
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    let base = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "-"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let depth = ["--depth", "2"];
+    let clone = clone_of(&repo, "named", &depth, &depth);
+    for name in [&tip, &base] {
+        fs::write(clone.join(name), "a file\n").expect("the clone's directory takes a file");
+    }
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    assert_eq!(
+        read(run_in(&repo, &clone, &range)),
+        (Some(1), String::new(), fault)
+    );
+}
+
+/// A base's history may be cut at more than one commit, and a commit may then descend from
+/// one cut and stand below another. The base here joins `late`, the last commit of a line,
+/// with `early`, a commit of the same line below it; the commit between the two holds the
+/// file `old.py`, which `late` removes. The tip `below` is a child of that commit and removes
+/// the file as well, beside a note, so with the histories whole its range holds the tip alone
+/// and passes. A
+/// clone that fetches the base at depth two is cut at `late` and at `early`. Git then lists
+/// the commit between them in the range of `below`: it descends from `early`, and the whole
+/// history holds it below `late`. The range has no verdict, in the line that names that
+/// commit. A reader that takes a commit which descends from one cut commit for one above the
+/// cut reads it by its tree and reports `old.py` as this range's fault. The tip `above`, a
+/// child of the base, descends from both cut commits and keeps the verdict of the whole
+/// history, the line of its shell file: a reader that refuses each base which is cut at more
+/// than one commit gives it none.
+#[test]
+fn a_range_has_a_verdict_above_each_cut_of_its_base_and_none_below_one_of_them() {
+    let repo = passing("no-python-range-two-cuts");
+    repo.git(&["checkout", "-q", "--orphan", "line"]);
+    repo.commit(&[("notes.txt", "a\n")]);
+    let early = repo.commit(&[("notes.txt", "b\n")]);
+    let between = repo.commit(&[("old.py", "x = 1\n")]);
+    repo.git(&["rm", "-q", "old.py"]);
+    let late = repo.commit(NOTHING);
+    let tree = repo.git(&["rev-parse", &format!("{late}^{{tree}}")]);
+    let base = repo.git(&[
+        "commit-tree",
+        "-p",
+        &late,
+        "-p",
+        &early,
+        "-m",
+        "join",
+        &tree,
+    ]);
+    repo.git(&["branch", "base", &base]);
+    repo.git(&["checkout", "-q", "-b", "above", &base]);
+    let above = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    repo.git(&["checkout", "-q", "-b", "below", &between]);
+    repo.git(&["rm", "-q", "old.py"]);
+    let below = repo.commit(&[("notes.txt", "c\n")]);
+    let depth = ["--depth", "2"];
+    let range = ["--commit", "below", "--since", "base"];
+    assert_eq!(read(tool(&repo, &range, "")), passed(&below));
+    let refusal = format!(
+        "{NAME}: the history of the base {base} is cut in this repository, and the commit \
+         {between} may stand below the cut, so the range has no verdict: fetch the base's \
+         history and run again\n"
+    );
+    let range = ["--commit", "origin/below", "--since", "base"];
+    assert_eq!(
+        read(cloned(&repo, "below", &[], &depth, &range)),
+        (Some(2), String::new(), refusal)
+    );
+    let fault = lines(&above, &["tools/helper.sh: the commit adds a shell file"]);
+    let judged = (Some(1), String::new(), fault);
+    let range = ["--commit", "above", "--since", "base"];
+    assert_eq!(read(tool(&repo, &range, "")), judged);
+    let range = ["--commit", "origin/above", "--since", "base"];
+    assert_eq!(read(cloned(&repo, "above", &[], &depth, &range)), judged);
+}
+
+/// A clone may be cut on the tip's side and on the base's. The tip here is a child of the
+/// commit that the base's branch left two commits ago, and the clone holds the tip and the
+/// base at depth two each: the commit they share is cut from its parent, and the base is
+/// cut above that commit, so Git lists the shared commit in the range and gives it no
+/// parent. With the base's history whole the shared commit is no part of the range, which
+/// then has the tip's verdict, so the range ends with the line that asks for the base's
+/// history. A range that reads a listed commit with no parent ahead of the base's side ends
+/// with the line that names the shared commit for its missing parent, whose fetch leaves
+/// the base cut.
+#[test]
+fn a_range_cut_on_both_sides_asks_for_the_base_s_history() {
+    let repo = passing("no-python-range-both-cut");
+    let shared = repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["checkout", "-q", "-b", "base"]);
+    repo.commit(&[("notes.txt", "b\n")]);
+    let base = repo.commit(&[("notes.txt", "c\n")]);
+    repo.git(&["checkout", "-q", "main"]);
+    let tip = repo.commit(&[("tools/helper.sh", "echo done\n")]);
+    let range = ["--commit", "HEAD", "--since", "base"];
+    let fault = lines(&tip, &["tools/helper.sh: the commit adds a shell file"]);
+    assert_eq!(
+        read(tool(&repo, &range, "")),
+        (Some(1), String::new(), fault)
+    );
+    let refusal = format!(
+        "{NAME}: the history of the base {base} is cut in this repository, and the commit \
+         {shared} may stand below the cut, so the range has no verdict: fetch the base's \
+         history and run again\n"
+    );
+    let depth = ["--depth", "2"];
+    assert_eq!(
+        read(cloned(&repo, "both", &depth, &depth, &range)),
+        (Some(2), String::new(), refusal)
+    );
 }
 
 #[test]
@@ -1345,6 +2372,31 @@ fn a_shell_file_added_with_no_python_fails_the_hosted_step() {
     assert_eq!(read(step(&repo, &moved)), passed(&kept));
 }
 
+/// The line of a shell file that a commit adds shows the file's path within the bound, as a
+/// fault of the tree shows its path: the path here is 4,997 letters and `.sh`, 5,000 bytes,
+/// of which the line holds the first 4,096 and counts 904. The line is written by hand. A
+/// range that writes the path whole holds all 5,000 bytes and no count.
+#[test]
+fn a_shell_file_that_a_commit_adds_shows_its_path_within_the_bound() {
+    let repo = passing("no-python-range-long-shell");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let note = repo.git(&["rev-parse", "HEAD:notes.txt"]);
+    repo.stage(
+        "100644",
+        &note,
+        format!("{}.sh", "s".repeat(4_997)).as_bytes(),
+    );
+    let tip = repo.commit(NOTHING);
+    let fault = format!(
+        "{} [904 more bytes]: the commit adds a shell file",
+        "s".repeat(4_096)
+    );
+    assert_eq!(
+        read(step(&repo, &base)),
+        (Some(1), String::new(), lines(&tip, &[&fault]))
+    );
+}
+
 /// The range check reads a commit's first parent for the comparison alone, its port list and
 /// its shell files. The parent here holds a Rust source of 4,000,014 pieces, more than the
 /// limit on one source holds, so the tool has no verdict on it; the commit of the range deletes
@@ -1370,4 +2422,52 @@ fn a_first_parent_whose_rust_source_passes_a_limit_keeps_no_commit_from_its_verd
     let tip = repo.commit(NOTHING);
     assert_eq!(read(tool(&repo, &["--commit", &tip], "")), passed(&tip));
     assert_eq!(read(step(&repo, &parent)), passed(&tip));
+}
+
+/// A finding of a line copies the line, which can be as long as the bound on one file allows.
+/// Where the memory for the copy is refused the tool ends with no verdict in one line, the
+/// sentence of a tree whose findings pass their bound, and where it is granted with the line's
+/// fault. The file here is one starting line of 64 MiB. Under no limit the tool ends with
+/// that line's fault, written by hand: the line's first 4,096 bytes and the count of the
+/// 67,104,776 it leaves out. The tool then runs under a limit on its address space that rises
+/// by 16 MiB a run from 120 MiB, so some limits hold the file and refuse its copy, whatever
+/// the process takes beside the two. A reader that copies a line through an allocation that
+/// aborts on a refusal ends such a run by a signal, and one that refuses a line for its length
+/// gives no fault under no limit.
+#[test]
+fn a_line_whose_copy_the_memory_refuses_has_no_verdict_in_one_line() {
+    let repo = passing("no-python-long-line");
+    repo.git(&["config", "core.bigFileThreshold", "1m"]);
+    let line = format!("python3 {}", "x".repeat(64 << 20));
+    added(&repo, "scripts/long", &line);
+    let fault = format!(
+        "scripts/long: the line starts a Python interpreter: python3 {} [67104776 more bytes]",
+        "x".repeat(4_088)
+    );
+    assert_eq!(
+        read(tool(&repo, &["--staged"], "")),
+        (Some(1), String::new(), lines("the index", &[&fault]))
+    );
+    let refusal = format!(
+        "{NAME}: the findings of the tree take more than the {} bytes the rule holds\n",
+        kestrike_tools::tools::no_python::FOUND
+    );
+    let mut refused = 0;
+    for step in 0..28 {
+        let kilobytes = (122_880 + step * 16_384).to_string();
+        let mut command = repo.command("sh");
+        let limited = "ulimit -S -v \"$0\" && exec \"$@\"";
+        command.args(["-c", limited, &kilobytes, BINARY]);
+        command.arg(&repo.temp).args([NAME, "--staged"]);
+        let run = finished(spawn_with_input(&mut command, ""));
+        let ended = (run.code, run.stdout.as_str());
+        assert!(
+            matches!(ended, (Some(1 | 2), "")),
+            "{kilobytes}: {ended:?}: {}",
+            run.stderr
+        );
+        assert_eq!(run.stderr.matches('\n').count(), 1, "{kilobytes}");
+        refused += usize::from(run.stderr == refusal);
+    }
+    assert!(refused > 0, "no limit held the file and refused its copy");
 }

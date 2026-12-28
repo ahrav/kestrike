@@ -20,7 +20,7 @@
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
 //!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
-//!   local records. It keeps the
+//!   local records, and behind them, in place, the supervisor's record and the open file. It keeps the
 //!   host key, the assignment and the key file, and it seeds nothing; the key file is kept while the paths
 //!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
 //!   file's directory behind it, which the same user or root can make, is not seen; where a store directory
@@ -31,7 +31,8 @@
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
 //!
-//! Every other invocation is left to the binary's entry, which hands the word `run` to its own module and
+//! Every other invocation is left to the binary's entry, which hands the word `run` and the words `supervise`
+//! and `status` to their own modules and
 //! answers the rest with the refusal, as a default build does: no serving word stands in this module.
 //!
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line that is
@@ -48,7 +49,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::Path;
 
-use kestrike::bind::{Host, Imds, Metadata, OwnerLock};
+use kestrike::bind::{Host, Imds, KEPT_ACT, KeptStaging, Metadata, OwnerLock};
 use kestrike::failover::identity::is_az;
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_provision;
@@ -95,7 +96,7 @@ pub(crate) struct Lab<'a> {
 }
 
 /// The process's own invocation, whose words behind its name are `words`: the status of `init` or `reset`,
-/// or `None` where the first word is neither, which the binary refuses or its word `run` answers.
+/// or `None` where the first word is neither, which the binary refuses or another of its modules answers.
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let host = Host::system();
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
@@ -167,9 +168,14 @@ impl Lab<'_> {
         })
     }
 
-    /// The owner lock of `config`'s state directory, or the status of its refusal.
-    fn locked(&mut self, command: &str, config: &Config) -> Result<OwnerLock, u8> {
-        OwnerLock::acquire(&config.state).map_err(|error| {
+    /// On success, `locked` returns the owner lock for `config`'s state directory and the directory sweep
+    /// report. On refusal, `locked` returns the refusal status.
+    fn locked(
+        &mut self,
+        command: &str,
+        config: &Config,
+    ) -> Result<(OwnerLock, Vec<KeptStaging>), u8> {
+        let mut lock = OwnerLock::acquire(&config.state).map_err(|error| {
             let line = match error.kind() {
                 io::ErrorKind::WouldBlock => {
                     format!("{command}: refused: the state directory's lock is held")
@@ -177,7 +183,16 @@ impl Lab<'_> {
                 _ => format!("{command}: the state directory's lock: {error}"),
             };
             self.ended(FAILED, line)
-        })
+        })?;
+        let swept = lock.take_kept();
+        Ok((lock, swept))
+    }
+
+    fn swept(&mut self, command: &str, report: &[KeptStaging], state: &Path) {
+        for line in report {
+            let line = line.located(state, KEPT_ACT);
+            let _ = writeln!(self.err, "kestrike-owner: {command}: {line}");
+        }
     }
 
     fn init(&mut self, path: &Path) -> u8 {
@@ -202,14 +217,16 @@ impl Lab<'_> {
         let Some(az) = read.ok().filter(|az| is_az(az.trim())) else {
             return self.ended(FAILED, "init: the host's zone cannot be read");
         };
-        let lock = match self.locked("init", &config) {
-            Ok(lock) => lock,
+        let (lock, mut swept) = match self.locked("init", &config) {
+            Ok(locked) => locked,
             Err(status) => return status,
         };
         let host = (instance.as_str(), boot.as_str());
         // The lock is released ahead of the line, so a stream that blocks holds no owner out.
-        let ended = provision.write(&lock, host, az.trim());
+        let (ended, removed) = provision.write(&lock, host, az.trim());
         drop(lock);
+        swept.extend(removed);
+        self.swept("init", &swept, &config.state);
         match ended {
             Ok(files) => self.ended(DONE, format!("init: {files}")),
             Err(ended) => self.ended(FAILED, format!("init: {ended}")),
@@ -223,12 +240,13 @@ impl Lab<'_> {
             Ok(admitted) => admitted,
             Err(status) => return status,
         };
-        let mut lock = match self.locked("reset", &config) {
-            Ok(lock) => lock,
+        let (mut lock, swept) = match self.locked("reset", &config) {
+            Ok(locked) => locked,
             Err(status) => return status,
         };
         let ended = provision.reset(&mut lock);
         drop(lock);
+        self.swept("reset", &swept, &config.state);
         match ended {
             Ok(removed) => self.ended(DONE, format!("reset: {removed} entries removed")),
             Err(ended) => self.ended(FAILED, format!("reset: {ended}")),

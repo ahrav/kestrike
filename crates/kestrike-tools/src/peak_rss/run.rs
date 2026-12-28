@@ -14,12 +14,16 @@ use std::{
     process::{Child, Command, ExitStatus},
 };
 
-use crate::{paths, plants::files::strerror, process, temp_dir::make_temp_dir, text::Text};
+use crate::{
+    paths, plants::files::strerror, process, selector, temp_dir::make_temp_dir, text::Text,
+};
 
 use super::hold::{self, Held};
 
 pub(super) const OWN: &str = "PEAK_RSS_OWN";
 pub(super) const RUNNER: &str = "PEAK_RSS_RUNNER";
+pub(super) const OUTCOMES: &str = "PEAK_RSS_OUTCOMES";
+const LOG: &str = "log";
 
 struct Place {
     directory: PathBuf,
@@ -30,18 +34,20 @@ struct Place {
 impl Drop for Place {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(self.directory.join(LOG));
         let _ = fs::remove_dir(&self.directory);
     }
 }
 
-/// `scratch_parent` returns `/tmp` if `named` is absent or empty.
-pub(super) fn scratch_parent(named: Option<OsString>) -> io::Result<PathBuf> {
+pub(super) fn scratch_parent(named: Option<OsString>) -> Result<PathBuf, String> {
     let named = named.filter(|directory| !directory.is_empty());
-    fs::canonicalize(named.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from))
+    let named = named.unwrap_or_else(|| "/tmp".into());
+    fs::canonicalize(&named)
+        .map_err(|e| format!("{}: {}", Text::from_os(&named).repr(), strerror(&e)))
 }
 
 fn place() -> Result<Place, String> {
-    let base = scratch_parent(env::var_os("TMPDIR")).map_err(|e| strerror(&e).to_string())?;
+    let base = scratch_parent(env::var_os("TMPDIR"))?;
     let directory = make_temp_dir("peak-rss-own-", &base).map_err(|e| e.to_string())?;
     let path = directory.join("own");
     let made = fs::set_permissions(&directory, Permissions::from_mode(0o700))
@@ -98,19 +104,58 @@ fn left(place: &Place, tree: libc::c_long) -> Option<u64> {
     None
 }
 
+/// `logged` returns false for a `name` outside the form `<target>-<hash>`, whose hash is lowercase
+/// hexadecimal digits, and for a target that a `[[test]]` table of `manifest` gives `harness = false`.
+/// It returns true for every other name.
+pub(super) fn logged(name: &str, manifest: Option<&OsStr>) -> Result<bool, String> {
+    let hex = |hash: &str| hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let Some((target, _)) = name
+        .rsplit_once('-')
+        .filter(|(_, hash)| !hash.is_empty() && hex(hash))
+    else {
+        return Ok(false);
+    };
+    let Some(manifest) = manifest else {
+        return Ok(true);
+    };
+    let own = selector::harnesses_at(Path::new(manifest)).map_err(|e| e.to_string())?;
+    Ok(!selector::runs_custom_harness(&own, &Text::from(target)))
+}
+
+/// `publish` returns `AlreadyExists` if `directory` already contains `<name>.<process ID>.outcomes`.
+pub(super) fn publish(log: &Path, directory: &OsStr, name: &str) -> io::Result<()> {
+    let mut log = File::open(log)?;
+    let record = format!("{name}.{}.outcomes", std::process::id());
+    let record = Path::new(directory).join(record);
+    let mut created = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&record)?;
+    let copied = io::copy(&mut log, &mut created).and_then(|_| crate::fixtures::close(created));
+    if copied.is_err() {
+        let _ = fs::remove_file(&record);
+    }
+    copied
+}
+
 fn start(
     binary: &OsStr,
     args: &[OsString],
     held: Option<Held>,
     own: Option<&Path>,
+    log: Option<&Path>,
 ) -> io::Result<Child> {
     let mut command = Command::new(binary);
     crate::environ::give(command.env_clear(), &env::vars_os().collect::<Vec<_>>());
     // The record destination and hold request configure only the runner.
+    if let Some(log) = log {
+        command.arg("--logfile").arg(log);
+    }
     command
         .args(args)
         .env_remove("PEAK_RSS_RECORD")
-        .env_remove("PEAK_RSS_HOLD");
+        .env_remove("PEAK_RSS_HOLD")
+        .env_remove(OUTCOMES);
     match own {
         Some(path) => command
             .env(OWN, path)
@@ -313,7 +358,22 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
         );
     });
     let own = place.as_ref().ok().map(|place| place.path.as_path());
-    let started = start(binary, args, hold.as_ref().map(hold::Hold::held), own);
+    let outcomes = env::var_os(OUTCOMES).filter(|directory| !directory.is_empty());
+    let manifest = env::var_os("CARGO_MANIFEST_PATH");
+    let log = match (&outcomes, &place, str::from_utf8(name)) {
+        (Some(_), Ok(place), Ok(name)) if logged(name, manifest.as_deref())? => {
+            Some((place.directory.join(LOG), name))
+        }
+        _ => None,
+    };
+    let held = hold.as_ref().map(hold::Hold::held);
+    let started = start(
+        binary,
+        args,
+        held,
+        own,
+        log.as_ref().map(|(log, _)| log.as_path()),
+    );
     let refused = hold.is_some_and(hold::start_refused);
     let child = match started {
         Err(_) if refused => return Ok(1),
@@ -327,6 +387,16 @@ pub(super) fn run(binary: &OsStr, args: &[OsString]) -> Result<u8, String> {
     let ended = collected(leave_group(), || waited(pid))?;
     if refused {
         return Ok(1);
+    }
+    if let (Some(directory), Some((log, name))) = (&outcomes, &log)
+        && let Err(e) = publish(log, directory, name)
+    {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "peak-rss: no outcome record of {name} in {OUTCOMES}={}: {}",
+            Text::from_os(directory).repr(),
+            strerror(&e)
+        );
     }
     let own = place
         .ok()

@@ -266,7 +266,7 @@ fn a_receipt_that_records_the_earlier_tenure_after_the_successor_fails_with_the_
     let (fell, rows) = judged(&fallen);
     assert_eq!(
         fell,
-        failed_at(rows[1], FELL),
+        failed_at(rows[1], rule!(FELL)),
         "the fallen high-water fails at the second response's row"
     );
     let (accepted_below, rows) = judged(&below);
@@ -274,7 +274,7 @@ fn a_receipt_that_records_the_earlier_tenure_after_the_successor_fails_with_the_
         accepted_below,
         failed_at(
             rows[1],
-            "a client accepted a response tagged below its high-water"
+            rule!("a client accepted a response tagged below its high-water")
         ),
         "the acceptance below the high-water fails at the second response's row"
     );

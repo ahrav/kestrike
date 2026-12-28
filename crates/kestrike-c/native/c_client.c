@@ -24,8 +24,12 @@
  * pages, which the program computes from its words' pools by the library's
  * layout rule, the hugepage directory's page size is the words', so that the
  * counts read the pool the start takes from, and its `end` record was
- * published. Each of the two lines is written only where standard output
- * takes it inside two seconds. The counts are of the words' page size alone:
+ * published. Each of the two lines has two seconds: standard output has that
+ * long to show room for it, and a line whose write and flush returned later
+ * than that reads as one that did not go out, so a `READY` line that went out
+ * late is followed by no datagram and no service, and its start goes on to
+ * its stop. A write that does not return is not bounded: the program waits
+ * for it. The counts are of the words' page size alone:
  * a start with `--page 1G` gives no evidence of the 2 MiB
  * count. The verdict shows that at least the arena's backing pages came back
  * at the third count, and it does not attribute the rest of the shortfall,
@@ -40,7 +44,8 @@
  * record named a run ahead of them and no `end` record stood, the `end`
  * record behind them is that run's as its writer writes one, each pair once
  * and `ok=true` by the start's rule computed again over the record's facts,
- * and the host's free hugepages equal that record's first count. It tries the
+ * its first and second counts are that `ready` record's, and the host's free
+ * hugepages equal that first count. It tries the
  * lock every turn and ends at 1 once the `ready` record is no longer the one
  * it noted; a service that keeps itself alive keeps the lock, and the wait.
  *
@@ -1007,17 +1012,26 @@ static int notified(void)
 }
 
 /*
- * Writes the line `name` with `pairs` to standard output where the stream
- * takes it inside TOLD_MS: one wait for room ahead of the write, with the
- * stream's flags as they stand, so a reader that takes nothing holds no start
- * and no stop back. Returns whether the line went out.
+ * Writes the line `name` with `pairs` to standard output and returns whether
+ * the line went out inside TOLD_MS. One deadline, from a read of the
+ * monotonic clock where the call is entered, spans the wait for room, the
+ * write and the flush, which run with the stream's flags as they stand. A
+ * stream that shows no room in that time gets no line, and holds no start and
+ * no stop back. A LATE LINE IS NO DELIVERED LINE: one whose flush returned
+ * behind the deadline reads as one that did not go out, though the stream
+ * holds it, as where the stream filled from another writer behind the wait
+ * for room. A write or a flush that does not return is not bounded here: the
+ * call lasts until the stream takes the line or refuses it.
  */
 static int printed(const char *name, const char *pairs)
 {
 	struct pollfd room = { STDOUT_FILENO, POLLOUT, 0 };
+	struct timespec began;
 
+	clock_gettime(CLOCK_MONOTONIC, &began);
 	return poll(&room, 1, TOLD_MS) > 0 && (room.revents & POLLOUT) != 0 &&
-	       printf("%s %s\n", name, pairs) > 0 && fflush(stdout) == 0;
+	       printf("%s %s\n", name, pairs) > 0 && fflush(stdout) == 0 &&
+	       since(&began) <= TOLD_MS * 1000;
 }
 
 /* A step that could not run or ended otherwise than at 0: its reason. */
@@ -1160,10 +1174,14 @@ static int serve(struct start *start)
 	    (unlinkat(state, SOCKET, 0) != 0 && errno != ENOENT))
 		return failed("an earlier start's record could not be removed", "");
 	/*
-	 * The two signals a write can raise whose default action ends the
-	 * process are ignored, and the stop's two set a flag: the stop itself is
-	 * called in ordinary code, behind the step under way. Both are opened on
-	 * this thread, so a start launched with one blocked still takes its stop.
+	 * The three signals a write can raise are ignored, and the stop's two set
+	 * a flag: the stop itself is called in ordinary code, behind the step
+	 * under way. The default action of SIGPIPE and of SIGXFSZ ends the
+	 * process. That of SIGTTOU stops it, every thread with the port held and
+	 * the service manager not told ready: it answers a line written from the
+	 * background of a terminal that has `TOSTOP` set, as the `READY` line of
+	 * a `serve` started with `&` is. The stop's two are opened on this
+	 * thread, so a start launched with one blocked still takes its stop.
 	 */
 	asked.sa_handler = stop_asked;
 	asked.sa_flags = SA_RESTART;
@@ -1171,6 +1189,7 @@ static int serve(struct start *start)
 	sigaddset(&asked.sa_mask, SIGTERM);
 	sigaddset(&asked.sa_mask, SIGINT);
 	if (signal(SIGPIPE, SIG_IGN) == SIG_ERR || signal(SIGXFSZ, SIG_IGN) == SIG_ERR ||
+	    signal(SIGTTOU, SIG_IGN) == SIG_ERR ||
 	    sigaction(SIGTERM, &asked, NULL) != 0 || sigaction(SIGINT, &asked, NULL) != 0 ||
 	    pthread_sigmask(SIG_UNBLOCK, &asked.sa_mask, NULL) != 0)
 		return failed("the signals' actions could not be set", "");
@@ -1283,7 +1302,12 @@ static ssize_t record_read(int state, const char *name, char *text)
  * The words run whatever the state directory reads, as a child whose exit this
  * process reaps under the default action of SIGCHLD, and the step never calls
  * kestrike_start, so its child is no copy of a process that did. A stop that
- * found no run has no start to bind the `end` record to. A whole `end` record
+ * found no run has no start to bind the `end` record to. Beside the run it
+ * notes the `ready` record's first and second counts: a `serve` writes both
+ * records from the same two counts, so the noted start's `end` record holds
+ * each as the same text, `unread` among them, and one that names the run
+ * with another first or second count disagrees with the `ready` record of
+ * that run. A whole `end` record
  * is the writer's as well: the text `end_pairs` writes again from the facts
  * read, so each pair once, in its order and spelling, with the shortfall and
  * the verdict that the start's own rule gives again over those facts.
@@ -1291,7 +1315,7 @@ static ssize_t record_read(int state, const char *name, char *text)
 static int stop(const char *path, char **words)
 {
 	char ready[RECORD + 3], end[RECORD + 3], again[RECORD + 3], run[RECORD], theirs[RECORD];
-	char pair[4][COUNT], counts[3][COUNT], count[COUNT];
+	char pair[4][COUNT], noted[2][COUNT], counts[3][COUNT], count[COUNT];
 	uint64_t kilobytes = 0, backing = 0;
 	int64_t first;
 	struct stat entry;
@@ -1306,10 +1330,10 @@ static int stop(const char *path, char **words)
 	whole = length > 0 &&
 		sscanf(ready, " format=c1 word=serve run=%[^\n] first=%47[^\n] second=%47[^\n]"
 			      " start_us=%47[^\n]",
-		       run, pair[0], pair[1], pair[2]) == 4 &&
+		       run, noted[0], noted[1], pair[2]) == 4 &&
 		snprintf(again, sizeof again,
 			 "\nformat=c1\nword=serve\nrun=%s\nfirst=%s\nsecond=%s\nstart_us=%s\n", run,
-			 pair[0], pair[1], pair[2]) > 0 &&
+			 noted[0], noted[1], pair[2]) > 0 &&
 		strcmp(again, ready) == 0;
 	(void)signal(SIGCHLD, SIG_DFL);
 	if (posix_spawnp(&child, words[0], NULL, NULL, words, environ) != 0)
@@ -1354,6 +1378,8 @@ static int stop(const char *path, char **words)
 		return failed("the state directory holds no whole end record", "");
 	if (strcmp(theirs, run) != 0)
 		return failed("the end record is another start's than the one that was up", "");
+	if (strcmp(counts[0], noted[0]) != 0 || strcmp(counts[1], noted[1]) != 0)
+		return failed("the ready and end records of the run disagree on their counts", "");
 	if (!ok)
 		return failed("the end record reads no stop that freed", "");
 	first = count_of(counts[0], &kilobytes);

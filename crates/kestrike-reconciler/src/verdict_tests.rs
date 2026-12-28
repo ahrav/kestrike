@@ -100,8 +100,8 @@ fn head(volumes: &str, listed: Option<usize>) -> String {
 }
 
 /// The rows arrive out of ID order and one volume arrives twice in one form, its attachments in another order,
-/// with a stated layout, the configured replacement's, and a capacity the other volumes do not have. A further
-/// volume states another layout than the configured one. The read is complete, each volume prints once, in the
+/// with a stated layout and a capacity the other volumes do not have. A further
+/// volume states another layout. The read is complete, each volume prints once, in the
 /// order of `VolumeId` (the shorter ID first, then IDs of one length by their bytes), and the one call names the
 /// configured zone, zone 1.
 #[test]
@@ -109,7 +109,12 @@ fn a_complete_read_prints_the_first_line_and_a_line_for_each_listed_volume_and_e
     let scratch = Scratch::new("verdict-complete");
     let service = load(&scratch.config(|_| {})).unwrap();
     assert_eq!(service.bounds.config().zone, Zone(1));
-    let layout = service.bounds.config().replacement;
+    let layout = Layout {
+        units: 64,
+        slots: 3,
+        slot_units: 3,
+        entries: 64,
+    };
     let attached = |order: [&str; 2]| ListedVolume {
         attachments: order.map(str::to_owned).to_vec(),
         units: 128,
@@ -316,7 +321,12 @@ fn a_volume_named_in_two_forms_reads_incomplete() {
             ..first()
         },
         ListedVolume {
-            layout: Some(service.bounds.config().replacement),
+            layout: Some(Layout {
+                units: 64,
+                slots: 3,
+                slot_units: 3,
+                entries: 64,
+            }),
             ..first()
         },
     ];
@@ -743,11 +753,31 @@ const DISPATCH: &str = r#"    let (config, load, serve): (_, Load, fn(&Service) 
         Command::Check {
             config,
             candidate,
-            prior,
-        } => return ExitCode::from(check(&config, &candidate, prior.as_deref())),
+            words,
+        } => return ExitCode::from(check(&config, &candidate, &words)),
+        Command::Install {
+            config,
+            candidate,
+            sha256,
+            lock,
+            directory,
+            words,
+        } => {
+            let order = Order {
+                config: &config,
+                candidate: &candidate,
+                sha256: &sha256,
+                lock: &lock,
+                directory: &directory,
+                words: &words,
+            };
+            return ExitCode::from(install(&order));
+        }
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),
+        Command::Marks { file } => return ExitCode::from(marks(&file)),
+        Command::Help => return ExitCode::from(help()),
     };
     let service = match load(&config) {
         Ok(service) => service,

@@ -1,8 +1,4 @@
-//! Every tagging and verifying path of one `KeyRing` against an HMAC-SHA256 computed here from `sha2::Sha256`:
-//! the leftmost 16 bytes of the HMAC over the domain block, the 176 header bytes and the covered
-//! body. The covered bodies are the ones whose inner hash ends on a fixed or assembled padding block: an
-//! empty body, a body of one 16-byte slice (a GET DATA frame's digest from `KeyRing::mac_input`, and a
-//! 16-byte PUT DATA body) and the same 16 bytes split over two slices; an 80-byte body stands beside them.
+//! These tests check every `KeyRing` tagging and verification path against the leftmost 16 bytes of an HMAC-SHA256 computed with `sha2::Sha256` over the bytes `net::tag_reference` assembles. The covered bodies are an empty body, a 16-byte GET DATA digest, a 16-byte PUT DATA body as one slice and as two slices, and an 80-byte body.
 //!
 //! `KeyRing::tag` hashes one input alone, `tag_pair` and the groups of four, three and two of `tags` take the
 //! group path, `tags` hashes an input alone only when it is the one input left to hash, which below the vector
@@ -143,18 +139,18 @@ fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
         .into()
 }
 
-/// The tag the frame of `input` must carry: the leftmost 16 bytes of the HMAC under `KEY` of the domain
-/// block (the endpoint big-endian, the direction byte, eleven zero bytes), the header bytes and the body.
+/// `KeyRing` must emit this tag for `input` and accept the corresponding frame sealed with this tag.
 fn reference(input: &MacInput<'_>) -> [u8; 16] {
-    let mut bytes = input.endpoint.to_be_bytes().to_vec();
-    bytes.push(match input.direction {
+    let direction = match input.direction {
         Direction::ClientToOwner => 1,
         Direction::OwnerToClient => 2,
-    });
-    bytes.extend_from_slice(&[0; 11]);
-    bytes.extend_from_slice(input.header);
-    bytes.extend_from_slice(input.body[0]);
-    bytes.extend_from_slice(input.body[1]);
+    };
+    let bytes = super::tag_reference::mac_input(
+        input.endpoint,
+        direction,
+        input.header,
+        &input.body.concat(),
+    );
     let mut tag = [0; 16];
     tag.copy_from_slice(&hmac(&KEY, &bytes)[..16]);
     tag
@@ -166,6 +162,8 @@ struct Material {
     data: [u8; HEADER_LEN],
     put_16: [u8; HEADER_LEN],
     put_80: [u8; HEADER_LEN],
+    hashed_16: [u8; HEADER_LEN],
+    hashed_80: [u8; HEADER_LEN],
     payload: [u8; 20],
     body_16: [u8; 16],
     body_80: [u8; 80],
@@ -176,11 +174,21 @@ impl Material {
         let payload = [7u8; 20];
         let body_16: [u8; 16] = std::array::from_fn(|at| 0xA0 + at as u8);
         let body_80: [u8; 80] = std::array::from_fn(|at| (at * 5 + 80) as u8);
+        let (put_16, put_80) = (
+            encoded(&put_data(16, 3), &body_16),
+            encoded(&put_data(80, 4), &body_80),
+        );
+        let hashed = |mut header: [u8; HEADER_LEN]| {
+            header[10] = Kind::Ready as u8;
+            header
+        };
         Self {
             get: encoded(&get(1), &[]),
             data: encoded(&data(2), &payload),
-            put_16: encoded(&put_data(16, 3), &body_16),
-            put_80: encoded(&put_data(80, 4), &body_80),
+            put_16,
+            put_80,
+            hashed_16: hashed(put_16),
+            hashed_80: hashed(put_80),
             payload,
             body_16,
             body_80,
@@ -190,12 +198,15 @@ impl Material {
     /// The inputs [`SHAPES`] names. The DATA input is `ring`'s `mac_input` of the DATA frame, whose body
     /// digest it writes to `digest`.
     fn inputs<'s>(&'s self, ring: &KeyRing, digest: &'s mut [u8; 16]) -> [MacInput<'s>; 5] {
-        let put = |header: &'s [u8; HEADER_LEN], body: [&'s [u8]; 2]| {
-            mac_input_for(header, body, ENDPOINT, Direction::ClientToOwner)
-                .expect("premise: a frame other than DATA has a MAC input")
+        let hashed = |header: &'s [u8; HEADER_LEN], body: [&'s [u8]; 2]| MacInput {
+            endpoint: ENDPOINT,
+            direction: Direction::ClientToOwner,
+            header: header.first_chunk().expect("176 of 192 bytes"),
+            body,
         };
         let inputs = [
-            put(&self.get, [&[], &[]]),
+            mac_input_for(&self.get, [&[], &[]], ENDPOINT, Direction::ClientToOwner)
+                .expect("premise: a GET has a MAC input"),
             ring.mac_input(
                 PEER,
                 &self.data,
@@ -204,9 +215,9 @@ impl Material {
                 digest,
             )
             .expect("premise: an owner's DATA frame has a MAC input"),
-            put(&self.put_16, [&self.body_16, &[]]),
-            put(&self.put_16, [&self.body_16[..7], &self.body_16[7..]]),
-            put(&self.put_80, [&self.body_80, &[]]),
+            hashed(&self.hashed_16, [&self.body_16, &[]]),
+            hashed(&self.hashed_16, [&self.body_16[..7], &self.body_16[7..]]),
+            hashed(&self.hashed_80, [&self.body_80, &[]]),
         ];
         assert_eq!(
             inputs.map(|input| (input.body[0].len(), input.body[1].len())),
@@ -392,10 +403,25 @@ fn a_frame_that_carries_the_hmac_authenticates_on_every_verifying_path() {
             )
             .expect("premise: an owner's DATA frame has a MAC input"),
     );
+    let digested = |header: &[u8; HEADER_LEN], body: &[u8]| {
+        let mut digest = [0; 16];
+        let input = ring
+            .mac_input(PEER, header, [body, &[]], (ENDPOINT, to_owner), &mut digest)
+            .expect("premise: a client's PUT DATA frame has a MAC input");
+        reference(&input)
+    };
     let bytes = [
         sealed(material.get, &[], hmacs[0]),
-        sealed(material.put_16, &material.body_16, hmacs[2]),
-        sealed(material.put_80, &material.body_80, hmacs[4]),
+        sealed(
+            material.put_16,
+            &material.body_16,
+            digested(&material.put_16, &material.body_16),
+        ),
+        sealed(
+            material.put_80,
+            &material.body_80,
+            digested(&material.put_80, &material.body_80),
+        ),
         sealed(material.data, &material.payload, hmacs[1]),
         sealed(later_data, &material.body_80[..20], later_hmac),
     ];

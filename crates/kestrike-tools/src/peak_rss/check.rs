@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
+use std::ops::RangeInclusive;
 use std::os::{
     fd::AsFd,
     unix::{ffi::OsStrExt, fs::OpenOptionsExt},
@@ -25,20 +26,38 @@ pub(super) fn kib(digits: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+fn numbered(end: &str, kind: &str, numbers: RangeInclusive<i32>) -> bool {
+    end.strip_prefix(kind).is_some_and(|digits| {
+        digits
+            .parse()
+            .is_ok_and(|number: i32| numbers.contains(&number) && number.to_string() == digits)
+    })
+}
+
+fn exited(end: &str) -> bool {
+    numbered(end, "exit ", 0..=255)
+}
+
+fn ended(end: &str) -> bool {
+    exited(end) || numbered(end, "signal ", 1..=libc::SIGRTMAX())
+}
+
 fn fields(line: &str) -> Option<(u64, &str, &str)> {
     let (binary, rest) = line.split_once('\t')?;
     let (end, digits) = rest.split_once('\t')?;
-    Some((kib(digits)?, binary, end))
+    let peak = kib(digits)?;
+    ended(end).then_some((peak, binary, end))
 }
 
 fn both(line: &str) -> Option<(u64, Option<u64>, &str, &str)> {
     let (binary, rest) = line.split_once('\t')?;
     let (end, peaks) = rest.split_once('\t')?;
     let Some((tree, own)) = peaks.split_once('\t') else {
-        return Some((kib(peaks)?, None, binary, end));
+        let tree = kib(peaks)?;
+        return ended(end).then_some((tree, None, binary, end));
     };
     let (tree, own) = (kib(tree)?, kib(own)?);
-    (own <= tree && !end.starts_with("signal ")).then_some((tree, Some(own), binary, end))
+    (own <= tree && exited(end)).then_some((tree, Some(own), binary, end))
 }
 
 fn resident(kib: u64, bound: &Integer) -> (bool, Text) {
@@ -49,8 +68,8 @@ fn resident(kib: u64, bound: &Integer) -> (bool, Text) {
 }
 
 const ONE_PEAK: &str = " is not a file name, an end and a peak in KiB parted by tabs: ";
-const TWO_PEAKS: &str = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is no \
-                         signal's, ahead of an own peak at most as large, parted by tabs: ";
+const TWO_PEAKS: &str = " is not a file name, an end and a tree's peak in KiB, alone or, where the end is exit N, \
+                         ahead of an own peak at most as large, parted by tabs: ";
 
 fn matching<'a, R>(
     data: &'a [u8],
@@ -223,19 +242,34 @@ pub fn own_verdict(
 }
 
 pub fn unrun(data: &[u8], record: &OsStr, name: &OsStr, ran: &[&str]) -> Option<Text> {
-    let mut rows = Vec::new();
+    let (mut rows, mut failed) = (Vec::new(), None);
     let scanned = matching(
         data,
         record,
         name,
         (both, TWO_PEAKS),
         |row| row.2,
-        |row| rows.push(row.2),
+        |row| {
+            rows.push(row.2);
+            if row.3 != "exit 0" {
+                failed.get_or_insert((row.2, row.3));
+            }
+        },
     );
     let pattern = match scanned {
         Ok(pattern) => pattern,
         Err((_, refusal)) => return Some(refusal),
     };
+    if let Some((binary, end)) = failed {
+        return Some(text!(
+            record,
+            " holds a row of ",
+            binary,
+            " (",
+            end,
+            "), which did not exit 0"
+        ));
+    }
     if let Some(row) = rows.iter().find(|row| !ran.contains(row)) {
         return Some(text!(
             record,

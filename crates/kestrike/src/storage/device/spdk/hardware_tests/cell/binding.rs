@@ -20,6 +20,7 @@ use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::measure::{Ahead, Left, MODEL, NO_END, NODE_POLL, PAIR, Unlocated, marked};
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
+use super::state;
 use super::tools::sha256_of;
 use crate::bind::{
     self, BindError, BindRequest, Controller, DeviceKind, DeviceRequest, IdentityError, Mappings,
@@ -35,11 +36,20 @@ use crate::storage::{AttachFacts, Crc32c, PersistenceProfile, ReservationLimits,
 mod kinds;
 pub(crate) use kinds::kinds_subcommand;
 
+pub(crate) mod proof;
+pub(crate) use proof::quiet;
+#[cfg(test)]
+mod quiet_tests;
+
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
 pub(crate) const HANDOFF: &str = "cell-release";
 const HANDOFF_ENTRIES: [&CStr; 3] = [c"mappings", c"mappings.tmp", c"bind.lock"];
+/// `discarded` renames the mappings file to `DISCARD` in the state directory.
+pub(crate) const DISCARD: &str = "cell-discard";
+/// Commands holding the owner lock report `DISCARD_HELD` when they leave an entry at `DISCARD`.
+const DISCARD_HELD: &str = "cell-discard holds an entry: with no command of the cell running, move it to a free name outside the state directory, leave the mappings file where one stands, and run the command again";
 /// The refusal's words for a record whose stored boot ID `boot_id` rejects. A record of another boot stores a well-formed ID.
 const UNFORMED_BOOT: &str = "a stored boot ID that is empty or malformed";
 /// The refusal's words for a record whose stored instance ID `instance_id` rejects.
@@ -111,8 +121,33 @@ pub(crate) fn boot_id(text: &str) -> bool {
 }
 
 impl OwnerLock {
+    /// While holding the lock on `state`, `acquire` attempts to restore `DISCARD` to the mappings name if `DISCARD` decodes as a mappings record. If both names are occupied, `acquire` preserves both entries.
+    ///
+    /// # Errors
+    ///
+    /// `acquire` returns the lock's error. For a restore error other than `NotFound` or `AlreadyExists`, it drops the lock and returns that error.
     pub(crate) fn acquire(state: &Path) -> io::Result<Self> {
-        bind::OwnerLock::acquire(state).map(Self)
+        let lock = bind::OwnerLock::acquire(state).map(Self)?;
+        let dir = held_state(&lock);
+        let (named, moved) = (bind::mappings_path(&dir), dir.join(DISCARD));
+        let Ok((held, Ok(_))) = parked(&moved) else {
+            return Ok(lock);
+        };
+        #[cfg(test)]
+        handing(Handing::Read);
+        match back(&held, &moved, &named) {
+            Back::Returned | Back::Taken => Ok(lock),
+            Back::Unmoved(error) if error.kind() == io::ErrorKind::NotFound => Ok(lock),
+            Back::Unmoved(error) | Back::Unconfirmed(error) => Err(error),
+            Back::Foreign => {
+                let foreign = format!("another entry took {DISCARD} behind its read");
+                Err(io::Error::other(foreign))
+            }
+            Back::Replaced => {
+                let replaced = "another entry took the mappings name behind the return from";
+                Err(io::Error::other(format!("{replaced} {DISCARD}")))
+            }
+        }
     }
 }
 
@@ -231,6 +266,15 @@ pub(crate) fn cold_authority(
     authority.laid_out(layout)
 }
 
+pub(crate) fn generation_wait(authority: &crate::storage::ServingAuthority) -> std::time::Duration {
+    std::time::Duration::from_micros(authority.generation_wait_us())
+}
+
+#[cfg(test)]
+pub(crate) fn warm_sourced(authority: &crate::storage::ServingAuthority) -> bool {
+    authority.warm().is_some()
+}
+
 /// One try at the capture mutex for a membership change, with a poisoned mutex settled.
 pub(crate) fn membership(
     storage: &Storage<TestPlatform>,
@@ -246,6 +290,22 @@ pub(crate) fn joined(volume: &mut crate::storage::VolumeConfig, join: u32) -> Re
 pub(crate) fn joins(join: u32) -> bool {
     let _ = join;
     true
+}
+
+#[cfg(test)]
+pub(crate) fn watermarks(
+    low_units: u64,
+    min_free_slots: usize,
+    retired_units: u64,
+) -> crate::storage::VolumeWatermarks {
+    crate::storage::VolumeWatermarks {
+        low_units,
+        min_free_slots,
+        retired_units,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
+    }
 }
 
 pub(crate) fn checkpoint_run<P: crate::storage::Platform, D: crate::storage::Disk>(
@@ -431,7 +491,8 @@ pub(crate) fn held(
     let mappings = match lock.0.mappings() {
         Ok(mappings) => mappings,
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(None);
+            let parked = |refused| format!("the mappings file: no file, and {refused}");
+            return discard_vacant(lock).map(|()| None).map_err(parked);
         }
         Err(error) => return Err(format!("the mappings file: {error:?}")),
     };
@@ -477,6 +538,12 @@ pub(crate) enum Handing {
     Created,
     /// `handed` reaches `Held` before writing the mappings file.
     Held,
+    /// `discarded` reaches `Moved` after renaming the mappings file to `DISCARD` and before reading the renamed file.
+    Moved,
+    /// `discarded` reaches `Read` after reading the entry at `DISCARD` and before the next rename or unlink.
+    Read,
+    /// `back` reaches `Returned` after renaming `DISCARD` to the mappings name and before reading the entry at that name.
+    Returned,
 }
 
 #[cfg(test)]
@@ -625,14 +692,154 @@ pub(crate) fn handoff_cleared_with(
     }
 }
 
-/// `discarded` removes the mappings file of the state directory `lock` holds when it still reads as `record`. A file that reads as another record, or that is unread, stays in place and is refused by that state.
+/// `discarded` moves the mappings file of the state directory `lock` holds to `DISCARD` and reads the entry at `DISCARD` through one descriptor. It calls `record_discarded` only when the mappings read from `DISCARD` equal `record` and `DISCARD` still names the file read. If the name check finds a different entry or fails, `discarded` returns an error immediately. If the entry reads as another record or is unread, or `record_discarded` fails, `discarded` attempts to restore the mappings name through `back`.
+///
+/// # Errors
+///
+/// If the first `state::aside` call returns `AlreadyExists`, `discarded` reports that `DISCARD` holds an entry. For every other error from that call, `discarded` reports the mappings file as unread and includes the `MappingsError::Io` diagnostic.
 fn discarded(lock: &OwnerLock, record: &Mappings) -> Result<(), String> {
-    match lock.0.mappings() {
-        Ok(standing) if standing == *record => {}
-        Ok(_) => return Err("the mappings file: mappings-replaced".to_owned()),
-        Err(error) => return Err(format!("the mappings file: unread, {error:?}")),
+    let dir = held_state(lock);
+    let (named, moved) = (bind::mappings_path(&dir), dir.join(DISCARD));
+    match state::aside(&named, &moved) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(format!("the mappings file: {DISCARD_HELD}"));
+        }
+        Err(error) => {
+            let unread = MappingsError::Io(error);
+            return Err(format!("the mappings file: unread, {unread:?}"));
+        }
     }
-    record_discarded(lock).map_err(|error| format!("the mappings file: {:?}", error.kind()))
+    #[cfg(test)]
+    handing(Handing::Moved);
+    let read = parked(&moved);
+    #[cfg(test)]
+    handing(Handing::Read);
+    let kind = |error: &io::Error| format!("{:?}", error.kind());
+    let (held, refused) = match read {
+        Ok((held, Ok(standing))) if standing == *record => match names(&moved, &held) {
+            Ok(true) => match record_discarded(lock) {
+                Ok(()) => return Ok(()),
+                Err(error) => (held, format!("the mappings file: {}", kind(&error))),
+            },
+            Ok(false) => {
+                let other = "holds another entry than the record read";
+                return Err(format!("the mappings file: {DISCARD} {other}"));
+            }
+            Err(error) => {
+                let unread = "is unread behind the record's read";
+                let unread = format!("{DISCARD} {unread}: {}", kind(&error));
+                return Err(format!("the mappings file: {unread}"));
+            }
+        },
+        Ok((held, Ok(_))) => (held, "the mappings file: mappings-replaced".to_owned()),
+        Ok((held, Err(error))) => (held, format!("the mappings file: unread, {error:?}")),
+        Err(error) => {
+            let unread = MappingsError::Io(error);
+            let untried = format!("no return from {DISCARD} was tried");
+            return Err(format!("the mappings file: unread, {unread:?}; {untried}"));
+        }
+    };
+    let left = match back(&held, &moved, &named) {
+        Back::Returned => return Err(refused),
+        Back::Unmoved(error) if error.kind() == io::ErrorKind::NotFound => return Err(refused),
+        Back::Taken => {
+            format!("the mappings name holds a later entry, and the entry read stays at {DISCARD}")
+        }
+        Back::Unmoved(error) => {
+            let failed = "to the mappings name failed";
+            format!("the return from {DISCARD} {failed}: {}", kind(&error))
+        }
+        Back::Foreign => {
+            format!("another entry took {DISCARD} behind the read and stands there")
+        }
+        Back::Replaced => {
+            let replaced = "another entry took the mappings name behind the return from";
+            format!("{replaced} {DISCARD} and stands there")
+        }
+        Back::Unconfirmed(error) => {
+            let unconfirmed = "the return to the mappings name is unconfirmed";
+            format!("{unconfirmed}: {}", kind(&error))
+        }
+    };
+    Err(format!("{refused}; {left}"))
+}
+
+fn parked(moved: &Path) -> io::Result<(File, Result<Mappings, MappingsError>)> {
+    use std::io::Read;
+    let flags = libc::O_PATH | libc::O_NOFOLLOW;
+    let held = (OpenOptions::new().read(true))
+        .custom_flags(flags)
+        .open(moved)?;
+    let invalid = || MappingsError::Io(io::ErrorKind::InvalidData.into());
+    let meta = held.metadata()?;
+    if !meta.is_file() || meta.len() > FORMAT_3_BYTES {
+        return Ok((held, Err(invalid())));
+    }
+    let mut text = String::new();
+    let opened = (OpenOptions::new().read(true))
+        .custom_flags(libc::O_NONBLOCK)
+        .open(descriptor_path(&held));
+    let read = opened.and_then(|file| file.take(FORMAT_3_BYTES + 1).read_to_string(&mut text));
+    let record = match read {
+        Ok(read) if read as u64 <= FORMAT_3_BYTES => native(&text),
+        Ok(_) => Err(invalid()),
+        Err(error) => Err(MappingsError::Io(error)),
+    };
+    Ok((held, record))
+}
+
+fn names(path: &Path, held: &File) -> io::Result<bool> {
+    let (named, own) = (fs::symlink_metadata(path)?, held.metadata()?);
+    Ok((named.dev(), named.ino()) == (own.dev(), own.ino()))
+}
+
+enum Back {
+    /// `named` holds the entry and its directory is synced.
+    Returned,
+    /// An existing entry at `named` blocked the rename.
+    Taken,
+    /// The read of the entry at `moved`, or the rename to `named`, failed with this error.
+    Unmoved(io::Error),
+    /// `back` left the entry at `moved` in place because it referred to a different file than `held`.
+    Foreign,
+    /// After the rename, `named` referred to a different file than `held`, and `back` left that file at `named`.
+    Replaced,
+    /// After the rename, the read of the entry at `named` or the directory's sync failed with this error.
+    Unconfirmed(io::Error),
+}
+
+/// `back` renames `moved` to `named` when `moved` and `held` refer to the same file. `Back::Returned` means `back` verified that `named` referred to that file after the rename and synced the parent directory of `named`.
+fn back(held: &File, moved: &Path, named: &Path) -> Back {
+    match names(moved, held) {
+        Ok(true) => {}
+        Ok(false) => return Back::Foreign,
+        Err(error) => return Back::Unmoved(error),
+    }
+    match state::aside(moved, named) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Back::Taken,
+        Err(error) => return Back::Unmoved(error),
+    }
+    #[cfg(test)]
+    handing(Handing::Returned);
+    match names(named, held) {
+        Ok(true) => {}
+        Ok(false) => return Back::Replaced,
+        Err(error) => return Back::Unconfirmed(error),
+    }
+    match Mappings::sync_directory_of(named) {
+        Ok(()) => Back::Returned,
+        Err(error) => Back::Unconfirmed(error),
+    }
+}
+
+pub(crate) fn discard_vacant(lock: &OwnerLock) -> Result<(), String> {
+    match fs::symlink_metadata(held_state(lock).join(DISCARD)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(_) => Err(DISCARD_HELD.to_owned()),
+        Err(error) => Err(format!("{DISCARD} is unread: {:?}", error.kind())),
+    }
 }
 
 fn handoff_held(lock: &OwnerLock) -> io::Result<Handoff> {
@@ -692,11 +899,14 @@ pub(crate) fn stale_step(requested_on_kernel: bool, same_volume: bool) -> Bindin
     }
 }
 
-pub(crate) fn cleared(step: Binding, lock: &OwnerLock) -> Result<(), String> {
-    match step {
-        Binding::RemoveThenBind => {
-            record_discarded(lock).map_err(|error| format!("mappings: {:?}", error.kind()))
-        }
+pub(crate) fn cleared(
+    step: Binding,
+    lock: &OwnerLock,
+    stale: Option<&Recorded>,
+) -> Result<(), String> {
+    match (step, stale) {
+        (Binding::RemoveThenBind, Some(stale)) => discarded(lock, stale.whole()),
+        (Binding::RemoveThenBind, None) => Err("the mappings file: no record was read".to_owned()),
         _ => Ok(()),
     }
 }
@@ -782,19 +992,36 @@ fn format_3_serial(text: &str) -> Result<String, String> {
 
 fn mappings_serial(
     state: &Path,
-    admit: impl FnOnce(&Mappings) -> Result<String, String>,
+    admit: impl Fn(&Mappings) -> Result<String, String>,
 ) -> Result<Option<String>, String> {
-    let path = bind::mappings_path(state);
-    match Mappings::read_regular(&path) {
+    unlocked(state, |path| match Mappings::read_regular(path) {
         Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(MappingsError::Version) => {
-            let bytes = Mappings::read_bytes(&path, FORMAT_3_BYTES, |_| true)
+            let bytes = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true)
                 .map_err(|error| format!("the mappings record: {:?}", error.kind()))?;
             let text = String::from_utf8(bytes).map_err(|_| "the mappings record: UTF-8")?;
             format_3_serial(&text).map(Some)
         }
         Err(error) => Err(format!("the mappings record: {error:?}")),
         Ok(mappings) => admit(&mappings).map(Some),
+    })
+}
+
+pub(crate) fn unlocked<T>(
+    state: &Path,
+    read: impl Fn(&Path) -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
+    let (named, moved) = (bind::mappings_path(state), state.join(DISCARD));
+    if let Some(found) = read(&named)? {
+        return Ok(Some(found));
+    }
+    let vacant = matches!(fs::symlink_metadata(&named), Err(error) if error.kind() == io::ErrorKind::NotFound);
+    if !vacant || matches!(read_whole(&moved), Ok(None)) {
+        return Ok(None);
+    }
+    match read(&moved)? {
+        Some(found) => Ok(Some(found)),
+        None => read(&named),
     }
 }
 
@@ -842,6 +1069,24 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
+pub(crate) fn attached_volume(state: &Path) -> Result<Option<String>, String> {
+    let volume = Cell::new(None);
+    let read = mappings_serial(state, |mappings| {
+        let serial = exercised(mappings)?;
+        let nvme = volume_alone(mappings)?;
+        let reach = bind::identity_reach(nvme.kind, nvme.pci);
+        let attached = reach == crate::failover::records::Reach::Attached;
+        volume.set(attached.then(|| nvme.volume.clone()));
+        Ok(serial)
+    })?;
+    read.ok_or("the mappings record: none stands")?;
+    Ok(volume.into_inner())
+}
+
+fn native(text: &str) -> Result<Mappings, MappingsError> {
+    Mappings::decoded(text.as_bytes().to_vec()).map(|(record, _)| record)
+}
+
 fn parsed(text: &str) -> Result<Mappings, MappingsError> {
     Mappings::parsed(text)
 }
@@ -849,6 +1094,10 @@ fn parsed(text: &str) -> Result<Mappings, MappingsError> {
 const EBS_PCI: &str = "1d0f:8061";
 const NO_VOLUME_ID: &str = "no-volume-id";
 
+/// A format 3 record states no kind, serial or PCI pair for its volume, and the format 4 reader requires all three.
+/// `format_4_of` supplies the kind `ebs`, `EBS_PCI` and the serial of the volume ID, so that reader decides whether
+/// a format 3 record reads whole. A volume line of another form takes the serial `NO_VOLUME_ID`, which `standing`
+/// refuses.
 fn format_4_of(text: &str) -> Option<String> {
     let format = text.lines().find(|line| *line == "format=3")?;
     let version = format.as_ptr().addr() - text.as_ptr().addr() + "format=".len();
@@ -883,8 +1132,12 @@ fn read_whole(path: &Path) -> Result<Option<Mappings>, String> {
     }
 }
 
+/// `stop_serial` returns the serial of the mappings record of `state` that reads whole, under any stored boot ID and
+/// instance ID. Where that record holds anything but one `ebs` volume bound from the driver `nvme`, `stop_serial`
+/// returns a refusal. Where no mappings file stands it reads the record at `DISCARD`, and where no record reads
+/// whole it returns `Ok(None)`.
 pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
-    let Some(mappings) = read_whole(&bind::mappings_path(state))? else {
+    let Some(mappings) = unlocked(state, read_whole)? else {
         return Ok(None);
     };
     let (recorded, _) = standing(&mappings, Ok(()))?;
@@ -905,6 +1158,10 @@ pub(crate) fn staging_refused(error: &io::Error) -> bool {
     bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Staging)
 }
 
+pub(crate) fn staged_record(name: &[u8]) -> Option<&[u8]> {
+    bind::staged_record(name)
+}
+
 pub(crate) fn install_refused(error: &io::Error) -> bool {
     bind::Unconfirmed::of(error) == Some(bind::Unconfirmed::Installed)
 }
@@ -917,7 +1174,13 @@ pub(crate) fn records_refused(panic: &(dyn std::any::Any + Send)) -> bool {
     panic.is::<crate::soak::RecordsRefused>()
 }
 
-pub(crate) fn unstaged(_target: &Path) {}
+/// `written` writes `bytes` to `path` through the record writer and returns the written file beside the writer's
+/// answer behind its rename, so the file is handed back also where that answer is an error. An outer error
+/// precedes a completed rename and hands no file back.
+pub(crate) fn written(path: &Path, bytes: &[u8]) -> io::Result<(File, io::Result<()>)> {
+    let mut told = |line: String| super::said::said(format_args!("{line}"));
+    Mappings::write_kept_answered(path, bytes, &mut told)
+}
 
 pub(crate) fn held_state(lock: &OwnerLock) -> PathBuf {
     lock.0.directory().anchored()
@@ -942,7 +1205,7 @@ pub(crate) fn removed(dir: &Path, name: &str) -> io::Result<()> {
 }
 
 fn record_discarded(lock: &OwnerLock) -> io::Result<()> {
-    Mappings::discard_in(lock.0.directory(), bind::MAPPINGS_NAME.as_ref())
+    Mappings::discard_in(lock.0.directory(), DISCARD.as_ref())
 }
 
 pub(crate) fn state_admitted(lock: &OwnerLock) -> Result<(), String> {
@@ -1252,6 +1515,8 @@ impl<'r, K: Kernel> Restoring<'r, K> {
 
     fn shown(&self) -> Result<(), String> {
         let linked = || self.host.on_kernel(self.record.bdf());
+        // The window opens ahead of the first read, so that read's time counts against the caller's time.
+        self.window();
         let read = shown_by(
             &self.kernel,
             self.bound.get(),
@@ -1289,6 +1554,14 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
 
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> io::Result<Box<dyn Started + 'k>> {
         self.kernel.start(program, args)
+    }
+
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        self.kernel.start_settled_listing(program, args)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
@@ -1431,6 +1704,8 @@ impl Binder {
             let why = "release: the admitted serial resolves at another address or namespace";
             return Err(why.to_owned());
         }
+        discard_vacant(&lock)
+            .map_err(|refused| format!("release: the mappings file: {refused}"))?;
         let handoff = handed(&lock, &record)
             .map_err(|refused| format!("release: the handoff directory: {refused}"))?;
         let dir = handoff.anchored();
@@ -1484,6 +1759,10 @@ impl Recorded {
 
     pub(crate) fn capacity(&self) -> u64 {
         self.0.capacity
+    }
+
+    fn whole(&self) -> &Mappings {
+        &self.1
     }
 }
 
@@ -1552,6 +1831,12 @@ impl Host {
         fs::create_dir_all(proc.join("self")).unwrap();
         fs::write(identity.join("board_asset_tag"), instance).unwrap();
         fs::write(random.join("boot_id"), boot).unwrap();
+        let size = sys.join("kernel/mm/hugepages/hugepages-2048kB");
+        fs::create_dir_all(&size).unwrap();
+        fs::create_dir_all(proc.join("sys/vm")).unwrap();
+        fs::write(proc.join("sys/vm/nr_overcommit_hugepages"), "0\n").unwrap();
+        fs::write(size.join("nr_overcommit_hugepages"), "0\n").unwrap();
+        fs::write(size.join("surplus_hugepages"), "0\n").unwrap();
         let host = Self(bind::Host {
             root: root.to_owned(),
             sys,
@@ -1571,7 +1856,6 @@ impl Host {
         fs::write(task.join("mountinfo"), records).unwrap();
     }
 
-    #[cfg(test)]
     pub(crate) fn proc(&self) -> &Path {
         &self.0.proc
     }
@@ -1696,6 +1980,12 @@ impl Record {
         Some(Self(other))
     }
 
+    pub(crate) fn of_one_host(&self) -> Option<Self> {
+        let mut other = self.0.clone();
+        other.nvme.as_mut()?.kind = DeviceKind::Hdd;
+        Some(Self(other))
+    }
+
     pub(crate) fn restated(&self, serial: &str) -> Option<Self> {
         let mut other = self.0.clone();
         other.nvme.as_mut()?.serial = serial.to_owned();
@@ -1766,6 +2056,130 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     volume: &crate::storage::Volume<'_, '_, P, D>,
 ) -> Option<u32> {
     Some(volume.recovery_report().warm_reads_peak)
+}
+
+pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
+    (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES)
+}
+
+pub(crate) fn attach_budget(kind: &str) -> usize {
+    match kind {
+        "nvme" => 1 << 30,
+        _ => super::owner::ENGINE_BUDGET,
+    }
+}
+
+pub(crate) const CLOCK: crate::storage::ClockContract = crate::storage::ClockContract {
+    scale: crate::storage::ClockScale::UtcSmeared,
+    max_uncertainty_ns: 10_000_000,
+    rate_error_ppb: 200_000,
+    provenance: 1,
+};
+pub(crate) const CLOCK_READ_ATTEMPTS: u32 = 4;
+pub(crate) const CLOCK_BRACKET_NS: u64 = 1_000_000;
+pub(crate) const CLOCK_WORDS: &str = "segment or scripted";
+
+pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
+    match word {
+        None | Some("segment") => Some(true),
+        Some("scripted") => Some(false),
+        Some(_) => None,
+    }
+}
+
+pub(crate) fn segment_at(
+    segment: &Path,
+    marker: &Path,
+    stopped: &dyn Fn() -> bool,
+) -> Result<crate::storage::SegmentV2, String> {
+    let opened = crate::storage::SegmentV2::open_waiting(
+        segment,
+        marker,
+        CLOCK.scale,
+        CLOCK_READ_ATTEMPTS,
+        CLOCK_BRACKET_NS,
+        crate::storage::portable::START_WAIT,
+        stopped,
+        CLOCK.max_uncertainty_ns,
+    );
+    opened.map_err(|error| format!("the shipped clock provider: {error:?}"))
+}
+
+pub(crate) fn segment(
+    stopped: &dyn Fn() -> bool,
+) -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
+    use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
+    let (segment, marker) = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
+    Ok(Box::new(segment_at(segment, marker, stopped)?))
+}
+
+pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), String> {
+    use crate::storage::portable::Absent;
+    let absent = [
+        Absent::Untrusted,
+        Absent::WidthExceeded,
+        Absent::EarliestZero,
+        Absent::MonotonicUnavailable,
+        Absent::LiveDeadlinePassed,
+        Absent::Overflow,
+    ];
+    let counted = absent
+        .into_iter()
+        .find(|&cause| report.absent.of(cause) != 0);
+    match (report.trust, counted) {
+        (None, _) => Err("unread".to_owned()),
+        (Some(crate::storage::Trust::Untrusted(cause)), _) => Err(format!("{cause:?}")),
+        (Some(crate::storage::Trust::Trusted), Some(cause)) => Err(format!("absent {cause:?}")),
+        (Some(crate::storage::Trust::Trusted), None) => Ok(()),
+    }
+}
+
+pub(crate) fn warm_clock<D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> Option<String> {
+    if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {
+        return Some(format!("{cause:?}"));
+    }
+    let reason = volume.recovery_report().warm.reason;
+    reason.map(|reason| format!("warm load {reason:?}"))
+}
+
+pub(crate) fn label(records: Option<&Records>) -> &'static str {
+    use crate::failover::records::LabelState;
+    let Some(records) = records else {
+        return "shared";
+    };
+    match records.enrolled().and_then(|read| read.value().label) {
+        None => "unlabeled",
+        Some(label) if label.state == LabelState::Committed => "committed",
+        Some(_) => "pending",
+    }
+}
+
+pub(crate) fn shape_of(kind: DeviceKind) -> serde_json::Value {
+    let granted = crate::storage::AttachShape::expected(kind, super::owner::CHUNK_LEN);
+    serde_json::json!({
+        "read_ops": granted.read_ops,
+        "read_commands": granted.read_commands,
+        "read_ahead": granted.read_ahead,
+        "buffer_bytes": granted.buffer_bytes,
+        "table_depth": granted.table_depth,
+        "metadata_commands": granted.metadata_commands,
+        "write_join": granted.write_join,
+    })
+}
+
+pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
+    DeviceKind::parse(kind).map(shape_of)
+}
+
+pub(crate) fn shape_admitted<D: crate::storage::Disk>(
+    storage: &Storage<TestPlatform>,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+    disk: &D,
+    depth: u16,
+) -> Option<bool> {
+    Some(crate::storage::AttachShape::admit_granted(storage, arena, disk, depth).is_ok())
 }
 
 pub(crate) const WAITS: &str = "Recovery::Waits";
@@ -1908,3 +2322,39 @@ pub(crate) fn session_at(generation: u64, attempts: u32) -> crate::storage::reco
     let bumped = client.bump(&read).expect("the bump is acknowledged");
     Session::activate(bumped).expect("the bump activates a session")
 }
+
+#[cfg(test)]
+pub(crate) fn shard_held(lock: &bind::OwnerLock) -> Result<super::replace::Held, String> {
+    type Read = Result<super::replace::Held, String>;
+    let given = lock;
+    let lacking = "this tree's store holds no single-reach record".to_owned();
+    let held: Cell<Read> = Cell::new(Err(lacking));
+    head_form! {
+        fn held_over(lock: &bind::OwnerLock) -> Read {
+            use crate::failover::records::{LabelState, ShardRecord};
+            use crate::storage::store::Key;
+            let (mut client, (shard, host, _)) = crate::soak::gated_client(lock)?;
+            let read = client
+                .read::<ShardRecord>(Key::Shard(shard))
+                .map_err(|error| format!("soak store: {error:?}"))?;
+            let record = read.value();
+            let committed = (record.label).filter(|label| label.state == LabelState::Committed);
+            Ok(super::replace::Held {
+                generation: record.generation.get(),
+                owner: record.owner.get(),
+                attempts: record.attempts,
+                active: record.active.as_str().to_owned(),
+                own: record.owner == host,
+                single: record.reach != Reach::Shared,
+                label: committed.map(|label| super::tools::hex(&label.id.bytes())),
+            })
+        }
+        held.set(held_over(given));
+    }
+    let _ = given;
+    held.into_inner()
+}
+
+#[cfg(test)]
+pub(crate) const PARKS: &str =
+    "storage::device::spdk::hardware_tests::cell::binding::kinds::gated_owner";

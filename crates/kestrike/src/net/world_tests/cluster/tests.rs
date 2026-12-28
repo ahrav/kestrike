@@ -6,6 +6,7 @@ use crate::sim::trace::{Outcome, Terminal, load};
 use crate::sim::turn::World;
 
 use super::super::bundle::{admit, observed, run_into, traced, unsuccessful_rule};
+use super::super::narrate::rules::cataloged;
 use super::super::replay::{Replayed, replay_recording};
 use super::{
     CLIENTS, Checker, Judged, KeyState, PROFILES, Plant, Reached, Shape, Topology, content,
@@ -16,7 +17,7 @@ use crate::net::fetch::Outcome as Fetched;
 use crate::net::frame::Status;
 use crate::net::observe::FirstFailure;
 use crate::net::upload::UploadOutcome;
-use crate::oracle::Obligation;
+use crate::oracle::{Obligation, RuleText};
 use crate::storage::{AllocationId, SlotIndex};
 
 fn manifest(profile: &str, root: u64) -> Manifest {
@@ -272,6 +273,40 @@ fn a_pressure_run_reuses_storage_and_heals() {
     assert!(closed.terminal.counts(), "{:?}", closed.terminal);
 }
 
+/// The extent profile at three pinned roots, two owners and three: every
+/// partition stands on the `ebs` attach shape, whose admission its scene's
+/// attach requires, and every upload is one whole extent's payload. Each
+/// run passes every check and audit, heals after both phases and reaches
+/// the profile's minima within the declared `upload_attempts`, so whole
+/// extents were published and read back exactly, across owners. Admission
+/// holds the profile's manifest to at least the shape's device depth and,
+/// as source bytes, the source slots of a scene on the shape, one buffer of
+/// the shape; it holds every other cluster profile's to the fixture's
+/// depth. The bundle of root 3 counts.
+#[test]
+fn an_extent_run_publishes_and_reads_whole_extents_on_the_ebs_shape_and_heals() {
+    let extent = shape("cluster-extent").unwrap();
+    assert_eq!(extent.sizes, [crate::storage::EXTENT_PAYLOAD as u32]);
+    let least = |profile, key| {
+        let held = super::super::bundle::held_by(profile).unwrap();
+        held.iter().find(|held| held.0 == key).map(|held| held.1)
+    };
+    assert_eq!(least(extent.name, "source_bytes"), Some(262_144));
+    for profile in &PROFILES {
+        let depth = if profile.name == extent.name { 16 } else { 8 };
+        let held = least(profile.name, "disk_depth");
+        assert_eq!(held, Some(depth), "{}", profile.name);
+    }
+    for (root, owners) in [(2, 2), (3, 3), (4, 2)] {
+        let run = healed_run(extent, root);
+        assert_eq!(run.topology.map(|drawn| drawn.owners), Some(owners));
+        assert!(run.puts <= extent.upload_attempts(), "root {root}");
+    }
+    let manifest = raised(manifest("cluster-extent", 3));
+    let closed = traced(admit(&manifest).unwrap(), Vec::new());
+    assert!(closed.terminal.counts(), "{:?}", closed.terminal);
+}
+
 /// The swarm profile at three pinned roots, through the admission of its
 /// manifest: one owner on quiet links, two owners on faulted links and
 /// four owners. Each run has the owner and key counts of the member its
@@ -330,7 +365,7 @@ fn wrong_owner_and_stale_read_controls_fail_their_checks() {
             failed,
             Some(super::Failure::Violation(
                 crate::oracle::Obligation::History,
-                rule
+                cataloged(rule)
             )),
             "{name}"
         );
@@ -745,7 +780,7 @@ fn controls_planted_after_cuts_still_fail() {
             "cluster-late-stale",
             super::Failure::Violation(
                 crate::oracle::Obligation::History,
-                "a GET returned a version older than one collected or removed before it",
+                rule!("a GET returned a version older than one collected or removed before it"),
             ),
         ),
         (
@@ -759,12 +794,12 @@ fn controls_planted_after_cuts_still_fail() {
     let corrupt = (1..=6)
         .find_map(|root| late(shape("cluster-late-corrupt").unwrap(), root))
         .expect("the changed byte fails");
-    let stale = late(shape("cluster-late-stale").unwrap(), 12);
+    let stale = late(shape("cluster-late-stale").unwrap(), 13);
     assert_eq!(
         stale,
         Some(super::Failure::Violation(
             crate::oracle::Obligation::History,
-            "a GET returned a version older than one collected or removed before it",
+            rule!("a GET returned a version older than one collected or removed before it"),
         )),
         "at the pinned root the version the plant returns fails the freshness rule"
     );
@@ -772,7 +807,7 @@ fn controls_planted_after_cuts_still_fail() {
         corrupt,
         super::Failure::Violation(
             Obligation::Bytes,
-            "a bound slot's record fails its header or chunk checks",
+            rule!("a bound slot's record fails its header or chunk checks"),
         )
     );
 }
@@ -881,7 +916,7 @@ fn a_retired_version_reads_as_stale_history() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "a GET returned a version older than one collected or removed before it"
+            rule!("a GET returned a version older than one collected or removed before it")
         ))
     );
 }
@@ -1046,7 +1081,7 @@ fn an_exact_read_raises_the_floor_of_later_reads() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "a GET returned a version older than one collected or removed before it"
+            rule!("a GET returned a version older than one collected or removed before it")
         ))
     );
 }
@@ -1105,7 +1140,10 @@ fn the_checker_fails_foreign_truncated_and_spliced_bytes() {
         checker.decided(get(0, 1, 0), outcome, &bytes(first, second));
         assert_eq!(
             checker.first.get(),
-            Some(super::Failure::Violation(Obligation::Bytes, rule)),
+            Some(super::Failure::Violation(
+                Obligation::Bytes,
+                cataloged(rule)
+            )),
             "{outcome:?}"
         );
         assert_eq!(checker.last, None);
@@ -1135,10 +1173,10 @@ fn an_incomplete_read_is_held_to_the_bytes_a_complete_read_could_return() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::Bytes,
-            "an incomplete GET exposed no bytes"
+            rule!("an incomplete GET exposed no bytes")
         ))
     );
-    let excluded = "an incomplete GET exposed bytes of a version or owner it could not read";
+    let excluded = rule!("an incomplete GET exposed bytes of a version or owner it could not read");
     let mut checker = fresh();
     let older = published(&mut checker, 1, 2000);
     let newer = published(&mut checker, 1, 2000);
@@ -1202,7 +1240,7 @@ fn an_incomplete_read_that_names_a_version_records_the_read() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "an owner reported a version a GET read as not published"
+            rule!("an owner reported a version a GET read as not published")
         ))
     );
     let mut checker = fresh();
@@ -1228,7 +1266,7 @@ fn an_incomplete_read_that_names_a_version_records_the_read() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "a GET returned a version older than one collected or removed before it"
+            rule!("a GET returned a version older than one collected or removed before it")
         ))
     );
     let mut checker = fresh();
@@ -1244,7 +1282,7 @@ fn an_incomplete_read_that_names_a_version_records_the_read() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "an owner reported a version a GET read as not published"
+            rule!("an owner reported a version a GET read as not published")
         ))
     );
     let mut checker = fresh();
@@ -1279,7 +1317,7 @@ fn an_incomplete_read_that_names_a_version_records_the_read() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "an owner reported a version a GET read as not published"
+            rule!("an owner reported a version a GET read as not published")
         ))
     );
 }
@@ -1313,7 +1351,7 @@ fn a_read_that_exposed_bytes_without_completing_fails_the_bytes_check() {
             checker.first.get(),
             Some(super::Failure::Violation(
                 Obligation::Bytes,
-                "a GET exposed bytes under an outcome that hands none out"
+                rule!("a GET exposed bytes under an outcome that hands none out")
             )),
             "{outcome:?}"
         );
@@ -1348,7 +1386,7 @@ fn the_checker_fails_unpublished_and_invalidated_versions() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "a GET returned a version its owner reported as not published"
+            rule!("a GET returned a version its owner reported as not published")
         ))
     );
     let mut checker = fresh();
@@ -1366,7 +1404,7 @@ fn the_checker_fails_unpublished_and_invalidated_versions() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "an owner reported a version a GET read as not published"
+            rule!("an owner reported a version a GET read as not published")
         ))
     );
     for bind_older in [false, true] {
@@ -1385,7 +1423,7 @@ fn the_checker_fails_unpublished_and_invalidated_versions() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "an owner reported a version it binds as not published"
+            rule!("an owner reported a version it binds as not published")
         ))
     );
     for reported in [false, true] {
@@ -1407,7 +1445,7 @@ fn the_checker_fails_unpublished_and_invalidated_versions() {
             checker.first.get(),
             Some(super::Failure::Violation(
                 Obligation::History,
-                "a GET returned a version older than one collected or removed before it"
+                rule!("a GET returned a version older than one collected or removed before it")
             )),
             "reported {reported}"
         );
@@ -1419,7 +1457,7 @@ fn the_checker_fails_unpublished_and_invalidated_versions() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "an owner reported a removal while its index binds the key"
+            rule!("an owner reported a removal while its index binds the key")
         ))
     );
     assert_eq!(checker.floor(1), version + 1);
@@ -1431,7 +1469,7 @@ fn the_checker_fails_unpublished_and_invalidated_versions() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "an owner reported no removal while its index bound the key"
+            rule!("an owner reported no removal while its index bound the key")
         ))
     );
 }
@@ -1553,7 +1591,7 @@ impl super::Cell for Audited {
         if self.3 {
             checker.first.record(super::Failure::Violation(
                 Obligation::Resources,
-                crate::net::observe::FREE_RUNS,
+                rule!(crate::net::observe::FREE_RUNS),
             ));
         }
         self.3
@@ -1732,7 +1770,9 @@ fn a_cut_fails_once_a_partition_audit_failed() {
         published(&mut world.checker, 1, 2000);
         published(&mut world.checker, 1, 2000);
         if failed_check {
-            world.checker.violation("a planted checker failure");
+            world
+                .checker
+                .violation(RuleText::unlisted("a planted checker failure"));
         }
         assert_eq!(world.checker.carried_now(), 2);
         world.cut();
@@ -1844,7 +1884,9 @@ fn a_failure_in_the_closing_action_fails_its_window() {
         world.cut();
         assert_eq!(world.window_events[0].payload[super::WINDOW_VERDICT], 1);
         if failed_check {
-            world.checker.violation("a failure in the closing action");
+            world
+                .checker
+                .violation(RuleText::unlisted("a failure in the closing action"));
         }
         world.cells[0] = Box::new(Audited(audit, None, Vec::new(), conserving));
         assert_eq!(world.checker.first.get().is_some(), failed_check, "{name}");
@@ -2064,8 +2106,8 @@ fn the_source_bytes_hold_covers_the_source_slot_pool() {
             .find(|(key, _)| *key == "source_bytes")
             .copied()
             .unwrap();
-        let pool = u64::from(crate::net::put_tests::SOURCES)
-            * u64::from(crate::net::geometry::FRAGMENT_LEN);
+        let slots = crate::net::put_tests::sources_on(shape.attach);
+        let pool = u64::from(slots) * u64::from(crate::net::geometry::FRAGMENT_LEN);
         assert!(
             source_bytes >= pool,
             "{}: {source_bytes} < {pool}",
@@ -2112,7 +2154,7 @@ fn control_bundles_record_their_violation_or_unsuccessful_terminal() {
         Some(super::super::bundle::failure_code(
             &super::Failure::Violation(
                 Obligation::History,
-                "a GET returned a version older than one collected or removed before it"
+                rule!("a GET returned a version older than one collected or removed before it")
             )
         )),
         "the bundle names the freshness rule"
@@ -2210,7 +2252,7 @@ fn each_minimum_fails_a_run_one_short_of_it() {
 /// through another owner, each fail the routing check.
 #[test]
 fn a_read_served_off_the_routing_contract_fails_the_routing_check() {
-    let rule = "a key was served from an owner its routing contract does not name";
+    let rule = rule!("a key was served from an owner its routing contract does not name");
     let mut checker = fresh();
     let version = checker.next_version(1).unwrap();
     checker.invoked(1, 0, 2000);
@@ -2239,7 +2281,7 @@ fn a_read_served_off_the_routing_contract_fails_the_routing_check() {
 /// published contradicts the report, whichever comes first.
 #[test]
 fn a_removed_version_reported_as_not_published_fails_the_history_check() {
-    let rule = "an owner reported a version an invalidation removed as not published";
+    let rule = rule!("an owner reported a version an invalidation removed as not published");
     for report_first in [false, true] {
         let mut checker = fresh();
         let version = checker.next_version(1).unwrap();
@@ -2268,7 +2310,7 @@ fn a_removed_version_reported_as_not_published_fails_the_history_check() {
 /// frontier retires it too.
 #[test]
 fn a_cut_keeps_a_held_upload_checkable() {
-    let rule = "an owner reported a version an invalidation removed as not published";
+    let rule = rule!("an owner reported a version an invalidation removed as not published");
     let shape = shape("cluster-broad").unwrap();
     for held in [true, false] {
         let uploading = held.then_some((1, 1));
@@ -2333,7 +2375,7 @@ fn an_incomplete_read_of_a_retired_version_fails_as_the_whole_history_does() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "an incomplete GET exposed bytes of a version or owner it could not read"
+            rule!("an incomplete GET exposed bytes of a version or owner it could not read")
         ))
     );
     let mut checker = fresh();
@@ -2350,7 +2392,7 @@ fn an_incomplete_read_of_a_retired_version_fails_as_the_whole_history_does() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::Bytes,
-            "an incomplete GET exposed bytes no one upload of its key wrote"
+            rule!("an incomplete GET exposed bytes no one upload of its key wrote")
         ))
     );
 }
@@ -2373,7 +2415,7 @@ fn an_incomplete_read_of_a_version_reported_as_not_published_fails_the_history_c
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "a GET returned a version its owner reported as not published"
+            rule!("a GET returned a version its owner reported as not published")
         ))
     );
 }
@@ -2715,8 +2757,8 @@ fn a_binding_of_a_version_reported_as_not_published_fails_the_boundary_check() {
             cell.advance(now, &checker);
             assert_eq!(checker.first.get(), None);
             let rules = [
-                "an owner binds a version it reported as not published",
-                "an owner binds a version an invalidation removed",
+                rule!("an owner binds a version it reported as not published"),
+                rule!("an owner binds a version an invalidation removed"),
             ];
             for (removed, rule) in [false, true].into_iter().zip(rules) {
                 let mut judged = self::checker(1, 1);
@@ -2743,7 +2785,7 @@ fn a_binding_of_a_version_reported_as_not_published_fails_the_boundary_check() {
                 judged.first.get(),
                 Some(super::Failure::Violation(
                     Obligation::History,
-                    "an owner binds a version an acknowledged invalidation covered"
+                    rule!("an owner binds a version an acknowledged invalidation covered")
                 ))
             );
             bound = true;
@@ -2765,7 +2807,7 @@ fn a_removal_of_an_unrecorded_version_fails_the_bytes_check() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::Bytes,
-            "an invalidation removed bytes no upload of its key wrote"
+            rule!("an invalidation removed bytes no upload of its key wrote")
         ))
     );
     assert_eq!(checker.floor(1), floor);
@@ -2821,7 +2863,7 @@ fn a_removal_must_name_the_allocation_the_index_bound() {
             checker.first.get(),
             Some(super::Failure::Violation(
                 Obligation::History,
-                "an owner reported removing an allocation its index did not bind"
+                rule!("an owner reported removing an allocation its index did not bind")
             )),
             "{case}"
         );
@@ -2840,7 +2882,9 @@ fn the_binding_rule_refuses_unpublished_removed_and_superseded_versions() {
     assert_eq!(checker.binding_rule(1, newer, 1), None);
     assert_eq!(
         checker.binding_rule(1, older, 1),
-        Some("an owner binds a version older than one it published")
+        Some(rule!(
+            "an owner binds a version older than one it published"
+        ))
     );
     assert_eq!(
         checker.binding_rule(1, older, 0),
@@ -2857,17 +2901,19 @@ fn the_binding_rule_refuses_unpublished_removed_and_superseded_versions() {
     checker.unpublished(1, failed, None);
     assert_eq!(
         checker.binding_rule(1, failed, 1),
-        Some("an owner binds a version it reported as not published")
+        Some(rule!(
+            "an owner binds a version it reported as not published"
+        ))
     );
     checker.keys[1].uploads.get_mut(&newer).unwrap().removed = true;
     assert_eq!(
         checker.binding_rule(1, newer, 1),
-        Some("an owner binds a version an invalidation removed")
+        Some(rule!("an owner binds a version an invalidation removed"))
     );
     checker.keys[1].uploads.get_mut(&newer).unwrap().covered = true;
     assert_eq!(
         checker.binding_rule(1, newer, 1),
-        Some("an owner binds a version an invalidation removed"),
+        Some(rule!("an owner binds a version an invalidation removed")),
         "a removed version an acknowledgment also covers"
     );
 }
@@ -2880,7 +2926,9 @@ fn the_binding_rule_refuses_unpublished_removed_and_superseded_versions() {
 /// that was running may end as not published with no failure.
 #[test]
 fn the_binding_rule_refuses_versions_an_acknowledged_invalidate_covers() {
-    let covered = Some("an owner binds a version an acknowledged invalidation covered");
+    let covered = Some(rule!(
+        "an owner binds a version an acknowledged invalidation covered"
+    ));
     let mut checker = fresh();
     let first = published(&mut checker, 1, 2000);
     let running = checker.next_version(1).unwrap();
@@ -2919,7 +2967,7 @@ fn the_binding_rule_refuses_versions_an_acknowledged_invalidate_covers() {
 /// index that binds none passes.
 #[test]
 fn a_collected_publication_must_be_the_version_its_index_binds() {
-    let rule = "an owner reported a publication while its index binds another version";
+    let rule = rule!("an owner reported a publication while its index binds another version");
     let mut checker = fresh();
     let older = published(&mut checker, 1, 2000);
     let version = published(&mut checker, 1, 2000);
@@ -2952,7 +3000,7 @@ fn a_second_removal_of_one_version_fails_the_history_check() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "an owner binds a version an invalidation removed"
+            rule!("an owner binds a version an invalidation removed")
         ))
     );
 }
@@ -2974,7 +3022,7 @@ fn a_routed_incomplete_read_of_another_owners_upload_fails_the_history_check() {
         checker.first.get(),
         Some(super::Failure::Violation(
             Obligation::History,
-            "an incomplete GET exposed bytes of a version or owner it could not read"
+            rule!("an incomplete GET exposed bytes of a version or owner it could not read")
         ))
     );
 }
@@ -3145,7 +3193,7 @@ fn every_profiles_minima_stay_pinned_to_its_generator() {
 }
 /// Each cluster profile's published, hits, cross, faults, healthy and
 /// reused minima under `GENERATOR` 4.
-const PINNED_MINIMA: [(&str, [u64; 6]); 20] = [
+const PINNED_MINIMA: [(&str, [u64; 6]); 21] = [
     ("cluster-broad", [4, 1, 0, 1, 3, 0]),
     ("cluster-pressure", [10, 4, 1, 1, 2, 1]),
     ("cluster-wrong-owner", [0; 6]),
@@ -3166,6 +3214,7 @@ const PINNED_MINIMA: [(&str, [u64; 6]); 20] = [
     ("cluster-order-1", [0; 6]),
     ("cluster-order-2", [0; 6]),
     ("cluster-order-3", [0; 6]),
+    ("cluster-extent", [6, 8, 4, 1, 2, 2]),
 ];
 
 /// The broad profile with sound links, no invalidations, no cancels and
@@ -3742,7 +3791,7 @@ fn each_call_and_frame_fault_is_delivered_and_the_owners_heal() {
 fn an_acknowledged_invalidation_fails_a_later_read_of_its_versions() {
     let stale = super::Failure::Violation(
         Obligation::History,
-        "a GET returned a version older than one collected or removed before it",
+        rule!("a GET returned a version older than one collected or removed before it"),
     );
     let mut checker = fresh();
     assert_eq!(checker.taken(1), None);
@@ -3928,7 +3977,7 @@ fn moves_upload(event: &super::Candidate) -> bool {
 fn an_acknowledgment_judges_its_owners_binding_when_it_arrives() {
     let rebound = super::Failure::Violation(
         Obligation::History,
-        "an owner binds a version an acknowledged invalidation covered",
+        rule!("an owner binds a version an acknowledged invalidation covered"),
     );
     for plant in [Plant::Unremoved, Plant::None] {
         let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
@@ -4077,7 +4126,7 @@ fn an_upload_that_publishes_after_its_keys_acknowledgment_fails_its_binding() {
                 checker.first.get(),
                 Some(super::Failure::Violation(
                     Obligation::History,
-                    "an owner binds a version an acknowledged invalidation covered",
+                    rule!("an owner binds a version an acknowledged invalidation covered"),
                 )),
                 "owner {owner}"
             );
@@ -4112,7 +4161,7 @@ fn a_stopped_boundary_records_a_late_binding_with_its_outcome_uncollected() {
             assert!(cell.uploading(), "the outcome is uncollected");
             let failure = judged.then_some(super::Failure::Violation(
                 Obligation::History,
-                "an owner binds a version an acknowledged invalidation covered",
+                rule!("an owner binds a version an acknowledged invalidation covered"),
             ));
             assert_eq!((checker.first.get(), checker.acted), (failure, false));
         });
@@ -4161,7 +4210,7 @@ fn an_acknowledged_invalidation_that_removed_nothing_fails_its_owners_binding() 
             run_root(&UNREMOVED, root).failure,
             Some(super::Failure::Violation(
                 Obligation::History,
-                "an owner binds a version an acknowledged invalidation covered",
+                rule!("an owner binds a version an acknowledged invalidation covered"),
             )),
             "root {root}"
         );
@@ -4191,7 +4240,7 @@ fn a_unit_leaked_through_a_partition_fails_the_free_runs() {
             ran.failure,
             Some(super::Failure::Violation(
                 Obligation::Resources,
-                crate::net::observe::FREE_RUNS
+                rule!(crate::net::observe::FREE_RUNS)
             )),
             "root {root}"
         );
@@ -4255,7 +4304,7 @@ fn a_lease_a_partitions_multiplexer_swallows_fails_the_datagram_accounts() {
             ran.failure,
             Some(super::Failure::Violation(
                 Obligation::Contain,
-                crate::net::observe::UNACCOUNTED
+                rule!(crate::net::observe::UNACCOUNTED)
             )),
             "root {root}"
         );
@@ -4291,7 +4340,7 @@ fn a_lease_a_partitions_multiplexer_swallows_fails_the_datagram_accounts() {
         last.failure,
         Some(super::Failure::Violation(
             Obligation::Contain,
-            crate::net::observe::UNACCOUNTED
+            rule!(crate::net::observe::UNACCOUNTED)
         )),
         "the teardown's accounts check caught the dropped lease"
     );

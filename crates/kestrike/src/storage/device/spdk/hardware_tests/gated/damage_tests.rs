@@ -74,7 +74,9 @@ struct Laid {
 }
 
 impl Laid {
-    fn over(cycle: Cycle) -> Self {
+    fn over(mut cycle: Cycle) -> Self {
+        // The first tenure's one checkpoint is then the cold open's, whose cut lies below every act of the fill.
+        cycle.ceiling_ns = super::owner_tests::LIMIT_S * 1_000_000_000;
         Self {
             media: media(cycle.shape.bytes + IO_UNIT as u64),
             marked: cycle.base().bytes + LAST,
@@ -1409,6 +1411,7 @@ fn opened_as(open: Opened, reason: &str) -> Opening {
         cycle: CYCLE,
         format_version: 1,
         composition: Composition::Cache { named: None },
+        clock: super::super::cell::rules::Clock::Scripted,
     }
 }
 

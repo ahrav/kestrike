@@ -116,7 +116,9 @@ other text after the owner answers; that correction is a minor bug fix.
   history's documentation.
 - Judge through existing rule texts and cataloged bounds, such as a request's
   one deadline. A new rule text enters with the citation of the property it
-  states and with its catalog line, in the same change.
+  states and with its catalog line, in the same change. A check makes its
+  text with `rule!`; a text that arrives at run time goes through
+  `cataloged`.
 - Keep premises apart from judgments. A premise that fails to form ends the
   run `Unsuccessful` under the premise's name. Read each premise from state
   that exists with and without the defect.
@@ -633,7 +635,7 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `failover` build in `failover_unit`, but for those of the modules that define
 their own `unit_test!`, those of `host` in `failover_unit` too, with no such
 module, those of `storage` in `storage_unit`, but for those of
-the 36 modules a lane names in the library's target, which define their own,
+the 39 modules a lane names in the library's target, which define their own,
 those of the trees `batch`, `cell` and `gated` below
 `storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
 commands that stand directly in the modules of those trees that define
@@ -641,8 +643,9 @@ their own (a module declared above such a module's `unit_test!`, as
 `cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
 builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` declares above its `unit_test!` and those of `client` and
-`owner`, which define their own and keep their tests in the library's
+`net/mod.rs` declares above its `unit_test!` and those of `client`,
+`owner` and `takeover_history_tests::preserve_replay`, which define
+their own and keep their tests in the library's
 target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;
@@ -763,8 +766,8 @@ over the production host agent, owner processes, serving duties and zone
 loop, with doubles for the store, the devices and the control plane. Every
 tenure's serving duties hold a capture policy and a roll cap, as a deployed
 owner's do (`Fleet::duties_of`); `Scenario::ColdFallback` names its faulted
-cell in `Fleet::plain`, and a case that needs an owner with neither names
-its cell there. A
+cell in `Fleet::plain` for the cells `Intact` and `Damaged`, and a case that
+needs an owner with neither names its cell there. A
 scenario is a fault script and the outcome it requires, and
 `fleet::catalog` lists, with that outcome, the scenarios `catalog::catalog`
 names and each cell of the crash, replacement, unknown-reply, restart,
@@ -772,7 +775,7 @@ takeover and successive-owner cell tables. The other scenarios of
 `hosts::Scenario` run on their own tests: the drawn cycles, the deploy waves
 and their cases, the planned handoffs and their fault cells, `UnknownBump`,
 `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat`,
-`ColdFallback` and the two
+`ColdFallback`, `Reaches`, `SingleLoss` and the two
 reconciler-read scenarios. A legal scenario requires credit `pass`: every fleet check the
 scenario judges passes and every witness `hosts::expected` names is reached.
 A hostile scenario runs under a profile whose episodes break a premise of the
@@ -1010,9 +1013,14 @@ and two error types are two findings. The report stands in
 the output's last 64 KiB, in `runs/N/merge.stderr` of the run that
 `record.json` names, while that run is one of the 16 the root keeps; step 2's rerun starts the worker with no `PATH`, so its
 own report names no frame.
-The key `worker: input without a claim` is the exception: the worker
-kept the input as a failure and its claim file is missing, and
-`stderr.tail` can hold the worker's line for it.
+A key `worker: input without a claim: <SHA-256 of the input>` is the
+exception: the worker kept the input as a failure, its claim file is
+missing or empty, and the output that intake read holds no
+`fuzz: audited and tore down` line for the input. Where intake's rerun
+kept a claim, read it in `rerun/first-failure.claim` of the finding's
+directory. A root that an earlier `campaign` wrote can hold the key
+`worker: input without a claim` with no digest, under which that build
+counted every such input.
 
 1. Read `record.json`: the key, the run, the build digest, the revision,
    `dirty` and `untracked`, and the rerun's result. A revision from a
@@ -1025,14 +1033,18 @@ kept the input as a failure and its claim file is missing, and
    differ from that digest, each repeat of the key keeps its files and
    leaves the key's count in `fuzz.json` as it is, as
    [the fuzz root](../../crates/campaign-supervisor/README.md#the-fuzz-root)
-   states. Before step 2's rerun, copy the input out of the root,
-   compare `sha256sum` of the copy with `input_sha256` and rerun the
-   copy: a rerun of an input with another digest gives no result about
-   the finding, and the digest says nothing of the bundle or the claim.
-   A record without the member leaves its input unverified.
-2. Rerun the input with the recorded rerun arguments, `rerun_arguments`
-   in `record.json`, into a new empty artifact directory, since the
-   worker keeps the first failure of a directory. The block runs the
+   states. A repeat of the key `other` keeps its files too and raises
+   that key's count, whatever the stored input holds. A rerun of an input
+   with another digest gives no result about the finding, and the digest
+   says nothing of the bundle or the claim. A record without the member
+   leaves its input unverified.
+2. Rerun a copy of the input in the form of `rerun_arguments` in
+   `record.json`, with `$OUT` and `$OUT.input` in place of its two paths.
+   `$OUT` names a new artifact directory outside the root, since the
+   worker keeps the first failure of a directory. The block copies the
+   input to `$OUT.input`, compares the copy with `input_sha256` and gives
+   the worker that copy. It stops ahead of the copy where an entry of
+   either name stands, so name a new `$OUT` for each try. The block runs the
    worker only when `$ARCHIVE` is the recorded build, the SHA-256 of its
    `build` file, and `campaign sim capabilities` verifies the archive's
    files into `$CHECK`, a private directory as the archive's is. Each
@@ -1041,23 +1053,36 @@ kept the input as a failure and its claim file is missing, and
    variable. For a finding of the `campaign` target:
 
    ```sh
-   BUILD=$(sed -n 's/.*"build":"\([0-9a-f]*\)".*/\1/p' \
-     "$ROOT/failures/$ID/record.json")
-   [ "$(sha256sum < "$ARCHIVE/build" | cut -d' ' -f1)" = "$BUILD" ] &&
+   RECORD="$ROOT/failures/$ID/record.json"
+   DIGEST='if type == "string" and test("\\A[0-9a-f]{64}\\z") then . else error("no digest") end'
+   BUILD=$(jq -er ".build | $DIGEST" "$RECORD") &&
+     INPUT=$(jq -r "if has(\"input_sha256\") then .input_sha256 | $DIGEST else \"\" end" "$RECORD") &&
+     [ "$(sha256sum < "$ARCHIVE/build" | cut -d' ' -f1)" = "$BUILD" ] &&
      campaign sim capabilities --archive "$ARCHIVE" \
        --artifacts "$CHECK" > /dev/null &&
+     [ ! -e "$OUT" ] && [ ! -L "$OUT" ] &&
+     [ ! -e "$OUT.input" ] && [ ! -L "$OUT.input" ] &&
+     cp "$ROOT/failures/$ID/input" "$OUT.input" &&
+     { [ -z "$INPUT" ] ||
+       [ "$(sha256sum < "$OUT.input" | cut -d' ' -f1)" = "$INPUT" ] ||
+       { echo "$OUT.input is not the finding's input" >&2; false; }; } &&
      mkdir "$OUT" &&
      env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
-       --fuzz campaign --artifacts "$OUT" -- "$ROOT/failures/$ID/input"
+       --fuzz campaign --artifacts "$OUT" -- "$OUT.input"
    ```
 
    A block that stopped before the worker gives no result: `$OUT` is
-   absent or older than the block.
+   absent or older than the block. A stop at the comparison leaves the
+   copy at `$OUT.input`. It is not the finding's input: the README's
+   [fuzz root](../../crates/campaign-supervisor/README.md#the-fuzz-root)
+   says how to put the input back or keep the finding as it is.
 
    The rerun repeats the key when `$OUT/first-failure.claim` and
    `failures/$ID/claim` hold one text through the bytes of its JSON form
    that the key keeps: 256, or 249 for a claim keyed with the `claim: `
-   prefix. For a finding with no `claim`, it repeats the
+   prefix. For a panic at a known place, compare the first lines of
+   the two claims with each value read as `#`, as the key table
+   states. For a finding with no `claim`, it repeats the
    key when the worker ran the input, ended nonzero and wrote no claim;
    a worker whose output shows that it ended before it ran the input
    gives no result. The stored `rerun` also compares the two runs'
@@ -1070,7 +1095,10 @@ kept the input as a failure and its claim file is missing, and
 3. When `bundle` exists and its run reached its terminal, replay and
    narrate it with the archived worker's own forms. A fuzzed run's
    manifest pins a placeholder build in place of the archive's, so
-   `campaign sim replay` refuses its bundle:
+   `campaign sim replay` refuses its bundle. Where step 2's block stopped
+   at the copy of the input or at its comparison, make `$OUT` first. Where
+   it stopped ahead of them, the archive is not verified, so run neither
+   command:
 
    ```sh
    env -i LD_LIBRARY_PATH="$ARCHIVE/lib" "$ARCHIVE/worker" \
@@ -1209,8 +1237,8 @@ the other tests of `net`, and the library's test target lists none of them.
 A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
-`storage_unit`, but for those of the 36 modules that define their own
-`unit_test!`: the SPDK hardware tests with the measurement cell and
+`storage_unit`, but for those of the 39 modules that define their own
+`unit_test!`: the SPDK hardware tests with
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
 `STORAGE_LIBRARY` of `crates/kestrike-tools/src/selector/check.rs` lists. After a change
@@ -1218,9 +1246,11 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
-builds the target in its step `build-storage`, with a deadline of 11
-minutes, twice the 325 s the step took behind the steps ahead of it; the
-lane's deadlines sum to 298 minutes in the workflow's 303-minute step. In
+builds the target in its step `build-storage`, with a deadline of 12
+minutes, the least whole minute that holds 1.8 times the step's 377 s in
+the lane's record of 2026-12-26 with 10 s added, the rule
+[the CI guide](ci.md) states for each build step; the
+lane's deadlines sum to 317 minutes, 14 above the workflow's 303-minute step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and
@@ -1233,11 +1263,11 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 23 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 43 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
-step `build-cell`, with a deadline of 11 minutes.
+step `build-cell`, with a deadline of 13 minutes.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
@@ -1261,7 +1291,9 @@ below), `unreached` with how far the run came (`measured`) and a reason row,
 variant declared after the named run. The header names the run and keeps
 the live count of `unplaced` rows. The tool under `verification/reach/tool/`
 writes the register; `oracle::reach_guard_tests` in the workspace suite
-fails when register and source disagree.
+fails when register and source disagree or a row stands out of the order
+`sync` writes, and the case `reach_paths` of the tools' test target fails on
+each path the tool refuses.
 
 Each reason row that an `unreached` row names carries `kind` and
 `missing`. `kind` is `step` (a workload step no profile takes), `fault` (a
@@ -1299,7 +1331,16 @@ opens with that value and a colon, no empty `functions`, `kind` or
 fails a reason row that no `unreached` row names: `sync` and `measure` keep
 such a row, so delete it when the guard reports it.
 
-When the guard reports a variant without a row or a row without a variant,
+When `reach_paths` reports a path, the path names a variant that two
+or more enums of one name hold, one of them listed, and the tool's rule
+gives the path to no single one of them, so `sync`, `measure` and `compare`
+exit 2 on it. The tool follows no re-export: write the path from the crate
+root through the module that declares its enum, or through a parent of
+that module that holds no second enum of the name, as
+`crate::net::driver::Refusal::Busy`, or import the enum by such a path.
+
+When the guard reports a variant without a row, a row without a variant or
+a row out of order,
 run the command it prints for the family that failed and commit the
 register. The command parses the source alone and takes seconds:
 
@@ -1446,3 +1487,10 @@ The tool's own checks run in no lane. After a change under
 cargo test --locked --manifest-path verification/reach/tool/Cargo.toml
 cargo clippy --locked --manifest-path verification/reach/tool/Cargo.toml --all-targets -- -D warnings
 ```
+
+`verification/reach/tool/src/cfg.rs` and
+`verification/reach/tool/src/source.rs` also compile in the test target
+`tools` of `kestrike-tools`, where
+`crates/kestrike-tools/tests/reach_paths.rs` runs them, so a change to
+either runs the workspace's check and clippy commands and
+`cargo test -p kestrike-tools --test tools -- reach_paths::` as well.

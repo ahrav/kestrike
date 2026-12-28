@@ -14,7 +14,7 @@ use super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header, frami
 use super::remove::{InvalidateError, Invalidation};
 use super::volume_fixture::arena_with;
 pub(crate) use super::writable::INTERPOSE_BEFORE_REVALIDATION;
-pub(crate) use super::writable_tests::{reserve, reserve_at, try_reserve_at};
+pub(crate) use super::writable_tests::{reserve, reserve_at, try_reserve_at, try_reserve_version};
 use crate::index::IndexConfig;
 use crate::index::Key;
 use crate::index::{Bucket, Identity};
@@ -142,7 +142,7 @@ fn sequence_config_reading(metadata_cap: usize, shape: Shape, read_ops: u32) -> 
     config
 }
 
-/// [`sequence_storage_shaped`] over two index shards that split the slots evenly and keep `fills` fill records each, so one shard's records can run out while the other's stay free.
+/// Each index shard can exhaust its `fills` fill records while the other shard still has free records.
 pub(crate) fn two_shard_sequence_storage(
     metadata_cap: usize,
     shape: Shape,
@@ -152,7 +152,7 @@ pub(crate) fn two_shard_sequence_storage(
     sharded(
         &config,
         super::publish_tests::BATCH_MAX,
-        &[shape.slots / 2; 2],
+        &[crate::index::shard_room(shape.slots, 2); 2],
         &[fills; 2],
     )
 }
@@ -197,6 +197,29 @@ pub(crate) fn storage_shaped_as(shape: Shape, chunk_len: u32) -> Storage<TestPla
         4,
         shape,
     )
+}
+
+/// A storage on the attach shape `attach` whose largest object is one whole extent: the shape's read operations, read
+/// commands, read-ahead, metadata commands and write join, over [`FIXTURE`]'s slots and the payload units of eight
+/// of the shape's buffers, room for eight whole extents. Its caps admit a body of up to one extent's payload and
+/// metadata of zero bytes, and its `low_units` is the structural floor of [`PUTS`] promises.
+pub(crate) fn storage_of_extents(attach: super::AttachShape) -> Storage<TestPlatform> {
+    let extent = attach.buffer_bytes as usize / IO_UNIT;
+    let units = 8 * extent;
+    let mut volume = crate::storage::test_volume(units * IO_UNIT, FIXTURE.slots);
+    (volume.read_ops, volume.read_commands) = (attach.read_ops, attach.read_commands);
+    (volume.read_ahead, volume.metadata_commands) = (attach.read_ahead, attach.metadata_commands);
+    volume.write_join = attach.write_join;
+    volume.alloc_search_words = work_bound(units as u64, FIXTURE.slots, extent as u64);
+    let mut config = StorageConfig {
+        body_cap: super::EXTENT_PAYLOAD as usize,
+        metadata_cap: Some(0),
+        volume,
+        ..storage_config(FIXTURE.slots)
+    };
+    let largest = largest_charge(&config);
+    config.volume.maintenance = Some(floor_marks(&config, PUTS, largest));
+    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
 }
 
 /// [`storage_shaped_as`] over a metadata prefix of [`PREFIX_UNITS`] units, which holds a records layout of three
@@ -276,6 +299,31 @@ fn storage_sized(
     )
 }
 
+pub(crate) fn storage_apart(
+    shape: Shape,
+    read_ops: u32,
+    body_cap: usize,
+    (allowance, apart, spare_rights): (u64, u64, usize),
+    object_rights: usize,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((object_rights, CHUNK_LEN, 0, 64), read_ops, shape);
+    config.body_cap = body_cap;
+    config.volume.maintenance = None;
+    let largest = largest_charge(&config);
+    config.volume.maintenance = Some(super::VolumeWatermarks {
+        apart_units: apart * largest,
+        read_units: largest,
+        spare_rights,
+        ..floor_marks(&config, PUTS, allowance * largest)
+    });
+    sharded(
+        &config,
+        super::publish_tests::BATCH_MAX,
+        &[shape.slots],
+        &[PUTS as usize],
+    )
+}
+
 pub(crate) fn storage_leasing(lease_limit: usize) -> Storage<TestPlatform> {
     let config = StorageConfig {
         lease_limit,
@@ -334,6 +382,9 @@ pub(crate) fn floor_marks(
             .placeable_ceiling(),
         min_free_slots: 1,
         retired_units,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     probe.volume.maintenance = Some(marks);
     marks.low_units = probe
@@ -370,9 +421,17 @@ pub(crate) fn storage_marked(
 pub(crate) fn storage_watched(
     marks: impl FnOnce(super::VolumeWatermarks) -> Option<super::VolumeWatermarks>,
 ) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, FIXTURE);
+    storage_watched_over(FIXTURE.slots, marks)
+}
+
+pub(crate) fn storage_watched_over(
+    slots: usize,
+    marks: impl FnOnce(super::VolumeWatermarks) -> Option<super::VolumeWatermarks>,
+) -> Storage<TestPlatform> {
+    let shape = Shape { slots, ..FIXTURE };
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
     config.volume.maintenance = config.volume.maintenance.and_then(marks);
-    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
+    indexed(&config, super::publish_tests::BATCH_MAX, slots)
 }
 
 /// The engine charges of [`storage`]'s configuration, and that storage
@@ -431,9 +490,23 @@ pub(crate) fn storage_for_puts(read_ops: u32, puts: u32) -> Storage<TestPlatform
 }
 
 pub(crate) fn storage_joining(write_join: u32) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, FIXTURE);
+    storage_joining_filling(write_join, FIXTURE, PUTS as usize)
+}
+
+pub(crate) fn storage_joining_filling(
+    write_join: u32,
+    shape: Shape,
+    fills: usize,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
+    config.lease_limit = config.lease_limit.max(2 * fills);
     config.volume.write_join = write_join;
-    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
+    sharded(
+        &config,
+        super::publish_tests::BATCH_MAX,
+        &[shape.slots],
+        &[fills],
+    )
 }
 
 fn indexed(config: &StorageConfig, batch_max: usize, slots: usize) -> Storage<TestPlatform> {
@@ -563,6 +636,10 @@ pub(crate) fn publish_sequence<'s>(
 
 pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
     storage.platform.ticks(samples);
+}
+
+pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
+    storage.live_pool().unwrap().ask_sweep();
 }
 
 /// Holds shard 0's gate until the guard drops, so its next try refuses `Contended`.
@@ -1108,7 +1185,7 @@ pub(crate) fn hardware_storage_on(
     hardware_storage_sized(payload_bytes, body_cap, metadata_cap, (8, 8))
 }
 
-/// [`hardware_storage_on`] of room `keys`: its index shard holds `keys` visible keys, and its volume one object slot more, which the watermarks keep free. It holds `keys` objects that are each published once, where the payload holds their bytes, and refuses a further fill at that count.
+/// [`hardware_storage_on`] of room `keys`: its index shard holds `keys` visible keys, and its volume one object slot more, which the watermarks keep free. `keys` is the most visible keys it can hold, an upper bound: it holds up to `keys` objects that are each published once, where the payload holds their bytes, in a room above 28 a bucket chain of its index that is full through its one overflow bucket, at 14 keys a bucket, can refuse a new key below that count, and it refuses a further fill at that count.
 ///
 /// # Panics
 ///

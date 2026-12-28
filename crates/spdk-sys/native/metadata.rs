@@ -1,7 +1,13 @@
 //! The build derives the link plan from the install's static pkg-config
-//! metadata, checks the SPDK release against the installed header, and checks
+//! metadata, checks the SPDK release against the installed header, checks
 //! the environment archive's symbols for evidence that initialization bypasses
-//! SPDK's log.
+//! SPDK's log and for `sigbus_range_add`, which the `SIGBUS` chaining patch
+//! defines, and checks the disassembly of the ENA driver for a branch on a
+//! 64-bit zero test in each of its two queue release functions and for the
+//! `-EINVAL` that `ena_copy_customer_metrics` returns. The build rejects the
+//! install if the NVMe archive contains an undefined reference to
+//! `nvme_ctrlr_cmd_doorbell_buffer_config`, and requires that archive to
+//! define `spdk_nvme_kept_ctrlr_count`.
 //!
 //! The plan links every SPDK and DPDK archive whole, from libdpdk's libdir,
 //! in the order the metadata reports, and links only system libraries
@@ -450,5 +456,278 @@ pub fn check_env_init_log(archive: &Path, symbols: &str) -> Result<(), String> {
             archive.display()
         )),
         Some((_, false)) => Ok(()),
+    }
+}
+
+/// The patch file that defines `sigbus_range_add` in SPDK's environment layer.
+pub const SIGBUS_CHAIN_PATCH: &str = "0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch";
+
+pub fn check_sigbus_chain(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let lacking = (
+        "sigbus_range_add",
+        SIGBUS_CHAIN_PATCH,
+        "its SIGBUS handler returns to a fault outside every mapped BAR",
+    );
+    defined(archive, prefix, symbols, lacking)
+}
+
+/// The patch file that defines `spdk_nvme_kept_ctrlr_count` in SPDK's NVMe library.
+pub const KEPT_CONTROLLER_PATCH: &str = "0007-nvme-keep-what-a-controller-holds.patch";
+
+/// `symbols` is the `nm --format=posix` listing for `libspdk_nvme.a` at `archive`.
+pub fn check_kept_controllers(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let lacking = (
+        "spdk_nvme_kept_ctrlr_count",
+        KEPT_CONTROLLER_PATCH,
+        "a connect that fails frees its admin queue rings while the controller is enabled",
+    );
+    defined(archive, prefix, symbols, lacking)
+}
+
+fn defined(
+    archive: &Path,
+    prefix: &[u8],
+    symbols: &str,
+    (symbol, patch, consequence): (&str, &str, &str),
+) -> Result<(), String> {
+    let defined = symbols.lines().any(|record| {
+        let mut fields = record.split_whitespace();
+        (fields.next(), fields.next()) == (Some(symbol), Some("T"))
+    });
+    if defined {
+        return Ok(());
+    }
+    let prefix = shown(prefix);
+    Err(std::format!(
+        "{} defines no {symbol}, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/{patch} and {consequence}; rebuild it with \
+         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix",
+        archive.display()
+    ))
+}
+
+/// The patch file that removes the NVMe library's call of `nvme_ctrlr_cmd_doorbell_buffer_config`.
+pub const DOORBELL_PATCH: &str = "0006-nvme-ask-for-no-doorbell-buffers.patch";
+
+const DOORBELL_SENDER: &str = "nvme_ctrlr_cmd_doorbell_buffer_config";
+/// The completion callback of the pinned library's Doorbell Buffer Config request, a local symbol
+/// of the member that calls the sender.
+const DOORBELL_CALLBACK: &str = "nvme_ctrlr_set_doorbell_buffer_config_done";
+
+/// The check rejects the install if `symbols`, the `nm --format=posix` listing for
+/// `libspdk_nvme.a` at `archive`, contains an undefined reference to
+/// `nvme_ctrlr_cmd_doorbell_buffer_config` or a record for the request's completion callback. A
+/// member that holds both the sender and its caller defines the sender (`T`); the callback's
+/// local symbol (`t`) identifies the caller.
+pub fn check_doorbell_request(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let (mut defined, mut called, mut answered) = (false, false, false);
+    for record in symbols.lines() {
+        let mut fields = record.split_whitespace();
+        match (fields.next(), fields.next()) {
+            (Some(DOORBELL_SENDER), Some("T")) => defined = true,
+            (Some(DOORBELL_SENDER), Some("U")) => called = true,
+            (Some(DOORBELL_CALLBACK), Some(_)) => answered = true,
+            _ => {}
+        }
+    }
+    let request = if called {
+        std::format!("calls {DOORBELL_SENDER}")
+    } else if answered {
+        std::format!("defines {DOORBELL_CALLBACK}")
+    } else if defined {
+        return Ok(());
+    } else {
+        return Err(std::format!(
+            "{} defines no {DOORBELL_SENDER}",
+            archive.display()
+        ));
+    };
+    let prefix = shown(prefix);
+    Err(std::format!(
+        "{} {request}, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/{DOORBELL_PATCH} and its attach gives a controller that \
+         offers Doorbell Buffer Config two pages that a disconnect or a detach frees while the \
+         controller is enabled; rebuild it with crates/spdk-sys/native/install.sh build {prefix}, \
+         which takes an absent or empty prefix",
+        archive.display()
+    ))
+}
+
+fn shown(prefix: &[u8]) -> String {
+    let prefix = String::from_utf8_lossy(prefix);
+    prefix.trim_end_matches('\n').to_string()
+}
+
+/// Checks `listing`, the `objdump --disassemble --no-show-raw-insn` listing
+/// of the install's `librte_net_ena.a` at `archive`. The listing must hold at
+/// least one body of `ena_rx_queue_release` and of `ena_tx_queue_release`,
+/// and each body must contain a sequence that [`branches_on_zero`] matches. A
+/// match is evidence of the `if (!ring) return;` guard of
+/// `native/patches/0002-ena-skip-null-queue-release.patch`.
+///
+/// # Errors
+///
+/// Each error names `archive` and the affected function.
+pub fn check_ena_queue_release(archive: &Path, listing: &str) -> Result<(), String> {
+    for function in ["ena_rx_queue_release", "ena_tx_queue_release"] {
+        let opening = std::format!(" <{function}>:");
+        let mut bodies = 0_usize;
+        let mut lines = listing.lines();
+        while let Some(line) = lines.next() {
+            if !line.ends_with(&opening) {
+                continue;
+            }
+            bodies += 1;
+            let body: Vec<&str> = lines.by_ref().take_while(|line| !line.is_empty()).collect();
+            let behind = body.iter().skip(1).chain(core::iter::once(&""));
+            let mut pairs = body.iter().zip(behind);
+            if !pairs.any(|(instruction, next)| branches_on_zero(instruction, next)) {
+                return Err(std::format!(
+                    "{}'s {function} holds no branch on a 64-bit zero test, the null test of a \
+                     queue slot that 0002-ena-skip-null-queue-release.patch adds, so the close \
+                     of a port that holds a null slot reads through a null pointer; rebuild \
+                     with crates/spdk-sys/native/install.sh",
+                    archive.display()
+                ));
+            }
+        }
+        if bodies == 0 {
+            return Err(std::format!("{} defines no {function}", archive.display()));
+        }
+    }
+    Ok(())
+}
+
+/// The patch makes `ena_copy_customer_metrics` return `-EINVAL` when the metric count differs
+/// from the count required by the capability.
+pub const METRICS_COPY_PATCH: &str = "0004-ena-report-failed-metrics-copy.patch";
+
+const METRICS_COPY: &str = "ena_copy_customer_metrics";
+
+/// Checks `listing`, the `objdump --disassemble --no-show-raw-insn` listing
+/// of the install's `librte_net_ena.a` at `archive`, for the `-EINVAL` that
+/// `ena_copy_customer_metrics` returns under [`METRICS_COPY_PATCH`]. The
+/// check accepts both `ena_copy_customer_metrics` and dot-suffixed labels
+/// for compiler-generated parts of the function. At least one matching body
+/// must contain an instruction that [`moves_einval`] matches. The pinned
+/// function returns `void`.
+///
+/// # Errors
+///
+/// Each error names `archive` and `ena_copy_customer_metrics`.
+pub fn check_ena_metrics_result(
+    archive: &Path,
+    prefix: &[u8],
+    listing: &str,
+) -> Result<(), String> {
+    let mut bodies = 0_usize;
+    let mut lines = listing.lines();
+    while let Some(line) = lines.next() {
+        let label = line
+            .strip_suffix(">:")
+            .and_then(|line| line.rsplit_once(" <"));
+        let suffix = label.and_then(|(_, name)| name.strip_prefix(METRICS_COPY));
+        if !suffix.is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.')) {
+            continue;
+        }
+        bodies += 1;
+        let mut body = lines.by_ref().take_while(|line| !line.is_empty());
+        if body.any(moves_einval) {
+            return Ok(());
+        }
+    }
+    if bodies == 0 {
+        return Err(std::format!(
+            "{} defines no {METRICS_COPY}",
+            archive.display()
+        ));
+    }
+    let prefix = shown(prefix);
+    Err(std::format!(
+        "{}'s {METRICS_COPY} moves no -22 into a 32-bit register, the -EINVAL that \
+         {METRICS_COPY_PATCH} returns for a count of metrics that is not the capability's, so \
+         the install under {prefix} lacks crates/spdk-sys/native/patches/{METRICS_COPY_PATCH} \
+         and a read of a metric by its ID behind a failed copy counts bytes of the stack as \
+         the metric; rebuild it with crates/spdk-sys/native/install.sh build {prefix}, which \
+         takes an absent or empty prefix",
+        archive.display()
+    ))
+}
+
+/// Whether `instruction`, a line of an `objdump --disassemble
+/// --no-show-raw-insn` listing, moves -22, the value of `-EINVAL` on Linux,
+/// as a 32-bit immediate:
+///
+/// - AArch64: `mov` of `#0xffffffea` into a `w` register.
+/// - x86-64 in AT&T syntax: `mov` or `movl` of `$0xffffffea` into a register
+///   or a memory operand.
+fn moves_einval(instruction: &str) -> bool {
+    let (mnemonic, operands) = decoded(instruction);
+    let Some((first, second)) = operands.split_once(',') else {
+        return false;
+    };
+    // GNU objdump prints `//` and the decimal value behind an AArch64 immediate.
+    let second = second.split("//").next().unwrap_or_default().trim();
+    let narrow = first.strip_prefix('w').is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    });
+    match mnemonic {
+        "mov" if narrow => second == "#0xffffffea",
+        "mov" | "movl" => first == "$0xffffffea" && !second.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether `instruction` and `next`, two adjacent lines of an `objdump
+/// --disassemble --no-show-raw-insn` listing, match one of these forms:
+///
+/// - AArch64: `cbz` or `cbnz` of an `x` register, or `cmp` of an `x`
+///   register with `#0x0` when `next` is `b.eq` or `b.ne`.
+/// - x86-64 in AT&T syntax, when `next` is `je` or `jne`: `test` of a 64-bit
+///   register with itself, `cmp` of `$0x0` with a 64-bit register, or `cmpq`
+///   of `$0x0` with a memory operand.
+fn branches_on_zero(instruction: &str, next: &str) -> bool {
+    let (mnemonic, operands) = decoded(instruction);
+    let (branch, _) = decoded(next);
+    let wide = |register: &str| {
+        let name = register.strip_prefix("%r").unwrap_or_default();
+        [
+            "ax", "bx", "cx", "dx", "si", "di", "bp", "sp", "8", "9", "10", "11", "12", "13", "14",
+            "15",
+        ]
+        .contains(&name)
+    };
+    let numbered = |register: &str| {
+        let number = register.strip_prefix('x').unwrap_or_default();
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let (first, second) = match operands.split_once(',') {
+        Some((first, second)) => (first.trim(), second.trim()),
+        None => (operands, ""),
+    };
+    match mnemonic {
+        "cbz" | "cbnz" => numbered(first),
+        "cmp" if matches!(branch, "b.eq" | "b.ne") => numbered(first) && second == "#0x0",
+        "test" if matches!(branch, "je" | "jne") => first == second && wide(first),
+        "cmp" if matches!(branch, "je" | "jne") => first == "$0x0" && wide(second),
+        "cmpq" if matches!(branch, "je" | "jne") => first == "$0x0" && !second.is_empty(),
+        _ => false,
+    }
+}
+
+/// The mnemonic and operands of `line`, an instruction line of an `objdump`
+/// listing.
+fn decoded(line: &str) -> (&str, &str) {
+    let Some((address, instruction)) = line.split_once(':') else {
+        return ("", "");
+    };
+    let address = address.trim();
+    if address.is_empty() || !address.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return ("", "");
+    }
+    let instruction = instruction.trim();
+    match instruction.split_once(char::is_whitespace) {
+        Some((mnemonic, operands)) => (mnemonic, operands.trim()),
+        None => (instruction, ""),
     }
 }

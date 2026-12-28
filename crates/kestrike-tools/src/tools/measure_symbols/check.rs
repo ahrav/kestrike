@@ -1,3 +1,7 @@
+//! The check judges a linked binary by its ELF symbol table alone. A pass covers the function and
+//! untyped symbols that the table defines: inlined code has no row of its own there, and the check
+//! skips the rows of every other type, objects and thread-local storage among them.
+
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read};
@@ -14,6 +18,10 @@ use crate::stream::{catch_file_size_signal, emit};
 const EM_X86_64: u16 = 62;
 const BINARY_LIMIT: u64 = 1 << 30;
 
+const USAGE: &str = "usage: measure-symbols BINARY; on the measurement road this tool stands behind \
+                     measure-composed and ahead of kestrike-measure: docs/agents/tools.md, section \
+                     The measurement road.";
+
 const INTERCEPTORS: [&str; 3] = ["bcmp", "memcmp", "__sanitizer_weak_hook_memcmp"];
 const CRATES: [&str; 2] = ["kestrike", "kestrike_measure"];
 const KEPT: [&[&str]; 2] = [
@@ -26,7 +34,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
         return said(&format!("SIGXFSZ cannot be caught: {error}"));
     }
     let [binary] = args else {
-        return said("usage: measure-symbols BINARY");
+        return said(USAGE);
     };
     match checked(Path::new(binary)) {
         Ok((text, passed)) => match emit(io::stdout().as_fd(), &text) {
@@ -94,13 +102,16 @@ pub(super) fn judged<'r>(rows: &'r [Row]) -> Vec<(&'r str, &'static str)> {
     if !placed().any(|row| row.name() == "main") {
         refused.push(("main", "the table defines no function main"));
     }
-    let crate_defined = placed().any(|row| {
+    let of_crate = |row: &&Row| {
         rust(row.name())
             .and_then(mangled::paths)
             .is_some_and(|paths| CRATES.contains(&paths[0].crate_name.as_str()))
-    });
-    if !crate_defined {
+    };
+    if !placed().any(|row| of_crate(&row)) {
         refused.push(("kestrike", "the table defines no function of the crate"));
+    } else if !placed().any(|row| row.local() && of_crate(&row)) {
+        let why = "the table defines no local function of the crate";
+        refused.push(("kestrike", why));
     }
     refused
 }

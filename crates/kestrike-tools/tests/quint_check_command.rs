@@ -36,8 +36,8 @@
 //!   the words of the script's `RuntimeError`, or the line [`line`] holds for the row.
 //!
 //! [`held`] skips a row when a model it names differs in the checkout from the blob the head records,
-//! since the frozen script read the recorded model. [`held`] refuses a list of rows that is empty or
-//! contains only rows that it skips.
+//! since the frozen script read the recorded model. [`held`] requires at least one replayed row and
+//! requires every skipped row to appear in [`SKIPPED`].
 
 use std::collections::BTreeMap;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -472,6 +472,7 @@ fn launch(rows: &[&Row]) -> Launch {
     )
     .expect("the build's path links to the test executable's binary");
     copied(&top().join("quint"), &tree.join("quint"));
+    crate::quint_check::pinned(&tree);
     let mut standins = BTreeMap::new();
     for text in rows.iter().flat_map(|row| row.standins.values()) {
         if !standins.contains_key(text) {
@@ -558,6 +559,7 @@ fn start(launch: &Launch, row: &Row, number: usize) -> Started {
             format!("{}:{place}/bin:/usr/bin:/bin", launch.bin.display()),
         )
         .env("LC_ALL", LOCALE)
+        .env("QUINT_HOME", &launch.tree)
         .envs(
             row.environment
                 .iter()
@@ -632,7 +634,7 @@ fn line(name: &str) -> Result<&'static str, String> {
     match name {
         "an-output-directory-that-exists" => Ok("{scratch}/out: File exists (os error 17)"),
         "a-quint-path-that-names-nothing" => {
-            Ok("{scratch}/absent --version did not start: No such file or directory (os error 2)")
+            Ok("Quint was not found at '{scratch}/absent': No such file or directory (os error 2)")
         }
         other => Err(format!("{other}: no line stands for the row's traceback")),
     }
@@ -744,11 +746,21 @@ struct Tally {
     skipped: Vec<String>,
 }
 
+/// The rows [`held`] may skip, in the document's order. Each names a model whose blob in the checkout
+/// differs from the recorded one.
+const SKIPPED: [&str; 5] = [
+    "the-session-family-runs-a-case",
+    "the-preserve-family-runs-a-case",
+    "the-suffix-family-runs-a-case",
+    "the-watermark-family-runs-a-case",
+    "the-join-family-runs-a-case",
+];
+
 /// `held` replays each row of `rows` whose models hold the blobs `models` records, `blob_of` giving
 /// the checkout's blob id for a path. Up to [`WORKERS`] threads replay those rows, each row in a
 /// scratch directory of its own, and the differences stand in the rows' order. It returns an error
-/// for an empty list, for a list it skips whole, for each difference a row shows, and for a start
-/// that changed the tree.
+/// for an empty list, for a list it skips whole, for a skipped row outside [`SKIPPED`], for each
+/// difference a row shows, and for a start that changed the tree.
 fn held(
     models: &BTreeMap<String, String>,
     rows: &[Row],
@@ -762,13 +774,24 @@ fn held(
             .iter()
             .all(|model| blob_of(model).as_ref() == models.get(model))
     });
-    let skipped: Vec<String> = skipped.into_iter().map(|row| row.name.clone()).collect();
     if current.is_empty() {
         return Err(format!(
             "no row was replayed: each of the {} rows names a model that differs from its recorded blob",
             rows.len()
         ));
     }
+    for row in &skipped {
+        let name = &row.name;
+        if !SKIPPED.contains(&name.as_str()) {
+            return Err(format!(
+                "{name}: a model differs from its recorded blob, and the replay skips the rows of SKIPPED alone"
+            ));
+        }
+        if let Some(model) = row.models.iter().find(|model| blob_of(model).is_none()) {
+            return Err(format!("{name}: the checkout holds no {model}"));
+        }
+    }
+    let skipped: Vec<String> = skipped.into_iter().map(|row| row.name.clone()).collect();
     let launch = launch(&current);
     let before = listing(&launch.tree);
     let next = AtomicUsize::new(0);
@@ -855,6 +878,30 @@ fn each_row_replays_through_the_launcher() {
         tally.skipped.len()
     );
     assert_eq!(tally.replayed + tally.skipped.len(), ROWS);
+    assert_eq!(tally.skipped, SKIPPED);
+}
+
+#[test]
+fn a_skipped_row_outside_the_named_rows_or_with_a_missing_model_is_refused() {
+    let Recorded { models, rows } = document();
+    let listed = ["no-argument", "the-watchdog-family-runs-a-case"].map(|name| named(&rows, name));
+    assert!(listed[0].models.is_empty());
+    assert_eq!(listed[1].models, ["quint/watchdog.qnt"]);
+    let changed = |path: &str| match path {
+        "quint/watchdog.qnt" => Some("0".repeat(40)),
+        path => blob_of(path),
+    };
+    assert_eq!(
+        held(&models, &listed, &changed).unwrap_err(),
+        "the-watchdog-family-runs-a-case: a model differs from its recorded blob, and the replay \
+         skips the rows of SKIPPED alone"
+    );
+    let listed = ["no-argument", "the-join-family-runs-a-case"].map(|name| named(&rows, name));
+    let missing = |path: &str| (path != "quint/joins.qnt").then(|| blob_of(path)).flatten();
+    assert_eq!(
+        held(&models, &listed, &missing).unwrap_err(),
+        "the-join-family-runs-a-case: the checkout holds no quint/joins.qnt"
+    );
 }
 
 #[test]
@@ -952,12 +999,23 @@ fn an_altered_expectation_fails_the_replay() {
         panic!("the row records the text of results.json");
     };
     *results = results.replace("\"complete\": false", "\"complete\": true");
-    let unaltered = [exit.name.clone(), stdout.name.clone(), written.name.clone()]
-        .map(|name| named(&rows, &name));
+    let mut length = named(&rows, "the-watchdog-family-runs-a-case");
+    let mut digest = length.clone();
+    let copy = "out/watchdog-typecheck/watchdog.qnt";
+    let Some(Entry::Digest { bytes, .. }) = length.written.get_mut(copy) else {
+        panic!("the row records its model's copy by digest and length");
+    };
+    *bytes += 1;
+    let Some(Entry::Digest { sha256, .. }) = digest.written.get_mut(copy) else {
+        panic!("the row records its model's copy by digest and length");
+    };
+    *sha256 = "0".repeat(sha256.len());
+    let altered = [exit, stdout, written, length, digest];
+    let unaltered = altered.each_ref().map(|row| named(&rows, &row.name));
     held(&models, &unaltered, &blob_of).expect("the unaltered rows replay");
-    let found = held(&models, &[exit, stdout, written], &blob_of).unwrap_err();
+    let found = held(&models, &altered, &blob_of).unwrap_err();
     let lines: Vec<&str> = found.lines().collect();
-    assert_eq!(lines.len(), 3, "{found}");
+    assert_eq!(lines.len(), 5, "{found}");
     assert_eq!(lines[0], "no-argument: the exit status is 2, recorded 0");
     assert!(
         lines[1].starts_with("the-workers-option: standard output is "),
@@ -967,4 +1025,10 @@ fn an_altered_expectation_fails_the_replay() {
         lines[2].starts_with("a-case-that-ends-incomplete: out/results.json is "),
         "{found}"
     );
+    for line in &lines[3..] {
+        assert!(
+            line.starts_with(&format!("the-watchdog-family-runs-a-case: {copy} is ")),
+            "{found}"
+        );
+    }
 }

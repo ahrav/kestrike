@@ -116,7 +116,11 @@
 //! keeps the host identifier of its first attach for a boot, so the other keys' form runs in a boot apart from
 //! the restart's and the own key's, which attach under the one recorded pair. Both take that pair from the
 //! local record only through the owner lock's restart admission of that record against the host and the
-//! locked mappings file; a refusal ends the case at its start with nothing attached. A start
+//! locked mappings file, under their owner lock and ahead of their environment's start; a refusal ends the case
+//! at its start with no environment started and nothing attached. The restart's case refuses there as well a
+//! recorded pair that its successor's fixture does not enroll: the fixture enrolls a pair under the key of the
+//! volume's attach entry 0 alone, the key the records of the production attach case carry where that case
+//! wrote them. A start
 //! with any other argument, or without one of the three, is refused at the case's first statement, ahead of
 //! the binding step, with nothing attached: beside more than one test thread libtest writes to descriptor 1
 //! from a thread of its own, which no latch of the side covers, and the check takes no argument it does not
@@ -148,7 +152,7 @@
 //! is 550,302,656 bytes. In each the last planned slot stands 50 milliseconds ahead of the window's end.
 //! Unmeasured, and in no sum: what the allocator adds to each block, a trial's Reports and notes while its
 //! line is written, the arena and the driver's memory, and, in the restart's form, the earlier incarnation's
-//! writes, which the writer's budget bounds.
+//! writes, and in the own key's form its trial's writes, which the writer's budget bounds.
 //!
 //! The region's first byte and its length are whole counts of 16,384 bytes, the length of one stamped write,
 //! and every trial's region lies whole on the volume. A variable that is set to other than a whole number is
@@ -212,9 +216,10 @@
 //! 8,388,608 writes a trial is spent. A side writes its record's header ahead of its attach, and a reader
 //! reads a record's end beside the state of the side's process and its standard error: the record's shape
 //! alone names no cause. A header and an end line of zero counts, with a `RESULT` that counts nothing and a
-//! status other than 0, is a holder's or an issuer's bring-up that failed behind a proven stop or with nothing
-//! attached, where the record's file and the output took those lines: the case's panic names the step that
-//! failed. A header alone under a process that has not ended is a side in its bring-up or in its first trial,
+//! status other than 0, is a holder's, an issuer's or an own key's bring-up that failed behind a proven stop or
+//! with nothing attached, where the record's file and the output took those lines: the case's panic names the
+//! step that failed. A header alone under a process that has not ended is a side in its bring-up or in its
+//! first trial,
 //! whose line is written at the trial's end, or a park with custody held: the hold's line on standard error
 //! tells the park where standard error took it. A record with no end line under a process that has ended is a
 //! side that ended with no proven stop, by the guard's abort, a signal or an unwind, or a side whose record's
@@ -255,6 +260,7 @@ pub(super) mod tap;
 mod tests;
 mod writer;
 
+pub(super) use cases::{recorded_pair, start_behind};
 pub(super) use record::LINE_BOUND;
 
 /// The other keys' form's writer.

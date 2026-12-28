@@ -5,7 +5,7 @@ use super::*;
 use crate::failover::planned::request::{
     Kind, PlannedRequest, RequestKey, Sequence, decode, encode,
 };
-use crate::failover::records::{Ancestry, Record, Suffix};
+use crate::failover::records::{Ancestry, Reach, Record, Suffix};
 use crate::failover::report::ExitOperation;
 use crate::net::ownership::ShardGeneration;
 use crate::storage::session_at;
@@ -18,8 +18,6 @@ pub(crate) enum Plant {
     /// The confirm of an unopened tenure requires a suffix of the own session in the record where its rule requires
     /// none.
     OwnSuffixRequired,
-    /// A restart or roll proceeds over a record that names no standby, and the roll's start skips its standby check.
-    StandbyIgnored,
 }
 
 thread_local! {
@@ -327,12 +325,12 @@ fn rows() -> Vec<(&'static str, Planned, &'static str)> {
         (
             "capturing a restart",
             at(ExitKind::Restart, &inputs(&[RECORD, TICK])),
-            "wSOmmCOCwwwwwwwwwwwwDww",
+            "wwOmmCOCwwwwwwwwwwwwDww",
         ),
         (
             "roll without a slot",
             at(roll, &inputs(&[RECORD])),
-            "wSOwwwwwwwwwwwwwwwwmDwm",
+            "wwOwwwwwwwwwwwwwwwwmDwm",
         ),
         (
             "sealed",
@@ -352,7 +350,7 @@ fn rows() -> Vec<(&'static str, Planned, &'static str)> {
         (
             "certifying a restart",
             at(ExitKind::Restart, &certifying),
-            "wSOwwwwwRCOwwwwwwwwwDww",
+            "wwOwwwwwRCOwwwwwwwwwDww",
         ),
         (
             "withdrawn",
@@ -576,7 +574,7 @@ fn withdrawal_follows_the_cut(kind: ExitKind, trace: &[(Input, Step)]) -> bool {
     let admits = |record: &ShardRecord| {
         let (bumps, standby) = match kind {
             ExitKind::Transfer { target } => (2, record.standby == Some(target)),
-            ExitKind::Restart | ExitKind::Roll { .. } => (1, record.standby.is_some()),
+            ExitKind::Restart | ExitKind::Roll { .. } => (1, true),
         };
         record.shard == tenure.shard()
             && Target::of(record) == tenure.target()
@@ -993,13 +991,6 @@ fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
             ),
         ),
         (
-            "W5 no standby",
-            with(ShardRecord {
-                standby: None,
-                ..record
-            }),
-        ),
-        (
             "W6 a passed deadline",
             at(&[wait(Input::Clock(DEADLINE))], ack),
         ),
@@ -1194,6 +1185,13 @@ fn forged(kind: ExitKind) -> (Trace, Vec<(&'static str, Trace)>) {
         ]);
     }
     if matches!(kind, ExitKind::Transfer { .. }) {
+        cases.push((
+            "W5 no standby",
+            with(ShardRecord {
+                standby: None,
+                ..record
+            }),
+        ));
         cases.push((
             "W5 a standby other than the target",
             with(ShardRecord {
@@ -2060,9 +2058,21 @@ fn a_transfer_outcome_ends_in_one_exit_or_one_restart() {
         ShardRecord::decode(&target_named.encode()),
         Ok(target_named)
     );
-    for (outcome, later, reason) in [
-        (TRANSFER_REFUSED, TRANSFER_UNKNOWN, Restart::TransferRefused),
-        (TRANSFER_UNKNOWN, TRANSFER_REFUSED, Restart::TransferUnknown),
+    let (overtaken, exited) = (ExitStatus::Overtaken, ExitStatus::Exited);
+    assert_eq!(acknowledged.status(), exited);
+    for (outcome, later, reason, status) in [
+        (
+            TRANSFER_REFUSED,
+            TRANSFER_UNKNOWN,
+            Restart::TransferRefused,
+            overtaken,
+        ),
+        (
+            TRANSFER_UNKNOWN,
+            TRANSFER_REFUSED,
+            Restart::TransferUnknown,
+            exited,
+        ),
     ] {
         let mut other = withdrawn.clone();
         assert_eq!(other.step(c[outcome]), Step::Wait);
@@ -2072,6 +2082,7 @@ fn a_transfer_outcome_ends_in_one_exit_or_one_restart() {
         let mut own = other.clone();
         assert_eq!(other.step(Input::Record(target_named)), Step::Exit);
         assert_eq!(other.state(), State::Exited);
+        assert_eq!(other.status(), status, "{reason:?}");
         assert_eq!(own.step(c[RECORD]), Step::Restart(reason));
         assert_eq!(own.step(c[RECORD]), Step::Wait, "one restart");
     }
@@ -2167,13 +2178,12 @@ fn a_roll_or_restart_runs_its_steps_in_order_and_restarts_once() {
         let steps = run(&mut planned, &[&script[..], &[lost]].concat());
         assert_eq!(
             steps.last(),
-            Some(&Step::Resume(Resume::Standby)),
-            "{kind:?}"
+            Some(&Step::Withdraw(Then::Restart)),
+            "{kind:?}: a certify acknowledged over a record that lost its standby"
         );
-        assert!(!steps.iter().any(|step| matches!(step, Step::Withdraw(_))));
     }
     let mut unnamed = machine(ExitKind::Roll { publish: true });
-    assert_eq!(unnamed.step(c[UNNAMED]), Step::Resume(Resume::Standby));
+    assert_eq!(unnamed.step(c[UNNAMED]), Step::StopFills);
     let mut transfer = machine(transfer());
     let _ = run(&mut transfer, &inputs(&[RECORD, TICK]));
     assert_eq!(
@@ -2199,7 +2209,7 @@ fn the_status_follows_the_state() {
         ("refused", ExitStatus::Withdrawn),
         ("restart withdrawn", ExitStatus::Withdrawn),
         ("transferred", ExitStatus::Exited),
-        ("exited", ExitStatus::Exited),
+        ("exited", ExitStatus::Overtaken),
         ("resumed", ExitStatus::Resumed(Resume::Standby)),
         ("restarting", ExitStatus::Restarting(Restart::Planned)),
     ];
@@ -2358,16 +2368,11 @@ fn each_check_false_alone_resumes_an_unopened_tenure() {
         ..good
     });
     let other_cut = acknowledged(ShardRecord { cut: 1, ..good });
-    let unnamed = acknowledged(ShardRecord {
-        standby: None,
-        ..good
-    });
     let cases = [
         ("W1 floor", floorless, Resume::Cut),
         ("W2 checkpoint", other_checkpoint, Resume::Cut),
         ("W2 cut", other_cut, Resume::Cut),
         ("an own suffix", acknowledged(opened()), Resume::Cut),
-        ("W5 standby", unnamed, Resume::Standby),
         ("refused", Input::Certified(Certified::Refused), Resume::Cut),
         ("store", Input::Certified(Certified::Store), Resume::Store),
     ];
@@ -2601,4 +2606,87 @@ fn an_unopened_input_outside_its_window_changes_nothing() {
             "Unopened at {early}"
         );
     }
+}
+
+fn single(reach: Reach, record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        reach,
+        standby: None,
+        spare: None,
+        ..record
+    }
+}
+
+fn over(reach: Reach, inputs: &[Input]) -> Vec<Input> {
+    let over = |input: &Input| match *input {
+        Input::Record(record) => Input::Record(single(reach, record)),
+        Input::Published(Published::Acknowledged(record)) => {
+            Input::Published(Published::Acknowledged(single(reach, record)))
+        }
+        Input::Certified(Certified::Acknowledged { record, floor }) => {
+            Input::Certified(Certified::Acknowledged {
+                record: single(reach, record),
+                floor,
+            })
+        }
+        other => other,
+    };
+    inputs.iter().map(over).collect()
+}
+
+/// Returns each failed W5 check for each reach, over records whose `standby` and `spare` are `None`.
+fn w5_by_reach() -> Vec<String> {
+    let restarts = [
+        ExitKind::Restart,
+        ExitKind::Roll { publish: true },
+        ExitKind::Roll { publish: false },
+    ];
+    let mut failures = Vec::new();
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        for kind in restarts {
+            let mut planned = machine(kind);
+            let script = over(reach, &progress(kind));
+            let steps = script.iter().map(|input| planned.step(*input));
+            let trace: Vec<(Input, Step)> = script.iter().copied().zip(steps).collect();
+            let withdrew =
+                trace.last().map(|(_, step)| *step) == Some(Step::Withdraw(Then::Restart));
+            if !withdrew || !withdrawal_follows_the_cut(kind, &trace) {
+                failures.push(format!("{reach:?} {kind:?}: the drain {trace:?}"));
+            }
+            let mut closed = unopened(kind);
+            let mut steps = run(&mut closed, &over(reach, &to_unopened(kind)));
+            steps.push(closed.step(Input::Clock(20)));
+            let confirm = over(reach, &[acknowledged(predecessor_only())])[0];
+            steps.push(closed.step(confirm));
+            if steps[steps.len() - 2..] != [Step::Confirm, Step::Withdraw(Then::Restart)] {
+                failures.push(format!("{reach:?} {kind:?}: the closed log {steps:?}"));
+            }
+        }
+        let mut moved = machine(transfer());
+        let first = over(reach, &inputs(&[RECORD]))[0];
+        if moved.step(first) != Step::Resume(Resume::Standby) {
+            failures.push(format!(
+                "{reach:?}: a transfer starts with no standby named"
+            ));
+        }
+    }
+    failures
+}
+
+#[test]
+fn a_restart_or_roll_needs_no_standby_on_any_reach_and_a_transfer_keeps_w5() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        for fixture in [receipt(0), committed(END), predecessor_only()] {
+            let record = single(reach, fixture);
+            assert_eq!(ShardRecord::decode(&record.encode()), Ok(record));
+        }
+    }
+    let unnamed = ShardRecord {
+        standby: None,
+        ..receipt(0)
+    };
+    let decoded = ShardRecord::decode(&unnamed.encode()).map(|record| record.reach);
+    assert_eq!(decoded, Ok(Reach::Shared), "a format with no reach byte");
+    let failures = w5_by_reach();
+    assert!(failures.is_empty(), "{failures:#?}");
 }

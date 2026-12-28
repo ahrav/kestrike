@@ -270,6 +270,10 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
         put(&mut n, 642, &granularity.to_le_bytes());
         put(&mut n, 644, &boundary.to_le_bytes());
     }
+    let (kind, read_share) = match STATED_HDD.get() {
+        true => (crate::bind::DeviceKind::Hdd, ReadShare::Kept),
+        false => (crate::bind::DeviceKind::Ebs, ReadShare::Lent),
+    };
     AttachFacts {
         identity: AttachedIdentity {
             serial: fields.serial.to_owned(),
@@ -278,7 +282,33 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
             capacity: sectors * u64::from(sector_size),
         },
         identify: IdentifySnapshot::new(IdentifyRaw::from_parts(1, c, n), fields.limits),
+        kind,
         block_write: BlockWrite::Atomic,
-        read_share: ReadShare::Lent,
+        read_share,
+    }
+}
+
+thread_local! {
+    static STATED_HDD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While the calling thread holds `StatedHdd`, [`facts_sized`] returns `DeviceKind::Hdd` and `ReadShare::Kept`.
+#[must_use = "the facts return to the kind ebs once the guard drops"]
+#[cfg(test)]
+pub(crate) struct StatedHdd(std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl StatedHdd {
+    pub(crate) fn hold() -> Self {
+        assert!(!STATED_HDD.get(), "the stated kind is held once");
+        STATED_HDD.set(true);
+        Self(std::marker::PhantomData)
+    }
+}
+
+#[cfg(test)]
+impl Drop for StatedHdd {
+    fn drop(&mut self) {
+        STATED_HDD.set(false);
     }
 }

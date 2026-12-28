@@ -442,7 +442,12 @@ fn claim(
                 .expect("the take's preflight covered the give-back");
             restore_slot(tables, window, slot);
             return Err(match refusal {
-                ExtentRefusal::NoFit { .. } => ReserveError::PayloadFull,
+                ExtentRefusal::NoFit { .. } => {
+                    // On `NoFit`, the pool has enough claimable units for the request, but the extent search found
+                    // no suitable run.
+                    live.telemetry().keep_run(tables, u64::from(units));
+                    ReserveError::PayloadFull
+                }
                 ExtentRefusal::BudgetExhausted => {
                     // An unfunded search spends the remainder, as an unfunded
                     // take does.
@@ -470,20 +475,6 @@ fn claim(
         incarnation,
         locator,
     })
-}
-
-/// Takes `units` of a returned retired extent off the retired charge.
-///
-/// # Panics
-///
-/// If the charge holds fewer units, which only a drift of its accounting
-/// produces; the caller holds the gate, so the panic poisons it.
-fn retire_units(tables: &mut Tables<'_>, units: u32) {
-    tables.domain.retired_units = tables
-        .domain
-        .retired_units
-        .checked_sub(u64::from(units))
-        .expect("the retired charge holds every retired extent's units");
 }
 
 /// Whether the retired charge has reached the allowance `T` of a storage
@@ -753,7 +744,7 @@ pub(crate) fn return_extent(
         HeldPhase::Retired => {
             tables.unmark_retired(slot);
             tables.state.ledger.retired -= 1;
-            retire_units(tables, units);
+            tables.uncharge(slot, units, true);
         }
     }
     returned
@@ -873,6 +864,12 @@ fn return_sequence(
     }
 }
 
+#[cfg(test)]
+pub(super) fn return_planted(tables: &mut Tables<'_>, pool: &Pool, slot: usize) {
+    let failed = tables.word(slot) & WRITE_MARKS;
+    return_held(tables, pool, slot, HeldPhase::Retired, failed);
+}
+
 /// `units` counts all returned units; `freed` counts the subset that joined the free set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Returned {
@@ -958,7 +955,7 @@ pub(crate) fn return_last(
     tables.bound_runs();
     tables.queue().returned_part(extent.units, current);
     if phase == HeldPhase::Retired {
-        retire_units(tables, extent.units);
+        tables.uncharge(slot, extent.units, false);
     }
     #[cfg(test)]
     RETURN_VISITS.with(|total| total.set(total.get() + extent.visits));

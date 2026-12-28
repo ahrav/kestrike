@@ -148,6 +148,141 @@ fn detaches(step: &Step, owner: Host) -> bool {
     matches!(step, Step::Detach { host, .. } if *host == owner)
 }
 
+fn list_ended_peer(cell: &mut Cell, peer: Host) -> InstanceId {
+    let bound = instance(peer.get());
+    plant_volume(cell, 1, |held| {
+        let seq = held.push(EventKind::Attach, peer, ERA).unwrap();
+        let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+        let entry = entry.unwrap();
+        (entry.kind, entry.instance) = (EventKind::Ended, Some(bound));
+    });
+    let volume = cell.shard(1).active;
+    cell.fixture.world.attach(volume, bound);
+    bound
+}
+
+fn script_listing_without(cell: &mut Cell, omitted: InstanceId) {
+    let volume = cell.shard(1).active;
+    let mut ids = cell.listed(1);
+    ids.retain(|id| id != omitted.as_str());
+    let answers = &mut cell.fixture.world.faults.answers;
+    answers.insert(volume, [Ok(ids)].into());
+}
+
+fn nominated_round(
+    cell: &mut Cell,
+    standby: Host,
+    omitted: Option<InstanceId>,
+) -> (Survey, Vec<Outcome>) {
+    let entry = nomination(cell, FRESH_US);
+    let survey = cell.survey_of(|number| match number == standby.get() {
+        true => vec![entry],
+        false => Vec::new(),
+    });
+    if let Some(omitted) = omitted {
+        script_listing_without(cell, omitted);
+    }
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    (survey, outcomes)
+}
+
+#[test]
+fn an_owners_end_waits_each_round_whose_own_listing_omits_a_peer_the_survey_shows_and_ends_once_they_agree()
+ {
+    use super::takeover_fence::end_alarmed;
+    for (rounds, detached) in [(1_u64, true), (6, false), (95, true)] {
+        let row = format!("{rounds} rounds, detached {detached}");
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let volume = cell.shard(1).active;
+        let third = free_host(&cell, &[]);
+        let bound = list_ended_peer(&mut cell, third);
+        let overdue = cell.bounds.fence_us() / cell.bounds.config().tick_us;
+        assert_eq!(overdue, 90, "three settle times of 300 s in ticks of 10 s");
+        let end = |step: &Step| matches!(step, Step::End { host, .. } if *host == owner);
+        let seq = cell.volume(1).live(owner).unwrap();
+        for round in 0..rounds {
+            let before = cell.volume(1);
+            let (survey, outcomes) = nominated_round(&mut cell, standby, Some(bound));
+            let steps = &survey.plan().steps;
+            let detach = steps.iter().position(|step| detaches(step, third));
+            let planned = steps.iter().position(end);
+            assert!(
+                detach.is_some() && detach < planned,
+                "{row}, round {round}: {steps:?}"
+            );
+            let unread = &cell.fixture.world.faults.answers[&volume];
+            assert!(unread.is_empty(), "{row}, round {round}");
+            assert_eq!(
+                verdict(&outcomes, end),
+                Some(Verdict::Wait(Reason::Moved)),
+                "{row}, round {round}: {outcomes:?}"
+            );
+            assert_eq!(cell.volume(1), before, "{row}, round {round}");
+            assert_eq!(cell.volume(1).live(owner), Some(seq));
+            let alarmed = outcomes.iter().any(end_alarmed(owner, Reason::Fence));
+            assert_eq!(alarmed, round >= overdue, "{row}, round {round}");
+        }
+        if detached {
+            cell.fixture.world.detach(volume, bound);
+        }
+        let (_, outcomes) = nominated_round(&mut cell, standby, None);
+        assert_eq!(
+            verdict(&outcomes, end),
+            Some(Verdict::Advance),
+            "{row}: {outcomes:?}"
+        );
+        assert_eq!(cell.volume(1).live(owner), None, "{row}");
+    }
+}
+
+#[test]
+fn an_owners_end_that_waits_on_its_calls_listing_leaves_the_tick_s_one_write_to_the_next_shard_s_end()
+ {
+    use super::takeover_fence::nominating;
+    let mut cell = Cell::with(8, 2, true, super::config::bounds());
+    cell.fixture.waiting = true;
+    let enrolled = |cell: &Cell| {
+        (1..=2).all(|number| {
+            let named = cell.shard(number).standby;
+            named.is_some_and(|named| cell.volume(number).enrolled(named).is_some())
+        })
+    };
+    cell.run_until(200, enrolled);
+    let records = [cell.shard(1), cell.shard(2)];
+    let owners = records.map(|record| record.owner);
+    let standbys = records.map(|record| record.standby.unwrap());
+    let roles = [owners[0], owners[1], standbys[0], standbys[1]];
+    assert_ne!(owners[0], owners[1], "{roles:?}");
+    let third = free_host(&cell, &[owners[1], standbys[1]]);
+    let bound = list_ended_peer(&mut cell, third);
+    let seq = cell.volume(1).live(owners[0]);
+    assert!(seq.is_some(), "the first owner's attach is live");
+    super::rejection::spent_writes(&mut cell, 1);
+    let entries = [0, 1].map(|at| nominating(&records[at], FRESH_US));
+    let survey = cell.survey_of(|number| {
+        let named = [0, 1]
+            .into_iter()
+            .filter(|&at| standbys[at].get() == number);
+        named.map(|at| entries[at]).collect()
+    });
+    script_listing_without(&mut cell, bound);
+    let outcomes = cell.actuate(&survey);
+    cell.after_actuate();
+    let end = |at: usize| {
+        move |step: &Step| {
+            matches!(step, Step::End { shard, host, .. }
+                if *shard == records[at].shard && *host == owners[at])
+        }
+    };
+    let verdicts = [0, 1].map(|at| verdict(&outcomes, end(at)));
+    let expected = [Some(Verdict::Wait(Reason::Moved)), Some(Verdict::Advance)];
+    assert_eq!(verdicts, expected, "{roles:?}: {outcomes:?}");
+    assert_eq!(cell.volume(1).live(owners[0]), seq);
+    assert_eq!(cell.volume(2).live(owners[1]), None);
+}
+
 /// A cell at the first survey that plans the owner's `Detach`, with that survey.
 fn detach_planned() -> (Fence, Survey) {
     let mut fence = Fence::until(|cell, owner| cell.volume(1).live(owner).is_none());
@@ -270,6 +405,7 @@ fn a_detach_request_of_the_owners_instance_that_returned_this_round_writes_no_ma
     let sent = Sent {
         at_us: now_us,
         returned_us: Some(now_us),
+        undated: false,
     };
     fence.cell.zone.detached.insert(entry, sent);
     let outcomes = fence.cell.actuate(&survey);
@@ -290,6 +426,7 @@ fn a_detach_request_of_the_owners_instance_with_no_survey_behind_it_writes_no_ma
     let sent = Sent {
         at_us: now_us,
         returned_us: None,
+        undated: false,
     };
     fence.cell.zone.detached.insert(entry, sent);
     let outcomes = fence.cell.actuate(&survey);
@@ -612,4 +749,180 @@ fn an_owners_end_reads_the_newest_listing_an_earlier_step_of_the_call_read() {
         let live = cell.volume(1).live(owner).is_some();
         assert_eq!(live, !(shows && read), "{case}");
     }
+}
+
+#[test]
+fn an_owners_end_binds_no_instance_that_an_earlier_step_of_the_call_read_under_another_hosts_gone_entry()
+ {
+    use super::takeover_fence::{attachments, end_alarmed, plant_gone};
+    for relisted in [true, false] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let volume = cell.shard(1).active;
+        let third = free_host(&cell, &[]);
+        let fourth = free_host(&cell, &[third]);
+        let (own, bound) = (instance(owner.get()), instance(third.get()));
+        plant_volume(&cell, 1, |held| {
+            let seq = held.live(owner).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = None;
+            plant_gone(held, fourth, own);
+            let seq = held.push(EventKind::Attach, third, ERA).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            let entry = entry.unwrap();
+            (entry.kind, entry.instance) = (EventKind::Ended, Some(bound));
+        });
+        attachments(&mut cell).retain(|id| id != own.as_str());
+        cell.fixture.world.attach(volume, bound);
+        let entry = nomination(&cell, FRESH_US);
+        let mut survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        let end = |step: &Step| matches!(step, Step::End { host, .. } if *host == owner);
+        let steps = &mut survey.edit().plan.steps;
+        assert!(steps.iter().any(end), "{relisted}: {steps:?}");
+        assert!(steps.iter().any(|step| detaches(step, third)), "{relisted}");
+        steps.sort_by_key(end);
+        let mut ids = vec![instance(standby.get()), bound];
+        if relisted {
+            ids.push(own);
+        }
+        let ids = ids.iter().map(|id| id.as_str().to_owned()).collect();
+        let answers = &mut cell.fixture.world.faults.answers;
+        answers.insert(volume, [Ok(ids)].into());
+        let before = cell.volume(1);
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let held = cell.volume(1);
+        let (seq, entry) = held.latest(owner).unwrap();
+        assert_eq!(detach_calls(&cell, owner), 0, "{relisted}");
+        if relisted {
+            let alarm = end_alarmed(owner, Reason::Binding);
+            assert!(outcomes.iter().any(alarm), "{outcomes:?}");
+            assert_eq!(held.event(seq), before.event(seq), "the End wrote nothing");
+            assert_eq!(held.live(owner), Some(seq));
+        } else {
+            assert_eq!(verdict(&outcomes, end), Some(Verdict::Advance));
+            assert_eq!((entry.kind, entry.instance), (EventKind::Ended, Some(own)));
+        }
+    }
+}
+
+#[test]
+fn an_owners_end_binds_no_instance_that_any_listing_of_its_call_shows_under_another_hosts_gone_entry()
+ {
+    use super::takeover_fence::{attachments, plant_gone};
+    for shown in [true, false] {
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let volume = cell.shard(1).active;
+        let third = free_host(&cell, &[]);
+        let fourth = free_host(&cell, &[third]);
+        let fifth = free_host(&cell, &[third, fourth]);
+        let own = instance(owner.get());
+        let ended = [third, fifth];
+        plant_volume(&cell, 1, |held| {
+            let seq = held.live(owner).unwrap();
+            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+            entry.unwrap().instance = None;
+            plant_gone(held, fourth, own);
+            for host in ended {
+                let seq = held.push(EventKind::Attach, host, ERA).unwrap();
+                let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+                let entry = entry.unwrap();
+                (entry.kind, entry.instance) = (EventKind::Ended, Some(instance(host.get())));
+            }
+        });
+        attachments(&mut cell).retain(|id| id != own.as_str());
+        for host in ended {
+            cell.fixture.world.attach(volume, instance(host.get()));
+        }
+        let entry = nomination(&cell, FRESH_US);
+        let mut survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        let end = |step: &Step| matches!(step, Step::End { host, .. } if *host == owner);
+        let steps = &mut survey.edit().plan.steps;
+        assert!(steps.iter().any(end), "{shown}: {steps:?}");
+        for host in ended {
+            let planned = steps.iter().any(|step| detaches(step, host));
+            assert!(planned, "{shown}: {steps:?}");
+        }
+        steps.sort_by_key(end);
+        let later = cell.listed(1);
+        let mut earlier = later.clone();
+        if shown {
+            earlier.push(own.as_str().to_owned());
+        }
+        let answers = &mut cell.fixture.world.faults.answers;
+        answers.insert(volume, [Ok(earlier), Ok(later)].into());
+        let before = cell.volume(1);
+        let outcomes = cell.actuate(&survey);
+        cell.after_actuate();
+        let unread = &cell.fixture.world.faults.answers[&volume];
+        assert!(unread.is_empty(), "{shown}: two steps read the volume");
+        let held = cell.volume(1);
+        let (seq, entry) = held.latest(owner).unwrap();
+        assert_eq!(detach_calls(&cell, owner), 0, "{shown}");
+        if shown {
+            assert_ne!(
+                verdict(&outcomes, end),
+                Some(Verdict::Advance),
+                "{outcomes:?}"
+            );
+            assert_eq!(held.event(seq), before.event(seq), "the End wrote nothing");
+            assert_eq!(held.live(owner), Some(seq));
+        } else {
+            assert_eq!(verdict(&outcomes, end), Some(Verdict::Advance));
+            assert_eq!((entry.kind, entry.instance), (EventKind::Ended, Some(own)));
+        }
+    }
+}
+
+/// TAKEOVER-FENCE under a statement's hold. The owner's entry has ended with its pair recorded and the listing
+/// shows its instance when the standby's report states that instance. The plan holds the owner's `Detach`
+/// back, each round names it with `Alarm(Binding)` and sends no detach, and from the round one fence bound
+/// behind the first held round the same round reads `Alarm(Fence)` on the step as well. Once the instance has
+/// left the listing, the loop writes the owner's mark under the standing statement, with no detach sent. A plan
+/// that holds the step with no deadline reads `Alarm(Binding)` alone on every round, and a loop that holds the
+/// mark with the detach writes none.
+#[test]
+fn a_held_detach_of_the_ended_owner_reads_the_fence_alarm_from_its_bound_on() {
+    use super::actuate::shard;
+    let (mut fence, _) = detach_planned();
+    let (owner, standby) = (fence.owner, fence.standby);
+    (fence.cell.fixture.stated).insert(standby.get(), instance(owner.get()));
+    let detach = Step::Detach {
+        shard: shard(1),
+        host: owner,
+    };
+    let held = [Verdict::Alarm(Reason::Binding)];
+    let late = [
+        Verdict::Alarm(Reason::Binding),
+        Verdict::Alarm(Reason::Fence),
+    ];
+    let (first, bound) = (fence.cell.now_us, fence.cell.bounds.fence_us());
+    let mut read = Vec::new();
+    while fence.cell.now_us < first + bound + 10 * fence.cell.bounds.config().tick_us {
+        let at = fence.cell.now_us;
+        let outcomes = fence.round();
+        let lines = outcomes.iter().filter(|outcome| outcome.step == detach);
+        read.push((at, lines.map(|outcome| outcome.verdict).collect::<Vec<_>>()));
+    }
+    let due = read.iter().position(|(_, lines)| *lines == late);
+    let due = due.expect("the fence alarm beside the hold");
+    assert_eq!(read[due].0, first + bound);
+    for (at, lines) in &read[..due] {
+        assert_eq!(*lines, held, "at {at}");
+    }
+    for (at, lines) in &read[due..] {
+        assert_eq!(*lines, late, "at {at}");
+    }
+    assert_eq!(detach_calls(&fence.cell, owner), 0);
+    let volume = fence.volume;
+    (fence.cell.fixture.world).detach(volume, instance(owner.get()));
+    fence.marked_at();
+    assert_eq!(detach_calls(&fence.cell, owner), 0);
 }

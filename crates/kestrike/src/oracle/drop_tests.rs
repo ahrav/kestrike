@@ -690,7 +690,7 @@ fn control_a_drop_behind_a_load_refused_for_the_clock_keeps_the_retained_set() {
     };
     let lost = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(
-        (failed.obligation, failed.rule, failed.op),
+        (failed.obligation, failed.rule.text(), failed.op),
         (Obligation::Restart, lost, entry)
     );
     assert!(matches!(preserved(&planted), Err(Verdict::Violation(failed)) if failed.rule == lost));
@@ -786,7 +786,7 @@ fn a_tenure_that_removed_an_entry_keeps_its_retained_set() {
             panic!("{refused:?}: {:?}", check(&used));
         };
         assert_eq!(
-            (failed.obligation, failed.rule, failed.op),
+            (failed.obligation, failed.rule.text(), failed.op),
             (Obligation::Restart, rule, entry),
             "{refused:?}"
         );
@@ -818,7 +818,7 @@ fn a_slot_release_that_ends_visibility_in_the_dropping_tenure_keeps_its_retained
             panic!("{cause:?}: {:?}", check(&released));
         };
         assert_eq!(
-            (failed.obligation, failed.rule, failed.op),
+            (failed.obligation, failed.rule.text(), failed.op),
             (Obligation::Restart, rule, entry),
             "{cause:?}"
         );
@@ -869,7 +869,7 @@ fn cold_at(history: &History, nth: usize) -> bool {
     let Verdict::Violation(failed) = check(history) else {
         return false;
     };
-    (failed.obligation, failed.rule, failed.op)
+    (failed.obligation, failed.rule.text(), failed.op)
         == (Obligation::Restart, COLD, restart(history, nth))
 }
 
@@ -986,7 +986,7 @@ fn a_cold_tenure_behind_a_drop_that_serves_a_member_of_the_dropped_cut_fails_at_
             panic!("{behind:?}: {:?}", check(&served));
         };
         assert_eq!(
-            (failed.obligation, failed.rule, failed.op),
+            (failed.obligation, failed.rule.text(), failed.op),
             (
                 Obligation::Restart,
                 "a recovery-safe exclusion was revived after restart",
@@ -1153,7 +1153,7 @@ fn a_publication_of_the_hits_tenure_explains_the_hit_only_in_a_legal_order_befor
             panic!("{retry:?}: {:?}", check(&served));
         };
         assert_eq!(
-            (failed.obligation, failed.rule, failed.op),
+            (failed.obligation, failed.rule.text(), failed.op),
             (
                 Obligation::Restart,
                 "a recovery-safe exclusion was revived after restart",
@@ -1383,7 +1383,7 @@ fn a_publication_recorded_as_recovery_evidence_explains_no_live_hit_behind_a_dro
         panic!("{:?}", check(&abstracted));
     };
     assert_eq!(
-        (failed.obligation, failed.rule, failed.op),
+        (failed.obligation, failed.rule.text(), failed.op),
         (
             Obligation::Restart,
             "a recovery-safe exclusion was revived after restart",
@@ -1440,7 +1440,7 @@ fn a_publication_of_an_earlier_cold_tenure_explains_no_hit_of_a_later_cold_tenur
             panic!("{late}: {:?}", check(&unexplained));
         };
         assert_eq!(
-            (failed.obligation, failed.rule, failed.op),
+            (failed.obligation, failed.rule.text(), failed.op),
             (
                 Obligation::Restart,
                 "a recovery-safe exclusion was revived after restart",
@@ -1650,7 +1650,7 @@ fn a_hit_on_a_member_of_a_dropped_cut_is_judged_in_every_activation_behind_the_d
             panic!("{shape}: {:?}", check(served));
         };
         assert_eq!(
-            (failed.obligation, failed.rule, failed.op),
+            (failed.obligation, failed.rule.text(), failed.op),
             (
                 Obligation::Restart,
                 "a recovery-safe exclusion was revived after restart",
@@ -1700,7 +1700,7 @@ fn a_hit_on_a_member_of_a_dropped_cut_is_judged_in_every_activation_behind_the_d
         panic!("{:?}", check(&again));
     };
     assert_eq!(
-        (failed.obligation, failed.rule, failed.op),
+        (failed.obligation, failed.rule.text(), failed.op),
         (
             Obligation::Restart,
             "host loss activated a cut no capture recorded",
@@ -1762,7 +1762,7 @@ fn revived_at(served: &History, hit: OpId) -> bool {
         return false;
     };
     let revived = "a recovery-safe exclusion was revived after restart";
-    (failed.obligation, failed.rule, failed.op) == (Obligation::Restart, revived, hit)
+    (failed.obligation, failed.rule.text(), failed.op) == (Obligation::Restart, revived, hit)
 }
 
 #[test]
@@ -4490,7 +4490,7 @@ fn a_spent_order_search_reads_the_search_bound_and_ends_no_hold() {
         panic!("a cold start behind the spent search: {violated:?}");
     };
     assert_eq!(
-        (failed.obligation, failed.rule, failed.op),
+        (failed.obligation, failed.rule.text(), failed.op),
         (Obligation::Restart, COLD, cold)
     );
     let held = check(&searched);
@@ -4791,7 +4791,7 @@ fn restores_behind_the_capture_take_no_width_of_the_order_search() {
         let retained = retention_alone(&rows, &log);
         (retained.map_err(|failed| (failed.rule, failed.op)), hit)
     };
-    let revived = "a recovery-safe exclusion was revived after restart";
+    let revived = rule!("a recovery-safe exclusion was revived after restart");
     let wide = u128::BITS;
     let mut unexpected = Vec::new();
     for later in [0, wide] {
@@ -4958,7 +4958,7 @@ fn evicted_behind_two_hits_beside_a_fill() -> (History, OpId) {
 /// that the same evictions wait for.
 #[test]
 fn lookups_ordered_alike_against_the_restores_and_removals_take_one_step_of_the_order_search() {
-    let revived = "a recovery-safe exclusion was revived after restart";
+    let revived = rule!("a recovery-safe exclusion was revived after restart");
     let judged = |(served, hit): (History, OpId)| {
         let rows: Vec<_> = served.rows().iter().collect();
         let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
@@ -5591,7 +5591,7 @@ fn an_earlier_activation_of_the_cut_that_recorded_no_drop_keeps_its_retained_set
         panic!("{:?}", check(&held));
     };
     assert_eq!(
-        (failed.obligation, failed.rule, failed.op),
+        (failed.obligation, failed.rule.text(), failed.op),
         (Obligation::Restart, LOST, entry)
     );
 }
@@ -5639,7 +5639,7 @@ fn o3_at(steps: &[Step]) -> u32 {
     match judge(steps) {
         Err(Verdict::Violation(violation)) => {
             assert_eq!(
-                (violation.obligation, violation.rule),
+                (violation.obligation, violation.rule.text()),
                 (Obligation::Restart, O3)
             );
             violation.op.0
@@ -5851,7 +5851,9 @@ fn a_drop_counts_against_the_cut_its_fence_observed_and_an_uncounted_one_keeps_t
 
 /// The retired cuts only grow: behind a counted drop of a second cut, a recovery that names the
 /// first retired cut still fails O3. A fence that reads a retired cut expects that cut, so a
-/// cold recovery of its tenure fails O3.
+/// cold recovery of its tenure fails O3. Behind a cold tenure that follows the drop, a later
+/// tenure's recovery that names the cut fails O3. A second `Recovered` step of the dropping
+/// tenure that names the cut fails O3.
 #[test]
 fn a_retired_cut_stays_retired_behind_a_later_counted_drop_and_under_a_fence_that_reads_it() {
     let both = steps(&[
@@ -5875,6 +5877,18 @@ fn a_retired_cut_stays_retired_behind_a_later_counted_drop_and_under_a_fence_tha
     ];
     let cold_under_it = steps(&[&warm(S1, CUT), &dropped(S1, CUT), &reread]);
     assert_eq!(o3_at(&cold_under_it), 4);
+    let behind_a_cold_tenure =
+        steps(&[&warm(S1, CUT), &dropped(S1, CUT), &cold(S2), &warm(S3, CUT)]);
+    assert_eq!(o3_at(&behind_a_cold_tenure), 6);
+    let named_again = steps(&[
+        &warm(S1, CUT),
+        &dropped(S1, CUT),
+        &[Step::Recovered {
+            tenure: S1,
+            cut: Some(CUT),
+        }],
+    ]);
+    assert_eq!(o3_at(&named_again), 3);
 }
 
 #[test]
@@ -6066,7 +6080,7 @@ fn a_cover_inside_the_hit_counts_where_a_removal_took_out_each_restore_the_hit_c
         panic!("a cover and no restore the hit can follow: {unsearched:?}");
     };
     assert_eq!(
-        (failed.obligation, failed.rule, failed.op),
+        (failed.obligation, failed.rule.text(), failed.op),
         (Obligation::Restart, revived, hit)
     );
     let refused = rule(&searched).map(|(obligation, _)| obligation);
@@ -6283,7 +6297,7 @@ fn an_eviction_that_a_current_fill_orders_behind_the_expiry_end_excuses_no_end()
             panic!("{current:?}: {:?}", unsearched(&served));
         };
         assert_eq!(
-            (failed.obligation, failed.rule, failed.op),
+            (failed.obligation, failed.rule.text(), failed.op),
             (Obligation::Restart, revived, hit),
             "{current:?}"
         );
@@ -6529,7 +6543,7 @@ fn a_pending_publication_whose_deadline_has_passed_at_second_0_leaves_the_captur
         panic!("a publication that cannot land: {lost:?}");
     };
     assert_eq!(
-        (failed.obligation, failed.rule, failed.op),
+        (failed.obligation, failed.rule.text(), failed.op),
         (Obligation::Restart, LOST, entry)
     );
     for landing in [None, Some(1)] {

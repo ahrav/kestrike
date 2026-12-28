@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
@@ -29,13 +29,13 @@ use crate::failover::zone_loop::directory::{Color, DirectoryState, ShardEntry};
 use crate::failover::zone_loop::evidence::InstanceState;
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
-    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, LoopClock, RequestSink, Witness,
+    AttachRefusal, AttachReply, Attacher, Delivery, DetachReply, Elapsed, RequestSink, Witness,
 };
 use crate::failover::zone_loop::status::{Blocker, ShardState};
-use crate::net::ownership::Shard;
+use crate::net::ownership::{Shard, session_of};
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, Shared};
 use crate::storage::store::{
-    Client, Item, Key, Outcome as Written, Store, Tracked, Unavailable, Write,
+    Client, Item, Key, Outcome as Written, ReadFailure, Store, Tracked, Unavailable, Write,
 };
 
 use super::config::{bounds, config_of};
@@ -56,7 +56,7 @@ pub(super) fn reconciler_client(store: &Shared) -> Client<AsReconciler<Shared>, 
     Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap()
 }
 
-fn attach_pair(held: &VolumeRecord, n: u64) -> Pair {
+pub(super) fn attach_pair(held: &VolumeRecord, n: u64) -> Pair {
     Pair {
         key: held.attach_key(host(n)).unwrap(),
         ..crate::failover::evidence_tests::pair(n as u8, n as u32, n as u32)
@@ -104,6 +104,9 @@ pub(super) struct Crash {
     /// The loop keeps running after the armed effect.
     pub(super) survives: bool,
     pub(super) unread: Option<Key>,
+    /// The next `read_cause` call for this key consumes the fault and returns `Err(ReadFailure::Lost)`.
+    pub(super) lost: Option<Key>,
+    pub(super) absent: Option<Key>,
     /// The callback runs once, before the loop's next read of the stored key.
     pub(super) before: Option<(Key, Box<dyn FnOnce()>)>,
     /// The keys whose writes by the loop return unknown and commit nothing, for as long as they stand here.
@@ -148,6 +151,9 @@ impl Store for Probe {
         if faults.dead || faults.unread == Some(*key) {
             return Err(Unavailable);
         }
+        if faults.absent == Some(*key) {
+            return Ok(None);
+        }
         drop(faults);
         let due = matches!(&self.faults.borrow().before, Some((at, _)) if at == key);
         let armed = self.faults.borrow_mut().before.take_if(|_| due);
@@ -155,6 +161,14 @@ impl Store for Probe {
             then();
         }
         self.inner.read(key)
+    }
+
+    fn read_cause(&mut self, key: &Key) -> Result<Option<Item>, ReadFailure> {
+        let lost = self.faults.borrow_mut().lost.take_if(|lost| lost == key);
+        match lost {
+            Some(_) => Err(ReadFailure::Lost),
+            None => self.read(key).map_err(|Unavailable| ReadFailure::Other),
+        }
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Written {
@@ -247,10 +261,12 @@ impl Store for HostStore {
 pub(super) struct Calls<'a> {
     world: &'a mut World,
     faults: &'a Faults,
+    taken: Taken,
 }
 
 impl ControlPlane for Calls<'_> {
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(Unlisted);
         }
@@ -260,6 +276,7 @@ impl ControlPlane for Calls<'_> {
 
 impl Provider for Calls<'_> {
     fn create(&mut self, token: &str, layout: Layout) -> Result<VolumeId, CreateError> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(CreateError::Unknown);
         }
@@ -282,6 +299,7 @@ impl Provider for Calls<'_> {
     }
 
     fn settle(&mut self, token: &str, layout: Layout) -> Result<Option<VolumeId>, SettleError> {
+        self.taken.call();
         if self.faults.borrow().dead {
             return Err(SettleError::Unread);
         }
@@ -301,18 +319,14 @@ impl Provider for Calls<'_> {
 
 impl RequestSink for Calls<'_> {
     fn deliver(&mut self, host: Host, request: &[u8; REQUEST_LEN]) -> Delivery {
+        self.taken.call();
         RequestSink::deliver(self.world, host, request)
-    }
-}
-
-impl LoopClock for Calls<'_> {
-    fn read_us(&mut self) -> Option<u64> {
-        self.world.read_us()
     }
 }
 
 impl Attacher for Calls<'_> {
     fn attach(&mut self, volume: VolumeId, instance: InstanceId) -> AttachReply {
+        self.taken.call();
         if self.faults.borrow().dead {
             return AttachReply::Unknown;
         }
@@ -331,6 +345,7 @@ impl Attacher for Calls<'_> {
     }
 
     fn detach(&mut self, witness: Witness<'_>) -> DetachReply {
+        self.taken.call();
         if self.faults.borrow().dead {
             return DetachReply::Unknown;
         }
@@ -350,6 +365,63 @@ impl Attacher for Calls<'_> {
 }
 
 pub(super) type Loop = ZoneLoop<Probe, MemLog>;
+
+#[derive(Clone, Default)]
+pub(super) struct Taken {
+    call_us: u64,
+    spent: Rc<std::cell::Cell<u64>>,
+}
+
+impl Taken {
+    fn call(&self) {
+        self.spent
+            .set(self.spent.get().saturating_add(self.call_us));
+    }
+}
+
+/// The actuation clock reads `entry` first, then consumes `script` in order and uses `later` once the script
+/// runs out. Each reading after `entry` adds the call time `taken` holds.
+pub(super) struct Stalled {
+    entry: Option<u64>,
+    script: VecDeque<Option<u64>>,
+    later: Option<u64>,
+    taken: Taken,
+    stood: Rc<std::cell::Cell<Option<u64>>>,
+}
+
+impl Stalled {
+    /// The clock reads `entry` once and `later` from then on.
+    pub(super) fn new(entry: u64, later: Option<u64>) -> Self {
+        Self {
+            entry: Some(entry),
+            script: VecDeque::new(),
+            later,
+            taken: Taken::default(),
+            stood: Rc::new(std::cell::Cell::new(Some(0))),
+        }
+    }
+
+    pub(super) fn scripted(entry: u64, script: Vec<Option<u64>>, later: Option<u64>) -> Self {
+        Self {
+            script: script.into(),
+            ..Self::new(entry, later)
+        }
+    }
+}
+
+impl Elapsed for Stalled {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        if let Some(entry) = self.entry.take() {
+            return Some(entry);
+        }
+        let read = match self.script.pop_front() {
+            Some(read) => read,
+            None => self.later,
+        };
+        let stood = self.stood.get()?.saturating_add(self.taken.spent.get());
+        read.map(|read| read.saturating_add(stood))
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Snapshot {
@@ -378,6 +450,13 @@ pub(super) struct Cell {
     /// census entry displaces at the record's generation and owner and its attempt or an earlier one, with none of its
     /// enrollment steps (the planted control of SLOT-HOST). `survey` returns the plan as the planner made it.
     pub(super) slot_host: bool,
+    /// `Some(stall_us)` sets the base reading after `script` to the entry reading plus `stall_us`; the clock adds
+    /// accumulated call time. `None` makes each fallback read fail.
+    pub(super) stall_us: Option<u64>,
+    pub(super) lag_us: u64,
+    /// After `entry`, the clock consumes one `script` element per read. A `None` element yields a failed read.
+    pub(super) script: Vec<Option<u64>>,
+    pub(super) call_us: u64,
 }
 
 impl Cell {
@@ -423,6 +502,10 @@ impl Cell {
             ends: true,
             withholds: true,
             slot_host: true,
+            stall_us: Some(0),
+            lag_us: 0,
+            script: Vec::new(),
+            call_us: 0,
         }
     }
 
@@ -457,6 +540,7 @@ impl Cell {
         Calls {
             world: &mut self.fixture.world,
             faults: &self.faults,
+            taken: Taken::default(),
         }
     }
 
@@ -523,11 +607,28 @@ impl Cell {
         }
         let survey = &stripped;
         super::deploy::one_gate_answer(&self.zone, survey, self.now_us);
+        let taken = Taken {
+            call_us: self.call_us,
+            spent: Rc::default(),
+        };
+        let stood = self.fixture.world.clock.clone();
         let mut calls = Calls {
             world: &mut self.fixture.world,
             faults: &self.faults,
+            taken: taken.clone(),
         };
-        let outcomes = self.zone.actuate(&gate, survey, self.now_us, &mut calls);
+        let entry = self.now_us.saturating_add(self.lag_us);
+        let script = std::mem::take(&mut self.script);
+        let at = |past_us: u64| entry.saturating_add(past_us);
+        let clock = Stalled {
+            entry: Some(entry),
+            script: script.into_iter().map(|read| read.map(at)).collect(),
+            later: self.stall_us.map(at),
+            taken,
+            stood: stood.clone(),
+        };
+        let outcomes = self.zone.actuate(&gate, survey, clock, &mut calls);
+        stood.set(Some(0));
         let after = self.snapshot();
         self.breaks.extend(order_breaks(&before, &after));
         self.breaks
@@ -609,18 +710,20 @@ impl Cell {
         let mut client = owner(self.store());
         for number in 1..=self.fixture.shards {
             let record = self.shard(number);
+            let owner = instance(record.owner.get());
+            let listed = self.fixture.world.instances.iter();
+            let mut serving = listed.filter(|listed| listed.state == InstanceState::Running);
+            if !serving.any(|listed| listed.instance == owner) {
+                continue;
+            }
             let read = client
                 .read::<VolumeRecord>(Key::Volume(record.active))
                 .unwrap();
             let held = read.value();
-            let ended = |pair: &RecordedPair| {
-                let ended = held.event(pair.attach);
-                pair.host != record.owner
-                    && ended.is_some_and(|event| event.kind == EventKind::Ended)
-            };
-            if held.pairs.iter().any(ended) {
-                let mut next = held.clone();
-                next.pairs.retain(|pair| !ended(pair));
+            let ended = held.ended_pairs().filter(|pair| pair.host != record.owner);
+            let pairs: Vec<Pair> = ended.map(|recorded| recorded.pair).collect();
+            let session = session_of(record.generation.get() as u32, 2 * record.attempts);
+            if let Some(next) = held.dropped(&pairs, session) {
                 client.replace(&read, next).unwrap();
             }
         }
@@ -678,7 +781,7 @@ impl Cell {
         panic!("no survey within 60 ticks plans the step");
     }
 
-    fn move_slot(&self, from: Host) -> Host {
+    pub(super) fn move_slot(&self, from: Host) -> Host {
         let gate = StandbyGate::qualified();
         let mut other = Reconciler::new(reconciler_client(self.store()));
         let next = if from == host(1) { host(3) } else { host(1) };
@@ -695,7 +798,7 @@ impl Cell {
             crate::storage::store_tests::target_now(self.store(), shard(1)),
             &report,
             |_| None,
-            lost,
+            |_, _, host| lost(host),
         );
         assert_eq!(slot.unwrap().host(), next);
         next
@@ -1037,6 +1140,7 @@ fn owner_and_standby_loss_designates_a_fresh_host_on_the_retained_volume() {
     let release = crate::failover::reconcile::OperatorRelease::diagnosed();
     let record = cell.shard(2);
     let request = crate::failover::retire::Retirement::new(
+        shard(2),
         record.active,
         crate::failover::retire::Role::Active,
         Target::of(&record),
@@ -1479,6 +1583,103 @@ fn two_loops_racing_at_the_census_designate_one_host() {
     cell.clean();
 }
 
+#[test]
+fn a_reservation_reads_a_slot_host_s_unhealthy_count_by_the_record_its_step_reads() {
+    use crate::failover::report::Health;
+    let mut cell = Cell::new(6, 1);
+    let (hook, after) = (Hook::default(), After::default());
+    let other = Cell::open(&cell.fixture, &cell.faults, &hook, &after, &cell.bounds);
+    let second = Rc::new(RefCell::new(other));
+    let gate = StandbyGate::qualified();
+    let mut raced = None;
+    for _ in 0..200 {
+        let mine = cell.survey();
+        let directory = Ok(cell.fixture.directory());
+        (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
+        let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+        let Some(first) = slot.map(|slot| slot.host) else {
+            cell.actuate(&mine);
+            cell.after_actuate();
+            continue;
+        };
+        let health = &mut cell.fixture.health;
+        health.entry(first.get()).or_insert(Health::Unhealthy);
+        let enrolled = cell.volume(1).enrolled(first).is_some();
+        let reserves = |step: &Step| match *step {
+            Step::Reserve { host, .. } if host != first => Some(host),
+            _ => None,
+        };
+        let next = mine.plan().steps.iter().find_map(reserves);
+        if let Some(next) = next.filter(|_| enrolled) {
+            assert_eq!(cell.shard(1).standby, None);
+            cell.fixture.health.remove(&first.get());
+            for number in 1..=cell.fixture.hosts {
+                cell.fixture.publish(number, &[]);
+            }
+            let directory = Ok(cell.fixture.directory());
+            let theirs =
+                (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
+            let world = &mut cell.fixture.world;
+            let named = (second.borrow_mut()).actuate(&gate, &theirs, cell.now_us, world);
+            assert_eq!(cell.shard(1).standby, Some(first), "{named:?}");
+            raced = Some((first, next, cell.actuate(&mine)));
+            break;
+        }
+        cell.actuate(&mine);
+        cell.after_actuate();
+    }
+    let (first, next, outcomes) =
+        raced.expect("a reservation of another host at the slot host's unhealthy count");
+    assert_ne!(first, next);
+    let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+    assert_eq!(slot.map(|slot| slot.host), Some(first), "{outcomes:?}");
+}
+
+#[test]
+fn a_reservation_reads_a_draining_slot_host_by_the_record_its_step_reads() {
+    use crate::failover::zone_loop::directory::DirectoryState;
+    let mut cell = Cell::new(6, 1);
+    cell.fixture.owners_serve = false;
+    let (hook, after) = (Hook::default(), After::default());
+    let other = Cell::open(&cell.fixture, &cell.faults, &hook, &after, &cell.bounds);
+    let second = Rc::new(RefCell::new(other));
+    let gate = StandbyGate::qualified();
+    let mut raced = None;
+    for _ in 0..200 {
+        let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+        let enrolled = |host: &Host| cell.volume(1).enrolled(*host).is_some();
+        let Some(first) = slot.map(|slot| slot.host).filter(enrolled) else {
+            let mine = cell.survey();
+            let directory = Ok(cell.fixture.directory());
+            (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
+            cell.actuate(&mine);
+            cell.after_actuate();
+            continue;
+        };
+        assert_eq!(cell.shard(1).standby, None);
+        cell.drain(first);
+        let mine = cell.survey();
+        let reserves = |step: &Step| match *step {
+            Step::Reserve { host, .. } if host != first => Some(host),
+            _ => None,
+        };
+        let next = mine.plan().steps.iter().find_map(reserves);
+        let next = next.expect("the first loop reserves another host for the draining one");
+        cell.list(first, DirectoryState::Active);
+        let directory = Ok(cell.fixture.directory());
+        let theirs = (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
+        let world = &mut cell.fixture.world;
+        let named = (second.borrow_mut()).actuate(&gate, &theirs, cell.now_us, world);
+        assert_eq!(cell.shard(1).standby, Some(first), "{named:?}");
+        raced = Some((first, next, cell.actuate(&mine)));
+        break;
+    }
+    let (first, next, outcomes) = raced.expect("an enrolled slot host ahead of its designation");
+    assert_ne!(first, next);
+    let slot = census_of(cell.store()).and_then(|census| census.slot(shard(1)));
+    assert_eq!(slot.map(|slot| slot.host), Some(first), "{outcomes:?}");
+}
+
 /// C71: a second loop reads the designated host lost and moves the census slot between `designate`'s census read and
 /// its shard write. The designation commits by its exact-version write over the unchanged shard read, so the shard
 /// names a standby whose census slot names another host, at the same generation, owner and active volume. The next
@@ -1513,7 +1714,7 @@ fn a_slot_moved_inside_a_designation_leaves_a_named_standby_the_slots_host_repla
                 crate::storage::store_tests::target_now(&store, shard(1)),
                 &report,
                 |_| None,
-                |h| h == first,
+                |_, _, h| h == first,
             );
             assert_eq!(slot.unwrap().host(), next);
         }),
@@ -1694,9 +1895,15 @@ fn each_store_error_maps_to_its_verdict() {
         (ReconcileError::Stale, Verdict::Wait(Reason::Moved)),
         (ReconcileError::Conflict, Verdict::Wait(Reason::Moved)),
         (
-            ReconcileError::Layout(LayoutRefusal::NoDeltaBlock { units: 18 }),
+            ReconcileError::Layout(LayoutRefusal::TooFewDeltaBlocks {
+                units: 18,
+                least: 24,
+            }),
             Verdict::Alarm(Reason::Step(ReconcileError::Layout(
-                LayoutRefusal::NoDeltaBlock { units: 18 },
+                LayoutRefusal::TooFewDeltaBlocks {
+                    units: 18,
+                    least: 24,
+                },
             ))),
         ),
         (
@@ -1975,7 +2182,12 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
     let spare = store_record().spare.unwrap();
     let mut provisioner = Reconciler::new(reconciler_client(&store));
     provisioner
-        .provision(spare.0, crate::failover::sim::layout())
+        .provision(
+            store_record().shard,
+            spare.0,
+            crate::failover::sim::layout(),
+            crate::failover::records::Reach::Shared,
+        )
         .unwrap();
     provisioner
         .record_attach(spare.0, spare.1, crate::failover::records::ERA)
@@ -2041,8 +2253,21 @@ fn a_fresh_host_the_loop_designates_takes_the_retained_volume_over() {
     let mut d_record = None;
     let mut now_us = START;
     for _ in 0..80 {
+        let held: VolumeRecord = stored(&store, Key::Volume(volume_id()));
+        let waits = held.enrolled(d).map(|_| {
+            let run = crate::host::link::tests::run(1);
+            let of = (&takeover::holder_of(d), shard_now(&store).shard, run);
+            let status =
+                crate::host::recover::standing(of, (&held, &shard_now(&store)), None, false);
+            VolumeEntry {
+                phase: Some(status.phase),
+                ..status.entry.unwrap()
+            }
+        });
         for (writer, h) in writers.iter_mut().zip(&live) {
-            let sealed = writer.seal(&state, &[], now_us, now_us).unwrap();
+            let entries = waits.as_slice().iter().filter(|_| *h == d);
+            let entries: Vec<VolumeEntry> = entries.copied().collect();
+            let sealed = writer.seal(&state, &entries, now_us, now_us).unwrap();
             world.reports.insert(*h, sealed);
         }
         let survey = zone.survey(Ok(directory()), &mut world, now_us);
@@ -2623,7 +2848,7 @@ fn a_release_drops_the_owners_stale_slot_and_waits_on_a_retargeted_one() {
                 crate::storage::store_tests::target_now(cell.store(), shard(1)),
                 &report,
                 |_| None,
-                |_| false,
+                |_, _, _| false,
             );
             kept = Some(slot.unwrap().host());
         }
@@ -2865,7 +3090,7 @@ fn a_reservation_refused_by_a_full_or_taken_census_writes_nothing() {
             crate::storage::store_tests::target_now(cell.store(), at),
             &report,
             |_| None,
-            |_| false,
+            |_, _, _| false,
         );
         held.unwrap();
         let before = cell.store().0.borrow().commit_count(&Key::Standbys(ZONE));
@@ -3161,7 +3386,7 @@ fn a_step_planned_before_its_slot_took_a_later_target_waits_for_the_next_survey(
             crate::storage::store_tests::target_now(cell.store(), shard(1)),
             &report,
             |_| None,
-            |_| false,
+            |_, _, _| false,
         );
         let slot = slot.unwrap();
         assert_eq!((slot.host(), slot.target()), (candidate, bumped));
@@ -3243,6 +3468,7 @@ fn a_record_step_on_a_volume_that_filled_after_the_survey_waits_owner_not_ready(
             instance: instance(n),
             unbound: &peers,
             listing: None,
+            stated: &[],
         };
         let era = crate::failover::records::ERA;
         let bounds = *cell.bounds.bounds();
@@ -3266,6 +3492,19 @@ fn a_record_step_on_a_volume_that_filled_after_the_survey_waits_owner_not_ready(
         "each refused record counts one conflict"
     );
     assert_eq!(cell.volume(1), before);
+    let stuck_us = cell.bounds.config().attach_stuck_us;
+    let planned_us = cell.now_us;
+    cell.now_us = planned_us + stuck_us / 2;
+    let next = cell.survey();
+    assert!(!next.failed().contains(&(shard(1), candidate)));
+    let slots = &cell.zone.survey.slots;
+    assert!(!slots.unready(shard(1), candidate));
+    cell.now_us = planned_us + stuck_us + 1;
+    let late = cell.survey();
+    assert!(
+        late.failed().contains(&(shard(1), candidate)),
+        "a refused record stands no clock of the slot"
+    );
 }
 
 #[test]
@@ -3353,7 +3592,7 @@ fn assert_a_release_keeps_a_slot_reserved_after_the_survey(recorded: bool) {
         crate::storage::store_tests::target_now(cell.store(), shard(1)),
         &report,
         |_| None,
-        |_| false,
+        |_, _, _| false,
     );
     let reserved = slot.unwrap().target();
     if recorded {
@@ -3361,6 +3600,7 @@ fn assert_a_release_keeps_a_slot_reserved_after_the_survey(recorded: bool) {
             instance: instance(kept),
             unbound: &[],
             listing: None,
+            stated: &[],
         };
         let era = crate::failover::records::ERA;
         let recorded = other.record_standby(

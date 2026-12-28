@@ -741,7 +741,12 @@ fn a_sweep_that_refuses_its_root_is_recorded_complete_and_judged() {
     }
     let bench = Bench::new();
     bench.set("exit.sweep", "2");
-    bench.set("act.sweep", "echo 'the root is refused' >&2");
+    let limit = "aggregate memory of 28 workers exceeds the limit of";
+    let ancestor = "/sys/fs/cgroup/user.slice/user-1000.slice";
+    let act = format!(
+        r#"echo "the root $3 is refused" >&2; echo "campaign sweep: {limit} {ancestor}" >&2; echo "the directory ${{3%/roots/*}} holds the roots of uid=1000" >&2"#
+    );
+    bench.set("act.sweep", &act);
     bench.set("exit.sweep-status", "1");
     bench.receipt("ks-upload", "invalid", "live", "");
     bench.set("exit.ks-upload", "2");
@@ -762,7 +767,10 @@ fn a_sweep_that_refuses_its_root_is_recorded_complete_and_judged() {
     assert_eq!(json::text(record.get("sweep_exit").expect("the exit")), "2");
     assert_eq!(
         bench.file("top/chaos/runs/run-1/sweep-refusal.txt"),
-        "the root is refused\n"
+        format!(
+            "the root roots/run-1 is refused\ncampaign sweep: {limit} <path>\n\
+             the directory <path> holds the roots of uid=<user>\n"
+        )
     );
     assert_eq!(
         bench.file("top/chaos/receipts/run-1/ks-one.json"),
@@ -1139,6 +1147,45 @@ fn the_usage_and_the_help_wrap_at_the_width_columns_names_as_the_script_wraps_th
         rows += 1;
     }
     assert_eq!(rows, 60);
+}
+
+#[test]
+fn a_fault_of_a_run_stands_in_its_record_with_a_user_s_number_redacted() {
+    let name = "a_fault_of_a_run_stands_in_its_record_with_a_user_s_number_redacted";
+    if !alone(module_path!(), name) {
+        return;
+    }
+    let bench = Bench::new();
+    let unlisted = r#"/usr/bin/mkdir "$3" "$CAMPAIGN_CGROUP_ROOT/uid=1000""#;
+    bench.set("act.sweep", unlisted);
+    let (_, _, err) = bench.run(&[]);
+    let error = recorded(&bench, "error");
+    assert!(err.contains("uid=1000"), "{err}");
+    assert!(error.contains("uid=<user>"), "{error}");
+    assert!(!error.contains("1000"), "{error}");
+    assert_eq!(recorded(&bench, "complete"), "false");
+}
+
+#[test]
+fn a_fault_s_text_in_the_record_is_placed_and_redacted_whole_and_cut_last() {
+    let places = [(Text::from("/mnt/campaigns/place/"), Text::new())];
+    let fault = |words: String| Fault::from(crate::chaos_harness::files::RunError::new(words));
+    let filler = "y".repeat(1970);
+    let across = fault(format!(
+        "{filler} cannot read /mnt/campaigns/place/roots/run-1/sweep.json"
+    ));
+    assert_eq!(
+        error_of(&across.shown(), &places).to_string(),
+        format!("RunError: {filler} cannot read roots/r"),
+        "the place's text stands across code point 2,000 of the fault's text"
+    );
+    let outside = fault(String::from(
+        "cannot read /mnt/campaigns/place/campaign: held by /home/someone/lock, uid=1000",
+    ));
+    assert_eq!(
+        error_of(&outside.shown(), &places).to_string(),
+        "RunError: cannot read campaign: held by <path> uid=<user>"
+    );
 }
 
 #[test]

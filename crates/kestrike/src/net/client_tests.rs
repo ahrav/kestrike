@@ -9,14 +9,15 @@ use crate::storage::{CacheVersion, Crc32c, EngineBudget};
 
 use super::auth::{KeyEntry, KeyRing};
 use super::client::{
-    AdmissionRefusals, Client, ClientConfig, ClientMemory, GetRefused, SessionState,
+    AdmissionRefusals, Client, ClientConfig, ClientError, ClientMemory, ClientRefusal, GetRefused,
+    SessionState,
 };
 use super::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use super::ena_hardware_tests::hex;
 use super::fetch::{Decider, FetchConfig, Outcome, OutcomeCounts, Releases, Terminal};
 use super::frame::{Direction, Header, Kind, Status, encode, parse, seal};
 use super::frame_tests::put_frame;
-use super::link::{Faults, LinkEnd, Net, network};
+use super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{GetOutcome, Manifest, ReadEnd, ServeConfig, header};
@@ -338,15 +339,25 @@ fn seal_encoded(
     direction: Direction,
 ) {
     let mut digest = [0; 16];
-    let input = ring
-        .mac_input(
+    let toward_client = encoded[10] == Kind::PutData as u8 && direction == Direction::OwnerToClient;
+    let input = if toward_client {
+        // Owner-to-client PUT DATA tags cover a 16-byte zero digest.
+        super::frame::MacInput {
+            endpoint: ENDPOINT,
+            direction,
+            header: encoded.first_chunk().expect("176 of 192 bytes"),
+            body: [&[0; 16], &[]],
+        }
+    } else {
+        ring.mac_input(
             PeerId(0),
             encoded,
             payload,
             (ENDPOINT, direction),
             &mut digest,
         )
-        .expect("a canonical frame");
+        .expect("a canonical frame")
+    };
     let tag = ring.tag(PeerId(0), &input).expect("a key");
     seal(encoded, tag);
 }
@@ -975,14 +986,19 @@ fn a_due_put_frame_is_sent_beside_a_full_get_batch() {
 enum PutPhase {
     /// The client sent PREPARE and awaits READY.
     Prepared,
+    /// `Prepared` for an object of no byte, the one shape whose RESULT a prepared upload takes.
+    Empty,
+    /// READY granted two fragments, and the client supplied and sent fragments 0 and 1.
     Ready,
+    /// `Ready`, then the owner receipted fragments 0 and 1 and granted the third, which the client supplied and sent, so a receipt of every fragment is one the owner could send.
+    Sent,
     /// Every fragment receipted, with a PREPARE resent since, so a matching ACK has a resend count to clear.
     Received,
     /// `Received`, then an `UnknownOutcome` ERROR settled the upload `Unknown`.
     Unknown,
 }
 
-/// The serial the test owner's AUTHORITY grants and the 3-fragment body the client prepares.
+/// The serial the test owner's AUTHORITY grants and the 3-fragment body the client prepares in every phase but `Empty`.
 const PUT_SERIAL: u64 = 5;
 const PUT_TOTAL: u32 = 3 * 8192;
 
@@ -1029,7 +1045,7 @@ fn quiet<'m, D: Datagrams<'m>>(client: &mut Client<'m, D>, net: &Rc<RefCell<Net<
     let _ = client.poll(turn * 100);
 }
 
-/// A client upload under an authenticated session reaches `phase`; then a sealed, canonical `kind` reply for its request, key and serial carrying `foreign`'s manifest leaves the upload's whole state unchanged and counts one dropped frame, and the same reply under the prepared manifest is taken and changes it. `edit` sets each reply's kind-specific fields, an ACK's receipt index and grant or a READY's grant, and may tell the two replies apart by their count. In `Received` the client supplied fragments 0 and 1, and the full ACK receipts all three, an owner receipt the dispatch accepts. Returns the upload's outcome, receipt and whole state after the matching reply, for the caller's effect check.
+/// A client upload under an authenticated session reaches `phase`; then a sealed, canonical `kind` reply for its request, key and serial carrying `foreign`'s manifest leaves the upload's whole state unchanged and counts one dropped frame, and the same reply under the prepared manifest is taken and changes it. `edit` sets each reply's kind-specific fields, an ACK's receipt index and grant or a READY's grant, and may tell the two replies apart by their count. From `Sent` on the client sent all three fragments, the third behind the owner's receipt of the first two, so the full ACK that reaches `Received` is a receipt the owner could send. Returns the upload's outcome, receipt and whole state after the matching reply, for the caller's effect check.
 fn put_shape_member(
     phase: PutPhase,
     kind: Kind,
@@ -1083,7 +1099,11 @@ fn put_shape_member(
     let prepared = Manifest {
         allocation: PUT_SERIAL,
         metadata_len: 0,
-        body_len: PUT_TOTAL,
+        body_len: if phase == PutPhase::Empty {
+            0
+        } else {
+            PUT_TOTAL
+        },
     };
     quiet(&mut client, &net, turn);
     let (authority, _) = put_frame(Kind::PutAuthority, &base);
@@ -1095,10 +1115,10 @@ fn put_shape_member(
         authority,
         turn,
     );
-    client.prepare(id, 0, PUT_TOTAL, 60_000).unwrap();
+    client.prepare(id, 0, prepared.body_len, 60_000).unwrap();
     turn += 1;
     quiet(&mut client, &net, turn);
-    if phase != PutPhase::Prepared {
+    if !matches!(phase, PutPhase::Prepared | PutPhase::Empty) {
         let ready = Header {
             grant: 2,
             ..shaped(Kind::PutReady, &prepared)
@@ -1124,6 +1144,30 @@ fn put_shape_member(
             client.put_receipt(id),
             Some((PUT_SERIAL, 0, 2)),
             "{member}: ready"
+        );
+    }
+    if matches!(
+        phase,
+        PutPhase::Sent | PutPhase::Received | PutPhase::Unknown
+    ) {
+        let partial = Header {
+            index: 2,
+            grant: 3,
+            ..shaped(Kind::PutAck, &prepared)
+        };
+        turn += 1;
+        assert_eq!(
+            deliver(&mut client, &mut owner, &mut owner_end, &net, partial, turn).dropped,
+            0,
+            "{member}: ACK of two fragments"
+        );
+        assert!(client.supply(id, 2, &object(8192, 43)).is_ok());
+        turn += 1;
+        quiet(&mut client, &net, turn);
+        assert_eq!(
+            client.put_receipt(id),
+            Some((PUT_SERIAL, 2, 3)),
+            "{member}: sent"
         );
     }
     if matches!(phase, PutPhase::Received | PutPhase::Unknown) {
@@ -1201,24 +1245,24 @@ const SPLIT: Manifest = Manifest {
     body_len: PUT_TOTAL - 100,
 };
 
-/// The foreign manifest of the oversize tests: 5 fragments, so an ACK index of 4 and grant of 5 fit it and exceed the prepared count of 3.
+/// The foreign manifest of the oversize tests: 5 fragments, so an ACK grant of 5 fits it and exceeds the prepared count of 3.
 const WIDER: Manifest = Manifest {
     allocation: PUT_SERIAL,
     metadata_len: 0,
     body_len: 5 * 8192,
 };
 
-/// A foreign manifest that keeps the prepared body and adds 100 metadata bytes: 4 fragments, so an ACK index and grant of 4 fit it and exceed the prepared count of 3.
+/// A foreign manifest that keeps the prepared body and adds 100 metadata bytes: 4 fragments, so an ACK grant of 4 fits it and exceeds the prepared count of 3.
 const TAILED: Manifest = Manifest {
     allocation: PUT_SERIAL,
     metadata_len: 100,
     body_len: PUT_TOTAL,
 };
 
-/// Sets an ACK's receipt index to 4 and its grant to its own count for a reply naming a foreign count, and both to 3 for the prepared manifest.
+/// Sets an ACK's receipt index to 3, which an upload that sent its three fragments takes, and its grant to its own count for a reply naming a foreign count and to 3 for the prepared manifest. The shape alone then tells the two replies apart: a foreign reply that passed the shape check would raise the grant past the prepared count.
 fn oversize(reply: &mut Header) {
     let foreign = reply.count != PUT_TOTAL.div_ceil(8192);
-    reply.index = if foreign { 4 } else { 3 };
+    reply.index = 3;
     reply.grant = if foreign { reply.count } else { 3 };
 }
 
@@ -1265,27 +1309,35 @@ fn a_foreign_shape_ack_once_received_changes_nothing() {
     assert!(after.contains("sends: 0"), "the ACK cleared the resends");
 }
 
-/// In every phase, each under a foreign manifest that changes only the split and one that changes only the metadata length: a matching RESULT publishes the upload, from `Unknown` too.
+/// In every phase that takes a RESULT: `Prepared` for an object of no byte, and `Ready`, `Received` and `Unknown` for the 3-fragment object. Each under two foreign manifests: one that changes only the split of the 3-fragment object, and one that keeps the prepared body and adds metadata, so against the object of no byte its body is empty and the metadata length alone tells it apart. A matching RESULT publishes the upload, from `Unknown` too.
 #[test]
 fn a_foreign_shape_result_changes_nothing_in_any_phase() {
     for phase in [
-        PutPhase::Prepared,
+        PutPhase::Empty,
         PutPhase::Ready,
         PutPhase::Received,
         PutPhase::Unknown,
     ] {
-        for foreign in [SPLIT, TAILED] {
+        let tailed = Manifest {
+            body_len: if phase == PutPhase::Empty {
+                0
+            } else {
+                PUT_TOTAL
+            },
+            ..TAILED
+        };
+        for foreign in [SPLIT, tailed] {
             let (outcome, _, _) = put_shape_member(phase, Kind::PutResult, foreign, |_| {});
             assert_eq!(outcome, Some(UploadOutcome::Published), "{phase:?}");
         }
     }
 }
 
-/// Under a foreign manifest of a larger body and one of the prepared body with metadata added: a matching ACK of the prepared count receipts every fragment.
+/// Under a foreign manifest of a larger body and one of the prepared body with metadata added, on an upload that is ready and sent every fragment: a matching ACK of the prepared count receipts every fragment.
 #[test]
 fn an_ack_past_the_prepared_count_while_ready_changes_nothing() {
     for foreign in [WIDER, TAILED] {
-        let (_, receipt, _) = put_shape_member(PutPhase::Ready, Kind::PutAck, foreign, oversize);
+        let (_, receipt, _) = put_shape_member(PutPhase::Sent, Kind::PutAck, foreign, oversize);
         assert_eq!(receipt.map(|(_, base, _)| base), Some(3));
     }
 }
@@ -1433,8 +1485,16 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
         self.end.rx_ring()
     }
 
+    fn rx_drawn(&self) -> u64 {
+        self.end.rx_drawn()
+    }
+
     fn reclaim(&mut self) {
         self.end.reclaim();
+    }
+
+    fn recovered(&self) -> bool {
+        self.end.recovered()
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
@@ -1598,6 +1658,11 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
         9,
         "every GET reached the owner"
     );
+    // The throttled end gives each datagram the link handed the client's end, and so does a second one over that end's side.
+    let drawn = net.borrow().report(0).delivered;
+    assert_eq!(client.transport().rx_drawn(), drawn);
+    let (mut again, _) = Throttled::new(client.transport().end.rejoin());
+    rx_drawn_stands(&mut again, &pool, drawn);
 }
 
 /// Steady-state get, poll, take, cancel, finish and lease release allocate nothing on the client; the simulated link keeps its own allocations out of the count, so only the client's paths are measured.
@@ -1687,6 +1752,10 @@ impl Datagrams<'_> for Failing {
         0
     }
 
+    fn rx_drawn(&self) -> u64 {
+        0
+    }
+
     fn reclaim(&mut self) {}
 
     fn send(&mut self, _: &[Outgoing<'_, '_>]) -> Result<usize, DatagramError> {
@@ -1738,7 +1807,88 @@ fn a_failing_transport_ends_the_opening() {
         1,
         &mut EngineBudget::new(1 << 24),
     );
-    assert!(matches!(refused, Err(super::client::ClientError::Batch)));
+    assert_eq!(
+        refused.err().map(|refused| refused.error),
+        Some(ClientError::Batch)
+    );
+}
+
+/// A transport that counts each drop of itself in the cell it borrows. A refused initialization reads its receive ring's size and nothing else, so a call of any other method fails the case.
+pub(super) struct Counting<'c>(pub(super) &'c Cell<u32>);
+
+impl Drop for Counting<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+impl Datagrams<'_> for Counting<'_> {
+    fn receive<'p>(
+        &mut self,
+        _: &'p PacketPool<'p>,
+        _: &mut [Option<PacketLease<'p>>],
+        _: &mut [Received],
+    ) -> Result<usize, DatagramError> {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
+
+    fn rx_ring(&self) -> u32 {
+        0
+    }
+
+    fn rx_drawn(&self) -> u64 {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
+
+    fn reclaim(&mut self) {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
+
+    fn egress_exceeded(&mut self) -> Option<u64> {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
+
+    fn send(&mut self, _: &[Outgoing<'_, '_>]) -> Result<usize, DatagramError> {
+        unreachable!("a refused initialization reads the receive ring's size alone")
+    }
+}
+
+/// A refused initialization returns the transport it was given: the refusal of a zero batch names `Batch` and holds that transport, which has not dropped while the refusal lives and drops once, where the caller drops it.
+#[test]
+fn a_refused_initialization_returns_the_transport_it_was_given() {
+    let pool = receive_pool();
+    let releases = releases();
+    let memory = ClientMemory {
+        receive: &pool,
+        releases: &releases,
+        requests: RequestTable::new(8, 1, 8),
+        sources: Box::default(),
+        routes: routes(),
+    };
+    let zero = ClientConfig { batch: 0, ..CONFIG };
+    let drops = Cell::new(0);
+    let refused = Client::initialize(
+        zero,
+        memory,
+        Counting(&drops),
+        &keys(),
+        1,
+        &mut EngineBudget::new(1 << 24),
+    );
+    assert!(refused.is_err(), "a zero batch is refused");
+    assert_eq!(
+        drops.get(),
+        0,
+        "the refusal holds the transport it was given"
+    );
+    let ClientRefusal { error, transport } = refused.err().expect("the refusal read above");
+    assert_eq!(error, ClientError::Batch);
+    drop(transport);
+    assert_eq!(
+        drops.get(),
+        1,
+        "the caller's drop is the transport's one drop"
+    );
 }
 
 /// A replayed READY of the active session, arriving while a fresh session opens, leaves the opening under way.
@@ -1960,8 +2110,9 @@ fn an_undersized_receive_pool_is_refused() {
         };
         let mut budget = EngineBudget::new(1 << 24);
         let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-        assert!(
-            matches!(refused, Err(super::client::ClientError::Pool)),
+        assert_eq!(
+            refused.err().map(|refused| refused.error),
+            Some(ClientError::Pool),
             "{count} buffers, {control_reserve} reserved"
         );
         assert_eq!(budget.used(), 0);
@@ -1996,7 +2147,10 @@ fn a_pool_below_the_ring_plus_a_batch_is_refused() {
         if accepted {
             assert!(budget.used() > PRIOR_USE);
         } else {
-            assert!(matches!(started, Err(super::client::ClientError::Pool)));
+            assert_eq!(
+                started.err().map(|refused| refused.error),
+                Some(ClientError::Pool)
+            );
             assert_eq!(budget.used(), PRIOR_USE);
         }
     }
@@ -2040,7 +2194,10 @@ fn a_retired_receive_buffer_leaves_the_control_reserve_unchanged() {
             "a reserve of {reserve} beside one retired buffer"
         );
         if !accepted {
-            assert!(matches!(started, Err(super::client::ClientError::Pool)));
+            assert_eq!(
+                started.err().map(|refused| refused.error),
+                Some(ClientError::Pool)
+            );
             assert_eq!(budget.used(), 0);
         }
     }
@@ -2336,8 +2493,9 @@ fn invalid_caps_are_refused_at_initialization() {
             1,
             &mut budget,
         );
-        assert!(
-            matches!(refused, Err(super::client::ClientError::Caps)),
+        assert_eq!(
+            refused.err().map(|refused| refused.error),
+            Some(ClientError::Caps),
             "{caps:?}"
         );
         assert_eq!(budget.used(), 0);
@@ -2358,7 +2516,10 @@ fn a_pool_of_short_buffers_is_refused() {
     };
     let mut budget = EngineBudget::new(1 << 24);
     let refused = Client::initialize(CONFIG, memory, Failing, &keys(), 1, &mut budget);
-    assert!(matches!(refused, Err(super::client::ClientError::Pool)));
+    assert_eq!(
+        refused.err().map(|refused| refused.error),
+        Some(ClientError::Pool)
+    );
     assert_eq!(budget.used(), 0);
 }
 
@@ -3817,7 +3978,7 @@ fn pinned_session<'m>(
 }
 
 /// The 192 bytes of the lone GET [`a_lone_get_leaves_in_one_datagram_of_the_pinned_bytes`] sends.
-const LONE_GET: &str = "494d474e455430310003050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000100000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e801010101010101010101010101010101010101010101010101010101010101013a64418d000000000000000000000001cf6575b568c14be88434085aa5d64b55";
+const LONE_GET: &str = "494d474e455430310004050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000100000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e8010101010101010101010101010101010101010101010101010101010101010152daeed2000000000000000000000001a36fb71c159ee4c09030db3ccf0aeeba";
 
 /// One `Client::get` and one poll under fixed keys, boot nonces and times put one 192-byte datagram toward the owner,
 /// and its bytes equal [`LONE_GET`]: a lone GET's datagram is fixed byte for byte, so an owner that reads one frame
@@ -3867,15 +4028,15 @@ fn take_start(net: &Rc<RefCell<Net<'_>>>, request: u64) -> Vec<u8> {
 /// The two datagrams of [`a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams`] whose hand-out puts the GET
 /// first, in send order.
 const GET_THEN_ACK: [&str; 2] = [
-    "494d474e455430310003050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000200000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e80101010101010101010101010101010101010101010101010101010101010101446aa765000000000000000000000001a567ba61f84e8d4ecc9e1e2178e9e317",
-    "494d474e455430310003080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000300000005000000010000000000009c400000000000009c400000000000000005000000000000000000000000000000080000000000000000010101010101010101010101010101010101010101010101010101010101010172bb7a5a000000000000000000000001b12e53f8ad69a9d459cff5d2751b54f5",
+    "494d474e455430310004050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000200000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e801010101010101010101010101010101010101010101010101010101010101012cd4083a000000000000000000000001338ede8fe4c2da3ad7f9f7eb5c9f36de",
+    "494d474e455430310004080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000000000000000000000000000300000005000000010000000000009c400000000000009c40000000000000000500000000000000000000000000000008000000000000000001010101010101010101010101010101010101010101010101010101010101011a05d505000000000000000000000001d9c371515dbe9953ab11e496ab178968",
 ];
 
 /// The two datagrams of [`a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams`] whose hand-out puts the ACK
 /// first, in send order.
 const ACK_THEN_GET: [&str; 2] = [
-    "494d474e455430310003080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000400000005000000010000000000009c400000000000009c400000000000000005000000000000000000000000000000080000000000000000010101010101010101010101010101010101010101010101010101010101010111cce7bd000000000000000000000001ffa7bb670227559607000d3ffc0de789",
-    "494d474e455430310003050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0002000000000002000000000000000500000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e801010101010101010101010101010101010101010101010101010101010101014a330aa20000000000000000000000016b047fd753f29c54ca3f1a7f8f98f6bb",
+    "494d474e455430310004080000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0001000000000001000000000000000400000005000000010000000000009c400000000000009c4000000000000000050000000000000000000000000000000800000000000000000101010101010101010101010101010101010101010101010101010101010101797248e200000000000000000000000187d882a53bb6c1fbbf1cb1022a360418",
+    "494d474e455430310004050000c0000000000c11000000010a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0002000000000002000000000000000500000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000800000000000003e80101010101010101010101010101010101010101010101010101010101010101228da5fd00000000000000000000000139d9e654c2ab12017490ebf0a2ab467a",
 ];
 
 /// A poll that hands out one GET and one ACK sends two 192-byte datagrams in hand-out order, each frame under the next
@@ -3962,5 +4123,8 @@ fn sent_frames(net: &Rc<RefCell<Net<'_>>>) -> Vec<(Kind, u64, u64)> {
 }
 
 mod accepted;
+mod conforming_replies;
+mod first_send;
 mod packed;
 mod policy_items;
+mod request_numbers;

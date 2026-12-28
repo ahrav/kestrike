@@ -186,6 +186,9 @@ fn a_signal_recorded_as_the_wait_reads_the_leader_s_end_stops_the_group() {
 /// a Bash ends by itself after that many seconds, so the member runs until the KILL only where
 /// the run is not held that long. The shell copies the pipe to descriptor 3 ahead of the
 /// background start, which with job control off takes its input from the null device.
+///
+/// When `pass` is 0, the TERM's `signal` call records `stop`. `cleared` then reads the stop
+/// before entering its wait, ending the grace.
 fn stopped_in_the_grace(stop: libc::c_int, pass: u32) {
     let interrupt = Interrupt::new();
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
@@ -224,6 +227,9 @@ fn stopped_in_the_grace(stop: libc::c_int, pass: u32) {
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         if signal == libc::SIGTERM {
             termed.set(Some(Instant::now()));
+            if pass == 0 {
+                interrupt.record(stop);
+            }
         }
         if signal == libc::SIGKILL {
             let leader = to.unsigned_abs();
@@ -269,7 +275,7 @@ fn stopped_in_the_grace(stop: libc::c_int, pass: u32) {
         .get()
         .zip(killed.get())
         .is_some_and(|(termed, killed)| killed.duration_since(termed) < super::GRACE);
-    if pass == 1 || inside {
+    if pass <= 1 || inside {
         assert_eq!(
             interrupt.recorded(),
             Some(stop),
@@ -298,11 +304,13 @@ fn stopped_in_the_grace(stop: libc::c_int, pass: u32) {
     );
 }
 
-/// A drain's grace ends at each signal that the tool records, where the stop stands at the
-/// grace's first reading of it and where it arrives behind that reading. The case records the
-/// signal itself, so it holds nothing of the handlers that record one.
+/// A drain's grace ends at each signal that the tool records. The row at pass 0 records the stop
+/// in the TERM's `signal` call, before `cleared` first reads it. The rows at passes 1 and 2
+/// record `stop` during the corresponding wait pass. The case records the signal itself through
+/// `Interrupt::record`.
 #[test]
 fn a_stop_recorded_inside_a_drain_s_grace_kills_the_group_with_no_further_pause() {
+    stopped_in_the_grace(libc::SIGTERM, 0);
     for stop in process::SIGNALS {
         stopped_in_the_grace(stop, 1);
     }
@@ -2259,8 +2267,13 @@ fn a_signal_recorded_behind_the_spent_launch_bound_leaves_the_cut_a_cut_at_the_b
         return;
     }
     let interrupt = Interrupt::new();
-    let lines = RefCell::new(Vec::new());
+    let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let recorded_at_the_line = Cell::new(None);
     let launch = Duration::from_millis(300);
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        sends.borrow_mut().push(signal);
+        (Kernel::REAL.signal)(to, signal)
+    };
     let pause = |time: Duration| {
         if interrupt.recorded().is_some() {
             RELEASED.store(true, Ordering::SeqCst);
@@ -2271,10 +2284,15 @@ fn a_signal_recorded_behind_the_spent_launch_bound_leaves_the_cut_a_cut_at_the_b
         }
         (Kernel::REAL.pause)(time)
     };
+    let say = |line: String| {
+        recorded_at_the_line.set(interrupt.recorded());
+        lines.borrow_mut().push(line);
+    };
     let kernel = Kernel {
+        signal: &signal,
         pause: &pause,
         start: held_start,
-        say: &|line| lines.borrow_mut().push(line),
+        say: &say,
         ..Kernel::REAL
     };
     let command = words(&["sh", "-c", "exit 0"]);
@@ -2285,7 +2303,12 @@ fn a_signal_recorded_behind_the_spent_launch_bound_leaves_the_cut_a_cut_at_the_b
     let code = supervised(&request, &kernel, &interrupt);
     let said = "deadline: the start of sh passed its 300ms; stopping it";
     assert_eq!((code, lines.into_inner()), (UNREAD, vec![said.to_owned()]));
-    assert_eq!(interrupt.recorded(), Some(libc::SIGTERM));
+    assert_eq!(
+        recorded_at_the_line.get(),
+        Some(libc::SIGTERM),
+        "the case recorded no SIGTERM ahead of the bound's line"
+    );
+    assert_eq!(sends.into_inner(), [libc::SIGTERM, libc::SIGKILL]);
 }
 
 #[test]
@@ -2820,7 +2843,7 @@ fn a_status_that_was_not_stated_gives_the_code_of_an_unread_exit() {
     }
 }
 
-/// `BOUND` sets the deadline for end-file operations in these tests.
+/// `BOUND` gives end-file workers time to start under load in tests that exercise deadline expiry.
 const BOUND: Duration = Duration::from_secs(5);
 
 const STALL: Duration = Duration::from_secs(90);
@@ -2996,6 +3019,7 @@ fn a_read_of_an_end_file_keeps_to_the_opened_file_and_its_first_bytes_and_refuse
 
 fn closed(
     command: &[&str],
+    bound: Duration,
     close: fn(File) -> io::Result<()>,
     line: &str,
 ) -> (u8, Vec<String>, (Duration, Duration), String) {
@@ -3011,7 +3035,7 @@ fn closed(
     let command = words(command);
     let request = Request {
         end: Some(&end),
-        stated: BOUND,
+        stated: bound,
         ..requested(Duration::from_secs(30), "30", &command)
     };
     let code = supervised(&request, &kernel, &Interrupt::new());
@@ -3067,6 +3091,7 @@ fn a_bounded_read_returns_the_line_of_a_later_read_and_its_last_text_at_the_boun
 fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_unread_exit() {
     let (code, lines, spans, stated) = closed(
         &["sh", "-c", "exit 5"],
+        BOUND,
         |file| {
             thread::sleep(STALL);
             drop(file);
@@ -3089,6 +3114,7 @@ fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_
 fn a_close_of_the_end_file_that_fails_gives_the_code_of_an_unread_exit() {
     let (code, lines, _, stated) = closed(
         &["sh", "-c", "exit 5"],
+        super::STATED,
         |_| Err(io::Error::from_raw_os_error(libc::EIO)),
         "exit 5\n",
     );
@@ -3292,6 +3318,7 @@ fn unclosed(lines: &[String], error: &str) -> bool {
 fn a_close_of_an_end_file_with_no_line_that_outlasts_its_bound_gives_the_code_of_an_unread_exit() {
     let (code, lines, spans, stated) = closed(
         &[ABSENT],
+        BOUND,
         |file| {
             thread::sleep(STALL);
             drop(file);
@@ -3310,11 +3337,12 @@ fn a_close_of_an_end_file_with_no_line_that_outlasts_its_bound_gives_the_code_of
 
 #[test]
 fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_gives_an_unread_exit() {
-    let (code, lines, _, stated) = closed(&[ABSENT], Kernel::REAL.close, "");
+    let (code, lines, _, stated) = closed(&[ABSENT], super::STATED, Kernel::REAL.close, "");
     assert_eq!((code, lines.len()), (127, 1), "{lines:?}");
     assert_eq!(stated, "");
     let (code, lines, _, stated) = closed(
         &[ABSENT],
+        super::STATED,
         |_| Err(io::Error::from_raw_os_error(libc::EIO)),
         "",
     );
@@ -3326,8 +3354,6 @@ fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_give
     assert_eq!(stated, "");
 }
 
-/// `STALL` exceeds `PROMPT`, so a run that waits for the scripted create fails the timing
-/// assertion.
 #[test]
 fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     let scratch = Scratch::new("lane-supervise");
@@ -3336,8 +3362,14 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     let kernel = Kernel {
         prepare: &|_| prepared.set(true),
         create: |path| {
-            thread::sleep(STALL);
-            File::create_new(path)
+            let (go, began) = (path.with_extension("go"), Instant::now());
+            while !go.exists() && began.elapsed() < STALL {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let file = File::create_new(path)?;
+            file.lock()?;
+            File::create_new(path.with_extension("held"))?;
+            Ok(file)
         },
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
@@ -3363,7 +3395,21 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     );
     assert_eq!((code, lines.into_inner()), (UNREAD, vec![said]));
     assert!(at_the_bound((Duration::ZERO, took)), "{took:?}");
+    assert!(!end.exists(), "the run left an end file");
     assert!(!prepared.get(), "the run prepared a launch");
+    File::create_new(end.with_extension("go")).expect("the late create goes on");
+    let landing = Instant::now();
+    while !end.with_extension("held").exists() {
+        assert!(landing.elapsed() < PROMPT, "the late create made no file");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let made = File::open(&end).expect("the end file of the late create opens");
+    while made.try_lock_shared().is_err() {
+        let waited = landing.elapsed();
+        assert!(waited < PROMPT, "the late create's thread holds its file");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(end_text(&end), "", "the end file of the late create");
     assert!(!mark.exists(), "the command's program ran");
 }
 

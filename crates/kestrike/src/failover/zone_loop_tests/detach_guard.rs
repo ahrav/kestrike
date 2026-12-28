@@ -12,6 +12,8 @@
 //!   loop module and its descendants.
 //! - Outside `failover/zone_loop/`, the rule flags a source that holds a detach call and the name `Attacher`,
 //!   `Witness` or a type that a non-test source implements `Attacher` for, `VolumeActions` among them.
+//! - A file that a binary takes from outside the `src` trees by a followed `path` attribute
+//!   (`clients_closed_tests::reached`) is read as a source outside `failover/zone_loop/`.
 //!
 //! A test process reads the workspace's sources once and tokenizes each judged source once: [`workspace`] and
 //! [`lexed`] hold the results for both tests, and a planted case tokenizes its one planted text and judges it
@@ -20,6 +22,7 @@
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
+use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
 use crate::oracle::guard_tests::{test_source, tokens, workspace};
 
 /// A detach call the rule admits under `failover/zone_loop/`: its file relative to the workspace root, the token
@@ -158,6 +161,17 @@ fn findings(sources: &[Source<'_>]) -> Vec<String> {
     found
 }
 
+/// The findings over the workspace's `src` trees and `outside`, the files that a binary takes from outside them.
+fn checked(outside: &[(String, String)]) -> Vec<String> {
+    let read = outside.iter().filter(|(path, text)| judged(path, text));
+    let held: Vec<(&str, Vec<&str>)> = read
+        .map(|(path, text)| (path.as_str(), tokens(text)))
+        .collect();
+    let mut tree = lexed();
+    tree.extend(held.iter().map(|(path, tokens)| (*path, tokens.as_slice())));
+    findings(&tree)
+}
+
 /// The findings over the workspace with the source at `path` holding `text`.
 fn planted(path: &str, text: &str) -> Vec<String> {
     let plant = tokens(text);
@@ -187,13 +201,14 @@ fn only_the_gated_actuation_calls_attacher_detach() {
     assert!(paths.contains("crates/kestrike-aws/src/ec2/actions.rs"));
     let sources = lexed();
     assert!(attachers(&sources).contains("VolumeActions"));
-    assert_eq!(findings(&sources), Vec::<String>::new());
+    assert_eq!(checked(reached()), Vec::<String>::new());
 }
 
 /// The test requires a distinct finding for each planted violation: a detach call in another crate's source, a
-/// second call in the reclaim file, a `pub` reclaim step, a removed reclaim call, and an actuation step whose gate
-/// parameter is `&()`, is `Option<StandbyGate>`, or is a generic type bounded by `Into<StandbyGate>`. A planted call
-/// in a test source, a comment or a string literal yields no finding.
+/// detach call in a file that a binary takes from outside the `src` trees, which a rule that reads those trees
+/// alone passes, a second call in the reclaim file, a `pub` reclaim step, a removed reclaim call, and an actuation
+/// step whose gate parameter is `&()`, is `Option<StandbyGate>`, or is a generic type bounded by
+/// `Into<StandbyGate>`. A planted call in a test source, a comment or a string literal yields no finding.
 #[test]
 fn each_planted_detach_outside_the_gated_actuation_fails_the_rule() {
     const ROGUE: &str = "crates/kestrike-aws/src/ec2/rogue.rs";
@@ -216,6 +231,12 @@ fn each_planted_detach_outside_the_gated_actuation_fails_the_rule() {
                  let _ = VolumeActions::detach(a, w);\n}",
             ),
             format!("{ROGUE} calls detach beside an Attacher name outside the gated actuation"),
+        ),
+        (
+            checked(&reached_outside(&reaching(
+                "fn rogue(a: &mut impl Attacher, w: Witness<'_>) { a.detach(w); }",
+            ))),
+            format!("{REACHED} calls detach beside an Attacher name outside the gated actuation"),
         ),
         (
             edited(
