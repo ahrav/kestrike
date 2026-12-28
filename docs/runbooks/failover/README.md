@@ -361,9 +361,11 @@ names the member at fault as a path from the index's top.
   `a_committed_activation_lists_each_blocked_read_ahead_of_step_1_and_numbers_step_12_s_checks` of
   `cargo test -p kestrike-tools --test tools -- readiness_words` holds them.
 - A step of RB-wave, RB-rollback or RB-emergency-stop holds what a person reads, waits for, decides, records,
-  sends and escalates, with the condition of each act. A rule for the deploy controller's own record, reads,
-  waits and sends stands in [the deploy controller's document](../../agents/deploy-controller.md) under the
-  step's name, and a sentence that states what the code does and gives nobody an act stands in the runbook's
+  sends and escalates, with the condition of each act. A sentence whose actor is the deploy controller, its
+  record, its log or its queue stands in [the deploy controller's document](../../agents/deploy-controller.md) under the
+  step's name, except where a person of the step reads, waits, decides, records or escalates by it: such a
+  sentence stays in the step, and that document names the passages of step 3 that stay with the reason of each.
+  A sentence that states what the code does and gives nobody an act stands in the runbook's
   section "What the code does" under the heading "The code at step" with the step's number. The step links
   both. A sentence moves between the three places word for word, with the rows of the word tables that hold
   it. A change to a step's part of that document revises the runbook in the same change and raises its
