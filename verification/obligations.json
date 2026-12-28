@@ -1713,7 +1713,7 @@
         },
         {
           "test": "net::parked_tests::answers::negative_control_an_owner_that_queues_an_answer_for_each_frame_fails_the_paced_wake",
-          "violation": "the START of the peer's other GET the next"
+          "violation": "the DATA of the peer's other GET the next"
         },
         {
           "test": "net::parked_tests::answers::negative_control_parked_gets_that_end_as_silent_give_up_their_places",
