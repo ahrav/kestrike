@@ -17,6 +17,7 @@ use super::config::{
     Valid,
 };
 use super::lock::{Monotonic, Shared, WAITER_BYTES};
+use super::runtime::{Polling, driver_charge};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::driver::table::RECORD_BYTES;
 use crate::net::{
@@ -1182,7 +1183,7 @@ fn the_debit_is_the_bytes_the_table_s_build_and_its_lock_s_ask_the_allocator_for
     );
 }
 
-/// The largest count of entries at both limits zero is refused for its room, ahead of the debit: the refusal names `body_cap`, and the refused call asks the allocator for the bytes the fixture's own count asks when it is refused. With one byte of room in the body's limit the largest count is refused as the budget's shortage, through the checks at the fixture's stated budget: the entries' bytes can be formed, by the case's own checked arithmetic, so the refusal is no overflow and names `dataplane.engine_bytes` with the limit, `entries` as the first part past it and, as the bytes needed, the whole of what that count's start charges, the public sum, which the entries' bytes alone already pass the limit by. The budget's use reads zero in the refusal, no table is built, and the refused call asks the allocator for a figure that no count of entries scales.
+/// The largest count of entries at both limits zero is refused for its room, ahead of the debit: the refusal names `body_cap`, and the refused call asks the allocator for the bytes the fixture's own count asks when it is refused. With one byte of room in the body's limit the largest count is refused as the budget's shortage, through the checks at the fixture's stated budget: the entries' bytes can be formed, by the case's own checked arithmetic, so the refusal is no overflow and names `dataplane.engine_bytes` with the limit, `entries` as the first part past it and, as the bytes needed, the whole of what that count's start charges, which the case forms from the public sum at the fixture's count and the growth of the three parts a count of entries sizes, and which the public sum at the largest count equals; the entries' bytes alone already pass the limit. The budget's use reads zero in the refusal, no table is built, and the refused call asks the allocator for a figure that no count of entries scales.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1202,11 +1203,22 @@ fn the_largest_count_of_entries_is_refused_for_its_room_at_no_byte_and_as_the_bu
     let needed = fixed.and_then(|fixed| fixed.checked_add(entry_bytes(&largest)));
     let needed = needed.expect("the bytes of the largest count can be formed");
     assert!(needed > limit, "and they pass the fixture's budget");
+    // THE WHOLE OF THE LARGEST COUNT, formed apart from its own sum: the public sum of the fixture's count at the same limits, with the three parts a count of entries sizes taken off at that count and put on at the largest: the entries, by the case's own arithmetic, and the polling side's storage and the request driver's records, each by its own size function at the full-width count. A sum that lost a part at the largest count, or handed one a narrowed count, misses the figure; that the two size functions are right at that count is theirs to show.
+    let by_count = |config: &Config, entries: usize| {
+        let polling = Polling::bytes(config.entries).expect("the polling side's bytes");
+        entries + polling + driver_charge(config)
+    };
+    let mut small = largest.clone();
+    small.entries = config().entries;
+    let entries_of_small = fixed_bytes(&small) + entry_bytes(&small);
+    let whole_of_largest =
+        whole(&small) - by_count(&small, entries_of_small) + by_count(&largest, needed);
+    assert_eq!(whole(&largest), whole_of_largest);
     let (refused, heap) = refusal_and_its_heap(largest.clone());
     let exceeded = EngineBudgetExceeded {
         limit,
         used: 0,
-        requested: whole(&largest),
+        requested: whole_of_largest,
     };
     let short_of = |exceeded| ConfigError::EngineBytes {
         exceeded,
