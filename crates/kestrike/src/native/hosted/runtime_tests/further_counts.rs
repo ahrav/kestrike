@@ -344,19 +344,28 @@ fn a_look_writes_the_port_s_two_with_the_seven_or_where_they_changed_and_else_wr
 /// One row of the table of recoveries that do not leave the link up: the link the recovery leaves, its script, the watch it runs under, and whether that watch refused it.
 type Row = (Link, Recovery, fn() -> RecoveryWatch, bool);
 
-/// A recovery that does not leave the link up raises the count of recoveries begun alone, the snapshot reads the link it left, and each later finished turn then fails its poll. Over the mock port the port announces a reset behind the first turn, and the second turn's service runs a recovery that ends with the link down, by a restart that fails behind a proven stop; with the link lost, by a stop that is not proven; or with the link lost and no device touched, under a watchdog that could not arm. In each the first turn's snapshot reads the link up beside the two at zero, and the second turn's reads one recovery begun, none that left the link up and the link as that recovery left it, `Down` in the first row and `Lost` in the two others, through the loan's second word and the look's one write; it reads no failed poll: the poll ran ahead of the recovery. Each later turn's poll fails at its receive on a transport that is closed: the count of failed polls rises by one a turn, and the last failure reads `Some(None)`. The port's two and the link stay as the recovery left them.
+/// A recovery that does not leave the link up raises the count of recoveries begun alone, the snapshot reads the link it left, and each later finished turn then fails its poll. Over the mock port the port announces a reset behind the first turn, and the second turn's service runs a recovery that ends with the link down, by a restart that fails between two proven stops; with the link lost, by the same failed restart where the stop behind it is not proven; with the link lost, by a first stop that is not proven; or with the link lost and no device touched, under a watchdog that could not arm. In each the first turn's snapshot reads the link up beside the two at zero, and the second turn's reads one recovery begun, none that left the link up and the link as that recovery left it, `Down` in the first row and `Lost` in the three others, through the loan's second word and the look's one write; it reads no failed poll: the poll ran ahead of the recovery. Each later turn's poll fails at its receive on a transport that is closed: the count of failed polls rises by one a turn, and the last failure reads `Some(None)`. The port's two and the link stay as the recovery left them.
 ///
-/// The case rejects a count of recoveries begun that leaves out a recovery its watchdog refused, and one that counts each begun recovery as one that left the link up. It rejects a snapshot that reads `Lost` as `Down`, one that reads the link from the port's two, which are the same in all three rows, and a link written a turn behind the recovery that left it, whose second turn reads up beside the one recovery begun.
+/// The case rejects a count of recoveries begun that leaves out a recovery its watchdog refused, and one that counts each begun recovery as one that left the link up. It rejects a snapshot that reads `Lost` as `Down`, one that reads the link from the port's two, which are the same in all four rows, one that reads it from the restart's failure, which the first two rows share, and a link written a turn behind the recovery that left it, whose second turn reads up beside the one recovery begun.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_recovery_that_leaves_the_link_down_or_lost_counts_as_begun_alone_and_each_later_poll_fails() {
-    let ports: [Row; 3] = [
+    let ports: [Row; 4] = [
         (
             Link::Down,
             |port| port.restart_error = Some(libc::EIO),
+            mock::watch,
+            false,
+        ),
+        (
+            Link::Lost,
+            |port| {
+                port.restart_error = Some(libc::EIO);
+                port.proven_stops = 1;
+            },
             mock::watch,
             false,
         ),
@@ -385,6 +394,9 @@ fn a_recovery_that_leaves_the_link_down_or_lost_counts_as_begun_alone_and_each_l
             (left, 1, refused),
             "the premise of port {at}: one recovery, and how it ended"
         );
+        // The first two rows fail their restart, so the second does not end at its first stop.
+        let restart = (at < 2).then_some(libc::EIO);
+        assert_eq!(report.restart_error, restart, "the premise of port {at}");
     }
 }
 
