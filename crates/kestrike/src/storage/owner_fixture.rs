@@ -1132,12 +1132,23 @@ pub(crate) fn held_chunk<'s, 'a>(
 /// A storage over `platform` whose one index shard holds `keys` visible keys and whose volume holds `slots` object slots, so a test can fill the index before the volume.
 fn storage_keyed(
     platform: TestPlatform,
-    (payload_bytes, metadata_units): (usize, u64),
+    sizes: (usize, u64),
     body_cap: usize,
     metadata_cap: usize,
-    (keys, slots, lease_limit): (usize, usize, usize),
+    limits: (usize, usize, usize),
 ) -> Storage<TestPlatform> {
-    let (fill_records, limits) = ([4], [keys]);
+    storage_keyed_filling(platform, sizes, (body_cap, metadata_cap), limits, 4)
+}
+
+/// [`storage_keyed`] whose index grants `fills` fill records, so `fills` fills stand open at once.
+fn storage_keyed_filling(
+    platform: TestPlatform,
+    (payload_bytes, metadata_units): (usize, u64),
+    (body_cap, metadata_cap): (usize, usize),
+    (keys, slots, lease_limit): (usize, usize, usize),
+    fills: usize,
+) -> Storage<TestPlatform> {
+    let (fill_records, limits) = ([fills], [keys]);
     let index = IndexConfig {
         fills: &fill_records,
         ..index_config(&limits, (1, 1), 1)
@@ -1208,6 +1219,27 @@ pub(crate) fn hardware_storage_holding(
 ) -> Storage<TestPlatform> {
     let slots = keys.checked_add(1).expect("a slot count");
     hardware_storage_sized(payload_bytes, body_cap, metadata_cap, (keys, slots))
+}
+
+/// [`hardware_storage_holding`] of room `fills` whose index grants a fill record for each of its keys, where
+/// the other fixtures grant four: a fill of each key stands open at once.
+pub(crate) fn hardware_storage_filling(
+    payload_bytes: usize,
+    body_cap: usize,
+    metadata_cap: usize,
+    fills: usize,
+) -> Storage<TestPlatform> {
+    let platform = TestPlatform::heap(super::publish_tests::PAGE);
+    let slots = fills.checked_add(1).expect("a slot count");
+    let limits = (fills, slots, storage_config(8).lease_limit.max(2 * fills));
+    let sizes = (payload_bytes, HARDWARE_METADATA_UNITS);
+    storage_keyed_filling(
+        platform,
+        sizes,
+        (body_cap, metadata_cap),
+        limits,
+        fills.max(4),
+    )
 }
 
 fn hardware_storage_sized(

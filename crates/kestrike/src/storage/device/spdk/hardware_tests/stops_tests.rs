@@ -67,6 +67,22 @@ fn a_round_s_stop_takes_its_writes_terminals_or_waits_its_bound_and_stops_the_de
     assert_eq!(held.waited_us, STOP_WAIT_US + 3_000, "{held:?}");
 }
 
+/// The depths the device case runs beside its 32: a stop over 8, 46 and 172 open writes that the device ends
+/// takes every terminal and asks no stop of the driver. The storage of a round holds a fill record for each
+/// fill of 8 commands, 22 of them at 172; a storage of four fill records refuses the fifth fill at 46.
+#[test]
+fn a_round_holds_8_46_and_172_writes_open_and_its_stop_takes_each_terminal() {
+    for depth in [8, 46, 172] {
+        let ended = round(depth, true);
+        assert_eq!(
+            (ended.open, ended.taken, ended.left, ended.proof),
+            (depth, depth, 0, Quiesced::AllReturned),
+            "{depth}"
+        );
+        assert!(ended.waited_us < STOP_WAIT_US, "{depth}: {ended:?}");
+    }
+}
+
 /// The rounds' variable gives its count, 12 where it is unset, and refuses a value that is no count by name.
 #[test]
 fn the_rounds_are_the_variable_s_count_and_twelve_where_the_variable_is_unset() {

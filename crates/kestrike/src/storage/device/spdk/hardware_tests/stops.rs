@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use super::{CONFIG, PATIENCE, Unreachable, bound, start_under, stop, teardown};
 use crate::host::serve::STOP_WAIT_US;
 use crate::native::{DmaPolicy, Watchdog};
-use crate::storage::owner_fixture::{HARDWARE_UNIT, TestPlatform, hardware_storage_holding};
+use crate::storage::owner_fixture::{HARDWARE_UNIT, TestPlatform, hardware_storage_filling};
 use crate::storage::volume_fixture::open_stepping;
 use crate::storage::{
     BufferArena, CacheVersion, Decision, Disk, EngineBudget, QuiesceProgress, Quiesced,
@@ -51,12 +51,12 @@ pub(super) struct Stopped {
     pub(super) proof: Quiesced,
 }
 
-/// The storage of a round: a key for each fill of [`PER_FILL`] write commands that `depth` commands take, and
-/// payload room for twice their bytes.
+/// The storage of a round: a key and a fill record for each fill of [`PER_FILL`] write commands that `depth`
+/// commands take, and payload room for twice their bytes.
 pub(super) fn storage_for(depth: u32) -> Storage<TestPlatform> {
     let body = PER_FILL as usize * HARDWARE_UNIT as usize;
     let fills = depth.div_ceil(PER_FILL) as usize;
-    hardware_storage_holding(2 * fills * body + (1 << 20), body, METADATA, fills)
+    hardware_storage_filling(2 * fills * body + (1 << 20), body, METADATA, fills)
 }
 
 pub(super) fn table_depth(depth: u32) -> u16 {
@@ -212,7 +212,8 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
 /// the controller and detaches, and the next round attaches directly behind that detach. Each round prints
 /// one line: the commands open at the stop, the terminals taken inside the bound, the commands left open at the
 /// disable, the stop's time and the time its attach took. The case fails at the first attach that takes
-/// [`PATIENCE`] or longer.
+/// [`PATIENCE`] or longer. A run needs a volume whose head is zeroed: over a volume that holds an earlier
+/// session the first round's bootstrap ends `StaleSession`.
 pub(super) fn stops() {
     let depth = super::fence_premise::depth_of(std::env::var_os("KESTRIKE_FENCE_DEPTH"))
         .unwrap_or_else(|refusal| panic!("{refusal}"));
