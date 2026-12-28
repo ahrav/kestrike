@@ -580,7 +580,12 @@ every Cargo call made there does, and none from the directories above the
 merge base's tree; Cargo reads a `config.toml` at a tree's top as its home's
 configuration. The launcher builds the tools crate
 on a checkout's first call, which took 36 s on a host of 32 processors, and
-each later call starts the built tool. The plant's line says
+each later call starts the built tool. That build was taken ahead of
+`opt-level = 2` for the tools crate in the dev profile, and the launcher
+passes its build no profile value; one reading at each level, 78 s at
+level 0 and 190 s at level 2 at four Cargo jobs, stands with its frame in
+the entry of 2026-12-27 under "Tooling" in `docs/DECISIONS.md`.
+The plant's line says
 `Cargo names no root file for the test target`, with the target as JSON text,
 only where no changed path names the plant: where the change holds a file
 under the plant's directory, one its record names in `files`, its proof's

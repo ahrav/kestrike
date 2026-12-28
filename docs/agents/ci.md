@@ -97,6 +97,12 @@ Pull requests and pushes to `main` run, in dependency order:
    an aarch64 host on 2026-12-22, where the test process itself read
    2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
    "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
+   That figure was taken ahead of `opt-level = 2` for the tools crate in
+   the dev profile: the launcher passes its build no profile value, so
+   the fresh build compiles the tools crate at that level. One reading
+   at each level, 4,732 MiB at level 0 and 5,098 MiB at level 2, stands
+   with its frame in the entry of 2026-12-27 under "Tooling" in
+   `docs/DECISIONS.md`.
    A test executable of the `kestrike` crate fixes glibc's trim
    threshold at 128 KiB at its start where `PEAK_RSS_OWN` and
    `PEAK_RSS_RUNNER` are set, the process that `PEAK_RSS_RUNNER` names
@@ -4714,6 +4720,10 @@ the tools binary into `target/tools`: from an empty `target/tools` on an aarch64
 processors that build took 53.1 s, 54.7 s and 55.1 s at two Cargo jobs and 37.0 s, 36.7 s and 36.7 s
 at four; a hosted runner's own time is read once the workflow is enabled. A built tool's `check` over
 the committed census takes about 5 s.
+The six builds above were taken ahead of `opt-level = 2` for the tools crate in the dev profile, and
+the launcher passes its build no profile value; one reading at each level, 78 s at level 0 and 190 s
+at level 2 at four Cargo jobs, stands with its frame in the entry of 2026-12-27 under "Tooling" in
+`docs/DECISIONS.md`.
 
 ## Cases that read the host sources
 
