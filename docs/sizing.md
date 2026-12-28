@@ -86,6 +86,17 @@ window around its longest free run. On a simulated device, on a volume whose
 units bind, objects of one unit under an `object_bytes` of 253,888 held 90
 percent of the units or more at every publication behind the fill.
 
+A put that finds no free run for its object waits for one, 60 ms at the
+most, and each of the owner's 4 puts may wait at once. A client's waiting
+puts hold places of that client's own share, so they refuse no put of
+another client. Once the first put that waits has waited 30 ms, no put
+behind it takes a free run until it has its run or ends. The owner makes a
+run in one pass over the slot records, 4,096 a turn: 448 turns over the
+1,835,008 slots of a plan with the most keys. The runs of 4 puts that wait
+at once take 1,792 turns, so from a turn of 34 microseconds on the last of
+them gets no run inside its 60 ms and ends `StoragePressure`. The figure
+counts the pass alone; the writes of the evicted objects come on top.
+
 | Volume | Most `keys_max` | 4,096 | 20,000 | 65,536 | 253,888 |
 | --- | --- | --- | --- | --- | --- |
 | 4 GiB | 1,834,944 | 426,561 | 170,617 | 50,173 | 13,530 |
