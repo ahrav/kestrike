@@ -279,14 +279,18 @@ the device acceptance record, so no hold stands on that record's refusal.
   storage (`Reach::Instance`): escalate a suspected device there to `{escalation_provider}`.
   `driver` or `ready` recurs on every rerun beside a shard record of shared reach: the label alone proves
   neither a fault of the device nor a cause on the host, and two causes on the holding host are no fault of
-  the device. Ahead of a provider case make two reads on the holding host, which one command makes:
+  the device. Ahead of a provider case make one read on the holding host,
   RB-bind-volume's read of the record and its devices,
   `kestrike-inspect bind-record --state-dir {bind_state_dir} --volume <volume> --address <address>`, as root
   under that runbook's Required access and with the arguments that
   [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) gives the read: the entry's volume, and the address
-  of the kept `bound` line of the bind that wrote the record. The first read holds the record's `instance=`
-  and `boot=` to the host's instance and to its `boot now:` line. The second is the controller's driver link
-  at the address the record names, the read's `driver:` line. Judge the read's end ahead of its lines: a
+  of the kept `bound` line of the bind that wrote the record. The read first holds the record's `instance=`
+  and `boot=` to the instance and the boot that its own shell shows, the boot in its `boot now:` line, and a
+  record of another instance or of another boot ends it there, with no read of a device. Only for a record
+  of the running boot that names the volume and the address given does it go on to the driver link at that
+  address, the `driver:` line that opens with that address. A read that was given `--eni` prints a second
+  `driver:` line, which opens with the ENI's address and is not the controller's. Judge the read's end
+  ahead of its lines: a
   read counts only where it returned at exit 0 inside three minutes of its start and its whole output is
   kept. The word writes each line as it makes that line's read, the `driver:` line ahead of its read of the
   override, so a read that failed or stood still behind a line had printed that line: a read that does not
@@ -294,7 +298,11 @@ the device acceptance record, so no hold stands on that record's refusal.
   that counts is what this reader saw at its read, by the mount table of the shell that ran it, and is not
   the attach's own view: the attach holds the record to the instance and the boot that its own thread's
   mount table shows (`Host::shown_instance_and_boot`) and judges the record's entry ahead of its look at the
-  driver link, and the read makes none of the attach's checks and reads no queue and no custody. So hold the
+  driver link. The read makes the attach's compare of the stamps, in its own view, and looks at the driver
+  link of the recorded address. It runs no attach, judges no geometry, reads no queue and no custody, and
+  does not show at which check the attach refused, and its `driver:` line shows what stands at the recorded
+  address and not that the volume's controller stands there. So the read shows a state that can cause the
+  refusal: it is no replay of the attach and names no live volume. So hold the
   read to the owner's own refusal wherever one is in hand: the cause of the held restart as the owner's
   lines name it, where the owner's operator holds those lines, the owner's error stream or its unit's
   journal. A refusal that names the cause the read shows stands with the read. A refusal that names another
@@ -307,8 +315,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   (`Pending::install_restart`, which a lab build of `kestrike-owner` alone calls), or an owner of an earlier
   build, reports `ready`. A `driver:` line of the address given that names another driver than `vfio-pci`,
   as the line of a controller on `nvme` does, or that holds `unread:` and ends in
-  `No such file or directory`, the line of an address with no driver link, shows the controller off
-  `vfio-pci` at the read, which an attach refuses as a kernel binding (`Driver::KernelBinding`). Neither
+  `No such file or directory`, the line of an address with no driver link, shows the recorded address off
+  `vfio-pci` at the read, which an attach over that record refuses as a kernel binding
+  (`Driver::KernelBinding`). Neither
   line shows which check of the attach refused first, since the attach makes other checks ahead of each of
   the two, and neither shows that no queue lives or that no custody stands. Each of the two is a cause on
   the holding host that the read confirms, without showing that no other cause stands beside it, and where
@@ -329,8 +338,18 @@ the device acceptance record, so no hold stands on that record's refusal.
   alone leaves the read as it is and the attach refusing the record as stale. Where no refusal is in hand,
   the two views cannot be held to each other: the read confirms no cause and opens no provider case, and its
   escalation to `{escalation_owner}` carries the entry and the read and says that no refusal was in hand.
-  Only beside a refusal in hand that names neither a stale record nor a kernel binding does the hold go on
-  as another check's does, by the sentence that follows.
+  Only beside a refusal in hand that names another cause, and a cause of the device, does the hold take
+  the device's route. A ready failure that names no cause, as `restart::Check::Ready failed=Failed(None)`
+  is, a line `SpdkAttachError::Authority error=Instance` or `SpdkAttachError::Authority error=Binding`,
+  as an earlier build printed for host IDs that did not read and for a record of another instance or boot,
+  and a refusal that names a holder on the host, as `restart::Check::Driver driver=LiveQueues` does for a
+  held device address or lock, are no such refusal: each goes to `{escalation_owner}` with the entry, the
+  read and the line, and opens no provider case. Beside a refusal that does name a cause of the device,
+  read the volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open the
+  provider case of [step V3](#step-v3-open-the-provider-case) only where those reads show the impairment.
+  Where they show none, or one of them gave no answer, open no provider case and escalate the recurring
+  hold to `{escalation_owner}` with the entry, the refusal, the read's output and the EC2 replies or the
+  error of the read that failed.
   Another check recurs on every rerun, or a
   hold with no check recurs with no check, and no standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case
@@ -340,8 +359,9 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the record reads; for a `driver` or `ready` that recurs beside a record of shared reach, the
   read of the mappings record and its devices as run, with its time, its whole output and its exit status, or
-  that it was not made and why, and the owner's refusal as the owner's lines hold it, with who gave it and
-  when, or that none was in hand.
+  that it was not made and why, the owner's refusal as the owner's lines hold it, with who gave it and
+  when, or that none was in hand, and for a refusal that took the device's route the two EC2 replies, or
+  the error of the read that failed.
 
 ## A host ID step past the driver limit
 
