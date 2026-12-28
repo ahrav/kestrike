@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use regex::Match;
 use regex::bytes::NoExpand;
 
 use crate::rust_text::{FUNCTION, IGNORE, code};
@@ -13,17 +14,19 @@ use crate::text::words;
 
 use super::patterns::{REASON, SCOPE, text_of};
 
+pub const TEST: &str = "#[test]";
+
 /// Each entry groups one fn name's declarations in file order, with one attribute list per declaration.
 pub type Declarations = Vec<(String, Vec<Vec<String>>)>;
 
-pub fn declarations(text: &str) -> Declarations {
-    let view = code(text);
+/// `named` pairs each fn header in the [`code`] view with its name, in file order.
+fn named(view: &str) -> Vec<(Match<'_>, String)> {
     let mut scopes = SCOPE.captures(view.as_bytes());
     let mut scope = scopes.next();
     let mut stack: Vec<String> = Vec::new();
     let mut path = String::new();
-    let mut functions: Vec<(usize, String, Vec<String>)> = Vec::new();
-    for header in FUNCTION.find_iter(&view) {
+    let mut functions = Vec::new();
+    for header in FUNCTION.find_iter(view) {
         while let Some(open) = scope
             .as_ref()
             .filter(|open| open.get(0).expect("group 0 is the match").end() <= header.start())
@@ -46,8 +49,33 @@ pub fn declarations(text: &str) -> Declarations {
         } else {
             format!("{path}::{name}")
         };
-        functions.push((header.end(), name, Vec::new()));
+        functions.push((header, name));
     }
+    functions
+}
+
+/// `tests` returns `(name, [tests, others])` in order of first declaration. A declaration is a test where
+/// the attributes directly ahead of its fn hold [`TEST`].
+pub fn tests(text: &str) -> Vec<(String, [usize; 2])> {
+    let view = code(text);
+    let mut found: Vec<(String, [usize; 2])> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for (header, name) in named(&view) {
+        let at = *index.entry(name.clone()).or_insert_with(|| {
+            found.push((name, [0; 2]));
+            found.len() - 1
+        });
+        found[at].1[usize::from(!header.as_str().contains(TEST))] += 1;
+    }
+    found
+}
+
+pub fn declarations(text: &str) -> Declarations {
+    let view = code(text);
+    let mut functions: Vec<(usize, String, Vec<String>)> = named(&view)
+        .into_iter()
+        .map(|(header, name)| (header.end(), name, Vec::new()))
+        .collect();
     for attribute in IGNORE.find_iter(&view) {
         let index = functions.partition_point(|(end, _, _)| *end <= attribute.end());
         if let Some((_, _, attributes)) = functions.get_mut(index) {

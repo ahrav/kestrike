@@ -7350,7 +7350,8 @@ the printed one already holds the weakened state.
 
 A change that ignores an existing test or changes the condition of its
 conditional ignore (`ignore-existing`), lowers a declared test budget
-(`budget-lowered`), or removes a case of the tools crate (`case-removed`),
+(`budget-lowered`), removes a case of the tools crate (`case-removed`), or
+leaves a standing test case without its `#[test]` (`attribute-lost`),
 fails the push and the CI step until a commit in
 the scanned range carries this line, with the `CLASS:PATH` key the report
 prints and a nonempty reason:
@@ -7407,7 +7408,21 @@ key names the base entry's path, such as
 `src/` are not cases.
 
 One line clears every finding of that class in that file. The scanner's other
-findings print and never block. A pushed ref with no comparison base prints
+findings print and never block.
+
+`attribute-lost` reads `#[test]` among the attributes that stand directly ahead
+of a function, with comments and literals blanked; it is the one form by which
+a Rust file of the tree declares a case. For each function name of a changed
+file it compares the merge base with the head, and it reports a name whose
+declarations with the attribute fell in number while those without it rose. A
+case that the head removes, renames or moves to another file or module is
+outside it, and so is a case that a macro names. It does not read whether a
+module or a `cfg` still compiles a case. The hook compares with the old tip of
+the pushed ref, so it passes a merge that takes a case from another branch and
+loses its attribute in the same step; a scan against that branch, as
+`--base origin/main`, reports it.
+
+A pushed ref with no comparison base prints
 that its scan was skipped; CI still scans the pull request.
 
 ### The landed format table

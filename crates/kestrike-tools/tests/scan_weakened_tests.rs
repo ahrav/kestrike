@@ -437,6 +437,98 @@ fn an_existing_test_that_gains_an_ignore_blocks() {
 }
 
 #[test]
+fn a_standing_test_that_loses_its_attribute_blocks_until_a_reason_stands() {
+    let repo = Repo::new("attribute-lost");
+    let key = "attribute-lost:src/a_tests.rs";
+    let line = format!("{key} second: #[test] -> no test attribute");
+    for head in [
+        "#[test]\nfn third() {}\n\nfn second",
+        "fn second",
+        "#[cfg(unix)]\nfn second",
+        "// #[test]\nfn second",
+    ] {
+        let text = repo.edit("src/a_tests.rs", "#[test]\nfn second", head);
+        let head = repo.change(&[("src/a_tests.rs", &text)]);
+        let run = repo.scan_head(&head);
+        assert_blocks(&run, &line);
+        assert_eq!(run.lines().len(), 1, "{}", run.stdout);
+        repo.reset(&repo.base);
+    }
+    let text = repo.edit("src/a_tests.rs", "#[test]\nfn second", "fn second");
+    let message = format!("change\n\nWeakens-Test: {key}: a helper of the first case");
+    let head = repo.commit(&[("src/a_tests.rs", &text)], &message, &[]);
+    let run = repo.scan_head(&head);
+    let cleared = format!("acknowledged {line} (Weakens-Test: a helper of the first case)\n");
+    assert_eq!(run.outcome(), (Some(0), cleared.as_str()), "{}", run.stderr);
+}
+
+#[test]
+fn a_test_that_keeps_its_attribute_or_leaves_and_a_helper_that_had_none_are_no_finding() {
+    let repo = Repo::new("attribute-kept");
+    let helper = "fn helper() {}\n";
+    let first = test_fn("first");
+    let both = format!("{helper}{first}{}", test_fn("second"));
+    repo.change(&[("src/kept_tests.rs", &both)]);
+    for (case, head) in [
+        ("a changed body", both.replace("true", "1 == 1")),
+        (
+            "a changed helper",
+            both.replace(helper, "fn helper() -> u8 {\n    1\n}\n"),
+        ),
+        (
+            "an attribute between",
+            both.replace("#[test]\n", "#[test]\n#[cfg(unix)]\n"),
+        ),
+        (
+            "an attribute ahead",
+            both.replace("#[test]\n", "#[cfg(unix)]\n#[test]\n"),
+        ),
+        (
+            "a comment between",
+            both.replace("#[test]\n", "#[test]\n// holds\n"),
+        ),
+        ("a renamed test", both.replace("second", "third")),
+        (
+            "a moved test",
+            format!("{helper}{}{first}", test_fn("second")),
+        ),
+    ] {
+        let head = repo.change(&[("src/kept_tests.rs", &head)]);
+        let run = repo.scan_parent(&head);
+        assert_eq!(run.outcome(), (Some(0), ""), "{case}: {}", run.stderr);
+        repo.reset("HEAD^");
+    }
+    let head = repo.change(&[("src/kept_tests.rs", &format!("{helper}{first}"))]);
+    let run = repo.scan_parent(&head);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(!run.stdout.contains("attribute-lost"), "{}", run.stdout);
+}
+
+#[test]
+fn a_lost_attribute_is_counted_over_the_fns_of_one_name_and_read_beside_its_fn() {
+    let repo = Repo::new("attribute-twins");
+    let unix = "#[cfg(unix)]\n#[test]\nfn twin() {}\n";
+    let other = "#[cfg(not(unix))]\nfn twin() {}\n";
+    let row = "macro_rules! row {\n    ($name:ident) => {\n        #[test]\n        fn $name() {}\n    };\n}\n";
+    let table = "fn table() {}\n";
+    let both = [unix, other].concat();
+    let lost = "blocks attribute-lost:src/twin_tests.rs twin: #[test] -> no test attribute\n";
+    for (base, head, reported) in [
+        (both.clone(), [other, unix].concat(), ""),
+        (both.clone(), other.to_owned(), ""),
+        (both.clone(), both.replace("#[test]\n", ""), lost),
+        ([row, table].concat(), [table, row].concat(), ""),
+    ] {
+        repo.change(&[("src/twin_tests.rs", &base)]);
+        let head = repo.change(&[("src/twin_tests.rs", &head)]);
+        let run = repo.scan_parent(&head);
+        let code = Some(i32::from(!reported.is_empty()));
+        assert_eq!(run.outcome(), (code, reported), "{base}: {}", run.stderr);
+        repo.reset(&repo.base);
+    }
+}
+
+#[test]
 fn a_lowered_inventory_budget_blocks_by_row_id_while_rows_reorder() {
     let repo = Repo::new("reorder-blocks");
     let [a, b, f] = rows();

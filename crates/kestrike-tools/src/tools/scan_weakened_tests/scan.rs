@@ -14,7 +14,7 @@ use crate::text::{escaped, strip_str};
 use crate::tools::record_places::top::{Launch, level};
 
 use super::cases::{CASES, removed};
-use super::declarations::{conditions, declarations, plain};
+use super::declarations::{TEST, conditions, declarations, plain, tests};
 use super::finding::short;
 use super::hunks::{Hunk, line_changes, named_bounds, path_hunks};
 use super::inventory::{INVENTORY, inventory_changes, inventory_text};
@@ -124,6 +124,7 @@ fn findings(environ: &Environ, base: &str, head: &str) -> Result<Vec<Finding>, F
             unreachable!("each Rust path reads two blobs");
         };
         push(path, ignores(old, new));
+        push(path, lost(old, new));
         let changes = hunks_of(path);
         let removed = assertions(&changes);
         let valued = named_bounds(changes, old, new);
@@ -229,6 +230,29 @@ fn ignores(old: &str, new: &str) -> Vec<Change> {
         }
     }
     found
+}
+
+/// `lost` reports each fn name whose declarations with [`TEST`] fall in number from `old` to `new` while its
+/// unmarked declarations rise. Attribute loss requires the same function name in both versions.
+fn lost(old: &str, new: &str) -> Vec<Change> {
+    if new.is_empty() || !old.contains(TEST) {
+        return Vec::new();
+    }
+    let after: HashMap<String, [usize; 2]> = tests(new).into_iter().collect();
+    let mut found = tests(old);
+    found.retain(|(name, [test, other])| {
+        after
+            .get(name)
+            .is_some_and(|[kept, others]| kept < test && others > other)
+    });
+    let shown = |text: &str| Shown::Word(text.to_owned());
+    found
+        .into_iter()
+        .map(|(name, _)| {
+            let (old, new) = (shown(TEST), shown("no test attribute"));
+            Change::new(Class::AttributeLost, name, old, new)
+        })
+        .collect()
 }
 
 fn assertions(changes: &[Hunk]) -> Option<Change> {
