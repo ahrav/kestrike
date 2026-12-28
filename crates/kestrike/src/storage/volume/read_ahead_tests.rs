@@ -3,13 +3,16 @@
 use super::super::device::{BufferArena, CommandToken, DeviceStatus, Operation, PoolKind};
 use super::super::test_platform::TestPlatform;
 use super::lifecycle_tests::{dones, step};
+use super::read_ahead_hold_bound_tests::ahead_of;
 use super::volume_tests::TestVolume;
 use super::volume_tests::{
-    CHUNK, Record, SESSION, TICK, arena_with_read_len, arena_with_reads, attach, last_submitted,
-    place, queue_full, record, storage_reading_ahead, storage_reading_ahead_by,
+    BUFFER, CHUNK, Record, SESSION, TICK, arena_with_read_len, arena_with_reads, attach,
+    attach_shaped, device_granting, last_submitted, place, queue_full, record,
+    storage_reading_ahead, storage_reading_ahead_by,
 };
 use super::{Grant, ReadEvent, ReadOp, ReadStatus};
 use crate::sim::round::{catch_up, turn_until};
+use crate::storage::AttachShape;
 use crate::storage::device::sim::{Fault, SimControl};
 
 /// Ticks once at `now` and returns the chunk ranges delivered, in order, dropping each chunk.
@@ -578,6 +581,117 @@ fn a_header_failure_after_a_command_ahead_arrived_returns_its_buffer_at_the_done
     assert_eq!(drained, [], "no event after the Done");
 }
 
+/// A read of eight commands ends on `HeaderMismatch` with zero or three of its seven commands ahead outstanding. Once `read_drained(op)` holds, every response buffer is in its pool and every read-share command slot is free. The slot's next read starts with no command ahead and completes with its own payload.
+#[test]
+fn an_ended_read_of_eight_commands_leaves_its_slot_nothing_of_its_own() {
+    for outstanding in [0_u32, 3] {
+        let storage = storage_reading_ahead_by(2, 7);
+        let arena = arena_with_reads(9, CHUNK);
+        let shape = AttachShape {
+            table_depth: 16,
+            ..AttachShape::EBS
+        };
+        let device = device_granting(&shape, BUFFER);
+        let (mut volume, control) =
+            attach_shaped(&storage, &arena, &shape, device).expect("a table of sixteen");
+        let stale = record(0, 0, 7 * CHUNK + CHUNK / 2, SESSION + 1, 1);
+        place(&storage, &control, &stale);
+        let op = volume.read_raw(&stale.read, u64::MAX).expect("admitted");
+        let first = last_submitted(&control);
+        control.hold(first);
+        let mut ahead = Vec::new();
+        for _ in 0..7 {
+            volume.grant_read(op).expect("live");
+            ahead.push(last_submitted(&control));
+        }
+        assert_eq!(
+            (volume.table_report().pending, ahead_of(&volume, op)),
+            (8, Some(7)),
+            "the read holds eight commands"
+        );
+        let held = &ahead[7 - outstanding as usize..];
+        for token in held {
+            control.hold(*token);
+        }
+        let mut out = Vec::with_capacity(16);
+        turn_until(|| {
+            step(&mut volume, &control, 0, &mut out);
+            volume.table_report().pending == 1 + outstanding
+        });
+        assert_eq!(
+            volume.table_report().pending,
+            1 + outstanding,
+            "the terminals of the commands ahead that are not held applied"
+        );
+        assert!(out.is_empty(), "nothing is exposed before the header");
+        control.release(first);
+        turn_until(|| {
+            step(&mut volume, &control, 0, &mut out);
+            !out.is_empty()
+        });
+        let ended = dones(&mut out);
+        assert!(
+            matches!(ended[..], [(ended_op, ReadStatus::HeaderMismatch(_))] if ended_op == op),
+            "{outstanding} outstanding: {ended:?}"
+        );
+        assert_eq!(
+            volume.read_drained(op),
+            outstanding == 0,
+            "the Done frees a read with no command outstanding"
+        );
+        for token in held {
+            control.release(*token);
+        }
+        turn_until(|| {
+            step(&mut volume, &control, 0, &mut out);
+            volume.read_drained(op)
+        });
+        assert!(out.is_empty(), "one Done");
+        assert!(volume.read_drained(op), "{outstanding} outstanding");
+        assert_eq!(
+            arena.report(PoolKind::ReadResponse).free,
+            9,
+            "{outstanding} outstanding: every buffer of the ended read is in its pool"
+        );
+        assert_eq!(
+            (volume.table_report().pending, volume.read_free),
+            (0, volume.read_commands),
+            "{outstanding} outstanding: every command slot of the ended read is free"
+        );
+        let small = record(64, 0, CHUNK / 2, SESSION, 2);
+        place(&storage, &control, &small);
+        let next = volume.read_raw(&small.read, u64::MAX).expect("admitted");
+        assert_eq!(
+            (next.slot, next.generation),
+            (op.slot, op.generation + 1),
+            "the next read takes the ended read's slot"
+        );
+        assert_eq!(
+            (ahead_of(&volume, next), volume.table_report().pending),
+            (Some(0), 1),
+            "the slot's record holds the next read's one command and none ahead"
+        );
+        let mut bytes = Vec::new();
+        let status = 'read: {
+            for _ in 0..16 {
+                step(&mut volume, &control, 0, &mut out);
+                for event in out.drain(..) {
+                    match event {
+                        ReadEvent::Chunk { range, chunk, .. } => {
+                            hand_off(&range, chunk.bytes(), &mut bytes);
+                        }
+                        ReadEvent::Done { status, .. } => break 'read status,
+                    }
+                }
+            }
+            panic!("no Done\n{}", control.describe());
+        };
+        assert_eq!(status, ReadStatus::Complete);
+        assert_eq!(bytes, small.payload);
+        assert_eq!(arena.report(PoolKind::ReadResponse).free, 9);
+    }
+}
+
 /// Whether the read `op` holds a kept grant.
 fn kept(volume: &TestVolume<'_, '_>, op: ReadOp) -> bool {
     volume
@@ -702,6 +816,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_header_failure_after_a_command_ahead_arrived_returns_its_buffer_at_the_done,
     a_header_failure_with_three_commands_ahead_drains_after_their_terminals,
     a_tick_retries_a_command_ahead_the_queue_refused_as_full,
+    an_ended_read_of_eight_commands_leaves_its_slot_nothing_of_its_own,
     bytes_ahead_wait_for_the_current_command_to_hand_off,
     commands_ahead_finishing_newest_first_deliver_in_payload_order,
     granted_reads_stream_two_commands_at_a_time_in_payload_order,

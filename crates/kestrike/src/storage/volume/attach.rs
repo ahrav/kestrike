@@ -35,9 +35,9 @@ use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
 use super::metadata::{Metadata, Reading, cells, mark_words, readings_len, root_area_len};
 use super::read::{
-    Ahead, Aheads, Command, ControlRefusal, Extent, Grant, Holder, JoinedRefusal, KeyRead,
-    KeyReadError, MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan,
-    ReadStatus, Sequence, Stage, ValidatedChunk,
+    Ahead, Command, ControlRefusal, Extent, Grant, Holder, JoinedRefusal, KeyRead, KeyReadError,
+    MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan, ReadStatus,
+    Sequence, Stage, ValidatedChunk,
 };
 use super::ready::{SlotSet, WaitingSet};
 use super::tick::{Submission, Unsubmitted};
@@ -1472,47 +1472,47 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 request.locator.len_units(),
             ),
         };
-        // The record is stored with a zero key and the key copied into the entry, which keeps the identity out of a stack temporary.
-        let record = ReadRecord {
-            expected: ExpectedHeader {
-                identity: RecordIdentity {
-                    key: [0; 32],
-                    allocation: request.allocation,
-                    session: request.session,
-                    version: request.version,
-                },
-                reader: self.session(),
-                position: ExtentPosition::FIRST,
-                len_units,
-                lengths: None,
-            },
-            authority: self.serving_token(),
-            deadline,
-            start_unit,
-            end,
-            next_chunk: 0,
-            layout: None,
-            granted: false,
-            token: None,
-            unmapped: false,
-            command: Command::default(),
-            stage: Stage::Next,
-            ahead: Aheads::new(),
-            right,
-            holder: Holder::stored(holder),
-            sequence,
-        };
-        let Ok((slot, generation)) = self.reads.insert(record) else {
+        let (reader, authority) = (self.session(), self.serving_token());
+        let Some((slot, generation, record)) = self.reads.reuse(ReadRecord::vacant) else {
             unreachable!("a free record was confirmed before the submit")
         };
+        debug_assert!(
+            matches!(record.stage, Stage::Next) && record.ahead.len() == 0,
+            "a free slot's record holds no stage and no command ahead"
+        );
+        debug_assert!(
+            record.token.is_none(),
+            "a free slot's record holds no token"
+        );
+        record.expected = ExpectedHeader {
+            identity: RecordIdentity {
+                key: request.key,
+                allocation: request.allocation,
+                session: request.session,
+                version: request.version,
+            },
+            reader,
+            position: ExtentPosition::FIRST,
+            len_units,
+            lengths: None,
+        };
+        record.authority = authority;
+        record.deadline = deadline;
+        record.start_unit = start_unit;
+        record.end = end;
+        record.next_chunk = 0;
+        record.layout = None;
+        record.granted = false;
+        record.unmapped = false;
+        record.command = Command::default();
+        record.right = right;
+        record.holder = Holder::stored(holder);
+        record.sequence = sequence;
         #[cfg(test)]
         if self.minted.len() < self.minted.capacity() {
             self.minted.push((slot, generation));
         } else {
             self.minted_overflow = true;
-        }
-        if let Some((_, record)) = self.reads.slot_mut(slot) {
-            record.expected.identity.key = request.key;
         }
         match self.submit_command(slot, buffer, false, true) {
             Ok(()) => {}
@@ -1554,7 +1554,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 release_right(self.storage, id);
             }
         }
-        self.reads.remove(slot);
+        self.reads.release(slot, ReadRecord::vacate);
         self.ready.set(slot, false);
         self.waiting.set(slot, false);
     }

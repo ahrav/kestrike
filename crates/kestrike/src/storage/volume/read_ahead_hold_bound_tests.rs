@@ -30,7 +30,7 @@ const BUFFERS: u32 = 5;
 const ROUNDS: usize = 64;
 
 /// Commands ahead the record of the read `op` holds, or `None` once its record is free.
-fn ahead_of(volume: &TestVolume<'_, '_>, op: ReadOp) -> Option<u8> {
+pub(super) fn ahead_of(volume: &TestVolume<'_, '_>, op: ReadOp) -> Option<u8> {
     volume
         .reads
         .get(op.slot, op.generation)

@@ -21,8 +21,8 @@ use super::super::extent::ExtentLocator;
 use super::super::lease::ExtentLease;
 use super::super::os::Platform;
 use super::super::record::{
-    Crc32c, ExpectedHeader, HeaderMismatch, RecordIdentity, RecordLayout, RunningCrc, ZeroRuns,
-    window_crc,
+    Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordIdentity, RecordLayout,
+    RunningCrc, ZeroRuns, window_crc,
 };
 
 /// Identifies the reader for a read. Read records encode an absent holder as `u16::MAX`; [`Holder::new`] decodes that sentinel as `None`.
@@ -513,6 +513,13 @@ impl<'a> Aheads<'a> {
         }
         self.len = kept as u8;
     }
+
+    pub(super) fn clear(&mut self) {
+        for slot in &mut self.slots[..usize::from(self.len)] {
+            *slot = None;
+        }
+        self.len = 0;
+    }
 }
 
 /// A read's command submitted while its current command is outstanding or verifying.
@@ -546,6 +553,46 @@ pub(super) enum Place {
 }
 
 impl ReadRecord<'_> {
+    pub(super) fn vacant() -> Self {
+        Self {
+            authority: None,
+            expected: ExpectedHeader {
+                identity: RecordIdentity {
+                    key: [0; 32],
+                    allocation: 0,
+                    session: 0,
+                    version: 0,
+                },
+                reader: 0,
+                position: ExtentPosition::FIRST,
+                len_units: 0,
+                lengths: None,
+            },
+            deadline: 0,
+            start_unit: 0,
+            end: 0,
+            next_chunk: 0,
+            layout: None,
+            granted: false,
+            token: None,
+            unmapped: false,
+            command: Command::default(),
+            stage: Stage::Next,
+            ahead: Aheads::new(),
+            right: None,
+            holder: Holder::stored(None),
+            sequence: None,
+        }
+    }
+
+    pub(super) fn vacate(&mut self) {
+        self.stage = Stage::Next;
+        self.ahead.clear();
+        self.token = None;
+        self.right = None;
+        self.sequence = None;
+    }
+
     /// Whether the table holds a command of this operation: the current command's or a command ahead's mapped token, or a submit whose driver call unwound.
     pub(super) fn outstanding(&self) -> bool {
         self.token.is_some() || self.unmapped || self.ahead.tokens().next().is_some()

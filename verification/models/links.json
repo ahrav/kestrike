@@ -312,7 +312,7 @@
       "anchors": [
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "pub fn read(", "digest": "3328eead6badb1914e27a5842b81ee9eaf24f74d898f05e27b3fd71e52f5165b"},
         {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "fn read_right(", "digest": "0f24d053eb32629ad8f84cd5728cbd3a311d7ec5af5d165f7393cf61be6eb0a5"},
-        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "fn begin(", "digest": "8d54831a0e3dd6670a3ef4b78f7e45285ac914e2e2cee78164b6d230910efd65"}
+        {"path": "crates/kestrike/src/storage/volume/attach.rs", "quote": "fn begin(", "digest": "73763267711dafc5e1b658eb5c68c1850a985431ff5537c2c38651471d0cf4b7"}
       ],
       "note": "A lookup of a published object admits its read through `read_right`, which the owner's GET paths `read_key_prepared`, `read_or_join_prepared` and `read_joined` call, or through `Volume::read` with the object's extent lease. Both check admission and call `begin`, which records the read and submits its first command, or, when the submit finds no room or another read waits for a command of the read share, keeps the grant and leaves the first command waiting for the tick's waiting pass. `read_right` also refuses a named holder at its cap, behind the volume's admission check and ahead of `begin`, with the lookup's right released; the model does not hold that guard. The model admits without a command and issues it in `RIssue`. The Quint restatement `read.qnt` keeps this action as `admit`; no equivalence between the two was checked."
     },
@@ -428,9 +428,9 @@
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "fn free(&mut self, at: usize)", "digest": "fc3a578c006e69bc380f2590ebf685fbc4e459189c433350db5d27be04d8f7ab"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub fn peer(&self, id: RequestId) -> Option<PeerId>", "digest": "0c7c54dc956d736890db394970f4ebb6fcd8b5fbbcb2e48f17efe9560aebf591"},
         {"path": "crates/kestrike/src/net/requests.rs", "quote": "pub fn discard_with<R>(", "digest": "2aec713e360b218ba3bf9d16abcbd0dcfa7edaae6bd9623d1461cdc9a4901ec0"},
-        {"path": "crates/kestrike/src/records.rs", "quote": "pub(crate) fn drop_with<R>(", "digest": "7d60f6c7f500c91615fe7b7532bf64d9bc37cb4a4ebb95f4489c50673e615942"},
+        {"path": "crates/kestrike/src/records.rs", "quote": "pub(crate) fn drop_with<R>(", "digest": "2b6d5bda44a9ce7fe85a0087639febe052faec8115471733d5445f8815c045f1"},
         {"path": "crates/kestrike/src/records.rs", "quote": "fn vacate(&mut self, slot: u32)", "digest": "b547eee3c56bef0b7a2ab7c19a3cb61e943105e09ee5cc4ee7d52af960f273b0"},
-        {"path": "crates/kestrike/src/records.rs", "quote": "pub(crate) fn get(&self, slot: u32, generation: u64) -> Option<&T>", "digest": "ca45860046fc0bee119fc1c68026879aac629ca987580e008f539d00fe06472f"},
+        {"path": "crates/kestrike/src/records.rs", "quote": "pub(crate) fn get(&self, slot: u32, generation: u64) -> Option<&T>", "digest": "337865b29c1f6e758e7f44a334060215005cdb90a27454112e399395a41113ff"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn release<C, P: Platform>(", "digest": "fa1cbc0b1defb697afa5d38430329c132cac8cc0244225abf6bcfd68d6f3afd2"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn release_drained<C: Chunk, F>(", "digest": "5d404c652fa7e531319d3b7fb0e46d99bfb328780e9d14e4fefbb5ac593242b6"}
       ],

@@ -3,6 +3,7 @@
 //! A slot's generation advances by one each time its record is removed, until it reaches the array's generation limit, so a handle to a removed record never names its successor.
 //! A slot whose generation would pass the array's generation limit retires permanently; the array keeps its construction length.
 //! Construction allocates the entries and the free list once; insert, lookup and removal allocate nothing.
+//! [`release`](Records::release) frees a slot and keeps its record, which the caller clears. Lookups read that slot as free until [`reuse`](Records::reuse) hands the kept record to the slot's next use or [`insert`](Records::insert) replaces it.
 //! The array has two constructors, one that aborts where the allocator refuses and one that returns the refusal; both read one definition of what a fresh array holds.
 //! Every slot at or above the array's high-water mark has always been free, so a scan over every record stops there.
 
@@ -22,10 +23,23 @@ pub(crate) struct Records<T> {
     limit: u64,
 }
 
-#[cfg_attr(test, derive(Clone, Debug))]
+#[cfg_attr(test, derive(Clone))]
 struct Entry<T> {
     generation: u64,
+    live: bool,
     value: Option<T>,
+}
+
+impl<T> Entry<T> {
+    #[inline]
+    fn live(&self) -> Option<&T> {
+        self.value.as_ref().filter(|_| self.live)
+    }
+
+    #[inline]
+    fn live_mut(&mut self) -> Option<&mut T> {
+        self.value.as_mut().filter(|_| self.live)
+    }
 }
 
 impl<T> Records<T> {
@@ -82,6 +96,7 @@ impl<T> Records<T> {
     fn fresh() -> Entry<T> {
         Entry {
             generation: 0,
+            live: false,
             value: None,
         }
     }
@@ -116,18 +131,49 @@ impl<T> Records<T> {
         };
         let entry = &mut self.entries[slot as usize];
         entry.value = Some(value);
+        entry.live = true;
         self.live += 1;
         self.high_water = self.high_water.max(slot + 1);
         Ok((slot, entry.generation))
     }
 
+    /// Makes a free slot live and returns its handle with its record, or `None` when every slot is live or retired.
+    /// The record is the one [`release`](Self::release) kept in the slot, or `vacant()` for a slot that holds none; the caller writes the new use's fields into it.
+    #[inline]
+    pub(crate) fn reuse(&mut self, vacant: impl FnOnce() -> T) -> Option<(u32, u64, &mut T)> {
+        let slot = self.free.pop()?;
+        self.live += 1;
+        self.high_water = self.high_water.max(slot + 1);
+        let entry = &mut self.entries[slot as usize];
+        entry.live = true;
+        let generation = entry.generation;
+        let value = match &mut entry.value {
+            Some(kept) => kept,
+            empty => Self::fill(empty, vacant),
+        };
+        Some((slot, generation, value))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fill(value: &mut Option<T>, vacant: impl FnOnce() -> T) -> &mut T {
+        value.insert(vacant())
+    }
+
+    #[inline]
+    pub(crate) fn release(&mut self, slot: u32, clear: impl FnOnce(&mut T)) {
+        let entry = &mut self.entries[slot as usize];
+        if let Some(value) = entry.live_mut() {
+            clear(value);
+            entry.live = false;
+            self.vacate(slot);
+        }
+    }
+
     #[inline]
     pub(crate) fn get(&self, slot: u32, generation: u64) -> Option<&T> {
         let entry = self.entries.get(slot as usize)?;
-        entry
-            .value
-            .as_ref()
-            .filter(|_| entry.generation == generation)
+        entry.live().filter(|_| entry.generation == generation)
     }
 
     #[inline]
@@ -138,14 +184,14 @@ impl<T> Records<T> {
 
     #[inline]
     pub(crate) fn slot(&self, slot: u32) -> Option<&T> {
-        self.entries.get(slot as usize)?.value.as_ref()
+        self.entries.get(slot as usize)?.live()
     }
 
     /// The generation of the live record in `slot`, if one is there.
     #[inline]
     pub(crate) fn generation_of(&self, slot: u32) -> Option<u64> {
         let entry = self.entries.get(slot as usize)?;
-        entry.value.as_ref().map(|_| entry.generation)
+        entry.live().map(|_| entry.generation)
     }
 
     /// The live record in `slot` with its generation, whatever handle named it.
@@ -153,7 +199,7 @@ impl<T> Records<T> {
     pub(crate) fn slot_mut(&mut self, slot: u32) -> Option<(u64, &mut T)> {
         let entry = self.entries.get_mut(slot as usize)?;
         let generation = entry.generation;
-        entry.value.as_mut().map(|value| (generation, value))
+        entry.live_mut().map(|value| (generation, value))
     }
 
     /// `remove` drops the record in `slot` in place, if present, and invalidates its handles.
@@ -161,8 +207,9 @@ impl<T> Records<T> {
     #[inline]
     pub(crate) fn remove(&mut self, slot: u32) {
         let entry = &mut self.entries[slot as usize];
-        if entry.value.is_some() {
+        if entry.live {
             entry.value = None;
+            entry.live = false;
             self.vacate(slot);
         }
     }
@@ -171,10 +218,11 @@ impl<T> Records<T> {
     #[inline]
     pub(crate) fn take(&mut self, slot: u32, generation: u64) -> Option<T> {
         let entry = self.entries.get_mut(slot as usize)?;
-        if entry.generation != generation {
+        if !entry.live || entry.generation != generation {
             return None;
         }
         let value = entry.value.take()?;
+        entry.live = false;
         self.vacate(slot);
         Some(value)
     }
@@ -191,8 +239,9 @@ impl<T> Records<T> {
         if entry.generation != generation {
             return None;
         }
-        let read = read(entry.value.as_ref()?);
+        let read = read(entry.live()?);
         entry.value = None;
+        entry.live = false;
         self.vacate(slot);
         Some(read)
     }
@@ -253,6 +302,16 @@ impl<T: Clone> Clone for Records<T> {
             high_water: *high_water,
             limit: *limit,
         }
+    }
+}
+
+#[cfg(test)]
+impl<T: std::fmt::Debug> std::fmt::Debug for Entry<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("generation", &self.generation)
+            .field("value", &self.live())
+            .finish()
     }
 }
 

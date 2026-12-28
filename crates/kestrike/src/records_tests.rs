@@ -9,6 +9,9 @@
 //! The array's two constructors build one array: the fallible one's reads
 //! as the infallible one's in every field, and under a refused reservation
 //! it returns the refusal and keeps nothing.
+//!
+//! A slot freed by `release` keeps its record: lookups and removals read
+//! the slot as free, and `reuse` returns the retained record.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -174,6 +177,69 @@ fn ib_record_generation_exhaustion_slot_only_remove_takes_the_replacement() {
     assert_eq!((records.live(), drops.get()), (1, 1));
     records.remove(second.0);
     assert_eq!((records.live(), records.retired(), drops.get()), (0, 1, 2));
+}
+
+/// Lookups and removals treat a released slot as free. `reuse` returns the retained record as the `release` callback left it. Releasing a slot at `u64::MAX` retires the slot and retains its record until `Records` drops.
+#[test]
+fn a_released_slot_reads_free_and_hands_its_record_to_its_next_use() {
+    let drops = Rc::new(Cell::new(0));
+    let mut records = Records::new(1);
+    records.start_slot_at(0, u64::MAX - 1);
+    let first = {
+        let (slot, generation, record) = records
+            .reuse(|| (Counted(Rc::clone(&drops)), 0))
+            .expect("a free slot");
+        assert_eq!(record.1, 0, "a slot's first record is the vacant one");
+        record.1 = 7;
+        (slot, generation)
+    };
+    assert_eq!(first, (0, u64::MAX - 1));
+    assert_eq!(records.get(0, u64::MAX - 1).map(|record| record.1), Some(7));
+    records.release(0, |record| record.1 = 1);
+    let free = |records: &mut Records<(Counted, u32)>| {
+        let read = [u64::MAX - 1, u64::MAX].map(|generation| {
+            records.get(0, generation).is_some()
+                || records.get_mut(0, generation).is_some()
+                || records.take(0, generation).is_some()
+                || records.drop_with(0, generation, |_| ()).is_some()
+        });
+        records.remove(0);
+        records.release(0, |record| record.1 = 9);
+        read == [false; 2]
+            && records.slot(0).is_none()
+            && records.slot_mut(0).is_none()
+            && records.generation_of(0).is_none()
+    };
+    assert!(free(&mut records), "a released slot reads as free");
+    assert_eq!((records.live(), records.retired(), drops.get()), (0, 0, 0));
+    let second = {
+        let (slot, generation, record) = records.reuse(|| unreachable!()).expect("a free slot");
+        assert_eq!(record.1, 1, "the record as its release cleared it");
+        (slot, generation)
+    };
+    assert_eq!(second, (0, u64::MAX), "reused at the last generation");
+    assert_eq!(records.live(), 1);
+    records.release(0, |record| record.1 = 2);
+    assert!(free(&mut records), "a retired slot reads as free");
+    assert_eq!((records.live(), records.retired(), drops.get()), (0, 1, 0));
+    assert!(records.reuse(|| unreachable!()).is_none());
+    drop(records);
+    assert_eq!(drops.get(), 1, "the array drops the record it kept");
+}
+
+/// `insert` into a released slot drops the record the slot kept and stores its own.
+#[test]
+fn an_insert_replaces_the_record_a_released_slot_kept() {
+    let drops = Rc::new(Cell::new(0));
+    let mut records = Records::new(1);
+    assert!(records.reuse(|| Counted(Rc::clone(&drops))).is_some());
+    records.release(0, |_| ());
+    assert_eq!((records.live(), drops.get()), (0, 0), "released and kept");
+    let inserted = records.insert(Counted(Rc::clone(&drops))).ok();
+    assert_eq!(
+        (inserted, records.live(), drops.get()),
+        (Some((0, 1)), 1, 1)
+    );
 }
 
 /// The fallible constructor builds the array the infallible one builds:
