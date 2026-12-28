@@ -7,7 +7,9 @@
 //! length prefix (`Hash for [u8; N]` would prefix one) and no terminator
 //! (`write_str` would append one). Its 64 bits are the fingerprint, and the
 //! route and the bucket are fields of the same word: the bucket is the low
-//! bits, masked by `B - 1`; the route reduces the low [`ROUTE_BITS`] (57)
+//! bits, masked by `B - 1` where `B` is a power of two, and otherwise the low
+//! 32 bits times `B`, shifted down by 32; the route reduces the low
+//! [`ROUTE_BITS`] (57)
 //! into the list of enabled shards by a widening multiply and a shift by the
 //! same count, so the shard is decided by the top of those bits, the
 //! fingerprint's high seven never enter it, and a disabled shard is never
@@ -19,7 +21,8 @@
 //! straddle a boundary of the reduction. Each field is a keyed function of
 //! the whole key with the pass's full diffusion.
 //! Within one bucket the pair filter is the tag, the 16 bits directly above
-//! the bucket's; tag equality makes a pair a candidate and the slot's
+//! the bucket's, which for a `B` that is no power of two are the 16 bits
+//! above the low 32; tag equality makes a pair a candidate and the slot's
 //! incarnation and fingerprint equality decide, so two keys of one bucket
 //! share a tag with chance `2^-16` and the cost is one record read. The
 //! fingerprint is the object's identity in RAM. Two keys of one bucket of a
@@ -158,7 +161,7 @@ pub(crate) struct BucketRun {
     pub(crate) offset: usize,
     /// The byte offset of the first chain summary.
     pub(crate) summaries: usize,
-    /// `B - 1`, which selects the base bucket from a hash word.
+    /// `B - 1`, by which [`base_of`] selects the base bucket from a hash word.
     pub(crate) bucket_mask: usize,
     /// The bucket count `B + A`.
     pub(crate) buckets: usize,
@@ -197,7 +200,7 @@ impl Prefetch<'_> {
     /// caller's purpose selects.
     #[inline(always)]
     fn hint(&self, run: &BucketRun, word: u64) {
-        let bucket = (word as usize) & run.bucket_mask;
+        let bucket = base_of(word, run.bucket_mask).0;
         let summary = self
             .base
             .wrapping_add(run.summaries)
@@ -608,14 +611,31 @@ fn cut(word: u64, index: &ValidatedIndex, prefetch: Prefetch<'_>) -> KeyRoute {
     let Some(selected) = enabled.get(position) else {
         no_enabled_shard()
     };
+    let (bucket, shift) = base_of(word, selected.bucket_mask);
     KeyRoute {
         shard: selected.shard,
         position,
-        bucket: (word as usize) & selected.bucket_mask,
+        bucket,
         fingerprint: word,
-        // Geometry sizes `B` as a power of two, so the trailing ones of
-        // `B - 1` equal log2(B), the hash bits the bucket index consumes.
-        tag: (word >> selected.bucket_mask.trailing_ones()) as u16,
+        tag: (word >> shift) as u16,
+    }
+}
+
+/// The base bucket `word` selects among `mask + 1` buckets, and the shift that brings the 16 bits of its tag to
+/// the word's low end.
+///
+/// A count that is a power of two takes the word's low bits under `mask` and the tag from the bits directly above
+/// them: the trailing ones of `mask` equal `log2(B)`, the hash bits the bucket index consumes. Every other count
+/// is below `2^32`, as geometry sizes `B`, and takes the word's low 32 bits times the count, shifted down by 32,
+/// and the tag from the 16 bits above those 32. That reduction gives each bucket `2^32 / B` of the low words,
+/// rounded down or up, so two buckets' shares differ by at most one word in `2^32 / B`.
+#[inline(always)]
+fn base_of(word: u64, mask: usize) -> (usize, u32) {
+    let count = mask.wrapping_add(1);
+    if count & mask == 0 {
+        ((word as usize) & mask, mask.trailing_ones())
+    } else {
+        ((((word & 0xFFFF_FFFF) * count as u64) >> 32) as usize, 32)
     }
 }
 
@@ -849,6 +869,33 @@ pub(super) mod tests {
             fingerprint: word,
             tag: (word >> (selected.bucket_mask + 1).trailing_zeros()) as u16,
         }
+    }
+
+    /// A shard of 20,000 entries has `ceil(20000 / 7) = 2858` base buckets, which is no power of two: each route's
+    /// bucket is the pass's low 32 bits times 2,858 over `2^32`, worked here in 128 bits, and its tag the 16
+    /// bits above those 32. A route that masks the word, or that takes the tag from the bits above a mask's,
+    /// fails the comparison. The 4,096 keys reach more than 2,000 of the 2,858 buckets: the chance that they
+    /// leave 858 empty where each key takes one of 2,858 at random is below `10^-9`, since they leave
+    /// `2858 * e^(-4096 / 2858)`, 682, empty at the mean.
+    #[test]
+    fn a_base_that_is_no_power_of_two_is_chosen_by_the_low_32_bits_and_the_tag_by_the_16_above() {
+        let hasher = KeyHasher::seeded();
+        let index = geometry(&[20_000]);
+        assert_eq!(index.shards()[0].base, 2_858);
+        let mut reached = std::collections::HashSet::new();
+        for suffix in 0..4_096u32 {
+            let mut key: Key = [0x5C; 32];
+            key[..4].copy_from_slice(&suffix.to_le_bytes());
+            let route = hasher.route(&key, &index, &mut budget()).unwrap();
+            let word = hasher.pass(&key);
+            let bucket = ((u128::from(word % (1 << 32)) * 2_858) >> 32) as usize;
+            assert_eq!(route.fingerprint(), word);
+            assert_eq!(route.bucket(), bucket, "{suffix}");
+            assert_eq!(route.tag(), ((word >> 32) % (1 << 16)) as u16, "{suffix}");
+            assert!(route.bucket() < 2_858);
+            reached.insert(route.bucket());
+        }
+        assert!(reached.len() > 2_000, "{}", reached.len());
     }
 
     /// Every key byte changes the pass, so it changes the fingerprint; the

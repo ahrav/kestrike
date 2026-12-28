@@ -6693,9 +6693,10 @@ fn a_full_shard_of_each_sizing_passes_a_chain_in_under_one_placement_in_a_millio
     let rows = [
         (1_984_u64, 2_048_usize, 512_usize, 1_usize),
         (14_272, 14_336, 2_048, 1),
-        (14_273, 14_337, 4_096, 2),
+        (14_273, 14_337, 2_049, 2),
         (28_608, 28_672, 4_096, 2),
         (458_688, 458_752, 65_536, 2),
+        (1_000_000, 1_000_064, 142_867, 2),
         (1_834_944, 1_835_008, 262_144, 2),
     ];
     for (keys, slots, base, depth) in rows {

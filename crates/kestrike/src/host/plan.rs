@@ -801,7 +801,8 @@ fn watermarked(
 
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
 ///
-/// The sizing model assumes `B = next_power_of_two(ceil(N / 7))` base buckets for `N` visible entries per shard,
+/// The sizing model assumes `B = ceil(N / 7)` base buckets for `N` visible entries per shard, rounded up to a power
+/// of two where that count is at most 2,048,
 /// `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently and uniformly, so that one base
 /// bucket receives `Bin(N, 1 / B)` keys. Under that model `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the
 /// probability that some chain of a full shard receives more keys than it has pairs: `8.8e-7` at depth 1 for

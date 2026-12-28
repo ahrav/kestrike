@@ -1,8 +1,9 @@
 //! Per-shard bucket geometry, chain and scratch bounds and the byte
 //! inventory derived from a validated index configuration.
 //!
-//! Every quantity is derived with checked products, ceiling division and
-//! power-of-two rounding; a value that does not fit `usize` or `isize` is a
+//! Every quantity is derived with checked products, ceiling division and,
+//! for a small shard's base buckets, power-of-two rounding; a value that
+//! does not fit `usize` or `isize` is a
 //! distinct typed refusal, never a wrap. No default shard count, load factor
 //! or overflow ratio exists: every limit is caller input. Geometry and load
 //! factor promise bounded work per key, not collision-free admission: a
@@ -18,8 +19,9 @@
 //! For each shard with visible limit `N`, load `a/b`, overflow ratio `r/t`
 //! and depth `D`:
 //!
-//! - base buckets `B = next_power_of_two(max(1, ceil(N * b / (14 * a))))`,
-//!   each with one 64-bit chain summary;
+//! - base buckets `B = max(1, ceil(N * b / (14 * a)))`, rounded up to a
+//!   power of two where that count is at most [`ROUNDED_BASES`] or at least
+//!   `2^32`, each with one 64-bit chain summary;
 //! - overflow buckets `A = ceil(N * r / (14 * t))`;
 //! - physical pairs `T = 14 * (B + A)`;
 //! - a complete chain examines at most `14 * (1 + D)` pairs, which is also
@@ -37,9 +39,9 @@
 //!
 //! A shard whose `N` is zero is disabled: it has no arrays and routing never
 //! selects it. The base load `N / (14 * B)` and the physical load `N / T` are
-//! reported separately: they differ by the overflow reserve `A`. Rounding
-//! `B` up to a power of two keeps the base load, and so the physical load,
-//! at most the configured `a / b`.
+//! reported separately: they differ by the overflow reserve `A`. `B` is at
+//! least `N * b / (14 * a)`, rounded or not, so the base load, and so the
+//! physical load, is at most the configured `a / b`.
 
 use std::alloc::Layout;
 use std::sync::atomic::AtomicU64;
@@ -189,12 +191,17 @@ pub fn shard_room(slots: usize, shards: usize) -> usize {
     share.saturating_add(margin).min(slots)
 }
 
+/// The most base buckets a shard rounds up to a power of two. A larger count stands as the load gives it while
+/// it is below `2^32`, the buckets the hash's reduction of a pass's low 32 bits selects among; a count of `2^32`
+/// or more rounds up to a power of two as well, which a mask selects among.
+pub const ROUNDED_BASES: usize = 2_048;
+
 /// One shard's checked geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShardGeometry {
     /// Visible limit `N`; zero for a disabled shard.
     pub visible: usize,
-    /// Base buckets `B`; a power of two, or zero when disabled.
+    /// Base buckets `B`; zero when disabled, a power of two up to [`ROUNDED_BASES`] and from `2^32` on.
     pub base: usize,
     /// Preallocated overflow buckets `A`.
     pub overflow: usize,
@@ -218,8 +225,8 @@ impl ShardGeometry {
         self.visible != 0
     }
 
-    /// Mask that selects the base bucket from a hash, `B - 1`; `None` for a
-    /// disabled shard, which has no buckets.
+    /// `B - 1`, by which the hash selects the base bucket: as a mask where `B` is a power of two, and as the
+    /// count less one otherwise. `None` for a disabled shard, which has no buckets.
     pub fn bucket_mask(&self) -> Option<usize> {
         self.base.checked_sub(1)
     }
@@ -241,7 +248,7 @@ impl ShardGeometry {
     }
 }
 
-/// One shard routing may select, with the mask its base bucket is chosen by.
+/// One shard routing may select, with the value its base bucket is chosen by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnabledShard {
     pub shard: ShardIndex,
@@ -481,11 +488,12 @@ impl IndexConfig<'_> {
             .checked_mul(self.load.denominator)
             .ok_or(overflow_err)?;
         let per_pair = self.load.numerator.checked_mul(PAIRS).ok_or(overflow_err)?;
-        let base = scaled
-            .div_ceil(per_pair)
-            .max(1)
-            .checked_next_power_of_two()
-            .ok_or(overflow_err)?;
+        let exact = scaled.div_ceil(per_pair).max(1);
+        let base = if exact <= ROUNDED_BASES || exact > u32::MAX as usize {
+            exact.checked_next_power_of_two().ok_or(overflow_err)?
+        } else {
+            exact
+        };
         let scaled = visible
             .checked_mul(self.overflow.numerator)
             .ok_or(overflow_err)?;
@@ -670,7 +678,8 @@ pub(crate) mod tests {
         while pow < base {
             pow *= 2;
         }
-        let base = pow;
+        // A count above 2,048 stands unrounded.
+        let base = if base <= 2048 { pow } else { base };
         let overflow = ceil(n * r, 14 * t);
         let bytes = (base + overflow) * 128 + base * 8 + overflow * 8;
         let bytes = ceil(bytes, 128) * 128 + 384;
@@ -739,7 +748,7 @@ pub(crate) mod tests {
                                     bucket_mask: shard.base - 1,
                                 }]
                             );
-                            assert!(shard.base.is_power_of_two());
+                            assert!(shard.base.is_power_of_two() || shard.base > 2048);
                             assert_eq!(shard.bucket_mask(), Some(shard.base - 1));
                             // The base load never exceeds the target a/b.
                             assert!(n * load.1 <= 14 * shard.base * load.0);
