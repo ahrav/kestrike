@@ -166,9 +166,11 @@ impl Staging {
         let beside = (0..self.out.len())
             .find(|&pair| joins(&self.last[pair]) && self.out[pair] < self.commands);
         let pair = beside.unwrap_or_else(|| self.least());
-        let index = self.accept_on(token, pair)?;
-        self.last[pair] = (start, end);
-        Some(index)
+        self.accept_on(token, pair)
+    }
+
+    pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64)) {
+        self.last[self.placed[index as usize] as usize] = range;
     }
 
     /// The qpair with the fewest commands out, the lowest index among equals. While a record is free, fewer than
