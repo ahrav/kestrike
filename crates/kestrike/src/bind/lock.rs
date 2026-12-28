@@ -47,7 +47,14 @@
 //!   to each of them as a holder. `acquire` neither sees nor closes such
 //!   a descriptor. That no other process has the lock file open is the
 //!   operator's to show, by the read of the lock file's descriptors in
-//!   `docs/runbooks/failover/RB-bind-volume.md`.
+//!   `docs/runbooks/failover/RB-bind-volume.md`. The operator keeps the
+//!   `bind.lock` entry bound to the same file while a process that may
+//!   hold the lock runs. `acquire` compares the entry with the locked
+//!   file during acquisition. If the entry names another file, `acquire`
+//!   tries again, up to [`LOCK_TRIES`] attempts in total. When the entry
+//!   is removed or replaced under a holder, the next acquisition locks
+//!   the file the entry then names and returns [`DirectoryLockRefusal`]
+//!   from the directory's own lock, which the holder keeps.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a

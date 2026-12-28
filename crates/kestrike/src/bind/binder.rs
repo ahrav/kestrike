@@ -998,7 +998,8 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 /// Creates `state_dir` where it is missing and checks that only root or
-/// `owner` can reach or write it: the nearest existing ancestor passes
+/// `owner` can write `state_dir` or any of its ancestors: the nearest
+/// existing ancestor passes
 /// [`private_state_dir`] before anything is created beneath it, each missing
 /// directory is created with mode `0o700`, top level first, only after the
 /// path above it passes [`private_state_dir`], and the whole path passes
@@ -2606,6 +2607,9 @@ impl<K: Kernel> Binder<K> {
     /// from another instance, and for one of `others` that is not
     /// a readable directory or holds an unreadable, malformed or
     /// other-version file;
+    /// `EarlierBoot` for a record of an earlier boot of this instance when
+    /// the recorded boot ID or the host's boot ID lacks the kernel's form,
+    /// or when a recorded device fails the clear's device rule;
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
     /// manifest; `NotRecorded` when an address no longer holds its
     /// recorded device on `vfio-pci`, its original driver or none, or its
@@ -2620,7 +2624,8 @@ impl<K: Kernel> Binder<K> {
     /// `vfio-pci` without a guard or any third driver, which then writes
     /// nothing for it; `Network` when the ENI's device does not
     /// return; or the failed step with the device's actual state. The
-    /// unlink runs only once every recorded device is restored. Every
+    /// unlink runs after a successful restore or, for a record of an
+    /// earlier boot, after the clear's checks pass. Every
     /// refusal and failure keeps the file, a failed unlink included, except
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
