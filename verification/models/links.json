@@ -378,7 +378,7 @@
         {"path": "crates/kestrike/src/net/put.rs", "quote": "Route::Fresh if header.kind == Kind::PutBegin =>", "digest": "f9c8724f703914d3d5c8b0794929c2b595eff2c3b5d7de3ec82b448d6aa0e057"},
         {"path": "crates/kestrike/src/net/namespace.rs", "quote": "pub fn settle(&mut self, peer: PeerId, wire: RequestId, cached: Option<Cached<T>>)", "digest": "0bf44952b128997648632abb910cf9f3927e96800c16bf03998f16adb819e818"},
         {"path": "crates/kestrike/src/net/put.rs", "quote": "fn settle_begin<C, P: Platform>(", "digest": "dfed897503db059551e1b013c164971132c37b1cbaebd3d009da3640a81b57d8"},
-        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "e7483aebb6dd847fccb6f8beec0ae38b6f3f44c79e40d9d90bdf47898d0f5a45"},
+        {"path": "crates/kestrike/src/net/put.rs", "quote": "fn begin<'s, 'a, C, P: Platform, D: Disk>(", "digest": "43f089206a4cc8201b4fdeaa3dd46b3c1e89f55308e8fece163f1dfec3829aab"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "pub fn get<C: Chunk, F>(", "digest": "ef9b86f1216e0a0a2e14c2097d1d67c35bdcccef9fc0d6feb3ea0488ef761587"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn duplicate<C: Chunk, F>(", "digest": "cfac4c2099b741941e3d3b8090da2d1dc2bddc1ceb2406c0605e26a9ec8678dc"},
         {"path": "crates/kestrike/src/net/serve.rs", "quote": "fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask, now_us: u64) -> bool", "digest": "13e8fa53082f85a0544d06333a7d7f39a655d91409dc8f9dd7633cb665358127"}
