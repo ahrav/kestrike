@@ -38,7 +38,7 @@
 //! rules and a release's route read are
 //! therefore settled listing runs ([`Kernel::start_settled_listing`]),
 //! which run the program again until two runs in a row agree and hold each
-//! line of the runs before them. The cases at the end of this file put
+//! line or element of the runs before them. The cases at the end of this file put
 //! such a listing run through a [`TORN`]
 //! stand-in, which the tool runner starts itself, once for each run: it
 //! prints the fake host's listing without one route on the runs the case
@@ -57,12 +57,12 @@ use std::time::{Duration, Instant};
 use super::binder::{BindError, BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS, bind_eni, new_binder, observed};
 use super::eni::EniError;
-use super::eni_classes_tests::{COMPLETE6, DERIVED6, ROUTES6};
+use super::fake_links::{self, Link};
+use super::fake_routes::{self, Route, Rule};
 use super::fixture::{
-    ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK6_LOCAL, ROUTE_READ,
-    spawn_quiet,
+    ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, spawn_quiet,
 };
-use super::host::{Fed, Kernel, Started, SysfsKernel, compared, run_once_finished};
+use super::host::{Fed, Kernel, Started, SysfsKernel, Unit, compared, run_once_finished};
 use super::replay_control::lists;
 use super::tool::{self, LIMITS, Stopped};
 use super::tool_tests::{DUMP_INTERRUPTED, stop_record};
@@ -108,6 +108,37 @@ const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >>
      | second-fourth:1:[13] | not-second:0:* | not-second:1:[!1]*) \
      grep -v -F -- \"$2\" ;; \
      *) cat ;; esac | moved \"$3\"";
+
+/// The stand-in for the `ip` of a capture's IPv6 program, whose output is
+/// one array of the tool's JSON for each command, as `sh` runs it. It
+/// notes its run as one line of the file its first argument names and
+/// reads its input, the commands, to their end, as `ip` does. It then
+/// prints the file its second argument names, the arrays whole, or, on a
+/// torn run, the file its third argument names, the same arrays without
+/// one element. Its fourth argument names the torn runs as the third
+/// argument of [`TORN`] does: `first`, `ticking-odd` and `ticking-first`
+/// tear the runs they tear there, and any other word tears no run. Where
+/// that argument starts with `ticking`, each run prints a member
+/// `expires` of 3000 one lower than the run before it, as `ip` prints a
+/// route's expiry one second later.
+const TORN6: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
+     cat > /dev/null; \
+     case \"$4:$((runs % 2)):$runs\" in \
+     first:0:0 | ticking-odd:0:* | ticking-first:0:0) listed=\"$3\" ;; \
+     *) listed=\"$2\" ;; esac; \
+     case \"$4\" in \
+     ticking*) sed \"s/\\\"expires\\\":3000/\\\"expires\\\":$((3000 - runs))/g\" \"$listed\" ;; \
+     *) cat \"$listed\" ;; esac";
+
+/// The stand-in for an `ip` that prints what one run after another of a
+/// settled listing run reads, as `sh` runs it. It notes its run as one
+/// line of the file its first argument names, reads its input to its
+/// end, and prints the file of the directory its second argument names
+/// that the count of the runs before it names, `0` for the first run, or
+/// the file `last` where the directory holds none of that name.
+const SCRIPTED: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >> \"$1\"; \
+     cat > /dev/null; \
+     if [ -f \"$2/$runs\" ]; then cat \"$2/$runs\"; else cat \"$2/last\"; fi";
 
 /// A main-table route of another device whose preferred source is the
 /// fixture ENI's address, as the complete listing prints it: the kernel
@@ -192,7 +223,7 @@ enum Ended {
     /// stand-in wrote to its standard error.
     Flagged,
     /// A settled listing run ended behind the most runs it takes with no
-    /// two runs in a row that agree and hold each line of the runs before
+    /// two runs in a row that agree and hold each line or element of the runs before
     /// them: it failed as `InvalidData` in the settled read's own line.
     Unsettled,
     /// The run's error carries the runner's [`Stopped`] record for this
@@ -255,7 +286,8 @@ struct StoodIn {
 struct Torn {
     /// The listing run the stand-in stands in for.
     read: Read,
-    /// The line a torn run leaves out.
+    /// The line a torn run leaves out, or, for a capture's IPv6 program,
+    /// the element of one of its arrays.
     line: &'static str,
     /// The torn runs of one start, as [`TORN`] names them.
     runs: &'static str,
@@ -298,6 +330,33 @@ impl Torn {
         }
     }
 
+    /// Starts the stand-in of a capture's IPv6 program for the next
+    /// listing run, as [`start`](Self::start) starts one of printed
+    /// lines: a [`TORN6`] stand-in that prints `listing`, the arrays the
+    /// fake printed for the run, and on a torn run the same arrays
+    /// without the element `line`. The stand-in is fed the run's
+    /// commands, since a settled listing run reads the count and the
+    /// kind of its arrays from them.
+    fn start_arrays(&self, settled: bool, listing: &str) -> io::Result<Box<dyn Started>> {
+        crate::exact_child::child_only();
+        let at = self.starts.replace(self.starts.get() + 1);
+        let file = |name: &str| {
+            let path = self.noted.join(format!("{at}{name}"));
+            path.to_str()
+                .expect("premise: the fixture's path is UTF-8")
+                .to_owned()
+        };
+        let (noted, whole, torn) = (file(""), file(".whole"), file(".torn"));
+        fs::write(&whole, listing).expect("premise: the whole arrays are written");
+        fs::write(&torn, without(listing, self.line))
+            .expect("premise: the torn arrays are written");
+        let args = ["-c", TORN6, "ip", &noted, &whole, &torn, self.runs];
+        match settled {
+            true => RUNNER.start_settled_listing("sh", &args),
+            false => RUNNER.start_listing("sh", &args, None),
+        }
+    }
+
     /// The count of the stand-in's runs for each listing run, in the order
     /// of the listing runs.
     fn ran(&self) -> Vec<usize> {
@@ -308,6 +367,17 @@ impl Torn {
             })
             .collect()
     }
+}
+
+/// `listing`, the arrays of a run, without `element` and without the
+/// comma that parts it from its neighbor in its array. Arrays that hold
+/// no such element stay whole, as a [`TORN`] stand-in leaves out no line
+/// where none holds its text.
+fn without(listing: &str, element: &str) -> String {
+    let parted = [format!("{element},"), format!(",{element}")];
+    let held =
+        (parted.iter().map(String::as_str).chain([element])).find(|text| listing.contains(text));
+    held.map_or_else(|| listing.to_owned(), |held| listing.replacen(held, "", 1))
 }
 
 /// Starts a stand-in for each of `listings`, the [`Read`] it stands in for
@@ -392,15 +462,24 @@ impl Started for Relisted<'_> {
                 run: stand_in.feed(&listing),
                 listing,
             }),
-            (Ok(listing), None, Some(torn)) => match torn.start(self.settled) {
-                Ok(stand_in) => Box::new(Noted {
-                    kernel: self.kernel,
-                    read,
-                    run: stand_in.feed(&listing),
-                    listing,
-                }),
-                Err(error) => Box::new(Listed(Err(error))),
-            },
+            (Ok(listing), None, Some(torn)) => {
+                // A capture's IPv6 program prints arrays: its stand-in is fed the commands, as
+                // `ip` is, and prints the fake's arrays from a file.
+                let fed = match read {
+                    Read::Capture6 => (torn.start_arrays(self.settled, &listing))
+                        .map(|stand_in| stand_in.feed(input)),
+                    _ => (torn.start(self.settled)).map(|stand_in| stand_in.feed(&listing)),
+                };
+                match fed {
+                    Ok(run) => Box::new(Noted {
+                        kernel: self.kernel,
+                        read,
+                        run,
+                        listing,
+                    }),
+                    Err(error) => Box::new(Listed(Err(error))),
+                }
+            }
             (listing, _, _) => Box::new(Listed(listing)),
         }
     }
@@ -1236,38 +1315,52 @@ fn bound_beside_a_held_route(runs: &'static str) -> (Bound, Vec<usize>) {
 }
 
 /// A route of another device in the host's IPv6 main table that expires,
-/// as the complete IPv6 listing prints one that a router advertisement
-/// made, 3000 seconds ahead of its expiry.
-const EXPIRING6: &str = "2001:db8:5::/64 dev ens5 proto ra metric 100 expires 3000sec pref medium";
+/// as a router advertisement makes one, 3000 seconds ahead of its
+/// expiry: the listing of every table prints its member `expires`.
+fn expiring6() -> Route {
+    (Route::to("2001:db8:5::/64").dev("ens5").protocol(9))
+        .metric(100)
+        .behind(",\"expires\":3000")
+}
 
-/// A route that the complete IPv6 listing names under the fixture's ENI
-/// and that is none of the kernel's own entries for it: a capture that
-/// lists it refuses the bind with `"routes"`.
-const HELD6: &str = "2001:db8:50::/64 dev ens6 metric 1024 pref medium";
+/// A route that the listing of every table names under the fixture's ENI
+/// and that is none of the kernel's own entries for it, as the element
+/// the fixture prints for `Route::to("2001:db8:50::/64").dev("ens6")`: a
+/// capture that lists it refuses the bind with `"routes"`.
+const HELD6: &str = "{\"type\":\"1\",\"dst\":\"2001:db8:50::/64\",\"dev\":\"ens6\",\"table\":\"254\",\
+                     \"protocol\":\"3\",\"scope\":\"0\",\"metric\":1024,\"flags\":[],\"pref\":\"medium\"}";
 
-/// Binds the fixture's ENI on a host with IPv6 whose complete IPv6 listing
-/// holds [`EXPIRING6`] from the start, and [`HELD6`] behind it where
-/// `held` is set, with each IPv6 listing run of a capture going through a
-/// [`TORN`] stand-in that leaves [`HELD6`] out on the runs `runs` names.
-/// The ENI holds its one link-local address and the kernel's own entries
-/// for it, which a capture admits.
+/// The `if_inet6` line of the ENI's link-local address, and the address
+/// as `ip` prints it.
+const LINK_LOCAL6: &str = "fe80000000000000081122fffe334455 03 40 20 80     ens6\n";
+const ADDRESS6: &str = "fe80::811:22ff:fe33:4455";
+
+/// The kernel's own IPv6 entries of the ENI and of the loopback device,
+/// which a capture admits.
+fn own6() -> Vec<Route> {
+    vec![
+        Route::link_local("ens6"),
+        Route::local("::1", "lo"),
+        Route::local(ADDRESS6, "ens6"),
+        Route::multicast("ens6"),
+    ]
+}
+
+/// Binds the fixture's ENI on a host with IPv6 whose listing of every
+/// IPv6 table holds [`expiring6`] from the start, and [`HELD6`] behind it
+/// where `held` is set, with each IPv6 listing run of a capture going
+/// through a [`TORN6`] stand-in that leaves [`HELD6`] out on the runs
+/// `runs` names. The ENI holds its one link-local address and the
+/// kernel's own entries for it, which a capture admits.
 fn bound_beside_an_expiring_route(held: bool, runs: &'static str) -> (Bound, Vec<usize>) {
     bound_beside(Vec::new(), |fixture, kernel| {
-        fixture.file(
-            "proc/thread-self/net/if_inet6",
-            "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
-        );
-        let mut outputs = kernel.outputs.borrow_mut();
-        outputs.insert(ROUTES6.to_owned(), Some(DERIVED6.to_owned()));
-        let held = if held {
-            format!("{HELD6}\n")
-        } else {
-            String::new()
-        };
-        let complete = format!("{EXPIRING6}\n{held}{LOOPBACK6_LOCAL}");
-        outputs.insert(COMPLETE6.to_owned(), Some(complete));
-        let rules = "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n";
-        outputs.insert("ip -6 -o rule show".to_owned(), Some(rules.to_owned()));
+        fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL6);
+        let mut routes = vec![expiring6()];
+        if held {
+            routes.push(Route::to("2001:db8:50::/64").dev("ens6"));
+        }
+        routes.extend(own6());
+        kernel.routes6.replace(routes);
         Some(Torn::of(fixture, Read::Capture6, HELD6, runs))
     })
 }
@@ -1530,7 +1623,7 @@ fn a_release_whose_route_read_lists_another_device_s_route_on_its_first_run_alon
             .collect();
         assert_eq!(
             (
-                seen.failed_naming("hold each line of the runs before them"),
+                seen.failed_naming("hold each line or element of the runs before them"),
                 routes,
                 seen.kept,
                 ran
@@ -1547,11 +1640,13 @@ fn a_release_whose_route_read_lists_another_device_s_route_on_its_first_run_alon
 
 /// Two runs agree though a countdown moved between them. The host's IPv6
 /// table holds a route of another device that expires, and `ip` prints
-/// its expiry as a count of seconds: each run of the capture's IPv6
-/// program prints it one second lower than the run before it, so no two
+/// its expiry as the number of the route's member `expires`: each run of
+/// the capture's IPv6
+/// program prints it one lower than the run before it, so no two
 /// runs print the same bytes, and nothing of the table changed. Each
 /// capture of the bind settles on its first two runs and the bind
-/// succeeds. A read that compared the bytes would find no two runs that
+/// succeeds. A read that compared the bytes, as one that compared the
+/// program's three lines does, would find no two runs that
 /// agree and refuse the bind with `"ip"` behind six runs.
 #[test]
 fn a_bind_whose_capture_prints_a_lifetime_one_second_lower_on_each_run_settles_in_two_runs() {
@@ -1574,10 +1669,10 @@ fn a_bind_whose_capture_prints_a_lifetime_one_second_lower_on_each_run_settles_i
     });
 }
 
-/// The compare leaves out a countdown's count and no line of a route. Each run
+/// The compare leaves out a countdown's count and no element of a route. Each run
 /// of the capture's IPv6 program prints the expiry of another device's
-/// route one second lower than the run before it, and the odd runs also
-/// leave out a route that the complete listing names under the ENI. No two
+/// route one lower than the run before it, and the odd runs also
+/// leave out a route that the listing of every table names under the ENI. No two
 /// runs in a row agree, so the bind is refused with `"ip"` behind six runs,
 /// before any driver write and with no record. A compare that passed over
 /// more than the counts would take two runs of which one lacks the route.
@@ -1609,9 +1704,11 @@ fn a_bind_whose_capture_drops_a_route_on_odd_runs_beside_a_moving_lifetime_is_re
     });
 }
 
-/// A rule of the host's IPv6 rules that names the fixture's ENI, as `ip`
-/// lists it: a capture that lists it refuses the bind with `"rules"`.
-const RULE6: &str = "32765:\tfrom all iif ens6 lookup 7";
+/// A rule of the host's IPv6 rules that names the fixture's ENI, as the
+/// element the fixture prints for `Rule::lookup(32765, 7).iif("ens6")`: a
+/// capture that lists it refuses the bind with `"rules"`.
+const RULE6: &str =
+    "{\"priority\":32765,\"src\":\"all\",\"iif\":\"ens6\",\"table\":\"7\",\"protocol\":\"3\"}";
 
 /// The capture's IPv6 program is a settled listing run as its IPv4 program
 /// is. The host has IPv6, and a rule of its IPv6 rules names the ENI from
@@ -1622,28 +1719,22 @@ const RULE6: &str = "32765:\tfrom all iif ens6 lookup 7";
 /// so the capture judges the whole listing and refuses the bind with
 /// `"rules"`, before any driver write and with no record, behind three
 /// runs. A capture that read its IPv6 program as one plain listing run
-/// would pass the rule.
+/// would pass the rule. A read that compared the program's three lines
+/// would hold the first run's rule listing, a line no later run prints,
+/// against every pair and refuse with `"ip"` behind six runs: the rule
+/// that joins is an element the later runs hold beside each element of
+/// the first.
 #[test]
 fn a_bind_whose_ipv6_capture_s_first_run_leaves_out_a_rule_reads_again_and_is_refused() {
     let id = "bind::interrupted_listing_tests::\
               a_bind_whose_ipv6_capture_s_first_run_leaves_out_a_rule_reads_again_and_is_refused";
     exact_child::run(id, ALONE, || {
         let (seen, ran) = bound_beside(Vec::new(), |fixture, kernel| {
-            fixture.file(
-                "proc/thread-self/net/if_inet6",
-                "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
-            );
-            let mut outputs = kernel.outputs.borrow_mut();
-            let derived = "fe80::/64 proto kernel metric 256 pref medium\n\
-                           local fe80::811:22ff:fe33:4455 table local proto kernel metric 0 pref medium\n\
-                           multicast ff00::/8 table local proto kernel metric 256 pref medium\n";
-            outputs.insert(
-                "ip -6 -o route show table all dev ens6".to_owned(),
-                Some(derived.to_owned()),
-            );
-            let rules =
-                format!("0:\tfrom all lookup local\n{RULE6}\n32766:\tfrom all lookup main\n");
-            outputs.insert("ip -6 -o rule show".to_owned(), Some(rules));
+            fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL6);
+            kernel.routes6.replace(own6());
+            let mut rules = fake_routes::host_rules();
+            rules.insert(1, Rule::lookup(32765, 7).iif("ens6"));
+            kernel.rules6.replace(rules);
             Some(Torn::of(fixture, Read::Capture6, RULE6, "first"))
         });
         assert_eq!(
@@ -1706,6 +1797,10 @@ fn a_release_whose_route_read_s_first_run_prints_linkdown_on_the_eni_s_routes_se
     });
 }
 
+/// The commands of a run that lists routes as printed lines, as a
+/// capture's IPv4 program and a release's route read are fed them.
+const ROUTES_SHOWN: &str = "route show table all\n";
+
 /// What a settled listing run compares of an output leaves out a
 /// countdown's count of seconds and the two flags of a link's state, and
 /// nothing else. Two outputs that differ in the count behind `expires`, in
@@ -1731,7 +1826,11 @@ fn the_compare_leaves_out_a_countdown_s_count_and_a_link_s_flags_and_nothing_els
         (format!("{prefix} dead linkdown \n"), format!("{prefix} \n")),
     ];
     for (one, other) in &alike {
-        assert_eq!(compared(one), compared(other), "{one:?} and {other:?}");
+        assert_eq!(
+            compared(one, ROUTES_SHOWN),
+            compared(other, ROUTES_SHOWN),
+            "{one:?} and {other:?}"
+        );
     }
     let apart = [
         (
@@ -1754,7 +1853,11 @@ fn the_compare_leaves_out_a_countdown_s_count_and_a_link_s_flags_and_nothing_els
         (format!("{prefix} \n"), format!("{prefix} ")),
     ];
     for (one, other) in &apart {
-        assert_ne!(compared(one), compared(other), "{one:?} and {other:?}");
+        assert_ne!(
+            compared(one, ROUTES_SHOWN),
+            compared(other, ROUTES_SHOWN),
+            "{one:?} and {other:?}"
+        );
     }
 }
 
@@ -1795,14 +1898,14 @@ fn a_bind_whose_capture_lists_a_held_route_on_its_second_run_alone_is_refused_at
 }
 
 /// A torn first run and a moving lifetime do not add up to a refusal. The
-/// first run of the capture's IPv6 program lacks a route that the complete
-/// listing names under the ENI, every later run prints it, and each run
-/// prints the expiry of another device's route one second lower than the
+/// first run of the capture's IPv6 program lacks a route that the listing
+/// of every table names under the ENI, every later run prints it, and each run
+/// prints the expiry of another device's route one lower than the
 /// run before it. The second and the third run agree, and they hold each
-/// line of the first under the same compare: the capture judges the whole
+/// element of the first under the same compare: the capture judges the whole
 /// listing and refuses the bind with `"routes"` behind three runs. A read
-/// that held the first run's lines by their bytes would find its expiring
-/// route's line in no later run and refuse with `"ip"` behind six.
+/// that held the first run's elements by their bytes would find its expiring
+/// route in no later run and refuse with `"ip"` behind six.
 #[test]
 fn a_bind_whose_capture_s_first_run_is_torn_beside_a_moving_lifetime_is_judged_behind_three_runs() {
     let id = "bind::interrupted_listing_tests::\
@@ -1820,6 +1923,436 @@ fn a_bind_whose_capture_s_first_run_is_torn_beside_a_moving_lifetime_is_judged_b
             (unverifiable("routes"), false, false, Some("ena"), vec![3]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
              IPv6 listing run of a capture)"
+        );
+    });
+}
+
+/// The commands a capture feeds its IPv6 program, one on a line: the
+/// host's links, every IPv6 route of the host and the host's IPv6 rules.
+const SHOWN6: &str = "link show\nroute show table all\nrule show\n";
+
+/// The fixture's two devices, as a capture's IPv6 program lists them.
+fn links6() -> Vec<Link> {
+    vec![
+        Link::ether(5, "ens5", "0a:00:00:00:00:05"),
+        Link::ether(6, "ens6", "0a:11:22:33:44:55"),
+    ]
+}
+
+/// What one run of a capture's IPv6 program prints for `links`, `routes`
+/// and the two rules a host holds until one is added: three arrays, one
+/// on a line.
+fn arrays6(links: &[Link], routes: &[Route]) -> String {
+    let rules = fake_routes::rules_json(&fake_routes::host_rules());
+    let links = fake_links::json_numeric(links);
+    format!("{links}{}{rules}", fake_routes::json(routes))
+}
+
+/// `arrays` with the first link that is up printed as down, as `ip`
+/// prints a link that lost its carrier.
+fn first_link_down(arrays: &str) -> String {
+    let (up, down) = ("\"operstate\":\"UP\"", "\"operstate\":\"DOWN\"");
+    assert!(arrays.contains(up), "premise: a link of the arrays is up");
+    arrays.replacen(up, down, 1)
+}
+
+/// Runs a settled listing run of the tool runner on the commands of a
+/// capture's IPv6 program, through a [`SCRIPTED`] stand-in that prints
+/// `runs` one after another and the last of them on each further run.
+/// Returns how the run ended, held against the last of `runs`, and how
+/// many runs it took.
+fn settled_through(runs: &[&str]) -> (Ended, usize) {
+    crate::exact_child::child_only();
+    let fixture = Fixture::new(4096);
+    let printed = fixture.root.join("scripted-runs");
+    fs::create_dir(&printed).expect("premise: the directory of the stand-in's outputs is made");
+    let (last, earlier) = (runs.split_last()).expect("premise: a case scripts one run or more");
+    for (at, run) in earlier.iter().enumerate() {
+        fs::write(printed.join(at.to_string()), run).expect("premise: a run's output is written");
+    }
+    fs::write(printed.join("last"), last).expect("premise: the last run's output is written");
+    let noted = fixture.root.join("scripted-noted");
+    let text = |path: &Path| {
+        (path.to_str())
+            .expect("premise: the fixture's path is UTF-8")
+            .to_owned()
+    };
+    let (noted_at, printed_at) = (text(&noted), text(&printed));
+    let args = ["-c", SCRIPTED, "ip", &noted_at, &printed_at];
+    let answer = (RUNNER.start_settled_listing("sh", &args))
+        .expect("premise: the stand-in starts")
+        .feed(SHOWN6)
+        .finish();
+    let ran = fs::read_to_string(&noted).map_or(0, |noted| noted.lines().count());
+    (Ended::of(&answer, last), ran)
+}
+
+/// An output that reads as one array for each command fed is compared
+/// element for element, and what the compare leaves out of it is the
+/// number of a route's member `expires` and the strings `linkdown` and
+/// `dead` of a route's member `flags` and of each of its next hops', and
+/// nothing else. Two outputs of a
+/// capture's IPv6 program that differ in those alone compare equal. Two
+/// that differ in a route that lost its `expires`, in an `expires` that
+/// is a string, in another number of a route, in a `flags` that holds
+/// more than strings, in another string of a next hop's flags, in
+/// another member of a next hop, in a route one of them
+/// lacks, in the order of two routes, in a link's state or in a rule's
+/// device do not. A compare of the program's three lines would find each
+/// pair of the first table apart.
+#[test]
+fn the_compare_of_arrays_leaves_out_a_route_s_expiry_and_its_link_flags_and_nothing_else() {
+    let route = |members: &str| vec![Route::to("2001:db8:5::/64").dev("ens5").behind(members)];
+    let flagged = |flags: &[&'static str]| {
+        let route = Route::to("2001:db8:5::/64").dev("ens5");
+        vec![flags.iter().fold(route, |route, flag| route.flag(flag))]
+    };
+    let listed = |routes: &[Route]| arrays6(&links6(), routes);
+    // A multipath route with one next hop of the weight `weight` whose member `flags` holds
+    // `flags`.
+    let hop = |weight: u32, flags: &str| {
+        let hops =
+            format!(",\"nexthops\":[{{\"dev\":\"ens5\",\"weight\":{weight},\"flags\":[{flags}]}}]");
+        listed(&[Route::to("2001:db8:5::/64").behind(&hops)])
+    };
+    let alike = [
+        (
+            listed(&route(",\"expires\":1797")),
+            listed(&route(",\"expires\":1796")),
+        ),
+        (
+            listed(&route(",\"expires\":-3")),
+            listed(&route(",\"expires\":-4")),
+        ),
+        (
+            listed(&route(",\"expires\":2")),
+            listed(&route(",\"expires\":-1")),
+        ),
+        (listed(&flagged(&["linkdown"])), listed(&flagged(&[]))),
+        (
+            listed(&flagged(&["dead", "linkdown"])),
+            listed(&flagged(&[])),
+        ),
+        (
+            listed(&flagged(&["linkdown", "onlink"])),
+            listed(&flagged(&["onlink"])),
+        ),
+        (hop(1, "\"linkdown\""), hop(1, "")),
+        (hop(1, "\"dead\",\"linkdown\""), hop(1, "")),
+    ];
+    for (one, other) in &alike {
+        assert_ne!(one, other, "premise: the two outputs differ");
+        assert_eq!(
+            compared(one, SHOWN6),
+            compared(other, SHOWN6),
+            "{one:?} and {other:?}"
+        );
+    }
+    let rule = |device: &str| {
+        let rules = fake_routes::rules_json(&[Rule::lookup(5, 7).iif(device)]);
+        let links = fake_links::json_numeric(&links6());
+        format!("{links}{}{rules}", fake_routes::json(&[]))
+    };
+    let other = Route::to("2001:db8:6::/64").dev("ens5");
+    let both = [route(""), vec![other.clone()]].concat();
+    let turned = [vec![other], route("")].concat();
+    let apart = [
+        (listed(&route(",\"expires\":1797")), listed(&route(""))),
+        (
+            listed(&route(",\"expires\":\"1797\"")),
+            listed(&route(",\"expires\":\"1796\"")),
+        ),
+        (
+            listed(&route(",\"rtt\":1797")),
+            listed(&route(",\"rtt\":1796")),
+        ),
+        (
+            listed(&route(",\"expires\":1797"))
+                .replace("\"flags\":[]", "\"flags\":[\"linkdown\",1]"),
+            listed(&route(",\"expires\":1797")).replace("\"flags\":[]", "\"flags\":[1]"),
+        ),
+        (hop(1, "\"onlink\""), hop(1, "")),
+        (hop(1, "\"linkdown\",1"), hop(1, "1")),
+        (hop(1, ""), hop(2, "")),
+        (listed(&both), listed(&route(""))),
+        (listed(&both), listed(&turned)),
+        (first_link_down(&listed(&route(""))), listed(&route(""))),
+        (rule("linkdown"), rule("dead")),
+    ];
+    for (one, other) in &apart {
+        assert_ne!(
+            compared(one, SHOWN6),
+            compared(other, SHOWN6),
+            "{one:?} and {other:?}"
+        );
+    }
+}
+
+/// One change of an output's text.
+type Change = Box<dyn Fn(&str) -> String>;
+
+/// An output that does not read as one array for each command fed is
+/// compared as its printed lines, and nothing of it is passed over because
+/// it could not be read. An output of the IPv6 program's commands that is
+/// printed lines is compared as the printed form is: the count behind
+/// `expires` is left out of a line. Two outputs outside the closed form
+/// that differ in the number of an `expires` member compare apart, each
+/// as its lines: one that holds two arrays for the three commands, one
+/// whose last array is cut short, one that holds a member's name twice
+/// and one with text behind its last array. An arm that read the
+/// elements out of such an output would pass their moving numbers over.
+#[test]
+fn an_output_that_is_no_array_for_each_command_is_compared_as_its_lines() {
+    let route = "default via fe80::1 dev ens5 proto ra metric 100";
+    let (one, other) = (
+        format!("{route} expires 1797sec pref medium\n"),
+        format!("{route} expires 1796sec pref medium\n"),
+    );
+    assert_eq!(
+        compared(&one, SHOWN6),
+        compared(&other, SHOWN6),
+        "printed lines under the commands of the IPv6 program"
+    );
+    assert_eq!(
+        compared(&one, SHOWN6),
+        compared(&one, ROUTES_SHOWN),
+        "printed lines are the same units under whatever commands"
+    );
+    let expiring = |expires: u32| {
+        let members = format!(",\"expires\":{expires}");
+        arrays6(
+            &links6(),
+            &[Route::to("2001:db8:5::/64").dev("ens5").behind(&members)],
+        )
+    };
+    let (whole, later) = (expiring(1797), expiring(1796));
+    assert_eq!(
+        compared(&whole, SHOWN6),
+        compared(&later, SHOWN6),
+        "premise: the three arrays whole differ in nothing the compare counts"
+    );
+    // Each change takes the output out of the closed form for the three commands.
+    let changes: [(&str, Change); 4] = [
+        (
+            "two arrays for three commands",
+            Box::new(|output| {
+                let rules = fake_routes::rules_json(&fake_routes::host_rules());
+                output.strip_suffix(&rules).unwrap().to_owned()
+            }),
+        ),
+        (
+            "a last array cut short",
+            Box::new(|output| output.strip_suffix("]\n").unwrap().to_owned()),
+        ),
+        (
+            "a member's name twice in a route",
+            Box::new(|output| {
+                output.replace("\"pref\":\"medium\"", "\"pref\":\"medium\",\"pref\":1")
+            }),
+        ),
+        (
+            "text behind the last array",
+            Box::new(|output| format!("{output}\n")),
+        ),
+    ];
+    for (name, change) in &changes {
+        let (one, other) = (change(&whole), change(&later));
+        assert_ne!(one, whole, "premise: {name} changes the output");
+        assert_ne!(
+            compared(&one, SHOWN6),
+            compared(&other, SHOWN6),
+            "{name}: {one:?} and {other:?}"
+        );
+        assert!(
+            (compared(&one, SHOWN6).iter()).all(|unit| matches!(unit, Unit::Line(_))),
+            "{name}: each unit is a line"
+        );
+    }
+}
+
+/// What the later of two runs that agree holds a unit of an earlier run
+/// by. A link's element that names its `ifindex` as a number is held by
+/// that number alone, so the same link in another state is held and a
+/// link of another index is not. Every other element is held whole: a
+/// link's element with no `ifindex`, one whose `ifindex` is a string, and
+/// a route's or a rule's element that holds a member `ifindex`. No element
+/// is passed over because it could not be named, and no array but the one
+/// that answers `link show` is held by an index.
+#[test]
+fn a_link_is_held_by_its_ifindex_and_every_other_element_whole() {
+    // The units of three arrays whose link, route and rule elements are the texts given.
+    let units = |link: &str, route: &str, rule: &str| {
+        let units = compared(&format!("[{link}]\n[{route}]\n[{rule}]\n"), SHOWN6);
+        assert_eq!(units.len(), 3, "premise: three arrays of one element each");
+        units
+    };
+    let (down, up) = (
+        "{\"ifindex\":5,\"ifname\":\"ens5\",\"operstate\":\"DOWN\"}",
+        "{\"ifindex\":5,\"ifname\":\"ens5\",\"operstate\":\"UP\"}",
+    );
+    let (earlier, later) = (units(down, down, down), units(up, up, up));
+    assert_ne!(earlier[0], later[0], "a link's element counts whole");
+    assert_eq!(
+        earlier[0].held(),
+        later[0].held(),
+        "a link in another state is held by its ifindex"
+    );
+    for (array, kind) in [(1, "a route"), (2, "a rule")] {
+        assert_ne!(
+            earlier[array].held(),
+            later[array].held(),
+            "{kind} that holds an ifindex is held whole"
+        );
+    }
+    let other = units(
+        "{\"ifindex\":7,\"ifname\":\"ens5\",\"operstate\":\"DOWN\"}",
+        down,
+        down,
+    );
+    assert_ne!(
+        earlier[0].held(),
+        other[0].held(),
+        "a link at another index holds no link of this one"
+    );
+    let unnamed = [
+        (
+            "{\"ifname\":\"ens5\",\"operstate\":\"DOWN\"}",
+            "{\"ifname\":\"ens5\",\"operstate\":\"UP\"}",
+        ),
+        (
+            "{\"ifindex\":\"5\",\"operstate\":\"DOWN\"}",
+            "{\"ifindex\":\"5\",\"operstate\":\"UP\"}",
+        ),
+        (
+            "{\"ifindex\":-5,\"operstate\":\"DOWN\"}",
+            "{\"ifindex\":-5,\"operstate\":\"UP\"}",
+        ),
+        ("\"ens5\"", "\"ens6\""),
+    ];
+    for (one, other) in unnamed {
+        let (one, other) = (units(one, down, down), units(other, down, down));
+        assert_ne!(
+            one[0].held(),
+            other[0].held(),
+            "a link's element that names no ifindex as a number is held whole: {one:?} and {other:?}"
+        );
+    }
+}
+
+/// A link whose state changes while the read runs costs one more run. The
+/// first run of a capture's IPv6 program lists the fixture's first device
+/// as down, as `ip` prints a link with no carrier, and every later run
+/// lists it as up. The second and the third run agree, and the third
+/// holds the link of the first run by its `ifindex`, so the run settles
+/// on its third run and hands out the third run's output. A read that
+/// held a link's element whole, as it holds a route's, would find the
+/// first run's link in no later run and fail behind six runs, and so
+/// would a read that compared the program's three lines.
+#[test]
+fn a_link_whose_state_changes_between_the_first_run_and_the_second_settles_on_the_third_run() {
+    let id = "bind::interrupted_listing_tests::\
+              a_link_whose_state_changes_between_the_first_run_and_the_second_settles_on_the_third_run";
+    exact_child::run(id, ALONE, || {
+        let up = arrays6(&links6(), &own6());
+        let down = first_link_down(&up);
+        assert_eq!(
+            settled_through(&[&down, &up]),
+            (Ended::Listed, 3),
+            "(how the settled listing run ended, its runs)"
+        );
+    });
+}
+
+/// A link that leaves while the read runs fails the read, as a route that
+/// leaves does. The first run of a capture's IPv6 program lists a third
+/// device and every later run lists the fixture's two alone. Each pair of
+/// later runs agrees, and none holds a link at the third device's
+/// `ifindex`: the run fails behind six runs. A read that held no link
+/// against the runs before the two that agree would settle on its third
+/// run and hand out a listing without a device that stood while it read.
+#[test]
+fn a_link_that_leaves_between_the_first_run_and_the_second_fails_the_run_at_the_bound() {
+    let id = "bind::interrupted_listing_tests::\
+              a_link_that_leaves_between_the_first_run_and_the_second_fails_the_run_at_the_bound";
+    exact_child::run(id, ALONE, || {
+        let stays = arrays6(&links6(), &own6());
+        let mut links = links6();
+        links.push(Link::ether(7, "ens7", "0a:00:00:00:00:07"));
+        let leaves = arrays6(&links, &own6());
+        assert_eq!(
+            settled_through(&[&leaves, &stays]),
+            (Ended::Unsettled, 6),
+            "(how the settled listing run ended, its runs)"
+        );
+    });
+}
+
+/// A route that joins while the read runs costs one more run. The first
+/// run of a capture's IPv6 program lists the kernel's own entries and
+/// every later run lists a route of another device behind them. The
+/// second and the third run agree and hold each element of the first, in
+/// whatever place, so the run settles on its third run with the route
+/// listed. A read that compared the program's three lines would hold the
+/// first run's route listing, a line no later run prints, against every
+/// pair and fail behind six runs.
+#[test]
+fn a_route_that_joins_between_the_first_run_and_the_second_settles_on_the_third_run() {
+    let id = "bind::interrupted_listing_tests::\
+              a_route_that_joins_between_the_first_run_and_the_second_settles_on_the_third_run";
+    exact_child::run(id, ALONE, || {
+        let before = arrays6(&links6(), &own6());
+        let joined = [vec![Route::to("2001:db8:6::/64").dev("ens5")], own6()].concat();
+        let after = arrays6(&links6(), &joined);
+        assert_eq!(
+            settled_through(&[&before, &after]),
+            (Ended::Listed, 3),
+            "(how the settled listing run ended, its runs)"
+        );
+    });
+}
+
+/// A route that leaves while the read runs fails the read. The first run
+/// of a capture's IPv6 program lists a route of another device and every
+/// later run lists the kernel's own entries alone. Each pair of later
+/// runs agrees, and none holds the first run's route: the run fails
+/// behind six runs. A read that took two runs that agree, and held no
+/// element of the runs before them, would settle on its third run.
+#[test]
+fn a_route_that_leaves_between_the_first_run_and_the_second_fails_the_run_at_the_bound() {
+    let id = "bind::interrupted_listing_tests::\
+              a_route_that_leaves_between_the_first_run_and_the_second_fails_the_run_at_the_bound";
+    exact_child::run(id, ALONE, || {
+        let after = arrays6(&links6(), &own6());
+        let left = [vec![Route::to("2001:db8:6::/64").dev("ens5")], own6()].concat();
+        let before = arrays6(&links6(), &left);
+        assert_eq!(
+            settled_through(&[&before, &after]),
+            (Ended::Unsettled, 6),
+            "(how the settled listing run ended, its runs)"
+        );
+    });
+}
+
+/// A route's link flags move with no write to a table. The first run of a
+/// capture's IPv6 program lists a route of another device, and every
+/// later run lists it with the flag `linkdown`, as `ip` prints a route
+/// whose device lost its carrier. The compare leaves the flag out of
+/// the route's element, so the first two runs agree and the run settles
+/// on its second run. A read that counted the flag, as one that compared
+/// the program's three lines does, would find the first run's route in no
+/// later run and fail behind six runs.
+#[test]
+fn a_route_that_gains_linkdown_between_the_first_run_and_the_second_settles_in_two_runs() {
+    let id = "bind::interrupted_listing_tests::\
+              a_route_that_gains_linkdown_between_the_first_run_and_the_second_settles_in_two_runs";
+    exact_child::run(id, ALONE, || {
+        let route = Route::to("2001:db8:6::/64").dev("ens5");
+        let listed = |route: Route| arrays6(&links6(), &[vec![route], own6()].concat());
+        let (up, down) = (listed(route.clone()), listed(route.flag("linkdown")));
+        assert_eq!(
+            settled_through(&[&up, &down]),
+            (Ended::Listed, 2),
+            "(how the settled listing run ended, its runs)"
         );
     });
 }

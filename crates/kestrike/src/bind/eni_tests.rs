@@ -6143,11 +6143,11 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     assert_eq!(
         fixture.host.net_state(&kernel, "ens6"),
         tables,
-        "a route the ENI gains while the JSON program finishes, behind the three programs' feeds \
+        "a route the ENI gains while the address listing's program finishes, behind the three programs' feeds \
          and the two other programs' ends"
     );
     assert!(
         kernel.during_run.borrow().is_none(),
-        "premise: the JSON program listed the ENI's addresses at its finish"
+        "premise: the address listing's program listed the ENI's addresses at its finish"
     );
 }

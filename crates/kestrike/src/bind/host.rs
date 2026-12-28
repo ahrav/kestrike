@@ -17,6 +17,7 @@ use super::eni::TABLE_LISTINGS;
 #[cfg(test)]
 use super::identity::ControllerIdentity;
 use super::identity::{IDENTITIES, IdentityRow, Mounts};
+use super::listing::{self, Value};
 use super::tool::{LIMITS, Running, idle};
 
 /// The search path of every tool the bind runs, as root.
@@ -193,7 +194,7 @@ pub trait Kernel {
     /// `settled_table` in `eni.rs` to a tool's output. Its
     /// [`finish`](Fed::finish) runs the program again on the same input,
     /// each run started behind the end of the one before, until two runs
-    /// in a row agree and hold each line that a run before them printed,
+    /// in a row agree and hold each line or element that a run before them printed,
     /// in `TABLE_LISTINGS` runs at the most, the bound `settled_table`
     /// has, and returns the later one's output as that run printed it. Two
     /// runs agree where they print the same bytes but for two things that
@@ -203,6 +204,28 @@ pub trait Kernel {
     /// `linkdown` and `dead`, which `ip` prints on a route by the state of
     /// its device's link, as a release's own link set up changes it while
     /// its route read runs.
+    ///
+    /// A run's output is compared in one of two forms (`compared`). An
+    /// output that reads as one array of the tool's JSON for each command
+    /// the run was fed, in the closed form of `listing`, is compared
+    /// element for element, as the three arrays of a capture's IPv6
+    /// program are: two runs agree where each array holds the same
+    /// elements in the same order, with the number of a route's member
+    /// `expires` and the strings `linkdown` and `dead` of a route's member
+    /// `flags` and of each of its next hops' left out and no more, and the
+    /// later of the two holds each
+    /// element that a run before them printed, in the same array at
+    /// whatever place. Every other output is compared as its printed
+    /// lines, one that leaves that form at any byte among them: no part
+    /// of an output is passed over because it could not be read. A link's
+    /// element counts whole between the two runs that agree, so a link
+    /// whose state changes between two runs costs one more run. Against a
+    /// run before those two a link is held by its `ifindex`: the later
+    /// run holds the link's element where it holds an element with the
+    /// same `ifindex`, so a link that leaves while the read runs fails
+    /// the read, as a route that leaves does. An element of a link
+    /// listing that holds no member `ifindex` that is a number is held
+    /// whole.
     ///
     /// The kernel answers a listing of routes or of rules in several
     /// replies once it passes one reply's size, holds no lock between two
@@ -218,7 +241,8 @@ pub trait Kernel {
     /// replay's route read. No one change of
     /// the table hides an entry from both of the two runs that agree, and
     /// the listing handed out lacks no line that any run of the read
-    /// printed: an entry that one run listed and the two that agree lack
+    /// printed, and no element but an earlier state of a link it still
+    /// holds: an entry that one run listed and the two that agree lack
     /// fails the read, whether the entry left the table or both of them
     /// lost it. Two runs that agree are no snapshot of the table. An entry
     /// that every run lost is left out, and `HostRoutes` in `eni.rs`
@@ -233,7 +257,7 @@ pub trait Kernel {
     /// that is stopped lie outside it. A run that fails,
     /// by the rules a plain listing run fails by, ends the read with its
     /// error, and no further run is started. Where no two runs in a row
-    /// agree and hold each line of the runs before them, the read fails:
+    /// agree and hold each line or element of the runs before them, the read fails:
     /// it returns no listing.
     ///
     /// An implementation says in a body of its own how it reads the listing
@@ -453,7 +477,7 @@ pub trait Fed {
     /// or its refusal of a listing beside which `ip` wrote to its standard
     /// error, for a program started as
     /// a listing run ([`Kernel::start_listing`]), or of a listing of which
-    /// no two runs in a row agree and hold each line of the runs before
+    /// no two runs in a row agree and hold each line or element of the runs before
     /// them, for one started as a
     /// settled listing run ([`Kernel::start_settled_listing`]). A settled
     /// listing run starts each further run inside this call, so it also
@@ -576,9 +600,16 @@ impl Started for SettledListing {
 impl Fed for SettledListing {
     /// Finishes the first run, then starts, feeds and finishes the program
     /// again, one run behind the end of the one before, until two runs in a
-    /// row agree ([`compared`]) and hold each line a run before them
+    /// row agree ([`compared`]) and hold each line or element a run before them
     /// printed, in [`TABLE_LISTINGS`] runs at the most, and returns the
-    /// later one's output as it printed it. Each further run is a listing
+    /// later one's output as it printed it. Each run's output is compared
+    /// in the form it reads in, as the elements of the tool's arrays for
+    /// the commands this run was fed or as printed lines, and two runs of
+    /// different forms do not agree. The later run holds a line where it
+    /// holds the same compared line, an element where the same array
+    /// holds the same compared element at whatever place, and a link's
+    /// element that names its `ifindex` where the same array holds an
+    /// element of that `ifindex` ([`Unit::held`]). Each further run is a listing
     /// run given the first run's deadline for its input, output and exit
     /// waits, so every run has ended, reaped
     /// or given up inside its cleanup bound, when this returns.
@@ -588,23 +619,23 @@ impl Fed for SettledListing {
     /// The error of the first run that fails, as [`Running`]'s finish
     /// gives it, or the spawn error of a further run: neither is tried
     /// again. `InvalidData` where no two runs in a row agreed and held
-    /// each line an earlier run printed.
+    /// each line or element an earlier run printed.
     fn finish(mut self: Box<Self>) -> io::Result<String> {
         let deadline = self.first.deadline();
         let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
-        let mut listed = compared(&self.first.run()?);
-        // The lines of every run ahead of `listed`.
+        let mut listed = compared(&self.first.run()?, &self.input);
+        // The units of every run ahead of `listed`.
         let mut printed = BTreeSet::new();
         for _ in 1..TABLE_LISTINGS {
             let mut again = SysfsKernel::listing(&self.program, &args, None)?.ending_by(deadline);
             again.feed(&self.input);
             let output = again.run()?;
-            let relisted = compared(&output);
+            let relisted = compared(&output, &self.input);
             if relisted == listed {
-                let held: BTreeSet<&str> = relisted.iter().map(String::as_str).collect();
+                let held: BTreeSet<Held<'_>> = relisted.iter().map(Unit::held).collect();
                 if printed
                     .iter()
-                    .all(|line: &String| held.contains(line.as_str()))
+                    .all(|unit: &Unit| held.contains(&unit.held()))
                 {
                     return Ok(output);
                 }
@@ -615,14 +646,177 @@ impl Fed for SettledListing {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "the settled listing run printed no two outputs in a row that agree and hold each line of the runs before them, in {TABLE_LISTINGS} runs"
+                "the settled listing run printed no two outputs in a row that agree and hold each line or element of the runs before them, in {TABLE_LISTINGS} runs"
             ),
         ))
     }
 }
 
-/// What a settled listing run compares of one run's output: its lines, in
-/// their order, each as the run printed it but for the count of seconds of
+/// One unit of what a settled listing run compares of a run's output
+/// ([`compared`]): a printed line, or an element of one of the tool's
+/// arrays.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Unit {
+    /// One printed line, as [`compared`] keeps it.
+    Line(String),
+    /// One element of the array at the place `array` among the arrays of
+    /// the run's output, as [`compared`] keeps it. `link` holds the
+    /// `ifindex` of an element of a link listing that names one as a
+    /// number.
+    Element {
+        array: usize,
+        link: Option<u64>,
+        element: Value,
+    },
+}
+
+/// What the later of two runs that agree holds a unit of a run before
+/// them by ([`Unit::held`]).
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Held<'u> {
+    /// A printed line, by its compared text.
+    Line(&'u str),
+    /// A link of the array at this place, by its `ifindex`.
+    Link(usize, u64),
+    /// An element of the array at this place, by its compared value.
+    Element(usize, &'u Value),
+}
+
+impl Unit {
+    /// What a later run holds this unit by. A link's element that names
+    /// its `ifindex` is held by that number alone: a link's state moves
+    /// with no write to a table, and the index names the device for as
+    /// long as it stands. A link's element that names none is held whole,
+    /// as every other element and every line is.
+    pub(super) fn held(&self) -> Held<'_> {
+        match self {
+            Self::Line(line) => Held::Line(line),
+            Self::Element {
+                array,
+                link: Some(index),
+                ..
+            } => Held::Link(*array, *index),
+            Self::Element {
+                array,
+                link: None,
+                element,
+            } => Held::Element(*array, element),
+        }
+    }
+}
+
+/// The units of `elements`, the array at the place `array` of a run's
+/// output, which answered `command`: [`compared`] states what each kind
+/// of array keeps. A command is told by its first two words.
+fn elements(array: usize, command: &str, elements: Vec<Value>) -> impl Iterator<Item = Unit> {
+    let mut words = command.split_ascii_whitespace();
+    let listed = (words.next(), words.next());
+    elements.into_iter().map(move |element| match listed {
+        (Some("route"), Some("show")) => Unit::Element {
+            array,
+            link: None,
+            element: still(element),
+        },
+        (Some("link"), Some("show")) => Unit::Element {
+            array,
+            link: ifindex(&element),
+            element,
+        },
+        _ => Unit::Element {
+            array,
+            link: None,
+            element,
+        },
+    })
+}
+
+/// A route's element without what moves with no write to a table: the
+/// number of its member `expires`, in the place of which the one value
+/// of a number in no plain form stands, and the strings `linkdown` and
+/// `dead` of its member `flags` and of the member `flags` of each object
+/// of its member `nexthops`. An element that is no object, a member
+/// `expires` that is no number, a member `nexthops` that is no array and
+/// a next hop that is no object stay as they are.
+fn still(route: Value) -> Value {
+    let Value::Object(members) = route else {
+        return route;
+    };
+    let hop = |hop: Value| match hop {
+        Value::Object(members) => Value::Object(
+            (members.into_iter())
+                .map(|(name, value)| match name.as_str() {
+                    "flags" => (name, unflagged(value)),
+                    _ => (name, value),
+                })
+                .collect(),
+        ),
+        hop => hop,
+    };
+    let members = members.into_iter().map(|(name, value)| {
+        let value = match (name.as_str(), value) {
+            ("expires", Value::Number(_) | Value::OtherNumber) => Value::OtherNumber,
+            ("flags", flags) => unflagged(flags),
+            ("nexthops", Value::Array(hops)) => Value::Array(hops.into_iter().map(hop).collect()),
+            (_, value) => value,
+        };
+        (name, value)
+    });
+    Value::Object(members.collect())
+}
+
+/// A member `flags` without its strings `linkdown` and `dead`, which
+/// follow the state of a device's link. One that is no array, or that
+/// holds anything but strings, stays as it is.
+fn unflagged(flags: Value) -> Value {
+    match flags {
+        Value::Array(flags) if (flags.iter()).all(|flag| matches!(flag, Value::String(_))) => {
+            let moving = |flag: &Value| matches!(flag, Value::String(word) if word == "linkdown" || word == "dead");
+            Value::Array(flags.into_iter().filter(|flag| !moving(flag)).collect())
+        }
+        flags => flags,
+    }
+}
+
+/// The member `ifindex` of a link's element, where it is a number.
+fn ifindex(link: &Value) -> Option<u64> {
+    let Value::Object(members) = link else {
+        return None;
+    };
+    members.iter().find_map(|(name, value)| match value {
+        Value::Number(index) if name == "ifindex" => Some(*index),
+        _ => None,
+    })
+}
+
+/// What a settled listing run compares of one run's output, which answered
+/// the commands of `input`, one on a line: the output's units, in their
+/// order. An output is read in one of two forms.
+///
+/// An output that reads as one array for each command of `input`, in the
+/// closed form of [`listing`], gives one unit for each element of an
+/// array, in its array's place, as the three arrays of a capture's IPv6
+/// program do. An element of the array that answers a `route show`
+/// command is kept without two things that move with no write to a
+/// table: the number of its member `expires`, a count of seconds that
+/// falls with the clock alone, and the strings `linkdown` and `dead` of
+/// its member `flags` and of the member `flags` of each of its next
+/// hops, the objects of its member `nexthops`, which follow the state of
+/// a device's link. A
+/// member `expires` that is no number and a member `flags` that is no
+/// array of strings count as they stand, and so does every other member
+/// of a route and of a next hop, and every other string of a `flags`. An element of
+/// the array that answers a `link show` command counts whole, and
+/// carries its `ifindex` where that member is a number: two runs that
+/// agree hold the same element for each link, and the later of them
+/// holds a link of a run before them by that number ([`Unit::held`]), so
+/// a link whose state changed since stands and a link that left does
+/// not. An element of every other array, as a rule's, counts whole.
+///
+/// Every other output gives one unit for each of its lines: an output of
+/// printed lines, and one that leaves the closed form at any byte or
+/// holds another count of arrays than `input` holds commands, so no part
+/// of an output is passed over because it could not be read. Each line
+/// counts as the run printed it but for the count of seconds of
 /// a countdown and the two flags of a link's state. `ip` prints a route's
 /// expiry behind `expires`, as a count
 /// of seconds that falls with the clock alone on a table nothing changed.
@@ -637,7 +831,13 @@ impl Fed for SettledListing {
 /// it out of both runs alike hides no change of a route. Every other byte
 /// counts: a count with no `sec` behind it,
 /// a word gained or lost, a line's place and each line's end.
-pub(super) fn compared(output: &str) -> Vec<String> {
+pub(super) fn compared(output: &str, input: &str) -> Vec<Unit> {
+    let commands: Vec<&str> = input.lines().collect();
+    if let Ok(arrays) = listing::arrays_of(output, commands.len()) {
+        return (commands.iter().zip(arrays).enumerate())
+            .flat_map(|(array, (command, listed))| elements(array, command, listed))
+            .collect();
+    }
     let line = |line: &str| {
         let mut counted = false;
         let words = line.split(' ').filter_map(|word| {
@@ -654,7 +854,9 @@ pub(super) fn compared(output: &str) -> Vec<String> {
         });
         words.collect::<Vec<&str>>().join(" ")
     };
-    output.split('\n').map(line).collect()
+    (output.split('\n'))
+        .map(|printed| Unit::Line(line(printed)))
+        .collect()
 }
 
 impl SysfsKernel {

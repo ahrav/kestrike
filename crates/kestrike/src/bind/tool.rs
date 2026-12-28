@@ -31,7 +31,7 @@
 //! so a read of one is a settled listing run
 //! ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)),
 //! which runs the program again until two runs in a row agree and hold
-//! each line of the runs before them. A tool past either bound is killed, then awaited for
+//! each line or element of the runs before them. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.

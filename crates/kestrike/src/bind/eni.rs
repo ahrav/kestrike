@@ -151,7 +151,7 @@
 //! programs is a settled listing run (`Kernel::start_settled_listing`): the
 //! kernel flags no listing of routes or of rules whose table changed
 //! between two of its replies, so the capture runs each of the two again
-//! until two runs in a row agree and hold each line of the runs before
+//! until two runs in a row agree and hold each line or element of the runs before
 //! them, six runs at the most that share the first run's deadline for
 //! their input, output and exit waits, and refuses with `"ip"` where
 //! none do, as it does for a route that leaves a table while the capture
@@ -417,12 +417,12 @@ const READS: [Duration; 4] = [
 /// are each a settled listing run
 /// ([`Kernel::start_settled_listing`]): a listing beside which `ip` wrote
 /// to its standard error fails its run, a listing of which no two runs in
-/// a row agree and hold each line of the runs before them fails it as
+/// a row agree and hold each line or element of the runs before them fails it as
 /// well, and the read refuses as
 /// it refuses a failed run. The kernel flags no listing of routes or of
 /// rules whose table changed between two of its replies, so each of the
 /// two programs
-/// is run again until two runs in a row agree and hold each line of the
+/// is run again until two runs in a row agree and hold each line or element of the
 /// runs before them: a route that leaves a table while its program runs
 /// is a line the later runs lack, and the read refuses with `"ip"` for
 /// it. The IPv6 listings are settled by
@@ -1654,7 +1654,7 @@ impl Host {
         // started by then. The finish of each of those two runs its program
         // again, one run behind
         // the end of the one before, until two runs in a row agree and hold
-        // each line of the runs before them; the runs of one program share
+        // each line or element of the runs before them; the runs of one program share
         // the first run's deadline for their input, output and exit waits.
         // The address listing is a plain listing run, read once.
         // The three finishes follow one another, so the three

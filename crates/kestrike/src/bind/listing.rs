@@ -293,8 +293,10 @@ pub(crate) fn admitted(output: &str) -> Result<Version, Refusal> {
     Ok(version)
 }
 
-/// A value of the closed form.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A value of the closed form. The derived order, by the variants as they
+/// stand here and then by what each holds, lets a settled listing run keep
+/// the elements of its runs in a set.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Value {
     Null,
     Bool(bool),
@@ -502,12 +504,32 @@ impl Text<'_> {
 /// [`Refusal::Form`] for an output outside the closed form, with the byte
 /// at which it leaves the form.
 pub(crate) fn arrays<const N: usize>(output: &str) -> Result<[Vec<Value>; N], Refusal> {
+    let mut arrays: [Vec<Value>; N] = std::array::from_fn(|_| Vec::new());
+    read_arrays(output, &mut arrays)?;
+    Ok(arrays)
+}
+
+/// The arrays of `output` as [`arrays`] reads them, for a count of
+/// commands that only the run knows: a settled listing run takes it from
+/// the commands it fed its program.
+///
+/// # Errors
+///
+/// As [`arrays`].
+pub(crate) fn arrays_of(output: &str, commands: usize) -> Result<Vec<Vec<Value>>, Refusal> {
+    let mut arrays = vec![Vec::new(); commands];
+    read_arrays(output, &mut arrays)?;
+    Ok(arrays)
+}
+
+/// Reads `output` as one array for each place of `arrays`, in order, each
+/// closed by one newline, with nothing behind the last.
+fn read_arrays(output: &str, arrays: &mut [Vec<Value>]) -> Result<(), Refusal> {
     let mut text = Text {
         bytes: output.as_bytes(),
         at: 0,
     };
-    let mut arrays: [Vec<Value>; N] = std::array::from_fn(|_| Vec::new());
-    for array in &mut arrays {
+    for array in arrays {
         if text.peek() != Some(b'[') {
             return Err(text.refuse("no array where a command's array opens"));
         }
@@ -519,7 +541,7 @@ pub(crate) fn arrays<const N: usize>(output: &str) -> Result<[Vec<Value>; N], Re
     if text.at != output.len() {
         return Err(text.refuse("text behind the last command's array"));
     }
-    Ok(arrays)
+    Ok(())
 }
 
 /// The member `name` of an object's `members`.

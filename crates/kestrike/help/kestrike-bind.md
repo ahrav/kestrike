@@ -265,7 +265,7 @@ list routes and rules and a
 release's route read runs `ip` again on the same commands, six runs at
 the most, until two runs in a row print the same listings, the count of
 seconds of an expiry and a route's words `linkdown`
-and `dead` apart, and hold each line a run
+and `dead` apart, and hold each line or element a run
 before them printed. A read of which none do is a failed read as well:
 a bind refuses with `ip`, and the replay of a release fails at its
 `network` step with the mappings file kept. A route that leaves a table
@@ -709,7 +709,16 @@ added while it reads makes it read again, a route that leaves while it
 reads refuses the bind with `ip`, and a route that the two
 runs that agree show in the second listing and not in the first
 refuses the bind with `routes`; a bind started again reads both
-afresh. A bind reads the IPv6 routes in one listing of every table. A
+afresh. A bind reads the IPv6 routes in one listing of every table,
+which one `ip` run prints as JSON behind the host's links and ahead of
+the host's IPv6 rules. It runs that `ip` again as well, until two runs
+in a row print the same links, routes and rules, element for element,
+and hold each element a run before them printed. Two such runs may
+differ in the number of a route's `expires` and in the flags `linkdown`
+and `dead` of a route and of its next hops, and in nothing else. A link
+whose state changes while the bind reads, as a carrier that arrives
+does, makes it read once more; a link that leaves while it reads, like
+a route or a rule that leaves, refuses the bind with `ip`. A
 route of either family added behind the listings leaves with the device, and a
 release does not restore it. Where the ENI carries a
 main-table IPv4 route to the destination 0.0.0.0, as its default route
