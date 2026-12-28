@@ -27,6 +27,8 @@ use spdk_sys as sys;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::certify::{self, Record};
 
+const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
+
 /// The staging state. Native callbacks reach it through the pointers in the
 /// per-record contexts while the driver is inside a native call, so the
 /// driver reaches it only between native calls and through [`Slots::staging`].
@@ -39,7 +41,7 @@ pub(crate) struct Staging {
     free: Vec<u32>,
     placed: Box<[u32]>,
     out: Box<[u32]>,
-    last: Box<[(u64, u64)]>,
+    ranges: Box<[(u64, u64)]>,
     commands: u32,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
@@ -86,7 +88,7 @@ impl Slots {
             free: (0..depth).rev().collect(),
             placed: vec![0; depth as usize].into_boxed_slice(),
             out: vec![0; pairs as usize].into_boxed_slice(),
-            last: vec![(u64::MAX, u64::MAX); pairs as usize].into_boxed_slice(),
+            ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
             commands,
             strays: 0,
             timeouts: 0,
@@ -163,14 +165,14 @@ impl Staging {
 
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
         let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
-        let beside = (0..self.out.len())
-            .find(|&pair| joins(&self.last[pair]) && self.out[pair] < self.commands);
-        let pair = beside.unwrap_or_else(|| self.least());
+        let beside = (self.ranges.iter().zip(&self.placed))
+            .find(|&(range, &pair)| joins(range) && self.out[pair as usize] < self.commands);
+        let pair = beside.map_or_else(|| self.least(), |(_, &pair)| pair as usize);
         self.accept_on(token, pair)
     }
 
     pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64)) {
-        self.last[self.placed[index as usize] as usize] = range;
+        self.ranges[index as usize] = range;
     }
 
     /// The qpair with the fewest commands out, the lowest index among equals. While a record is free, fewer than
@@ -211,6 +213,7 @@ impl Staging {
         if matches!(self.records[index as usize], Record::Accepted { .. }) {
             self.out[self.placed[index as usize] as usize] -= 1;
         }
+        self.ranges[index as usize] = NO_READ;
         self.records[index as usize] = Record::Free;
         self.free.push(index);
     }
@@ -226,6 +229,7 @@ impl Staging {
             return;
         };
         *record = staged;
+        self.ranges[index as usize] = NO_READ;
         let pair = self.placed[index as usize] as usize;
         self.out[pair] = self.out[pair].saturating_sub(1);
         if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
@@ -286,6 +290,7 @@ impl Staging {
         self.free.clear();
         self.free.extend((0..self.records.len() as u32).rev());
         self.out.fill(0);
+        self.ranges.fill(NO_READ);
         (self.head, self.len, self.certified) = (0, 0, 0);
     }
 }
