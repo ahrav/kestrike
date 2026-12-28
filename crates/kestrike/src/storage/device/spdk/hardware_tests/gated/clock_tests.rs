@@ -31,8 +31,8 @@ use super::owner_tests::{Doubled, PATTERN, Run, record, rig, shape, tenured_by, 
 use super::sizing;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::portable::Reading;
 use crate::storage::portable::scripted::{ClockScript, ScriptedClock};
+use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, Reading};
 use crate::storage::{ClockScale, PhysicalClock, Trust, Untrusted};
 
 fn worded_as(word: Option<&str>) -> impl Fn(&str) -> Option<OsString> + '_ {
@@ -114,10 +114,20 @@ fn the_shipped_provider_s_arguments_and_contract_are_the_soak_s() {
         soak.contains("match owner_clock(clock_wait) {"),
         "the soak's start reads through that open"
     );
+    let cell = include_str!("../cell/binding.rs");
+    let opens = "SegmentV2::open_waiting(\n        segment,\n        marker,\n        CLOCK.scale,\n        \
+                 CLOCK_READ_ATTEMPTS,\n        CLOCK_BRACKET_NS,\n        crate::storage::portable::START_WAIT,\n        \
+                 stopped,\n        CLOCK.max_uncertainty_ns,\n    )";
+    assert_eq!(cell.matches("SegmentV2::open_waiting(").count(), 1);
+    assert!(cell.contains(opens), "the cell's open");
     let own = include_str!("clock.rs");
-    let opens = "SegmentV2::open_waiting(";
-    assert_eq!(own.matches("SegmentV2::open_waiting(").count(), 1);
-    assert!(own.contains(opens), "this module's open");
+    let through = "super::super::cell::binding::segment_at(segment, marker, &|| false)?";
+    assert_eq!(own.matches("SegmentV2::open_waiting(").count(), 0);
+    assert_eq!(
+        own.matches(through).count(),
+        1,
+        "this module opens through it"
+    );
     let paths = "opened_at(Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER))";
     assert_eq!(
         own.matches("opened_at(").count(),
@@ -125,6 +135,9 @@ fn the_shipped_provider_s_arguments_and_contract_are_the_soak_s() {
         "one call and the definition"
     );
     assert!(own.contains(paths), "the host's segment and marker device");
+    for path in [DEFAULT_SEGMENT, DEFAULT_MARKER] {
+        assert!(WORDS.contains(path), "the word's text names {path}");
+    }
 }
 
 const FORMER: u64 = (3 << 32) + 2;
@@ -1038,9 +1051,13 @@ fn the_owner_command_exits_2_ahead_of_its_custody_for_an_unknown_word_and_for_an
                 let exit = owner_under(&cycle.var(), caller, &kind, &records);
                 (exit, log.borrow().len())
             };
-            let reached = |cycle: &Cycle, row: &str| {
-                let (exit, steps) = ran(cycle);
-                assert!(exit != 2 && steps > 0, "{row}: exit {exit}, {steps} steps");
+            let reached = |cycle: &Cycle, ordinal: u64, row: &str| {
+                assert_eq!(ran(cycle), (1, 3), "{row}: the exit and the custody steps");
+                assert_eq!(
+                    custody::opened(&cycle.state, ordinal)["reason_code"],
+                    custody::refused_at_the_arena(),
+                    "{row}: the tenure ends at the arena the case refuses"
+                );
             };
             let mut cycle = Cycle::new();
             cycle.started(1);
@@ -1051,7 +1068,7 @@ fn the_owner_command_exits_2_ahead_of_its_custody_for_an_unknown_word_and_for_an
                 assert_eq!(listed(&cycle.state), ahead, "{word:?}: nothing written");
             }
             clocked(&mut cycle, None);
-            reached(&cycle, "the scripted owner of a fresh directory");
+            reached(&cycle, 1, "the scripted owner of a fresh directory");
             assert_eq!(clock_marked(&cycle.state), Ok(false));
             cycle.started(2);
             clocked(&mut cycle, Some("segment"));
@@ -1063,12 +1080,12 @@ fn the_owner_command_exits_2_ahead_of_its_custody_for_an_unknown_word_and_for_an
             );
             assert_eq!(listed(&cycle.state), ahead, "the refusal writes nothing");
             clocked(&mut cycle, None);
-            reached(&cycle, "the scripted owner of its own directory");
+            reached(&cycle, 2, "the scripted owner of its own directory");
 
             let mut cycle = Cycle::new();
             cycle.started(1);
             clocked(&mut cycle, Some("segment"));
-            reached(&cycle, "the segment owner of a fresh directory");
+            reached(&cycle, 1, "the segment owner of a fresh directory");
             assert_eq!(
                 clock_marked(&cycle.state),
                 Ok(true),
@@ -1091,7 +1108,7 @@ fn the_owner_command_exits_2_ahead_of_its_custody_for_an_unknown_word_and_for_an
             );
             assert_eq!(listed(&cycle.state), ahead, "the refusal writes nothing");
             clocked(&mut cycle, Some("segment"));
-            reached(&cycle, "the segment owner of its own directory");
+            reached(&cycle, 2, "the segment owner of its own directory");
         },
     );
 }

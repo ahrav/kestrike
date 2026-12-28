@@ -10,9 +10,9 @@ use std::rc::Rc;
 
 use super::authority_tests::{hold_files, hold_path, owner_records, owner_setup};
 use super::behind_open::{BehindOpen, STAND_IN_READ};
-use super::binder::{BindError, BindRequest, EniRequest, mappings_path};
-use super::binder_tests::{ALLOWLISTED, PEERS, new_binder, observed, untouched};
-use super::fixture::{ENI, ENI_BDF, FakeMetadata, Fixture};
+use super::binder::{BindError, mappings_path};
+use super::binder_tests::{new_binder, observed, request, untouched};
+use super::fixture::{ENI_BDF, FakeMetadata, Fixture};
 use super::held_directory::HeldDirectory;
 use super::mappings::{MAPPINGS_BYTES, MAPPINGS_NAME, Mappings, MappingsError};
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
@@ -230,17 +230,7 @@ fn bind_eni_beside(
 ) -> Result<Mappings, BindError> {
     let manifest = Fixture::manifest_of(&fixture.host);
     let metadata = FakeMetadata::new();
-    binder.bind(&BindRequest {
-        device: None,
-        eni: Some(EniRequest {
-            id: ENI,
-            peers: &PEERS,
-            metadata: &metadata,
-        }),
-        posture: ALLOWLISTED,
-        wc: &manifest,
-        others,
-    })
+    binder.bind(&request(false, true, &metadata, &manifest, others))
 }
 
 #[test]

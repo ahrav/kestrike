@@ -99,7 +99,11 @@
 //!   whichever network namespace it resides, and release recreates none of
 //!   them, so the deployment keeps every other network namespace free of a
 //!   device stacked on the ENI's device over the same interval.
-//! - Each peer's next-hop MAC comes from a `REACHABLE` neighbor entry, the
+//! - A bind takes 1 to 65,535 peers, each the address of one station by the
+//!   four classes the ENI's own address is held to, inside the ENI's subnet
+//!   or outside it, and refuses any other list of peers ahead of every
+//!   check of a device.
+//!   Each peer's next-hop MAC comes from a `REACHABLE` neighbor entry, the
 //!   kernel's confirmation, or a `PERMANENT` one, which the deployment
 //!   trusts as configuration. A bind resolves next hops after its first
 //!   checks pass, under the ENI's device lock with the ENI still on `ena`:
@@ -118,10 +122,14 @@
 //!   digest and declared `srcversion`, and each loaded module's
 //!   `srcversion`. The tool only reads module state, and runs its network
 //!   tools with a cleared environment and a fixed search path.
-//!   A bind and a release that name an ENI run under an `ip` of iproute2
-//!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
+//!   A bind that names an ENI and a release that restores one run under
+//!   an `ip` of iproute2
+//!   6.2.0 or newer alone: a bind refuses an older one ahead of its first
 //!   other `ip` process and a release ahead of its first driver write. A
-//!   bind reads the two listings of each neighbor read, the proxy entries
+//!   release that clears the record of an earlier boot starts no `ip`
+//!   and meets no floor, under its own checks. A
+//!   bind reads its capture's address listing and the two listings of each
+//!   neighbor read, the proxy entries
 //!   of every device and the ordinary entries of the ENI's, and
 //!   a release reads each of its two link listings, in the closed form of the
 //!   tool's JSON that `listing` states, which refuses every other text.
@@ -149,7 +157,7 @@
 //!   reads as the calling thread's effective user, with all group and other
 //!   permission bits cleared. That user must differ from the kernel's
 //!   overflow user ID, and the caller must be able to read
-//!   `/proc/sys/kernel/overflowuid`. [`prepare_state_dir`] and
+//!   `/proc/sys/kernel/overflowuid` on procfs. [`prepare_state_dir`] and
 //!   [`private_state_dir`] reject a state directory when the reported owner
 //!   of any checked entry matches the overflow user ID, or when reading
 //!   `/proc/sys/kernel/overflowuid` fails to yield a user ID. A bind refuses
@@ -219,10 +227,14 @@
 //!   `<n>` is the device directory's file descriptor in the calling thread's
 //!   own descriptor table. [`OwnerLock::acquire`] reads
 //!   `/proc/sys/kernel/overflowuid`, reads the owner of `/proc/thread-self`
-//!   where no lock entry stands and `/proc/thread-self/status` for its
-//!   staging sweep, and opens a lock file that stands, and a staged record
-//!   the sweep reads, through `/proc/thread-self/fd/<n>`, where `<n>` is
-//!   its pin of the entry.
+//!   where no lock entry stands, or where a regular lock file of the
+//!   directory's owner stands with no owner write bit, and
+//!   `/proc/thread-self/status` for its staging sweep, and opens a lock file
+//!   that stands, and a staged record the sweep reads, through
+//!   `/proc/thread-self/fd/<n>`, where `<n>` is its pin of the entry. Where
+//!   the calling thread's user owns such a lock file, of one name and on
+//!   its directory's mount, `acquire` sets its mode to `0o600` through that
+//!   path ahead of the open.
 //!   [`Host::in_initial_pid_namespace`]
 //!   reads the metadata of `self/ns/pid` under the host's `proc` root. A
 //!   mount over `/proc` determines what the fixed-path reads see. It also
@@ -277,6 +289,9 @@
 //!   function's wait and parent check. It signals through that descriptor
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
 //!   (`supervise`, `descriptor`).
+//! - The device lock directory holds one locked budget entry per running
+//!   owner. `owner_budgets` rejects a start if adding the owner's budget
+//!   would push the total above the host's `MemTotal`.
 
 mod aside;
 #[cfg(test)]
@@ -304,6 +319,8 @@ mod boot_mark;
 mod boot_mark_tests;
 #[cfg(test)]
 mod capture_closing_tests;
+#[cfg(test)]
+mod capture_listing_tests;
 #[cfg(test)]
 mod changed_pci_identity_tests;
 mod changes;
@@ -363,6 +380,7 @@ mod guest_tests;
 mod held_directory;
 #[cfg(test)]
 pub(crate) mod held_directory_tests;
+mod held_memory;
 #[cfg(test)]
 mod held_sysfs_tests;
 mod host;
@@ -410,6 +428,9 @@ mod metadata;
 mod metadata_tests;
 #[cfg(test)]
 mod mount_order_tests;
+mod names;
+#[cfg(test)]
+mod names_tests;
 #[cfg(test)]
 mod neighbor_listing_tests;
 #[cfg(test)]
@@ -420,6 +441,11 @@ mod next_hop_recheck_tests;
 mod next_hop_refusal_tests;
 #[cfg(test)]
 mod other_format_tests;
+mod owner_budgets;
+#[cfg(test)]
+mod owner_budgets_tests;
+#[cfg(test)]
+mod peer_station_tests;
 #[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
@@ -525,15 +551,17 @@ pub(crate) use authority::{
 };
 #[cfg(test)]
 pub(crate) use authority::{authority_directory, private_read};
+pub(crate) use behind_open::Opened;
 #[cfg(test)]
 pub(crate) use behind_open::STAND_IN_READ;
 pub use binder::SESSION_SPAN;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
-    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir,
-    escaped_path, make_state_dir, mappings_path, prepare_state_dir, private_state_dir, shell_word,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest,
+    OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal,
+    VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path, prepare_state_dir,
+    private_state_dir, shell_word,
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
@@ -541,8 +569,8 @@ pub(crate) use binder::{Trusted, VFIO, owned};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
-pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
-#[cfg(any(test, feature = "measure"))]
+pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id, one_station};
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use group::{GroupError, vfio_request};
 pub(crate) use held_directory::{
     Alias, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,
@@ -552,6 +580,9 @@ pub(crate) use held_directory::{
     CALLS, EXCHANGE_ERRNO, INTERRUPTED, PINNED, UNEXAMINED, UNREAD, UNREPORTED,
 };
 pub use held_directory::{HeldDirectory, reaches_held};
+#[cfg(test)]
+pub(crate) use held_memory::ScratchStart;
+pub use held_memory::{Held, HeldMemory, HeldStart, SWEPT, Standing};
 #[cfg(test)]
 pub(crate) use host::INSTANCE_MARK;
 pub(crate) use host::STATUS_BYTES;
@@ -574,19 +605,23 @@ pub use lock::{
 };
 pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_uid};
 pub(crate) use mappings::DISPLACED_SUFFIX;
-pub use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
 #[cfg(test)]
 pub(crate) use mappings::{
     CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,
 };
 pub use mappings::{
-    CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, NvmeBinding,
+    CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, Marks, NvmeBinding,
 };
+pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };
 pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use names::NamesRefusal;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use owner_budgets::node_of;
+pub use owner_budgets::{BudgetsRefusal, NodePages, OwnerBudgets, Running, Seat, Seating};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

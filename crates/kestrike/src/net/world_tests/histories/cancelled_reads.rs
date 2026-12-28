@@ -1,10 +1,10 @@
-//! A cancelled GET keeps its request slot until the device ends the read it holds.
+//! A cancelled GET keeps its table slot until the device ends the read it holds.
 //!
 //! Property, judged by the rule "a cancel released custody before the read's terminal": a GET that
-//! its client cancels while the device still holds its read keeps its request, and so its slot and its
-//! peer's share, until the device ends that read.
+//! its client cancels while the device still holds its read keeps its request, and so its table slot and its
+//! peer's share, until the device ends that read. The CANCEL frees its wire slot.
 //!
-//! Both histories run the single-owner world, whose scene publishes version A under key 1 before the run.
+//! Each history runs the single-owner world, whose scene publishes version A under key 1 before the run.
 //! Client 1 issues a GET of key 1 and the history holds the GET's device read, so the read's command stays
 //! outstanding on the device until the history releases it.
 //!
@@ -35,7 +35,7 @@ use super::pressured_gets::{READS_ARMED, arm_reads};
 use super::refused::Slot;
 use super::*;
 
-/// The rule both histories judge (`narrate/rules.rs`).
+/// The rule each history judges (`narrate/rules.rs`).
 const RELEASED_EARLY: &str = "a cancel released custody before the read's terminal";
 
 const UNCANCELLED: &str = "the held read's GET stayed uncancelled";

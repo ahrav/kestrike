@@ -28,6 +28,24 @@ macro_rules! tools {
 
 include!(concat!(env!("OUT_DIR"), "/tools.rs"));
 
+/// `hold` returns the exit code of `reach-measure hold`, or `None` otherwise.
+///
+/// # Safety
+///
+/// `tool` and `rest` are the words of the calling process's own command line, and the caller
+/// transfers sole ownership of the two descriptors that a hold's words name, as
+/// [`reach_measure::hold`] requires.
+#[cfg(target_os = "linux")]
+pub unsafe fn hold(tool: &std::ffi::OsStr, rest: &[OsString]) -> Option<u8> {
+    match rest.split_first() {
+        Some((word, words)) if tool == reach_measure::NAME && word == "hold" => {
+            // SAFETY: the caller's contract is the contract of `reach_measure::hold`.
+            Some(unsafe { reach_measure::hold(words) })
+        }
+        _ => None,
+    }
+}
+
 /// `sorted` returns `names` in ascending order of their bytes; it runs while the crate compiles.
 const fn sorted<const N: usize>(mut names: [&'static str; N]) -> [&'static str; N] {
     let mut at = 1;
