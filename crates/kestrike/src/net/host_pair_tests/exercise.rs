@@ -764,8 +764,9 @@ const SIM_TENURE: (u64, u32) = (1, FIRST_EPOCH);
 /// and a first hit behind the load's wait. The second fill writes at another generation than the first,
 /// so one that wrote at the first's numbers would leave other bytes there and fail the second check.
 /// Behind both, keys 3 and 4 read with exact bytes at the second fill's generation and key 5, which no
-/// fill wrote, reads as a miss; a check of four keys at the first fill's generation fails on the fourth
-/// as other bytes, behind its first hit. The first load idles its wait behind its last PUT: the pump's
+/// fill wrote, reads as a miss, so a check over those three keys ends as a miss behind a fresh open,
+/// behind its first hit; a check of four keys at the first fill's generation fails on the fourth as
+/// other bytes, behind its first hit. The first load idles its wait behind its last PUT: the pump's
 /// clock moves by the wait and more. A line at another epoch than the session's fails as no line of the
 /// session, with no key read.
 #[test]
@@ -814,6 +815,15 @@ fn a_fill_from_a_first_key_above_the_filled_keys_leaves_every_filled_key_as_the_
             .map(|n| read(client, pump, &five, n, SIM_WAIT_US))
             .collect();
         assert_eq!(reads, [Read::Exact, Read::Exact, Read::Miss]);
+        let missed = found(client, pump, &five, &line);
+        assert_eq!(
+            (
+                missed.ok,
+                missed.reason_code.as_str(),
+                missed.first_hit_us.is_some()
+            ),
+            (false, "check:miss", true)
+        );
         let past = found(client, pump, &load_of(0, 4), &line);
         assert_eq!(
             (
