@@ -14,7 +14,7 @@
 //!   start is that one result's or follows from its GETs and PUTs: the storage's read shares, the command table
 //!   and the queue asked of the driver, the arena's read, write and maintenance buffers, the receive pool, the
 //!   endpoint's request slots, the clients' and a session's shares, the followers, the bursts of a storage
-//!   poll ([`Plan::tick`]), the index's fill records,
+//!   poll ([`Plan::tick`], POLL-TAKES-THE-TABLE), the index's fill records,
 //!   the storage's lease credits and object rights, and the two maintenance watermarks that count requests and
 //!   PUTs. With no rate stated the result is the kind's shape and counts of [`AttachShape::granted`], so such
 //!   a plan holds what it held before the rule. The layout's entries, slots and delta blocks follow the three
@@ -294,33 +294,43 @@ const _: () = assert!(ROLL_PASS_ENTRIES == 4_100_000);
 /// microseconds. `ROLL_LEAST_US` is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
 pub(super) const ROLL_LEAST_US: u64 = 50_000_000;
 
-/// The work of one storage poll of an owner with no stated rate: a submit and a terminal for each of its 8
-/// GETs. [`Plan::tick`] gives a plan's own.
+/// The work of one storage poll of an owner whose shape is its kind's of today: 8 submits and 8 terminals.
+/// [`Plan::tick`] gives a plan's own.
 pub const TICK: TickConfig = TickConfig {
     submit_burst: 8,
     terminal_burst: 8,
     validate_bytes: 1 << 20,
 };
 
-/// The work of one storage poll under `shaped`: a submit and a terminal for each GET the shape holds, so one
-/// poll takes the terminals of every read that stands at the device, and no fewer than [`TICK`] holds. A GET
-/// holds a read command, so the bursts stand under the table's depth, as the attach asks.
-fn tick_of(shaped: &Shaped) -> TickConfig {
+/// The work of one storage poll under `shaped`, where `today` is the attach shape its kind holds with no stated
+/// rate. A plan that keeps that shape polls as it did ([`TICK`]). A plan of another shape submits and takes as
+/// many commands a poll as its table holds (POLL-TAKES-THE-TABLE).
+///
+/// A Report's terminal is applied by the poll that takes it, behind the terminals of the commands the device
+/// ended ahead of it. The table's bound gives the device half the Report deadline to end those commands, and a
+/// poll that takes the table's depth takes all of their terminals at once, so the Report is applied by the
+/// first poll behind its completion. A poll of 8 terminals would apply a Report behind a full table of 192 in
+/// its twenty-fourth poll.
+fn tick_of(shaped: &Shaped, today: AttachShape) -> TickConfig {
+    if shaped.shape == today {
+        return TICK;
+    }
+    let depth = u32::from(shaped.shape.table_depth);
     TickConfig {
-        submit_burst: shaped.gets.max(TICK.submit_burst),
-        terminal_burst: shaped.gets.max(TICK.terminal_burst),
+        submit_burst: depth,
+        terminal_burst: depth,
         ..TICK
     }
 }
 
-/// `tick` with its two bursts held to those of `shaped` (LOWERED-FROM-THE-PLAN): the serving start calls it with
-/// the lower shape of a driver that keeps fewer commands than the plan asked, whose table the plan's bursts
-/// would pass.
+/// `tick` with its two bursts held to the table depth of `shaped` (LOWERED-FROM-THE-PLAN): the serving start
+/// calls it with the lower shape of a driver that keeps fewer commands than the plan asked, whose table the
+/// plan's bursts would pass.
 pub(super) fn lowered_tick(tick: TickConfig, shaped: &Shaped) -> TickConfig {
-    let lower = tick_of(shaped);
+    let depth = u32::from(shaped.shape.table_depth);
     TickConfig {
-        submit_burst: tick.submit_burst.min(lower.submit_burst),
-        terminal_burst: tick.terminal_burst.min(lower.terminal_burst),
+        submit_burst: tick.submit_burst.min(depth),
+        terminal_burst: tick.terminal_burst.min(depth),
         ..tick
     }
 }
@@ -804,6 +814,8 @@ pub struct Plan {
     shaped: Shaped,
     /// The host's grant the rule was handed, which the serving gate is handed again.
     grant: HostGrant,
+    /// The work of one storage poll under `shaped`.
+    tick: TickConfig,
     reach: Reach,
     queue_pairs: u32,
     layout: Layout,
@@ -1028,6 +1040,7 @@ impl Plan {
         let planned = Self {
             shaped,
             grant,
+            tick: tick_of(&shaped, AttachShape::expected(kind, CHUNK)),
             reach,
             queue_pairs,
             layout,
@@ -1136,10 +1149,10 @@ impl Plan {
         self.shaped
     }
 
-    /// The work of one storage poll of this plan's owner: a submit and a terminal for each of its GETs, [`TICK`]
-    /// for a plan with no stated rate.
+    /// The work of one storage poll of this plan's owner: as many submits and terminals as its table holds, and
+    /// [`TICK`] for a plan that keeps its kind's shape of today.
     pub fn tick(&self) -> TickConfig {
-        tick_of(&self.shaped)
+        self.tick
     }
 
     pub fn budgets(&self) -> u64 {
