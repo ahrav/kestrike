@@ -4,7 +4,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -19,6 +18,9 @@ mod file_size_limit;
 
 #[path = "support/written.rs"]
 mod written;
+
+#[path = "../src/storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs"]
+mod child_writer;
 
 use file_size_limit::capped;
 use kestrike::failover::records::{
@@ -595,6 +597,17 @@ fn the_stored_volume_fixtures_and_empty_records_print_their_whole_output() {
     );
     let stored = include_bytes!("../src/failover/fixtures/volume-v3.rec");
     assert_prints("volume#vol-0b", stored, &v3);
+    let v5 = v3
+        .replacen("format: 3", "format: 5", 1)
+        .replacen("shard: none", "shard: 7", 1)
+        .replacen(
+            "attach 3\n",
+            "attach 3 limits slots 64 payload_units 4096 reserve_units 1 chunk_len 65536 encoding sealed \
+             largest_units 17 admitted true\n",
+            1,
+        );
+    let stored = include_bytes!("../src/failover/fixtures/volume-v5.rec");
+    assert_prints("volume#vol-0b", stored, &v5);
     let empty = CoveragePage {
         fence: 0,
         saturated: false,
@@ -654,7 +667,7 @@ fn the_decoder_takes_the_written_versions_that_lie_inside_the_read_range_version
         written,
         [
             (Family::ShardRecord, vec![2, 3, 4, 5, 6, 7]),
-            (Family::VolumeRecord, vec![2, 3, 4]),
+            (Family::VolumeRecord, vec![2, 3, 4, 5]),
             (Family::CoveragePage, vec![1]),
             (Family::Census, vec![1]),
             (Family::Receipt, vec![1, 3]),
@@ -971,14 +984,9 @@ const STAND_IN: &str = "#!/bin/bash\nprintf 'arg %s\\n' \"$@\" >&2\n\
      [ \"$AWS_IGNORE_CONFIGURED_ENDPOINT_URLS\" = true ] || exit 99\n\
      [ \"$LC_ALL\" = C ] || exit 96\neval \"$REPLY_TEXT\"\n";
 
+/// The writer child alone holds `bin/<name>` open for writing and exits before `stand_in` returns.
 fn stand_in(dir: &Path, name: &str, script: &str) {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o700)
-        .open(dir.join("bin").join(name))
-        .unwrap();
-    file.write_all(script.as_bytes()).unwrap();
+    child_writer::written_by_a_child(&dir.join("bin").join(name), script, Command::output);
 }
 
 fn example_dir(name: &str) -> Scratch {

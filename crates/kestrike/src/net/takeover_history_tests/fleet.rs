@@ -141,6 +141,7 @@ pub(crate) mod draws;
 pub(crate) mod ended;
 pub(crate) mod faults;
 pub(crate) mod handoff;
+pub(crate) mod handoff_deadline;
 pub(crate) mod handoff_faults;
 pub(crate) mod held_attach;
 pub(crate) mod hosts;
@@ -174,6 +175,8 @@ mod ended_tests;
 mod exit_end_loss_tests;
 #[cfg(test)]
 mod fallback_tests;
+#[cfg(test)]
+mod handoff_deadline_tests;
 #[cfg(test)]
 mod handoff_tests;
 #[cfg(test)]
@@ -1402,6 +1405,9 @@ impl Config {
         }
     }
 
+    /// Each host receives [`LIMITED_SHARE_BYTES`] per share interval.
+    /// H3 takes over s0 and s1 and boots s3, so each of its three owners receives a third of that share.
+    /// Storage's attach refuses a part below an owner's largest recovery bulk charge plus the reserve (`AttachError::RecoveryLimits`).
     pub(crate) fn limited(root: u64) -> Self {
         let mut config = Self::host_loss(root);
         config.shape.share_bytes = LIMITED_SHARE_BYTES;
@@ -1923,7 +1929,12 @@ pub(crate) struct Evidence {
     /// the stranded scan, `Fleet::volume_record` or `Fleet::volume_read` are not logged.
     pub(crate) pair_reads: Vec<oracles::PairRead>,
     pub(crate) activations: Vec<Activation>,
-    pub(crate) looks: Vec<(crate::net::ownership::Shard, Tenure, u64)>,
+    pub(crate) looks: Vec<(
+        crate::net::ownership::Shard,
+        Tenure,
+        crate::failover::records::VolumeId,
+        u64,
+    )>,
     pub(crate) volumes: Volumes,
     /// Each committed census version's entry count, zone by zone, and the entries the zones' censuses list when the
     /// run ends.
@@ -2556,6 +2567,7 @@ fn refuse_armed_cases(entry: &str) {
     ended::refuse_armed(entry);
     owners::refuse_armed(entry);
     handoff_faults::refuse_armed(entry);
+    handoff_deadline::refuse_armed(entry);
     let seeded = volumes::SEEDED.get();
     assert!(
         seeded.is_none(),
@@ -2987,7 +2999,7 @@ struct Cell {
     recoveries: Vec<Recovered>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
-    looks: Vec<(Tenure, u64)>,
+    looks: Vec<(Tenure, crate::failover::records::VolumeId, u64)>,
     /// Each tenure that attached, a load that did not open included.
     charges: Vec<Charge>,
     blockers: Vec<String>,
@@ -3228,11 +3240,11 @@ impl Cell {
         if let Some((member, record)) = &third {
             successors.push((topology.members[*member].host, record.pair()));
         }
-        let mut volume = VolumeRecord {
+        let mut volume = crate::storage::warm_sim::stating(VolumeRecord {
             layout: layout(),
             shard: Some(placement.shard),
             ..lineage_on(placement.volume, (owner, own.pair()), &successors)
-        };
+        });
         // Each seeded attach binds its host's instance, as `Reconciler::record_standby` writes an entry
         // (BIND-AT-ATTACH).
         for event in &mut volume.events {
@@ -3566,7 +3578,7 @@ impl Cell {
         let stored = store.current(&Key::Volume(active));
         let version = stored.map_or(0, |item| item.version.get());
         drop(store);
-        self.looks.push((tenure, version));
+        self.looks.push((tenure, active, version));
     }
 
     /// The shard's current record, read with no store request.
@@ -5300,6 +5312,7 @@ impl<'c> Fleet<'c> {
         }
         self.background_acks(live);
         self.background(live);
+        self.hand_again();
         if !self.hosts.is_empty() {
             self.crash_handed(live);
             self.end_transferred(live);
@@ -6081,6 +6094,9 @@ impl<'c> Fleet<'c> {
             crate::storage::LoadCause::Saved => crate::oracle::LoadCause::Saved,
             crate::storage::LoadCause::Limit => crate::oracle::LoadCause::Limit,
             crate::storage::LoadCause::Clock => crate::oracle::LoadCause::Clock,
+            crate::storage::LoadCause::Later => {
+                panic!("a drop committed behind a slot of a later version")
+            }
         };
         cell.world.record_drop(tenure, checkpoint, cause);
         cell.dropped = true;
@@ -6325,7 +6341,7 @@ impl<'c> Fleet<'c> {
             || self.config.planted(Plant::ListingWithheld);
         let plane =
             (!unlisted).then(|| crate::host::lane::Plane(Box::new(self.listings.plane(holder))));
-        let duties = crate::host::Duties::new(
+        let mut duties = crate::host::Duties::new(
             (
                 &crate::host::HostGate::qualified(),
                 crate::failover::reconcile::StandbyGate::qualified(),
@@ -6336,6 +6352,7 @@ impl<'c> Fleet<'c> {
             bounds,
             periods,
         );
+        duties.margin_only = true;
         if self.plain.contains(&at) {
             return duties;
         }
@@ -6704,7 +6721,8 @@ impl<'c> Fleet<'c> {
         let looks: Vec<_> = (self.cells.iter())
             .flat_map(|cell| {
                 let shard = cell.placement.shard;
-                (cell.looks.iter()).map(move |&(tenure, version)| (shard, tenure, version))
+                let looks = cell.looks.iter();
+                looks.map(move |&(tenure, volume, version)| (shard, tenure, volume, version))
             })
             .collect();
         let activations: Vec<_> = (self.activations.iter())

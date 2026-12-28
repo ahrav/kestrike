@@ -9,7 +9,7 @@ use super::part::{
     ALARMS, ATTACHES, BLOCKERS, CLASSES, CLOSED, CREATES, Class, DECISIONS, ENROLLMENTS,
     ExceptionRow, Flags, GENERATION_MAX, HEALTHS, HOLD_ALARMS, HoldAlarm, LSN_END_LIMITS,
     LSN_END_MAX, NEEDS, OUTCOMES, RECEIPTS, RECLAIMS, REFUSED, RESERVATIONS, STANDBYS, STEP_ERRORS,
-    STORE_ALARMS, Standby, VERDICTS, ZonePart,
+    STORE_ALARMS, Standby, VERDICTS, ZonePart, verdict_at,
 };
 use super::{MAX_ROWS, MAX_ZONES, ROW_LEN, ReconcilerStatus, SCHEMA};
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
@@ -23,6 +23,7 @@ use crate::failover::report::{
 use crate::failover::rollout::{Reason, State, published};
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::directory::MAX_HOSTS;
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::net::ownership::Shard;
 
 const MAGIC: &[u8; 4] = b"RSTS";
@@ -236,6 +237,8 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
         *bit = byte[0] & (1 << at) != 0;
     }
     f.counts(&mut part.classes)?;
+    let shards: u64 = part.classes.iter().map(|&count| u64::from(count)).sum();
+    field(shards <= MAX_SLOTS as u64)?;
     f.count(&mut part.stale_serving)?;
     f.flagged(&mut part.stale_oldest_us)?;
     f.counts(&mut part.standby)?;
@@ -302,6 +305,8 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     let fresh = u64::from(part.classes[at(CLASSES, Class::Fresh)]);
     let blocked = u64::from(part.classes[at(CLASSES, Class::Blocked)]);
     field(u64::from(part.owners_lost_unfenced) <= fresh + blocked)?;
+    let lost = part.hosts.verdicts[verdict_at(HostEvidence::Lost)];
+    field(part.owners_lost_unfenced == 0 || lost > 0)?;
     f.count(&mut part.owners_lost_unfenced_replaced)?;
     field(part.owners_lost_unfenced_replaced <= part.owners_lost_unfenced)?;
     f.count(&mut part.moved_unserved)?;

@@ -139,12 +139,12 @@ impl Ended {
     ///
     /// `json` returns the crash of [`Ended::output`], and the crash `<tool> <words> printed an
     /// output whose read found no room: <n> more bytes do not fit in memory` where the
-    /// parser's allocator refuses a reservation.
+    /// parser's allocator refuses a reservation, a crash of [`Crash::no_room`].
     pub fn json(self, tool: &str, words: &[OsString]) -> Result<Result<Value, String>, Crash> {
         let printed = self.output(tool, words)?;
         let no_room = |unfit| {
             let reason = format!("printed an output whose read found no room: {unfit}");
-            crash(tool, words, &reason)
+            Crash::no_room(worded(tool, words, &reason))
         };
         match str::from_utf8(&printed) {
             Ok(text) => try_strict_json(text).map_err(no_room),
@@ -352,11 +352,16 @@ impl Starts {
 }
 
 fn crash(tool: &str, words: &[OsString], reason: &str) -> Crash {
+    Crash::new(worded(tool, words, reason))
+}
+
+/// `worded` is the sentence of a start's crash: the tool, its words and the reason.
+fn worded(tool: &str, words: &[OsString], reason: &str) -> Text {
     let mut shown = Text::from(tool);
     for word in words {
         shown = text!(shown, " ", **word);
     }
-    Crash::new(text!(shown, " ", *reason))
+    text!(shown, " ", *reason)
 }
 
 /// The tail of a crash whose supervisor exited at the close of its standard input, so it stopped

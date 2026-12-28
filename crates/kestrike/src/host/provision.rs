@@ -425,7 +425,7 @@ fn placed(
     if check_record_name(name).is_err() {
         return Err(Unplaced::Staging(place));
     }
-    let above = private_canonical_outside_proc(above, user, procs)
+    let above = private_canonical_outside_proc(above, user)
         .map_err(|refused| Unplaced::Above(place, refused))?;
     // The walk takes a file of the user's as its last component. The record writer opens that component as
     // a directory, so a file there holds no file to write.
@@ -721,7 +721,7 @@ impl Provision {
         let user = user().map_err(|_| Unplaced::Host)?;
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
         let canonical =
-            private_canonical_outside_proc(&config.state, user, &procs).map_err(Unplaced::State)?;
+            private_canonical_outside_proc(&config.state, user).map_err(Unplaced::State)?;
         // Both directories are read once, here, and held from here on: while a descriptor stands, the device
         // and inode numbers of its directory are given to no other, so the pair the lock is compared with
         // names the admitted state directory alone, and the pair a reset compares the store's name with
@@ -888,7 +888,8 @@ impl Provision {
         for (path, what, optional) in files {
             let named = crate::bind::opened_path(path, libc::O_PATH, 0);
             let held = named.and_then(|file| {
-                let numbers = file.metadata()?;
+                let opened = crate::bind::Opened::Named(path.as_os_str());
+                let numbers = opened.read("fstat", || file.metadata())?;
                 Ok((file, (numbers.dev(), numbers.ino()), what))
             });
             match held {

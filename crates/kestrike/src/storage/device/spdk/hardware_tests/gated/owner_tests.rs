@@ -333,16 +333,47 @@ pub(super) const SEED: u64 = 0x6761_7465_6400_0001;
 pub(super) const KEYS: u64 = 12;
 pub(super) const LIMIT_S: u64 = 60;
 
-/// The largest advance between two consecutive readings of [`Paced`], in microseconds.
+/// The largest advance between two consecutive readings of a clock under [`Pace`], in microseconds.
 pub(super) const PACE_US: u64 = 10_000;
 
-/// A serving clock over the boot clock. The first reading is the boot clock's. Each later reading adds to
-/// the previous reading the elapsed boot time, capped at [`PACE_US`].
+/// [`Pace::read`] returns `clock` on the first call. Each later call adds the capped advance to the previous
+/// reading, saturating at `u64::MAX`. One thread calls `read`. [`Pace::spent`] returns the saturating sum of the
+/// capped advances and the advance of `clock` since the last `read`, and 0 ahead of the first `read`. A concurrent
+/// call to `spent` can observe `last` and `counted` from different stages of a `read`.
+#[derive(Default)]
+pub(super) struct Pace {
+    begun: AtomicBool,
+    first: AtomicU64,
+    last: AtomicU64,
+    counted: AtomicU64,
+}
+
+impl Pace {
+    pub(super) fn read(&self, clock: u64, cap: u64) -> u64 {
+        if !self.begun.swap(true, Ordering::AcqRel) {
+            self.first.store(clock, Ordering::Release);
+            self.last.store(clock, Ordering::Release);
+        }
+        let was = self.last.swap(clock, Ordering::AcqRel);
+        let counted = self.counted.load(Ordering::Acquire);
+        let counted = counted.saturating_add(clock.saturating_sub(was).min(cap));
+        self.counted.store(counted, Ordering::Release);
+        (self.first.load(Ordering::Acquire)).saturating_add(counted)
+    }
+
+    pub(super) fn spent(&self, clock: u64) -> u64 {
+        if !self.begun.load(Ordering::Acquire) {
+            return 0;
+        }
+        let since = clock.saturating_sub(self.last.load(Ordering::Acquire));
+        (self.counted.load(Ordering::Acquire)).saturating_add(since)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Paced {
     boot: BootClock,
-    /// The boot clock's last reading and the reading given for it.
-    last: Cell<Option<(u64, u64)>>,
+    pace: Pace,
 }
 
 impl Paced {
@@ -351,10 +382,22 @@ impl Paced {
     }
 
     fn paced(&self, boot: u64) -> u64 {
-        let (was, gave) = self.last.get().unwrap_or((boot, boot));
-        let now = gave.saturating_add(boot.saturating_sub(was).min(PACE_US));
-        self.last.set(Some((boot, now)));
-        now
+        self.pace.read(boot, PACE_US)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PacedTicks(Pace);
+
+impl PacedTicks {
+    pub(super) fn read(&self) -> Option<u64> {
+        boot_ticks().map(|boot| self.0.read(boot, PACE_US * 1_000))
+    }
+
+    pub(super) fn spent(&self) -> Duration {
+        boot_ticks().map_or(Duration::MAX, |boot| {
+            Duration::from_nanos(self.0.spent(boot))
+        })
     }
 }
 
@@ -430,11 +473,20 @@ where
         shape: &shape,
     };
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
+    // The watchdog counts at most `PACE_US` microseconds between successive calls to `ticks_ns` during `tenure`,
+    // and the whole span since the last call.
+    let (started, turned) = (Instant::now(), Pace::default());
+    let at_us = || u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    turned.read(0, PACE_US);
+    let turn = run.ticks_ns;
+    let ticks = || {
+        turned.read(at_us(), PACE_US);
+        turn()
+    };
     let tenured = std::thread::scope(|threads| {
         threads.spawn(|| {
-            let started = Instant::now();
             while !done.load(Ordering::Acquire) {
-                if started.elapsed() > WATCHDOG {
+                if Duration::from_micros(turned.spent(at_us())) > WATCHDOG {
                     fired.store(true, Ordering::Release);
                     requested.store(true, Ordering::Release);
                     stop.store(true, Ordering::Release);
@@ -463,7 +515,7 @@ where
                 ceiling_ns: run.ceiling_ns,
                 opened: &opened,
                 intake: run.intake,
-                ticks_ns: run.ticks_ns,
+                ticks_ns: &ticks,
                 serving_clock: run.serving_clock,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
@@ -602,12 +654,36 @@ fn a_paced_reading_adds_the_boot_clock_s_advance_up_to_the_pace() {
     );
 }
 
+#[test]
+fn a_pace_spends_its_capped_advances_and_the_whole_span_since_its_last_reading() {
+    let pace = Pace::default();
+    assert_eq!(pace.spent(900), 0, "ahead of the first reading");
+    assert_eq!(pace.read(1_000, 10), 1_000, "the first reading");
+    assert_eq!(pace.spent(1_250), 250, "the span since the last reading");
+    assert_eq!(pace.read(1_250, 10), 1_010, "a reading caps that span");
+    assert_eq!((pace.spent(1_250), pace.spent(1_254)), (10, 14));
+    assert_eq!(pace.spent(1_200), 10, "a clock below the last reading");
+    assert_eq!(pace.read(1_254, 10), 1_014, "an advance below the cap");
+}
+
 struct Counted(BootClock, Rc<Cell<u32>>);
 
 impl ServingClock for Counted {
     fn now_us(&self) -> Option<u64> {
         self.1.set(self.1.get() + 1);
         self.0.now_us()
+    }
+
+    fn clear_suspend(&mut self) {
+        self.0.clear_suspend();
+    }
+}
+
+struct Leapt(BootClock, Rc<Cell<u64>>);
+
+impl ServingClock for Leapt {
+    fn now_us(&self) -> Option<u64> {
+        self.0.now_us().map(|boot| boot + self.1.get())
     }
 
     fn clear_suspend(&mut self) {
@@ -641,13 +717,15 @@ fn a_tenure_opens_the_serving_clock_of_its_run_once_and_reads_it() {
 
 /// Each turn of the fill blocks the owner's thread for one and a half report deadlines of the device double.
 #[test]
-fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_clock_alone() {
+fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_inside_the_window_and_errs_past_it()
+ {
     use super::super::cell::channel::Replied;
     use super::ops::{Link, Plant};
     use super::ops_tests::{fill, replied, served};
     let floor = super::owner::DEADLINE_FLOOR_US;
     let stall = Duration::from_micros(floor + floor / 2);
-    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>| {
+    let ahead = Rc::new(Cell::new(0_u64));
+    let filled = |serving_clock: &dyn Fn() -> Box<dyn ServingClock>, leap_us: u64| {
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
@@ -655,9 +733,11 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_c
             limits: ReservationLimits::new(8, 2, floor, floor).unwrap(),
             ..Doubled::new()
         };
+        let leaping = Rc::clone(&ahead);
         let link: Link = Box::new(move |(request, ended), _| {
             if request.is_some() && ended.is_none() {
                 std::thread::sleep(stall);
+                leaping.set(leaping.get() + leap_us);
             }
         });
         let run = Run {
@@ -675,10 +755,14 @@ fn a_fill_whose_turns_outlast_the_report_deadline_is_acknowledged_on_the_paced_c
         let seen = seen.borrow().clone();
         (replied(&replies), seen, tenured)
     };
-    let (paced, seen, tenured) = filled(&Paced::open);
+    let (paced, seen, tenured) = filled(&Paced::open, 0);
     assert_eq!(paced, [Replied::Acked], "{seen:?} {tenured:?}");
-    let (boot, seen, tenured) = filled(&boot_clock);
-    assert_eq!(boot, [Replied::Error], "{seen:?} {tenured:?}");
+    let (boot, seen, tenured) = filled(&boot_clock, 0);
+    assert_eq!(boot, [Replied::Acked], "{seen:?} {tenured:?}");
+    let leapt =
+        || -> Box<dyn ServingClock> { Box::new(Leapt(BootClock::default(), Rc::clone(&ahead))) };
+    let (past, seen, tenured) = filled(&leapt, super::owner::WINDOW_US + 1);
+    assert_eq!(past, [Replied::Error], "{seen:?} {tenured:?}");
 }
 
 #[test]
@@ -697,7 +781,9 @@ fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
             .filter(|run| run.contains("200_000"))
             .collect();
         assert_eq!(runs.len(), 1, "{name}: {runs:?}");
-        let paced = runs[0].contains("\n            serving_clock: &Paced::open,\n");
+        let paced = runs[0].contains(
+            "\n            serving_clock: &Paced::open,\n            ticks_ns: &|| turns.read(),\n",
+        );
         assert!(paced, "{name}: {}", runs[0]);
     }
 }
@@ -1925,6 +2011,8 @@ fn device<'a, 'l>(
         cycle: 1,
         bytes: shape().bytes,
         depth: 8,
+        tick: shape().tick(),
+        bounded: shape().bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -2005,6 +2093,11 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
     assert!(
         refused.is_err_and(|why| why.starts_with("mappings ")),
         "no mappings behind the lock"
+    );
+    let single = direct().single(&rig, &local);
+    assert!(
+        single.is_err_and(|why| why.starts_with("mappings ")),
+        "the single-reach read of mappings that do not read is an error, where `Ok(None)` names a shared volume"
     );
 }
 
@@ -5097,6 +5190,11 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
         (wider(config.caps.slots), wider(config.serve.slots)),
         (40, 40),
     );
+    within(
+        "a reply for each of the peer's 32 PUTs, a PARKED answer for 2 parked GETs and 2 answers for 6 reading GETs within the reply ring",
+        (32 + 2 + 2, wider(config.serve.replies)),
+        (36, 40),
+    );
     let response = arena.config().pool(PoolKind::ReadResponse).count;
     within(
         "the slots past the PUT cap within the read operations",
@@ -5922,6 +6020,135 @@ fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_
         start.get("first_publish"),
         Some(&serde_json::Value::Null),
         "{start}"
+    );
+}
+
+/// What a tenure's end takes for its committed first Publish, by the pointer the store names there. The tenure
+/// is stopped at its first serving turn, behind its accepted open and ahead of any Publish of its own, and the
+/// hook at the lane's end, which runs ahead of the end's read of the shard record, writes a pointer into that
+/// record through the file store. A pointer of the tenure's session that names no unit is one no Publish
+/// submits, so the start's record states no first Publish; under the session's comparison alone the record
+/// states one, with the turn of the end's reading. A pointer of another session is another tenure's. A pointer
+/// of the tenure's session with one unit reads as a Publish of the tenure leaves it, so the first pointer is
+/// refused for its units and for no session the case states wrongly. Each start's record must hold the member
+/// `first_publish`: a record without it fails the case and does not read as one that states none. The
+/// values are compared whole, the third with the turn its own record states, which must be a number.
+///
+/// A fourth tenure is not stopped at its first turn and runs to its first Publish. A serving turn sees that
+/// Publish and hands the open to the writer, whose first update of the start record the case refuses once; the
+/// tenure ends on that, and the hook then lays the pointer of the tenure's session with no unit over the record
+/// that names the Publish. The end's read answers that no first Publish stands there, and the start's record
+/// still states the one the turn saw, as the object the refused update held, with that turn: the end writes the
+/// record again from the turn's observation. An end that takes its read alone for the answer leaves the member
+/// null for a Publish the tenure saw committed.
+#[test]
+fn a_pointer_of_the_tenure_s_session_that_names_no_unit_is_no_committed_first_publish() {
+    use crate::failover::records::{NamedCheckpoint, Record};
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut stated, mut refusals) = (Vec::new(), Vec::new());
+    let rows = [
+        (true, 0, false),
+        (false, 1, false),
+        (true, 1, false),
+        (true, 0, true),
+    ];
+    for (own, units, seen) in rows {
+        let what = format!(
+            "a pointer of the tenure's session {own} with {units} units, behind a Publish a turn saw {seen}"
+        );
+        let setup = Rc::new(owner_setup());
+        let (mut rig, _) = rig(&arena);
+        let stop = Rc::new(AtomicBool::new(false));
+        let raised = Rc::clone(&stop);
+        if !seen {
+            super::owner::DOMAIN.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |_| raised.store(true, Ordering::Release)));
+            });
+        }
+        let named_ahead = Rc::new(Cell::new(None));
+        let (held, ahead) = (Rc::clone(&setup), Rc::clone(&named_ahead));
+        super::owner::LANE_ENDS.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let read = shard_read(&held);
+                let record = *read.value();
+                ahead.set(Some(record.checkpoint));
+                let attempts = record.attempts + u32::from(!own);
+                let named = NamedCheckpoint {
+                    slot: 0,
+                    session: crate::net::ownership::session_of(
+                        record.generation.get() as u32,
+                        attempts * 2,
+                    ),
+                    capture: record.checkpoint.map_or(1, |named| named.capture + 1),
+                    units,
+                };
+                let written = ShardRecord {
+                    checkpoint: Some(named),
+                    ..record
+                };
+                let key = Key::Shard(record.shard);
+                crate::soak::planted(&held.lock, key, read.version(), written.encode());
+            }));
+        });
+        // The writer's first update of the start record that names a Publish is refused where a turn saw one,
+        // and what it stated is kept.
+        let refused = std::sync::Mutex::new(None);
+        let publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+            let mut refused = refused.lock().unwrap();
+            if seen && refused.is_none() && names_a_publish(name, bytes) {
+                let start: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+                *refused = Some(start["first_publish"].clone());
+                return Err(io::Error::other("the writer's first update"));
+            }
+            put(dir, name, bytes, form)
+        };
+        let run = Run {
+            stop: Some(&stop),
+            publish: &publish,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        super::owner::DOMAIN.with(|hook| drop(hook.borrow_mut().take()));
+        super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
+        let published = (named_ahead.get())
+            .map(|named| named.is_some_and(|named: NamedCheckpoint| named.units != 0));
+        assert_eq!(
+            published,
+            Some(seen),
+            "premise: the lane ended once, over a record that named a Publish where a turn saw one and no \
+             checkpoint else: {tenured:?}"
+        );
+        assert_eq!(
+            shard_record(&setup).checkpoint.map(|named| named.units),
+            Some(units),
+            "premise: the store names the written pointer: {what}"
+        );
+        assert_eq!(tenured.open, Opened::Refused, "{what}: {tenured:?}");
+        let start = record(&setup, "cell-gated.1");
+        let Some(first) = start.get("first_publish") else {
+            panic!("{what}: the record lacks the member: {start}");
+        };
+        stated.push(first.clone());
+        refusals.push(refused.into_inner().unwrap());
+    }
+    let turn = stated[2]["turn_us"].clone();
+    assert!(turn.is_u64(), "the turn of the end's reading: {stated:?}");
+    let object = serde_json::json!({"cause": "cold-open", "turn_us": turn});
+    let seen = refusals.pop().flatten();
+    let seen = seen.expect("premise: the writer's first update of the fourth start was refused");
+    assert!(
+        seen["turn_us"].is_u64(),
+        "the turn that saw the Publish: {seen}"
+    );
+    assert_eq!(
+        stated,
+        [
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            object,
+            seen
+        ],
+        "the first publish each start's record states, by the pointer written"
     );
 }
 
@@ -7501,7 +7728,7 @@ impl<'a> CellRig<'a> for Replanned<'a> {
         self.sim.driver()
     }
 
-    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
+    fn device_dir(&self) -> Result<super::super::cell::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 

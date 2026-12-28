@@ -3,14 +3,15 @@ use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 
 use crate::failover::attachments::Unlisted;
-use crate::failover::reconcile::Reconciler;
+use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::Host;
-use crate::failover::records::{Namespace, VolumeId};
+use crate::failover::records::{Layout, Namespace, VolumeId};
 use crate::failover::sim::layout;
 use crate::failover::standbys::Zone as ZoneId;
 use crate::failover::zone_loop::ZoneLoop;
+use crate::failover::zone_loop::actuate::Discard;
 use crate::failover::zone_loop::evidence::Instance;
-use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeCondition, VolumeStatus};
 use crate::failover::zone_loop::observe::{Observation, Source};
 use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
@@ -38,6 +39,8 @@ struct Script {
     every: Option<(Admits, Fault)>,
     sends: Vec<Key>,
     took_us: u64,
+    timed: BTreeMap<Key, u64>,
+    lost_us: Option<u64>,
     spent_us: u64,
     later: Option<(Key, usize, Fault)>,
 }
@@ -62,12 +65,15 @@ impl Store for Scripted {
                 .take_if(|later| due(later))
                 .map(|(.., fault)| fault);
             script.sends.push(*key);
-            script.spent_us += script.took_us;
             let next = script.next.get_mut(key).and_then(VecDeque::pop_front);
             let every = (script.every.as_ref()).filter(|(admits, _)| admits(key));
-            later
+            let fault = later
                 .or(next)
-                .or_else(|| every.map(|(_, fault)| fault.clone()))
+                .or_else(|| every.map(|(_, fault)| fault.clone()));
+            let took_us = script.timed.get(key).copied().unwrap_or(script.took_us);
+            let lost_us = script.lost_us.filter(|_| fault.is_some());
+            script.spent_us += lost_us.unwrap_or(took_us);
+            fault
         };
         match fault {
             Some(fault) => Dynamo(Faulting(fault)).read_cause(key),
@@ -225,11 +231,11 @@ fn a_tick_makes_sixteen_second_sends_where_the_store_loses_every_read() {
     assert_eq!(unavailable(&zone), 36);
     let repeated = observed(&mut zone, &mut fixture, START + 5 * S - 1);
     assert!(unread(&repeated));
-    assert_eq!(sends(&script), lost_tick(1..=SHARDS, 0));
+    assert_eq!(sends(&script), lost_tick((2..=SHARDS).chain([1]), 0));
     assert_eq!(zone.resent(), 16);
     let rotated = observed(&mut zone, &mut fixture, START + 10 * S);
     assert!(unread(&rotated));
-    assert_eq!(sends(&script), lost_tick((2..=SHARDS).chain([1]), 16));
+    assert_eq!(sends(&script), lost_tick((3..=SHARDS).chain([1, 2]), 16));
     script.borrow_mut().every = Some((each, Fault::Transport));
     let observation = observed(&mut zone, &mut fixture, START + 20 * S);
     assert_eq!(observation.unobserved(), Some(UNAVAILABLE));
@@ -429,6 +435,289 @@ fn the_second_sends_of_a_tick_end_once_their_shards_reads_have_taken_half_a_tick
     );
 }
 
+#[test]
+fn a_survey_sends_a_read_lost_in_its_last_second_again_and_is_discarded_once_past_its_tick() {
+    const SHARDS: u32 = 2;
+    let gate = StandbyGate::qualified();
+    let surveyed = |faults: &[Fault]| {
+        let mut fixture = Fixture::new(2, SHARDS);
+        let (mut zone, script) = scripted(&fixture, SHARDS);
+        script.borrow_mut().lost_us = Some(S);
+        let census = Key::Standbys(ZONE);
+        script.borrow_mut().timed.insert(census, 17 * S / 2);
+        lose(&script, shard_record(1), faults);
+        let directory = Ok(fixture.directory());
+        let mut sources = Clocked {
+            world: &mut fixture.world,
+            script: Rc::clone(&script),
+        };
+        let survey = zone.survey(directory, &mut sources, START);
+        let spent_us = script.borrow().spent_us;
+        let admitted = zone.actuate(&gate, &survey, START + spent_us, &mut fixture.world);
+        let unread = failed(survey.observation(), 0);
+        (zone.resent(), spent_us, unread, admitted.map(|_| ()))
+    };
+    assert_eq!(
+        surveyed(&[Fault::Transport]),
+        (1, 19 * S / 2, None, Ok(())),
+        "the census answers in 8.5 s, the first send of shard 1's record is lost at 9.5 s of a tick of 10 s and its \
+         second send answers at once: the survey reads the shard and acts inside its tick"
+    );
+    assert_eq!(
+        surveyed(&[Fault::Transport, Fault::Transport]),
+        (1, 21 * S / 2, Some(UNAVAILABLE), Err(Discard::Overrun)),
+        "the second send runs to its deadline of 1 s as well: the survey ends at 10.5 s, past its tick, and its \
+         acts are discarded"
+    );
+}
+
+const IMPAIRED: VolumeCondition = VolumeCondition {
+    state: ListedVolumeState::InUse,
+    status: VolumeStatus::Impaired,
+};
+const AVAILABLE: VolumeCondition = VolumeCondition {
+    state: ListedVolumeState::Available,
+    status: VolumeStatus::Ok,
+};
+const EIGHT: [&str; 8] = [
+    "vol-01", "vol-02", "vol-03", "vol-04", "vol-05", "vol-06", "vol-07", "vol-08",
+];
+
+fn list(
+    fixture: &mut Fixture,
+    names: &[&str],
+    condition: VolumeCondition,
+    layout: Option<Layout>,
+) -> Vec<Key> {
+    let mut listed = |name: &&str| {
+        let volume = VolumeId::new(name).unwrap();
+        fixture.world.volumes.push(ListedVolume {
+            volume,
+            condition,
+            attachments: Vec::new(),
+            units: UNITS,
+            layout,
+        });
+        Key::Volume(volume)
+    };
+    names.iter().map(&mut listed).collect()
+}
+
+/// The script assigns each key two transport faults and a duration of 1 s per send.
+fn lose_slowly(script: &Rc<RefCell<Script>>, keys: &[Key]) {
+    for key in keys {
+        lose(script, *key, &[Fault::Transport, Fault::Transport]);
+        script.borrow_mut().timed.insert(*key, S);
+    }
+}
+
+/// The expected sequence starts with the two-shard tick reads. Each of the first `resent` keys in `lost` appears
+/// twice consecutively.
+fn slow_tick(lost: &[Key], resent: usize) -> Vec<Key> {
+    let mut expected = tick_reads();
+    for (at, key) in lost.iter().enumerate() {
+        let copies = if at < resent { 2 } else { 1 };
+        expected.extend(std::iter::repeat_n(*key, copies));
+    }
+    expected
+}
+
+#[test]
+fn the_second_sends_of_the_lookups_of_unnamed_volumes_end_once_they_have_taken_half_a_tick() {
+    for erring in [false, true] {
+        let mut fixture = Fixture::new(2, 2);
+        let lookups = list(&mut fixture, &EIGHT, IMPAIRED, None);
+        if erring {
+            let active = volume(1);
+            let rows = fixture.world.volumes.iter_mut();
+            let row = rows.filter(|row| row.volume == active).last().unwrap();
+            row.condition = error();
+        }
+        let (mut zone, script) = scripted(&fixture, 2);
+        lose_slowly(&script, &lookups);
+        let directory = Ok(fixture.directory());
+        let mut sources = Clocked {
+            world: &mut fixture.world,
+            script: Rc::clone(&script),
+        };
+        let observation = zone.observe(directory, &mut sources, START);
+        assert_eq!(
+            sends(&script),
+            slow_tick(&lookups, 3),
+            "erring {erring}: each of the first three lookups takes 2 s with its second send, and the third \
+             brings their sum to 6 s of a tick of 10 s; a loop that tests the sum between its passes alone sends \
+             all eight twice"
+        );
+        assert_eq!(zone.resent(), 3, "erring {erring}");
+        assert_eq!(
+            script.borrow().spent_us,
+            11 * S,
+            "erring {erring}: eight first sends and three second sends, 1 s each"
+        );
+        assert!(!observation.complete.store, "erring {erring}");
+    }
+}
+
+#[test]
+fn the_second_sends_of_the_restart_pass_end_once_they_have_taken_half_a_tick() {
+    let mut fixture = Fixture::new(2, 2);
+    let due = list(&mut fixture, &EIGHT, AVAILABLE, Some(layout()));
+    let (mut zone, script) = scripted(&fixture, 2);
+    lose_slowly(&script, &due);
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(&script),
+    };
+    let survey = zone.survey(directory, &mut sources, START);
+    assert!(survey.observation().complete.store);
+    assert_eq!(
+        sends(&script),
+        slow_tick(&due, 3),
+        "each of the pass's first three reads takes 2 s with its second send, and the third brings their sum to \
+         6 s of a tick of 10 s; a loop that tests the sum ahead of the pass alone sends all eight twice"
+    );
+    assert_eq!(zone.resent(), 3);
+    assert_eq!(
+        script.borrow().spent_us,
+        11 * S,
+        "eight first sends and three second sends, 1 s each"
+    );
+}
+
+#[test]
+fn the_second_sends_of_the_disk_sweep_end_once_they_have_taken_half_a_tick() {
+    use crate::failover::records::Reach;
+    use crate::failover::zone_loop::directory::DiskEntry;
+    let swept = |faults: &[Fault], lost_us: Option<u64>, surveys: u64| {
+        let mut fixture = Fixture::new(2, 2);
+        let volumes = EIGHT.map(|name| VolumeId::new(name).unwrap());
+        let mut listed = super::directory::listing(fixture.hosts, fixture.shards);
+        listed.disks = volumes
+            .map(|volume| DiskEntry {
+                host: crate::failover::sim::host(1),
+                volume,
+                reach: Reach::Instance,
+                units: UNITS,
+            })
+            .to_vec();
+        fixture.listing = Some(listed);
+        let disks = volumes.map(Key::Volume);
+        let (mut zone, script) = scripted(&fixture, 2);
+        for disk in disks {
+            lose(&script, disk, faults);
+            script.borrow_mut().timed.insert(disk, S);
+        }
+        script.borrow_mut().lost_us = lost_us;
+        let mut seen = Vec::new();
+        for tick in 0..surveys {
+            let directory = Ok(fixture.directory());
+            let mut sources = Clocked {
+                world: &mut fixture.world,
+                script: Rc::clone(&script),
+            };
+            let survey = zone.survey(directory, &mut sources, START + tick * 10 * S);
+            assert!(survey.observation().complete.store, "survey {tick}");
+            let sent = sends(&script).into_iter();
+            let sent: Vec<Key> = sent.filter(|key| disks.contains(key)).collect();
+            seen.push((sent, zone.resent()));
+        }
+        (seen, disks, script.borrow().spent_us)
+    };
+    let (seen, disks, spent_us) = swept(&[Fault::Transport, Fault::Transport], None, 3);
+    let stopped: Vec<_> = disks[..3].iter().map(|disk| (vec![*disk; 2], 1)).collect();
+    assert_eq!(
+        seen, stopped,
+        "each disk's read is lost at both sends: a sweep ends at its first failed read, behind one second send, \
+         and the next survey's sweep goes on at the disk behind it"
+    );
+    assert_eq!(spent_us, 6 * S, "three surveys of two sends, 1 s each");
+    let (seen, disks, spent_us) = swept(&[Fault::Transport], Some(0), 2);
+    let [a, b, c, d, e, f, g, h] = disks;
+    assert_eq!(
+        seen,
+        [
+            (vec![a, a, b, b, c, c, d, d, e, e, f], 5),
+            (vec![g, g, h, h, f], 2)
+        ],
+        "each disk's first send is lost at once and its second answers in 1 s: the fifth second send brings \
+         their sum to 5 s of a tick of 10 s, the sixth disk is sent once and the sweep ends there; the next \
+         survey's sweep reads the two disks behind it and then that disk; a sweep with no bound sends all \
+         eight twice in the first survey"
+    );
+    assert_eq!(spent_us, 8 * S, "eight sends that answered, 1 s each");
+}
+
+#[test]
+fn a_first_send_lost_at_its_deadline_leaves_the_sum_where_its_second_send_answers() {
+    const SHARDS: u32 = 6;
+    let mut fixture = Fixture::new(2, SHARDS);
+    let (mut zone, script) = scripted(&fixture, SHARDS);
+    script.borrow_mut().lost_us = Some(S);
+    for shard in 1..=SHARDS {
+        lose(&script, shard_record(shard), &[Fault::Transport]);
+    }
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(&script),
+    };
+    let observation = zone.observe(directory, &mut sources, START);
+    assert_eq!(
+        zone.resent(),
+        6,
+        "each first send runs to its deadline of 1 s and each second send answers at once, so the sum stays at \
+         0 s; a loop that adds the first send's second finds half of a tick of 10 s behind five such reads and \
+         sends the sixth once"
+    );
+    assert!((0..SHARDS as usize).all(|at| failed(&observation, at).is_none()));
+    assert!(observation.complete.store);
+    assert_eq!(
+        script.borrow().spent_us,
+        6 * S,
+        "six lost first sends of 1 s each, and every other send at once"
+    );
+}
+
+/// Only time spent on second sends counts toward the restart pass's half-tick limit.
+#[test]
+fn a_second_send_is_charged_its_own_time_and_none_of_the_reads_beside_it() {
+    let mut fixture = Fixture::new(2, 2);
+    let lookups = list(&mut fixture, &EIGHT[..7], IMPAIRED, None);
+    let due = list(&mut fixture, &["vol-0e"], AVAILABLE, Some(layout()));
+    let (mut zone, script) = scripted(&fixture, 2);
+    lose(&script, lookups[0], &[Fault::Transport]);
+    for key in &lookups[1..] {
+        script.borrow_mut().timed.insert(*key, 9 * S / 10);
+    }
+    lose(&script, due[0], &[Fault::Transport]);
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(&script),
+    };
+    let survey = zone.survey(directory, &mut sources, START);
+    assert!(survey.observation().complete.store);
+    let mut expected = tick_reads();
+    expected.push(lookups[0]);
+    expected.extend(&lookups);
+    expected.extend([due[0], due[0]]);
+    assert_eq!(
+        sends(&script),
+        expected,
+        "the first lookup's second send answers at once, so the restart read finds 0 s of second sends and \
+         takes its own; a loop that charges the second sends with the 5.4 s of the six lookups answered beside \
+         the first finds half of a tick of 10 s spent and sends the restart read once"
+    );
+    assert_eq!(zone.resent(), 2);
+    assert_eq!(unavailable(&zone), 2);
+    assert_eq!(
+        script.borrow().spent_us,
+        54 * S / 10,
+        "six answered lookups of 0.9 s each, and every other send at once"
+    );
+}
+
 fn open_receipt(fixture: &Fixture, shard: u32) {
     use crate::failover::loss::{Cause, Decision, Health, Phase, Receipt, decide};
     use crate::failover::records::ShardRecord;
@@ -508,4 +797,66 @@ fn the_restart_pass_s_receipt_read_lost_once_answers_at_its_second_send() {
     assert_eq!(sends(&script), expected);
     assert_eq!(zone.resent(), 1);
     assert_eq!(unavailable(&zone), 1);
+}
+
+#[test]
+fn the_sum_of_the_second_sends_passes_half_a_tick_by_the_send_its_test_last_admitted() {
+    const SHARDS: u32 = 7;
+    let mut fixture = Fixture::new(2, SHARDS);
+    let (mut zone, script) = scripted(&fixture, SHARDS);
+    script.borrow_mut().lost_us = Some(0);
+    for shard in 1..=SHARDS {
+        lose(&script, shard_record(shard), &[Fault::Transport]);
+        let answered = 9 * S / 10;
+        script
+            .borrow_mut()
+            .timed
+            .insert(shard_record(shard), answered);
+    }
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(&script),
+    };
+    let observation = zone.observe(directory, &mut sources, START);
+    assert_eq!(
+        zone.resent(),
+        6,
+        "the sixth second send starts at a sum of 4.5 s, below half of a tick of 10 s, and brings it to 5.4 s; \
+         the seventh lost read finds the sum past that half"
+    );
+    assert!((0..6).all(|at| failed(&observation, at).is_none()));
+    assert_eq!(failed(&observation, 6), Some(UNAVAILABLE));
+    assert_eq!(script.borrow().spent_us, 54 * S / 10);
+}
+
+#[test]
+fn a_tick_that_its_first_sends_carry_past_its_period_sends_each_lost_read_again() {
+    const SHARDS: u32 = 12;
+    let mut fixture = Fixture::new(2, SHARDS);
+    let (mut zone, script) = scripted(&fixture, SHARDS);
+    script.borrow_mut().lost_us = Some(S);
+    for shard in 1..=SHARDS {
+        lose(&script, shard_record(shard), &[Fault::Transport]);
+    }
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(&script),
+    };
+    let observation = zone.observe(directory, &mut sources, START);
+    assert_eq!(
+        script.borrow().spent_us,
+        12 * S,
+        "twelve first sends run to their deadline of 1 s and each second send answers at once: the tick of 10 s \
+         ends at 12 s with every second send made or with none"
+    );
+    assert_eq!(
+        zone.resent(),
+        12,
+        "twelve lost reads stand below the tick's sixteen second sends and the sum of their second sends is 0 s, \
+         so each is sent again; the ninth first send ends at 9 s of the tick"
+    );
+    assert!((0..SHARDS as usize).all(|at| failed(&observation, at).is_none()));
+    assert!(observation.complete.store);
 }

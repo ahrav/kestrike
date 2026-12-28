@@ -33,6 +33,19 @@ mod local_fs;
 )]
 mod version;
 
+#[path = "../../kestrike/tests/support/format_set_word.rs"]
+#[allow(
+    dead_code,
+    reason = "this crate builds no kestrike-inspect, so the target runs no format-compare"
+)]
+mod format_set_word;
+
+#[path = "../../kestrike/tests/support/format_set_refusal.rs"]
+mod format_set_refusal;
+
+#[path = "../../kestrike/tests/support/file_size_limit.rs"]
+mod file_size_limit;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -194,6 +207,19 @@ fn hard_core_limit() -> libc::rlim_t {
     limit.rlim_max
 }
 
+fn raises_a_zero_core_limit() -> bool {
+    let mut probe = Command::new("/bin/true");
+    core_limit_child(&mut probe, 0, 0);
+    core_limit_child(&mut probe, 1, 1);
+    match probe.status() {
+        Ok(status) => status.success(),
+        Err(refused) => {
+            assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}");
+            false
+        }
+    }
+}
+
 /// Returns the soft and hard core limits from `/proc/<pid>/limits`.
 fn core_limit(pid: u32) -> Option<(String, String)> {
     let limits = fs::read_to_string(format!("/proc/{pid}/limits")).ok()?;
@@ -222,7 +248,22 @@ fn command(name: &str, config: &Path) -> Output {
     binary(&[name.as_ref(), "--config".as_ref(), config.as_os_str()])
 }
 
+/// A `run` writes this line first when its hard core limit stays at zero.
+const CORE_AT_ZERO: &str = "kestrike-reconciler: core limit: the hard limit of 0 bytes stays, since this process may \
+                            not raise it: where the core pattern pipes to a collector, the kernel still hands \
+                            it this process's memory\n";
+
+/// When this process's hard core limit is zero, a child inherits that limit, and the text returned begins
+/// after a leading [`CORE_AT_ZERO`].
 fn stderr(output: &Output) -> String {
+    let text = raw_stderr(output);
+    match text.strip_prefix(CORE_AT_ZERO) {
+        Some(rest) if hard_core_limit() == 0 => rest.to_owned(),
+        _ => text,
+    }
+}
+
+fn raw_stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
@@ -420,7 +461,7 @@ fn shard_record() -> ShardRecord {
 fn configure(scratch: &Scratch) -> PathBuf {
     scratch.config(|config| {
         config["tick_us"] = json!(50_000);
-        config["report_period_us"] = json!(50_000);
+        config["report_period_us"] = json!(3_000_001);
     })
 }
 
@@ -526,6 +567,7 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "verdicts::child",
         "long_ticks::child",
         "unread_shards::child",
+        "listed_disks::child",
     ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
@@ -752,13 +794,16 @@ mod init {
 
     #[test]
     fn an_init_over_a_kept_staged_watermark_exits_4_naming_it_and_both_files_stay() {
+        use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new("init-staged");
         let config = scratch.config(|_| {});
         let first = command("init", &config);
         assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
         let state = scratch.path().join("state");
         let recorded = fs::read(state.join("watermark")).unwrap();
-        fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
+        let staged = state.join("watermark.tmp");
+        fs::write(&staged, b"a cut watermark").unwrap();
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o600)).unwrap();
         let second = command("init", &config);
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
         let named = format!(
@@ -1227,7 +1272,8 @@ mod init {
         kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] \
         [--retire <host>]... [--uncompared]\n       \
         kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
-        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
+        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
+        kestrike-reconciler format-set\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1281,7 +1327,13 @@ mod init {
         use std::os::fd::OwnedFd;
         use std::os::unix::net::UnixStream;
         let hard = hard_core_limit();
-        let bound = hard.min(1).to_string();
+        if hard == 0 {
+            println!(
+                "skipped: the hard core limit of this process is zero, the state of the hard-zero case"
+            );
+            return;
+        }
+        let bound = "1".to_owned();
         let (mut reader, mut writer) = UnixStream::pair().unwrap();
         writer.set_nonblocking(true).unwrap();
         for piece in [&[b'.'; 4096][..], b"."] {
@@ -1315,21 +1367,52 @@ mod init {
         assert!(String::from_utf8_lossy(&printed).ends_with("(in the source repository)\n"));
     }
 
-    /// A hard `RLIMIT_CORE` of zero fixes an unprivileged child's soft limit at zero.
     #[test]
-    fn the_program_runs_its_command_under_a_hard_core_limit_of_zero() {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
-        command.arg("--help");
-        core_limit_child(&mut command, 0, 0);
-        let output = command.output().unwrap();
+    fn a_run_says_that_a_hard_core_limit_of_zero_stays_and_no_other_command_does() {
+        use std::os::unix::process::ExitStatusExt;
+        if raises_a_zero_core_limit() {
+            println!("skipped: a child of this process may raise a hard core limit of zero");
+            return;
+        }
+        let scratch = Scratch::new("core-zero-limit");
+        let config = scratch.config(|config| config["format"] = json!(1));
+        let at_zero = |name: &str| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+            command.args([name.as_ref(), "--config".as_ref(), config.as_os_str()]);
+            core_limit_child(&mut command, 0, 0);
+            command
+        };
+        let control = command("init", &config);
+        let refusal = raw_stderr(&control);
         assert_eq!(
-            (output.status.code(), stderr(&output).as_str()),
-            (Some(0), "")
+            (control.status.code(), refusal.lines().count()),
+            (Some(2), 1)
         );
+        for name in ["init", "run", "verdict"] {
+            let output = at_zero(name).output().unwrap();
+            let line = if name == "run" { CORE_AT_ZERO } else { "" };
+            assert_eq!(
+                (output.status.code(), raw_stderr(&output)),
+                (Some(2), format!("{line}{refusal}")),
+                "{name}"
+            );
+        }
+        let full = "x".repeat(LIMIT as usize);
+        let log = scratch.write("said", &full);
+        let at_limit = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        let mut limited = at_zero("run");
+        limit_child(&mut limited);
+        let limited = limited.stderr(at_limit).output().unwrap();
+        assert_eq!(
+            (limited.status.signal(), limited.status.code()),
+            (None, Some(2)),
+            "the line's write at the file size limit fails as a write"
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), full);
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names each command on a line of its own.
+    /// usage names the seven operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1373,6 +1456,7 @@ mod init {
             &["run", "--config", "--version"],
             &["init", "-V", "--config", "/nonexistent"],
             &["actuate", "--version"],
+            &["format-set", "--version"],
         ] {
             let mut args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
             version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
@@ -1447,7 +1531,7 @@ mod marks {
         let rows: [(&str, &[u8], String); 3] = [
             ("format 2", MARKED, format!("format 2, marks: 4\n{LISTED}")),
             ("format 3", WIDE, format!("format 3, marks: 4\n{LISTED}")),
-            ("no mark", &empty, "format 2, marks: 0\n".to_owned()),
+            ("no mark", &empty, "format 3, marks: 0\n".to_owned()),
         ];
         for (case, bytes, text) in rows {
             assert_eq!(
@@ -1536,6 +1620,63 @@ mod marks {
                     file.display()
                 )
             )
+        );
+    }
+}
+
+/// `format-set` through the binary.
+mod format_set {
+    use super::*;
+
+    /// `kestrike-reconciler format-set` prints the set the program's build declares, under the SHA-256 of its
+    /// own file, and exits 0, and the reader of one set, which the inspector's `format-compare` reads its
+    /// files through, takes the text back. It reads no configuration: the run is given none, in an
+    /// environment that names none, and a `format-set` that loaded one would end 2 as `init`, `run`,
+    /// `verdict`, `check` and `install` do with no `--config`; `marks <file>` takes none and ends 0 over a file
+    /// it reads whole. A copy that may not read its own file prints no set and ends 2.
+    #[test]
+    fn format_set_prints_the_reconciler_s_set_and_reads_no_configuration() {
+        let reconciler: &Path = env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref();
+        format_set_word::printed_set(reconciler, "kestrike-reconciler");
+        format_set_word::an_unread_executable_prints_no_set(reconciler, "kestrike-reconciler");
+    }
+
+    /// `format-set` takes no argument: with a configuration named behind it the command line is refused with
+    /// exit 2, the refusal and the usage on standard error and no set, and the named file is not read, so the
+    /// refusal is the same for a file that does not exist. A word behind `format-set` other than `--version`
+    /// and `-V`, which answer the version, ends 2 where the refusal cannot be written as well, on a device
+    /// that takes no byte and at the process's file size limit, where no signal ends the run. The word
+    /// `build` is an unknown command, with exit 2 and no set: a reconciler that answered it with its set
+    /// would print one.
+    #[test]
+    fn format_set_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_set() {
+        format_set_refusal::ends_2_where_standard_error_takes_no_byte(
+            env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref(),
+        );
+        let output = command("format-set", Path::new("/nonexistent/config.json"));
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            stderr(&output),
+            "kestrike-reconciler: `format-set` takes no argument\n\
+             usage: kestrike-reconciler init --config <file>\n       \
+             kestrike-reconciler run --config <file>\n       \
+             kestrike-reconciler verdict --config <file>\n       \
+             kestrike-reconciler marks <file>\n       \
+             kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 \
+             <digest>] [--retire <host>]... [--uncompared]\n       \
+             kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
+             --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
+             [--uncompared]\n       \
+             kestrike-reconciler format-set\n"
+        );
+        let unknown = binary(&["build".as_ref()]);
+        assert_eq!(unknown.status.code(), Some(2));
+        assert!(unknown.stdout.is_empty());
+        assert!(
+            stderr(&unknown).starts_with("kestrike-reconciler: unknown command \"build\"\n"),
+            "{}",
+            stderr(&unknown)
         );
     }
 }
@@ -1816,7 +1957,8 @@ mod check {
                      --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
                      <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
-                     [--uncompared]\n";
+                     [--uncompared]\n       \
+                     kestrike-reconciler format-set\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -2630,6 +2772,46 @@ mod install {
         assert_eq!(exit_code(&mut child), Some(0));
         assert_eq!(log().matches(": admitted: ").count(), 1, "{}", log());
     }
+
+    #[test]
+    fn a_shard_added_under_the_default_cap_is_named_with_the_cap_that_stays() {
+        let scratch = Scratch::new("install-cap");
+        let mut child = spawn(&scratch, "directory");
+        await_line(&scratch, 0, |_| true);
+        let site = Site {
+            config: scratch.path().join("config.json"),
+            configured: scratch.path().join("directory.json"),
+            lock: scratch.write("lock", ""),
+            scratch,
+        };
+        let edited = text(&|directory| {
+            directory["version"] = json!(2);
+            let mut added = directory["shards"][1].clone();
+            added["shard"] = json!(3);
+            directory["shards"].as_array_mut().unwrap().push(added);
+        });
+        let next = site.scratch.write(NEW, &edited);
+        let digest = sha256sum(&next);
+        let installed = site.install(&next, &digest);
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        let admitted = format!(
+            "directory file {}: admitted: version 1 -> 2; shard 3 added, units 64, slots 3, slot_units 3, entries \
+             64; 2 of at most 4096 hosts listed\n",
+            site.configured.display()
+        );
+        let log = || fs::read_to_string(site.scratch.path().join("stderr")).unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        while !log().contains(&admitted) {
+            assert!(Instant::now() < until && child.running(), "{}", log());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let printed = status_lines(&site.scratch).len();
+        await_line(&site.scratch, printed + 2, |_| true);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let named = "the directory lists 3 shards and the census cap stays 2";
+        assert_eq!(log().matches(named).count(), 1, "{}", log());
+    }
 }
 
 /// `run` through the binary, and over the fakes in the child process.
@@ -3010,10 +3192,10 @@ mod runs {
     /// a tick, and the code behind its namespace; under one whose shard reads end before a request byte it holds
     /// the first shard's key, the fault and the count of both shards' sends; and under zone listings that fail it
     /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
-    /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost` and
-    /// `*resends > 0`, the client decrements `*resends` and retries the census or record read once. Tick `n`
-    /// starts at the shard of index `(n - 1) % 2` (READ-ROTATION), so the first failed shard read alternates
-    /// between the two shards.
+    /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost`, the client
+    /// retries the census or record read once while the tick's `Resends` permits. A tick whose shard reads
+    /// fail leaves both shards unread, so the next tick starts at the other shard (READ-ROTATION), and the first
+    /// failed shard read alternates between the two shards.
     ///
     /// The last document's rows that read `Unavailable` name the fault where every failed store read of the tick
     /// returned one, and read `Unavailable` alone where the two shards' reads returned two faults; failed
@@ -3206,7 +3388,7 @@ mod runs {
                 "{name}: {log}"
             );
             let opens = "kestrike-reconciler: zone=1 name=zz-fixture-1a writer=900; times in force, in microseconds and in seconds: \
-                         report_period_us=50000 (0.05 s), tick_us=50000 (0.05 s), ";
+                         report_period_us=3000001 (3.000001 s), tick_us=50000 (0.05 s), ";
             assert!(log.starts_with(opens), "{name}: {log}");
             assert_eq!(log.matches("times in force").count(), 1, "{name}: {log}");
             assert_eq!(log.lines().nth(1), Some(OPENED), "{name}: {log}");
@@ -3310,7 +3492,7 @@ mod runs {
             let scratch = Scratch::new(&format!("run-names-{writer}"));
             let config = scratch.config(|config| {
                 config["tick_us"] = json!(50_000);
-                config["report_period_us"] = json!(50_000);
+                config["report_period_us"] = json!(3_000_001);
                 config["writer"] = json!(writer);
             });
             let init = command("init", &config);
@@ -3770,7 +3952,7 @@ mod runs {
             let scratch = Scratch::new(name);
             let config = scratch.config(|config| {
                 config["tick_us"] = json!(50_000);
-                config["report_period_us"] = json!(50_000);
+                config["report_period_us"] = json!(3_000_001);
                 edit(config);
             });
             let init = command("init", &config);
@@ -4970,6 +5152,13 @@ mod long_ticks {
         raise_us: u64,
         fails: u8,
         unread: bool,
+        /// The clock simulates a one-time loop pause of `idle_us` microseconds after the fourth store read: at
+        /// the first clock reading after the initial post-read clock reading that finds the watermark file unchanged.
+        idle_us: u64,
+        /// The first `quick` reads of shard 3's record fail at once.
+        quick: u8,
+        /// `lost_us` sets the total duration of a failed read, including `read_us`; 0 selects `DEADLINE_US`.
+        lost_us: u64,
     }
 
     pub(super) fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
@@ -5000,6 +5189,9 @@ mod long_ticks {
         extra: Rc<Cell<u64>>,
         shape: Shape,
         items: BTreeMap<String, Item>,
+        /// When `idle_us > 0`, the fourth store read sets `idle` to 1. The next clock reading sets `idle` to 2; the
+        /// following reading that finds the watermark file unchanged adds `idle_us` to `extra` and sets `idle` to 3.
+        idle: Rc<Cell<u8>>,
     }
 
     impl Exchange for Slow {
@@ -5008,9 +5200,20 @@ mod long_ticks {
             if self.reads.get() == 3 {
                 self.extra.set(self.extra.get() + self.shape.pause_us);
             }
+            if self.reads.get() == 4 && self.shape.idle_us > 0 {
+                self.idle.set(1);
+            }
+            if self.shape.quick > 0 && key == "shard#3" {
+                self.shape.quick -= 1;
+                return Err(Fault::Transport);
+            }
             if self.shape.fails > 0 && key == "shard#2" {
                 self.shape.fails -= 1;
-                let waited = DEADLINE_US - self.shape.read_us;
+                let lost_us = match self.shape.lost_us {
+                    0 => DEADLINE_US,
+                    lost_us => lost_us,
+                };
+                let waited = lost_us - self.shape.read_us;
                 self.extra.set(self.extra.get() + waited);
                 return Err(Fault::Transport);
             }
@@ -5123,11 +5326,13 @@ mod long_ticks {
             items.insert(format!("volume#{volume}"), item(record.encode()));
         }
         let (reads, extra) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let idle = Rc::new(Cell::new(0));
         let table = Slow {
             reads: reads.clone(),
             extra: extra.clone(),
             shape,
             items,
+            idle: idle.clone(),
         };
         let volumes = Erring {
             scratch: scratch.clone(),
@@ -5159,12 +5364,22 @@ mod long_ticks {
             if shape.unread && reads.get() == 3 && !tripped.replace(true) {
                 return Err(std::io::Error::other("no reading"));
             }
-            if shape.raise_us > 0 {
+            let mut raised = false;
+            if shape.raise_us > 0 || shape.idle_us > 0 {
                 let bytes = fs::read(&watermark).unwrap();
                 if *written.borrow() != bytes {
                     extra.set(extra.get() + shape.raise_us);
                     written.replace(bytes);
+                    raised = true;
                 }
+            }
+            match idle.get() {
+                1 => idle.set(2),
+                2 if !raised => {
+                    extra.set(extra.get() + shape.idle_us);
+                    idle.set(3);
+                }
+                _ => {}
             }
             let mut now = reads.get() * shape.read_us + extra.get();
             if shape.publish_us > 0 {
@@ -5381,6 +5596,25 @@ mod long_ticks {
             assert_eq!(log.matches("tick started").count(), 1, "{name}: {log}");
             assert!(log.contains(&gap), "{name}: {log}");
         }
+    }
+
+    #[test]
+    fn a_standstill_ahead_of_a_read_lost_twice_is_no_time_of_its_sends() {
+        let shape = Shape {
+            read_us: READ_US,
+            listing_us: 11_000_000,
+            fails: 2,
+            idle_us: 4_000_000,
+            quick: 1,
+            lost_us: 1_000_000,
+            ..Shape::default()
+        };
+        let (code, log, _) = run("idle-ahead-of-two-lost-sends", 3, 10_000_000, shape);
+        assert_eq!(code, Some(0), "{log}");
+        let first = log.lines().find(|line| line.contains("tick 1 took "));
+        let first = first.unwrap_or_else(|| panic!("no line of tick 1: {log}"));
+        assert!(first.ends_with(", second sends: 2"), "{log}");
+        assert_eq!(log.matches("second sends").count(), 1, "{log}");
     }
 
     #[test]
@@ -5869,3 +6103,6 @@ mod unread_shards {
         assert_eq!(pages("volume-lost", &parts), [22]);
     }
 }
+
+#[path = "service/listed_disks.rs"]
+mod listed_disks;

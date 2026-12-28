@@ -37,7 +37,8 @@ use kestrike::host::link::Incarnation;
 use crate::exercise::{self, Exercise};
 use crate::lab_tests::{lab_host, locking, snapshot};
 use crate::run::tests::{
-    alone, exposed_to_the_size_signal, file_at_its_limit, filled, heard, removed, swapped, words,
+    alone, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child, removed,
+    swapped, words,
 };
 use crate::run::{ENDS, Words, exited};
 use crate::supervise::{CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, own, status};
@@ -566,8 +567,9 @@ fn limited() {
 /// binary's entry sets the write signals ignored ahead of `supervise` and `status` as ahead of its other
 /// words, and both are reached through that entry ([`limited`]). A child the signal ended is credited with
 /// nothing and fails the case, and so ends an entry that answers `supervise` ahead of the signals' setting.
-/// An entry that handed `status` to no module would answer nothing for it. The child's deadline runs from its
-/// start.
+/// An entry that handed `status` to no module would, behind its signals' setting, refuse the command line
+/// with status 2 and print neither `no start` nor `no end`, where the case requires status 0 and both lines
+/// on standard output. The child's deadline runs from its start.
 #[test]
 fn a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_supervisor() {
     let deadline = Duration::from_secs(60);
@@ -583,6 +585,7 @@ fn a_record_write_at_the_file_size_limit_fails_as_a_write_and_does_not_end_the_s
 /// error, which takes them without a wait, so the supervision ends with the status of a stop that was
 /// carried out, and the pipe, read behind the word's return, holds both lines behind its fill.
 fn unread() {
+    one_case_child();
     kestrike::native::ignore_write_signals().expect("the signals' dispositions");
     let (files, state, config) = lab_host("supervise-unread", None);
     let config = config.to_str().expect("a path of text");

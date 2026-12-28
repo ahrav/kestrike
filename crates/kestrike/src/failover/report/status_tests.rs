@@ -10,6 +10,7 @@ use crate::failover::report::tests::{hex, kebab, paths, unhex};
 use crate::failover::report::{Members, ReportError, ReportKey, SealError};
 use crate::failover::sim::host;
 use crate::failover::standbys::Zone;
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::status::Blocker;
 use crate::net::ownership::Shard;
 use crate::storage::LSN_LIMIT;
@@ -163,7 +164,6 @@ pub(crate) fn tables() -> Value {
     let blockers = Blocker::ALL;
     use crate::failover::loss::Health;
     use crate::failover::standbys::{Closed, Need};
-    use crate::failover::zone_loop::evidence::HostEvidence;
     let positions = [
         [need_at(Need::Standby), need_at(Need::Fresh)].to_vec(),
         [
@@ -1107,10 +1107,34 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
     );
     assert!(
         refused(|z| {
+            z[0].classes = [0; CLASSES.len()];
             z[0].classes[at_code(CLASSES, Class::Fresh)] = 4096;
             z[0].owners_lost_unfenced = 4096;
         })
         .is_ok()
+    );
+    assert_eq!(sample(1, 3).classes.iter().sum::<u32>(), 28);
+    assert_eq!(
+        refused(|z| z[0].classes[at_code(CLASSES, Class::Fresh)] = 4076),
+        field,
+        "classes that sum to one shard more than MAX_SLOTS"
+    );
+    assert!(refused(|z| z[0].classes[at_code(CLASSES, Class::Fresh)] = 4075).is_ok());
+    const LOST: HostEvidence = HostEvidence::Lost;
+    assert_eq!(
+        refused(|z| z[0].hosts.verdicts[verdict_at(LOST)] = 0),
+        field,
+        "a lost owner at an unfenced generation beside no host that reads lost"
+    );
+    assert!(refused(|z| z[0].hosts.verdicts[verdict_at(LOST)] = 1).is_ok());
+    assert!(
+        refused(|z| {
+            z[0].hosts.verdicts[verdict_at(LOST)] = 0;
+            z[0].owners_lost_unfenced = 0;
+            z[0].owners_lost_unfenced_replaced = 0;
+        })
+        .is_ok(),
+        "no lost host beside no counted shard"
     );
     let classed = |part: &ZonePart| {
         part.classes[at_code(CLASSES, Class::Fresh)]
@@ -1207,8 +1231,21 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let enrolling = alarms - 4;
     let fresh = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Fresh);
     let blocked = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Blocked);
-    let cases: [Edit<'_>; 40] = [
+    let lost = unnamed + 9 + 4 * verdict_at(HostEvidence::Lost);
+    let cases: [Edit<'_>; 42] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
+        (
+            "classes that sum to one shard more than the census bound",
+            &[(fresh + 2, 0x0F), (fresh + 3, 0xEC)],
+            0,
+            ReportError::Field,
+        ),
+        (
+            "a lost owner at an unfenced generation beside no host that reads lost",
+            &[(lost + 3, 0)],
+            0,
+            ReportError::Field,
+        ),
         (
             "a count of lost owners at unfenced generations past the census bound",
             &[
@@ -1523,17 +1560,34 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let all =
         edited(&[(unfenced + 7, 5)], 0).expect("every counted shard behind a replacement accepts");
     assert_eq!(all.zones[0].owners_lost_unfenced_replaced, 5);
-    let most = edited(
-        &[
-            (fresh + 2, 0x10),
-            (fresh + 3, 0x00),
-            (unfenced + 2, 0x10),
-            (unfenced + 3, 0x00),
-        ],
-        0,
-    )
-    .expect("a count at the census bound accepts");
+    let others = CLASSES.iter().filter(|class| **class != Class::Fresh);
+    let mut bound: Vec<(usize, u8)> = others
+        .map(|class| (part + 2 + 8 + 1 + 4 * at_code(CLASSES, *class) + 3, 0))
+        .collect();
+    bound.extend([(fresh + 2, 0x10), (fresh + 3, 0x00)]);
+    bound.extend([(unfenced + 2, 0x10), (unfenced + 3, 0x00)]);
+    let most = edited(&bound, 0).expect("a count at the census bound accepts");
     assert_eq!(most.zones[0].owners_lost_unfenced, 4096);
+    assert_eq!(
+        bytes[fresh..fresh + 4],
+        7u32.to_be_bytes(),
+        "the fresh class"
+    );
+    let classes = sample(1, 3).classes.iter().sum::<u32>();
+    assert_eq!(classes, 28, "the sample's shards");
+    let full = edited(&[(fresh + 2, 0x0F), (fresh + 3, 0xEB)], 0)
+        .expect("classes that sum to the census bound accept");
+    assert_eq!(full.zones[0].classes.iter().sum::<u32>(), 4096);
+    assert_eq!(
+        bytes[lost..lost + 4],
+        20u32.to_be_bytes(),
+        "the lost verdicts"
+    );
+    let one = edited(&[(lost + 3, 1)], 0).expect("one lost host carries the count");
+    assert_eq!(one.zones[0].owners_lost_unfenced, 5);
+    let none = edited(&[(lost + 3, 0), (unfenced + 3, 0), (unfenced + 7, 0)], 0)
+        .expect("no lost host beside no counted shard accepts");
+    assert_eq!(none.zones[0].owners_lost_unfenced, 0);
     let every =
         edited(&[(unfenced + 3, 11)], 0).expect("a count of every fresh and blocked shard accepts");
     assert_eq!(every.zones[0].owners_lost_unfenced, 11);

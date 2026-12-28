@@ -505,7 +505,7 @@ impl Record {
     ///
     /// # Errors
     ///
-    /// `alone` returns `Err` if `cell` is not the record's former cell, if the record differs from `cell-boundary.<last>` of `state`, if it holds no reply and no `silent`, or if `attached_volume` does not return `volume` for `state`.
+    /// `alone` returns `Err` if `cell` is not the record's former cell, if the record differs from the highest `cell-boundary.<ordinal>` of `state` at or below `last`, if it holds no reply and no `silent`, or if `attached_volume` does not return `volume` for `state`.
     fn alone(
         &self,
         cell: &str,
@@ -518,7 +518,10 @@ impl Record {
                     .to_owned(),
             );
         }
-        let name = super::exercise::record_name("boundary", last);
+        let stands = ordinals(state, "boundary")
+            .map_err(|error| format!("the boundary records: {:?}", error.kind()))?;
+        let highest = stands.into_iter().filter(|ordinal| *ordinal <= last).max();
+        let name = super::exercise::record_name("boundary", highest.unwrap_or(last));
         let own =
             state::read(state, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
         if own.and_then(|text| Self::parse(&text).ok()).as_ref() != Some(self) {
@@ -594,6 +597,7 @@ impl Record {
                 session,
             },
             last_seq: self.timely(),
+            marked: self.last_acknowledged.as_ref().map(|last| last.seq),
             replies: &self.replies,
             store,
             silent: self.silent.is_some(),
@@ -607,7 +611,9 @@ impl Record {
         };
         let marked = usize::try_from(last.seq).ok();
         let Some(line) = marked.and_then(|at| former.lines.get(at)) else {
-            return Ok(());
+            return Err(refused(
+                "last_acknowledged: the peer's ledger holds no line at that seq",
+            ));
         };
         if line.key != last.key {
             return Err(refused(
@@ -693,6 +699,7 @@ fn reopened(base: &Base, last: u64, taken: u64) -> Result<bool, String> {
     Ok(false)
 }
 
+#[cfg(test)]
 pub(crate) fn closed(path: &std::path::Path) -> std::io::Result<(u64, String)> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
@@ -707,7 +714,7 @@ pub(crate) fn boundary<'r>(
     record: &'r Record,
     base: &Base,
     (last, open): (u64, &Opening),
-    peer: Option<(&Ledger, &std::path::Path)>,
+    peer: Option<(&Ledger, &(u64, String))>,
 ) -> Result<Boundary<'r>, String> {
     let name = Reader::name(BOUNDARY);
     let named = |why: String| format!("{name}: {why}");
@@ -732,8 +739,8 @@ pub(crate) fn boundary<'r>(
             ));
         }
     };
-    if let Some((former, path)) = peer.filter(|_| succeeding) {
-        if closed(path).ok() != *ledger {
+    if let Some((former, read)) = peer.filter(|_| succeeding) {
+        if Some(read) != ledger.as_ref() {
             return Err(named(
                 "the peer's ledger is another file than the one the former's probe closed, by its length or its SHA-256"
                     .to_owned(),
