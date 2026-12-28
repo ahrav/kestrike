@@ -353,11 +353,6 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
-/// The calling thread's permitted CPUs other than the one it runs on, and that CPU, from one read of each: the
-/// set is the one an owner's recovery helpers and its store lane run on, and the CPU is the owner's. The
-/// dataplane's start pins the owner's thread to the CPU it reads the thread on, so a start binds its thread to
-/// the returned CPU ahead of the dataplane's start: the thread is then pinned to no CPU of the set.
-///
 /// # Errors
 ///
 /// The words of a read that failed, and of a thread that is permitted no second CPU.
@@ -998,6 +993,18 @@ impl Plan {
         self.headroom
     }
 
+    /// Recovery runs on the CPUs in `recovery`. For `Some(n)`, the plan places storage and the arena on node `n`.
+    pub fn seated(mut self, recovery: CpuSet, node: Option<u32>) -> Result<Self, String> {
+        let nodes = match node {
+            Some(node) => NodeMask::from_nodes(&[node as usize])
+                .ok_or_else(|| format!("node {node} lies beyond the node mask"))?,
+            None => node_zero(),
+        };
+        let placed = self.storage.placed(nodes, recovery);
+        self.storage = placed.map_err(|error| format!("storage config: {error:?}"))?;
+        Ok(self)
+    }
+
     pub fn spdk(&self) -> SpdkConfig {
         SpdkConfig {
             queue_depth: u32::from(self.depth()),
@@ -1054,7 +1061,8 @@ impl Plan {
     ///
     /// The words of the initialization's failure, with the mappings a rollback retained.
     pub fn storage<P: Platform>(&self, platform: P) -> Result<Storage<P>, String> {
-        let placement = PlacementConfig { control_home: 0 };
+        let control_home = self.storage.volume().nodes.nodes().next().unwrap_or(0);
+        let placement = PlacementConfig { control_home };
         let index = self.index.clone();
         let initialized = Storage::initialize_indexed(&self.storage, index, &placement, platform);
         initialized.map_err(|failure| match failure.cleanup {

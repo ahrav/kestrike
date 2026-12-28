@@ -613,6 +613,20 @@ impl ValidatedConfig {
         &self.volume
     }
 
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pub fn placed(
+        mut self,
+        nodes: super::placement::NodeMask,
+        cpus: super::volume::CpuSet,
+    ) -> Result<Self, ConfigError> {
+        if nodes.is_empty() {
+            return Err(ConfigError::EmptyNodes);
+        }
+        self.volume.nodes = nodes;
+        self.volume.recovery.cpus = cpus;
+        Ok(self)
+    }
+
     /// The geometry partitions the volume's `V` units into `M` metadata units and `P = V - M` payload units.
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     pub fn geometry(&self) -> VolumeGeometry {
