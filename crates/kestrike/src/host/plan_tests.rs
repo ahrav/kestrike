@@ -2176,6 +2176,9 @@ thread_local! {
     static ALLOWANCE: Cell<Option<usize>> = const { Cell::new(None) };
     static REFUSED: Cell<Option<crate::storage::StartRefusal>> = const { Cell::new(None) };
     static WINDOW: Cell<Option<u32>> = const { Cell::new(None) };
+    /// The source slots of each client, where a case sets them in place of four. A client's link then holds
+    /// eight datagrams for each slot, and 64 at the least.
+    static SOURCES: Cell<Option<u32>> = const { Cell::new(None) };
     /// The commands the cases' driver keeps accepted at once, where a case sets it under the queue its plan
     /// asks.
     static QUEUE: Cell<Option<u32>> = const { Cell::new(None) };
@@ -2229,11 +2232,13 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let client_pools: Vec<_> = client_wires.iter().map(Wire::pool).collect();
     let releases = |_| Releases::new(board, &mut EngineBudget::new(1 << 20)).unwrap();
     let releases: Vec<Releases> = (0..peers).map(releases).collect();
-    let sourcing: Vec<_> = (0..peers).map(|_| arena_with(8, 4)).collect();
+    let staged = SOURCES.get().unwrap_or(4);
+    let sourcing: Vec<_> = (0..peers).map(|_| arena_with(staged.max(8), 4)).collect();
     let (mut owner_ends, mut nets, mut clients) = (Vec::new(), Vec::new(), Vec::new());
     for peer in 0..peers {
-        let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
-        let sources = crate::net::sources(&sourcing[peer], 4, &mut EngineBudget::new(1 << 20));
+        let datagrams = 64.max(8 * staged as usize);
+        let (client_end, owner_end, net) = network(datagrams, 8384, 21, [Faults::default(); 2]);
+        let sources = crate::net::sources(&sourcing[peer], staged, &mut EngineBudget::new(1 << 20));
         let nonce = move |nonce: &mut [u8; 16]| {
             nonce[0] = 2 + peer as u8;
             Ok(())
@@ -3356,6 +3361,9 @@ mod flush;
 
 #[path = "plan_ring_tests.rs"]
 mod ring;
+
+#[path = "plan_small_first_tests.rs"]
+mod small_first;
 
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];
