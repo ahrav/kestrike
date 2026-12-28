@@ -343,3 +343,31 @@ fn the_unit_binds_again_on_the_former_type_behind_a_boot_on_one_whose_pair_it_re
         BOUND,
     );
 }
+
+#[test]
+fn the_unit_with_another_kind_refuses_the_record_of_a_volume_whose_pair_changed() {
+    let kinds = [
+        (DeviceKind::Hdd, None),
+        (DeviceKind::Nvme, Some("vol0123456789abcdef0")),
+    ];
+    for (kind, serial) in kinds {
+        for at in [X, Z] {
+            let change = Type {
+                pair: METAL,
+                at,
+                ..SAME
+            };
+            let world = started(false, change);
+            let before = world.records();
+            let device = DeviceRequest {
+                kind,
+                volume: V1,
+                serial,
+            };
+            let row = format!("{kind:?} at {at}");
+            let end = typed(&world, Act::Unit, device, true);
+            ends(&row, Act::Unit, &end, ("EarlierRecord(Devices)", 1));
+            assert_eq!(world.records(), before, "{row}: the record");
+        }
+    }
+}
