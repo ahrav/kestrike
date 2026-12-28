@@ -103,8 +103,8 @@
 //! makes no entry live-only, it keeps no entry required, and it lets no
 //! restore of a live-only one stand. Three shapes follow. An entry that an
 //! acknowledged invalidation removes below the activated tenure is owed
-//! nothing, though that tenure publishes its key and label again and may
-//! have landed them. A witnessed publication that takes hold in the
+//! nothing, though that tenure publishes its key and label again in an
+//! attempt that may take hold. A witnessed publication that takes hold in the
 //! activated tenure excuses no entry the cut captured from an unwitnessed
 //! publication below it; the retained-set table registers this shape as
 //! `Retained::WitnessOnALaterPublication`. A cancelled or timed-out
@@ -120,12 +120,12 @@
 //! one cut can read differently at two activations.
 //!
 //! [`segments`] is the filter ahead of the search, which refuses each
-//! publication that it refuses. For a cancelled
-//! or timed-out one it reads the fill's segment, the landings, an
-//! acknowledged invalidation that revoked the fill and an acknowledged
-//! publication of the label. It reads a completed hit's clock sample as a
-//! bound on the landings and never as proof that the hit's label already
-//! landed, which the search reads. An
+//! publication that the filter refuses. For a cancelled or timed-out one it
+//! reads the fill's segment, the landings, an acknowledged invalidation that
+//! revoked the fill and an acknowledged publication of the label. It reads a
+//! completed hit's clock sample as a bound on the landings and never as
+//! proof that the hit's label already landed, which is the search's to
+//! decide. An
 //! acknowledged publication of the label refuses every cancelled or
 //! timed-out publication of it, in whichever tenure. Beside
 //! one in the activated tenure or above it, a cancelled or timed-out
