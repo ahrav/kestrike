@@ -121,7 +121,7 @@ fn each_table_holds_the_families_that_the_registry_s_case_names_name() {
     let order = "session detect tenure prefix coverage capture preserve suffix fill watchdog put \
                  identity board read burst escrow mempool custody settle episode claims pool gate \
                  grace window visit reclaim extent watermark loss lookup allowance report creation \
-                 endbind standbys parked register marklog mint saturation keyops join binder overlap starting";
+                 endbind standbys parked register marklog mint saturation keyops join binder overlap starting freed";
     assert_eq!(modules, order.split(' ').collect::<Vec<_>>());
     for family in &born() {
         let own = generated.iter().map(Case::fields);

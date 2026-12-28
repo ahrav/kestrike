@@ -12447,3 +12447,96 @@ the SHA-256 of `starting.qnt` fail at that place.
 The replay covers these traces with stand-in incarnations on one thread; it
 is evidence for them and for no other schedule, and it runs no process and
 no device.
+
+## Freed wire slot model
+
+[freed.qnt](freed.qnt) models one peer's wire slots at both ends once a GET
+has completed: a client of `SLOTS` wire slots, an owner that holds at most
+`SHARE` GET records for the peer, the frames between them, and an
+application that retires a request at its outcome or keeps it. The
+[window model](window.qnt) holds one request on one slot. This model holds
+the slot the next request takes and the owner's count of records.
+
+The rules it states are the code's, `ClientNamespace::admit` with
+`Wires::free` and `Wires::hasten`, `FetchCore::poll` with `send_left`, and
+the owner's GET handling (`ServeCore::supersede`, then the release of ended
+records, then `ServeCore::get`):
+
+- A request takes the free slot whose receipt still waits for its final
+  ACK, the earliest outcome first and the lowest slot among equals, and with
+  no such slot the lowest free one. A receipt whose ACK has left draws no
+  request. Taking a slot drops its receipt.
+- An admission makes due the final ACK of each receipt that waits on a slot
+  a request holds. A poll sends the due ACKs ahead of its GETs.
+- A receipt on a free slot keeps its gap wait, `QUIET` polls, and its ACK
+  then leaves alone.
+- The owner ends a record at the ACK that names it, at a GET of a higher
+  generation on its slot, and at the retry behind its last one (`RUNGS`
+  retries, `RETRY` polls apart). It admits a GET above the slot's watermark
+  while the other slots bind fewer than `SHARE` records and refuses it
+  otherwise. A GET at the watermark is a copy and a GET below it is dropped.
+
+The wire keeps each direction's frames in sending order. A frame lands, is
+lost, lands with a copy left behind the frames in flight, or is passed by
+the frame behind it. A history loses two frames and doubles one at most.
+The clock is the client's poll: the gap wait is one poll for each wire slot
+and the owner's retry is one poll longer.
+
+`safety` conjoins five statements:
+
+| statement | what it holds |
+|---|---|
+| `NoRefusalAtShare` | with `SLOTS <= SHARE` the share refuses no GET, whatever the wire does; with `SLOTS > SHARE` it refuses none while no frame is lost or passed and the application keeps at most `SHARE` requests undecided |
+| `RefusalEndsInLadder` | a record stands `LADDER` polls at most, and no GET is refused more than `LADDER` polls behind the first refusal since the last admission |
+| `AnsweredByItsOwnRecord` | each GET has one record, a record ends at a GET of a higher generation alone, and a request completes on a DATA frame of its own generation |
+| `NoAckWhileGets` | over a calm wire an application that retires at each outcome and sends a GET at each poll sends no ACK |
+| `NoSlotStaysUnusable` | over a calm wire a record leaves its slot and its place in the share within the gap wait |
+
+The family lists 59 cases: the typecheck, `freed-safety` at `SLOTS = 2`,
+`SHARE = 1` and `freed-safety-share-2` at `SHARE = 2`, each to 14 steps, 25
+reach cases, eleven directed runs with their reached twins, and nine
+mutants. Each mutant follows the recipe of a directed run up to the step
+that shows the mutation, and that run holds the unmutated outcome:
+
+| mutant | statement it breaks | run |
+|---|---|---|
+| `no-ack-ahead-for-a-held-slot` | `NoRefusalAtShare` | `ack-ahead` |
+| `the-ack-ahead-chosen-at-the-poll` | `NoRefusalAtShare` | `retired-between` |
+| `a-receipt-whose-ack-left-draws-the-next-get` | `NoRefusalAtShare` | `waiting-receipt` |
+| `the-ladder-s-end-ends-no-record` | `RefusalEndsInLadder` | `ladder` |
+| `the-record-ended-by-a-doubled-get` | `AnsweredByItsOwnRecord` | `later-get` |
+| `data-taken-by-wire-slot-alone` | `AnsweredByItsOwnRecord` | `other-data` |
+| `lowest-free-slot-first` | `NoAckWhileGets` | `earliest-receipt` |
+| `an-ack-ahead-for-every-receipt` | `NoAckWhileGets` | `receipt-alone` |
+| `no-lone-ack-behind-the-gap-wait` | `NoSlotStaysUnusable` | `lone-ack` |
+
+The run `passed-ack` holds the bound of `NoRefusalAtShare`: with
+`SLOTS > SHARE` a GET that passes the final ACK sent ahead of it is refused
+once, with nothing lost, and the next GET is admitted. The ACK leaves in a
+datagram of its own, so the wire can deliver the GET first. The plan gives
+a session six wire slots and a peer eight GET records as the one client and
+four beside another (`owner` of `crates/kestrike/src/host/plan.rs`), so that
+refusal is open for two clients or more. The case
+`a_session_s_wire_slots_less_a_peer_s_put_places_stay_within_its_get_places_and_all_six_for_one_client_alone`
+of `crates/kestrike/src/host/plan_tests.rs` holds the two counts together.
+
+The case
+`the_runs_of_the_freed_slot_model_end_as_the_model_states_through_the_fetch_core_and_the_serve_core`
+of `crates/kestrike/src/net/fetch_tests.rs` replays the eleven runs through
+a fetch core of two wire slots and a serve core, a poll each half gap wait,
+and compares each poll's frames, each request's outcome and the owner's
+counts with values worked from the rules above.
+
+Abstractions:
+
+- A GET is one DATA frame long, so a record awaits its final ACK from its
+  admission. The window, the grant and a manifest are the window model's.
+- The owner's record leaves the share where it ends. The code keeps an
+  ended record in the share until its read has drained, which a record that
+  sent every fragment has.
+- A request ends `Complete` or refused. A CANCEL, a deadline, the client's
+  own ladder, a session's end, uploads and the refusal marks of a wire slot
+  are outside the model.
+- The search is finite: two wire slots, 14 steps, two lost frames and one
+  doubled. The ladder's end is reached at 14 steps and no later history is
+  searched.

@@ -21,6 +21,7 @@ mod escrow;
 pub(crate) mod extent;
 pub mod fill;
 pub mod forms;
+mod freed;
 mod gate;
 mod grace;
 mod identity;

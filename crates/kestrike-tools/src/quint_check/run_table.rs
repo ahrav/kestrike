@@ -19,6 +19,7 @@ pub const RUN_TABLE: &[&str] = &[
     "escrow",
     "extent",
     "fill",
+    "freed",
     "gate",
     "grace",
     "identity",
