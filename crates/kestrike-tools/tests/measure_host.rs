@@ -46,6 +46,10 @@ fn set(members: &mut Members, key: &str, value: &str) {
 }
 
 fn shifted(samples: &str, by: u64) -> String {
+    shifted_from(samples, 5_000_000, by)
+}
+
+fn shifted_from(samples: &str, from: u64, by: u64) -> String {
     let (header, rest) = samples.split_once('\n').expect("a header");
     let mut text = format!("{header}\n");
     let mut digits = String::new();
@@ -55,7 +59,7 @@ fn shifted(samples: &str, by: u64) -> String {
             continue;
         }
         if let Ok(number) = digits.parse::<u64>() {
-            let stamp = number >= 5_000_000;
+            let stamp = number >= from;
             text += &(number + if stamp { by } else { 0 }).to_string();
         }
         digits.clear();
@@ -343,7 +347,7 @@ fn two_owners_that_overlap_in_part_give_the_sums_and_quantiles_worked_by_hand() 
             ("phases.0.owners.0.bytes", 6_299_648),
             ("phases.0.requests.all", 14),
             ("phases.0.requests.refused", 0),
-            ("phases.1.requests.all", 12),
+            ("phases.1.requests.all", 10),
             ("phases.1.requests.refused", 1),
             ("phases.2.requests.all", 18),
             ("phases.2.requests.refused", 2),
@@ -1141,4 +1145,37 @@ fn an_owner_s_queue_pairs_are_carried_and_another_count_than_was_asked_is_refuse
         let queue = "{\"pairs_requested\":2,\"pairs\":1}".to_owned();
         case.units[1].record.push(("queue", queue));
     });
+}
+
+#[test]
+fn a_load_of_thirty_seconds_states_its_rate_behind_the_burst_s_seconds_or_bytes() {
+    for (extra, begin_us, bytes_per_s) in [
+        (vec![], 25_000_000, 818),
+        (vec!["--burst-bytes", "12590000"], 5_003_560, 273),
+    ] {
+        let mut case = Case::new();
+        for unit in &mut case.units {
+            unit.samples = shifted_from(&samples("ebs"), 5_003_570, 30_000_000);
+        }
+        case.extra = extra;
+        case.write();
+        let (code, _, err, record) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        numbers(
+            &record,
+            &[
+                ("phases.0.end_us", 35_003_570),
+                ("phases.0.settled.begin_us", begin_us),
+                ("phases.0.settled.owners.0.bytes", 4_096),
+                ("phases.0.settled.owners.1.bytes", 4_096),
+                ("phases.0.settled.bytes", 8_192),
+                ("phases.0.settled.bytes_per_s", bytes_per_s),
+            ],
+        );
+        assert_eq!(
+            *at(&record, "phases.0.settled.owners.0.serial"),
+            Value::Text(FIRST.to_owned())
+        );
+        assert_eq!(*at(&record, "phases.1.settled"), Value::Null);
+    }
 }

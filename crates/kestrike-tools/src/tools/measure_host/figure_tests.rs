@@ -27,32 +27,35 @@ fn an_owner_is_idle_under_one_tenth_of_an_even_share_also_where_most_owners_are(
     assert_eq!(idle(&[0, 0]), Some(0));
 }
 
-fn read(burst: Burst, end_us: u64) -> Option<(u64, u128, u128)> {
+fn read(burst: Burst, end_us: u64) -> Option<(u64, u64, Vec<u128>)> {
     let mut shared = Shared {
         name: PhaseName::Load,
         spans: vec![(1_000_000, end_us), (400_000, 40_000_000)],
         bytes: Vec::new(),
         requests: Requests::default(),
         burst,
-        settled_bytes: 0,
+        settled_bytes: Vec::new(),
         ended: Vec::new(),
     };
-    for (end_us, bytes) in [
-        (21_000_000, 40),
-        (1_500_000, 700),
-        (26_000_000, 60),
-        (20_999_999, 200),
+    for (owner, row) in [
+        (0, (21_000_000, 40)),
+        (1, (1_500_000, 700)),
+        (1, (26_000_000, 60)),
+        (0, (20_999_999, 200)),
     ] {
-        shared.count(end_us, bytes);
+        shared.count(owner, 1_000_000, row);
     }
     let settled = shared.settled();
-    settled.map(|settled| (settled.begin_us, settled.bytes, settled.bytes_per_s))
+    settled.map(|settled| (settled.begin_us, settled.us, settled.bytes))
 }
 
 #[test]
 fn a_settled_rate_leaves_out_the_burst_s_seconds_and_asks_five_behind_them() {
     let burst = Burst::Seconds(20);
-    assert_eq!(read(burst, 26_000_000), Some((21_000_000, 100, 20)));
+    assert_eq!(
+        read(burst, 26_000_000),
+        Some((21_000_000, 5_000_000, vec![40, 60]))
+    );
     assert_eq!(read(burst, 25_999_999), None);
     assert_eq!(read(burst, 2_000_000), None);
 }
@@ -60,9 +63,9 @@ fn a_settled_rate_leaves_out_the_burst_s_seconds_and_asks_five_behind_them() {
 #[test]
 fn a_settled_rate_leaves_out_the_burst_s_bytes_in_the_order_in_which_they_ended() {
     let ends = [700, 701, 900, 1_000].map(|bytes| read(Burst::Bytes(bytes), 30_000_000));
-    let first = Some((1_500_000, 300, 10));
-    let second = Some((20_999_999, 100, 11));
-    assert_eq!(ends, [first, second, second, None]);
+    let first = Some((1_500_000, 28_500_000, vec![240, 60]));
+    let second = Some((20_999_999, 9_000_001, vec![40, 60]));
+    assert_eq!(ends, [first, second.clone(), second, None]);
     assert_eq!(read(Burst::Bytes(1_001), 40_000_000), None);
 }
 

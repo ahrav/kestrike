@@ -48,7 +48,7 @@ of saturation alone, 1 to 1000000 and 250000 where unset.
 A drive can serve a burst to the first load that asks for more than it holds. Beside each phase's own rate
 the record states under settled the rate behind the burst: behind --burst-s seconds of the shared window, 5
 to 86400 and 20 where unset, or for load behind the first --burst-bytes bytes that ended in it, where given.
-It is null where fewer than five seconds stand behind them.
+It is null where fewer than five seconds stand behind them. For saturation it counts the hits alone.
 A refusal prints one word, the unit's serial and the reason:
   missing        another count of units than N (no unit); a directory, file or member that is absent, not
                  read, a link or of no known form; an exit other than 0, which is read ahead of the kind,
@@ -173,8 +173,6 @@ fn arguments(args: &[OsString]) -> Result<Asked, String> {
 }
 
 fn prepared(args: &[OsString]) -> Result<Call, String> {
-    let caught = catch_file_size_signal();
-    caught.map_err(|error| format!("SIGXFSZ cannot be caught: {error}"))?;
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let asked = input::admit(os, arch, args, arguments);
     let asked = asked.map_err(|why| format!("{why}\n{USAGE}"))?;
@@ -193,6 +191,10 @@ fn said(text: &str) {
 }
 
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+    if let Err(error) = catch_file_size_signal() {
+        said(&format!("SIGXFSZ cannot be caught: {error}"));
+        return 2;
+    }
     let call = match prepared(args) {
         Ok(call) => call,
         Err(why) => {
