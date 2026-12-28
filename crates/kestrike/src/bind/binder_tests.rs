@@ -815,7 +815,7 @@ fn the_owner_lock_serializes_bind_release_and_the_owner() {
     assert!(locked(bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop)));
     drop(owner);
     bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
-    let owner = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let owner = super::fixture::acquired_once_free(&fixture.state_dir()).unwrap();
     assert!(
         locked(binder.release(&[])),
         "release waits for the application to stop"
@@ -7801,7 +7801,7 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
     let kept = kind(binder.release_kept(&[]).0.map(Some));
     let plain = kind(binder.release(&[]).map(|()| None));
     let locked = (kind(binder.release_found(&[]).0), entries());
-    let holder = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let holder = super::fixture::acquired_once_free(&fixture.state_dir()).unwrap();
     let beside = binder.release_found(&[]).0;
     drop(holder);
     let mut away = new_binder(&fixture);
@@ -8605,7 +8605,7 @@ fn a_clear_takes_the_locks_and_consults_the_other_owners_ahead_of_its_device_che
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let record = rebooted(&fixture, &binder, (true, false));
-    let held = OwnerLock::acquire(&binder.state_dir).unwrap();
+    let held = super::fixture::acquired_once_free(&binder.state_dir).unwrap();
     assert_eq!(
         ended(binder.release_kept(&[]).0),
         Ended::Locked,
