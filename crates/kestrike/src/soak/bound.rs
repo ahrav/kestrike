@@ -460,7 +460,7 @@ pub(crate) fn current_cpu() -> Option<u32> {
     cpu_in(Host::regular("/proc/thread-self/stat".as_ref()).ok()?)
 }
 
-pub(super) fn core_below(limit: u32) -> Result<u32, String> {
+pub(crate) fn core_below(limit: u32) -> Result<u32, String> {
     let running = current_cpu().ok_or("the current CPU")?;
     if running < limit {
         return Ok(running);

@@ -774,6 +774,83 @@ fn a_start_that_no_free_processor_meets_or_that_is_permitted_one_is_refused_with
     assert_eq!(names(&locks), [TABLE_LOCK]);
 }
 
+/// The host states 192 processors on two nodes, as an instance of 192 vCPUs lists them: each node holds 48
+/// processors below 96 and their 48 siblings from 96 on. The thread stands on processor 191, which the native
+/// environment takes as no core. A start that takes the highest free processor takes 191, and the environment
+/// refuses it.
+#[test]
+fn a_start_permitted_192_processors_takes_one_below_the_environment_s_limit_and_recovers_on_the_rest()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let limit = spdk_sys::RTE_MAX_LCORE;
+    let node =
+        |first: u32| -> Vec<u32> { (first..first + 48).chain(first + 96..first + 144).collect() };
+    topology(host, &[(0, &node(0)), (1, &node(48))]);
+    let permitted: Vec<u32> = (0..192).collect();
+    let bound = RefCell::new(Vec::new());
+    let bind = |processor: u32| {
+        bound.borrow_mut().push(processor);
+        Ok(None)
+    };
+    let start = |owner: &str| {
+        let seating = Seating {
+            permitted: &permitted,
+            standing: 191,
+            controller: None,
+            arena: ARENA,
+            bind: &bind,
+        };
+        OwnerBudgets::enter(host, &locks, Path::new(owner), 1, &seating)
+    };
+    let a = start(A).expect("processors below the limit are free");
+    let b = start(B).expect("processors below the limit are free");
+    let seats = [&a, &b].map(|entry| (entry.seat().processor(), entry.seat().node()));
+    assert_eq!(limit, 128);
+    assert_eq!(
+        seats,
+        [(127, Some(0)), (95, Some(1))],
+        "the highest processor below {limit} of the node whose owners hold the fewest bytes"
+    );
+    assert_eq!(*bound.borrow(), [127, 95]);
+    let rest = |held: &[u32]| -> Vec<u32> { (0..192).filter(|at| !held.contains(at)).collect() };
+    assert_eq!(a.seat().recovery(), rest(&[127]));
+    assert_eq!(b.seat().recovery(), rest(&[127, 95]));
+}
+
+#[test]
+fn a_start_whose_free_processors_all_lie_at_or_above_the_environment_s_limit_is_refused_with_the_limit()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let permitted: Vec<u32> = (127..192).collect();
+    let above = &permitted[1..];
+    let refused = |permitted: usize, free: usize, held: &str, owner: &str| {
+        unseated(permitted, free, held, owner).replacen(
+            "for its recovery:",
+            "for its recovery: none of the free ones lies below 128, the native environment's limit on a \
+             core's number, and an owner's processor lies below it;",
+            1,
+        )
+    };
+    let alone = seated(host, &locks, A, above, None).expect_err("no processor below the limit");
+    assert_eq!(alone.to_string(), refused(64, 64, "", A));
+    assert_eq!(
+        names(&locks),
+        [TABLE_LOCK],
+        "a refused start leaves no entry"
+    );
+    let first = seated(host, &locks, A, &permitted, None).expect("processor 127 is free");
+    assert_eq!(
+        (first.seat().processor(), first.seat().recovery()),
+        (127, above)
+    );
+    let second = seated(host, &locks, B, &permitted, None).expect_err("127 is held");
+    let held = format!(" {A} holds processor 127,");
+    assert_eq!(second.to_string(), refused(65, 64, &held, B));
+    assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
+}
+
 #[test]
 fn a_locked_entry_that_names_no_processor_counts_its_bytes_and_the_start_says_its_processor_is_unknown()
  {
