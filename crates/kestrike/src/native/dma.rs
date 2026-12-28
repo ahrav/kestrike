@@ -10,8 +10,10 @@
 
 use std::ffi::c_void;
 use std::fs::{self, File};
+use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 use spdk_sys as sys;
 
@@ -54,8 +56,9 @@ pub struct DmaObserved {
     /// reading and no unreadable one; `None` when the class cannot be read
     /// or a mount covers it.
     pub guest_iommu: Option<bool>,
-    /// VFIO's no-IOMMU mode, the module's and so the host's, as DPDK reads
-    /// one byte of the module's parameter: `Some(true)` for `Y`, and
+    /// VFIO's no-IOMMU mode, the module's and so the host's, as the first
+    /// byte of the module's parameter reads, by the readings of the pinned
+    /// DPDK's own reader: `Some(true)` for `Y`, and
     /// `Some(false)` for another byte and where the kernel has no such
     /// parameter, which is a reading too; `None` when the parameter does not
     /// open, other than as absent, or gives no byte. No mount is looked for
@@ -196,16 +199,34 @@ pub(crate) trait DmaPort {
 /// that table as the bind module's readers judge it, with that module's
 /// stated limit: a table that is itself another file system's text is
 /// outside the guard.
-/// [`vfio_no_iommu`](DmaPort::vfio_no_iommu) is DPDK's read of one byte of
-/// VFIO's module parameter `enable_unsafe_noiommu_mode`: where the
-/// parameter does not open, other than as absent, or gives no byte, DPDK
-/// writes one line to its log stream. That stream is the process's
-/// standard error unless another was set, and neither the start's read
-/// ahead of its environment nor the registration's stands inside the
-/// environment's capture: the line is in no kept log, and where the
-/// stream is a pipe that is full its write waits for the pipe's reader.
+/// [`vfio_no_iommu`](DmaPort::vfio_no_iommu) reads one byte of VFIO's
+/// module parameter `enable_unsafe_noiommu_mode` ([`vfio_no_iommu_at`])
+/// and calls no function of the native libraries, so neither read of it,
+/// a start's ahead of its arena or the registration's, writes a log line.
 /// The other calls into DPDK and SPDK need the initialized environment.
 pub(crate) struct NativeDma;
+
+/// VFIO's module parameter for its no-IOMMU mode: the path the pinned
+/// DPDK's `rte_vfio_noiommu_is_enabled` opens, its `VFIO_NOIOMMU_MODE`.
+const VFIO_NO_IOMMU: &str = "/sys/module/vfio/parameters/enable_unsafe_noiommu_mode";
+
+/// VFIO's no-IOMMU mode as the parameter at `path` reads, with the four
+/// readings of the pinned DPDK's `rte_vfio_noiommu_is_enabled` and none of
+/// its log lines. An absent parameter is the mode off. An open that fails
+/// otherwise is no reading, and so is a read that gives no byte. Else the
+/// mode is on for the byte `Y` and off for another byte.
+fn vfio_no_iommu_at(path: &Path) -> Option<bool> {
+    let mut parameter = match File::open(path) {
+        Ok(parameter) => parameter,
+        Err(absent) if absent.raw_os_error() == Some(libc::ENOENT) => return Some(false),
+        Err(_) => return None,
+    };
+    let mut byte = [0];
+    match parameter.read(&mut byte) {
+        Ok(1) => Some(byte == *b"Y"),
+        _ => None,
+    }
+}
 
 /// A DPDK result: zero, or -1 with the error number in `rte_errno`.
 fn dpdk_status(rc: i32) -> Result<(), i32> {
@@ -328,15 +349,7 @@ impl DmaPort for NativeDma {
     }
 
     fn vfio_no_iommu(&self) -> Option<bool> {
-        // SAFETY: the call takes no argument. In the pinned DPDK it reads
-        // one byte of a VFIO module parameter and no state of the EAL, so
-        // it is sound ahead of `rte_eal_init` as well, where a start's
-        // read of the host's posture makes it.
-        match unsafe { sys::rte_vfio_noiommu_is_enabled() } {
-            0 => Some(false),
-            1 => Some(true),
-            _ => None,
-        }
+        vfio_no_iommu_at(Path::new(VFIO_NO_IOMMU))
     }
 
     fn free_memseg_lists(&self) -> u32 {
@@ -806,5 +819,54 @@ mod tests {
             lock_limit(8 << 20, status(1 << 14).as_bytes(), false),
             8 << 20
         );
+    }
+
+    /// The reader of VFIO's parameter gives the readings of the pinned
+    /// DPDK's `rte_vfio_noiommu_is_enabled`, each row's value by that
+    /// function's source: the byte `Y` is the mode on and another byte the
+    /// mode off; an absent parameter is the mode off; a parameter that
+    /// gives no byte is no reading, an empty file by its end and a
+    /// directory by its refused read; and an open that fails other than as
+    /// absent, here below a file, is no reading.
+    ///
+    /// The case rejects a reader that takes a failed open as the mode off:
+    /// the entry below a file then reads `Some(false)`. It rejects one that
+    /// takes a read with no byte as the mode off the same way, at the
+    /// empty file.
+    #[test]
+    fn the_parameter_s_reader_gives_the_pinned_dpdk_reader_s_readings() {
+        let base = crate::bind::fixture::temp_base();
+        let dir = crate::scratch::own_dir(&base, "vfio-parameter", 0o700);
+        let file = |name: &str, content: &str| {
+            let path = dir.join(name);
+            fs::write(&path, content).unwrap();
+            path
+        };
+        let rows = [
+            ("the byte Y", file("on", "Y\n"), Some(true)),
+            ("another byte", file("off", "N\n"), Some(false)),
+            ("an absent parameter", dir.join("absent"), Some(false)),
+            ("an empty file", file("empty", ""), None),
+            ("a directory", dir.clone(), None),
+            ("an entry below a file", dir.join("on/below"), None),
+        ];
+        for (row, path, reading) in rows {
+            assert_eq!(vfio_no_iommu_at(&path), reading, "{row}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On the host's own parameter the reader reads what the pinned DPDK's
+    /// reader returns for it, which needs no environment: on a host with no
+    /// VFIO module both read an absent parameter, the mode off.
+    #[test]
+    fn the_parameter_s_reader_reads_the_host_s_parameter_as_dpdk_s_reader_does() {
+        // SAFETY: the call takes no argument and reads one byte of a module parameter and no state of the EAL.
+        let dpdk = match unsafe { sys::rte_vfio_noiommu_is_enabled() } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        assert_eq!(NativeDma.vfio_no_iommu(), dpdk);
     }
 }

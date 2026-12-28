@@ -151,7 +151,8 @@
 //!   read acquires nothing. Over the native binding it is a read of the
 //!   calling thread's mount table, by which no mount covers the kernel's
 //!   IOMMU class, a directory read of that class, `/sys/class/iommu`, and
-//!   DPDK's read of VFIO's module parameter `enable_unsafe_noiommu_mode`:
+//!   a read of one byte of VFIO's module parameter
+//!   `enable_unsafe_noiommu_mode`, which calls no native library:
 //!   it opens no VFIO container, group or device and no PCI resource,
 //!   changes no driver binding and writes no entry of the host. It
 //!   refuses nothing the registration would admit, since both ask the one
