@@ -5,12 +5,11 @@
 //! Stages, in the persistent cycle Fills, Certify, Reclaim, Expiry,
 //! Headroom, one bounded unit each per call: fill service on a run of
 //! shards' tables from the shard cursor, at most one certification call, slot
-//! service on the volume (Reclaim), one expiry step on the volume, and
+//! service on the volume (Reclaim), and
 //! headroom steps in the volume's one domain, a further one behind each
 //! recorded eviction while admission is open, the suffix queue admits it and
 //! the allowance funds the stage's minimum. The last three do nothing while
-//! an attach is unfinished, and no headroom step runs behind an expiry step
-//! of the same call that removed a resident. The Fills run covers every
+//! an attach is unfinished. The Fills run covers every
 //! shard the allowance funds beyond the minima of the stages still to run
 //! in the call, at most once around the shards, so a call funded for the
 //! whole run covers every shard and a smaller allowance covers a prefix and
@@ -411,6 +410,12 @@ impl DomainReport {
         self.members > 0 && (self.units_short() || self.slots_short())
     }
 
+    pub(super) fn pressed(&self) -> bool {
+        self.longest_run < self.kept_run
+            || 2 * self.free_slots < self.min_free_slots
+            || 2 * self.free_units.saturating_sub(self.escrow_units) < self.low_units
+    }
+
     fn admit(&self) -> Admit {
         match (self.short(), self.low_short() || self.slots_short()) {
             (false, _) => Admit::Rest,
@@ -696,6 +701,7 @@ impl<P: Platform> Storage<P> {
         let io_before = (budget.operations_used(), budget.bytes_used());
         let mut stage = MaintainStage::ALL[cursor.stage.load(Ordering::Relaxed)];
         report.started_in = stage;
+        let mut pressed = false;
         for position in 0..MaintainStage::ALL.len() {
             #[cfg(test)]
             if let Some(interpose) = INTERPOSE_BEFORE_STAGE.with(std::cell::Cell::get) {
@@ -711,7 +717,8 @@ impl<P: Platform> Storage<P> {
                 report.more_work = true;
                 break;
             }
-            let deferred = matches!(stage, MaintainStage::Headroom) && report.expired != 0;
+            let deferred =
+                matches!(stage, MaintainStage::Headroom) && report.expired != 0 && !pressed;
             // A stage's operation and byte minima are zero, so only CPU can
             // leave it short.
             if !deferred && budget.remaining() < minima[stage as usize] {
@@ -733,7 +740,9 @@ impl<P: Platform> Storage<P> {
                 }
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => self.reclaim_stage(budget, report),
-                MaintainStage::Expiry => self.expiry_stage(budget, report, removed),
+                MaintainStage::Expiry => {
+                    pressed = self.expiry_stage(minima[stage as usize], budget, report, removed);
+                }
                 MaintainStage::Headroom if deferred => report.more_work = true,
                 MaintainStage::Headroom => {
                     self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
@@ -1011,49 +1020,65 @@ impl<P: Platform> Storage<P> {
     #[inline(never)]
     fn expiry_stage(
         &self,
+        minimum: usize,
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
         removed: &mut dyn FnMut(RemovedMember),
-    ) {
+    ) -> bool {
         report.expiry.ran = true;
-        match self.expire_step(budget) {
-            Ok(swept) => {
-                report.expiry.visited = swept.visited;
-                report.expiry.done = !swept.budget_exhausted
-                    && !swept.clock_unavailable
-                    && !matches!(
-                        swept.commit,
-                        Some(Commit::Contended | Commit::Poisoned | Commit::Corrupt)
-                    );
-                report.clock_unavailable |= swept.clock_unavailable;
-                report.tally(
-                    Retention {
-                        held: swept.held,
-                        unpublished: swept.unpublished,
-                        detached_seen: swept.detached_seen,
-                        stale_marks: swept.stale_marks,
-                    },
+        let mut pressed = false;
+        loop {
+            let swept = match self.expire_step(budget) {
+                Ok(swept) => swept,
+                Err(error) => {
+                    report.contended += 1;
+                    report.more_work |= error == EvictError::Gate(GateError::Contended);
+                    return pressed;
+                }
+            };
+            pressed |= swept.pressed;
+            report.expiry.visited += swept.visited;
+            report.expiry.done = !swept.budget_exhausted
+                && !swept.clock_unavailable
+                && !matches!(
                     swept.commit,
-                    false,
-                    removed,
+                    Some(Commit::Contended | Commit::Poisoned | Commit::Corrupt)
                 );
-                // A removal that happened, here or by another caller, or
-                // may happen soon leaves more to sweep, as the sweep stopped
-                // at its candidate; a poisoned or malformed shard never will.
-                let pending = matches!(
-                    swept.commit,
-                    Some(
-                        Commit::Evicted { .. }
-                            | Commit::Absent
-                            | Commit::Replacing
-                            | Commit::Contended
-                    )
-                );
-                report.more_work |= swept.budget_exhausted || pending;
-            }
-            Err(error) => {
-                report.contended += 1;
-                report.more_work |= error == EvictError::Gate(GateError::Contended);
+            report.clock_unavailable |= swept.clock_unavailable;
+            report.tally(
+                Retention {
+                    held: swept.held,
+                    unpublished: swept.unpublished,
+                    detached_seen: swept.detached_seen,
+                    stale_marks: swept.stale_marks,
+                },
+                swept.commit,
+                false,
+                removed,
+            );
+            // A removal that happened, here or by another caller, or
+            // may happen soon leaves more to sweep, as the sweep stopped
+            // at its candidate; a poisoned or malformed shard never will.
+            let pending = matches!(
+                swept.commit,
+                Some(
+                    Commit::Evicted { .. } | Commit::Absent | Commit::Replacing | Commit::Contended
+                )
+            );
+            report.more_work |= swept.budget_exhausted || pending;
+            let recorded = matches!(
+                swept.commit,
+                Some(Commit::Evicted {
+                    retirement: RetireOutcome::Recorded,
+                    ..
+                })
+            );
+            let again = recorded
+                && !self.closed().load(Ordering::Relaxed)
+                && self.queue_admits_repeat() == Ok(true)
+                && budget.remaining() >= minimum;
+            if !again {
+                return pressed;
             }
         }
     }

@@ -1699,3 +1699,6 @@ fn an_object_of_the_largest_size_outlasts_a_warm_load_and_an_idle_owner_on_the_l
 
 #[path = "turned_volume_tests.rs"]
 mod turned_volume;
+
+#[path = "expired_pool_tests.rs"]
+mod expired_pool;
