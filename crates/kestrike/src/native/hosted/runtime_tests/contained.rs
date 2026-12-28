@@ -7,9 +7,12 @@ use std::time::{Duration, Instant};
 
 use super::super::Supervision;
 use super::super::contained;
-use super::super::handle::{Handle, Refusal, Shell};
+use super::super::handle::{Handle, Refusal, Shell, Taken, Ticket};
 use super::super::runtime::{Plant, Runtime, StartError, StopReport};
-use super::{FAR_US, KEY, PROMPT, QUIET, RELEASE, Scripted, config, dark_start, done, get};
+use super::{
+    Custody, FAR_US, Gate, KEY, PROMPT, QUIET, RELEASE, Scripted, config, dark_start, done, get,
+    link_up,
+};
 use crate::native::bringup::{self, ReleaseStage};
 use crate::native::bringup_tests::{self, UP};
 use crate::native::env::Environment;
@@ -351,6 +354,69 @@ fn a_turn_that_unwinds_contains_the_runtime_and_its_release_still_runs_to_its_en
     assert_eq!(released(&scene), (1, 1, 0), "the release ran to its end");
     let behind = scene.gate.passes.load(Ordering::SeqCst);
     assert_eq!(behind, turns, "a turn started behind the unwind");
+}
+
+/// A get in flight over the simulated link: the runtime, the gate of its polling thread and the get's ticket. The owner takes no turn behind the session's opening, so the link took the GET and nothing decides the get.
+fn get_in_flight() -> (Runtime, Arc<Gate>, Ticket) {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    gate.silent.store(true, Ordering::SeqCst);
+    let sent = gate.requests.load(Ordering::SeqCst);
+    let ticket = get(&handle, KEY);
+    // The turn behind the submit offers the get to the engine, whose GET leaves in that turn's poll or the next.
+    gate.passed(4);
+    assert!(
+        gate.requests.load(Ordering::SeqCst) > sent,
+        "the premise: the link took the GET"
+    );
+    assert!(
+        matches!(handle.take(ticket), Taken::Pending),
+        "the premise: the get has no terminal"
+    );
+    (runtime, gate, ticket)
+}
+
+/// A turn that unwinds with a get in flight closes no driver: the runtime is contained, the get reads `Contained`, and behind the body's return the link has taken no CANCEL. The premise is a stop of the same scene, whose close hands the link the get's one CANCEL.
+///
+/// The case rejects a body that closes its driver behind a turn's unwind: its link takes the get's CANCEL.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver() {
+    let cancels = |gate: &Gate| gate.cancels.load(Ordering::SeqCst);
+    let (runtime, gate, ticket) = get_in_flight();
+    let handle = runtime.handle();
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    assert_eq!(done(handle.take(ticket)).outcome(), Outcome::Stopped);
+    assert_eq!(
+        cancels(&gate),
+        1,
+        "the premise: a stop's close hands the link the get's CANCEL"
+    );
+    let (runtime, gate, ticket) = get_in_flight();
+    let handle = runtime.handle();
+    *gate.planted.lock().unwrap() = Some(Plant::TurnPanics);
+    let ended_as = done(handle.wait(ticket)).outcome();
+    // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread.
+    let report = runtime.stop();
+    let began = Instant::now();
+    while handle.left_behind().is_none() {
+        assert!(
+            began.elapsed() < PROMPT,
+            "the body returns behind the unwind"
+        );
+        thread::yield_now();
+    }
+    assert_eq!(ended_as, Outcome::Contained, "the get in flight");
+    assert_eq!(report.outcome, Outcome::Contained);
+    assert_eq!(
+        cancels(&gate),
+        0,
+        "the CANCELs the link took behind a turn's unwind"
+    );
 }
 
 /// A start under `staged`, stopped while the teardown watchdog's expiry holds the [`Holding`] supervisor: the stop returns on the notice, and the release has undone no registration and unmapped nothing while the supervisor holds, behind the last handle's drop, and behind the supervisor's return.
