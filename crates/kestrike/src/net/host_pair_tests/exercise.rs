@@ -28,11 +28,14 @@
 //!   file of mode 0600 or narrower. It holds one line a client in peer order.
 //! - `KESTRIKE_EXERCISE_KEYS` is the count of keys, from 1; `KESTRIKE_EXERCISE_FIRST_KEY` is the number
 //!   of the first, 0 where unset. A key's number is at most 255, [`KEY_MAX`]: a first key and a count
-//!   that pass it are refused ahead of the first PUT.
+//!   that pass it are refused ahead of the first PUT. The count is held to 255 as a key's number is, so
+//!   `check`, which reads from key 0, reads the keys 0 to 254 at the most.
 //! - `KESTRIKE_EXERCISE_BYTES` is an object's length, from 1 to the module's body cap.
 //! - `KESTRIKE_EXERCISE_GENERATION` is the generation of the objects, a whole number of 64 bits: it is
 //!   the version each PUT carries, and an object's bytes are derived from its key's number, its
-//!   generation and its length, so `check` holds no record of a fill.
+//!   generation and its length, so `check` holds no record of a fill. A GET names a key and no version:
+//!   `check` holds the generation of what it reads by the object's bytes alone and sees nothing of the
+//!   version a PUT carried.
 //! - `KESTRIKE_EXERCISE_PASSES` is the count of `fill`'s passes, a whole number of 32 bits from 1, 1
 //!   where unset. Each pass PUTs the same keys at the next generation: the generation of the input plus
 //!   the number of the pass, wrapping at 64 bits.
@@ -63,13 +66,19 @@
 //! process whose memory matters, and no counted run is taken on that host behind such an end ahead of a
 //! boot.
 //!
+//! Each PUT of a fill states the module's time to live, [`PUT_TTL_MS`], one hour, so an object ends its
+//! life an hour of the owner's clock behind its PUT. `check` cannot tell a key that ended its life from
+//! one that was lost: either reads as a miss, `check:miss` behind a fresh open and no fault behind a warm
+//! or a cold one.
+//!
 //! `check` reads keys 0 to the count less one at the generation it is given and prints
 //! `RESULT {...}` on standard output, one JSON object of six members and no other:
 //!
 //! - `ok`: true where the session is active and either the line reads `opened fresh`, its tenure is the
-//!   first behind the seed and every key read with exact bytes, or the line reads `opened warm` or
-//!   `opened cold` at a later tenure and every key read with exact bytes or as a miss. A value that the
-//!   case did not read never makes it true.
+//!   first of its shard generation, at activated epoch 2, and every key read with exact bytes, or the
+//!   line reads `opened warm` or `opened cold` at a later tenure and every key read with exact bytes or
+//!   as a miss. A value that the case did not read never makes it true. The case is given no generation
+//!   of the seed, so it does not tell a first tenure behind a flip from the seed's own.
 //! - `open`: `warm`, `cold` (also for `opened fresh`) or `refused`, from the carried line; `null` where
 //!   the line does not read.
 //! - `reason_code`: the line's own words for an accepted open (`opened warm`), the first word of the
@@ -80,13 +89,23 @@
 //!   length among them) and `check:read` (a read that ended otherwise, that of an object that carries
 //!   metadata among them: the read states a metadata cap of 0).
 //! - `first_hit_ms`: the milliseconds from the case's start to the first key that read with exact
-//!   bytes; `null` where none did.
+//!   bytes; `null` where none did. It is the client's own time, with its bring-up and the opening of its
+//!   session, and no time of the owner's restart: the cell's records give a recovery's first hit this
+//!   name, and this figure is none.
 //! - `format_version` and `refill_s`: `null`. The case reads neither: the line and the session carry no
 //!   format version, and the case refills nothing.
 //!
+//! The line is for the exercise's own reader, which takes the object behind the tag as JSON. It is no
+//! input of the cell's gated check: that reader (`resulted` of the gated hardware cases) refuses an
+//! object whose `format_version` is no whole number.
+//!
 //! The session's READY carries caps, a shard and a tenure and names no volume, and no input names one, so
-//! the case holds the carried line to the session by its tenure alone. `check` passes where it printed
-//! its line, whatever `ok` reads.
+//! the case holds the carried line to the session by its tenure alone. The value of `ok` fails no case:
+//! `check` passes where it printed its line and stopped its port. The line stands ahead of that stop and
+//! of the runner's release of the dataplane, each of which can still fail the case, so its reader takes
+//! it together with the case's own end. A read whose request gives no outcome inside the module's patience
+//! fails the case, and one whose request does not retire holds it to its caller's deadline: in both no
+//! `RESULT` line is printed, which a reader takes as no result.
 //!
 //! # The owner side
 //!
@@ -140,8 +159,9 @@ use crate::storage::CacheVersion;
 
 /// The greatest number of a key: a key is [`key`] of its number, one byte.
 const KEY_MAX: u32 = 255;
-/// The activated epoch of the first tenure behind a seed: twice the attempt counter, which that tenure's
-/// one bump takes from 0 to 1.
+/// The activated epoch of the first tenure of a shard generation: twice the attempt counter, which that
+/// tenure's one bump takes from 0 to 1. No input gives the seed's generation, so the first tenure behind a
+/// flip reads as the seed's own does.
 const FIRST_EPOCH: u32 = 2;
 /// The wait of `fill` behind its last PUT, in microseconds: the owner's capture ceiling.
 const SETTLE_US: u64 = CAPTURE_CEILING_NS / 1_000;
@@ -615,8 +635,9 @@ fn printed(out: &mut impl std::io::Write, checked: &Checked) -> std::io::Result<
 }
 
 /// The principal and the key of the client at `index`, from the carried key file that
-/// `KESTRIKE_PRINCIPAL_KEYS` names. The owner's loader takes the file, under its rules for a key file's
-/// place and mode, with the principal of each line as a peer.
+/// `KESTRIKE_PRINCIPAL_KEYS` names. The case first reads the file's text for the principal of each line,
+/// and the owner's loader then takes the file, under its rules for a key file's place and mode, with
+/// those principals as its peers: the loader's rules stand behind the case's own read.
 fn carried(index: usize) -> (u32, [u8; crate::net::KEY_LEN]) {
     let path = std::env::var_os("KESTRIKE_PRINCIPAL_KEYS")
         .expect("set KESTRIKE_PRINCIPAL_KEYS; see the module docs");
@@ -1058,10 +1079,12 @@ fn two_passes_end_at_the_second_generation() {
 
 /// A load ends at its first PUT that is not published. The client is the owner's first peer, which holds
 /// no PUT permission: the load of three passes over keys 2 and 3 ends with the first PUT's key, generation
-/// and outcome on one line, tells no pass, makes no further PUT, since key 3 reads as a miss, and does
-/// not wait: the pump's clock stays below the wait. The owner's second peer holds the permission, and a
-/// load of objects at the module's body cap, which the owner's storage cannot hold, ends the same way
-/// on the outcome the owner gives behind its grant.
+/// and outcome on one line, tells no pass and does not wait: the pump's clock stays below the wait. Key 3
+/// then reads as a miss. That read is what a further PUT fails: a PUT of this peer stores nothing either
+/// way, but a PUT that failed stays unretired in one of the client's two request slots, so behind a second
+/// one the read finds no slot and ends otherwise than as a miss. The owner's second peer holds the
+/// permission, and a load of objects at the module's body cap, which the owner's storage cannot hold,
+/// ends the same way on the outcome the owner gives behind its grant, with the same read behind it.
 #[test]
 fn a_load_ends_at_its_first_put_that_is_not_published_with_that_put_on_one_line() {
     over_the_simulated_owner(0, |client, pump| {
@@ -1378,12 +1401,12 @@ type Judged<'r> = (
 );
 
 /// The rules of `check` over stated lines, sessions and reads. `ok` is true for a fresh open at the first
-/// tenure behind the seed whose every key read exact, and for a warm or a cold open at a later tenure
-/// whose every key read exact or as a miss; the first hit is the first exact read's time. A fresh open at
-/// a later tenure, a first tenure that did not open fresh, a line of another tenure than the session's and
-/// no session each fail with no key read. A miss behind a fresh open, other bytes and a read that ended
-/// otherwise fail at that key, with no key read behind it. A line that does not read and a refused open
-/// are decided by the line alone.
+/// tenure of its shard generation, activated epoch 2, whose every key read exact, and for a warm or a
+/// cold open at a later tenure whose every key read exact or as a miss; the first hit is the first exact
+/// read's time. A fresh open at a later tenure, a first tenure that did not open fresh, a line of another
+/// tenure than the session's and no session each fail with no key read. A miss behind a fresh open, other
+/// bytes and a read that ended otherwise fail at that key, with no key read behind it. A line that does
+/// not read and a refused open are decided by the line alone.
 #[test]
 fn check_gives_ok_for_the_two_admitted_opens_alone_and_names_the_rule_that_failed() {
     let (first, later) = ((3, FIRST_EPOCH), (3, 4));
