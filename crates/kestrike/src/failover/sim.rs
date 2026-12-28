@@ -363,7 +363,7 @@ impl World {
                 era: ERA,
                 instance: None,
             }],
-            shard: None,
+            shard: Some(shard()),
         };
         self.reconciler.create(Key::Volume(volume), record).unwrap();
         self.plane
@@ -1020,6 +1020,19 @@ impl crate::failover::fresh::Device for FreshCard<'_> {
             u8::from(rtype == ReservationType::ExclusiveAccess) * 2,
             &entries,
         ))
+    }
+
+    fn look(
+        &mut self,
+        fenced: &crate::storage::Fenced,
+        _: u64,
+        _: &crate::storage::Session,
+    ) -> Result<Option<crate::storage::Unwritten>, crate::failover::restart::Failed> {
+        let reservation = self.command("look");
+        if reservation.own != Some(fenced.own()) || reservation.foreign.is_some() {
+            return Err(crate::failover::restart::Failed(None));
+        }
+        Ok(None)
     }
 
     fn write(

@@ -10,22 +10,23 @@ use super::device::io_shape;
 use super::inputs::{Inputs, USAGE, Workload};
 use super::inputs_tests::given;
 use super::measure::{
-    Checked, SHIPPED_INSTALL_RUN, Stopped, cell_checked, clock_us, concluded, finished, guarded,
-    load_figures, published, sealed, sealed_by, shed,
+    Checked, SHIPPED_INSTALL_RUN, Stopped, checked_over, clock_us, concluded, finished, guarded,
+    load_figures, patched, published, sealed, sealed_by, shed,
 };
 use super::owner::{Cut, Opened, Shape, cpus_of, startable};
 use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
 use super::record::{
-    Provenance, Released, Unjudged, busy_relayed, cell_ended, ended, identity, membered,
+    Provenance, Released, Unjudged, busy_relayed, cell_ended, ended, ended_on, identity, membered,
 };
 use super::samples::{FILE_LIMIT, Samples};
-use super::shape::TABLE_DEPTH;
+use super::shape::{Arena, TABLE_DEPTH};
 use super::sim::Sim;
 use super::state;
 use super::tape::Tape;
 use super::tools::{MEASURES_BYTES, Tools, judged, sha256_of, sha256_through, taped};
+pub(crate) use super::tools_tests::filter_premise;
 use crate::storage::CpuSet;
 use crate::storage::test_platform::TestPlatform;
 
@@ -56,6 +57,15 @@ pub(crate) fn variables(state: &Path) -> HashMap<String, String> {
 
 fn read(variables: &HashMap<String, String>) -> Result<Inputs, String> {
     Inputs::read(&|name| variables.get(name).cloned().map(Into::into))
+}
+
+const PATCH_SET: &str = "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5";
+
+/// Cell tests use `PATCH_SET` for both the install and commit patch sets.
+pub(crate) fn cell_checked(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Checked, String> {
+    checked_over(var, Arena::Cell, (Some(PATCH_SET), PATCH_SET))
 }
 
 /// `low_cpus` returns up to three of `set`'s lowest CPU IDs below `bound`, in ascending order.
@@ -375,39 +385,53 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
     for name in whole.keys() {
         let mut missing = whole.clone();
         missing.remove(name);
-        assert_eq!(read(&missing), Err(name.clone()));
+        assert_eq!(read(&missing), Err(format!("{name} is not set")));
     }
     let (longest, longer) = ("r".repeat(64), "r".repeat(65));
-    for (name, value) in [
-        ("RUN", "a run"),
-        ("RUN", ""),
-        ("RUN", longer.as_str()),
-        ("CYCLE", "+1"),
-        ("DEVICE", "/dev/../etc/passwd"),
-        ("DEVICE", "nvme1n1"),
-        ("DEVICE", "/dev/nvme1n1/"),
-        ("DEVICE", "/dev/nvme1n1/."),
-        ("DEVICE", "/dev/"),
-        ("BYTES", "4097"),
-        ("BYTES", "0"),
-        ("BYTES", "18446744073709551616"),
-        ("STATE", "relative"),
-        ("LIMIT_S", "0"),
-        ("LIMIT_S", "604801"),
-        ("WC_MANIFEST", "wc.json"),
-        ("WORKLOAD", "workload.json"),
-        ("TOOLS", "kestrike-tools"),
-        ("TOP", "."),
-        ("SEED", "six"),
-        ("COMMIT", "0123456789ABCDEF0123456789abcdef01234567"),
-        ("COMMIT", "0123"),
-        ("CLASS", "pilot"),
-        ("TARGETS", "/etc/kestrike/targets.json"),
+    let number = Some("a whole number of digits alone, at most 18446744073709551615");
+    let stray = Some(
+        "a targets file beside the class candidate alone, and KESTRIKE_CELL_CLASS reads baseline",
+    );
+    let run = Some("1 to 64 of A-Z a-z 0-9 . _ -");
+    let node = Some("/dev/<name> with a name of letters and digits");
+    let bytes = Some("a multiple of 4096 above 0");
+    let limit = Some("1 to 604800 seconds");
+    let absolute = Some("an absolute path");
+    let commit = Some("40 lowercase hexadecimal digits");
+    let class = Some("baseline, noise, characterization or candidate");
+    let refused = |name: &str, value: &str, rule: Option<&str>| match rule {
+        Some(rule) => format!("KESTRIKE_CELL_{name}: {value}: {rule}"),
+        None => format!("KESTRIKE_CELL_{name}"),
+    };
+    for (name, value, rule) in [
+        ("RUN", "a run", run),
+        ("RUN", "", run),
+        ("RUN", longer.as_str(), run),
+        ("CYCLE", "+1", number),
+        ("DEVICE", "/dev/../etc/passwd", node),
+        ("DEVICE", "nvme1n1", node),
+        ("DEVICE", "/dev/nvme1n1/", node),
+        ("DEVICE", "/dev/nvme1n1/.", node),
+        ("DEVICE", "/dev/", node),
+        ("BYTES", "4097", bytes),
+        ("BYTES", "0", bytes),
+        ("BYTES", "18446744073709551616", number),
+        ("STATE", "relative", absolute),
+        ("LIMIT_S", "0", limit),
+        ("LIMIT_S", "604801", limit),
+        ("WC_MANIFEST", "wc.json", absolute),
+        ("WORKLOAD", "workload.json", absolute),
+        ("TOOLS", "kestrike-tools", absolute),
+        ("TOP", ".", absolute),
+        ("SEED", "six", number),
+        ("COMMIT", "0123456789ABCDEF0123456789abcdef01234567", commit),
+        ("COMMIT", "0123", commit),
+        ("CLASS", "pilot", class),
+        ("TARGETS", "/etc/kestrike/targets.json", stray),
     ] {
-        let name = format!("KESTRIKE_CELL_{name}");
         let mut malformed = whole.clone();
-        malformed.insert(name.clone(), value.to_owned());
-        assert_eq!(read(&malformed), Err(name), "{value}");
+        malformed.insert(format!("KESTRIKE_CELL_{name}"), value.to_owned());
+        assert_eq!(read(&malformed), Err(refused(name, value, rule)), "{value}");
     }
     let mut widest = whole.clone();
     widest.insert("KESTRIKE_CELL_RUN".to_owned(), longest.clone());
@@ -416,37 +440,44 @@ fn a_missing_or_malformed_variable_is_refused_by_name() {
     assert_eq!((read_widest.run, read_widest.limit_s), (longest, 604_800));
     let mut candidate = whole.clone();
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
-    assert_eq!(read(&candidate), Err("KESTRIKE_CELL_TARGETS".to_owned()));
+    let unset = "KESTRIKE_CELL_TARGETS is not set: the class candidate takes a targets file";
+    assert_eq!(read(&candidate), Err(unset.to_owned()));
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), "t.json".to_owned());
-    assert_eq!(read(&candidate), Err("KESTRIKE_CELL_TARGETS".to_owned()));
+    assert_eq!(
+        read(&candidate),
+        Err(refused("TARGETS", "t.json", absolute))
+    );
     candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), "/t.json".to_owned());
     assert_eq!(read(&candidate).unwrap().targets, Some("/t.json".into()));
     let order = [
-        ("RUN", ""),
-        ("CYCLE", "+1"),
-        ("DEVICE", "nvme1n1"),
-        ("BYTES", "0"),
-        ("STATE", "relative"),
-        ("LIMIT_S", "0"),
-        ("WC_MANIFEST", "wc.json"),
-        ("WORKLOAD", "workload.json"),
-        ("SEED", "six"),
-        ("COMMIT", "0123"),
-        ("TOOLS", "kestrike-tools"),
-        ("TOP", "."),
-        ("CLASS", "pilot"),
-        ("TARGETS", "t.json"),
-        ("SHAPE", "shape.json"),
+        ("RUN", "", run),
+        ("CYCLE", "+1", number),
+        ("DEVICE", "nvme1n1", node),
+        ("BYTES", "0", bytes),
+        ("STATE", "relative", absolute),
+        ("LIMIT_S", "0", limit),
+        ("WC_MANIFEST", "wc.json", absolute),
+        ("WORKLOAD", "workload.json", absolute),
+        ("SEED", "six", number),
+        ("COMMIT", "0123", commit),
+        ("TOOLS", "kestrike-tools", absolute),
+        ("TOP", ".", absolute),
+        ("CLASS", "pilot", class),
+        ("TARGETS", "t.json", stray),
+        ("SHAPE", "shape.json", absolute),
     ];
-    for (at, (first, _)) in order.iter().enumerate() {
-        let malformed = given(&whole, &order[at..]);
-        let named = format!("KESTRIKE_CELL_{first}");
-        assert_eq!(read(&malformed), Err(named));
+    let values = order.map(|(name, value, _)| (name, value));
+    for (at, (first, value, rule)) in order.into_iter().enumerate() {
+        let malformed = given(&whole, &values[at..]);
+        assert_eq!(read(&malformed), Err(refused(first, value, rule)));
     }
     let beside = given(&whole, &[("CLASS", "candidate"), ("SHAPE", "shape.json")]);
-    for (targets, first) in [("t.json", "TARGETS"), ("/t.json", "SHAPE")] {
+    for (targets, first, value) in [
+        ("t.json", "TARGETS", "t.json"),
+        ("/t.json", "SHAPE", "shape.json"),
+    ] {
         let malformed = given(&beside, &[("TARGETS", targets)]);
-        let named = format!("KESTRIKE_CELL_{first}");
+        let named = refused(first, value, absolute);
         assert_eq!(read(&malformed), Err(named), "{targets}");
     }
 }
@@ -869,6 +900,7 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
         ("tools_sha256", &"f".repeat(64)),
         ("samples_sha256", &hashed),
         ("rustc", env!("KESTRIKE_RUSTC_VERSION")),
+        ("commit_patches", super::binding::patch_sets().1),
         ("load_source", "/proc/loadavg"),
         ("load_start", "0.10 0.20 0.30"),
         ("load_end", "0.40 0.50 0.60"),
@@ -889,6 +921,8 @@ fn a_whole_run_relays_the_judges_lines_and_records_its_provenance() {
     );
     assert!(record["verdict"].is_null() && record["cut"].is_null() && record["limit"].is_null());
     assert_eq!(record.get("targets_sha256"), Some(&serde_json::Value::Null));
+    let installed = serde_json::json!(super::binding::patch_sets().0);
+    assert_eq!(record.get("install_patches"), Some(&installed));
     assert_eq!(record.get("shape"), Some(&serde_json::Value::Null));
     let shares = (record.get("generator"), record.get("hugepages"));
     assert_eq!(shares, (Some(&made), Some(&shared)));
@@ -1135,7 +1169,7 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         "the command's clock read at or past the limit, or its reading failed,",
         "at the reading behind the samples file's publication step, which each run that reaches its record takes,",
         "or at the reading behind the judging step, which a run takes where its samples file was published and none of the ends named ahead of it stands,",
-        "the samples file was not published, the tools binary's recheck behind the judge failed, in a build of the binding file's head form the state directory's path did not name the locked directory at the judge (the start commit's build makes no such check), the judge did not start, its wait failed, the capture or the read of its output failed, it exited otherwise, or it printed output the command refuses (past 65536 bytes, not UTF-8, or a line it refuses), or the record did not sync; no MEASURE line. The record's publication and the output follow the last reading of the clock: a limit that passes while the record syncs or the lines are printed is not read, and that run ends with exit 0 where no other end of exit 1 stands.",
+        "the samples file was not published, the tools binary's recheck behind the judge failed, in a build of the binding file's head form the state directory's path did not name the locked directory at the judge (the start commit's build makes no such check), the judge did not start, its wait failed, the capture or the read of its output failed, it exited otherwise, or it printed output the command refuses (past 65536 bytes, not UTF-8, or a line it refuses), or the record's publication failed (RECORD's unsynced names the first error's kind, WouldBlock where the command held no lock to seal under); no MEASURE line. The record's publication and the output follow the last reading of the clock: a limit that passes while the record syncs or the lines are printed is not read, and that run ends with exit 0 where no other end of exit 1 stands.",
     ];
     for sentence in sentences {
         assert_eq!(usage.matches(sentence).count(), 1, "{sentence}");
@@ -1280,7 +1314,14 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
         "                let generated = &mut provenance.generator;\n",
         "                let run = |bench: &mut Bound<'_, '_>| {\n",
         "                    drop(cycle.take());\n",
-        "                    let ran = gated(bench, &inputs.state, &plan, tape, clock_us, step.as_mut());\n",
+        "                    let ran = gated(\n",
+        "                        bench.under(budget),\n",
+        "                        &inputs.state,\n",
+        "                        &plan,\n",
+        "                        tape,\n",
+        "                        clock_us,\n",
+        "                        step.as_mut(),\n",
+        "                    );\n",
         "                    let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);\n",
         "                    let clock: Clock<'_> = (&mut clock_us, plan.limit_us);\n",
         "                    *generated = generator(&ran.samples, buffer, seed, clock);\n",
@@ -1876,14 +1917,18 @@ fn a_refused_input_is_named_before_any_effect() {
         "cell-measures",
         "mappings",
         "cell-release",
+        "cell-discard",
     ] {
         let inside = state.join(own);
         let inside = inside.to_str().unwrap();
         assert_eq!(
             refusal("WORKLOAD", inside),
-            Some("KESTRIKE_CELL_WORKLOAD".to_owned())
+            super::inputs_tests::kept("WORKLOAD", inside)
         );
-        assert_eq!(refusal("TOP", inside), Some("KESTRIKE_CELL_TOP".to_owned()));
+        assert_eq!(
+            refusal("TOP", inside),
+            super::inputs_tests::kept("TOP", inside)
+        );
     }
     let before_us = monotonic_us();
     let read = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
@@ -1893,16 +1938,28 @@ fn a_refused_input_is_named_before_any_effect() {
     assert!((before_us..=after_us).contains(&first_us), "{first_us}");
     assert_eq!(read.plan.shape.bytes, 1073741824);
     assert_eq!(read.workload.kind, "made");
-    let named = |name: &str| Some(format!("KESTRIKE_CELL_{name}"));
-    assert_eq!(refusal("CLASS", "pilot"), named("CLASS"));
-    assert_eq!(refusal("SEED", "9"), named("SEED"));
-    assert_eq!(refusal("BYTES", "2147483648"), named("BYTES"));
+    let unread = |name: &str, path: &str| super::inputs_tests::unread(name, path, "NotFound");
+    let tools = |path: &str| {
+        let rule = "a regular file with an execute bit that the command opens";
+        Some(format!("KESTRIKE_CELL_TOOLS: {path}: {rule}"))
+    };
+    let seed = Some("KESTRIKE_CELL_SEED: 9: one of the workload file's seeds".to_owned());
+    let size = "KESTRIKE_CELL_BYTES: 2147483648: the workload's volume size, 1073741824 bytes";
+    let size = Some(size.to_owned());
+    let classes = "KESTRIKE_CELL_CLASS: pilot: baseline, noise, characterization or candidate";
+    assert_eq!(refusal("CLASS", "pilot"), Some(classes.to_owned()));
+    assert_eq!(refusal("SEED", "9"), seed);
+    assert_eq!(refusal("BYTES", "2147483648"), size);
     assert_eq!(
         refusal("WORKLOAD", "/nonexistent/w.json"),
-        named("WORKLOAD")
+        unread("WORKLOAD", "/nonexistent/w.json")
     );
-    assert_eq!(refusal("TOOLS", workload.to_str().unwrap()), named("TOOLS"));
-    assert_eq!(refusal("TOOLS", "/nonexistent/tools"), named("TOOLS"));
+    let regular = workload.to_str().unwrap();
+    assert_eq!(refusal("TOOLS", regular), tools(regular));
+    assert_eq!(
+        refusal("TOOLS", "/nonexistent/tools"),
+        tools("/nonexistent/tools")
+    );
     let mut candidate = whole.clone();
     candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
     candidate.insert(
@@ -1911,7 +1968,7 @@ fn a_refused_input_is_named_before_any_effect() {
     );
     let refused =
         on_low_cpus(|| cell_checked(&|name| candidate.get(name).cloned().map(Into::into))).err();
-    assert_eq!(refused, named("TARGETS"));
+    assert_eq!(refused, unread("TARGETS", "/nonexistent/t"));
     std::fs::create_dir(scratch.path().join("up")).unwrap();
     let upward = scratch.path().join("up/../state");
     let (kept, absent) = (state.join("cell-tape"), scratch.path().join("absent"));
@@ -1928,11 +1985,25 @@ fn a_refused_input_is_named_before_any_effect() {
         (&classed, ("TARGETS", kept), ("WORKLOAD", absent)),
     ];
     let first_of = |changes: &[(&str, &str)]| super::inputs_tests::refusal(&whole, changes);
+    let worded = |(name, value): (&str, &str)| match name {
+        "SEED" => seed.clone(),
+        "BYTES" => size.clone(),
+        "TOOLS" => tools(value),
+        _ if value == kept => super::inputs_tests::kept(name, value),
+        _ => unread(name, value),
+    };
     for (under, first, later) in pairs {
         let alone = [under, &[later][..]].concat();
-        assert_eq!(first_of(&alone), named(later.0), "{later:?}");
+        assert_eq!(first_of(&alone), worded(later), "{later:?}");
         let both = [under, &[first, later][..]].concat();
-        assert_eq!(first_of(&both), named(first.0), "{first:?}");
+        let stepped = format!(
+            "KESTRIKE_CELL_STATE: {upward}: the state directory is a path with no .. component"
+        );
+        let refused = match first {
+            ("STATE", _) => Some(stepped),
+            _ => worded(first),
+        };
+        assert_eq!(first_of(&both), refused, "{first:?}");
     }
     let walked = [
         "WC_MANIFEST",
@@ -1949,7 +2020,7 @@ fn a_refused_input_is_named_before_any_effect() {
         };
         let mut inside = vec![("CLASS", class)];
         inside.extend(walked[at..].iter().map(|name| (*name, kept)));
-        assert_eq!(first_of(&inside), named(first));
+        assert_eq!(first_of(&inside), super::inputs_tests::kept(first, kept));
     }
     let (last, ahead) = walked.split_last().unwrap();
     let variable = |name: &str| format!("KESTRIKE_CELL_{name}");
@@ -1957,7 +2028,7 @@ fn a_refused_input_is_named_before_any_effect() {
     let listing = format!("in the order {} and {},", ahead.join(", "), variable(last));
     let unwrapped = USAGE.replace('\n', " ");
     assert_eq!(unwrapped.matches(&listing).count(), 1, "{listing}");
-    let upward_clause = "KESTRIKE_CELL_STATE the state directory, an absolute path with no .. component (a path with one is refused by the variable's name):";
+    let upward_clause = "KESTRIKE_CELL_STATE the state directory, an absolute path with no .. component (a path with one is refused by the variable's name, the path and that rule):";
     let stated = super::inputs_tests::usage_words();
     assert_eq!(stated.matches(upward_clause).count(), 1);
     let crowded = WORKLOAD
@@ -1972,7 +2043,7 @@ fn a_refused_input_is_named_before_any_effect() {
         .err()
         .unwrap();
     assert_eq!(unplaced, "KESTRIKE_CELL_WORKLOAD: keys: the entry cap");
-    assert_eq!(refusal("BYTES", "2147483648"), named("BYTES"));
+    assert_eq!(refusal("BYTES", "2147483648"), size);
     assert_eq!(refusal("SHAPE", absent), Some(unplaced));
     std::fs::write(&workload, "{").unwrap();
     let malformed = on_low_cpus(|| cell_checked(&|name| whole.get(name).cloned().map(Into::into)))
@@ -2007,18 +2078,19 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
     let absent = scratch.path().join("absent");
     let absent = absent.to_str().unwrap();
     let targets = [("CLASS", "candidate"), ("TARGETS", absent)];
+    let tools = format!(
+        "KESTRIKE_CELL_TOOLS: {absent}: a regular file with an execute bit that the command opens"
+    );
+    let unread = super::inputs_tests::unread("TARGETS", absent, "NotFound").unwrap();
     let rows: [(&[(&str, &str)], &str); 5] = [
         (&[("SHAPE", shape)], "shape-record: BurstAboveDepth"),
-        (&[("TOOLS", absent)], "KESTRIKE_CELL_TOOLS"),
-        (&targets, "KESTRIKE_CELL_TARGETS"),
+        (&[("TOOLS", absent)], tools.as_str()),
+        (&targets, unread.as_str()),
         (
             &[("SHAPE", shape), targets[0], targets[1]],
             "shape-record: BurstAboveDepth",
         ),
-        (
-            &[("TOOLS", absent), targets[0], targets[1]],
-            "KESTRIKE_CELL_TOOLS",
-        ),
+        (&[("TOOLS", absent), targets[0], targets[1]], tools.as_str()),
     ];
     on_low_cpus(|| {
         let mask = CpuSet::current().unwrap();
@@ -2087,7 +2159,7 @@ fn the_input_check_gives_the_recovery_the_thread_s_cpus_less_the_owner_s_and_ref
     });
     assert!(!state.exists());
     let source = include_str!("measure.rs");
-    let from = source.find("\nfn checked_over(").unwrap() + 1;
+    let from = source.find("\npub(crate) fn checked_over(").unwrap() + 1;
     let body = &source[from..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let opened = body.find(") -> Result<Checked, String> {\n").unwrap();
@@ -2647,14 +2719,17 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let driven = body_of("\nfn driven<T>(");
     let handed = "\n    let ran = run(&mut bench);\n    reported(&mut bench.started);\n    *io = bench.io.take();\n    let idle = !bench.unstopped;\n    drop(bench);\n    drop(unwound);\n    drop(guard);\n    if !idle {\n";
     at(driven, handed);
-    let kept = "\n        std::mem::forget((env, arena));\n        *custody = Some(lock);\n        let unproven = \"a driver's stop is unproven\".to_owned();\n        return (None, Ok((ran, Stopped::Unproven(unproven))));\n    }\n    let last = last(&ran);\n";
+    let kept = "\n        std::mem::forget((env, arena));\n        let unproven = \"a driver's stop is unproven\".to_owned();\n        return Ok((ran, Stopped::Unproven(unproven)));\n    }\n    let last = last(&ran);\n";
     at(driven, kept);
+    let tenures = body_of("\npub(crate) fn tenures_by<T>(");
+    let custody = "\n    let ended = custody_ended(of.state, of.boot, early, ended);\n    if let Ok((_, Stopped::Unproven(_))) = &ended {\n        *custody = Some(lock);\n    }\n    ended";
+    at(tenures, custody);
     let words = driven.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'));
     assert_eq!(words.filter(|word| *word == "io").count(), 4);
     let recorded = "\n    let ended = cell_ended(\n        (&inputs, &workload.kind),\n        ran.as_ref().map_err(Clone::clone),\n        released,\n        judge,\n        provenance,\n    );\n";
-    at(body_of("\nfn measured("), recorded);
+    at(body_of("\nunsafe fn measured("), recorded);
     let carried = [
-        "\n        driven(of, io, bound, custody, run, last)\n",
+        "\n        driven(of, io, bound, run, last)\n",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
         "provenance.io",
     ];
@@ -3722,7 +3797,7 @@ fn a_hugepage_share_refuses_an_arena_above_it_and_fewer_free_pages_read_through_
     assert_eq!(roomy, Ok(Some(figures)));
 
     let source = include_str!("measure.rs");
-    let body = &source[source.find("\nfn checked_over(").unwrap()..];
+    let body = &source[source.find("\npub(crate) fn checked_over(").unwrap()..];
     let shared = body
         .find("hugepaged(inputs.hugepages, arena.pools(&plan.shape), free_pages)?;")
         .unwrap();
@@ -3881,14 +3956,16 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
         "c".repeat(64),
     );
     let rustc = serde_json::Value::from(env!("KESTRIKE_RUSTC_VERSION"));
+    let (installed, committed) = super::binding::patch_sets();
+    let installed = serde_json::json!(installed);
     let workload = digest();
     let generator = stated_generator();
     let ahead = format!(
-        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
+        r#"{{"authority":"fixture","class":"baseline","commit":"0123456789abcdef0123456789abcdef01234567","commit_patches":"{committed}","coverage":"harness","cpus":{{"owner":5,"recovery":3}},"cut":null,"cycle":0,"executable_sha256":"{e}","exit":0,"form":1,"generator":{generator},"#
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
-        r#""hugepages":null,"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"install_patches":{installed},"io":null,"judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -3899,6 +3976,96 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
     let text = end.record.to_string();
     assert_eq!(text.matches(NONE_DRAINED).count(), 1, "{text}");
+}
+
+/// A sealed row requires the commit's native library, so `candidate` admission requires `install_patches` to match `commit_patches`. Other classes accept any patch-set pair, and each record states the pair it ran over.
+#[test]
+fn a_record_states_both_patch_sets_and_a_candidate_over_another_library_than_the_commit_s_is_refused()
+ {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let whole = super::inputs_tests::admitted(&scratch);
+    let state = scratch.path().join("state");
+    let targets = scratch.path().join("targets.json");
+    std::fs::write(&targets, b"{}").unwrap();
+    let classed = |class: &str| {
+        let mut given = whole.clone();
+        given.insert("KESTRIKE_CELL_CLASS".to_owned(), class.to_owned());
+        if class == "candidate" {
+            let targets = targets.to_str().unwrap().to_owned();
+            given.insert("KESTRIKE_CELL_TARGETS".to_owned(), targets);
+        }
+        given
+    };
+    let other = "0f".repeat(32);
+    let refusal = |installed: &str| {
+        format!(
+            "KESTRIKE_CELL_CLASS: candidate asks for a sealed row, which a run takes over the commit's native library: the install states the patch set {installed} and the commit {PATCH_SET}"
+        )
+    };
+    let (other, word) = (other.as_str(), "start-form");
+    let rows = [
+        ("equal digests", (Some(PATCH_SET), PATCH_SET), None),
+        (
+            "another digest",
+            (Some(other), PATCH_SET),
+            Some(refusal(other)),
+        ),
+        ("no digest", (None, PATCH_SET), Some(refusal("none"))),
+        ("the start form's word", (Some(word), word), None),
+    ];
+    for (row, sets, refused) in rows {
+        let admitted = refused.map_or(Ok(()), Err);
+        let unbound = Err("bind: Posture".to_owned());
+        let judge = || Ok::<_, Unjudged>(Vec::new());
+        let run = (&inputs, "made");
+        let end = ended_on(sets, run, unbound, released(), judge, provenance());
+        let text = end.record.to_string();
+        let installed = sets
+            .0
+            .map_or_else(|| "null".to_owned(), |set| format!("\"{set}\""));
+        let members = [
+            format!(r#","commit_patches":"{}","#, sets.1),
+            format!(r#","install_patches":{installed},"#),
+        ];
+        for member in &members {
+            let stated = text.matches(member.as_str()).count();
+            assert_eq!(stated, 1, "{row}: {member} in {text}");
+        }
+        assert_eq!(text.matches("_patches\"").count(), 2, "{row}: {text}");
+        for class in super::inputs::CLASSES {
+            let given = classed(class);
+            let var = |name: &str| given.get(name).cloned().map(Into::into);
+            let read = on_low_cpus(|| checked_over(&var, Arena::Cell, sets)).map(drop);
+            let expected = match class {
+                "candidate" => admitted.clone(),
+                _ => Ok(()),
+            };
+            assert_eq!(read, expected, "{row}: {class}");
+            assert_eq!(patched(class, sets), expected, "{row}: {class}");
+            assert!(!state.exists(), "{row}: {class}");
+        }
+    }
+    let built = super::binding::patch_sets();
+    let given = classed("candidate");
+    let var = |name: &str| given.get(name).cloned().map(Into::into);
+    let own = on_low_cpus(|| super::measure::cell_checked(&var)).map(drop);
+    assert_eq!(own, patched("candidate", built), "the cell's entry");
+    let stand = on_low_cpus(|| super::measure::checked(&var)).map(drop);
+    assert_eq!(stand, patched("candidate", built), "the stand's entry");
+    let handed = |source: &'static str| -> Vec<&'static str> {
+        let lines = source.lines().map(str::trim);
+        lines.filter(|line| line.contains("patch_sets()")).collect()
+    };
+    assert_eq!(
+        handed(include_str!("measure.rs")),
+        [
+            "checked_over(var, Arena::Cell, binding::patch_sets())",
+            "checked_over(var, Arena::Stand, binding::patch_sets())",
+        ]
+    );
+    let read = "let sets = super::binding::patch_sets();";
+    assert_eq!(handed(include_str!("record.rs")), [read, read]);
 }
 
 #[test]
@@ -4063,7 +4230,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_state_at_its_largest() {
+fn the_record_line_stays_within_4224_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4100,12 +4267,19 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
     };
     let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
     let refused = Err(long.clone());
-    let end = ended((&inputs, "made"), Ok(&ran), refused, unstarted, noted);
+    let sets = (Some(PATCH_SET), PATCH_SET);
+    let run = (&inputs, "made");
+    let end = ended_on(sets, run, Ok(&ran), refused, unstarted, noted);
     let counted = &end.record["gets_reported_from_draining"];
     for phase in ["load", "steady", "saturation", "restart", "refill"] {
         let pair = (&counted[phase]["hit"], &counted[phase]["other"]);
         assert_eq!(pair, (&u64::MAX.into(), &u64::MAX.into()), "{phase}");
     }
+    let stated = (
+        &end.record["install_patches"],
+        &end.record["commit_patches"],
+    );
+    assert_eq!(stated, (&PATCH_SET.into(), &PATCH_SET.into()));
     let cut = end.record["cut"].as_str().unwrap();
     assert!(long.starts_with(cut) && (255..=256).contains(&cut.len()));
     assert!(end.record["shape"].is_object());
@@ -4122,7 +4296,7 @@ fn the_record_line_stays_within_4096_bytes_with_every_count_of_the_draining_stat
     let amended = sealed_by(end, None, failing, |_| false, |_| {});
     assert!(amended.record["unsynced"].is_string());
     let line = format!("RECORD {}", amended.record);
-    assert!(line.len() <= 4096, "{}", line.len());
+    assert!(line.len() <= 4096 + 2 * PATCH_SET.len(), "{}", line.len());
 }
 
 #[test]

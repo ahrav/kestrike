@@ -158,7 +158,7 @@ use super::hold::{
     publications, refuted, summary,
 };
 use super::instant::Instant;
-use super::owner::{Attacher, Inside, Restarting};
+use super::owner::{Admitting, Attacher, Inside, Restarting, Stored};
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
 use crate::failover::records::{FIRST_SLOT_UNIT, ROOT_UNITS};
@@ -286,8 +286,7 @@ struct Stated {
     /// where the profile it derives from that attach's facts gives the same ([`attributed`]).
     qualified: bool,
     fate: Fate,
-    /// `done` counts writes the record states before this write's `completed` line.
-    done: Option<usize>,
+    done: Option<(usize, usize)>,
 }
 
 fn digest(value: &Value) -> Option<String> {
@@ -410,7 +409,12 @@ fn ranged(stated: &serde_json::Map<String, Value>) -> Option<DeviceRange> {
 /// line out of the record's numbering of its attaches, whose facts are not of the form
 /// [`super::hold::evidence`] writes,
 /// or whose summary of the profile is not the summary of what those facts derive.
-fn lined(line: &Value, writes: &mut Vec<Stated>, attaches: &mut Vec<Attach>) -> Option<()> {
+fn lined(
+    line: &Value,
+    writes: &mut Vec<Stated>,
+    attaches: &mut Vec<Attach>,
+    completions: usize,
+) -> Option<()> {
     let object = line.as_object()?;
     let keyed = |names: &[&str]| {
         object.len() == names.len() && names.iter().all(|name| object.contains_key(*name))
@@ -478,7 +482,7 @@ fn lined(line: &Value, writes: &mut Vec<Stated>, attaches: &mut Vec<Attach>) -> 
         let stated = writes.len();
         fated(writes, &line["completed"], Fate::Completed(whole))?;
         let number = usize::try_from(line["completed"].as_u64()?).ok()?;
-        writes.get_mut(number)?.done = Some(stated);
+        writes.get_mut(number)?.done = Some((stated, completions));
         return Some(());
     }
     if keyed(&["read"]) {
@@ -952,6 +956,8 @@ pub(crate) struct Retained {
     /// Whether an `unheld` line was taken: the tenure's one arming ended with no hold. The wrapper that
     /// stated it has no hold left to state, so neither a hold's line nor a second `unheld` line follows.
     ended: bool,
+    /// `completions` counts `completed` lines.
+    completions: usize,
 }
 
 /// Why a replay takes a line no further: it is no line of the record; it states a write that names no
@@ -1067,7 +1073,9 @@ impl Retained {
             return Err(Untaken::Late);
         }
         let ahead = self.writes.len();
-        lined(line, &mut self.writes, &mut self.attaches).ok_or(Untaken::Formless)?;
+        lined(line, &mut self.writes, &mut self.attaches, self.completions)
+            .ok_or(Untaken::Formless)?;
+        self.completions += usize::from(line.get("completed").is_some());
         self.fresh = self.writes.len() > ahead;
         self.parked = parked(line);
         if let Some(hold) = self.parked.as_ref().filter(|hold| !hold.kept) {
@@ -1262,7 +1270,7 @@ pub(crate) fn replay_within(
             ));
         };
         if behind {
-            let taken = completed(&writes);
+            let taken = took(&writes);
             let held = ((hold.start, hold.len), ahead.len());
             counted = publications(&header, regions, &taken, held);
             if counted.is_none() {
@@ -1302,19 +1310,16 @@ pub(crate) fn replay_within(
     })
 }
 
-fn completed(writes: &[Stated]) -> Vec<Taken> {
-    let taken = |(number, write): (usize, &Stated)| {
-        let Fate::Completed(whole) = write.fate else {
-            return None;
-        };
-        Some(Taken {
+fn took(writes: &[Stated]) -> Vec<Taken> {
+    let took = |(number, write): (usize, &Stated)| {
+        (!matches!(write.fate, Fate::Refused)).then_some(Taken {
             range: (write.start, write.len as u32),
             number,
-            done: write.done?,
-            whole,
+            done: write.done,
+            whole: matches!(write.fate, Fate::Completed(true)),
         })
     };
-    writes.iter().enumerate().filter_map(taken).collect()
+    writes.iter().enumerate().filter_map(took).collect()
 }
 
 /// What the writes ahead of a landed hold's write left at one piece of that write, as the record states
@@ -3896,13 +3901,24 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
         self.inner.gated(rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        admitted: Admitting,
+        storage: &Stored,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.fresh(rig, local, admitted, storage)
+    }
+
     fn restart(
         &mut self,
         rig: &mut R,
         local: &FreshRecords<'_>,
         held: Restarting<'_>,
+        storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
-        self.inner.restart(rig, local, held)
+        self.inner.restart(rig, local, held, storage)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -3959,7 +3975,11 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
         self.inner.unwrap(disk)
     }
 
-    fn single(&self, rig: &R) -> Option<crate::bind::NvmeBinding> {
-        self.inner.single(rig)
+    fn single<'s>(
+        &self,
+        rig: &R,
+        local: &FreshRecords<'s>,
+    ) -> Result<Option<crate::host::incarnation::Single<'s>>, String> {
+        self.inner.single(rig, local)
     }
 }

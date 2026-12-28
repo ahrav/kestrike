@@ -1144,9 +1144,15 @@ fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
         listed.calls,
         stable_calls(&BUILDS, &["test --locked --workspace -- --list"])
     );
-    let stopped =
-        format!("    Finished the test profile\ndeadline: cargo passed {limit}s; stopping it\n");
-    assert_eq!(listed.evidence("list.txt"), stopped);
+    // The tool gives the write of its limit line one second and goes on to its stop, so the line
+    // stands behind the listing's own line or is absent. `exit.txt` holds the stop either way.
+    let finished = "    Finished the test profile\n";
+    let stopped = format!("{finished}deadline: cargo passed {limit}s; stopping it\n");
+    let list = listed.evidence("list.txt");
+    assert!(
+        list == stopped || list == finished,
+        "list.txt holds another line than the listing's and the tool's limit line: {list}"
+    );
     assert_eq!(
         listed.ran.stdout.lines().last(),
         Some(format!("::error::{reason}").as_str())
@@ -1329,8 +1335,9 @@ fn the_workspace_suite_runs_through_the_peak_runner_and_holds_the_library_to_its
     let script = lane_script();
     let lane_text = body(&script, "workspace");
     let run = "\n  runner_variable\n  RUN=(env \"$RUNNER=$BUILT . peak-rss run\" PEAK_RSS_RECORD=\"$EVIDENCE/peak-rss.txt\" \
-               WEAKEN_BUILD_RECORD=\"$record\" \"${HELD[@]}\"\n    \"${STABLE_CARGO[@]}\" test --locked --workspace \
-               --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  judge 123m --cfg ordinary\n";
+               PEAK_RSS_OUTCOMES=\"$EVIDENCE\"\n    WEAKEN_BUILD_RECORD=\"$record\" \"${HELD[@]}\" \"${STABLE_CARGO[@]}\" \
+               test --locked --workspace --no-fail-fast)\n  rm -f \"$EVIDENCE/peak-rss.txt\"\n  \
+               judge 123m --cfg ordinary --outcomes \"$EVIDENCE\"\n";
     assert!(lane_text.contains(run), "{lane_text}");
     first(
         r"\n  suite_hold\n(?:  #[^\n]*\n)*  runner_variable\n",

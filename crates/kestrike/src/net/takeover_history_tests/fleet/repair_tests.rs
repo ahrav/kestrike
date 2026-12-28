@@ -1526,6 +1526,7 @@ fn a_duties_drop_lists_its_pairs_by_the_stores_commit_of_its_own_write() {
         inner: shared.clone(),
         counts: std::rc::Rc::default(),
         drops: std::rc::Rc::default(),
+        moves: std::rc::Rc::default(),
         unknowns: std::rc::Rc::default(),
         stale: super::StaleRead::default(),
         ends: std::rc::Rc::default(),
@@ -1646,6 +1647,7 @@ fn an_aimed_stale_read_keeps_an_unavailable_reply_and_the_aim() {
         inner: shared.clone(),
         counts: std::rc::Rc::default(),
         drops: std::rc::Rc::default(),
+        moves: std::rc::Rc::default(),
         unknowns: std::rc::Rc::default(),
         stale: super::StaleRead::default(),
         ends: std::rc::Rc::default(),
@@ -1669,6 +1671,82 @@ fn an_aimed_stale_read_keeps_an_unavailable_reply_and_the_aim() {
         }
         assert!(duties.stale.served(), "{stale:?}");
     }
+}
+
+#[test]
+fn the_duties_counting_store_counts_one_move_for_each_second_shard_read_of_a_client_s_views() {
+    use crate::failover::records::ShardRecord;
+    use crate::storage::store::sim::MemLog;
+    use crate::storage::store::{Client, Key, Outcome, Store, Write};
+    let (record, volume) = (
+        restart_tests::shard_record(4),
+        restart_tests::volume_record(),
+    );
+    let (of_volume, of_shard) = (volume.volume, record.shard);
+    let keys = (Key::Volume(of_volume), Key::Shard(of_shard));
+    let shared = restart_tests::store(record, volume);
+    let duties = super::DutyCounted {
+        inner: shared.clone(),
+        counts: std::rc::Rc::default(),
+        drops: std::rc::Rc::default(),
+        moves: std::rc::Rc::default(),
+        unknowns: std::rc::Rc::default(),
+        stale: super::StaleRead::default(),
+        ends: std::rc::Rc::default(),
+        fault: std::rc::Rc::default(),
+        host: None,
+        cell: None,
+    };
+    let (counts, moves) = (duties.counts.clone(), duties.moves.clone());
+    let seen = || {
+        let counts = counts.borrow();
+        let reads = |key: &Key| counts.get(key).map_or(0, |count| count.0);
+        let moved = moves.borrow().count(&keys.0);
+        (reads(&keys.1) - reads(&keys.0), moved)
+    };
+    let mut other = shared.clone();
+    let mut rewritten = || {
+        let held = shared.0.borrow().current(&keys.0).cloned();
+        let held = held.expect("the volume record");
+        let write = Write::Exact {
+            expect: held.version,
+            value: held.value,
+        };
+        assert!(matches!(
+            other.write(&keys.0, &write),
+            Outcome::Committed(_)
+        ));
+    };
+    let mut client = Client::open(duties, MemLog::default()).unwrap();
+    let two_calls = |client: &mut Client<super::DutyCounted, MemLog>| {
+        client.read_volume(of_volume).unwrap();
+        client.read::<ShardRecord>(keys.1).unwrap();
+    };
+    let pair = |client: &mut Client<super::DutyCounted, MemLog>| {
+        let (volume, shard) = client.read_view(of_volume, of_shard, 0);
+        shard.unwrap();
+        volume.unwrap()
+    };
+    two_calls(&mut client);
+    assert_eq!(seen(), (0, 0), "a view of two calls");
+    pair(&mut client);
+    assert_eq!(seen(), (0, 0), "a pair over the version the client read");
+    rewritten();
+    pair(&mut client);
+    assert_eq!(seen(), (1, 1), "a pair behind another writer's commit");
+    let held = pair(&mut client);
+    assert_eq!(seen(), (1, 1), "the next pair, over the version it read");
+    client.replace(&held, held.value().clone()).unwrap();
+    pair(&mut client);
+    assert_eq!(seen(), (1, 1), "a pair behind the client's own commit");
+    rewritten();
+    two_calls(&mut client);
+    pair(&mut client);
+    assert_eq!(
+        seen(),
+        (1, 1),
+        "a pair behind a view of two calls that read the commit"
+    );
 }
 
 /// One crash-table cell: the reconciler crashed once at the cell's effect, with the written key one commit further
@@ -3206,7 +3284,7 @@ fn the_repair_and_host_scenarios_pass_on_their_scheduled_roots() {
             super::successive_tests::successive_controls_on(root)
         }),
         ("rerun-and-retake-controls", 1, |root| {
-            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than the lost-write cell";
+            let rerun = "an incarnation of a restart cell's restarting process for its shard ran as a takeover; or the cell's host returned other than once, at or before its first incarnation, and once more after it where the cell's script returns the host twice; or an incarnation after the first ran other than one round after one a failed record read ended, and other than on that second return; or the host returned after an incarnation a failed record read ended and at or before the next one; or the fleet counted other than one rerun for each incarnation that followed a failed record read; or the last incarnation was one such a read ended in a cell whose store window healed, or in a cell with no store window, other than one of the lost-write cell that ran in the round of the host loop's last check for a due rerun";
             assert_eq!(super::oracles::RESTART_RERUN, rerun);
             let retake = "in the takeover cell whose compare-and-swap did not commit, the shard logged no takeover refused with its reply unknown, or that takeover left the record's attempt count other than it read it or returned a target; or after it and the successor's standby wait, the successor's next takeover did not take the shard over from the predecessor's record and serve, or ran no later than that wait, the first reply to its read of the shard's record was other than the last version of that record at the attempt count it read or that version named another standby than its host or another generation than the target it returned, the target it returned named another tenure or host than the one it served, the shard's activations after its boot tenure were other than that takeover's tenure on its host, or the shard's takeover attempts with their commands were other than the refused one and that takeover, or its incarnations over every host and process of the log were other than the refused takeover, that wait and that takeover; or from that wait's round to before that takeover's round, that host's agent addressed it no nomination witness for the shard that names the target of the record that takeover read, or that agent addressed it none that names that target before the refused takeover's round, or the rows of the witnesses the agents addressed numbered other than the hosts' count of them";
             assert_eq!(super::oracles::TAKEOVER_RETAKEN, retake);
@@ -3668,9 +3746,66 @@ fn retaken(report: &Report) -> Vec<(u32, u64, u64)> {
 }
 
 #[test]
-fn two_hosts_that_stand_for_each_other_and_each_hold_a_shard_yield_their_roles_and_both_shards_are_taken_over()
+fn two_hosts_that_stand_for_each_other_and_each_hold_a_shard_take_each_other_s_shard_over_with_no_successor_ahead()
  {
     let report = passing(&Config::held_ring(1));
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.alarms(), Verdict::Pass);
+    let [(first, h0), (second, h3)] = hosts::RING;
+    let held: Vec<(u64, u32)> = (report.hosts.held.iter())
+        .map(|&(_, host, shard)| (host, shard))
+        .collect();
+    assert_eq!(held, [(h0, first), (h3, second)]);
+    let moved = |shard: u32| {
+        let mut acquired = (report.hosts.takeovers.iter())
+            .filter(|attempt| attempt.shard == shard && attempt.refused.is_none());
+        let attempt = acquired.next().expect("the shard's takeover");
+        (attempt.host, attempt.round)
+    };
+    for (shard, standby) in [(first, h3), (second, h0)] {
+        let (owner, taken) = moved(shard);
+        assert!(
+            owner == standby && taken <= hosts::RING_ROUNDS,
+            "shard {shard}: host {owner} takes the shard over in round {taken}"
+        );
+        let ahead: Vec<&reconcile::Stepped> = (report.recon.outcomes.iter())
+            .filter(|row| row.round < taken)
+            .filter(|row| matches!(row.step, Step::Reserve { shard: of, .. } if of.get() == shard))
+            .collect();
+        assert_eq!(ahead, [] as [&reconcile::Stepped; 0], "shard {shard}");
+    }
+    let runs = silent_runs(&report);
+    let [(2, from, until)] = runs[..] else {
+        panic!("the served shard that names H3 alone reads its standby silent: {runs:?}");
+    };
+    let named = (report.recon.designations.iter())
+        .find(|designation| designation.shard == 2)
+        .expect("the served shard's successor");
+    assert!(
+        ![h0, h3].contains(&named.host)
+            && from < named.round
+            && until == Some(named.round + reconcile::TICK_ROUNDS),
+        "shard 2: the blocker stands from round {from} to {until:?}, and host {} is named in round {}",
+        named.host,
+        named.round
+    );
+    assert_eq!(standby_silent_counts(&report), [0, 1, 0]);
+}
+
+#[test]
+fn control_with_no_wait_for_a_takeover_two_holding_hosts_yield_their_roles_and_successors_take_both_shards()
+ {
+    use crate::failover::zone_loop::UNWAITED;
+    UNWAITED.set(true);
+    let report = run(&Config::held_ring(1));
+    UNWAITED.set(false);
+    let report = report.expect("a run inside the limits");
+    assert_eq!(
+        report.credit(),
+        Verdict::Pass,
+        "{}",
+        report.lines().join("\n")
+    );
     assert_eq!(hosts::expected(&report), Verdict::Pass);
     assert_eq!(report.alarms(), Verdict::Pass);
     let [(first, h0), (second, h3)] = hosts::RING;
@@ -3754,7 +3889,9 @@ fn a_successor_whose_wait_runs_ahead_of_its_attachment_enrolls_behind_it_and_tak
 {
     let [(first, _), (second, _)] = hosts::RING;
     let ahead = owners::Ahead::run(first as usize - 1);
+    crate::failover::zone_loop::UNWAITED.set(true);
     let report = run(&Config::held_ring(1));
+    crate::failover::zone_loop::UNWAITED.set(false);
     let (enrolled, withheld) = (owners::Ahead::enrolled(), owners::Ahead::withheld());
     drop(ahead);
     let report = report.expect("a run inside the limits");
@@ -3765,6 +3902,7 @@ fn a_successor_whose_wait_runs_ahead_of_its_attachment_enrolls_behind_it_and_tak
         report.lines().join("\n")
     );
     assert_eq!(hosts::expected(&report), Verdict::Pass);
+    assert_eq!(report.alarms(), Verdict::Pass);
     let named = (report.recon.designations.iter())
         .find(|designation| designation.shard == first)
         .expect("the shard's successor");
@@ -3812,7 +3950,9 @@ fn a_successor_that_enrolls_with_no_device_reading_is_attached_ahead_of_its_desi
  {
     let [(first, _), _] = hosts::RING;
     let ahead = owners::Ahead::unread(first as usize - 1);
+    crate::failover::zone_loop::UNWAITED.set(true);
     let report = run(&Config::held_ring(1));
+    crate::failover::zone_loop::UNWAITED.set(false);
     let enrolled = owners::Ahead::enrolled();
     drop(ahead);
     let report = report.expect("a run inside the limits");
@@ -3890,42 +4030,95 @@ fn a_standby_whose_host_returns_writes_its_shard_record_back_in_its_first_view_p
 }
 
 #[test]
-fn control_without_the_unhealthy_count_two_holding_hosts_keep_their_roles_and_neither_shard_is_taken_over()
+fn control_without_the_unhealthy_count_a_holding_standby_keeps_its_role_for_the_shard_its_owner_serves()
  {
     use crate::failover::zone_loop::UNCOUNTED;
     UNCOUNTED.set(true);
     let report = run(&Config::held_ring(1));
     UNCOUNTED.set(false);
     let report = report.expect("a run inside the limits");
-    assert_eq!(hosts::expected(&report), Verdict::Unrun(hosts::RING_MOVED));
+    assert_eq!(hosts::expected(&report), Verdict::Pass);
     let [(first, h0), (second, h3)] = hosts::RING;
-    let held_restart = Some(Blocker::RestartHeld);
-    assert_eq!(
-        (blocked(&report, first), blocked(&report, second)),
-        (held_restart, held_restart),
-        "each held restart is its shard's named blocker, so the settle rule passes"
-    );
-    assert_eq!(
-        report.credit(),
-        Verdict::Unrun(hosts::RING_MOVED),
-        "the credit reads the ring's witness missing"
-    );
     let held: Vec<(u64, u32)> = (report.hosts.held.iter())
         .map(|&(_, host, shard)| (host, shard))
         .collect();
     assert_eq!(held, [(h0, first), (h3, second)]);
     let moved = taken(&report);
     assert!(
-        moved
-            .iter()
-            .all(|&(shard, _)| shard != first && shard != second),
-        "{moved:?}"
+        moved.contains(&(first, h3)) && moved.contains(&(second, h0)),
+        "each holding standby takes the other's shard: {moved:?}"
     );
     assert_eq!(silent_runs(&report), []);
     assert_eq!(standby_silent_counts(&report), [0]);
-    let missing = "missing [\"owner-attach-ended\", \"shard-silent\", \"standby-silent\"] extra []";
+    let named: Vec<u32> = (report.recon.designations.iter())
+        .filter(|named| named.round < moved_round(&report, first))
+        .map(|named| named.shard)
+        .collect();
+    assert_eq!(named, [0u32; 0], "shard 2 keeps H3 while H3 holds");
+    let missing = "missing [\"standby-silent\"] extra []";
     assert_eq!(
         report.alarms(),
         Verdict::Fail(alarms::ALARM_SET, missing.to_owned())
+    );
+}
+
+fn moved_round(report: &Report, shard: u32) -> u64 {
+    let mut acquired = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == shard && attempt.refused.is_none());
+    acquired.next().expect("the shard's takeover").round
+}
+
+const STOPPED: u64 = 40;
+const TAKEOVER_ROUNDS: u64 = crate::failover::zone_loop::config::FENCE_PERIODS
+    * (reconcile::SETTLE_FLOOR_US / super::super::ROUND_US + 1)
+    + reconcile::SILENT_PERIODS as u64 * hosts::REPORT_ROUNDS;
+const _: () = assert!(TAKEOVER_ROUNDS == 93);
+
+#[test]
+fn a_standby_that_nominates_and_stops_inside_its_takeover_s_wait_gets_its_successor_within_the_bound()
+ {
+    use super::faults::{Action, Episode, Trigger};
+    let config = Config::held_ring(1);
+    let _guards = guards(&config);
+    let mut draws = Draws::record(config.root);
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    fleet.faults.push(Episode {
+        trigger: Trigger::AtTime(STOPPED),
+        scope: vec![3],
+        action: Action::Crash,
+        heal: None,
+    });
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    let [(first, h0), (_, h3)] = hosts::RING;
+    let advanced = |wanted: &dyn Fn(&Step) -> bool| {
+        let mut rows = (report.recon.outcomes.iter()).filter(|row| row.advanced());
+        rows.find(|row| wanted(&row.step)).map(|row| row.round)
+    };
+    let ended = advanced(
+        &|step| matches!(step, Step::End { shard, host, .. } if shard.get() == first && host.get() == h0),
+    );
+    assert!(
+        ended.is_some_and(|round| round < STOPPED),
+        "H3's nomination ends H0's attach ahead of H3's stop: {ended:?}"
+    );
+    let reserved =
+        advanced(&|step| matches!(step, Step::Reserve { shard, .. } if shard.get() == first));
+    let bound = TAKEOVER_ROUNDS;
+    assert!(
+        reserved.is_some_and(|round| STOPPED < round && round <= STOPPED + bound),
+        "the loop reserves shard {first}'s successor in round {reserved:?}, within {bound} rounds of the stop"
+    );
+    let named = (report.recon.designations.iter())
+        .find(|designation| designation.shard == first)
+        .expect("the shard's successor");
+    assert!(![h0, h3].contains(&named.host), "{named:?}");
+    let mut acquired = (report.hosts.takeovers.iter())
+        .filter(|attempt| attempt.shard == first && attempt.refused.is_none());
+    let taken = acquired.next().expect("the shard's takeover");
+    assert!(
+        taken.host == named.host && named.round < taken.round,
+        "host {} takes shard {first} over in round {}",
+        taken.host,
+        taken.round
     );
 }

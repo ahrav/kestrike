@@ -142,7 +142,7 @@ fn sequence_config_reading(metadata_cap: usize, shape: Shape, read_ops: u32) -> 
     config
 }
 
-/// [`sequence_storage_shaped`] over two index shards that split the slots evenly and keep `fills` fill records each, so one shard's records can run out while the other's stay free.
+/// Each index shard can exhaust its `fills` fill records while the other shard still has free records.
 pub(crate) fn two_shard_sequence_storage(
     metadata_cap: usize,
     shape: Shape,
@@ -152,7 +152,7 @@ pub(crate) fn two_shard_sequence_storage(
     sharded(
         &config,
         super::publish_tests::BATCH_MAX,
-        &[shape.slots / 2; 2],
+        &[crate::index::shard_room(shape.slots, 2); 2],
         &[fills; 2],
     )
 }
@@ -299,6 +299,31 @@ fn storage_sized(
     )
 }
 
+pub(crate) fn storage_apart(
+    shape: Shape,
+    read_ops: u32,
+    body_cap: usize,
+    (allowance, apart, spare_rights): (u64, u64, usize),
+    object_rights: usize,
+) -> Storage<TestPlatform> {
+    let mut config = sized_config((object_rights, CHUNK_LEN, 0, 64), read_ops, shape);
+    config.body_cap = body_cap;
+    config.volume.maintenance = None;
+    let largest = largest_charge(&config);
+    config.volume.maintenance = Some(super::VolumeWatermarks {
+        apart_units: apart * largest,
+        read_units: largest,
+        spare_rights,
+        ..floor_marks(&config, PUTS, allowance * largest)
+    });
+    sharded(
+        &config,
+        super::publish_tests::BATCH_MAX,
+        &[shape.slots],
+        &[PUTS as usize],
+    )
+}
+
 pub(crate) fn storage_leasing(lease_limit: usize) -> Storage<TestPlatform> {
     let config = StorageConfig {
         lease_limit,
@@ -357,6 +382,9 @@ pub(crate) fn floor_marks(
             .placeable_ceiling(),
         min_free_slots: 1,
         retired_units,
+        apart_units: u64::MAX,
+        read_units: 0,
+        spare_rights: 0,
     };
     probe.volume.maintenance = Some(marks);
     marks.low_units = probe
@@ -393,9 +421,17 @@ pub(crate) fn storage_marked(
 pub(crate) fn storage_watched(
     marks: impl FnOnce(super::VolumeWatermarks) -> Option<super::VolumeWatermarks>,
 ) -> Storage<TestPlatform> {
-    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, FIXTURE);
+    storage_watched_over(FIXTURE.slots, marks)
+}
+
+pub(crate) fn storage_watched_over(
+    slots: usize,
+    marks: impl FnOnce(super::VolumeWatermarks) -> Option<super::VolumeWatermarks>,
+) -> Storage<TestPlatform> {
+    let shape = Shape { slots, ..FIXTURE };
+    let mut config = sized_config((8, CHUNK_LEN, 0, 64), 4, shape);
     config.volume.maintenance = config.volume.maintenance.and_then(marks);
-    indexed(&config, super::publish_tests::BATCH_MAX, FIXTURE.slots)
+    indexed(&config, super::publish_tests::BATCH_MAX, slots)
 }
 
 /// The engine charges of [`storage`]'s configuration, and that storage
@@ -600,6 +636,10 @@ pub(crate) fn publish_sequence<'s>(
 
 pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]) {
     storage.platform.ticks(samples);
+}
+
+pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
+    storage.live_pool().unwrap().ask_sweep();
 }
 
 /// Holds shard 0's gate until the guard drops, so its next try refuses `Contended`.
@@ -1145,7 +1185,7 @@ pub(crate) fn hardware_storage_on(
     hardware_storage_sized(payload_bytes, body_cap, metadata_cap, (8, 8))
 }
 
-/// [`hardware_storage_on`] of room `keys`: its index shard holds `keys` visible keys, and its volume one object slot more, which the watermarks keep free. It holds `keys` objects that are each published once, where the payload holds their bytes, and refuses a further fill at that count.
+/// [`hardware_storage_on`] of room `keys`: its index shard holds `keys` visible keys, and its volume one object slot more, which the watermarks keep free. `keys` is the most visible keys it can hold, an upper bound: it holds up to `keys` objects that are each published once, where the payload holds their bytes, in a room above 28 a bucket chain of its index that is full through its one overflow bucket, at 14 keys a bucket, can refuse a new key below that count, and it refuses a further fill at that count.
 ///
 /// # Panics
 ///

@@ -44,7 +44,11 @@ fn record_of(shard: Shard) -> ShardRecord {
 /// A table that holds both shard records, the active volume's record, which names no shard, and the spare's
 /// record, fresh and naming [`other`], so that shard's flip and spare retirement find the volumes they write.
 fn table() -> Shared {
-    let table = store_naming(record_of(issuing()), volume_record(), Some(other()));
+    let unnamed = VolumeRecord {
+        shard: None,
+        ..volume_record()
+    };
+    let table = store_naming(record_of(issuing()), unnamed, Some(other()));
     seed_shard(&table, record_of(other()));
     table
 }

@@ -12,13 +12,12 @@ use super::super::bringup::{ReleaseStage, Stage};
 use super::super::bringup_tests::{
     Hooks, Plant, Process, hosted_native, hosted_started, process_latch,
 };
-use super::super::dataplane_tests::{BOOT, OTHER_BOOT, host, mappings};
-use super::super::ena::PortError;
+use super::super::dataplane_tests::{BOOT, COVERS, MOUNTS, OTHER_BOOT, host, mappings};
 use super::super::hosted::runtime::HELD_IN_REACH;
 use super::super::hosted::{Given, HEARD, Kind, Start, Streams};
 use super::{
-    Client, DEADLINE, Kept, Scene, credential, files, held, lines_of, reader, record, scripted,
-    served_counts, staged_record, value,
+    Client, DEADLINE, Kept, Scene, credential, files, held, kept_files, lines_of, reader, record,
+    scripted, served_counts, staged_record, value,
 };
 use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted as Outcome};
 use crate::bind::{Host, OwnerLock};
@@ -173,7 +172,8 @@ fn started_over(
     let (counts, marks) = counted(site.entry());
     let prepare = scripting(&scene, script, outcomes);
     let start = (Kind::StartFail, words);
-    let streams = Streams { out, err };
+    let swept = Box::new(std::io::sink());
+    let streams = Streams { out, err, swept };
     let status = hosted_native(
         &site.host,
         start,
@@ -193,7 +193,7 @@ fn started_over(
     }
 }
 
-/// Asserts that the start `ran` of `words` was refused by the mark of `site`'s mappings' directory with `line`, ahead of everything a start does behind its locks: it ended at 1 with that one line, read no count and called no stage, the state directory holds the records that `stood` in it, the mark holds `mark`, and both locks are free again.
+/// Asserts that the start `ran` of `words` was refused by the mark of `site`'s mappings' directory with `line`, ahead of the sweep, the removal of the earlier run's records, the first count and every stage: it ended at 1 with that one line, read no count and called no stage, the state directory holds the records that `stood` in it, the mark holds `mark`, and both locks are free again.
 fn refused(
     site: &Site,
     words: &Start,
@@ -206,8 +206,7 @@ fn refused(
     assert_eq!(ran.said, [""; 0], "no line behind an end record");
     assert_eq!(ran.marks, [], "no count is read");
     assert_eq!(ran.stages, (0, 0), "no stage is called");
-    let mut kept = files(&words.state);
-    kept.retain(|(name, _)| name != "bind.lock");
+    let kept = kept_files(&words.state);
     assert_eq!(kept, stood, "the state directory's records");
     let held = Some(mark.as_bytes().to_vec());
     assert_eq!(held_at(&site.entry()), held, "the mark stands");
@@ -226,7 +225,7 @@ const UNBOOTED_LINE: &str = "the mappings' directory: cell-unstopped stands and 
 /// The line of a start that a mark refuses on a host whose boot ID does not read.
 const UNREAD_LINE: &str = "the mappings' directory: cell-unstopped stands and the host's boot id cannot be read; reboot the host before the next start";
 
-/// A start in a boot that its mappings' directory is marked for is refused under both its locks and ahead of everything it does behind them: it ends at 1 with the line that names the reboot, removes no record of the earlier run and no staged record, reads no count, calls no stage, keeps the mark and gives both locks back.
+/// A start in a boot that its mappings' directory is marked for is refused under both its locks and ahead of its sweep, its removal of the earlier run's records, its first count and every stage: it ends at 1 with the line that names the reboot, removes no record of the earlier run and no staged record, reads no count, calls no stage, keeps the mark and gives both locks back.
 ///
 /// The case rejects a start that reads no mark, one that reads it behind the sweep of staged records, behind the removal of the earlier run's records or behind its first count, and one that lifts a mark of the running boot.
 #[cfg_attr(
@@ -272,9 +271,9 @@ fn a_start_is_refused_by_a_mark_that_holds_no_boot_s_id() {
     });
 }
 
-/// A mark of another boot is stale only beside a running boot's ID that reads and is a boot's ID. On a host whose boot ID is no boot's ID, and on one whose boot ID does not read, a start is refused by the mark of another boot, which stands.
+/// A mark of another boot is stale only beside a running boot's ID that reads and is a boot's ID. On a host whose boot ID is no boot's ID, on one whose boot ID does not read, and on one whose boot ID stands under a mount, where the file still holds a well-formed ID, a start is refused by the mark of another boot, which stands.
 ///
-/// The case rejects a start that removes a mark it cannot hold against the running boot, and one that takes an unread boot ID for another boot's.
+/// The case rejects a start that removes a mark it cannot hold against the running boot, one that takes an unread boot ID for another boot's, and one whose admission reads the host's boot ID by the plain read, which takes the ID a mount shows for another boot's and removes the mark as stale.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -290,6 +289,22 @@ fn a_start_is_refused_by_a_mark_where_its_host_s_boot_id_is_malformed_or_does_no
             let ran = started(&site, &site.client.start, None, Vec::new());
             refused(&site, &site.client.start, &ran, &stood, OTHER_BOOT, line);
         }
+        // A boot ID under a mount: the file holds the fixtures' well-formed ID, which the plain read still gives, and the host's mount table covers the file, so the admission's read takes no ID from it.
+        site.boots(Some(BOOT));
+        let (file, cover) = COVERS[1];
+        let table = site.root.join("proc/thread-self/mountinfo");
+        std::fs::write(table, format!("{MOUNTS}{cover}")).expect("the case's own host");
+        let plain = site.host.instance_and_boot().map(|(_, boot)| boot);
+        assert_eq!(plain.as_deref(), Some(BOOT), "the premise: {file}");
+        let ran = started(&site, &site.client.start, None, Vec::new());
+        refused(
+            &site,
+            &site.client.start,
+            &ran,
+            &stood,
+            OTHER_BOOT,
+            UNREAD_LINE,
+        );
     });
 }
 
@@ -324,9 +339,9 @@ fn a_start_under_a_second_state_directory_is_refused_by_the_mark_of_the_same_map
     });
 }
 
-/// The mark at each count of a start that failed at its stations and released: none at its first count, which the starter reads ahead of the polling thread's lay; the start's own behind the arena's and the environment's stage and where the release begins; and none at its third, behind a release that ran to its end.
-fn lifted() -> [Option<Vec<u8>>; 5] {
-    [None, laid(), laid(), laid(), None]
+/// The mark at each count of a start that failed at its stations and released: none at its first count, which the starter reads ahead of the polling thread's lay; the start's own behind the arena's and the environment's stage, where the release begins and ahead of the arena's release, where every release step but that one has run; and none at its third, behind a release that ran to its end.
+fn lifted() -> [Option<Vec<u8>>; 6] {
+    [None, laid(), laid(), laid(), laid(), None]
 }
 
 /// A mark that holds the well-formed ID of another boot is stale: the reboot it asked for has come. The start removes it under its locks, ahead of its first count, goes on, lays its own mark ahead of its arena and lifts it behind its release, and ends at 0.
@@ -361,7 +376,8 @@ fn a_start_whose_stop_is_proved_lifts_its_mark_and_the_next_start_is_admitted() 
     crate::exact_child::run(LIFTED, DEADLINE, || {
         let site = Site::new();
         let words = &site.client.start;
-        let admitted = super::super::hosted::admitted_on(&site.host, words, Duration::ZERO);
+        let admitted =
+            super::super::hosted::admitted_on(&site.host, words, Duration::ZERO, &mut Vec::new());
         let ((lock, own), inventory, run) = admitted.expect("an unmarked directory admits");
         let (counts, marks) = counted(site.entry());
         let scene = Arc::new(Scene::default());
@@ -412,7 +428,7 @@ fn a_start_whose_release_holds_at_its_port_s_stop_keeps_its_mark() {
     });
 }
 
-/// A start that ends with its network function in reach keeps its mark, also behind a release that ran to its end: the port's attach refuses, the function's clear is not shown, the release runs whole, the end record reads `held=none`, and the starter parks. The mark stands at the park, which the starter reaches behind the polling thread's end.
+/// A start that ends with its network function in reach keeps its mark, also behind a release that ran to its end: the environment's initialization fails, the function's clear is not shown, the release runs whole, the end record reads `held=none`, and the starter parks. The mark stands at the park, which the starter reaches behind the polling thread's end.
 ///
 /// The case rejects a start that lifts its mark wherever its release ran to its end: the process a service manager's stop timeout then ends would leave no mark, and the boot's next start would map its arena.
 #[cfg_attr(
@@ -436,8 +452,7 @@ fn a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release
                 function: Some(0),
                 ..Scene::default()
             };
-            let refusal = Plant::Attach(PortError::Native("mtu", -libc::EINVAL));
-            let script = (Stage::PortAttach, Some(refusal));
+            let script = (Stage::Environment, None);
             started_over(&given, &given.client.start, unshown, script, Vec::new());
         });
         let (notice, mark) = parked.recv_timeout(DEADLINE).expect("the start parks");
@@ -445,7 +460,7 @@ fn a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release
         assert_eq!(mark, laid(), "the mark at the park");
         let end = record(&site.client.state, "end");
         let facts = ["failed", "held"].map(|key| value(&end, key));
-        assert_eq!(facts, ["PortAttach", "none"], "the release ran to its end");
+        assert_eq!(facts, ["Environment", "none"], "the release ran to its end");
         assert!(!start.is_finished(), "the start ended behind its park");
         std::mem::forget(start);
         // The parked thread keeps the case's site to the end of its process, so the site's directories are removed here.

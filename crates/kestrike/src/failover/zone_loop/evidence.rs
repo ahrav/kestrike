@@ -37,6 +37,8 @@
 //!   loop time of the last one ([`ReportMemory::taken_us`]). [`ReportMemory::expire_waits`] drops a stamp once it
 //!   stands further ahead of that time than the caller's bound. The stamps leave with the host's record: on a
 //!   directory that names another instance for the host and on a change of its report key.
+//! - UNFORMATTED-SEEN: for each host, `ReportMemory` retains at most one volume per shard. A labelled entry that
+//!   fails [`unformatted_hold`] removes its exact shard-volume pair.
 //! - [`ReportMemory::track`] keeps a record for every host of the directory's own zone and drops the rest. A host of
 //!   another zone reads as unknown, or as lost when the directory retired it.
 //! - Every dwell restarts on a contrary observation. A listing that shows the instance in a state other than
@@ -75,9 +77,10 @@ use std::sync::Arc;
 
 use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::Health;
-use crate::failover::records::{Host, VolumeId};
+use crate::failover::records::{Host, Reach, VolumeId};
 use crate::failover::report::{
-    BOOTS, BootAdmission, Health as HostHealth, HostReport, Phase, RecordedRole, VolumeEntry,
+    BOOTS, BootAdmission, Ended, Health as HostHealth, HostReport, Metadata, Phase, RecordedRole,
+    VolumeEntry,
 };
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostEntry};
@@ -348,6 +351,11 @@ fn stopping(state: InstanceState) -> bool {
     matches!(state, InstanceState::Stopping | InstanceState::Stopped)
 }
 
+pub fn instance_healthy(instance: InstanceEvidence) -> bool {
+    let running = InstanceState::Running;
+    matches!(instance, InstanceEvidence::Listed { state, checks: StatusCheck::Ok, .. } if state == running)
+}
+
 fn status_ok(status: VolumeStatus) -> Option<bool> {
     match status {
         VolumeStatus::InsufficientData => None,
@@ -407,6 +415,18 @@ pub(crate) fn waits(entry: &VolumeEntry) -> bool {
         && !blind(entry)
 }
 
+pub(crate) fn unformatted_hold(entry: &VolumeEntry) -> bool {
+    entry.role == Some(RecordedRole::Owner)
+        && entry.ended == Some(Ended::Held)
+        && entry.metadata == Some(Metadata::Unformatted)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// When `FORMAT_HOLD_UNKEPT` is true, `keep_unformatted` leaves `kept` unchanged.
+    pub(crate) static FORMAT_HOLD_UNKEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub(crate) fn blind_on(report: Option<&Arc<HostReport>>, shard: Shard, volume: VolumeId) -> bool {
     let stated =
         |entry: &VolumeEntry| blind(entry) && (entry.shard, entry.volume) == (shard, volume);
@@ -449,6 +469,8 @@ struct Seen {
     waits: Vec<(Shard, VolumeId, u64)>,
     // WAITS-SEEN: the loop time of the last report recorded.
     taken_us: Option<u64>,
+    // UNFORMATTED-SEEN: at most one volume per shard.
+    unformatted: Vec<(Shard, VolumeId)>,
     advanced_us: Option<u64>,
     unanswered_us: Option<u64>,
     // [`ReportMemory::restart`] sets this lower bound on the start of the answered window.
@@ -496,6 +518,7 @@ impl ReportMemory {
                 held_us: None,
                 waits: Vec::new(),
                 taken_us: None,
+                unformatted: Vec::new(),
                 advanced_us: None,
                 unanswered_us: None,
                 restarted_us: None,
@@ -530,6 +553,7 @@ impl ReportMemory {
         Self::keep_waits(&mut seen.waits, &report, now_us);
         seen.taken_us = Some(now_us);
         if promoted {
+            Self::keep_unformatted(&mut seen.unformatted, &report);
             let held = seen.latest.as_ref().map(|held| held.writer.boot);
             let run = match held == Some(report.writer.boot) {
                 true => seen.unhealthy,
@@ -572,6 +596,31 @@ impl ReportMemory {
         }
     }
 
+    /// UNFORMATTED-SEEN: a labelled entry of `report` that satisfies [`unformatted_hold`] replaces its shard's
+    /// volume in `kept`. A labelled entry that fails [`unformatted_hold`] removes its exact shard-volume pair from
+    /// `kept`.
+    fn keep_unformatted(kept: &mut Vec<(Shard, VolumeId)>, report: &HostReport) {
+        #[cfg(test)]
+        if FORMAT_HOLD_UNKEPT.get() {
+            return;
+        }
+        let labelled = (report.entries.iter()).filter(|entry| entry.metadata.is_some());
+        for entry in labelled {
+            let stated = (entry.shard, entry.volume);
+            if unformatted_hold(entry) {
+                kept.retain(|&(shard, _)| shard != entry.shard);
+                kept.push(stated);
+            } else {
+                kept.retain(|&held| held != stated);
+            }
+        }
+    }
+
+    /// UNFORMATTED-SEEN: the shard and volume pairs the memory retains for `host`, empty for an untracked host.
+    pub(crate) fn unformatted(&self, host: Host) -> &[(Shard, VolumeId)] {
+        (self.hosts.get(&host)).map_or(&[], |seen| &seen.unformatted)
+    }
+
     /// WAITS-SEEN: stamps `now_us` for the shard and volume of each wait entry `report` holds.
     fn keep_waits(waits: &mut Vec<(Shard, VolumeId, u64)>, report: &HostReport, now_us: u64) {
         let named = |entry: &&VolumeEntry| self::waits(entry) && entry.named == Some(true);
@@ -601,6 +650,22 @@ impl ReportMemory {
     /// WAITS-SEEN: the loop time of the last report the memory recorded for `host`, `None` when it recorded none.
     pub(crate) fn taken_us(&self, host: Host) -> Option<u64> {
         self.hosts.get(&host)?.taken_us
+    }
+
+    /// An unanswered or refused read resets the quiet interval for `host`.
+    pub(crate) fn quiet_us(&self, host: Host, now_us: u64) -> u64 {
+        let Some(seen) = self.hosts.get(&host) else {
+            return 0;
+        };
+        let marks = [
+            seen.taken_us,
+            seen.advanced_us,
+            seen.unanswered_us,
+            seen.restarted_us,
+            seen.refused_us,
+        ];
+        let spoke_us = marks.into_iter().flatten().fold(seen.baseline_us, u64::max);
+        now_us.saturating_sub(spoke_us)
     }
 
     /// WAITS-SEEN: the loop time of the last report the memory took for `host` that holds a wait entry of `shard`
@@ -952,6 +1017,23 @@ impl InstanceMemory {
     }
 }
 
+pub(crate) fn terminated(rows: &[Instance]) -> Vec<InstanceId> {
+    let over = |row: &Instance| {
+        let ended = row.state == InstanceState::Terminated;
+        #[cfg(test)]
+        let ended = ended
+            || (crate::failover::loss::tests::planted(
+                crate::failover::loss::tests::Plant::ReadsStoppedAsEnded,
+            ) && row.state == InstanceState::Stopped);
+        ended
+    };
+    let ids = |ended: bool| -> BTreeSet<InstanceId> {
+        let rows = rows.iter().filter(|row| over(row) == ended);
+        rows.map(|row| row.instance).collect()
+    };
+    ids(true).difference(&ids(false)).copied().collect()
+}
+
 fn tracked_rows<P>(
     directory: &Directory<P>,
     rows: &[Instance],
@@ -976,6 +1058,7 @@ pub struct VolumeMemory {
     tick_us: u64,
     gap_us: u64,
     volumes: BTreeMap<VolumeId, (VolumeCondition, u32)>,
+    failed: BTreeMap<VolumeId, u32>,
     last: Option<Sample>,
     /// The tick of the last complete listing, which a failed listing keeps.
     counted: Option<u64>,
@@ -1093,9 +1176,14 @@ impl VolumeMemory {
             tick_us: bounds.config().tick_us,
             gap_us: listing_gap_us(bounds),
             volumes: BTreeMap::new(),
+            failed: BTreeMap::new(),
             last: None,
             counted: None,
         }
+    }
+
+    pub fn late(&mut self) {
+        self.failed.values_mut().for_each(|views| *views = 0);
     }
 
     /// Keeps the first `ended_us` reported for the tick of the last complete listing. [`gap_origin`] then returns
@@ -1120,9 +1208,11 @@ impl VolumeMemory {
         let last = (self.last).filter(|last| last.continued_by(tick, now_us, tick_us, gap_us));
         let repeat = self.counted == Some(tick);
         let mut prior = std::mem::take(&mut self.volumes);
+        let mut failed = std::mem::take(&mut self.failed);
         self.last = None;
         if last.is_none() {
             prior.clear();
+            failed.clear();
         }
         let mut next: BTreeMap<VolumeId, (VolumeCondition, u32)> = BTreeMap::new();
         for &(volume, condition) in listing? {
@@ -1134,6 +1224,13 @@ impl VolumeMemory {
                 }
             }
         }
+        self.failed = (next.iter())
+            .filter(|(_, (condition, _))| condition.state == ListedVolumeState::Error)
+            .map(|(volume, _)| {
+                let before = failed.get(volume).copied().unwrap_or(0);
+                (*volume, before.saturating_add(u32::from(!repeat)))
+            })
+            .collect();
         self.volumes = next;
         self.last = Some(Sample {
             tick,
@@ -1167,6 +1264,12 @@ impl VolumeMemory {
         entry.is_some_and(|&(_, errors)| errors > 0)
     }
 
+    pub(crate) fn error_views(&self, volume: VolumeId, tick: u64) -> Option<u32> {
+        self.current(tick)?.get(&volume)?;
+        let views = |run: &u32| (*run).max(1);
+        Some(self.failed.get(&volume).map_or(0, views))
+    }
+
     /// `errored` yields IDs from the complete listing for `tick` when `state` is `ListedVolumeState::Error`, for
     /// every `status` value.
     pub fn errored(&self, tick: u64) -> impl Iterator<Item = VolumeId> + '_ {
@@ -1192,12 +1295,12 @@ impl VolumeMemory {
         tick: u64,
     ) -> VolumeJudgement {
         let own = BTreeSet::from([volume]);
-        self.judge_each(&[(volume, own)], named, tick)[0]
+        self.judge_each(&[(volume, own, Reach::Shared)], named, tick)[0]
     }
 
     pub fn judge_each(
         &self,
-        subjects: &[(VolumeId, BTreeSet<VolumeId>)],
+        subjects: &[(VolumeId, BTreeSet<VolumeId>, Reach)],
         named: &BTreeSet<VolumeId>,
         tick: u64,
     ) -> Vec<VolumeJudgement> {
@@ -1214,14 +1317,22 @@ impl VolumeMemory {
             })
         };
         let (impaired_total, missing_total) = count(&mut health.values().copied());
+        let failed: BTreeSet<VolumeId> = (health.iter())
+            .filter(|(other, seen)| seen.is_none() && self.error_views(**other, tick) > Some(0))
+            .map(|(&other, _)| other)
+            .collect();
         let current = self.current(tick).is_some();
-        let judged = |(volume, own): &(VolumeId, BTreeSet<VolumeId>)| {
+        let judged = |(volume, own, reach): &(VolumeId, BTreeSet<VolumeId>, Reach)| {
+            let beside = match reach {
+                Reach::Attached => failed.difference(own).count(),
+                Reach::Shared | Reach::Instance => 0,
+            };
             let mut own_health = own.iter().filter_map(|other| health.get(other).copied());
             let (own_impaired, own_missing) = count(&mut own_health);
             VolumeJudgement {
                 health: self.health(*volume, tick),
-                others: impaired_total - own_impaired,
-                complete: current && missing_total == own_missing,
+                others: impaired_total - own_impaired + beside,
+                complete: current && missing_total == own_missing + beside,
                 streak: 0,
                 confirmed: false,
             }

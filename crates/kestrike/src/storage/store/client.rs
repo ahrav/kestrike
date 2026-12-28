@@ -33,8 +33,7 @@
 //!   [`Client::alarm`] return copies through a shared borrow, and only the client changes either value. Admission
 //!   reads only whether the alarm is clear; the tally and the cause the alarm holds are report inputs alone.
 //! - VOLUME-MEMO: [`Client::read_volume`] returns what [`Client::read`] returns for the same stored bytes, version
-//!   and key, and decodes the bytes only where they differ from the bytes its last decode kept (`volume_memo`). The
-//!   memo changes in `read_volume` alone.
+//!   and key, and decodes the bytes only where they differ from the bytes its last decode kept (`volume_memo`).
 //! - RESEND: [`Client::read_resent`] and [`Client::read_census_resent`] use the caller's `resends` budget. If the
 //!   first send returns [`ReadFailure::Lost`] and `*resends > 0`, the client decrements `*resends` and sends the
 //!   read once more. The client uses the second result to complete the read. Each failed send counts in the
@@ -53,7 +52,7 @@ use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
     label_pending, superseded, taken_over, transferred,
 };
-use crate::failover::loss::{self, Receipt};
+use crate::failover::loss::{self, Cause, Receipt};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
@@ -75,6 +74,9 @@ pub enum StoreError {
     Refused(Refusal),
     /// The write's outcome is unknown; nothing was adopted.
     Unknown,
+    /// The store class returned [`Outcome::Throttled`] for a write of [`Client::replace_all`], which may have
+    /// committed. Each other write of the client returns [`StoreError::Unknown`] for that reply.
+    Throttled,
     /// The store holds no record under the key, and the watermark holds no mark for it.
     Absent,
     /// The stored bytes, or the encoding of a value to write, did not decode as a record of the key.
@@ -115,7 +117,7 @@ impl StoreError {
     /// Callers must establish that the error came from a write before interpreting `may_commit`.
     pub(crate) fn may_commit(&self) -> bool {
         match self {
-            Self::Unknown | Self::Log | Self::Regression(_) => true,
+            Self::Unknown | Self::Throttled | Self::Log | Self::Regression(_) => true,
             Self::Unavailable
             | Self::Refused(_)
             | Self::Absent
@@ -393,6 +395,13 @@ pub struct Flipped {
 }
 
 impl Flipped {
+    fn of(written: &ShardRecord) -> Self {
+        Self {
+            shard: written.shard,
+            generation: written.generation,
+        }
+    }
+
     pub fn shard(&self) -> Shard {
         self.shard
     }
@@ -404,7 +413,7 @@ impl Flipped {
 
 /// The acknowledged success of the client's own `E` bump of `shard` from `attempt` to `attempt + 1` at
 /// `generation`, on a record naming `owner` after the write: the same owner for [`Client::bump`] and
-/// [`Client::bump_bound`], the standby for [`Client::take_over`]. Only these three methods produce [`Bumped`], each
+/// [`Client::bump_bound`], the standby for `Client::take_over`. Only these three methods produce [`Bumped`], each
 /// from an acknowledged commit, and an attempt adopts `n` only from this value.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Bumped {
@@ -559,7 +568,7 @@ pub trait Tracked: Record + sealed::Sealed {
     }
 
     /// Record kinds can override `creation` to restrict which formats a create writes.
-    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    fn creation(&self, key: &Key, _store: &impl Store) -> Result<Vec<u8>, CodecError> {
         self.encoded(key)
     }
 
@@ -622,10 +631,23 @@ impl Tracked for ShardRecord {
     /// Encoding errors take precedence over `CodecError::Version` when [`ShardRecord::creatable`] rejects the
     /// record. A named checkpoint must identify an activated session of the record's generation at or below
     /// `g * 2^32 + 2E`; any other name returns `CodecError::Field` before the `creatable` check.
-    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    ///
+    /// `creation` returns `CodecError::PageCap` with both sizes when the page cap exceeds the smallest
+    /// [`Store::limit`] of the record's page keys, after the [`ShardRecord::loadable`] check and before the
+    /// `creatable` check.
+    fn creation(&self, key: &Key, store: &impl Store) -> Result<Vec<u8>, CodecError> {
         let bytes = self.encoded(key)?;
         if !self.names_own_session() || !crate::storage::page_coverage::fence_fits(self.pages) {
             return Err(CodecError::Field);
+        }
+        self.loadable()?;
+        let cap = u64::from(self.page_cap.get());
+        let limit = (0..self.pages.get())
+            .map(|page| store.limit(&Key::Page(self.shard, page)))
+            .min()
+            .map_or(0, |limit| u64::try_from(limit).unwrap_or(u64::MAX));
+        if cap > limit {
+            return Err(CodecError::PageCap { cap, limit });
         }
         match self.creatable() {
             true => Ok(bytes),
@@ -756,11 +778,14 @@ impl Tracked for Receipt {
         *key == Key::Replacement(self.request.shard)
     }
 
-    fn creation(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+    fn creation(&self, key: &Key, _store: &impl Store) -> Result<Vec<u8>, CodecError> {
         let fence = self.fence.is_some() && !loss::marks_written();
         let judged = self.judged.is_some() && !loss::judged_written();
         if fence || judged {
             return Err(CodecError::Version);
+        }
+        if self.cause != Cause::Loss {
+            return Err(CodecError::Field);
         }
         self.encoded(key)
     }
@@ -770,7 +795,12 @@ impl Tracked for Receipt {
         let tenure = |receipt: &Self| (receipt.request, receipt.judged);
         let fence = self.fence.is_some() && attempt(prior) != attempt(self);
         let judged = self.judged.is_some() && tenure(prior) != tenure(self);
-        match (fence && !loss::marks_written()) || (judged && !loss::judged_written()) {
+        let caused =
+            self.cause != Cause::Loss && (prior.request, prior.cause) != (self.request, self.cause);
+        let unwritten = (fence && !loss::marks_written())
+            || (judged && !loss::judged_written())
+            || (caused && !loss::causes_written());
+        match unwritten {
             true => Err(SuccessorRule::State),
             false => Ok(()),
         }
@@ -831,8 +861,6 @@ pub struct Client<S, L> {
     /// The first cause that withdrew the client; the client is admitted exactly while it reads [`Alarm::Clear`].
     alarm: Alarm,
     tally: Tally,
-    #[cfg(any(test, feature = "measure"))]
-    single_reach_creates: bool,
     /// The decode of the last volume record [`Client::read_volume`] decoded (VOLUME-MEMO).
     volumes: VolumeMemo,
 }
@@ -860,33 +888,18 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             mark,
             alarm: Alarm::Clear,
             tally: Tally::default(),
-            #[cfg(any(test, feature = "measure"))]
-            single_reach_creates: false,
             volumes: VolumeMemo::default(),
         })
-    }
-
-    #[cfg(any(test, feature = "measure"))]
-    pub(crate) fn admit_single_reach_creates(&mut self) {
-        self.single_reach_creates = true;
-    }
-
-    fn creation<R: Tracked>(&self, key: &Key, value: &R) -> Result<Vec<u8>, CodecError> {
-        match value.creation(key) {
-            #[cfg(any(test, feature = "measure"))]
-            Err(CodecError::Version)
-                if self.single_reach_creates && matches!(key, Key::Shard(_)) =>
-            {
-                value.encoded(key)
-            }
-            created => created,
-        }
     }
 
     /// Whether a regression, a namespace mismatch or a log failure withdrew the client, which then refuses every
     /// request with [`StoreError::Withdrawn`].
     pub fn withdrawn(&self) -> bool {
         self.alarm != Alarm::Clear
+    }
+
+    pub fn pause(&mut self, us: u64) -> Option<u64> {
+        self.store.pause(us)
     }
 
     #[cfg(test)]
@@ -949,6 +962,30 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             (read, raised)
         });
         self.settle_one(read)
+    }
+
+    /// Reads `key` as [`Client::read`] does and calls `admits` on the record after the watermark check and
+    /// before the log write. The client withdraws with [`Alarm::Log`] while `admits` runs because any mark
+    /// the read raised exists in memory alone (WATERMARK). If `admits` returns `Err(e)`, the client remains
+    /// withdrawn with that alarm, and the call returns `Ok(Err(e))`.
+    ///
+    /// # Errors
+    ///
+    /// `read_one` can return a `StoreError` before `admits` runs. After `admits` succeeds, `settle_one` can
+    /// return a `StoreError` while recording a raised watermark.
+    pub(crate) fn read_where<R: Tracked, E>(
+        &mut self,
+        key: Key,
+        admits: impl FnOnce(&R) -> Result<(), E>,
+    ) -> Result<Result<Read<R>, E>, StoreError> {
+        let (read, raised) = self.read_one(key)?;
+        let alarm = self.alarm;
+        self.withdraw(Alarm::Log);
+        if let Err(refused) = admits(read.value()) {
+            return Ok(Err(refused));
+        }
+        self.alarm = alarm;
+        self.settle_one(Ok((read, raised))).map(Ok)
     }
 
     /// # Errors
@@ -1043,7 +1080,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Reads the record of `volume` as [`Client::read`] does, through the client's memo (VOLUME-MEMO): stored bytes
     /// equal to those the memo keeps return the kept value in place of a decode, under this read's version and
-    /// every check of a read. The serving owner's View and a waiting host's role read call it once a period. A read
+    /// every check of a read. A read
     /// that unwinds leaves the memo empty.
     ///
     /// # Errors
@@ -1054,6 +1091,54 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         let read = self.fetch(Key::Volume(volume), |bytes| memo.decoded(bytes), &mut 0);
         self.volumes = memo;
         self.settle_one(read)
+    }
+
+    /// The client requests the volume and shard records in one [`Store::read_all`] call. The client retries the
+    /// shard read when the volume read succeeds without reusing the watermark version, unless the paired shard
+    /// result is an error and the client is withdrawn. The client uses the same `sent_at` for the paired shard
+    /// read and the retry. When the retry returns [`StoreError::Unavailable`] and the paired shard read succeeded,
+    /// the client returns the paired shard read and [`StoreError::Unavailable`] for the volume read.
+    ///
+    /// # Errors
+    ///
+    /// If `admit` fails, the client returns its error for both reads before contacting the store.
+    pub(crate) fn read_view(
+        &mut self,
+        volume: VolumeId,
+        shard: Shard,
+        sent_at: u64,
+    ) -> (
+        Result<Read<VolumeRecord>, StoreError>,
+        Result<Read<ShardRecord>, StoreError>,
+    ) {
+        if let Err(error) = self.admit() {
+            return (Err(error), Err(error));
+        }
+        let keys = [Key::Volume(volume), Key::Shard(shard)];
+        let mut memo = std::mem::take(&mut self.volumes);
+        let mut items = whole(self.store.read_all(&keys), keys.len()).into_iter();
+        let mut item = || items.next().unwrap_or(Err(Unavailable));
+        let (first, second) = (item(), item());
+        let stood = matches!(&first, Ok(Some(item)) if self.mark.reuses(&keys[0], item.version));
+        let read = self.taken(keys[0], first, |bytes| memo.decoded(bytes));
+        self.volumes = memo;
+        let volume = self.settle_one(read);
+        let paired = self.taken(keys[1], second, <ShardRecord as Tracked>::decoded);
+        let paired = paired.map(|(mut read, raised)| {
+            read.sent_at = Some(sent_at);
+            (read, raised)
+        });
+        let paired = self.settle_one(paired);
+        match paired {
+            Err(_) if self.withdrawn() => (volume, paired),
+            _ if volume.is_ok() && !stood => match self.read_sent(keys[1], sent_at) {
+                Err(StoreError::Unavailable) if paired.is_ok() => {
+                    (Err(StoreError::Unavailable), paired)
+                }
+                again => (volume, again),
+            },
+            _ => (volume, paired),
+        }
     }
 
     /// The bytes and the value the volume memo keeps.
@@ -1138,7 +1223,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     pub fn create<R: Tracked>(&mut self, key: Key, value: R) -> Result<Read<R>, StoreError> {
         self.admit()?;
         self.namespaced(&value)?;
-        let bytes = self.creation(&key, &value).map_err(StoreError::Codec)?;
+        let bytes = value
+            .creation(&key, &self.store)
+            .map_err(StoreError::Codec)?;
         let version = self.submit(&key, &Write::Create(bytes))?;
         let created = self.adopt(key, version, value);
         self.settle_one(created)
@@ -1161,11 +1248,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// for it, or reads absent while the client holds a mark for it.
     /// The record's named checkpoint must identify an activated session of the record's generation at or below
     /// `g * 2^32 + 2E`; any other name returns [`StoreError::Codec`] with `CodecError::Field` before any request.
+    /// The record's page cap must fit within the smallest [`Store::limit`] among the shard's page keys.
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
-        self.admit()?;
-        self.namespaced(&record)?;
-        self.creation(&Key::Shard(record.shard), &record)
-            .map_err(StoreError::Codec)?;
+        self.check_shard(&record)?;
         let empty = Write::Create(CoveragePage::default().encode());
         for page in 0..record.pages.get() {
             let key = Key::Page(record.shard, page);
@@ -1180,6 +1265,15 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             }
         }
         self.create(Key::Shard(record.shard), record)
+    }
+
+    pub(crate) fn check_shard(&mut self, record: &ShardRecord) -> Result<(), StoreError> {
+        self.admit()?;
+        self.namespaced(record)?;
+        record
+            .creation(&Key::Shard(record.shard), &self.store)
+            .map(drop)
+            .map_err(StoreError::Codec)
     }
 
     /// Whether the store holds the page of `key` empty at [`Version::FIRST`]. The page is checked against the
@@ -1236,7 +1330,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     ///
     /// # Errors
     ///
-    /// Each pair's result carries [`Client::replace`]'s errors. When the log fails to make the raised marks durable,
+    /// Each pair's result carries [`Client::replace`]'s errors, with [`StoreError::Throttled`] for a write the store
+    /// throttled. When the log fails to make the raised marks durable,
     /// the client withdraws and replaces every `Ok` result whose key is among the raised keys with
     /// [`StoreError::Log`]; the store may hold the written value.
     pub fn replace_all<'r, R: Tracked + 'r>(
@@ -1354,10 +1449,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.admit()?;
         let next = flipped(&read.value).map_err(StoreError::Flip)?;
         self.shard_write(read, &next)?;
-        Ok(Flipped {
-            shard: next.shard,
-            generation: next.generation,
-        })
+        Ok(Flipped::of(&next))
     }
 
     /// If [`superseded`] returns a record for `read`'s value, the client writes it with a compare-and-swap on
@@ -1371,7 +1463,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<ShardRecord>,
         volume: VolumeId,
         host: Host,
-    ) -> Result<Read<ShardRecord>, StoreError> {
+    ) -> Result<Flipped, StoreError> {
         self.admit()?;
         let next = superseded(&read.value, volume, host).map_err(StoreError::Flip)?;
         let written = self.shard_write(read, &next);
@@ -1380,9 +1472,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             && written == Err(StoreError::Refused(Refusal::Condition))
         {
             let current = self.read::<ShardRecord>(read.key)?;
-            return self.shard_write(&current, &next);
+            self.shard_write(&current, &next)?;
+            return Ok(Flipped::of(&next));
         }
-        written
+        written.map(|_| Flipped::of(&next))
     }
 
     /// If [`Retirement::admit`] approves removing the spare from `read`'s value, the client writes the updated value
@@ -1473,7 +1566,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// [`StoreError::Stale`] with [`Stale::Target`] before any request when `read` holds another `(g, owner, E)` than
     /// `target`, names no standby or another standby than `successor`, or holds `E = 0`, before
     /// [`StoreError::AttemptsExhausted`]; otherwise the errors of [`Client::bump`].
-    pub fn take_over(
+    pub(crate) fn take_over(
         &mut self,
         read: &Read<ShardRecord>,
         target: Target,
@@ -1693,6 +1786,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     fn submit(&mut self, key: &Key, write: &Write) -> Result<Version, StoreError> {
         let outcome = self.store.write(key, write);
         self.judge(key, write, outcome)
+            .map_err(|error| match error {
+                StoreError::Throttled => StoreError::Unknown,
+                error => error,
+            })
     }
 
     /// If an earlier outcome withdraws the client, the client counts each later commit in the same
@@ -1707,6 +1804,10 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             Outcome::Committed(_) | Outcome::Unknown => {
                 self.tally.add(key, Tallied::Unknown);
                 return Err(StoreError::Unknown);
+            }
+            Outcome::Throttled => {
+                self.tally.add(key, Tallied::Unknown);
+                return Err(StoreError::Throttled);
             }
         };
         let reused = self.mark.reuses(key, version);
@@ -1837,6 +1938,8 @@ fn whole<T>(mut results: Vec<T>, asked: usize) -> Vec<T> {
 mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
+#[cfg(test)]
+mod view_pair_tests;
 #[cfg(test)]
 mod volume_mark_tests;
 #[cfg(test)]

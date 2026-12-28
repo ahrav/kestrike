@@ -70,44 +70,41 @@
 //! before the root gate with nothing debited and no cursor moved.
 //!
 //! Headroom, in units: evict one victim in the domain when the domain has a
-//! member and `placeable_units.saturating_sub(escrow_units) +
-//! in_flight_units < low_units` or `free_slots + in_flight <
-//! min_free_slots`. Placeable units count each maximal free run's whole
-//! charges of `c` units, `c` the units of the largest admitted object's
-//! first extent (63 when that object spans several extents), so a run
-//! shorter than `c` counts zero. Since `placeable_units <= free_units`, the
-//! volume reads short whenever its free units less the escrow, plus
-//! in-flight units, fall short of `low_units`. An escrow above the
-//! placeable units clamps their difference to zero, leaving the in-flight
-//! units alone to count. An empty volume holds the most placeable units of
-//! any allocation state, `payload_units - (payload_units mod c)`, the
-//! [`placeable_ceiling`](super::ValidatedConfig::placeable_ceiling) that
-//! `LowUnitsOutOfRange` enforces as the upper bound of `low_units`.
+//! member and `free_units.saturating_sub(escrow_units) + in_flight_units <
+//! low_units` (LOW-UNITS), `longest_run + in_flight_units < kept_run`
+//! (KEPT-RUN) or `free_slots + filling_slots + in_flight < min_free_slots`
+//! (FREE-SLOTS). The free units
+//! are the ledger's whole free units, whatever runs they lie in.
 //! Held capacity never counts as headroom, promised units count as held,
-//! and in-flight evictions count as headroom, so while grace is blocked
-//! eviction stops once `placeable_units.saturating_sub(escrow_units) +
-//! in_flight_units` reaches `low_units` and `free_slots + in_flight`
-//! reaches `min_free_slots`.
+//! and in-flight evictions count as headroom. While grace is blocked,
+//! eviction stops when LOW-UNITS and KEPT-RUN both meet their thresholds
+//! after crediting in-flight units and `free_slots + filling_slots +
+//! in_flight` reaches `min_free_slots`.
 //!
-//! The escrow and in-flight terms count raw units. The placements of a live
-//! builder's escrow lower the placeable units by at most `c - 1` more than
-//! the escrow, and the return of an in-flight victim raises them by at
-//! least its units less `c - 1`. While the escrow is at most the placeable
-//! units, the read therefore overstates placeable space to come by at most
-//! `c - 1` per live builder and `c - 1` per in-flight victim, which the
-//! deployer's margin in `low_units` covers. An escrow above the placeable
-//! units overstates it by the escrow less the placeable units as well,
-//! until returns land and a later read counts them. The same terms can
-//! understate placeable space to come: a placement shorter than `c` can
-//! leave the placeable units unchanged, and each returned extent that joins
-//! two free neighbours can add up to `2 * (c - 1)` units beyond its own, so
-//! a victim of several extents can gain that much per extent. At most one
-//! call's victim overshoots the watermark as the read that drove it counts
-//! it, so the placeable units that settle after returns land can exceed the
-//! watermark by more. A step at a watermark does not run. An eviction step
-//! whose remaining members are all held stops without a victim. Expired
-//! residents are removed whatever the watermarks, so expiry can add to in
-//! flight beyond that bound. Maintenance never claims a reservation:
+//! KEPT-RUN. The kept run is a high-water mark that starts at zero with the
+//! storage's tables and lives in memory alone. Three operations raise it
+//! under the pool gate: a claim of one extent that the allocator refuses for
+//! no fit raises it to the claim's units and returns `PayloadFull`, a
+//! builder's placement that finds no free run before moving any units raises
+//! it to the units of the extent it waits for, and a warm load's fold raises
+//! it to the units of the longest one-extent object it installed.
+//! Returned units satisfy KEPT-RUN when they form a
+//! contiguous free run at least as long as the target. After a claim,
+//! KEPT-RUN reads short only if the longest remaining free run is shorter
+//! than the target. Warm loading sets the target before the first claim.
+//!
+//! FREE-SLOTS. A claim moves one slot from free to `Filling`, which leaves
+//! the reading unchanged, and its publication moves the slot out of the
+//! count. A claim that arrives while `f` slots are `Filling` and none is in
+//! flight finds at least `min_free_slots - f` free slots when the reading
+//! meets its threshold.
+//!
+//! The in-flight term counts raw units in both unit readings. KEPT-RUN
+//! gains free-run length only when the contiguous range formed by a return
+//! exceeds the previous longest free run. Subsequent headroom decisions
+//! count the victim's in-flight units. An eviction step
+//! whose remaining members are all held stops without a victim.
+//! Maintenance never claims a reservation:
 //! reservation outcomes are unchanged.
 //!
 //! The stage loop runs each stage at most once; Expiry selects at most one
@@ -117,9 +114,7 @@
 //! at or below the clean reserve `R` plus the escrow `U` of units promised
 //! to builders: `claimable_units == 0` with detached extents and no
 //! candidate, held by leases; `more_work` with `budget_exhausted`,
-//! under-funded; `claimable_units == 0` with in-flight units covering the
-//! placeable shortfall,
-//! `placeable_units.saturating_sub(escrow_units) + in_flight_units >= low_units`,
+//! under-funded; `claimable_units == 0`, `in_flight_units > 0`, watermark met,
 //! and the last certification stalled, grace blocked. The grace reading
 //! and an eviction step that finds no candidate among held or detached
 //! members set `blocked_by_readers_or_io`. Flags are computed from the
@@ -152,7 +147,7 @@ use super::allocation::{AllocationId, RetireOutcome};
 use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
-use super::evict::{AllowanceRound, Commit, EvictError, SELECT_MIN};
+use super::evict::{Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN};
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -162,11 +157,12 @@ use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
 use super::release::{ServiceError, certify_minimum};
 use super::volume::VolumeWatermarks;
+use super::window::{Stepped, Window};
 use crate::index::ShardIndex;
 
 /// Steps the headroom stage pays to read its predicate under the selection
 /// hold: one comparison.
-const PREDICATE_READ: usize = 1;
+pub(super) const PREDICATE_READ: usize = 1;
 
 /// Steps the certify stage pays before its call: the era, the certificate
 /// and the grace gate word, one visit each.
@@ -234,6 +230,8 @@ pub(super) struct MaintainCursor {
     pub(super) expired: AtomicU64,
     pub(super) short_stages: AtomicU64,
     pub(super) evicted_units: AtomicU64,
+    pub(super) by_place: AtomicU64,
+    window: std::sync::Mutex<Window>,
 }
 
 impl MaintainCursor {
@@ -250,7 +248,15 @@ impl MaintainCursor {
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
             evicted_units: AtomicU64::new(0),
+            by_place: AtomicU64::new(0),
+            window: std::sync::Mutex::new(Window::idle()),
         }
+    }
+
+    pub(super) fn window(&self) -> std::sync::MutexGuard<'_, Window> {
+        self.window
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -263,6 +269,8 @@ pub struct MaintainTotals {
     /// the stage then committed.
     pub short_stages: u64,
     pub evicted_units: u64,
+    /// `placed` counts window steps that commit `Evicted`.
+    pub placed: u64,
 }
 
 /// What one stage's unit did in this call.
@@ -329,6 +337,8 @@ pub struct DomainReport {
     pub members: usize,
     pub low_units: u64,
     pub free_slots: usize,
+    /// Slots in the `Filling` state: claimed and unpublished.
+    pub filling_slots: usize,
     pub min_free_slots: usize,
     /// An eviction mark is pending.
     pub pending_mark: bool,
@@ -336,40 +346,41 @@ pub struct DomainReport {
     pub retired_units: u64,
     /// The retired allowance `T`.
     pub retired_limit: u64,
+    pub apart_units: u64,
+    pub apart_limit: u64,
+    pub read_limit: u64,
     /// The longest run of free units.
     pub longest_run: u64,
+    /// Minimum run length in units, including credit for in-flight evictions.
+    pub kept_run: u64,
 }
 
 impl DomainReport {
-    /// The volume is short of placeable units, counting in-flight evictions
-    /// and discounting the escrow, which clamps at the placeable units. A
-    /// free run shorter than the charge `c` the placeable count uses counts
-    /// nothing, so a volume whose free runs are all shorter than `c` reads
-    /// short while its free units cover the watermark, until its in-flight
-    /// units reach it. `low_units` is at most the
-    /// [`placeable_ceiling`](super::ValidatedConfig::placeable_ceiling),
-    /// `payload_units - (payload_units mod c)`, so the empty volume reads
-    /// not short. The escrow and
-    /// in-flight terms count raw units: a builder's placements use up to
-    /// `c - 1` more placeable units than its escrow, and a victim's return
-    /// adds at least its units less `c - 1`. While the escrow is at most the
-    /// placeable units, the read overstates placeable space to come by at
-    /// most `c - 1` per builder or victim; a larger escrow overstates it by
-    /// the escrow less the placeable units as well. A placement or a
-    /// coalescing return can also move the placeable units the other way,
-    /// so the read can understate them.
+    /// Both thresholds count units that in-flight evictions will return. The free-unit threshold treats units
+    /// promised to builders as consumed.
     fn units_short(&self) -> bool {
-        self.placeable_units.saturating_sub(self.escrow_units) + self.in_flight_units
-            < self.low_units
+        self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
+            || self.longest_run + self.in_flight_units < self.kept_run
     }
 
-    /// The volume is short of free slots, counting in-flight evictions.
+    /// A claim preserves free-slot headroom by moving one slot from free to `Filling`; publication consumes
+    /// that credit.
     fn slots_short(&self) -> bool {
-        self.free_slots + self.in_flight < self.min_free_slots
+        self.free_slots + self.filling_slots + self.in_flight < self.min_free_slots
     }
 
-    fn short(&self) -> bool {
+    pub(super) fn short(&self) -> bool {
         self.members > 0 && (self.units_short() || self.slots_short())
+    }
+
+    fn admit(&self) -> Admit {
+        let low = self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units
+            < self.low_units;
+        match (self.short(), low || self.slots_short()) {
+            (false, _) => Admit::Rest,
+            (true, true) => Admit::Policy,
+            (true, false) => Admit::Place(u32::try_from(self.kept_run).unwrap_or(u32::MAX)),
+        }
     }
 }
 
@@ -445,7 +456,7 @@ pub struct MaintainReport {
     /// service.
     pub more_work: bool,
     /// See the module's report readings: grace blocked with the volume held
-    /// at its placeable watermark by evictions in flight, or no candidate
+    /// while evictions in flight keep `units_short` false, or no candidate
     /// among held or detached members.
     pub blocked_by_readers_or_io: bool,
     pub beyond_allowance: bool,
@@ -663,9 +674,10 @@ impl<P: Platform> Storage<P> {
                 report.more_work = true;
                 break;
             }
+            let deferred = matches!(stage, MaintainStage::Headroom) && report.expired != 0;
             // A stage's operation and byte minima are zero, so only CPU can
             // leave it short.
-            if budget.remaining() < minima[stage as usize] {
+            if !deferred && budget.remaining() < minima[stage as usize] {
                 report.budget_exhausted = true;
                 report.stopped_by = Some(BudgetDimension::Cpu);
                 report.more_work = true;
@@ -685,6 +697,7 @@ impl<P: Platform> Storage<P> {
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => self.reclaim_stage(budget, report),
                 MaintainStage::Expiry => self.expiry_stage(budget, report, removed),
+                MaintainStage::Headroom if deferred => report.more_work = true,
                 MaintainStage::Headroom => {
                     self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
                 }
@@ -734,6 +747,7 @@ impl<P: Platform> Storage<P> {
             expired: self.maintain.expired.load(Ordering::Relaxed),
             short_stages: self.maintain.short_stages.load(Ordering::Relaxed),
             evicted_units: self.maintain.evicted_units.load(Ordering::Relaxed),
+            placed: self.maintain.by_place.load(Ordering::Relaxed),
         }
     }
 
@@ -770,13 +784,13 @@ impl<P: Platform> Storage<P> {
     /// is configuration read from no mapping, so the minimum is answered in
     /// every phase, a drained owner's included.
     pub(super) fn stage_minima(&self) -> [usize; MaintainStage::ALL.len()] {
-        let removal = SELECT_MIN + self.commit_bundle();
+        let removal = PREDICATE_READ + SELECT_MIN + self.commit_bundle();
         [
             1 + FILL_SERVICE_PER_RECORD,
             CERTIFY_SIGHTING + certify_minimum(self.root_image.registrations.len()),
             self.service_minimum(),
             removal,
-            PREDICATE_READ + removal,
+            removal,
         ]
     }
 
@@ -1037,10 +1051,14 @@ impl<P: Platform> Storage<P> {
                     .expect("the stage minimum covered the predicate read");
                 let read = self.read_domain(tables, marks);
                 short = read.short();
+                if read.kept_run != 0 && read.longest_run >= read.kept_run {
+                    self.maintain.window().end();
+                }
+                let admit = read.admit();
                 report.domain = Some(read);
-                short
+                admit
             };
-            let evicted = match self.evict_step(budget, admit) {
+            let evicted = match self.removal_step(budget, admit) {
                 Ok(evicted) => evicted,
                 Err(EvictError::Gate(error)) => {
                     // A poisoned pool gate stays poisoned; only a busy one may
@@ -1058,6 +1076,21 @@ impl<P: Platform> Storage<P> {
             if short && first {
                 saturating_add(&self.maintain.short_stages, 1);
             }
+            if let Some(stepped) = evicted.window {
+                self.window_step(stepped, &evicted, report, removed);
+                let recorded = matches!(
+                    evicted.commit,
+                    Some(Commit::Evicted {
+                        retirement: RetireOutcome::Recorded,
+                        ..
+                    })
+                );
+                if !recorded || !self.may_repeat(minimum, budget, report) {
+                    return;
+                }
+                first = false;
+                continue;
+            }
             let recorded = matches!(
                 evicted.commit,
                 Some(Commit::Evicted {
@@ -1072,9 +1105,8 @@ impl<P: Platform> Storage<P> {
                 .domain
                 .as_ref()
                 .expect("the selection hold read the domain");
-            // With no claimable unit, a volume kept at its placeable watermark
-            // only by evictions still in flight, and certification not
-            // advancing, only readers leaving grace can recover capacity.
+            // When `claimable_units == 0`, evictions in flight keep `units_short` false
+            // and certification stalls, only readers leaving grace can recover capacity.
             let only_in_flight =
                 domain.claimable_units == 0 && domain.in_flight_units > 0 && !domain.units_short();
             if only_in_flight && self.maintain.certify_stalled.load(Ordering::Relaxed) {
@@ -1141,33 +1173,74 @@ impl<P: Platform> Storage<P> {
             report.blocked_by_readers_or_io |= evicted.blocked_by_readers_or_io;
             // The domain was short when read; a later step or call decides again.
             report.more_work = true;
-            if !recorded {
-                return;
-            }
-            if self.closed().load(Ordering::Relaxed) {
-                report.headroom.done = false;
-                return;
-            }
-            match self.queue_admits_repeat() {
-                Ok(true) => {}
-                Ok(false) => return,
-                Err(GateError::Poisoned) => report.contended += 1,
-                Err(GateError::Contended) => {
-                    report.contended += 1;
-                    report.headroom.done = false;
-                    return;
-                }
-            }
-            if budget.remaining() < minimum {
-                // When `budget.remaining() < minimum`, `report.headroom.done`
-                // stays false because the last domain read preceded the eviction.
-                report.headroom.done = false;
-                report.budget_exhausted = true;
-                report.stopped_by = Some(BudgetDimension::Cpu);
+            if !recorded || !self.may_repeat(minimum, budget, report) {
                 return;
             }
             first = false;
         }
+    }
+
+    fn may_repeat(&self, minimum: usize, budget: &WorkBudget, report: &mut MaintainReport) -> bool {
+        if self.closed().load(Ordering::Relaxed) {
+            report.headroom.done = false;
+            return false;
+        }
+        match self.queue_admits_repeat() {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(GateError::Poisoned) => report.contended += 1,
+            Err(GateError::Contended) => {
+                report.contended += 1;
+                report.headroom.done = false;
+                return false;
+            }
+        }
+        if budget.remaining() < minimum {
+            // When `budget.remaining() < minimum`, `report.headroom.done`
+            // stays false because the last domain read preceded the eviction.
+            report.headroom.done = false;
+            report.budget_exhausted = true;
+            report.stopped_by = Some(BudgetDimension::Cpu);
+            return false;
+        }
+        true
+    }
+
+    fn window_step(
+        &self,
+        stepped: Stepped,
+        evicted: &EvictReport,
+        report: &mut MaintainReport,
+        removed: &mut dyn FnMut(RemovedMember),
+    ) {
+        self.maintain.refused_commits.store(0, Ordering::Relaxed);
+        report.headroom.visited += evicted.scanned;
+        let kept = Retention {
+            held: 0,
+            unpublished: 0,
+            detached_seen: 0,
+            stale_marks: evicted.stale_marks,
+        };
+        report.tally(kept, evicted.commit, true, removed);
+        match evicted.commit {
+            Some(Commit::Evicted { .. }) => {
+                saturating_add(&self.maintain.evicted_units, evicted.units);
+                saturating_add(&self.maintain.by_place, 1);
+            }
+            Some(Commit::Poisoned | Commit::Corrupt) => {
+                let slots = self.pool.records().len();
+                self.maintain.window().refuse(slots);
+            }
+            _ => {}
+        }
+        report.headroom.done = match stepped {
+            Stepped::Passing => false,
+            Stepped::Named => evicted.commit != Some(Commit::Contended),
+            Stepped::Waiting | Stepped::Allowance | Stepped::Resting => true,
+        };
+        report.more_work |= matches!(stepped, Stepped::Passing | Stepped::Named);
+        report.beyond_allowance |= stepped == Stepped::Allowance;
+        report.blocked_by_readers_or_io |= stepped == Stepped::Resting;
     }
 
     /// Whether the Headroom stage may repeat: the suffix reports no queue, or fewer pending blocks than half of its
@@ -1183,7 +1256,7 @@ impl<P: Platform> Storage<P> {
 
     /// The domain's exact state under the caller's hold on the pool gate.
     #[inline(always)]
-    fn read_domain(
+    pub(super) fn read_domain(
         &self,
         tables: &mut super::tables::Tables<'_>,
         marks: VolumeWatermarks,
@@ -1207,11 +1280,16 @@ impl<P: Platform> Storage<P> {
             members: domain.members as usize,
             low_units: marks.low_units,
             free_slots: tables.state.ledger.free,
+            filling_slots: tables.state.ledger.filling,
             min_free_slots: marks.min_free_slots,
             pending_mark: self.pool.pending_mark().is_pending(),
             retired_units: domain.retired_units,
             retired_limit: marks.retired_units,
+            apart_units: domain.apart_units,
+            apart_limit: marks.apart_units,
+            read_limit: marks.read_units,
             longest_run: tables.longest_free_run(),
+            kept_run: self.pool.telemetry().kept_run(),
         }
     }
 }

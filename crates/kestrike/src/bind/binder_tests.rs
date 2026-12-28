@@ -10,7 +10,7 @@ use std::path::Path;
 
 use super::binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, Released, VfioPosture,
-    index_holds_mac, mappings_path, prepare_state_dir, private_state_dir, sole_member,
+    mappings_path, prepare_state_dir, private_state_dir, sole_member,
 };
 use super::eni::EniError;
 use super::fake_links::{self, Link};
@@ -28,6 +28,7 @@ use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{MAPPINGS_BYTES, Mappings, MappingsError};
 use super::mappings_tests::replaced_once;
 use super::record_step::{RecordStep, SCRIPT, Script};
+use super::unused_again_tests::{Step, under};
 use super::wc::{KernelFault, ManifestStep, ModuleLine, WcError};
 
 pub(super) const ALLOWLISTED: VfioPosture = VfioPosture {
@@ -204,7 +205,7 @@ const UNLISTED: &str = "vol-0fedcba9876543210";
 /// Sets the modification time of the entry at `path`, a file, a directory or
 /// a FIFO, to a fixed past instant: a write of the entry in place would move
 /// its modification time off that instant.
-fn aged(path: &Path) {
+pub(super) fn aged(path: &Path) {
     use std::os::unix::fs::OpenOptionsExt;
     use std::time::{Duration, SystemTime};
     let past = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
@@ -219,7 +220,7 @@ fn aged(path: &Path) {
 
 /// What stands at `path`, following no link there: the entry's inode, its
 /// type and mode, its modification time and, for a regular file, its bytes.
-fn standing(path: &Path) -> (u64, u32, std::time::SystemTime, Option<Vec<u8>>) {
+pub(super) fn standing(path: &Path) -> (u64, u32, std::time::SystemTime, Option<Vec<u8>>) {
     use std::os::unix::fs::MetadataExt;
     let entry = fs::symlink_metadata(path).unwrap();
     let bytes = entry.is_file().then(|| fs::read(path).unwrap());
@@ -462,9 +463,15 @@ fn a_bind_beside_a_held_owner_lock_refuses_by_the_lock_ahead_of_a_standing_recor
     fs::write(&record, "no record\n").unwrap();
     let held = OwnerLock::acquire(&fixture.state_dir()).unwrap();
     let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();
+    let bare = |error: &io::Error| {
+        error.kind() == io::ErrorKind::WouldBlock
+            && error.raw_os_error().is_none()
+            && error.get_ref().is_none()
+    };
     assert!(
-        matches!(&refusal, BindError::Lock(error) if error.kind() == io::ErrorKind::WouldBlock),
-        "{refusal:?}"
+        matches!(&refusal, BindError::Lock(error) if bare(error)),
+        "a held lock refuses with the kind `WouldBlock` alone, with no error number and no \
+         inner error: {refusal:?}"
     );
     drop(held);
     let refusal = bind_volume(&binder, UNLISTED, ALLOWLISTED).unwrap_err();
@@ -908,10 +915,22 @@ fn release_refuses_a_stale_record_or_a_device_it_did_not_bind() {
 
 pub(super) const PEERS: [Ipv4Addr; 2] = [Ipv4Addr::new(10, 0, 1, 9), Ipv4Addr::new(10, 0, 2, 7)];
 pub(super) const SECONDARY_BDF: &str = "0000:00:07.0";
+/// When `release` restores the fixture's ENI, it runs these commands in order.
+pub(super) const ENI_REPLAY: [&str; 9] = [
+    fake_links::VERSION,
+    fake_links::LINKS,
+    "ip link set dev if6 mtu 9001",
+    "ip link set dev if6 up",
+    "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
+    ROUTE_READ[0],
+    ROUTE_READ[1],
+    ROUTE_READ[2],
+    "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
+];
 
 /// Binds the fixture's ENI, with the volume when `volume` is set.
-pub(super) fn bind_eni(
-    binder: &Binder<FakeKernel>,
+pub(super) fn bind_eni<K: Kernel>(
+    binder: &Binder<K>,
     volume: Option<&str>,
     metadata: &FakeMetadata,
 ) -> Result<Mappings, BindError> {
@@ -1272,20 +1291,7 @@ fn release_restores_the_eni_and_its_network_state() {
         (Some("ena".into()), Some("ena".into()))
     );
     assert_eq!(observed(&fixture, BDF), (Some("nvme".into()), None));
-    assert_eq!(
-        *binder.kernel.runs.borrow(),
-        [
-            fake_links::VERSION,
-            fake_links::LINKS,
-            "ip link set dev if6 mtu 9001",
-            "ip link set dev if6 up",
-            "ip addr replace 10.0.1.5/24 brd 10.0.1.255 metric 1003 dev if6",
-            ROUTE_READ[0],
-            ROUTE_READ[1],
-            ROUTE_READ[2],
-            "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
-        ]
-    );
+    assert_eq!(*binder.kernel.runs.borrow(), ENI_REPLAY);
     assert!(!mappings_path(&fixture.state_dir()).exists());
 
     let fixture = Fixture::new(4096);
@@ -3257,6 +3263,60 @@ fn a_locked_device_refuses_the_bind_and_a_bind_holds_its_locks_through_the_moves
     assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
 }
 
+#[test]
+fn a_refused_inotify_instance_refuses_the_check_with_the_kernel_s_error() {
+    let id =
+        "bind::binder_tests::a_refused_inotify_instance_refuses_the_check_with_the_kernel_s_error";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let checked = |fixture: &Fixture| fixture.host.check_unused("nvme1n1").map(drop);
+        let unverifiable = Err(IdentityError::Unverifiable("configfs"));
+        let mut unpinned = Fixture::new(4096);
+        fs::remove_dir_all(unpinned.host.sys.join("kernel")).unwrap();
+        let mut fixture = Fixture::new(4096);
+        assert_eq!(
+            [checked(&fixture), checked(&unpinned)],
+            [Ok(()), unverifiable.clone()],
+            "premise: over the fixture's stand-in the idle host is admitted, and a configfs \
+             reading that cannot be verified refuses with its label"
+        );
+        fixture.host.unwatched = false;
+        unpinned.host.unwatched = false;
+        for errno in [libc::EMFILE, libc::ENFILE, libc::ENOMEM] {
+            super::tool_tests::refuse(libc::SYS_inotify_init1, errno);
+            let refused = IdentityError::InotifyInstance(Some(errno));
+            assert_eq!(checked(&fixture), Err(refused.clone()), "errno {errno}");
+            assert_eq!(
+                checked(&unpinned),
+                unverifiable,
+                "errno {errno}: an unverifiable configfs reading keeps its own label"
+            );
+            let binder = new_binder(&fixture);
+            let bound = bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop);
+            let line = bound.as_ref().map_err(BindError::to_string);
+            let kernel = io::Error::from_raw_os_error(errno);
+            assert_eq!(
+                line,
+                Err(format!(
+                    "identity: inotify-instance bound=fs.inotify.max_user_instances error={kernel}"
+                )),
+                "errno {errno}"
+            );
+            assert!(
+                matches!(bound, Err(BindError::Identity(found)) if found == refused),
+                "errno {errno}"
+            );
+            assert!(without_effects(&binder), "errno {errno}: no driver write");
+        }
+        let stand_in = Fixture::new(4096);
+        super::tool_tests::forbid(libc::SYS_inotify_init1);
+        assert_eq!(
+            checked(&stand_in),
+            Ok(()),
+            "a fixture's stand-in asks the kernel for no instance"
+        );
+    });
+}
+
 /// Whether the binder's kernel saw no driver write and no neighbor change, and
 /// its state directory holds no record.
 fn without_effects(binder: &Binder<FakeKernel>) -> bool {
@@ -3803,6 +3863,10 @@ fn unreadable_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs
     Err(io::Error::from_raw_os_error(libc::EIO))
 }
 
+fn vanished_type(_: std::os::fd::BorrowedFd<'_>) -> io::Result<super::local_fs::Magic> {
+    Err(io::Error::from_raw_os_error(libc::ENOENT))
+}
+
 #[test]
 fn the_client_host_page_lists_the_walk_s_local_file_system_types() {
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/client-host.md");
@@ -3847,7 +3911,7 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
         let error = prepare_state_dir(state, owner).unwrap_err();
         let refusal = StateDirRefusal::of(&error).expect("the error carries its refusal");
         let fault = match refusal.fault() {
-            StateDirFault::Untrusted(fault) => Ok(*fault),
+            StateDirFault::Untrusted(fault) | StateDirFault::Unexamined(fault, _) => Ok(*fault),
             StateDirFault::Create(made) => Err(made.kind()),
         };
         (error.kind(), refusal.path().to_owned(), fault)
@@ -3882,25 +3946,34 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
             (denied, carried, Ok(PathFault::Overflow(owner)))
         );
     }
-    for (reader, fault) in [
+    let unanswered = |errno| io::Error::from_raw_os_error(errno).kind();
+    for (reader, kind, fault) in [
         (
             nfs as super::binder::TypeReader,
+            denied,
             PathFault::FileSystem(0x6969),
         ),
-        (ramfs, PathFault::FileSystem(RAMFS_MAGIC)),
-        (unreadable_type, PathFault::Unread),
+        (ramfs, denied, PathFault::FileSystem(RAMFS_MAGIC)),
+        (unreadable_type, unanswered(libc::EIO), PathFault::Unread),
+        (vanished_type, io::ErrorKind::Other, PathFault::Unread),
     ] {
         super::binder::STAND_IN_TYPE.set(Some(reader));
         let answer = refused(&state, owner);
         super::binder::STAND_IN_TYPE.set(None);
-        assert_eq!(answer, (denied, state.clone(), Ok(fault)));
+        assert_eq!(answer, (kind, state.clone(), Ok(fault)));
     }
     let (one, two) = (root.join("one"), root.join("two"));
     symlink(&two, &one).unwrap();
     symlink(&one, &two).unwrap();
+    let looped = unanswered(libc::ELOOP);
     assert_eq!(
-        refused(&one.join("state"), owner),
-        (denied, one.clone(), Ok(PathFault::Unresolved))
+        refused(&one, owner),
+        (looped, one.clone(), Ok(PathFault::Unresolved))
+    );
+    let below_a_loop = one.join("state");
+    assert_eq!(
+        refused(&below_a_loop, owner),
+        (looped, below_a_loop.clone(), Ok(PathFault::Unread))
     );
     let file = root.join("file");
     fs::write(&file, b"").unwrap();
@@ -3911,14 +3984,24 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
     let not_a_directory = io::ErrorKind::NotADirectory;
     assert_eq!(
         refused(&below, owner),
-        (not_a_directory, below.clone(), Err(not_a_directory))
+        (not_a_directory, below.clone(), Ok(PathFault::Unread))
     );
-    let upper = file.join("upper");
+    let deeper = file.join("upper").join("state");
     assert_eq!(
-        refused(&upper.join("state"), owner),
-        (not_a_directory, upper.clone(), Err(not_a_directory))
+        refused(&deeper, owner),
+        (not_a_directory, deeper.clone(), Ok(PathFault::Unread))
     );
     let made = prepare_state_dir(&below, owner).unwrap_err();
+    assert_eq!(
+        made.to_string(),
+        format!(
+            "{}: {}",
+            below.display(),
+            io::Error::from_raw_os_error(libc::ENOTDIR)
+        ),
+        "a level below a regular file is refused with its path and its lookup's error"
+    );
+    assert!(fs::symlink_metadata(&file).unwrap().is_file());
     let source = std::error::Error::source(made.get_ref().unwrap()).unwrap();
     assert_eq!(
         source
@@ -3937,6 +4020,71 @@ fn a_refused_state_directory_carries_its_path_and_the_check_it_failed() {
         shown,
         io::Error::from_raw_os_error(libc::EEXIST).to_string()
     );
+}
+
+#[test]
+fn a_preparation_whose_call_answers_eio_is_refused_with_the_entry_and_that_error() {
+    use super::binder::{EIO_AFTER, PathFault, StateDirFault, StateDirRefusal};
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = private_scratch("unexamined");
+    let state = scratch.path().join("state");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let link = scratch.path().join("link");
+    symlink(&state, &link).unwrap();
+    let cause = io::Error::from_raw_os_error(libc::EIO);
+    let line = |entry: &Path| format!("{}: {cause}", entry.display());
+    let mut steps = Vec::new();
+    for target in [&state, &link] {
+        for call in 0.. {
+            EIO_AFTER.set(Some(call));
+            let prepared = prepare_state_dir(target, euid());
+            if EIO_AFTER.take().is_some() {
+                prepared.expect("a run whose every call answers passes");
+                break;
+            }
+            let error = prepared.expect_err("a run with a failed call is refused");
+            let refusal = StateDirRefusal::of(&error).expect("the error carries its refusal");
+            let StateDirFault::Unexamined(step, unanswered) = refusal.fault() else {
+                panic!("call {call} of {target:?}: {error}");
+            };
+            assert_eq!(unanswered.raw_os_error(), Some(libc::EIO), "call {call}");
+            assert_eq!(
+                (error.kind(), error.to_string()),
+                (cause.kind(), line(refusal.path())),
+                "call {call} of {target:?}"
+            );
+            assert_eq!(
+                refusal.path(),
+                target,
+                "call {call} names the directory the run was given"
+            );
+            steps.push((target, *step));
+        }
+    }
+    let failed = |target, step| {
+        let of = |(at, failed): &(&std::path::PathBuf, PathFault)| *at == target && *failed == step;
+        steps.iter().filter(|run| of(run)).count()
+    };
+    // A run makes one lookup and two walks, and a walk opens each entry and reads its type and its metadata.
+    assert_eq!(
+        failed(&state, PathFault::Unread),
+        1 + 6 * state.ancestors().count(),
+        "{steps:?}"
+    );
+    assert_eq!(failed(&state, PathFault::Unresolved), 0, "{steps:?}");
+    assert!(failed(&link, PathFault::Unresolved) > 0, "{steps:?}");
+    let made = state.join("made");
+    for (lookup, level) in [&made, &state].into_iter().enumerate() {
+        EIO_AFTER.set(Some(lookup));
+        let refused = prepare_state_dir(&made, euid()).unwrap_err();
+        assert_eq!(EIO_AFTER.take(), None, "the lookup of {level:?} was failed");
+        assert_eq!(refused.to_string(), line(level));
+        assert!(
+            fs::symlink_metadata(&made).is_err(),
+            "nothing is made behind a failed lookup of {level:?}"
+        );
+    }
 }
 
 /// When the overflow UID equals the effective UID or 0, the three path-returning checks report the nearest path entry
@@ -4468,7 +4616,7 @@ fn release_refuses_a_recorded_device_whose_driver_link_it_cannot_read() {
 #[test]
 fn an_unrecordable_mtu_or_broadcast_address_refuses_before_any_write() {
     type Edit = (fn(&Fixture, &FakeKernel), EniError);
-    let edits: [Edit; 3] = [
+    let edits: [Edit; 4] = [
         (
             |f, _| fs::remove_file(f.host.sys.join("class/net/ens6/mtu")).unwrap(),
             EniError::Unverifiable("mtu"),
@@ -4485,6 +4633,17 @@ fn an_unrecordable_mtu_or_broadcast_address_refuses_before_any_write() {
                 );
             },
             EniError::Unverifiable("addresses"),
+        ),
+        (
+            |_, kernel| {
+                let under =
+                    "3: ens6    inet 10.0.1.6/24 brd 10.0.1.5 scope global secondary ens6\n";
+                kernel.outputs.borrow_mut().insert(
+                    "ip -4 -o addr show dev ens6".into(),
+                    Some(format!("{ENS6_ADDRESS}{under}")),
+                );
+            },
+            EniError::Unverifiable("broadcast"),
         ),
     ];
     for (edit, expected) in edits {
@@ -4681,33 +4840,48 @@ fn bind_eni_through(
 const SHOW_ADDR: &str = "ip -4 -o addr show dev ens6";
 const SHOW_ROUTE: &str = "ip -4 -o route show table all dev ens6";
 
-/// The ENI's second check refuses with `Changed`, writing no driver
-/// attribute and leaving no record, when its addresses, broadcast address,
-/// routes, link state or MTU changed after the first; reordered addresses
-/// and routes, a lease countdown that moved, a route the kernel marks
-/// `linkdown` and a carrier flag that changed still bind.
+/// The ENI's second check refuses with `Changed` and writes nothing when
+/// the addresses, their listed order, a broadcast address, the routes, the
+/// link state or the MTU changed after the first check. Reordered routes,
+/// a moved lease countdown, a `linkdown` route flag and a changed carrier
+/// flag still bind.
 #[test]
 fn the_eni_s_second_check_refuses_a_changed_network_state() {
     let line = |address: &str, flags: &str| {
-        format!("3: ens6    inet {address}/24 scope global {flags}ens6\n")
+        format!("3: ens6    inet {address} scope global {flags}ens6\n")
     };
-    let other = line("10.0.2.5", "noprefixroute ");
-    let [six, seven] = ["10.0.1.6", "10.0.1.7"].map(|address| line(address, "secondary "));
+    let other = line("10.0.2.5/24", "noprefixroute ");
+    let [six, seven] = ["10.0.1.6/24", "10.0.1.7/24"].map(|address| line(address, "secondary "));
     let two = format!("{ENS6_ADDRESS}{other}{six}{seven}");
-    // The reordering preserves each prefix's primary.
-    let two_reordered = format!(
-        "{other}{}{seven}{six}",
-        ENS6_ADDRESS.replace("3000sec", "2990sec")
-    );
-    // 10.0.2.6 replaces 10.0.2.5 as the primary of 10.0.2.0/24. Both carry `noprefixroute`, which keeps the
-    // route listing the same under either primary.
+    let two_later = two.replace("3000sec", "2990sec");
+    assert_ne!(two_later, two, "premise: the lease countdown moved");
+    // Each swap keeps every address, every route and each prefix's primary.
+    let primaries_swapped = format!("{other}{ENS6_ADDRESS}{six}{seven}");
+    let secondaries_swapped = format!("{ENS6_ADDRESS}{other}{seven}{six}");
+    let second_six = line("10.0.2.6/24", "secondary noprefixroute ");
+    let across = [[&six, &second_six], [&second_six, &six]]
+        .map(|[first, second]| format!("{ENS6_ADDRESS}{other}{first}{second}"));
+    // 10.0.2.6 replaces 10.0.2.5 as the primary of 10.0.2.0/24. Both addresses carry `noprefixroute`, so the
+    // promotion preserves the recorded main-table routes. The promotion changes `src` in the local-table
+    // entries.
     let promoted = [
-        [("10.0.2.5", ""), ("10.0.2.6", "secondary ")],
-        [("10.0.2.6", ""), ("10.0.2.5", "secondary ")],
+        [("10.0.2.5/24", ""), ("10.0.2.6/24", "secondary ")],
+        [("10.0.2.6/24", ""), ("10.0.2.5/24", "secondary ")],
     ]
     .map(|pair| {
         let [first, second] =
             pair.map(|(address, role)| line(address, &format!("{role}noprefixroute ")));
+        format!("{ENS6_ADDRESS}{first}{second}")
+    });
+    // 10.0.1.0/25 shares its network address with the /24 of `ENS6_ADDRESS`. `ENS6_ADDRESS` stays first
+    // while the two /25 addresses exchange roles.
+    let nested = [
+        ["10.0.1.6/25", "10.0.1.7/25"],
+        ["10.0.1.7/25", "10.0.1.6/25"],
+    ]
+    .map(|[first, second]| {
+        let first = line(first, "noprefixroute ");
+        let second = line(second, "secondary noprefixroute ");
         format!("{ENS6_ADDRESS}{first}{second}")
     });
     let routes =
@@ -4728,16 +4902,36 @@ fn the_eni_s_second_check_refuses_a_changed_network_state() {
         let bound = bind_eni_through(&binder, &FakeMetadata::new());
         (fixture, binder, bound)
     };
-    let (_, _, bound) = bind_seeing([two.clone(), two_reordered], routes_reordered);
+    let (_, _, bound) = bind_seeing([two.clone(), two_later], routes_reordered);
     assert!(bound.is_ok(), "{bound:?}");
     let removed = routes.lines().next().unwrap().to_owned() + "\n";
     let ip_cases = [
-        ("an added address", [ENS6_ADDRESS.into(), two], routes),
+        (
+            "an added address",
+            [ENS6_ADDRESS.into(), two.clone()],
+            routes,
+        ),
         (
             "a prefix's secondary promoted to its primary",
             promoted,
             routes,
         ),
+        (
+            "a promotion in a longer prefix at the network address of the first address's prefix",
+            nested,
+            routes,
+        ),
+        (
+            "the primaries of two prefixes swapped",
+            [two.clone(), primaries_swapped],
+            routes,
+        ),
+        (
+            "two secondaries of one prefix swapped",
+            [two, secondaries_swapped],
+            routes,
+        ),
+        ("two secondaries of two prefixes swapped", across, routes),
         (
             "a changed broadcast address",
             [
@@ -6641,35 +6835,47 @@ fn an_index_word_counts_as_held_by_a_vlan_whose_lower_device_s_name_holds_other_
     );
 }
 
-/// `LISTING_ALIASED` uses the `ip -o link show` format.
-const LISTING_ALIASED: &str = "\
-1: lo: <LOOPBACK> mtu 65536 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/loopback 00:00:00:00:00:00 brd 00:00:00:00:00:00
-3: d0: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ether 06:b0:67:b3:41:07 brd ff:ff:ff:ff:ff:ff\\    alias link/ether 0a:11:22:33:44:55
-4: tun0: <POINTOPOINT,MULTICAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group default qlen 500\\    link/none \\    alias link/ether 0a:11:22:33:44:55
-5: t0@NONE: <POINTOPOINT,NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/ipip 10.0.0.1 peer 10.0.0.2\\    alias link/ether 0a:11:22:33:44:55
-6: d1: <BROADCAST,NOARP> mtu 1500 qdisc noop state DOWN mode DEFAULT group link/uplink qlen 1000\\    link/ether c2:20:cc:0b:d3:59 brd ff:ff:ff:ff:ff:ff\\    alias link/ether 0a:11:22:33:44:55
-7: sit0@NONE: <NOARP> mtu 1480 qdisc noop state DOWN mode DEFAULT group default qlen 1000\\    link/sit 0.0.0.0 brd 0.0.0.0\\    altname link/ether 0a:11:22:33:44:55
-";
+/// The links of a host on which an alias, a group and an alternative name
+/// read as a link type and a MAC: a dummy device at 3, a TUN device at 4
+/// and an IP-in-IP tunnel at 5, each with the alias
+/// `link/ether 0a:11:22:33:44:55`, a dummy device at 6 in the group
+/// `link/uplink` with that alias, and a SIT tunnel at 7 with the
+/// alternative name `link/ether`.
+fn listed_aliased() -> Vec<Link> {
+    let alias = "link/ether 0a:11:22:33:44:55";
+    let typed = |index, name: &str, kind: &str, address: Option<&str>| Link {
+        kind: kind.to_owned(),
+        address: address.map(str::to_owned),
+        ..Link::ether(index, name, "")
+    };
+    let grouped = Link {
+        group: "link/uplink".to_owned(),
+        ..Link::ether(6, "d1", "c2:20:cc:0b:d3:59")
+    };
+    vec![
+        typed(1, "lo", "loopback", Some("00:00:00:00:00:00")),
+        Link::ether(3, "d0", "06:b0:67:b3:41:07").alias(alias),
+        typed(4, "tun0", "none", None).alias(alias),
+        typed(5, "t0", "ipip", Some("10.0.0.1")).alias(alias),
+        grouped.alias(alias),
+        typed(7, "sit0", "sit", Some("0.0.0.0")).altname("link/ether"),
+    ]
+}
 
-/// `ip -o` prints the link-type field after the backslash that separates
-/// the link header from the address fields. When the link-type field is
-/// `link/ether`, the next word gives the MAC. `ip` prints the alias text
-/// after the link-layer address information.
+/// A link holds a MAC where its `link_type` reads `ether` and its `address`
+/// spells the MAC. The alias, the group and the alternative names of a
+/// link are members of their own and name neither, and a link with no
+/// hardware address is refused for the missing member.
 #[test]
-fn an_index_holds_a_mac_only_right_behind_the_ethernet_link_type_field_of_its_line() {
+fn a_link_holds_a_mac_only_as_an_ethernet_link_of_that_address() {
     const ALIASED: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
     const OWN: [u8; 6] = [0x06, 0xb0, 0x67, 0xb3, 0x41, 0x07];
     const GROUPED: [u8; 6] = [0xc2, 0x20, 0xcc, 0x0b, 0xd3, 0x59];
-    assert_eq!(
-        (LISTING_ALIASED.lines())
-            .filter(|line| line.ends_with("\\    alias link/ether 0a:11:22:33:44:55"))
-            .filter_map(|line| line.split_once(':'))
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>(),
-        ["3", "4", "5", "6"],
-        "premise: the indexes of the lines whose alias holds the words"
-    );
-    let holds = |index, mac| index_holds_mac(LISTING_ALIASED, index, mac);
+    let printed = fake_links::json(&listed_aliased());
+    let [devices] = listing::arrays(&printed).expect("premise: the listing is in the closed form");
+    let links = listing::links(&devices).expect("premise: each link reads");
+    let holds = |index, mac| listing::device_at(&links, index)?.holds_mac(mac);
+    let unaddressed = Err(listing::Refusal::Member("address"));
     assert_eq!(
         [
             holds(3, OWN),
@@ -6682,11 +6888,21 @@ fn an_index_holds_a_mac_only_right_behind_the_ethernet_link_type_field_of_its_li
             holds(6, ALIASED),
             holds(7, ALIASED),
         ],
-        [true, false, false, false, false, false, true, false, false],
-        "whether the line of an index names a MAC: the dummy's its own address and the alias's, the TUN \
+        [
+            Ok(true),
+            Ok(false),
+            unaddressed.clone(),
+            Ok(false),
+            unaddressed,
+            Ok(false),
+            Ok(true),
+            Ok(false),
+            Ok(false)
+        ],
+        "whether the link at an index holds a MAC: the dummy's its own address and the alias's, the TUN \
          device's and the tunnel's the alias's, the TUN device's the dummy's address, the loopback's its \
          all-zero address, the dummy's in the group link/uplink its own address and the alias's, and the \
-         SIT tunnel's the words of its altname"
+         SIT tunnel's the alias's"
     );
 }
 
@@ -7056,9 +7272,10 @@ fn a_named_scope_replayed_after_a_numbered_one_keeps_its_own_number() {
 
 /// A state in which no name follows a number of its attribute replays its
 /// routes through one batch: names alone, and numbers listed after every
-/// name. The release is then five `ip` processes: the read of the tool's
+/// name. The release is then six `ip` processes: the read of the tool's
 /// version, the link listing, the
-/// batch of the MTU, the link state and the addresses, the route read, and
+/// batch of the MTU, the link state and the addresses, the route read's
+/// route listings and its link listing, and
 /// the batch of the routes.
 #[test]
 fn routes_without_a_name_after_a_number_replay_through_one_batch() {
@@ -7071,15 +7288,16 @@ fn routes_without_a_name_after_a_number_replay_through_one_batch() {
     ] {
         let processes = released_processes(&routes);
         assert_eq!(first_misread_name(&processes), None, "{processes:#?}");
-        let [version, listing, state, read, replay] = &processes[..] else {
+        let [version, listing, state, read, links, replay] = &processes[..] else {
             panic!(
-                "the tool's version, the link listing, the batch ahead of the route read, the read and \
-                 one batch of routes: {processes:#?}"
+                "the tool's version, the link listing, the batch ahead of the route read, the read's \
+                 two processes and one batch of routes: {processes:#?}"
             );
         };
         assert_eq!(version[..], [fake_links::VERSION]);
         assert_eq!(listing[..], [fake_links::LINKS]);
-        assert_eq!(read[..], ROUTE_READ);
+        assert_eq!(read[..], ROUTE_READ[..2]);
+        assert_eq!(links[..], ROUTE_READ[2..]);
         let routed = |batch: &[String]| {
             batch
                 .iter()
@@ -7365,7 +7583,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
     let cases: Vec<(BindError, String)> = vec![
         (
             BindError::Lock(io::ErrorKind::WouldBlock.into()),
-            "Lock(Kind(WouldBlock))".to_owned(),
+            "Lock(Kind(WouldBlock)): operation would block".to_owned(),
         ),
         (
             BindError::OtherOwner {
@@ -7412,7 +7630,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
         (BindError::Host, "Host".to_owned()),
         (
             BindError::Mappings(MappingsError::Io(io::ErrorKind::NotFound.into())),
-            "Mappings(Io(Kind(NotFound)))".to_owned(),
+            "Mappings(Io(Kind(NotFound))): entity not found".to_owned(),
         ),
         (
             BindError::Mappings(MappingsError::Format("state directory")),
@@ -7489,6 +7707,7 @@ fn each_refusal_prints_its_first_line_from_its_name() {
             BindError::Wc(WcError::ManifestFile {
                 step: ManifestStep::Read,
                 kind: io::ErrorKind::InvalidData,
+                os_error: None,
             }),
             "Wc(Manifest(\"file\"))".to_owned(),
         ),
@@ -7518,6 +7737,55 @@ fn a_release_reports_the_staging_entries_its_lock_kept_beside_its_result() {
     );
     assert_eq!(fs::read(&staged).unwrap(), b"a cut authority record");
     assert!(!mappings_path(&fixture.state_dir()).exists());
+}
+
+#[test]
+fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that_asks() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let kind = |ended: Result<Option<Released>, BindError>| match ended {
+        Ok(found) => Ok(found),
+        Err(BindError::Mappings(MappingsError::Io(error))) => Err(error.kind()),
+        Err(other) => panic!("another refusal than the record's read: {other}"),
+    };
+    let entries = || {
+        let listed = fs::read_dir(fixture.state_dir()).unwrap();
+        let mut names: Vec<_> = listed.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let found = kind(binder.release_found(&[]).0);
+    let unmade = entries();
+    let kept = kind(binder.release_kept(&[]).0.map(Some));
+    let plain = kind(binder.release(&[]).map(|()| None));
+    let locked = (kind(binder.release_found(&[]).0), entries());
+    let record = mappings_path(&fixture.state_dir());
+    symlink(fixture.state_dir().join("absent"), &record).unwrap();
+    let over_a_link = binder.release_found(&[]).0;
+    fs::remove_file(&record).unwrap();
+    bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
+    let bound = kind(binder.release_found(&[]).0);
+    assert_eq!(
+        (found, kept, plain, bound),
+        (
+            Ok(None),
+            Err(io::ErrorKind::NotFound),
+            Err(io::ErrorKind::NotFound),
+            Ok(Some(Released::Restored)),
+        ),
+        "(release_found with no record, release_kept there, release there, release_found over a bind)"
+    );
+    assert_eq!(
+        (unmade, locked),
+        (Vec::new(), (Ok(None), vec![super::LOCK_NAME.into()])),
+        "(the entries behind release_found in a directory with no lock file, release_found and the \
+         entries where the lock file stands)"
+    );
+    assert!(
+        matches!(over_a_link, Err(BindError::Mappings(_))),
+        "a link at the record's name is a refusal of the read: {over_a_link:?}"
+    );
 }
 
 /// A record of an earlier boot of the fixture's instance for its volume's controller, which stands on the
@@ -7567,7 +7835,7 @@ fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_l
         let renamed = Box::new(move || fs::rename(&from, &at).unwrap());
         super::held_directory::PINNED.set(Some(renamed));
     });
-    let released = binder.release_digested(&[]).0;
+    let released = binder.release_digested(&[], None).0;
     drop(ahead);
     assert_eq!(
         released.map_err(|error| format!("{error:?}")),
@@ -7586,10 +7854,13 @@ fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_l
     assert!(!path.exists(), "the release removed its record");
 }
 
-/// The hardware release case holds two digests: the one of the read it selects its device from and the one
-/// its release returns. Where other bytes replace the record between such a read and the release's read under
-/// the owner lock, the two differ, and the release's is the digest a read of the replacement's bytes returns.
-/// The replacement is the bound record with its first line last: other bytes that decode to the same record.
+/// A release that is given no expected digest consumes the record its locked read decodes. A caller of such
+/// a release holds two digests: the one of its own read of the record and the one the release returns. Where
+/// other bytes replace the record between such a read and the release's read under the owner lock, the two
+/// differ, and the release's is the digest a read of the replacement's bytes returns. The hardware release
+/// case gives its releases the digest of its own read, and a release that is given one refuses the
+/// replacement. The replacement here is the bound record with its first line last: other bytes that decode
+/// to the same record.
 #[test]
 fn a_record_replaced_behind_a_caller_s_read_gives_the_release_the_replacement_s_sha256() {
     let fixture = Fixture::new(4096);
@@ -7607,13 +7878,124 @@ fn a_record_replaced_behind_a_caller_s_read_gives_the_release_the_replacement_s_
     let ahead = super::replay_control::ahead_of("readRecord", move || {
         fs::write(&at, replacement).unwrap();
     });
-    let (outcome, released) = binder.release_digested(&[]).0.unwrap();
+    let (outcome, released) = binder.release_digested(&[], None).0.unwrap();
     drop(ahead);
     assert_ne!(
         selected, released,
         "the caller's read and the release decoded different bytes"
     );
     assert_eq!((outcome, released), (Released::Restored, replaced));
+}
+
+/// THE RELEASE'S RECORD: a release that is given an expected digest changes no driver, network state or
+/// record unless the record it decoded under the owner lock has that digest. The caller holds the digest of
+/// the bound record, and other bytes take the record's name ahead of the step that reads it under the lock:
+/// the bound record with its first line last, which decodes to the same record and names the same device,
+/// and a record of an earlier boot for another device, which a release would clear. The lock of the device
+/// the replacement names is held through the attempt, so a release that went on to its device locks would
+/// return `Lock`.
+///
+/// The refusal is `RecordChanged` with the binder's own directory, with nothing written or started, the
+/// ENI still on `vfio-pci` and the replacement's bytes in the file. A release that ignores the expected
+/// digest, one that compares behind its device locks or in its restore alone, one that compares the decoded
+/// record or its device's address, and one that compares the digest of a read ahead of the owner lock each
+/// return `Lock` for a row here. Once the lock is free, the same release with the replacement's own digest
+/// consumes the replacement.
+#[test]
+fn a_release_given_an_expected_sha256_refuses_a_replaced_record_ahead_of_its_device_locks() {
+    let (mut seen, mut wanted) = (Vec::new(), Vec::new());
+    for earlier in [false, true] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+        let path = mappings_path(&binder.state_dir);
+        let (_, selected) = Mappings::read_digested(&path).unwrap();
+        let beside = fixture.root.join("replacement");
+        let (replacement, named, replaced, outcome) = if earlier {
+            let (digest, boot) = (EARLIER_RECORD_SHA256.to_owned(), EARLIER_BOOT.to_owned());
+            let outcome = Released::Cleared { boot };
+            (EARLIER_RECORD.to_owned(), BDF, digest, outcome)
+        } else {
+            let bound = fs::read_to_string(&path).unwrap();
+            let (first, rest) = bound.split_once('\n').unwrap();
+            let reordered = format!("{rest}{first}\n");
+            fs::write(&beside, &reordered).unwrap();
+            let (_, digest) = Mappings::read_digested(&beside).unwrap();
+            (reordered, ENI_BDF, digest, Released::Restored)
+        };
+        assert_ne!(selected, replaced, "the replacement holds other bytes");
+        let before = kernel_logs(&binder);
+        let held = fixture.lock_device(named);
+        let (at, bytes) = (path.clone(), replacement.clone());
+        let ahead = super::replay_control::ahead_of("readRecord", move || {
+            fs::write(&at, bytes).unwrap();
+        });
+        let refused = binder.release_digested(&[], Some(&selected)).0;
+        drop(ahead);
+        let refusal = (
+            refusal_of(&refused),
+            kernel_logs(&binder) == before,
+            observed(&fixture, ENI_BDF).0,
+            fs::read_to_string(&path).ok() == Some(replacement),
+        );
+        drop(held);
+        let released = binder.release_digested(&[], Some(&replaced)).0;
+        let released = released.map_err(|error| format!("{error:?}"));
+        seen.push((earlier, refusal, released, path.exists()));
+        let refusal = (
+            record_changed(&binder.state_dir),
+            true,
+            Some("vfio-pci".to_owned()),
+            true,
+        );
+        wanted.push((
+            earlier,
+            refusal,
+            Ok::<_, String>((outcome, replaced)),
+            false,
+        ));
+    }
+    assert_eq!(
+        seen, wanted,
+        "(the replacement is of an earlier boot, (result of the release given the bound record's digest, kernel logs unchanged, ENI driver, the replacement stands), result of the release given the replacement's digest, a record stands)"
+    );
+}
+
+/// A release that is given an expected digest answers `VfioInUse` for the record of that digest alone. While
+/// a process holds the ENI's VFIO group, a release given another digest returns `RecordChanged` with no
+/// group opened, and a release given the record's own digest returns `VfioInUse`; once the group is free,
+/// that call restores the ENI and returns the digest. A release that ignores the expected digest, or that
+/// reports a record of another digest as `VfioInUse`, returns `VfioInUse` for the first call.
+#[test]
+fn a_held_group_refuses_a_release_as_in_use_only_for_the_record_of_the_expected_sha256() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+    let (_, recorded) = Mappings::read_digested(&mappings_path(&binder.state_dir)).unwrap();
+    let group = format!("vfio/noiommu-{}", group_of(ENI_BDF));
+    let group_file = fixture.host.dev.join(group);
+    fixture.hold(&group_file);
+    let before = kernel_logs(&binder);
+    let other = binder.release_digested(&[], Some(EARLIER_RECORD_SHA256)).0;
+    assert_eq!(
+        (refusal_of(&other), kernel_logs(&binder) == before),
+        (record_changed(&binder.state_dir), true),
+        "(result, kernel logs unchanged): a release given another record's digest"
+    );
+    let own = binder.release_digested(&[], Some(&recorded)).0;
+    assert!(matches!(own, Err(BindError::VfioInUse)), "{own:?}");
+    assert_eq!(
+        observed(&fixture, ENI_BDF).0.as_deref(),
+        Some("vfio-pci"),
+        "both refusals keep the binding"
+    );
+    fixture.unhold(&group_file);
+    let released = binder.release_digested(&[], Some(&recorded)).0;
+    assert_eq!(
+        released.map_err(|error| format!("{error:?}")),
+        Ok((Released::Restored, recorded))
+    );
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
 }
 
 #[test]
@@ -7651,6 +8033,110 @@ fn a_bind_over_a_cut_staging_record_refuses_naming_it_keeps_it_and_reports_it() 
     assert!(untouched(&binder), "{:?}", binder.kernel.writes.borrow());
 }
 
+#[test]
+fn a_release_by_the_build_that_wrote_the_record_keeps_each_entry_the_guard_s_listings_and_moves_keep()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_beside(&binder, (true, false), &[]).expect("premise: the bind this build wrote");
+    let dir = fixture.state_dir();
+    let digest = "ab".repeat(32);
+    let earlier = b"format=3\ninstance=i-0123456789abcdef0\n".to_vec();
+    let cut = b"format=4\ninstance=cut".to_vec();
+    let kept: Vec<(String, Vec<u8>)> = vec![
+        ("mappings.tmp.legacy".to_owned(), earlier.clone()),
+        ("authority.tmp.legacy".to_owned(), earlier.clone()),
+        (
+            format!("authority-refused-{digest}.tmp.legacy"),
+            earlier.clone(),
+        ),
+        (
+            format!("authority-unconfirmed-{digest}.tmp.legacy"),
+            earlier.clone(),
+        ),
+        ("mappings.tmp".to_owned(), cut),
+    ];
+    for (name, bytes) in &kept {
+        let path = dir.join(name);
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let own = dir.join("authority.tmp");
+    fs::write(&own, b"").unwrap();
+    fs::set_permissions(&own, fs::Permissions::from_mode(0o600)).unwrap();
+    let (released, reported) = binder.release_kept(&[]);
+    assert_eq!(released.ok(), Some(Released::Restored));
+    let reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        reported,
+        [
+            "kept the staging entry \"mappings.tmp\": bytes its record's proof refuses".to_owned(),
+            format!(
+                "removed the staging entry \"authority.tmp\": a file of user {} with one name, empty",
+                euid()
+            )
+        ]
+    );
+    assert!(
+        !mappings_path(&dir).exists(),
+        "the release removes its record"
+    );
+    assert!(
+        !own.exists(),
+        "the sweep removes the build's own empty staging file"
+    );
+    for (name, bytes) in &kept {
+        assert_eq!(&fs::read(dir.join(name)).unwrap(), bytes, "{name}");
+    }
+    let mut names = entries(&dir);
+    names.retain(|name| name != "bind.lock" && name != "kestrike-bind");
+    let mut expected: Vec<String> = kept.iter().map(|(name, _)| name.clone()).collect();
+    expected.sort();
+    assert_eq!(names, expected);
+}
+
+#[test]
+fn a_release_by_this_build_removes_a_format_3_file_at_the_mappings_staging_name_and_reports_its_removal()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_beside(&binder, (true, false), &[]).expect("premise: the bind this build wrote");
+    let dir = fixture.state_dir();
+    let earlier = b"format=3\ninstance=i-0123456789abcdef0\n";
+    let (staged, moved) = (dir.join("mappings.tmp"), dir.join("mappings.tmp.legacy"));
+    for path in [&staged, &moved] {
+        fs::write(path, earlier).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let (released, reported) = binder.release_kept(&[]);
+    assert_eq!(released.ok(), Some(Released::Restored));
+    let reported: Vec<String> = reported.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        reported,
+        [format!(
+            "removed the staging entry \"mappings.tmp\": a file of user {} with one name, {} bytes that its \
+             record's proof accepts",
+            euid(),
+            earlier.len()
+        )],
+        "the removal reports its entry"
+    );
+    assert!(
+        fs::symlink_metadata(&staged).is_err(),
+        "the sweep removes the format 3 file at the staging name"
+    );
+    assert_eq!(
+        fs::read(&moved).unwrap(),
+        earlier,
+        "the same bytes under a .legacy name stay"
+    );
+    let mut names = entries(&dir);
+    names.retain(|name| name != "bind.lock" && name != "kestrike-bind");
+    assert_eq!(names, ["mappings.tmp.legacy"]);
+}
+
 pub(super) const LATER_BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 
 fn boot_id(fixture: &Fixture, boot: &str) {
@@ -7671,8 +8157,15 @@ fn stale(binder: &Binder<FakeKernel>, devices: (bool, bool)) -> Vec<u8> {
     bind_beside(binder, devices, &[]).expect("premise: the bind of the earlier boot");
     let record = fs::read(mappings_path(&binder.state_dir)).unwrap();
     binder.release(&[]).expect("premise: the devices back");
-    fs::write(mappings_path(&binder.state_dir), &record).unwrap();
+    put_back(binder, &record);
     record
+}
+
+pub(super) fn put_back(binder: &Binder<FakeKernel>, record: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = mappings_path(&binder.state_dir);
+    fs::write(&path, record).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 pub(super) fn rebooted(
@@ -7685,7 +8178,7 @@ pub(super) fn rebooted(
     record
 }
 
-fn rewritten(binder: &Binder<FakeKernel>, change: impl FnOnce(&mut Mappings)) {
+pub(super) fn rewritten(binder: &Binder<FakeKernel>, change: impl FnOnce(&mut Mappings)) {
     let path = mappings_path(&binder.state_dir);
     let mut record = Mappings::read(&path).unwrap();
     change(&mut record);
@@ -7708,6 +8201,7 @@ enum Ended {
     Kept(EarlierBoot),
     Instance,
     Version,
+    OtherVersion(u32, u32),
     OtherOwner(String, std::path::PathBuf),
     Locked,
     Other(String),
@@ -7719,6 +8213,9 @@ fn ended(result: Result<Released, BindError>) -> Ended {
         Err(BindError::EarlierBoot(kept)) => Ended::Kept(kept),
         Err(BindError::Mappings(MappingsError::Instance)) => Ended::Instance,
         Err(BindError::Mappings(MappingsError::Version)) => Ended::Version,
+        Err(BindError::Mappings(MappingsError::OtherVersion { record, build })) => {
+            Ended::OtherVersion(record, build)
+        }
         Err(BindError::OtherOwner { bdf, state_dir }) => Ended::OtherOwner(bdf, state_dir),
         Err(BindError::Lock(error)) if error.kind() == io::ErrorKind::WouldBlock => Ended::Locked,
         Err(other) => Ended::Other(format!("{other:?}")),
@@ -7831,6 +8328,18 @@ fn a_release_keeps_the_record_of_an_earlier_boot_byte_for_byte_where_a_condition
                 let path = mappings_path(&binder.state_dir);
                 let text = fs::read_to_string(&path).unwrap();
                 fs::write(&path, text.replacen("format=", "format=9", 1)).unwrap();
+            },
+            Ended::OtherVersion(
+                format!("9{}", super::MAPPINGS_VERSION).parse().unwrap(),
+                super::MAPPINGS_VERSION,
+            ),
+        ),
+        (
+            "a format line that names no number",
+            |_, binder| {
+                let path = mappings_path(&binder.state_dir);
+                let text = fs::read_to_string(&path).unwrap();
+                fs::write(&path, text.replacen("format=", "format=x", 1)).unwrap();
             },
             Ended::Version,
         ),
@@ -8238,4 +8747,478 @@ fn a_patch_that_ends_in_a_carriage_return_fails_the_bind_at_its_record_before_an
             "{name}"
         );
     }
+}
+
+#[test]
+fn make_state_dir_makes_the_last_component_alone_under_a_parent_that_stands() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = private_scratch("make-state-dir");
+    let (root, owner) = (scratch.path().to_owned(), euid());
+    let made = root.join("made");
+    let first = super::binder::make_state_dir(&made, owner).map_err(|error| error.kind());
+    let mode = fs::metadata(&made).map(|meta| meta.permissions().mode() & 0o7777);
+    fs::write(made.join("kept"), b"kept").unwrap();
+    let again = super::binder::make_state_dir(&made, owner).map_err(|error| error.kind());
+    let kept = fs::read(made.join("kept")).ok();
+    let below = root.join("absent").join("state");
+    let refused = super::binder::make_state_dir(&below, owner);
+    let named = refused
+        .as_ref()
+        .err()
+        .and_then(super::binder::StateDirRefusal::of)
+        .map(|refusal| refusal.path().to_owned());
+    let above_made = root.join("absent").exists();
+    let file = root.join("file");
+    fs::write(&file, b"").unwrap();
+    let over_a_file = super::binder::make_state_dir(&file, owner).map_err(|error| error.kind());
+    assert_eq!(
+        (first, mode.ok(), again, kept.as_deref()),
+        (Ok(()), Some(0o700), Ok(()), Some(&b"kept"[..])),
+        "(a missing last component, its mode, the same directory again, the file it held)"
+    );
+    assert_eq!(
+        (refused.map_err(|error| error.kind()), named, above_made),
+        (
+            Err(std::io::ErrorKind::NotFound),
+            Some(root.join("absent")),
+            false
+        ),
+        "(a state directory under a missing parent, the path the refusal names, the parent stands afterwards)"
+    );
+    assert_eq!(over_a_file, Err(std::io::ErrorKind::AlreadyExists));
+}
+
+#[test]
+fn admit_state_dir_admits_a_directory_that_stands_and_makes_none() {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let scratch = private_scratch("admit-state-dir");
+    let (root, owner) = (scratch.path().to_owned(), euid());
+    let absent = root.join("absent").join("state");
+    let refused = super::binder::admit_state_dir(&absent, owner).map_err(|error| error.kind());
+    let made = [absent.exists(), root.join("absent").exists()];
+    let stands = root.join("stands");
+    fs::DirBuilder::new().mode(0o700).create(&stands).unwrap();
+    let admitted = super::binder::admit_state_dir(&stands, owner).map_err(|error| error.kind());
+    let entries = fs::read_dir(&stands).unwrap().count();
+    let file = root.join("file");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .unwrap();
+    let a_file = super::binder::admit_state_dir(&file, owner).map_err(|error| error.kind());
+    assert_eq!(
+        (refused, made, admitted, entries, a_file),
+        (
+            Err(std::io::ErrorKind::NotFound),
+            [false, false],
+            Ok(()),
+            0,
+            Err(std::io::ErrorKind::AlreadyExists)
+        ),
+        "(an absent directory, [it, its parent] stands afterwards, a directory that stands, its entries, a \
+         regular file of this user at the name)"
+    );
+}
+
+type Device = (&'static str, &'static str, &'static str);
+const CONTROLLER: Device = (BDF, "0x8061", "nvme");
+const ENA: Device = (ENI_BDF, "0xec20", "ena");
+
+fn exchanged(root: &Path, host: &Host, (bdf, device, _): Device, (driver, stated): (&str, &str)) {
+    let address = host.pci(bdf);
+    fs::rename(&address, root.join("left")).unwrap();
+    fs::create_dir(&address).unwrap();
+    fs::write(address.join("vendor"), "0x1d0f\n").unwrap();
+    fs::write(address.join("device"), format!("{device}\n")).unwrap();
+    fs::write(address.join("driver_override"), format!("{stated}\n")).unwrap();
+    symlink(
+        host.sys.join("bus/pci/drivers").join(driver),
+        address.join("driver"),
+    )
+    .unwrap();
+}
+
+type Exchange = fn(&Binder<FakeKernel>, Box<dyn FnOnce()>);
+type Replacement = (&'static str, &'static str);
+type Row = (
+    &'static str,
+    Device,
+    Option<(Exchange, Replacement)>,
+    BindEnd,
+);
+
+#[derive(Debug, PartialEq)]
+enum BindEnd {
+    Bound,
+    OverrideFailed,
+    BindFailed,
+    Changed,
+}
+
+fn bind_end(bound: Result<Mappings, BindError>) -> Result<BindEnd, String> {
+    let unrestored = match bound {
+        Ok(_) => return Ok(BindEnd::Bound),
+        Err(BindError::Unrestored(pair)) => *pair,
+        Err(other) => return Err(format!("{other}")),
+    };
+    match unrestored {
+        (
+            BindError::Step {
+                step: "override",
+                error: Some(error),
+                ..
+            },
+            BindError::Changed,
+        ) if error.kind() == io::ErrorKind::NotFound => Ok(BindEnd::OverrideFailed),
+        (
+            BindError::Step {
+                step: "bind",
+                error: Some(_),
+                ..
+            },
+            BindError::Changed,
+        ) => Ok(BindEnd::BindFailed),
+        (BindError::Changed, BindError::Changed) => Ok(BindEnd::Changed),
+        (first, second) => Err(format!("Unrestored(({first}, {second}))")),
+    }
+}
+
+#[test]
+fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no_write_of_the_rollback()
+ {
+    const AT_THE_COUNT: Exchange = |binder, act| {
+        binder.kernel.disk.before_call.replace(Some((0, act)));
+    };
+    let rows: [Row; 11] = [
+        (
+            "the controller, no exchange",
+            CONTROLLER,
+            None,
+            BindEnd::Bound,
+        ),
+        (
+            "the controller, ahead of the count",
+            CONTROLLER,
+            Some((AT_THE_COUNT, ("nvme", "(null)"))),
+            BindEnd::OverrideFailed,
+        ),
+        (
+            "the controller, ahead of the override write",
+            CONTROLLER,
+            Some((
+                |binder, act| {
+                    let at = "0000:00:1f.0/driver_override";
+                    binder.kernel.before_write.replace(Some((at, act)));
+                },
+                ("nvme", "(null)"),
+            )),
+            BindEnd::OverrideFailed,
+        ),
+        (
+            "the controller, between the override write and the unbind, by a function whose \
+             override names vfio-pci",
+            CONTROLLER,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .before_write
+                        .replace(Some(("nvme/unbind", act)));
+                },
+                ("nvme", "vfio-pci"),
+            )),
+            BindEnd::Changed,
+        ),
+        (
+            "the controller, behind the bind write, by a function that stands on vfio-pci with \
+             its own user",
+            CONTROLLER,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .after_write
+                        .replace(Some(("vfio-pci/bind", act)));
+                },
+                ("vfio-pci", "vfio-pci"),
+            )),
+            BindEnd::Changed,
+        ),
+        (
+            "the controller, between the override write and the unbind, by a function with no \
+             override, whose bind the kernel refuses",
+            CONTROLLER,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .before_write
+                        .replace(Some(("nvme/unbind", act)));
+                    binder.kernel.fail.replace(Some("vfio-pci/bind"));
+                },
+                ("nvme", "(null)"),
+            )),
+            BindEnd::BindFailed,
+        ),
+        (
+            "the ENI, between the override write and the unbind, by a function with no override, \
+             whose bind the kernel refuses",
+            ENA,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .before_write
+                        .replace(Some(("ena/unbind", act)));
+                    binder.kernel.fail.replace(Some("vfio-pci/bind"));
+                },
+                ("ena", "(null)"),
+            )),
+            BindEnd::BindFailed,
+        ),
+        ("the ENI, no exchange", ENA, None, BindEnd::Bound),
+        (
+            "the ENI, ahead of the override write",
+            ENA,
+            Some((
+                |binder, act| {
+                    let at = "0000:00:06.0/driver_override";
+                    binder.kernel.before_write.replace(Some((at, act)));
+                },
+                ("ena", "(null)"),
+            )),
+            BindEnd::OverrideFailed,
+        ),
+        (
+            "the ENI, between the override write and the unbind, by a function whose override \
+             names vfio-pci",
+            ENA,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .before_write
+                        .replace(Some(("ena/unbind", act)));
+                },
+                ("ena", "vfio-pci"),
+            )),
+            BindEnd::Changed,
+        ),
+        (
+            "the ENI, behind the bind write, by a function that stands on vfio-pci with its own \
+             user",
+            ENA,
+            Some((
+                |binder, act| {
+                    binder
+                        .kernel
+                        .after_write
+                        .replace(Some(("vfio-pci/bind", act)));
+                },
+                ("vfio-pci", "vfio-pci"),
+            )),
+            BindEnd::Changed,
+        ),
+    ];
+    let (mut seen, mut expected) = (Vec::new(), Vec::new());
+    for (name, device, exchange, end) in rows {
+        let (bdf, _, driver) = device;
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        let left = fixture.root.join("left");
+        let node = (fixture.host.dev.join("vfio")).join(format!("noiommu-{}", group_of(bdf)));
+        if let Some((at, replacement)) = exchange {
+            let (root, host, node) = (fixture.root.clone(), fixture.host.clone(), node.clone());
+            let act = move || {
+                exchanged(&root, &host, device, replacement);
+                if replacement.0 == "vfio-pci" {
+                    fs::remove_file(&node).unwrap();
+                    fs::create_dir(&node).unwrap();
+                }
+            };
+            at(&binder, Box::new(act));
+        }
+        let bound = bind_end(match driver {
+            "nvme" => bind_volume(&binder, VOLUME, ALLOWLISTED),
+            _ => bind_eni(&binder, None, &FakeMetadata::new()),
+        });
+        let writes = binder.kernel.writes.borrow().clone();
+        let moves: Vec<&str> = (writes.iter())
+            .filter(|(file, _)| file.ends_with("/unbind") || file.ends_with("/bind"))
+            .map(|(file, _)| file.rsplit_once("drivers/").unwrap().1)
+            .collect();
+        let behind_the_override = (writes.iter().skip(1))
+            .filter(|(file, _)| file.ends_with("/driver_override"))
+            .count();
+        let recorded = mappings_path(&fixture.state_dir()).exists();
+        let marked = fs::read_to_string(left.join("driver_override")).ok();
+        let standing = observed(&fixture, bdf);
+        let vfio = Some("vfio-pci".to_owned());
+        let kernel_unbind = format!("{driver}/unbind");
+        let (moved, record, mark, stands) = match (exchange, &end) {
+            (None, _) => (
+                vec![kernel_unbind.as_str(), "vfio-pci/bind"],
+                true,
+                None,
+                (vfio.clone(), vfio.clone()),
+            ),
+            (Some(_), BindEnd::OverrideFailed) => (
+                Vec::new(),
+                true,
+                Some("(null)\n"),
+                (Some(driver.to_owned()), None),
+            ),
+            (Some(_), BindEnd::BindFailed) => (
+                vec![kernel_unbind.as_str(), "vfio-pci/bind"],
+                true,
+                Some("vfio-pci\n"),
+                (None, None),
+            ),
+            (Some(_), _) => (
+                vec![kernel_unbind.as_str(), "vfio-pci/bind"],
+                true,
+                Some("vfio-pci\n"),
+                (vfio.clone(), vfio.clone()),
+            ),
+        };
+        let moves: Vec<String> = moves.into_iter().map(str::to_owned).collect();
+        let moved: Vec<String> = moved.into_iter().map(str::to_owned).collect();
+        let unbound = binder.kernel.guarded_unbinds.borrow().len();
+        seen.push((
+            name,
+            bound,
+            moves,
+            behind_the_override,
+            recorded,
+            marked,
+            standing,
+            unbound,
+        ));
+        expected.push((
+            name,
+            Ok(end),
+            moved,
+            0,
+            record,
+            mark.map(str::to_owned),
+            stands,
+            0,
+        ));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the row, the bind, its unbind and bind writes, override writes behind the first, the \
+         record, the override of the function that left, the function at the address, unbinds \
+         from vfio-pci)"
+    );
+}
+
+#[test]
+fn a_controller_that_leaves_while_the_eni_s_second_check_runs_ends_the_bind_as_changed() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let (root, host) = (fixture.root.clone(), fixture.host.clone());
+    let replacement = ("vfio-pci", "vfio-pci");
+    let steps: [Step; 2] = [
+        ("secondCapture", Box::new(|| ())),
+        (
+            "secondCapture",
+            Box::new(move || exchanged(&root, &host, CONTROLLER, replacement)),
+        ),
+    ];
+    let bound = under(steps.into(), || {
+        bind_eni(&binder, Some(VOLUME), &FakeMetadata::new())
+    });
+    let writes = binder.kernel.writes.borrow().clone();
+    let to_the_controller: Vec<&str> = (writes.iter())
+        .filter(|(file, value)| value == BDF || file.contains(BDF))
+        .map(|(file, _)| file.rsplit_once('/').unwrap().1)
+        .collect();
+    let vfio = Some("vfio-pci".to_owned());
+    assert_eq!(
+        (
+            bind_end(bound),
+            to_the_controller,
+            observed(&fixture, BDF),
+            observed(&fixture, ENI_BDF),
+            mappings_path(&fixture.state_dir()).exists(),
+        ),
+        (
+            Ok(BindEnd::Changed),
+            vec!["driver_override", "unbind", "bind"],
+            (vfio.clone(), vfio),
+            (Some("ena".to_owned()), None),
+            true,
+        ),
+        "(the bind, the writes that name the controller's address, the function at that address, \
+         the ENI, the record)"
+    );
+}
+
+#[test]
+fn an_eni_whose_function_left_ahead_of_its_second_check_refuses_as_not_found() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let function = fixture.host.pci(ENI_BDF);
+    let steps: [Step; 1] = [(
+        "publish",
+        Box::new(move || fs::remove_dir_all(&function).unwrap()),
+    )];
+    let bound = under(steps.into(), || {
+        bind_eni(&binder, None, &FakeMetadata::new())
+    });
+    assert!(
+        matches!(bound, Err(BindError::Eni(EniError::NotFound))),
+        "{bound:?}"
+    );
+    assert_eq!(
+        (
+            untouched(&binder),
+            mappings_path(&fixture.state_dir()).exists()
+        ),
+        (true, false),
+        "(no driver write, the record)"
+    );
+}
+
+#[test]
+fn a_make_whose_lookup_of_the_state_directory_answers_eio_is_refused_ahead_of_the_creation() {
+    use super::binder::{EIO_AFTER, PathFault, StateDirFault, StateDirRefusal};
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("make-unexamined");
+    let above = scratch.path().join("above");
+    fs::DirBuilder::new().mode(0o700).create(&above).unwrap();
+    let made = above.join("made");
+    let mut refused = Vec::new();
+    for call in 0.. {
+        EIO_AFTER.set(Some(call));
+        let ready = super::binder::make_state_dir(&made, euid());
+        if EIO_AFTER.take().is_some() {
+            ready.expect("a run whose every call answers passes");
+            break;
+        }
+        let error = ready.expect_err("a run with a failed call is refused");
+        let refusal = StateDirRefusal::of(&error).expect("the error carries its refusal");
+        let unread = matches!(
+            refusal.fault(),
+            StateDirFault::Unexamined(PathFault::Unread, failed) if failed.raw_os_error() == Some(libc::EIO)
+        );
+        let stands = fs::symlink_metadata(&made).is_ok();
+        refused.push((refusal.path().to_owned(), unread, error.to_string(), stands));
+        let _ = fs::remove_dir(&made);
+    }
+    let line = format!(
+        "{}: {}",
+        made.display(),
+        io::Error::from_raw_os_error(libc::EIO)
+    );
+    let first = refused.iter().find(|(path, ..)| *path == made);
+    assert_eq!(
+        first,
+        Some(&(made.clone(), true, line, false)),
+        "(the first refused run that names the state directory: its path, a failed read with EIO, its line, \
+         the directory stands behind it) of {refused:?}"
+    );
 }

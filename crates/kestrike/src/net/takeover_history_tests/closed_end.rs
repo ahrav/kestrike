@@ -152,7 +152,7 @@ fn rewrites_suffix(world: &World, c: &Serving<'_>, end: Option<u64>) {
     let mut possible = PossiblyNamed::new((c.shard, session), layout(), read.value().checkpoint);
     let own = crate::failover::retire::Target::of(read.value());
     let written = match end {
-        None => certify(&mut client, &mut possible, (&read, own), (session, END)),
+        None => certify(&mut client, &mut possible, (&read, own), END),
         Some(end) => {
             let suffix = *(read.value().ancestry.as_slice().last()).expect("premise: C's suffix");
             let longer = crate::failover::records::Suffix { end, ..suffix };
@@ -340,7 +340,13 @@ impl Arm {
                 step: LATER_BLOCKS,
                 ..suffix_bounds()
             };
-            let opened = d.open_suffix_under_refused_bounds(&world.records, bounds);
+            let opened = match self.behind {
+                Behind::Cold => {
+                    let ends = d.planted_ends(&world.records);
+                    d.opened(&world.records, bounds, &ends, false).unwrap()
+                }
+                _ => d.open_suffix_under_refused_bounds(&world.records, bounds),
+            };
             assert!(opened, "premise, {self:?}: D's suffix opens");
             if self.behind == Behind::Empty {
                 return None;
@@ -595,6 +601,9 @@ fn each(arms: &[(Behind, u64, State, u32)], judge: impl Fn(Arm) -> Result<(), St
 /// D's own suffix ends in one block it never wrote, so each load counts that tail beside C's closed suffix.
 #[test]
 fn a_later_start_serves_nothing_at_or_above_the_end_another_session_closed() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "each arm's later start installs the entries of tenures that reused no slot",
+    );
     let mut arms = Vec::new();
     for state in [State::Unreadable, State::Whole, State::Disputed] {
         for (behind, at) in [
@@ -630,6 +639,9 @@ fn a_start_holds_on_an_unreadable_block_at_an_end_no_other_session_closed() {
 #[test]
 fn a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_on_a_disputed_one()
 {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "each arm's later start installs the entries of tenures that reused no slot",
+    );
     let unwritten = (Behind::Nothing, END, State::Unwritten, 0);
     each(&[unwritten], |arm| arm.opens_without_them((1, 0)));
     let disputed = (Behind::Nothing, END, State::Disputed, 0);
@@ -752,7 +764,17 @@ fn an_invalidate_recorded_above_a_closed_end_misses_across_a_restart_and_a_takeo
 
 #[test]
 fn control_with_the_page_cleared_in_the_store_a_start_serves_the_object_an_invalidate_covered() {
+    let _never = crate::storage::warm_sim::caller_never_maintains(
+        "the start serves the invalidated object from a payload unit that no tenure returned",
+    );
     for path in PATHS {
+        let mut standing = invalidated_above_a_closed_end();
+        let (hit, omitted, start) = start_behind(&mut standing, path);
+        assert_eq!(
+            (hit, omitted),
+            (false, 1),
+            "premise: with the page standing the same history misses the invalidated object: {start}"
+        );
         let mut world = invalidated_above_a_closed_end();
         let key = world.page_key(INVALIDATED);
         let (_, cleared) = cleared(&world);

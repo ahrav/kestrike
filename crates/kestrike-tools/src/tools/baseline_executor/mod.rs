@@ -59,6 +59,7 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         tree,
         into,
         caller: &caller,
+        image: std::ffi::OsStr::new("/proc/self/exe"),
     };
     match executor::built(&run, &mut Unbuffered(io::stderr().as_fd())) {
         Ok(line) => emit(io::stdout().as_fd(), &format!("{line}\n")).map_or(120, |()| 0),
