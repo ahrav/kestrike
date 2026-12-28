@@ -6,17 +6,20 @@
 use std::sync::atomic::Ordering;
 
 use super::super::super::allocation::AllocationId;
+use super::super::super::blocks::Block;
 use super::super::super::extent::ExtentLocator;
+use super::super::super::held::Held;
 use super::super::super::owner::{Pool, Storage};
 use super::super::super::owner_fixture::{Shape, storage_shaped_as};
 use super::super::super::policy::{POLICY_NONE, PolicySlot};
 use super::super::super::portable::PortableExpiry;
 use super::super::super::reserve::Restored;
 use super::super::super::seeded::SplitMix64;
+use super::super::super::slot::Record;
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::word::{self, INCARNATION, MARKER};
 use super::super::{Naming, SlotState, Tables};
-use super::{Folded, lane_len};
+use super::{Folded, by_place, lane_len};
 
 const SLOTS: usize = 1024;
 const WRITER: u64 = (1 << 32) | 4;
@@ -551,4 +554,105 @@ fn a_fold_behind_a_build_of_the_lists_by_place_starts_the_build_again() {
     let slots: usize = listed.iter().map(|(_, slots)| slots.len()).sum();
     assert_eq!(slots, 300, "the next build lists every installed binding");
     access.release();
+}
+
+/// Slot records over `slots` slots with one policy-linked slot, drawn at random, for each of `sequences`
+/// sequence handles and each first unit of `starts`, whose slot holds an extent of 1 to 64 units from there.
+/// Returns the records, each extent's first unit with its slot, and the sequences' slots.
+fn linked_records(
+    rng: &mut SplitMix64,
+    slots: usize,
+    starts: &[u64],
+    sequences: usize,
+) -> (Vec<Record>, Vec<(u64, u32)>, Vec<u32>) {
+    let records: Vec<Record> = (0..slots).map(|_| Record::free()).collect();
+    let mut drawn: Vec<u32> = (0..slots as u32).collect();
+    for at in (1..slots).rev() {
+        drawn.swap(at, rng.below(at as u64 + 1) as usize);
+    }
+    let (held, extents) = drawn[..sequences + starts.len()].split_at(sequences);
+    let mut link = |slot: u32, locator: ExtentLocator| {
+        let record = &records[slot as usize];
+        record.set_locator(locator);
+        let word = SlotState::Resident.bits() | word::LINKED | (1 + rng.below(3));
+        record.ident.store(word, Ordering::Relaxed);
+    };
+    for (block, &slot) in held.iter().enumerate() {
+        let handle = Held::Sequence {
+            block: Block(block as u32),
+            count: 2,
+        };
+        link(slot, handle.locator());
+    }
+    for (&start, &slot) in starts.iter().zip(extents) {
+        link(
+            slot,
+            ExtentLocator::new(start, 1 + (start % 64) as u32).unwrap(),
+        );
+    }
+    let placed = starts
+        .iter()
+        .copied()
+        .zip(extents.iter().copied())
+        .collect();
+    let held = held.to_vec();
+    (records, placed, held)
+}
+
+/// `count` distinct first units below `below`, in drawn order.
+fn first_units(rng: &mut SplitMix64, count: usize, below: u64) -> Vec<u64> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut units = Vec::with_capacity(count);
+    while units.len() < count {
+        let unit = rng.below(below);
+        if seen.insert(unit) {
+            units.push(unit);
+        }
+    }
+    units
+}
+
+/// The relink's order is the order of one sort of the linked slots by first unit, with the sequences behind
+/// every extent, whatever the buckets' span: a span of one unit and of `2^32`, a load of fewer members than a
+/// bucket aims at, members that all start in one bucket, and first units past the payload units the buckets
+/// are sized from. The expected order is sorted from the first units the case drew, not read back from the
+/// records.
+#[test]
+fn the_relink_orders_the_linked_slots_as_one_sort_by_first_unit_with_the_sequences_last() {
+    const TOP: u64 = 1 << 37;
+    // Slots, extents, sequences, the bound of the first units and the payload units.
+    let shapes: [(usize, usize, usize, u64, u64); 9] = [
+        (4096, 3000, 0, 3500, 3500),
+        (5000, 4000, 0, 40_000, 40_000),
+        (3000, 1963, 37, 100_000, 100_000),
+        (2000, 9, 0, TOP, TOP),
+        (2000, 3, 2, 8192, 8192),
+        (64, 1, 49, 8192, 8192),
+        (4096, 3000, 5, 4000, TOP),
+        (4096, 3000, 5, 100_000, 100),
+        (4096, 2, 0, TOP, 1),
+    ];
+    for (shape, &(slots, extents, sequences, below, units)) in shapes.iter().enumerate() {
+        for seed in 1..=3 {
+            let mut rng = SplitMix64::new(seed * 256 + shape as u64);
+            let starts = first_units(&mut rng, extents, below);
+            let (records, mut placed, mut held) =
+                linked_records(&mut rng, slots, &starts, sequences);
+            let ordered = by_place(&records, units, (extents + sequences) as u32);
+            placed.sort_unstable();
+            let expected: Vec<u32> = placed.iter().map(|&(_, slot)| slot).collect();
+            let (front, back) = ordered.split_at(extents);
+            assert_eq!(
+                front, expected,
+                "shape {shape} seed {seed}: the extents by first unit"
+            );
+            let mut back = back.to_vec();
+            back.sort_unstable();
+            held.sort_unstable();
+            assert_eq!(
+                back, held,
+                "shape {shape} seed {seed}: the sequences behind them"
+            );
+        }
+    }
 }

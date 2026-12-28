@@ -21,7 +21,14 @@
 //!   [`drawn_slot`] for that session, wrapping to slot zero. The rotation keeps the list's cyclic order, so the
 //!   policy links equal the one-at-a-time install's rotated to the same tail. The search reads each slot's word at
 //!   most once.
-//! - ORDER-BY-PLACE: A warm load links a single-place volume's members in extent order.
+//! - ORDER-BY-PLACE: A warm load links a single-place volume's members in extent order. [`Tables::link_by_place`]
+//!   finds the order in two passes over the records and one pass over the members: it writes each member's slot
+//!   into the bucket of its extent's first unit, each bucket a power-of-two count of payload units, and then
+//!   orders each bucket alone. One sort of every member reads two records at each compare, a cache miss each
+//!   once the records pass the cache; the buckets read the records in slot order and leave each member a few
+//!   compares from its place. The table takes four bytes a member, as that sort's would, beside four bytes a
+//!   bucket, of at most 34 buckets or one for each [`BUCKET_MEMBERS`] members, and one word for each member of
+//!   the fullest bucket.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,6 +38,7 @@ use super::super::recovery::Capture;
 use super::super::held::Held;
 use super::super::owner::Pool;
 use super::super::policy::{POLICY_NONE, PolicySlot};
+use super::super::prefetch::{hint, hint_read};
 use super::super::record::{RecordIdentity, admits};
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::slot::Record;
@@ -86,6 +94,121 @@ fn drawn_slot(writer: u64, slots: usize) -> usize {
 /// The lane length for `slots` slots over `lanes` lanes: a multiple of 64.
 pub(crate) fn lane_len(slots: usize, lanes: usize) -> usize {
     slots.div_ceil(lanes.max(1)).div_ceil(64).max(1) * 64
+}
+
+/// Members for each bucket of [`Tables::link_by_place`]: a bucket spans the least power-of-two count of payload
+/// units that leaves at most one bucket for each `BUCKET_MEMBERS` members. Members whose extents fill the
+/// payload evenly then stand 8 to 16 to a bucket, which a few compares order, and the buckets' ends take at most
+/// half a byte a member.
+const BUCKET_MEMBERS: u64 = 8;
+
+/// The widest bucket, as a power of two of payload units: a first unit's place in such a bucket fits the upper
+/// half of a word whose lower half holds the slot. A volume holds at most `2^37` payload units, so buckets of
+/// that span are 34 at the most, the last among them.
+const BUCKET_SPAN_BITS: u32 = 32;
+
+/// Members ahead of a bucket's order whose records are hinted for the load of their locators.
+const ORDER_AHEAD: usize = 64;
+
+/// Members ahead of the one being linked whose record and `next` link are hinted for their stores.
+const LINK_AHEAD: usize = 16;
+
+/// The first unit of the extent `record`'s slot holds, or `u64::MAX` for a slot held as a sequence.
+///
+/// # Panics
+///
+/// When the locator names neither form, which only corruption of the control mapping produces; the caller holds
+/// the gate, so the panic poisons it.
+#[inline(always)]
+fn first_unit(record: &Record) -> u64 {
+    match Held::decode(record.locator()) {
+        Some(Held::Direct(extent)) => extent.start_unit(),
+        Some(Held::Sequence { .. }) => u64::MAX,
+        None => panic!("a linked slot's locator names neither an extent nor a sequence"),
+    }
+}
+
+/// The policy-linked slots with their first units, in slot order.
+#[inline(always)]
+fn placed(records: &[Record]) -> impl Iterator<Item = (u32, u64)> + '_ {
+    (records.iter().enumerate())
+        .filter(|(_, record)| word::checked(record.word()) & LINKED != 0)
+        .map(|(slot, record)| (slot as u32, first_unit(record)))
+}
+
+/// Adds each member to the count of its bucket in `counts`. A bucket spans `2^shift` payload units, but for the
+/// last, which takes each member whose first unit lies past the others, as a sequence's `u64::MAX` does.
+fn count_by_bucket(records: &[Record], shift: u32, counts: &mut [u32]) {
+    let last = counts.len() - 1;
+    for (_, start) in placed(records) {
+        counts[((start >> shift) as usize).min(last)] += 1;
+    }
+}
+
+/// Writes each member's slot to the next place of its bucket in `members`. `ends` names each bucket's first
+/// place at the call and its end at the return.
+fn write_by_bucket(records: &[Record], shift: u32, ends: &mut [u32], members: &mut [u32]) {
+    let last = ends.len() - 1;
+    for (slot, start) in placed(records) {
+        let end = &mut ends[((start >> shift) as usize).min(last)];
+        members[*end as usize] = slot;
+        *end += 1;
+    }
+}
+
+/// Orders each bucket of `members`, which end at `ends`, by its members' first units. The first units of a
+/// bucket but the last lie in one span, so its members are ordered as words that hold a first unit's place in
+/// the span above the slot: a member's record is read once, for its word, and hinted [`ORDER_AHEAD`] members
+/// ahead. The last bucket is ordered by the whole first unit, so the members stand in the order of one sort by
+/// first unit whatever their locators hold.
+fn order_buckets(records: &[Record], shift: u32, ends: &[u32], members: &mut [u32]) {
+    let place = (1u64 << shift) - 1;
+    let word = |slot: u32| ((first_unit(&records[slot as usize]) & place) << 32) | u64::from(slot);
+    let (mut from, mut hinted, mut words) = (0, 0, Vec::new());
+    for &end in &ends[..ends.len() - 1] {
+        let end = end as usize;
+        let reach = (end + ORDER_AHEAD).min(members.len());
+        for &slot in &members[hinted..reach] {
+            hint_read((&raw const records[slot as usize]).cast());
+        }
+        hinted = reach;
+        let bucket = &mut members[from..end];
+        from = end;
+        if bucket.len() > 1 {
+            words.clear();
+            words.extend(bucket.iter().map(|&slot| word(slot)));
+            words.sort_unstable();
+            for (member, &word) in bucket.iter_mut().zip(&words) {
+                *member = word as u32;
+            }
+        }
+    }
+    members[from..].sort_unstable_by_key(|&slot| first_unit(&records[slot as usize]));
+}
+
+/// The `count` policy-linked slots of `records` in the order of their first units, as one sort by first unit
+/// leaves them: the slots held as sequences stand last, in any order among themselves. `units`, the volume's
+/// payload units, sizes the buckets alone: a first unit at or past it still takes its place in the order.
+///
+/// # Panics
+///
+/// When the policy-linked slots are not `count`, or [`first_unit`] panics.
+fn by_place(records: &[Record], units: u64, count: u32) -> Vec<u32> {
+    let mut shift = 0;
+    while shift < BUCKET_SPAN_BITS && units >> shift >= u64::from(count) / BUCKET_MEMBERS {
+        shift += 1;
+    }
+    let mut ends = vec![0u32; (units >> shift) as usize + 2];
+    count_by_bucket(records, shift, &mut ends);
+    let mut total = 0;
+    for end in &mut ends {
+        (*end, total) = (total, total + *end);
+    }
+    assert_eq!(total, count, "the linked slots are the domain's members");
+    let mut members = vec![0u32; count as usize];
+    write_by_bucket(records, shift, &mut ends, &mut members);
+    order_buckets(records, shift, &ends, &mut members);
+    members
 }
 
 impl<'t> Tables<'t> {
@@ -223,30 +346,28 @@ impl<'t> Tables<'t> {
         installed > 0 && self.state.note_deadline(earliest)
     }
 
+    /// Links the domain's members in the order of their extents' first units, the tail at the first member at or
+    /// after the allocator's cursor and the members held as sequences behind every extent (ORDER-BY-PLACE).
+    ///
+    /// # Panics
+    ///
+    /// As [`by_place`] over the domain's members.
     fn link_by_place(&mut self) {
+        let units = self.extents().payload_units();
         let records = self.records;
-        let start = |slot: u32| match Held::decode(records[slot as usize].locator()) {
-            Some(Held::Direct(extent)) => extent.start_unit(),
-            Some(Held::Sequence { .. }) => u64::MAX,
-            None => panic!("a linked slot's locator names neither an extent nor a sequence"),
-        };
-        let mut members = Vec::with_capacity(self.domain.members as usize);
-        members.extend(
-            (0..records.len() as u32)
-                .filter(|&slot| word::checked(records[slot as usize].word()) & LINKED != 0),
-        );
-        assert_eq!(
-            members.len() as u64,
-            u64::from(self.domain.members),
-            "the linked slots are the domain's members"
-        );
-        members.sort_unstable_by_key(|&slot| start(slot));
+        let members = by_place(records, units, self.domain.members);
+        let start = |slot: u32| first_unit(&records[slot as usize]);
         let cursor = self.extent_root.cursor();
         let oldest = members.partition_point(|&slot| start(slot) < cursor) % members.len();
         let (low, high) = members.split_at(oldest);
-        let mut order = high.iter().chain(low).copied().peekable();
+        let from_tail = || high.iter().chain(low).copied();
+        let (mut order, mut ahead) = (from_tail().peekable(), from_tail().skip(LINK_AHEAD));
         let mut older = POLICY_NONE;
         while let Some(slot) = order.next() {
+            if let Some(ahead) = ahead.next() {
+                hint((&raw const records[ahead as usize]).cast());
+                hint((&raw const self.policy_next[ahead as usize]).cast());
+            }
             let newer = order.peek().copied().unwrap_or(POLICY_NONE);
             self.policy_next[slot as usize] = older;
             records[slot as usize].set_prev(newer);
