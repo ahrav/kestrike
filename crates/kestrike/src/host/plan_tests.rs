@@ -152,6 +152,13 @@ fn the_plan_of_the_lab_configuration_initializes_its_storage_and_validates_its_a
     let owner = owner.expect("the plan's caps over its own storage");
     assert_eq!(owner.maintain_work, storage.maintain_minimum());
     assert!(owner.maintain_work > 0);
+    // The work is the shape's multiple of the storage's least: one on `ebs`, and four times the least under a
+    // shape whose row states four. Caps that took the least whatever the shape states would fund one.
+    assert_eq!(plan.shaped().maintain, 1);
+    let mut fourfold = plan.clone();
+    fourfold.shaped.maintain = 4;
+    let funded = fourfold.owner(&storage).expect("the caps of a row of four");
+    assert_eq!(funded.maintain_work, 4 * storage.maintain_minimum());
     drop(storage);
     let dataplane = plan.dataplane();
     let arena = dataplane.arena.validate().expect("the arena validates");

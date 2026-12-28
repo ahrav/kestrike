@@ -345,6 +345,7 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_at_every_grant()
                     gets: 8,
                     puts: 4,
                     open_writes: write_commands + 1 + lent,
+                    maintain: 1,
                 };
                 assert_eq!(derived, Ok(today), "{kind:?} at {transfer} and {queue}");
             }

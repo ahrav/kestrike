@@ -1060,7 +1060,8 @@ impl Plan {
 
     /// The owner endpoint's caps over `storage`, the storage [`Plan::storage`] initialized: the plan's request
     /// and PUT shares, and a maintenance work of that storage's minimum, which is the storage's own and is never
-    /// zero; it reads the storage's index and pool, so it has no body ahead of the storage's initialization.
+    /// zero, times the multiple the plan's shape states for its kind, one on each kind today; the minimum reads
+    /// the storage's index and pool, so it has no body ahead of the storage's initialization.
     ///
     /// # Errors
     ///
@@ -1072,7 +1073,8 @@ impl Plan {
         match storage.floor_terms().and_then(|terms| terms.marks) {
             None => Err("the storage answers no maintenance watermarks".to_owned()),
             marks if marks == planned => Ok(OwnerConfig {
-                maintain_work: storage.maintain_minimum(),
+                maintain_work: (storage.maintain_minimum())
+                    .saturating_mul(self.shaped.maintain as usize),
                 ..self.owner
             }),
             marks => Err(format!(

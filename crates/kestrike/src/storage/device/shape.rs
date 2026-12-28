@@ -152,6 +152,9 @@ pub(crate) struct KindFacts {
     /// Whether the kind's fill writes may hold the read share's idle slots: the answer of
     /// `DeviceAcceptance::read_share` for the kind.
     pub(crate) read_share: ReadShare,
+    /// The work of one turn's maintenance call on the kind, in multiples of the storage's least
+    /// ([`Shaped::maintain`]).
+    pub(crate) maintain: u32,
 }
 
 /// Where a kind's shape follows its grants.
@@ -293,13 +296,21 @@ pub struct Shaped {
     /// count. A caller's [`HostGrant::open_writes`] holds either to its own. `Volume::bound_open_writes` holds
     /// a volume to it.
     pub open_writes: u32,
+    /// The work an owner funds one turn's maintenance call with, in multiples of its storage's least, which the
+    /// storage states once it is initialized. One funds the least; a kind's row sets more where its PUTs retire
+    /// more slots a turn than the least returns.
+    pub maintain: u32,
 }
 
 impl Shaped {
     /// `shape` with the counts that stand beside the shape of [`AttachShape::granted`]: the write share its table
-    /// leaves beside `report`, a GET for each read operation, [`TODAY`], and the open writes the lending of
-    /// `read_share` gives that shape.
-    fn today(shape: AttachShape, report: Option<ReportShare>, read_share: ReadShare) -> Self {
+    /// leaves beside `report`, a GET for each read operation, [`TODAY`], the open writes the lending of
+    /// `read_share` gives that shape, and the row's maintenance work.
+    fn today(
+        shape: AttachShape,
+        report: Option<ReportShare>,
+        (read_share, maintain): (ReadShare, u32),
+    ) -> Self {
         let held = (shape.read_commands)
             .saturating_add(shape.metadata_commands)
             .saturating_add(report.map_or(0, |report| report.commands));
@@ -313,6 +324,7 @@ impl Shaped {
             gets: shape.read_ops,
             puts,
             open_writes: lent_to(&shape, write_commands, read_share),
+            maintain,
         }
     }
 
@@ -521,18 +533,21 @@ impl AttachShape {
                 queue: 192,
                 follows: Follows::Stated,
                 read_share: ReadShare::Lent,
+                maintain: 1,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
                 queue: 192,
                 follows: Follows::Never,
                 read_share: ReadShare::Kept,
+                maintain: 1,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
                 queue: 192,
                 follows: Follows::Never,
                 read_share: ReadShare::Kept,
+                maintain: 1,
             },
         }
     }
@@ -588,8 +603,10 @@ impl AttachShape {
         host: &HostGrant,
     ) -> Result<Shaped, ShapeRefusal> {
         let shape = Self::today(kind, driver.transfer, chunk)?;
-        let read_share = facts.map_or(ReadShare::Kept, |facts| facts.read_share);
-        let today = Shaped::today(shape, driver.report, read_share);
+        let row = facts.map_or((ReadShare::Kept, 1), |facts| {
+            (facts.read_share, facts.maintain)
+        });
+        let today = Shaped::today(shape, driver.report, row);
         let shaped = match facts {
             Some(facts) => Self::follow(facts, today, driver, host)?,
             None => today,
@@ -722,6 +739,7 @@ impl AttachShape {
             gets,
             puts,
             open_writes,
+            maintain: today.maintain,
         })
     }
 
