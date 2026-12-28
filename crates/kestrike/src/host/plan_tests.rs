@@ -4055,7 +4055,10 @@ fn old_quarter_reads(kind: DeviceKind) -> [(u64, u64); 2] {
         let Ok(completed) = reserved.complete(numbered(n), u64::MAX, &mut work()) else {
             panic!("object {n} binds");
         };
-        assert!(completed.publish(4, &mut work()).is_ok(), "object {n} publishes");
+        assert!(
+            completed.publish(4, &mut work()).is_ok(),
+            "object {n} publishes"
+        );
         rest();
     };
     let mut reader = storage.register().expect("a reader registers");
@@ -4069,7 +4072,10 @@ fn old_quarter_reads(kind: DeviceKind) -> [(u64, u64); 2] {
     };
     let old = KEYS / 4;
     (0..old).for_each(&fill);
-    assert!((0..old).all(&mut found), "premise: each old key is read once");
+    assert!(
+        (0..old).all(&mut found),
+        "premise: each old key is read once"
+    );
     let (mut gets, mut gone) = (0_u64, 0_u64);
     let mut ends = [(0, 0); 2];
     for put in 0..30 * KEYS {
@@ -4091,7 +4097,8 @@ fn old_quarter_reads(kind: DeviceKind) -> [(u64, u64); 2] {
 }
 
 #[test]
-fn keys_read_once_in_five_fillings_lose_51_gets_of_2_048_in_ten_fillings_and_918_of_6_144_in_thirty() {
+fn keys_read_once_in_five_fillings_lose_51_gets_of_2_048_in_ten_fillings_and_918_of_6_144_in_thirty()
+ {
     for kind in [DeviceKind::Ebs, DeviceKind::Nvme] {
         let [ten, thirty] = old_quarter_reads(kind);
         assert_eq!(
