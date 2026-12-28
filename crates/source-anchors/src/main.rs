@@ -51,6 +51,7 @@ use std::os::fd::AsFd;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    ignore_file_size_signal();
     let mut source = String::new();
     if let Err(error) = std::io::stdin().read_to_string(&mut source) {
         complain(format_args!("standard input is unreadable: {error}"));
@@ -78,6 +79,25 @@ fn main() -> ExitCode {
 
 fn complain(message: fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "source-anchors: {message}");
+}
+
+/// With `SIGXFSZ` ignored, a write that the soft file size limit refuses fails with `EFBIG`.
+fn ignore_file_size_signal() {
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        const SIGXFSZ: std::ffi::c_int = 25;
+        const SIG_IGN: usize = 1;
+        unsafe extern "C" {
+            fn signal(signal: std::ffi::c_int, action: usize) -> usize;
+        }
+        // SAFETY: `signal` accepts `SIG_IGN` as the sentinel for the ignore disposition on these targets.
+        unsafe {
+            signal(SIGXFSZ, SIG_IGN);
+        }
+    }
 }
 
 /// `print` propagates descriptor duplication failures and errors returned by `File::write_all`.
