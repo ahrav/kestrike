@@ -530,7 +530,7 @@ super::cell::binding::head_form! {
     use crate::net::put_tests::{
         Scene, prepare, request as slot, scene_over,
     };
-    use crate::net::owner_tests::{OWNER, PRINCIPALS};
+    use crate::net::owner_tests::{FOUR_SLOTS, PRINCIPALS};
     use crate::net::{Kind, OwnerConfig, PutConfig};
     use crate::storage::device::sim::Stage;
     use super::cell::owner::Shape;
@@ -597,16 +597,14 @@ super::cell::binding::head_form! {
             crate::storage::owner_fixture::sequence_storage_for_puts(body(62) as usize, shape, limits);
         let config = OwnerConfig {
             maintain_work: storage.maintain_minimum(),
-            request_slots: 8,
-            peer_requests: 4,
             put: PutConfig {
                 puts: 4,
                 peer_puts: 2,
                 run_waiters: 4,
                 run_wait_us: WAIT_US,
-                ..OWNER.put
+                ..FOUR_SLOTS.put
             },
-            ..OWNER
+            ..FOUR_SLOTS
         };
         let mut seen = Vec::new();
         scene_over(storage, config, &PRINCIPALS, |mut scene| {

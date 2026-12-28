@@ -206,6 +206,7 @@ fn full_journaled(kind: &'static str, facts: fn(u64) -> Option<AttachFacts>) -> 
     let (mut composed, mut plan) = full_plan(population, retired_units, concurrency);
     let fills = Fills {
         reads: false,
+        seconds: 20,
         ..TWO_SECONDS
     };
     composed.spared(fills, concurrency).unwrap();
@@ -221,7 +222,7 @@ fn full_journaled(kind: &'static str, facts: fn(u64) -> Option<AttachFacts>) -> 
     rig.facts = Some(facts);
     let tick = Cell::new(5_000_000_000u64);
     let ticks = move || {
-        tick.set(tick.get() + 250_000);
+        tick.set(tick.get() + 1_000_000);
         Some(tick.get())
     };
     let open = |_: &dyn Fn() -> bool| Ok(ScriptedClock::trusted());
@@ -277,13 +278,9 @@ fn a_full_volume_under_the_plan_s_journal_turns_its_ring_on_nvme_and_ends_at_the
     let issued = count(&line["issued"]["fill"]);
     assert!(issued > plan.shape.keys, "{issued} new keys evict");
     assert_eq!(count(&line["ended"]["fill"]["acked"]), issued, "{line}");
-    let open = ran
-        .cell
-        .opens
-        .iter()
-        .map(|open| open.open)
-        .collect::<Vec<_>>();
-    assert_eq!(open, [Opened::Cold, Opened::Warm, Opened::Cold]);
+    let open: Vec<Opened> = ran.cell.opens.iter().map(|open| open.open).collect();
+    let expected = [Opened::Cold, Opened::Warm, Opened::Cold];
+    assert_eq!(open, expected, "{:?}", ran.cell.opens[1]);
     let restart = phased(&ran, "restart");
     assert!(count(&restart["ended"]["get"]["hit"]) > 0, "{restart}");
     assert_eq!(

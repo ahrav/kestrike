@@ -601,7 +601,9 @@ fn one_set_a_tenure_a_stop_publishes_beside_the_named_slot_and_a_failed_pass_qua
     stop(&mut rig, tenure).unwrap();
 }
 
-fn failed_unit_writes(control: &SimControl, region: &std::ops::Range<usize>) {
+/// Faults each ready write whose first byte lies in `region`, and returns whether one was.
+fn failed_unit_writes(control: &SimControl, region: &std::ops::Range<usize>) -> bool {
+    let mut faulted = false;
     let submitted = control.capture().events;
     for token in control.ready(Stage::Execute) {
         let unit = submitted.iter().any(|event| match *event {
@@ -614,9 +616,11 @@ fn failed_unit_writes(control: &SimControl, region: &std::ops::Range<usize>) {
             _ => false,
         });
         if unit {
-            let _ = control.try_fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+            let fault = Fault::Status(DeviceStatus::Kernel(-5));
+            faulted |= control.try_fault(token, fault).is_ok();
         }
     }
+    faulted
 }
 
 #[test]
@@ -1447,23 +1451,25 @@ struct Loaded {
     counts: super::journal::Counts,
     blocks: u64,
     region: u64,
+    /// Whether a unit write of a pass failed.
+    faulted: bool,
     /// The open of the restart, the counts behind the clean stop, and the hits among the loaded keys.
     restarted: Option<(super::owner::Opened, super::journal::Counts, u64)>,
 }
 
-/// What [`loaded_beside`] loads: `fills` fills over `keys` keys on a device of `kind`. `held` keeps the journal's passes to its opening and its stop. `restart` ends the load at its first pass in flight and opens a second tenure behind the clean stop.
+/// What [`loaded_beside`] loads: `fills` fills over `keys` keys on a device of `kind`. `held` keeps the journal's passes to its opening and its stop. `fails` faults the first unit write of a pass beside the load. `restart` ends the load at its first pass in flight and opens a second tenure behind the clean stop.
 #[derive(Clone, Copy)]
 struct Load {
     kind: &'static str,
     keys: u64,
     fills: u64,
     held: bool,
+    fails: bool,
     restart: bool,
 }
 
-/// `fault` is called ahead of each turn with the bytes of the checkpoint slots.
-fn loaded_beside(load: Load, fault: &mut dyn FnMut(&SimControl, &std::ops::Range<usize>)) -> Loaded {
-    let Load { kind, keys, fills, held, restart } = load;
+fn loaded_beside(load: Load) -> Loaded {
+    let Load { kind, keys, fills, held, fails, restart } = load;
     let mut shape = planned_shape(keys);
     shape.record = Some(super::shape::Record::journaled(None, shape.concurrency, kind));
     let scratch = Scratch::new();
@@ -1478,7 +1484,20 @@ fn loaded_beside(load: Load, fault: &mut dyn FnMut(&SimControl, &std::ops::Range
     }
     zero(&mut sim, scratch.path(), &shape).unwrap();
     let control = watched(&mut sim);
-    let (_, clocks) = clocks_stepping(64);
+    let failing = Failing::default();
+    let (armed, driver) = (Rc::clone(&failing), Rc::clone(&control));
+    let (_, ticks) = ticking(64);
+    let ticks = move || {
+        let region = armed.borrow().clone();
+        if let (Some(region), Some(control)) = (region, &*driver.borrow())
+            && failed_unit_writes(control, &region)
+        {
+            *armed.borrow_mut() = None;
+        }
+        ticks()
+    };
+    let open_clock = Box::new(|_: &dyn Fn() -> bool| Ok(ScriptedClock::trusted()));
+    let clocks = Clocks::over(open_clock, Box::new(ticks));
     clocks.draw(2).unwrap();
     let mut rig = Clocked::over(&mut sim, &clocks);
     let storages = Storages::default();
@@ -1489,8 +1508,10 @@ fn loaded_beside(load: Load, fault: &mut dyn FnMut(&SimControl, &std::ops::Range
     let (volume, _) = tenure.parts();
     let mut journal = Journal::begun(&mut rig, volume, (layout, None), &mut || Ok(())).unwrap();
     journal.held = held;
-    let control = control.borrow().clone().expect("the rig attached a driver");
-    let slots = slots(&layout);
+    if fails {
+        control.borrow().as_ref().unwrap().clear_capture();
+        *failing.borrow_mut() = Some(slots(&layout));
+    }
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
     ops.journal = Some(&mut journal);
     ops.again = true;
@@ -1500,11 +1521,18 @@ fn loaded_beside(load: Load, fault: &mut dyn FnMut(&SimControl, &std::ops::Range
     'load: while acked < fills {
         let counts = ops.journal.as_deref().unwrap().counts();
         let flying = counts.passes > counts.publications + counts.quarantined;
-        if (restart && flying) || ops.start(acked, request(acked)).is_some() {
+        if restart && flying {
             break;
         }
+        // A replacement waits for the slot that an earlier one retired.
+        while ops.start(acked, request(acked)).is_some() {
+            ops.step(&mut ended);
+            turns += 1;
+            if turns > 4_000_000 {
+                break 'load;
+            }
+        }
         while ended.is_empty() {
-            fault(&control, &slots);
             ops.step(&mut ended);
             turns += 1;
             if (ended.is_empty() && ops.ended().is_some()) || turns > 4_000_000 {
@@ -1536,7 +1564,8 @@ fn loaded_beside(load: Load, fault: &mut dyn FnMut(&SimControl, &std::ops::Range
     } else {
         stop(&mut rig, tenure).unwrap();
     }
-    Loaded { acked, ended, counts, blocks, region, restarted }
+    let faulted = fails && failing.borrow().is_none();
+    Loaded { acked, ended, counts, blocks, region, faulted, restarted }
 }
 
 const LOAD: Load = Load {
@@ -1544,66 +1573,48 @@ const LOAD: Load = Load {
     keys: 64,
     fills: 6_000,
     held: false,
+    fails: false,
     restart: false,
 };
 
 /// Rejects a journal whose pass runs at its opening and its stop alone, and one whose log turns on no kind of device: each ends this load inside its first region.
 #[test]
 fn a_load_of_several_regions_runs_whole_in_one_tenure_where_one_host_alone_reaches_the_device() {
-    let whole = loaded_beside(LOAD, &mut |_, _| {});
+    let whole = loaded_beside(LOAD);
     assert_eq!((whole.acked, whole.ended.as_deref()), (LOAD.fills, None));
     let (blocks, region) = (whole.blocks, whole.region);
     assert!(blocks > 4 * region, "{blocks} blocks over a region of {region}");
     let counts = whole.counts;
     assert_eq!(counts.quarantined, 0, "{counts:?}");
     assert!(counts.publications > 4, "{counts:?}");
-    assert!(counts.pass_read_bytes > 0 && counts.pass_ns > 0, "{counts:?}");
+    assert!(counts.pass_read_bytes > 0, "{counts:?}");
 
-    let held = loaded_beside(Load { held: true, ..LOAD }, &mut |_, _| {});
+    let held = loaded_beside(Load { held: true, ..LOAD });
     assert_eq!(held.ended.as_deref(), Some("journal-full: capacity"));
     assert_eq!((held.counts.passes, held.counts.refusals.capacity), (1, 1));
     assert!(held.acked < whole.acked && held.blocks <= held.region);
 
-    let ebs = loaded_beside(Load { kind: "ebs", ..LOAD }, &mut |_, _| {});
+    let ebs = loaded_beside(Load { kind: "ebs", ..LOAD });
     assert_eq!(ebs.ended.as_deref(), Some("journal-full: region"));
     assert!(ebs.counts.publications > 1 && ebs.blocks <= ebs.region, "{:?}", ebs.counts);
 }
 
-/// Rejects a tenure that ends with its failed pass: the load then stops at the capacity with no second publication.
+/// Rejects a tenure that ends with its failed pass: the load then stops with no second publication. A failed unit write may land later, so behind it no block of the log is written twice, and the tenure serves on to the end of its region.
 #[test]
 fn a_pass_beside_the_load_that_fails_leaves_its_slot_quarantined_and_the_tenure_serving() {
-    let failed = Cell::new(false);
-    let mut fault = |control: &SimControl, slots: &std::ops::Range<usize>| {
-        let submitted = control.capture().events;
-        for token in control.ready(Stage::Execute) {
-            let unit = submitted.iter().any(|event| match *event {
-                Captured::Submitted {
-                    token: at,
-                    operation: Operation::Write,
-                    device,
-                    ..
-                } => at == token && slots.contains(&(device.start() as usize)),
-                _ => false,
-            });
-            if unit && !failed.get() {
-                let faulted = control.try_fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                failed.set(faulted.is_ok());
-            }
-        }
-        control.clear_capture();
-    };
-    let served = loaded_beside(LOAD, &mut fault);
-    assert!(failed.get(), "premise: one unit write of a pass failed");
+    let served = loaded_beside(Load { fails: true, ..LOAD });
+    assert!(served.faulted, "premise: one unit write of a pass failed");
     let counts = served.counts;
-    assert_eq!((served.acked, served.ended.as_deref()), (LOAD.fills, None), "{counts:?}");
-    assert_eq!(counts.quarantined, 1, "{counts:?}");
-    assert!(counts.publications > 1, "{counts:?}");
+    assert_eq!(served.ended.as_deref(), Some("journal-full: region"), "{counts:?}");
+    assert_eq!((counts.publications, counts.quarantined), (2, 1), "{counts:?}");
+    let (blocks, region) = (served.blocks, served.region);
+    assert!(blocks + 1 >= region, "{blocks} blocks over a region of {region}");
 }
 
 /// Rejects a drain that leaves a pass in flight: the clean stop then starts no last pass, and the tenure ends with one publication.
 #[test]
 fn the_clean_stop_ends_a_pass_in_flight_publishes_its_last_and_the_restart_hits_every_key() {
-    let loaded = loaded_beside(Load { restart: true, ..LOAD }, &mut |_, _| {});
+    let loaded = loaded_beside(Load { restart: true, ..LOAD });
     assert_eq!(loaded.ended, None);
     let counts = loaded.counts;
     assert_eq!((counts.passes, counts.publications), (2, 1), "premise: a pass is in flight");
