@@ -532,7 +532,10 @@ them.
 ### Step R1: Stop the reconciler before the restore
 
 - **Effect:** REVERSIBLE
-- **Precondition:** a restore is planned, or step 1 found a withdrawn client.
+- **Precondition:** a restore is planned, or a read shows, as in step 1, that a client whose configuration names
+  `{store_table}` withdrew under `Regression`, `Checkpoint` or `Namespace`. A client that withdrew under `Log`
+  alone does not meet it. Where neither holds and a `withdrawn-regression` page opened this section, go to step
+  R3.
 - **Target proof:** every unit `kestrike-reconciler` whose configuration names `{store_table}`: the reconciler
   of each zone that shares the table, on its own `{reconciler_host}`, and such a unit on each host that a
   line of their hold files names as the host of a takeover, as the Action's last paragraph lists them.
@@ -966,13 +969,13 @@ them.
   - not shown closed: every other case, a step R2 that stopped at `TBD - BLOCKS EXECUTION` and one client's
     `Regression` or `Checkpoint` with none of step R2's observations included. A `withdrawn-regression` page
     alone is such a case: it shows a withdrawn tenure, but establishes neither a withdrawn client nor any of
-    step R2's observations. `unavailable` does not show whether the client withdrew or stayed admitted. A
-    `TableId` that step R1 read after the event shows nothing about a rebind.
+    step R2's observations. An `entries.watermark` that reads `unavailable` does not show whether the client
+    withdrew or stayed admitted. A `TableId` that step R1 read after the event shows nothing about a rebind.
 - **Action:** escalate to `{escalation_store}` and `{escalation_owner}` with that statement and the alarms. Send
-  step R1's fields and the run start times if step R1 ran; otherwise send the store guide's step G1 evidence.
-  For "not shown closed", say that a process that opened the name reads and writes every record it holds no mark
-  above, a takeover compare-and-swap included. Where the store changed before step R2's last stop, read each
-  shard record's `ver` after that stop
+  step R1's fields and the run start times if step R1 ran, and the store guide's step G1 evidence for a
+  `withdrawn-regression` page. For "not shown closed", say that a process that opened the name reads and writes
+  every record it holds no mark above, a takeover compare-and-swap included. Where the store changed before step
+  R2's last stop, read each shard record's `ver` after that stop
   ([reading a store record](README.md#reading-a-store-record)) and send it with the escalation. Reopen the fleet on
   the restored table: `TBD - BLOCKS EXECUTION` (no reopen step is defined).
   Whoever writes that step puts the raise of [Store restore](#store-restore) ahead of the first attach of
@@ -981,9 +984,9 @@ them.
   it shows that no volume was attached since the restore.
 - **Expected invariant:** by the statement. Under either closed statement, no reconciler runs on the table and no
   process that opened `{store_table}` before the restore runs on the restored table, so no host takes a tenure on
-  it. Under "not shown closed", nothing is claimed of the fleet: if step R1 ran, the escalation names each
-  reconciler and each process that is not shown stopped; otherwise it holds that statement, the alarms and the
-  store guide's step G1 evidence.
+  it. Under "not shown closed", nothing is claimed of the fleet: the escalation holds that statement and the
+  alarms and, for a `withdrawn-regression` page, the store guide's step G1 evidence; if step R1 ran, it names
+  each reconciler and each process that is not shown stopped.
 - **Timeout:** none.
 - **Deviation:** none; an unclear case is "not shown closed".
 - **Retry or reconcile:** none.
