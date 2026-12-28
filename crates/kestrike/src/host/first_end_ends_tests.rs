@@ -452,14 +452,20 @@ fn a_write_of_an_unlisted_writer_that_lands_over_a_filled_unit_returns_none_of_i
     }
 }
 
+fn activation_of(attempt: u32) -> [u8; RECORD_LEN] {
+    let generation = fresh_tests::shard_record(0).generation.get();
+    let session = crate::storage::session_at(generation, attempt - 1);
+    assert_eq!(session.get(), generation << 32 | u64::from(2 * attempt));
+    let own = fresh_tests::holder().volume;
+    let mut record = [0; RECORD_LEN];
+    crate::storage::activation::Activation::of(own, &session)
+        .encode(crate::storage::Crc32c::detect(), &mut record);
+    record
+}
+
 #[test]
 fn a_late_activation_write_of_the_ended_start_changes_nothing_outside_the_resume_s_read_back() {
-    let mut late = [0; RECORD_LEN];
-    let record = fresh_tests::shard_record(1);
-    let session = crate::storage::session_at(record.generation.get(), 2);
-    let own = fresh_tests::holder().volume;
-    crate::storage::activation::Activation::of(own, &session)
-        .encode(crate::storage::Crc32c::detect(), &mut late);
+    let late = activation_of(1);
     let at = ACTIVATION_UNIT as usize * IO_UNIT;
     for serving in [false, true] {
         let volume = first_start_ending(Behind::Bump, 2);
@@ -479,6 +485,23 @@ fn a_late_activation_write_of_the_ended_start_changes_nothing_outside_the_resume
             kept, serving,
             "the resume wrote over the one that landed first"
         );
+    }
+}
+
+#[test]
+fn a_resume_over_an_activation_unit_that_holds_foreign_bytes_writes_its_own_record_and_serves() {
+    let record = activation_of(2);
+    let start = ACTIVATION_UNIT as usize * IO_UNIT;
+    for (name, foreign) in crate::storage::foreign_images::host_pages() {
+        for len in [IO_UNIT, IO_UNIT / 2, RECORD_LEN / 2] {
+            let volume = first_start_ending(Behind::Bump, 2);
+            volume.media.borrow_mut()[start..start + len].copy_from_slice(&foreign[..len]);
+            serves(&volume, Behind::Bump, 2);
+            assert!(
+                volume.media.borrow()[start..start + RECORD_LEN] == record,
+                "{name}, {len} bytes: the unit holds the resume's own record"
+            );
+        }
     }
 }
 
