@@ -6909,6 +6909,114 @@ fn a_prepare_short_of_the_clean_reserve_counts_under_its_part() {
     });
 }
 
+/// Over the storage of the case above, with maintenance idle, a third PREPARE of the largest body waits one unit short of the clean reserve. The invalidation of one published object then retires its charge, which is the whole retired allowance, so each later claim of the waiter meets retired pressure.
+#[test]
+fn a_waiting_claim_at_the_retired_allowance_waits_on_and_claims_once_the_retired_units_return() {
+    const UNITS: u64 = 130;
+    let storage = storage_marked(UNITS as usize, |largest| {
+        UNITS - (u64::from(PUTS) + 1) * largest
+    });
+    let idle = OwnerConfig {
+        maintain_work: 0,
+        caller_maintains: true,
+        ..OWNER
+    };
+    scene_over(storage, idle, &PRINCIPALS, |mut scene| {
+        for (generation, name) in [(1, 6), (2, 7)] {
+            let object = payload(BODY_CAP as usize, u64::from(name));
+            publish_upload(&mut scene, request(1, generation), name, &object);
+            scene
+                .storage
+                .service_fills(
+                    crate::index::ShardIndex(0),
+                    3,
+                    &mut WorkBudget::new(1 << 10),
+                )
+                .unwrap();
+        }
+        let at = request(1, 3);
+        let serial = scene.begin(1, at, 10);
+        let header = scene.frame(
+            1,
+            Kind::PutPrepare,
+            at,
+            10,
+            prepare(serial, BODY_CAP, 1_000),
+        );
+        scene.inject(1, &header);
+        scene.polls(2);
+        let before = scene.owner.put_report();
+        let replies = |scene: &mut Scene<'_, '_>| -> Vec<_> {
+            let replies = scene.replies(1);
+            replies
+                .iter()
+                .map(|reply| (reply.kind, error(reply)))
+                .collect()
+        };
+        assert_eq!(
+            (replies(&mut scene), before.run_waiters),
+            (vec![], 1),
+            "premise: the claim waits one unit short of the clean reserve: {before:?}"
+        );
+        scene
+            .owner
+            .invalidate(&key(6), 4, &mut WorkBudget::new(1 << 12))
+            .unwrap();
+        let domain = scene.storage.domain_report().unwrap();
+        assert_eq!(
+            domain.retired_units, domain.retired_limit,
+            "premise: the removal spent the retired allowance while the claim waits: {domain:?}"
+        );
+        scene.polls(3);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (replies(&mut scene), report.run_waiters, scene.live()),
+            (vec![], 1, 1),
+            "each claim of the waiter meets retired pressure, and it waits on for the units' return, as \
+             a waiting placement does; the wrong form ends it StoragePressure at that claim: {report:?}"
+        );
+        assert_eq!(
+            (
+                report.run_waits,
+                report.reserve_refused,
+                refusal_parts(&report)
+            ),
+            (
+                before.run_waits + 3,
+                before.reserve_refused,
+                refusal_parts(&before)
+            ),
+            "one run wait a poll and no refusal: {report:?}"
+        );
+        for _ in 0..64 {
+            if scene.storage.domain_report().unwrap().retired_units == 0 {
+                break;
+            }
+            scene
+                .storage
+                .maintain(&mut WorkBudget::new(1 << 12))
+                .unwrap();
+        }
+        assert_eq!(
+            scene.storage.domain_report().unwrap().retired_units,
+            0,
+            "premise: maintenance returned the retired units"
+        );
+        scene.polls(2);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (replies(&mut scene), report.run_waiters, scene.live()),
+            (vec![(Kind::PutReady, None)], 0, 1),
+            "the waiter claims once the retired units are free: {report:?}"
+        );
+        assert_eq!(
+            (report.reserve_refused, refusal_parts(&report)),
+            (before.reserve_refused, refusal_parts(&before)),
+            "{report:?}"
+        );
+    });
+}
+
 /// An unformatted recovery owner keeps READY and payload work withheld.
 #[test]
 fn recovering_withholds_ready_and_put_under_received_client_traffic() {
