@@ -26,7 +26,7 @@ A refusal prints one word and the reason, for unlike with both sides' settings:
   condition  a condition other than fresh and preconditioned
   count      under ten pairs, or another count than was set ahead of the first run
   order      instants against the order that the series states
-  doubled    two series of one load and build, or more than two builds
+  doubled    two series of one load and build, more than two builds, or one record named by two sides
 A side that its own record says was cut is compared with none. --record writes one JSON object to FILE, a
 new file, also at exit 1. Exit 0: no refusal holds. Exit 1: a refusal. Exit 2: a usage fault or an entry at
 --record. Exit 3: a write failed, and the record may stand.

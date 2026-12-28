@@ -217,15 +217,16 @@ fn shown(value: &Value) -> String {
     }
 }
 
-pub(super) fn volume(serial: &str) -> Option<&str> {
-    let digits = serial.strip_prefix("vol-").or(serial.strip_prefix("vol"))?;
-    let hex = digits.bytes().all(|byte| byte.is_ascii_hexdigit());
-    (hex && !digits.is_empty()).then_some(digits)
+pub(super) fn drive_name(kind: &str, serial: &str) -> String {
+    let digits = serial.strip_prefix("vol-").or(serial.strip_prefix("vol"));
+    let hex = |digits: &&str| digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let digits = digits.filter(|digits| !digits.is_empty()).filter(hex);
+    let volume = digits.filter(|_| matches!(kind, "ebs" | "hdd"));
+    volume.map_or(serial.to_owned(), |digits| format!("vol{digits}"))
 }
 
 fn one_drive(kind: &str, one: &str, other: &str) -> bool {
-    let volumes = matches!(kind, "ebs" | "hdd") && volume(one).is_some();
-    one == other || (volumes && volume(one) == volume(other))
+    drive_name(kind, one) == drive_name(kind, other)
 }
 
 pub(super) struct Unit {

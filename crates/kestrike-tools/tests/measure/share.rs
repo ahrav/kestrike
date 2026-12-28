@@ -91,7 +91,7 @@ impl Made {
         }
     }
 
-    fn machine(&self) -> String {
+    fn machine(&self, word: &str) -> String {
         let drives = (0..self.drives).map(|at| {
             format!(
                 "{{\"serial\": \"DRIVE{at}\", \"nsid\": 1, \"write_cache\": \"write through\", \
@@ -100,8 +100,8 @@ impl Made {
         });
         let drives = drives.collect::<Vec<_>>().join(", ");
         format!(
-            "\"form\": 1, \"instance_type\": \"i9g.24xlarge\", \"boot_id\": \"boot-1\", \
-             \"drives\": [{drives}], \"refusal\": null, \"exit\": 0"
+            "\"form\": 1, \"word\": \"{word}\", \"instance_type\": \"i9g.24xlarge\", \
+             \"boot_id\": \"boot-1\", \"drives\": [{drives}], \"refusal\": null, \"exit\": 0"
         )
     }
 
@@ -110,7 +110,7 @@ impl Made {
             drives: 1,
             ..self.clone()
         }
-        .machine();
+        .machine("sweep");
         let machine = machine.replace("DRIVE0", &format!("DRIVE{drive}"));
         let digest = sha256::hex(sizes.as_bytes());
         let rung = |depth: u64, queues: u64, rate: u64| {
@@ -162,14 +162,18 @@ impl Made {
         let digest = sha256::hex(sizes.as_bytes());
         let rate = self.requests_per_s();
         let (pacing, payload) = match paced {
-            true => (format!("{{\"asked_per_s\": {rate}}}"), rate * OBJECT),
+            true => (
+                format!("{{\"asked_per_s\": {rate}, \"offered_per_s\": {rate}}}"),
+                rate * OBJECT,
+            ),
             false => ("null".to_owned(), (CEILING as f64 * share).round() as u64),
         };
         let requests = payload / OBJECT;
         let side = "{\"p90_ns\": 500000, \"p99_ns\": 1000000}";
         let rungs = (0..self.drives).map(|at| {
             format!(
-                "{{\"road\": \"kernel\", \"serial\": \"DRIVE{at}\", \"load\": \"{}\", \
+                "{{\"road\": \"kernel\", \"serial\": \"DRIVE{at}\", \"nsid\": 1, \
+                 \"load\": \"{}\", \
                  \"depth\": 32, \"queues\": 2, \"pacing\": {pacing}, \
                  \"requests_per_s\": {requests}, \"bytes_per_s\": {payload}, \
                  \"payload_bytes_per_s\": {payload}, \"read\": {side}, \"write\": {side}, \
@@ -179,9 +183,10 @@ impl Made {
         });
         let rungs = rungs.collect::<Vec<_>>().join(", ");
         format!(
-            "{{{}, \"split\": {{\"workload_sha256\": \"{digest}\"}}, \"length\": {}, {}, \
+            "{{{}, \"condition\": {{\"name\": \"as-found\"}}, \
+             \"split\": {{\"workload_sha256\": \"{digest}\"}}, \"length\": {}, {}, \
              \"rungs\": [{rungs}]}}",
-            self.machine(),
+            self.machine("point"),
             self.length(),
             self.settled(payload * self.drives)
         )
@@ -248,6 +253,11 @@ impl Case {
             let dir = scratch.0.join(format!("series-{at}"));
             fs::create_dir(&dir).expect("the series' directory is made");
             let file = |name: &str, text: String| {
+                let own = format!("{{\"made\": \"{name}\", ");
+                let text = match name.contains("sizes") || name.contains("workload") {
+                    true => text,
+                    false => text.replacen('{', &own, 1),
+                };
                 let text = (made.edit)(name, text);
                 fs::write(dir.join(name), &text).expect("the record is written");
                 let digest = sha256::hex(text.as_bytes());
@@ -273,7 +283,7 @@ impl Case {
             let state = || {
                 format!(
                     "{{{}, \"condition\": {{\"name\": \"fresh\"}}}}",
-                    made.machine()
+                    made.machine("condition")
                 )
             };
             let point = made.point_share.map(|share| {
@@ -502,7 +512,11 @@ fn each_unequal_setting_of_a_pair_is_refused_with_both_sides_printed() {
             "49000 requests a second",
             |name, text| {
                 if name == "raw-3" {
-                    swapped(text, "\"asked_per_s\": 50000", "\"asked_per_s\": 49000")
+                    swapped(
+                        text,
+                        "\"asked_per_s\": 50000, \"offered_per_s\": 50000",
+                        "\"asked_per_s\": 49000, \"offered_per_s\": 49000",
+                    )
                 } else {
                     text
                 }
@@ -548,7 +562,9 @@ fn a_drive_more_on_one_side_and_a_second_build_or_shape_in_one_series_are_refuse
                     .split_once(", {\"serial\": \"DRIVE1\", \"namespace\"")
                     .expect("two owners");
                 let (_, behind) = behind.split_once("}}").expect("the owner's end");
-                format!("{ahead}{behind}")
+                let text = format!("{ahead}{behind}");
+                let phase = ", {\"serial\": \"DRIVE1\", \"bytes_per_s\": 6553600000}";
+                swapped(text, phase, "")
             }
             _ => text,
         },
@@ -739,4 +755,140 @@ fn a_pair_whose_clock_alone_reads_untrusted_does_not_refuse_the_series() {
     judged(&edited("hit", "half", |_, text| {
         text.replace("\"scripted\"", "\"segment-untrusted\"")
     }));
+}
+
+#[test]
+fn a_record_of_another_word_a_repeated_one_or_one_that_contradicts_itself_is_refused() {
+    let word: Edit = |name, text| match name {
+        "raw-state-3" => swapped(text, "\"word\": \"condition\"", "\"word\": \"point\""),
+        _ => text,
+    };
+    let reasons = ["raw-state-3 is of the word point and not condition"];
+    refused("unread", &reasons, &edited("hit", "half", word));
+    let twice: Edit =
+        |name, text| text.replace(&format!("\"made\": \"{name}\""), "\"made\": \"one\"");
+    refused(
+        "doubled",
+        &["are one record of two sides"],
+        &edited("hit", "half", twice),
+    );
+    let beside: Edit = |name, text| match name {
+        "cache-3" => swapped(
+            text,
+            "\"refusal\": null",
+            "\"refusal\": {\"word\": \"idle\"}",
+        ),
+        _ => text,
+    };
+    refused(
+        "unread",
+        &["cache-3 reads exit 0 beside the refusal"],
+        &edited("hit", "half", beside),
+    );
+}
+
+#[test]
+fn a_phase_under_another_name_or_without_an_owner_and_a_rung_of_another_drive_are_refused() {
+    let phase: Edit = |name, text| match name {
+        "cache-3" => swapped(text, "\"phase\": \"steady\"", "\"phase\": \"saturation\""),
+        _ => text,
+    };
+    let reasons = ["cache-3: phases.1 is saturation and not steady"];
+    refused("unread", &reasons, &edited("hit", "half", phase));
+    let owner: Edit = |name, text| match name {
+        "cache-3" => swapped(
+            text,
+            "\"owners\": [{\"serial\": \"DRIVE0\", \"bytes_per_s\"",
+            "\"owners\": [{\"serial\": \"DRIVE9\", \"bytes_per_s\"",
+        ),
+        _ => text,
+    };
+    refused(
+        "unread",
+        &["cache-3: phases.1 is steady"],
+        &edited("hit", "half", owner),
+    );
+    let rung: Edit = |name, text| match name {
+        "raw-3" => swapped(
+            text,
+            "\"road\": \"kernel\", \"serial\": \"DRIVE0\"",
+            "\"road\": \"kernel\", \"serial\": \"DRIVE9\"",
+        ),
+        _ => text,
+    };
+    refused(
+        "unread",
+        &["raw-3 holds no one rung for each drive"],
+        &edited("hit", "half", rung),
+    );
+}
+
+#[test]
+fn a_raw_side_is_held_to_what_fio_offered_and_to_a_condition_it_made_itself() {
+    let offered: Edit = |name, text| match name {
+        "raw-3" => swapped(text, "\"offered_per_s\": 50000", "\"offered_per_s\": 49400"),
+        _ => text,
+    };
+    let reasons = [
+        "offered rate",
+        "49400 requests a second",
+        "50000 requests a second",
+    ];
+    refused("unlike", &reasons, &edited("hit", "half", offered));
+    judged(&edited("hit", "half", |name, text| match name {
+        "raw-3" => swapped(text, "\"offered_per_s\": 50000", "\"offered_per_s\": 49500"),
+        _ => text,
+    }));
+    let made: Edit = |name, text| match name {
+        "raw-3" => swapped(text, "as-found", "preconditioned"),
+        _ => text,
+    };
+    let reasons = ["condition: fresh", "condition: preconditioned"];
+    refused("unlike", &reasons, &edited("hit", "half", made));
+}
+
+#[test]
+fn a_volume_id_alone_reads_alike_with_and_without_its_hyphen() {
+    let hyphen: Edit = |name, text| match name {
+        "cache-3" | "cache-state-3" => text.replace("DRIVE0", "vol-0a1"),
+        "workload" | "sizes" => text,
+        _ => text.replace("DRIVE0", "vol0a1"),
+    };
+    refused(
+        "unlike",
+        &["vol0a1 namespace", "vol-0a1 namespace"],
+        &edited("hit", "half", hyphen),
+    );
+    judged(&edited("hit", "half", |name, text| match name {
+        "cache-3" | "cache-state-3" => text.replace("DRIVE0", "vol-0a1"),
+        "workload" | "sizes" => swapped(text, "\"nvme\"", "\"ebs\""),
+        "series" => text,
+        _ => text.replace("DRIVE0", "vol0a1"),
+    }));
+}
+
+#[test]
+fn a_member_of_another_type_is_unread_though_it_prints_alike() {
+    let phases: Edit = |name, text| match name {
+        "cache-3" => swapped(
+            text,
+            "[\"load\", \"steady\", \"saturation\"]",
+            "\"[load, steady, saturation]\"",
+        ),
+        _ => text,
+    };
+    refused(
+        "unread",
+        &["another form of run_phases"],
+        &edited("hit", "half", phases),
+    );
+    let node: Edit = |name, text| match name {
+        "cache-3" => swapped(text, "\"nvme0n1\"", "\"disk1\""),
+        _ => text,
+    };
+    refused(
+        "unread",
+        &["names the node disk1"],
+        &edited("hit", "half", node),
+    );
 }

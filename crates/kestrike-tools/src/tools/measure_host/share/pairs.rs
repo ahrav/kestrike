@@ -1,6 +1,9 @@
+use std::collections::HashMap;
+
 use super::super::unit::{Refusal, refusal};
-use super::series::{Pair, Series, Side};
+use super::series::{Load, Metric, Pair, Series, Side};
 use super::settings::{self, Settings};
+use crate::measure::reader::Value;
 
 const PAIRS_LEAST: usize = 10;
 const UNTRUSTED: &str = "segment-untrusted";
@@ -16,18 +19,39 @@ fn unread(why: String) -> Refusal {
 
 fn cut(side: &Side) -> Result<Option<String>, String> {
     for record in [&side.condition, &side.record] {
-        if record.number("exit")? != 0 {
-            let refusal = settings::shown(record.at("refusal")?);
-            return Ok(Some(format!(
-                "{} ended with exit 1: {refusal}",
-                record.name
-            )));
+        let (exit, stated) = (record.number("exit")?, record.at("refusal")?);
+        let (name, refusal) = (&record.name, settings::shown(stated));
+        if exit != 0 {
+            return Ok(Some(format!("{name} ended with exit {exit}: {refusal}")));
+        }
+        if *stated != Value::Null {
+            return Err(format!("{name} reads exit 0 beside the refusal {refusal}"));
         }
     }
     Ok(None)
 }
 
 impl Series {
+    pub(super) fn phase(&self) -> (&'static str, &'static str) {
+        match (self.metric, self.load) {
+            (Metric::Hit, Load::Saturation) => ("phases.2", "saturation"),
+            (Metric::Fill, Load::Saturation) => ("phases.0", "load"),
+            _ => ("phases.1", "steady"),
+        }
+    }
+
+    fn distinct(&self) -> Result<(), Refusal> {
+        let sides = self.pairs.iter().flat_map(|pair| [&pair.raw, &pair.cache]);
+        let mut records = HashMap::new();
+        for record in sides.flatten().map(|side| &side.record) {
+            if let Some(other) = records.insert(&record.sha256, &record.name) {
+                let why = format!("{} and {other} are one record of two sides", record.name);
+                return Err(refusal("doubled", why));
+            }
+        }
+        Ok(())
+    }
+
     fn untrusted(&self, side: &Side) -> bool {
         let clock = |side: &Side| side.record.text("clock").unwrap_or_default() == UNTRUSTED;
         let mut sides = self.pairs.iter().filter_map(|pair| pair.cache.as_ref());
@@ -56,7 +80,8 @@ impl Series {
         }
         for (side, settings) in &sides {
             let of = format!("the condition {}", side.condition.name);
-            let made = settings::condition(of, &side.condition).map_err(unread)?;
+            let made =
+                settings::condition(of, &side.condition, self.workload.kind()).map_err(unread)?;
             made.alike(settings)?;
         }
         match &sides[..] {
@@ -136,6 +161,7 @@ impl Series {
             return Err(refusal("count", why));
         }
         self.ordered()?;
+        self.distinct()?;
         let mut build = None;
         for (at, pair) in self.pairs.iter().enumerate() {
             self.compared((at, pair), &mut build)?;

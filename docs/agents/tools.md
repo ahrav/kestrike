@@ -4881,13 +4881,17 @@ without words prints the words of a refusal and the exit codes.
 - Two sides of unequal settings refuse the whole call, with both sides' settings printed: a ratio of such sides
   compares nothing. The settings are the instance, the boot, the drives by serial and namespace, the span, the
   condition, the mix and pattern, the sizes, the offered rate, the planned length and, where a side writes, what
-  the drive reports of its write cache.
+  the drive reports of its write cache. The offered rate of a raw side is fio's own, within 1 percent of the rate
+  that was asked: the division over queues and sizes rounds down. An equal rate does not show an equal split.
+- The raw point runs behind a condition record of its own and reads `as-found` itself; its condition is then that
+  record's. A drive's namespace is the NSID on the raw side and the number of the node's name on the cache's, since
+  no record of an owner states an NSID. The two agree on a drive of one namespace.
 - One series holds one build, one shape and one value each of `compare`, `clock`, `journal` and `run_phases`. The
   record names them, `unstated` where the host's record has no such member.
 - Set `pairs_set` ahead of the first run. A series of another count is refused, so a run that went badly cannot be
   left out unseen.
 - The three instants of a side are microseconds of `CLOCK_MONOTONIC`: the end of its condition, its release and its
-  first request. They hold the order that the series states.
+  first request. They hold the order that the series states, and no record is named by two sides.
 
 ## The raw drive words
 

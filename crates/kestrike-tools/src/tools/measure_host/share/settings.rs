@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::super::unit::{Refusal, refusal, volume};
+use super::super::unit::{Refusal, drive_name, refusal};
 use super::series::{Doc, Load, Metric, Series, Side};
 use crate::measure::reader::Value;
 use crate::measure::tape::Tape;
@@ -9,6 +9,8 @@ use crate::measure::workload::Workload;
 const MACHINE: [&str; 5] = ["instance", "boot", "count of drives", "drives", "span"];
 const WRITE_THROUGH: &str = "write through";
 const FILL_SHARE: f64 = 0.999;
+const OFFERED_WITHIN: f64 = 0.01;
+const AS_FOUND: &str = "as-found";
 
 #[derive(Clone)]
 pub(super) struct Settings {
@@ -66,7 +68,18 @@ pub(super) fn shown(value: &Value) -> String {
     }
 }
 
-pub(super) fn each(
+fn stated(doc: &Doc, path: &str, form: fn(&Value) -> bool) -> Result<String, String> {
+    match doc.at(path).unwrap_or(&Value::Null) {
+        value if *value == Value::Null || form(value) => Ok(shown(value)),
+        _ => Err(format!("{} holds another form of {path}", doc.name)),
+    }
+}
+
+fn is_text(value: &Value) -> bool {
+    matches!(value, Value::Text(_))
+}
+
+fn each(
     doc: &Doc,
     list: &str,
     read: impl Fn(&str) -> Result<String, String>,
@@ -80,26 +93,30 @@ pub(super) fn each(
 }
 
 fn drives(
-    doc: &Doc,
+    (doc, kind): (&Doc, &str),
     list: &str,
     read: impl Fn(&str) -> Result<String, String>,
 ) -> Result<Vec<String>, String> {
     let items = (0..doc.count(list)?).map(|at| {
         let path = format!("{list}.{at}");
-        let serial = doc.text(&format!("{path}.serial"))?;
-        let serial = volume(serial).map_or(serial.to_owned(), |digits| format!("vol{digits}"));
-        Ok(format!("{serial} namespace {}", read(&path)?))
+        let serial = drive_name(kind, doc.text(&format!("{path}.serial"))?);
+        Ok(format!("{serial}{}", read(&path)?))
     });
     let mut items = items.collect::<Result<Vec<_>, String>>()?;
     items.sort_unstable();
     Ok(items)
 }
 
-fn machine(record: &Doc) -> Result<Vec<(&'static str, String)>, String> {
-    let drives = drives(record, "drives", |path| {
-        let number = record.number(&format!("{path}.nsid"))?;
-        Ok(number.to_string())
-    })?;
+fn numbered(record: &Doc, kind: &str, list: &str) -> Result<Vec<String>, String> {
+    let number = |path: &str| record.number(&format!("{path}.nsid"));
+    drives((record, kind), list, |path| {
+        Ok(format!(" namespace {}", number(path)?))
+    })
+}
+
+fn machine(record: &Doc, kind: &str) -> Result<Vec<(&'static str, String)>, String> {
+    let drives = numbered(record, kind, "drives")?;
+
     let span = each(record, "drives", |path| {
         let span = record.number(&format!("{path}.span_bytes"))?;
         Ok(span.to_string())
@@ -144,8 +161,8 @@ fn written(record: &Doc, metric: Metric) -> Result<Option<(&'static str, String)
     })
 }
 
-pub(super) fn condition(of: String, record: &Doc) -> Result<Settings, String> {
-    let mut held = machine(record)?;
+pub(super) fn condition(of: String, record: &Doc, kind: &str) -> Result<Settings, String> {
+    let mut held = machine(record, kind)?;
     held.push(("condition", record.text("condition.name")?.to_owned()));
     Ok(Settings { of, held })
 }
@@ -154,23 +171,33 @@ type Read<'r> = &'r dyn Fn(&str) -> Result<String, String>;
 
 pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, String> {
     let record = &side.record;
-    if record.count("rungs")? != record.count("drives")? {
-        return Err(format!("{} holds no rung for each drive", record.name));
+    let kind = series.workload.kind();
+    if numbered(record, kind, "rungs")? != numbered(record, kind, "drives")? {
+        return Err(format!("{} holds no one rung for each drive", record.name));
     }
     let rungs = |read: Read<'_>| each(record, "rungs", read);
     let pacing = |path: &str| match record.at(&format!("{path}.pacing"))? {
         Value::Null => Ok("unpaced".to_owned()),
         _ => {
-            let rate = record.number(&format!("{path}.pacing.asked_per_s"))?;
-            Ok(format!("{rate} requests a second"))
+            let rate = |name: &str| record.number(&format!("{path}.pacing.{name}"));
+            let (asked, offered) = (rate("asked_per_s")?, rate("offered_per_s")?);
+            let within = asked.abs_diff(offered) as f64 <= OFFERED_WITHIN * asked as f64;
+            Ok(format!(
+                "{} requests a second",
+                if within { asked } else { offered }
+            ))
         }
     };
     let length = match record.number("length.seconds") {
         Ok(seconds) => format!("{seconds} seconds"),
         Err(_) => format!("{} bytes", record.number("length.bytes")?),
     };
-    let mut held = machine(record)?;
-    let named = side.condition.text("condition.name")?;
+    let mut held = machine(record, kind)?;
+    let own = record.text("condition.name")?;
+    let named = match own {
+        AS_FOUND => side.condition.text("condition.name")?,
+        own => own,
+    };
     held.extend([
         ("condition", named.to_owned()),
         (
@@ -220,16 +247,30 @@ pub(super) fn cache(of: String, side: &Side, series: &Series) -> Result<Settings
     if digest != workload.sha256() {
         return Err(format!("{} ran the workload {digest}", record.name));
     }
-    let drives = drives(record, "owners", |path| {
+    let kind = workload.kind();
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let named = drives((record, kind), "owners", |path| {
         let node = record.text(&format!("{path}.namespace"))?;
-        let number = node.rsplit_once('n').map(|(_, number)| number);
-        Ok(number.unwrap_or(node).to_owned())
+        let parts = node
+            .strip_prefix("nvme")
+            .and_then(|rest| rest.split_once('n'));
+        let parts = parts.filter(|(controller, number)| digits(controller) && digits(number));
+        let (_, number) = parts.ok_or(format!("{} names the node {node}", record.name))?;
+        Ok(format!(" namespace {number}"))
     })?;
+    let (phase, word) = series.phase();
+    let own = record.text(&format!("{phase}.phase"))?;
+    let serials = |list: &str| drives((record, kind), list, |_| Ok(String::new()));
+    if own != word || serials(&format!("{phase}.owners"))? != serials("owners")? {
+        let why = format!("{phase} is {own} and not {word} of each owner");
+        return Err(format!("{}: {why}", record.name));
+    }
+
     let values = [
-        shown(record.at("instance_type")?),
+        stated(record, "instance_type", is_text)?,
         record.text("boot_id")?.to_owned(),
-        drives.len().to_string(),
-        drives.join(", "),
+        named.len().to_string(),
+        named.join(", "),
         record.number("bytes")?.to_string(),
     ];
     let mut held: Vec<_> = MACHINE.into_iter().zip(values).collect();
@@ -257,27 +298,29 @@ pub(super) fn cache(of: String, side: &Side, series: &Series) -> Result<Settings
 }
 
 pub(super) fn build(of: String, record: &Doc) -> Result<Settings, String> {
-    let stated = |name: &str| {
-        let member = record.at(name).ok();
-        member.map_or("unstated".to_owned(), shown)
-    };
-    let owners = |member: &str| {
+    let owners = |member: &str, form: fn(&Value) -> bool| {
         each(record, "owners", |path| {
-            let own = record.at(&format!("{path}.{member}")).ok();
-            Ok(own.map_or("unstated".to_owned(), shown))
+            stated(record, &format!("{path}.{member}"), form)
         })
     };
+    let count = |value: &Value| matches!(value, Value::Integer(_));
+    let phases = |value: &Value| match value {
+        Value::Array(phases) => phases.iter().all(is_text),
+        value => *value == Value::Text("unstated".to_owned()),
+    };
+    let shape = |value: &Value| matches!(value, Value::Object(_));
+    let selected = |value: &Value| matches!(value, Value::Bool(_));
     let held = [
         ("commit", record.text("commit")?.to_owned()),
         ("executable", record.text("executable_sha256")?.to_owned()),
-        ("shape", shown(record.at("shape")?)),
-        ("compare", stated("compare")),
-        ("clock", stated("clock")),
-        ("journal", stated("journal")),
-        ("phases", stated("run_phases")),
-        ("shape selected", owners("shape_selected")?),
-        ("queue pairs asked", owners("queue.pairs_requested")?),
-        ("queue pairs", owners("queue.pairs")?),
+        ("shape", stated(record, "shape", shape)?),
+        ("compare", stated(record, "compare", is_text)?),
+        ("clock", stated(record, "clock", is_text)?),
+        ("journal", stated(record, "journal", is_text)?),
+        ("phases", stated(record, "run_phases", phases)?),
+        ("shape selected", owners("shape_selected", selected)?),
+        ("queue pairs asked", owners("queue.pairs_requested", count)?),
+        ("queue pairs", owners("queue.pairs", count)?),
     ];
     Ok(Settings {
         of,

@@ -24,25 +24,24 @@ pub(super) enum Load {
 
 pub(super) struct Doc {
     pub(super) name: String,
+    pub(super) sha256: String,
     pub(super) value: Value,
 }
 
 impl Doc {
     pub(super) fn at(&self, path: &str) -> Result<&Value, String> {
-        let step = |value: &'_ Value, key: &str| match value {
-            Value::Object(held) => held.iter().position(|(name, _)| name == key),
-            Value::Array(items) => key.parse().ok().filter(|at| *at < items.len()),
-            _ => None,
-        };
-        let lacks = || format!("{} lacks the member {path}", self.name);
-        path.split('.').try_fold(&self.value, |value, key| {
-            let at: usize = step(value, key).ok_or_else(lacks)?;
+        fn step<'v>(value: &'v Value, key: &str) -> Option<&'v Value> {
             match value {
-                Value::Object(held) => Ok(&held[at].1),
-                Value::Array(items) => Ok(&items[at]),
-                _ => Err(lacks()),
+                Value::Object(held) => {
+                    let own = held.iter().find(|(name, _)| name == key);
+                    own.map(|(_, value)| value)
+                }
+                Value::Array(items) => items.get(key.parse::<usize>().ok()?),
+                _ => None,
             }
-        })
+        }
+        let found = path.split('.').try_fold(&self.value, step);
+        found.ok_or_else(|| format!("{} lacks the member {path}", self.name))
     }
 
     fn other(&self, path: &str, form: &str) -> String {
@@ -138,13 +137,28 @@ impl Reader<'_> {
         }
     }
 
-    fn record(&self, path: &str) -> Result<Doc, String> {
+    fn record(&self, path: &str, word: Option<&str>) -> Result<Doc, String> {
         let (name, bytes) = self.bytes(path)?;
         let value = reader::parse(&bytes).map_err(|fault| format!("{name}: {fault}"))?;
-        let record = Doc { name, value };
-        match record.number("form")? {
-            FORM => Ok(record),
-            form => Err(format!("{} is of the unknown form {form}", record.name)),
+        let sha256 = sha256::hex(&bytes);
+        let record = Doc {
+            name,
+            sha256,
+            value,
+        };
+        let form = record.number("form")?;
+        if form != FORM {
+            return Err(format!("{} is of the unknown form {form}", record.name));
+        }
+        let Some(word) = word else {
+            return Ok(record);
+        };
+        match record.text("word")? {
+            own if own == word => Ok(record),
+            own => Err(format!(
+                "{} is of the word {own} and not {word}",
+                record.name
+            )),
         }
     }
 
@@ -153,17 +167,18 @@ impl Reader<'_> {
         Workload::read(&bytes).map_err(|refusal| format!("{name}: {refusal}"))
     }
 
-    fn side(&self, path: &str, more: &[&str]) -> Result<Option<Side>, String> {
+    fn side(&self, path: &str, word: Option<&str>) -> Result<Option<Side>, String> {
         if *self.doc.at(path)? == Value::Null {
             return Ok(None);
         }
         let instants = ["conditioned_us", "released_us", "first_us"];
+        let more = if word.is_none() { &["busy"][..] } else { &[] };
         let own = [&["record", "condition"], &instants[..], more].concat();
         self.doc.exactly(path, &own)?;
         let instant = |name: &str| self.doc.number(&format!("{path}.{name}"));
         Ok(Some(Side {
-            record: self.record(&format!("{path}.record"))?,
-            condition: self.record(&format!("{path}.condition"))?,
+            record: self.record(&format!("{path}.record"), word)?,
+            condition: self.record(&format!("{path}.condition"), Some("condition"))?,
             conditioned_us: instant(instants[0])?,
             released_us: instant(instants[1])?,
             first_us: instant(instants[2])?,
@@ -180,8 +195,8 @@ impl Reader<'_> {
         };
         Ok(Pair {
             raw_first,
-            raw: self.side(&format!("{path}.raw"), &[])?,
-            cache: self.side(&format!("{path}.cache"), &["busy"])?,
+            raw: self.side(&format!("{path}.raw"), Some("point"))?,
+            cache: self.side(&format!("{path}.cache"), None)?,
         })
     }
 }
@@ -198,6 +213,7 @@ impl Series {
         let value = reader::parse(bytes).map_err(|fault| fault.to_string())?;
         let doc = Doc {
             name: "the series".to_owned(),
+            sha256: sha256::hex(bytes),
             value,
         };
         let keys = [
@@ -238,7 +254,7 @@ impl Series {
         let pairs = (0..doc.count("pairs")?).map(|at| reader.pair(at));
         Ok(Series {
             name: name.to_owned(),
-            sha256: sha256::hex(bytes),
+            sha256: doc.sha256.clone(),
             metric,
             load,
             condition: doc.text("condition")?.to_owned(),
