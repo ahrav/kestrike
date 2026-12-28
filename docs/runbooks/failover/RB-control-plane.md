@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 68 |
+| Revision | 69 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1036,8 +1036,10 @@
     does, and the start of the run
     from one reply of
     `systemctl show -p ActiveState -p InvocationID -p ExecMainStartTimestamp --timestamp=unix kestrike-reconciler`,
-    which a failed unit keeps for its last run; `journalctl '_SYSTEMD_INVOCATION_ID=ID'` prints the line under that
-    `InvocationID`. Every change reads below the start's seconds less 1, as in that step, and no component is a
+    which a failed unit keeps for its last run; `timeout 10 journalctl '_SYSTEMD_INVOCATION_ID=ID'; echo "journal=$?"`
+    prints the line under that `InvocationID`, and where it prints `journal=124` the read is made once more under
+    `timeout 60`, behind which a second `journal=124` is a reading that failed.
+    Every change reads below the start's seconds less 1, as in that step, and no component is a
     symbolic link. These readings are of the shell's mounts, and the unit read both files in a mount namespace
     of its own, which hides `/home`, `/root` and `/run/user` and holds a `/tmp` and a `/var/tmp` of its own
     (`ProtectHome=yes` and `PrivateTmp=yes` in `kestrike-reconciler.service`). They count only where neither
