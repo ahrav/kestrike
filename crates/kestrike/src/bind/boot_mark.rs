@@ -154,9 +154,11 @@ pub enum BootMarkRefusal {
     Displaced,
     /// The named step on the mark's entry or on its directory failed.
     Step(&'static str, io::Error),
-    /// An entry stands at the name given, a process's name that a removal set it aside to, and is refused
-    /// by the refusal beside the name, as a mark of its bytes at the mark's name is. It holds `Unread`,
-    /// `Current`, `Malformed`, `Unbooted` or `Step`, and no other refusal.
+    /// The entry at the name given, a listed name of the form a removal sets the mark aside to, is refused
+    /// by the refusal beside the name, the one that judging the entry at that name gave. The name stands
+    /// in its listed spelling and shows nothing of who put the entry there. It holds `Unread`, `Current`,
+    /// `Malformed`, `Unbooted` or `Step`, and no other refusal; a `Step` can stand ahead of the entry's
+    /// bytes and then says nothing of the boot the entry holds.
     Aside(OsString, Box<BootMarkRefusal>),
 }
 
@@ -167,8 +169,8 @@ impl fmt::Display for BootMarkRefusal {
 }
 
 impl BootMarkRefusal {
-    /// Writes the refusal as one of the entry named `entry`: the mark's name, or for [`Self::Aside`] the name
-    /// the entry was set aside to.
+    /// Writes the refusal as one of the entry named `entry`: the mark's name, or for [`Self::Aside`] the
+    /// listed name the entry stands at.
     fn told(&self, entry: &dyn fmt::Display, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let reboot = "reboot the host before the next start";
         match self {
@@ -354,8 +356,9 @@ impl OwnerLock {
     /// # Errors
     ///
     /// With every entry left as it stood and the mark's name not read: [`BootMarkRefusal::Step`] for a state
-    /// directory that does not list, and [`BootMarkRefusal::Aside`] for an entry at a process's name of a
-    /// removal that is not stale. It holds that name and the refusal a mark of the same bytes meets: `Unread`,
+    /// directory that does not list, and [`BootMarkRefusal::Aside`] for an entry that is not stale at a listed
+    /// name of the form a removal sets the mark aside to. It holds that name, in its listed spelling, and the
+    /// refusal that judging the entry there gave: `Unread`,
     /// `Current`, `Malformed`, `Unbooted`, or `Step` for an entry that is no regular file, does not read or is
     /// not held by the directory's mount (it stands on another mount, the kernel gives no mount ID for it, or
     /// its mount does not read).
