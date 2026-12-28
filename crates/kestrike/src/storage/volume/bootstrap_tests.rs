@@ -465,28 +465,29 @@ fn a_root_pair_of_another_format_refuses_foreign_format_and_a_damaged_version_re
 #[test]
 fn a_failed_read_at_each_probe_position_refuses_slot_unreadable_with_no_write() {
     let arena = arena();
-    let probe = |status: DeviceStatus, fault: Option<usize>| {
+    let probe = |(status, times): (DeviceStatus, usize), fault: Option<usize>| {
         let store = media(MEDIA);
         let before = store.borrow().clone();
         let storage = plain(2);
         let (disk, control) = over(&store);
         let mut volume = attach(&storage, &arena, disk);
-        let mut faulted = None;
+        let mut faulted = Vec::new();
         for _ in 0..64 {
             if volume.metadata_outcome() != MetadataOutcome::Bootstrapping {
                 break;
             }
             let reads = submitted(&control, Operation::Read);
             if let Some(n) = fault
-                && faulted.is_none()
-                && let Some(&(token, start)) = reads.get(n - 1)
+                && faulted.len() < times
+                && let Some(&(token, start)) = reads.get(n - 1 + faulted.len())
             {
                 control.fault(token, Fault::Status(status));
-                faulted = Some(start);
+                faulted.push(start);
             }
             tick(&mut volume, &control);
         }
-        if fault.is_some() {
+        let refuses = volume.metadata_outcome() != MetadataOutcome::Unformatted;
+        if refuses {
             let refused = volume.metadata_outcome();
             assert_eq!(
                 volume.readiness(),
@@ -509,7 +510,7 @@ fn a_failed_read_at_each_probe_position_refuses_slot_unreadable_with_no_write() 
         }
         assert_eq!(
             storage.is_closed(),
-            fault.is_some(),
+            refuses,
             "fault at read {fault:?}: a refused probe closes admission"
         );
         assert!(
@@ -523,26 +524,37 @@ fn a_failed_read_at_each_probe_position_refuses_slot_unreadable_with_no_write() 
         (volume.metadata_outcome(), read_starts(&control), faulted)
     };
     let (failed, unmoved) = (DeviceStatus::Kernel(-5), DeviceStatus::Kernel(4096));
-    let (outcome, clean, _) = probe(failed, None);
+    let (outcome, clean, _) = probe((failed, 1), None);
     assert_eq!(outcome, MetadataOutcome::Unformatted);
     assert_eq!(
         clean,
         [0, 4096, 0, 4096],
         "the clean probe reads slot A, then slot B, then each a second time"
     );
-    for status in [failed, unmoved] {
+    for n in 1..=clean.len() {
+        let (outcome, reads, fault) = probe((unmoved, 1), Some(n));
+        assert_eq!(fault, [clean[n - 1]], "read {n} alone moves no byte");
+        let mut again = clean.clone();
+        again.insert(n, clean[n - 1]);
+        assert_eq!(
+            (outcome, reads),
+            (MetadataOutcome::Unformatted, again),
+            "read {n}: one further read of the range, which moves its bytes, and the probe goes on"
+        );
+    }
+    for (status, times) in [(failed, 1), (unmoved, 2)] {
         let mut refused = Vec::new();
         for (n, slot) in (1..=clean.len()).zip([Slot::A, Slot::B, Slot::A, Slot::B]) {
-            let (outcome, reads, fault) = probe(status, Some(n));
+            let (outcome, reads, fault) = probe((status, times), Some(n));
             assert_eq!(
                 fault,
-                Some(clean[n - 1]),
+                vec![clean[n - 1]; times],
                 "{status:?}, slot {slot:?}: its probe alone is faulted"
             );
             assert_eq!(
                 reads,
-                clean[..n],
-                "{status:?}, slot {slot:?}: no read follows the failed probe"
+                [&clean[..n], &fault[1..]].concat(),
+                "{status:?}, slot {slot:?}: no read of another range follows the failed probe"
             );
             let MetadataOutcome::SlotUnreadable { slot: named } = outcome else {
                 panic!(

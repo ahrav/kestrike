@@ -1958,7 +1958,9 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             attached().insert(address.to_owned()),
             "{address} is already attached"
         );
-        super::disk_tests::scripted_sector(limits.sector_size);
+        let slots = Slots::over(limits.depth, pairs, limits.commands);
+        let contexts = [0, limits.depth - 1].map(|index| slots.context(index).addr());
+        super::disk_tests::scripted_sector(contexts, limits.sector_size);
         let facts = AttachFacts {
             identity: AttachedIdentity {
                 serial: "vol0".to_owned(),
@@ -2002,7 +2004,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             held: Vec::with_capacity(limits.depth as usize),
             pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
-            slots: Some(Slots::over(limits.depth, pairs, limits.commands)),
+            slots: Some(slots),
             limits,
             reservation_limits: None,
             own: Some(Pair {

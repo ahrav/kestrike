@@ -943,12 +943,13 @@ fn a_failed_first_read_of_the_look_holds_a_first_format_back_and_the_next_attach
 fn a_survey_read_that_fails_has_its_units_zeroed_and_the_region_read_again_and_the_next_start_writes_its_roots_alone()
  {
     let (failed, unmoved) = (DeviceStatus::Kernel(-5), DeviceStatus::Kernel(16_384));
-    for status in [failed, unmoved] {
-        a_survey_read_reports(status);
+    for (status, reads) in [(failed, 1), (unmoved, 2)] {
+        a_survey_read_reports(status, reads);
     }
+    a_surveyed_unit_that_holds_the_first_read_s_fill_is_kept();
 }
 
-fn a_survey_read_reports(status: DeviceStatus) {
+fn a_survey_read_reports(status: DeviceStatus, reads: usize) {
     let store = used_media(1 << 22);
     let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
     let (disk, control) = device(&store, 16_384);
@@ -956,10 +957,11 @@ fn a_survey_read_reports(status: DeviceStatus) {
     assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Unformatted);
     let probes = commands(&control).len();
     let failed = (SMALL_AT + 2 * 16_384, 16_384);
-    let fails = |n, command| n < 7 && command == (Operation::Read, failed.0, failed.1);
+    let fails = |n, command| n < 6 + reads && command == (Operation::Read, failed.0, failed.1);
     let sent = format_reporting(&mut volume, &control, status, fails);
     assert_eq!(sent, [(failed, vec![0; 16_384])], "{status:?}");
     let mut expected = survey_reads();
+    expected.splice(3..3, vec![expected[2]; reads - 1]);
     expected.push((Operation::Write, failed.0, failed.1));
     expected.extend(survey_reads());
     assert_eq!(commands(&control).split_off(probes), expected);
@@ -981,6 +983,34 @@ fn a_survey_read_reports(status: DeviceStatus) {
     let surveyed = commands(&control).split_off(probes);
     assert_eq!(surveyed[..7], survey_reads());
     holds_zeros_in(&store, zeroed);
+}
+
+fn a_surveyed_unit_that_holds_the_first_read_s_fill_is_kept() {
+    let store = used_media(1 << 22);
+    let range = (SMALL_AT + 2 * 16_384, 16_384);
+    let unit = range.0 as usize + 4096..range.0 as usize + 8192;
+    let fill = b"\xA5NOBYTE\x5A".repeat(512);
+    store.borrow_mut()[unit.clone()].copy_from_slice(&fill);
+    let (storage, arena) = (storage_under(SMALL), arena_maintaining(1, 16_384));
+    let (disk, control) = device(&store, 16_384);
+    let mut volume = attach(&storage, &arena, disk, SMALL);
+    assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Unformatted);
+    let probes = commands(&control).len();
+    let sent = format_faulting(&mut volume, &control, |_, _| false);
+    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+    let roots: Vec<_> = sent.iter().map(|&(range, _)| range).collect();
+    assert_eq!(
+        roots, ROOTS,
+        "over a unit of the medium that holds the fill of a first survey read, the format clears no unit"
+    );
+    let mut expected = survey_reads();
+    expected.insert(3, (Operation::Read, range.0, range.1));
+    assert_eq!(
+        commands(&control).split_off(probes)[..8],
+        expected,
+        "the range of that unit is read twice"
+    );
+    assert!(store.borrow()[unit] == fill[..], "the unit keeps its bytes");
 }
 
 #[test]

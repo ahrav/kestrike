@@ -350,11 +350,22 @@ pub(super) fn notice_of_at_next_admin_poll(
 
 thread_local! {
     pub(super) static SCRIPT: RefCell<Script> = RefCell::default();
-    static SCRIPTED_SECTOR: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static SCRIPTED_SECTORS: RefCell<Vec<([usize; 2], usize)>> = const { RefCell::new(Vec::new()) };
 }
 
-pub(super) fn scripted_sector(sector: u32) {
-    SCRIPTED_SECTOR.set(Some(usize::try_from(sector).unwrap()));
+/// Records the sector size of the driver whose first and last completion contexts stand at `contexts`. A read
+/// names its driver by the context it passes as its callback argument.
+pub(super) fn scripted_sector(contexts: [usize; 2], sector: u32) {
+    let sector = usize::try_from(sector).unwrap();
+    SCRIPTED_SECTORS.with_borrow_mut(|sectors| {
+        sectors.retain(|&([first, last], _)| last < contexts[0] || contexts[1] < first);
+        sectors.push((contexts, sector));
+    });
+}
+
+fn sector_of(arg: *mut c_void) -> Option<usize> {
+    let holds = |&&([first, last], _): &&([usize; 2], usize)| (first..=last).contains(&arg.addr());
+    SCRIPTED_SECTORS.with_borrow(|sectors| sectors.iter().find(holds).map(|&(_, sector)| sector))
 }
 
 static CONNECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -969,7 +980,7 @@ unsafe impl Native for Scripted {
                     };
                 }
             } else if let (false, Some(sector)) =
-                (refused, script.attached_sector.or(SCRIPTED_SECTOR.get()))
+                (refused, sector_of(arg).or(script.attached_sector))
             {
                 let len = usize::try_from(count).unwrap() * sector;
                 // SAFETY: the driver supplied `count` sectors of writable payload for this read.
@@ -2460,6 +2471,28 @@ fn a_submit_admits_only_whole_sector_lengths_inside_the_limits() {
         fine.pick_completions(&mut CompletionSink::new(&mut out, 1));
         assert_eq!(out.len(), 1, "{len} bytes reach a 512-byte-sector device");
         assert_eq!(out[0].token, token);
+    }
+    let wide = SpdkDisk::<Scripted>::scripted("scripted:sectors-last", limits);
+    let mut drivers = [(disk, 4096), (fine, 512), (wide, 4096)];
+    drivers[2].0.mark_verified(memory(4096));
+    for (n, at) in [0, 1, 2, 1, 0].into_iter().enumerate() {
+        let (driver, len) = &mut drivers[at];
+        // SAFETY: no command holds `page`, and the pointer spans it.
+        unsafe { backing.as_ptr().write_bytes(0xFF, 3 * 4096) };
+        let token = CommandToken::from_raw(300 + n as u64);
+        // SAFETY: `memory(len)` lies in `page`, which outlives the command.
+        unsafe { driver.submit_read(token, DeviceRange::new(0, *len).unwrap(), memory(*len)) }
+            .unwrap();
+        out.clear();
+        driver.pick_completions(&mut CompletionSink::new(&mut out, 1));
+        assert_eq!(out.len(), 1, "read {n}");
+        // SAFETY: the read ended, so no command holds `page`.
+        let bytes = unsafe { std::slice::from_raw_parts(backing.as_ptr(), 3 * 4096) };
+        let (range, guard) = bytes.split_at(*len as usize);
+        assert!(
+            range.iter().all(|&byte| byte == 0) && guard.iter().all(|&byte| byte == 0xFF),
+            "read {n}: the scripted read fills the {len} bytes of its driver's range and none behind them"
+        );
     }
 }
 

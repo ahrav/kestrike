@@ -22,7 +22,8 @@ use std::sync::atomic::Ordering;
 use super::super::cache::coverage::Coverage;
 use super::super::checkpoint::READ_DEPTH;
 use super::super::device::{
-    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, Failure, PoolKind, Rejected, Terminal,
+    BlockWrite, Buffer, CommandToken, DeviceRange, Disk, Failure, PoolKind, ReadDone, Rejected,
+    Terminal,
 };
 use super::super::os::Platform;
 use super::super::readiness::{Event, ReadinessError};
@@ -55,18 +56,22 @@ fn overdue(stamp: u64, sample: u64) -> bool {
     sample.saturating_sub(stamp) > BOOTSTRAP_COMMAND_BOUND_NS
 }
 
-/// [`Command::witnessed`] writes this pattern, repeated, over the range of a root probe and of a survey read
-/// before read submission.
-const WITNESS: [u8; 8] = *b"\xA5NOBYTE\x5A";
+/// [`Command::witnessed`] repeats the `turn` pattern across the command's read range.
+fn witness(turn: u8) -> [u8; 8] {
+    let mut pattern = *b"\xA5NOBYTE\x5A";
+    pattern[7] ^= turn;
+    pattern
+}
 
-/// Whether a block of `unit` bytes in `read` holds [`WITNESS`] throughout, as a completed read that moved no
-/// byte into that block leaves it.
-fn unmoved(read: &[u8], unit: usize) -> bool {
-    let witness = |block: &[u8]| {
-        let mut pieces = block.chunks(WITNESS.len());
-        pieces.all(|piece| piece == &WITNESS[..piece.len()])
+/// `unmoved` returns true if any block matches the repeated `turn` pattern throughout, including a final block
+/// shorter than `unit`.
+fn unmoved(read: &[u8], unit: usize, turn: u8) -> bool {
+    let pattern = witness(turn);
+    let held = |block: &[u8]| {
+        let mut pieces = block.chunks(pattern.len());
+        pieces.all(|piece| piece == &pattern[..piece.len()])
     };
-    read.chunks(unit).any(witness)
+    read.chunks(unit).any(held)
 }
 
 fn sampled<P: Platform>(platform: &P, floor: &Cell<Sample>) -> Option<u64> {
@@ -307,6 +312,8 @@ pub(super) struct Command<'a> {
     /// `pick_drained` holds, with a sample at or above the highest the bootstrap observed (`sample_floor`), fills it
     /// once.
     stamp: Sample,
+    /// The turn whose pattern fills this read's range: 0 until [`Command::reread`] stages the read again.
+    turn: u8,
 }
 
 impl<'a> Command<'a> {
@@ -314,15 +321,33 @@ impl<'a> Command<'a> {
         self.buffer.is_none()
     }
 
-    /// `stage` and `stage_survey` fill root probe and survey read ranges with [`WITNESS`] during staging.
+    /// `witnessed` primes the read range with the `turn` pattern that `unmoved` checks after completion.
     fn witnessed(mut self) -> Self {
-        let len = self.recorded.range.byte_len() as usize;
+        self.fill();
+        self
+    }
+
+    fn fill(&mut self) {
+        let (len, pattern) = (self.recorded.range.byte_len() as usize, witness(self.turn));
         if let Some(buffer) = &mut self.buffer {
-            for piece in buffer.bytes_mut()[..len].chunks_mut(WITNESS.len()) {
-                piece.copy_from_slice(&WITNESS[..piece.len()]);
+            for piece in buffer.bytes_mut()[..len].chunks_mut(pattern.len()) {
+                piece.copy_from_slice(&pattern[..piece.len()]);
             }
         }
-        self
+    }
+
+    fn reread(&mut self, done: ReadDone<'a>, unit: usize) -> Option<ReadDone<'a>> {
+        let read = &done.bytes()[..self.recorded.range.byte_len() as usize];
+        let first = self.turn == 0 && unmoved(read, unit, 0);
+        let fresh = |turn: &u8| !unmoved(read, unit, *turn);
+        let Some(turn) = first.then(|| (1..=u8::MAX).find(fresh)).flatten() else {
+            return Some(done);
+        };
+        self.turn = turn;
+        self.buffer = Some(done.into_buffer());
+        self.stamp = Sample::NONE;
+        self.fill();
+        None
     }
 
     /// `unit` identifies the block at which `range` starts: a prefix unit for prefix I/O or an area block for a piece of a wider root read. A checkpoint-unit run passes its first unit's prefix unit and a `range` over all of its units.
@@ -337,6 +362,7 @@ impl<'a> Command<'a> {
             buffer: Some(buffer),
             failures: 0,
             stamp: Sample::NONE,
+            turn: 0,
         }
     }
 
@@ -361,6 +387,7 @@ impl<'a> Command<'a> {
             buffer: Some(buffer),
             failures: 0,
             stamp: Sample::NONE,
+            turn: 0,
         }
     }
 }
@@ -1424,6 +1451,29 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return;
         };
         let (target, recorded) = (command.target, command.recorded);
+        let unit = match target {
+            Target::Survey => UNIT_BYTES as usize,
+            _ => metadata.area.layout().unit as usize,
+        };
+        let terminal = match terminal {
+            Terminal::Read {
+                token,
+                done,
+                status,
+            } if matches!(target, Target::Probe { .. } | Target::Survey) => {
+                let Some(done) = command.reread(done, unit) else {
+                    metadata.staged += 1;
+                    return;
+                };
+                Terminal::Read {
+                    token,
+                    done,
+                    status,
+                }
+            }
+            terminal => terminal,
+        };
+        let turn = command.turn;
         match (terminal, target) {
             (ended, Target::Delta(lsn)) => {
                 // Under the persistence profile a `Written` terminal of the qualified range is the block's
@@ -1436,7 +1486,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             (Terminal::Read { done, .. }, Target::Probe { slot, .. })
                 if unmoved(
                     &done.bytes()[..recorded.range.byte_len() as usize],
-                    metadata.area.layout().unit as usize,
+                    unit,
+                    turn,
                 ) =>
             {
                 metadata.commands[cell] = None;
@@ -1584,7 +1635,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 let (units, _) = read.as_chunks::<{ UNIT_BYTES as usize }>();
                 for (unit, bytes) in (recorded.block..).zip(units) {
                     if super::super::recovery::delta::claims(bytes, shard, own)
-                        || unmoved(bytes, UNIT_BYTES as usize)
+                        || unmoved(bytes, UNIT_BYTES as usize, turn)
                     {
                         metadata.copies.mark(unit);
                     }
