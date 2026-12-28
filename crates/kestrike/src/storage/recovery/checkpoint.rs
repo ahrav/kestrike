@@ -3243,9 +3243,16 @@ impl Context {
     ) -> Result<usize, UnitDamage> {
         let content = UnitDamage::Content { unit };
         let named = self.named;
+        let identity = self.checkpoint.identity_under(write, unit);
+        let reader = self.reader;
+        #[cfg(test)]
+        let reader = match super::block::planted(super::block::Plant::AnyGeneration) {
+            true => identity.session >> 32 << 32 | reader & 0xFFFF_FFFF,
+            false => reader,
+        };
         let expected = ExpectedHeader {
-            identity: self.checkpoint.identity_under(write, unit),
-            reader: self.reader,
+            identity,
+            reader,
             position: ExtentPosition::FIRST,
             len_units: 1,
             lengths: Some((0, self.layout.body_len())),

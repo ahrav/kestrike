@@ -775,6 +775,24 @@
       "reference": "host/supervise_rules.rs Judge, which reads the events and the outputs alone and shares no state with the core; it compares each start with Incarnation::next, the function the core calls, so the harness holds the core's use of that function and not the function's own rule, which host::link's cases hold; kani::unwind(7) covers the harness's loop of six events, the only loop it reaches; its one unreachable check is a shift check in the message of an unwrap whose failure the harness's assumptions exclude; both arms of the comparison for the lane's CBMC argument agree for the harness, which stands in compared of verification/kani/expected.json"
     },
     {
+      "id": "a-hit-on-each-single-host-kind-answers-its-key-s-last-published-version",
+      "property": "I1",
+      "transition": "host::incarnation::incarnate over the SPDK driver on the scripted native layer, one case for the kind nvme on 1d0f:cd01 (reach Instance, sealed metadata blocks) and one for the kind hdd on 1d0f:8061 (reach Attached, atomic blocks of 16,384 bytes), each with the binder's mapped entry and the recorded Identify pages of its kind, over one scripted medium that keeps its bytes from start to start: a first tenure over a blank disk that publishes four keys, replaces one and invalidates one through its coverage page, a restart behind its stop, and a second restart over a medium on which the records of two keys were exchanged and the payload bytes of a third changed",
+      "invariant": "I1 on nvme and I1 on hdd, each by the case of its kind: every GET that hits answers exactly the bytes of the version last published for its key, in the tenure that published it and behind a warm restart, and a GET answers no byte for a key whose INVALIDATE the owner acknowledged on its coverage page, for a key whose stored record another key's record replaced and for a key whose stored payload bytes changed; each case compares each answer with the bytes the case itself published, counts three hits in the first tenure and four behind the restart, and reads a fifth key's hit beside the three damaged records. LIMITS: the native layer is scripted, so no device of either kind, no timeout and no torn payload is shown; the kinds' supplies are the test build's assumed ones; the store is the double; one version number, 0, with the published versions told apart by their bytes; the FILL is the owner's local one and the GET goes over the link double; the identity 1d0f:cd02 of hdd runs no history",
+      "job": "workspace",
+      "tests": [
+        "storage::device::spdk::reach_tests::incarnation::history::an_nvme_hit_answers_no_bytes_but_those_of_the_version_last_published_for_its_key",
+        "storage::device::spdk::reach_tests::incarnation::history::an_hdd_hit_answers_no_bytes_but_those_of_the_version_last_published_for_its_key"
+      ],
+      "controls": [
+        {
+          "test": "storage::device::spdk::reach_tests::incarnation::history::negative_control_a_read_that_compares_no_identity_answers_another_key_s_bytes",
+          "violation": "hdd: a GET answers bytes of a record that another key's or changed bytes replaced"
+        }
+      ],
+      "reference": "the versions the case publishes, kept beside the owner by key in the order of its steps, against the bytes each GET answers; the control takes each record's identity from the record itself, so the read serves the exchanged record of the other key"
+    },
+    {
       "id": "a-host-gate-closed-in-default-build",
       "property": "production-gate-closed; HOST-GATE",
       "transition": "a change to crates/kestrike/src/host/gate.rs, or to a workspace source that names HostGate: the gate's declaration, its two test-only constructors HostGate::qualified and HostGate::serving, its lab constructor HostGate::lab and the four compile_fail doctests on the type",
@@ -2676,6 +2694,30 @@
         }
       ],
       "reference": "host/incarnation.rs begin and incarnate; storage/device/spdk/connect.rs admit_fresh, connect_single_fresh and connect_single_restart; I1 to I6 of the single-host owner's specification; LIMITS: the native layer is scripted and its commands end with success at the next poll, so no real device, timeout or torn write is shown; the native cases start under the test build's assumption that the kind's supplies hold, since no shipped build serves such a disk; each fresh record is of generation 1, so no start runs the wait of an unlabeled later generation; the store is the double and the store lane is inline; a dropped owner is a serving turn that unwinds behind which nothing is written, and no process is killed; the FILL is the owner's local one, the INVALIDATE is the owner's local removal with its suffix record and no coverage write, so it is no acknowledged INVALIDATE of a client, and the GET goes over the link double; the fixture's gate admits the storage's shape, so the product's attach shape is not shown"
+    },
+    {
+      "id": "a-single-host-disk-opens-warm-or-cold-behind-a-power-cut",
+      "property": "I6",
+      "transition": "the histories of a-hit-on-each-single-host-kind-answers-its-key-s-last-published-version, on the same two identities, with the power of the scripted medium cut while the tenure behind a warm restart waits on one write: each sector of that write that did not land takes back the bytes it held, and the owner is dropped in the same turn; for the warm cases the cut runs once for each landing (none, the first four sectors of eight and all on nvme, whose atomic unit is one sector of 512 bytes, and none and all on hdd, whose atomic unit is 16,384 bytes); for the cold cases the medium then loses sectors of the last block the shard record certifies, the last four on nvme and all eight on hdd",
+      "invariant": "I6 on nvme and I6 on hdd, each half by a case of its kind. The warm half: with the power cut under the suffix block of an insert, the next start opens warm with no act of an operator, for each landing of that block the kind admits, and serves each object whose insert the device completed with its exact bytes, while a key whose INVALIDATE the owner acknowledged ahead of the cut and a key whose block did not land whole miss. The cold half: with a block the shard record certifies failing its check behind a power cut, the next start refuses the saved state as a stale write, answers no GET, drops the checkpoint and ends its process, and the start behind it opens cold with no act of an operator, answers no GET from the saved state and serves what it publishes. The restart behind the clean stop ahead of each cut opens warm as well. LIMITS: the native layer is scripted, so no power of a real device is cut; the cut meets one write, the suffix block of the last insert, and no write of a checkpoint, of a root or of a payload; a completed write is durable in the warm cases, and the cold cases plant the loss of certified sectors, which a device that keeps S1 does not show; the case starts each process itself, and that the supervisor restarts behind every end is the supervisor core's own rule; the kinds' supplies are the test build's assumed ones",
+      "job": "workspace",
+      "tests": [
+        "storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator",
+        "storage::device::spdk::reach_tests::incarnation::history::an_hdd_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator",
+        "storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator",
+        "storage::device::spdk::reach_tests::incarnation::history::an_hdd_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator"
+      ],
+      "controls": [
+        {
+          "test": "storage::device::spdk::reach_tests::incarnation::history::negative_control_a_replay_that_drops_each_insert_loses_durable_objects_behind_the_cut",
+          "violation": "the start behind the cut loses an object whose insert was durable"
+        },
+        {
+          "test": "storage::device::spdk::reach_tests::incarnation::history::negative_control_a_fallback_that_keeps_the_checkpoint_opens_warm_from_failed_state",
+          "violation": "the start behind the refused one opens cold: Warm("
+        }
+      ],
+      "reference": "the versions the case publishes and the sectors its own cut lands, against how each start opens and the bytes each GET answers; the controls are the replay that drops each insert, armed for the start behind the cut alone, and the fallback whose clear keeps the checkpoint"
     },
     {
       "id": "a-single-reach-mint-needs-evidence",
@@ -14216,6 +14258,10 @@
         {
           "test": "storage::record::header_tests::negative_control_an_offset_skipping_reference_exposes_a_wrong_offset_extent",
           "violation": "the offset-skipping reference fails the judge"
+        },
+        {
+          "test": "storage::volume::read_tests::negative_control_a_read_that_leaves_one_identity_field_unread_exposes_that_field_s_record",
+          "violation": "&[\"cache version\"]"
         }
       ],
       "reference": "pinned record byte vectors derived outside the crate and a literal parser written from the format's documentation; for the read predicate, generated identities and readers against the stated generation and epoch bounds, and stale attempts planted over the index-named unit on the simulated device"
@@ -24640,6 +24686,10 @@
         {
           "test": "storage::sequence_read_tests::negative_control_substituted_later_bytes_fail_the_exact_bytes_oracle",
           "violation": "exact bytes"
+        },
+        {
+          "test": "storage::sequence_read_tests::negative_control_a_read_that_leaves_one_identity_field_of_a_later_extent_unread_exposes_it",
+          "violation": "\"cache version\""
         }
       ],
       "reference": "the fixture-written payload, sealed extent by extent with the record codec, against the bytes the read delivers; the slot's counted rights; the response pool's free count; the commands each extent's record needs against the read's submits"

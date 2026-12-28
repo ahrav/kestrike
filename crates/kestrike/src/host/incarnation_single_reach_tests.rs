@@ -36,7 +36,7 @@ use crate::failover::single_reach::tests::{
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::host::cause::Cause;
 use crate::host::duties::Periods;
-use crate::host::duties::tests::fill_step;
+use crate::host::duties::tests::fill_bytes_until;
 use crate::host::fencer::{Admitted, Connect, Connected, Release};
 use crate::host::lane::Lane;
 use crate::host::link::tests::run;
@@ -56,7 +56,7 @@ use crate::storage::device::DeviceStatus;
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Fault, Media, SimControl, SimDisk, Stage, media, sim_attached};
 use crate::storage::gate_fixture::{ZeroClock, arena_with, bounds_with, limits};
-use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
+use crate::storage::page_coverage::{FenceRefused, FencingRefusal, Interval};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store_tests::shard;
@@ -64,8 +64,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, MEDIA, committed_label, config_for, facts};
 use crate::storage::warm_sim::{SuffixRecord, invalidation_of, object_key, storage};
 use crate::storage::{
-    BufferArena, CaptureConfig, CaptureEntry, Disk, EngineBudget, MetadataOutcome, OpenReason,
-    Operation, ServingClock, SpdkAttachError,
+    BufferArena, CacheVersion, CaptureConfig, CaptureEntry, Disk, EngineBudget, MetadataOutcome,
+    OpenReason, Operation, ServingClock, SpdkAttachError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,9 +143,13 @@ const LONG_PARK: usize = 12;
 pub(crate) enum Step {
     Gets(u8),
     Fills(u8),
+    Publishes(u8, u8),
     Invalidates(u8),
+    Covers(u8),
     Names,
+    Captures,
     Drops,
+    Cuts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +179,8 @@ impl Drive {
     }
 
     fn capture(self) -> Option<(CaptureConfig, EngineBudget)> {
-        let names = self.steps().contains(&Step::Names);
+        let mut steps = self.steps().into_iter();
+        let names = steps.any(|step| matches!(step, Step::Names | Step::Captures));
         names.then(|| {
             let (config, headroom) = super::capturing().capture.expect("a capture policy");
             let config = CaptureConfig {
@@ -325,6 +330,10 @@ pub(crate) trait Rig<D> {
     /// error. [`Drive::Fails`] asks it, and the default panics.
     fn fail(&self) {
         unimplemented!("a rig under Drive::Fails fails the commands its device holds ready")
+    }
+
+    fn cut(&self) -> bool {
+        unimplemented!("a rig under Step::Cuts cuts the power of its device")
     }
 }
 
@@ -493,7 +502,8 @@ where
     let (first, read_ahead) = (Cell::new(None), Cell::new(0));
     let (mut getting, mut filling, mut at) = (Getting::default(), None, 0);
     let ends = Cell::new(None);
-    let hook = as_hook::<D, _>(|owner, _, now| {
+    let covering = Cell::new(false);
+    let hook = as_hook::<D, _>(|owner, duties, now| {
         let since = first.get().unwrap_or(now);
         first.set(Some(since));
         if late && now < since + 2 * WINDOW_US {
@@ -518,11 +528,43 @@ where
                 ends.set(Some((rig.writes(), shard_now(store))));
                 std::panic::resume_unwind(Box::new("the owner is dropped"))
             }
-            Some(Step::Fills(_) | Step::Invalidates(_)) if !idle => false,
-            Some(Step::Fills(n)) => match fill_step(owner, &volume, &mut filling, n) {
-                Some(filled) => filled.map(|()| true).expect("a FILL publishes"),
-                None => false,
-            },
+            Some(Step::Cuts) => {
+                if rig.cut() {
+                    ends.set(Some((rig.writes(), shard_now(store))));
+                    std::panic::resume_unwind(Box::new("the power is cut"))
+                }
+                false
+            }
+            Some(Step::Fills(_) | Step::Publishes(..) | Step::Invalidates(_) | Step::Covers(_))
+                if !idle && !covering.get() =>
+            {
+                false
+            }
+            Some(step @ (Step::Fills(n) | Step::Publishes(n, _))) => {
+                let bytes = match step {
+                    Step::Publishes(_, fill) => content(n, fill),
+                    _ => content(n, n),
+                };
+                match fill_bytes_until(owner, &volume, &mut filling, (n, &bytes), u64::MAX) {
+                    Some(filled) => filled.map(|()| true).expect("a FILL publishes"),
+                    None => false,
+                }
+            }
+            Some(Step::Covers(n)) => {
+                let interval = Interval::new(CacheVersion(0), CacheVersion(0)).unwrap();
+                if covering.replace(true) {
+                    let entry = (object_key(n), interval);
+                    let acknowledged = duties.acknowledged().contains(&entry);
+                    covering.set(!acknowledged);
+                    acknowledged
+                } else {
+                    let mut work = crate::storage::WorkBudget::new(1 << 20);
+                    let held = owner.invalidate_interval(&object_key(n), interval, 4, &mut work);
+                    let removal = held.expect("an open owner holds the INVALIDATE").unwrap();
+                    assert!(removal.removed.is_some(), "premise: the key was present");
+                    false
+                }
+            }
             Some(Step::Invalidates(n)) => {
                 let mut work = crate::storage::WorkBudget::new(1 << 20);
                 let ended = owner.invalidate(&object_key(n), 4, &mut work);
@@ -531,6 +573,12 @@ where
                 true
             }
             Some(Step::Names) => shard_now(store).checkpoint.is_some(),
+            Some(Step::Captures) => {
+                let record = shard_now(store);
+                let session = owner.tenure().get();
+                let named = (record.checkpoint).is_some_and(|named| named.session == session);
+                named && (volume.with_suffix(|log| log.empty_from(record.cut))).unwrap_or(false)
+            }
             Some(Step::Gets(n)) => {
                 let mut peer = peer.borrow_mut();
                 match getting.asked {

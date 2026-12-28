@@ -242,6 +242,9 @@ pub(super) struct Script {
     pub(super) medium: bool,
     /// The modeled medium's written sectors, by LBA, each one sector long; a sector it lacks reads as zeros.
     pub(super) media: BTreeMap<u64, Vec<u8>>,
+    /// The sectors that writes replaced in `media`, oldest first: the write's position in `submits`, the LBA, and the
+    /// bytes `media` held there before the write. `None` marks an LBA that was absent from `media`.
+    replaced: Vec<(usize, u64, Option<Vec<u8>>)>,
     /// The sector size of the namespace facts the last attach read.
     attached_sector: Option<usize>,
     /// The extended host identifier and transport address of the last connect.
@@ -594,6 +597,25 @@ fn submit(
         run_io(index, Some(raw));
     }
     answered(rc, Answer::Rc(rc))
+}
+
+pub(super) fn cut_power(lands: impl Fn(u64) -> bool) -> Vec<(u64, u32)> {
+    SCRIPT.with_borrow_mut(|script| {
+        let waiting = script.queued.clone();
+        for (submission, lba, held) in std::mem::take(&mut script.replaced).into_iter().rev() {
+            if !waiting.contains(&submission) || lands(lba) {
+                continue;
+            }
+            match held {
+                Some(bytes) => script.media.insert(lba, bytes),
+                None => script.media.remove(&lba),
+            };
+        }
+        (waiting.iter().map(|&at| &script.submits[at]))
+            .filter(|sent| sent.write)
+            .map(|sent| (sent.lba, sent.count))
+            .collect()
+    })
 }
 
 /// The raw NVMe status word with generic status type, aborted by request, and do-not-retry set.
@@ -978,7 +1000,10 @@ unsafe impl Native for Scripted {
                             sector,
                         )
                     };
-                    script.media.insert(lba + at, bytes);
+                    let replaced = script.media.insert(lba + at, bytes);
+                    script
+                        .replaced
+                        .push((script.submits.len(), lba + at, replaced));
                 }
             }
         });

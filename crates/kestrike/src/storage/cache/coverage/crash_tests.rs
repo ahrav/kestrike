@@ -416,8 +416,14 @@ fn fence_successor_crashing_mid_fence_keeps_every_acknowledged_entry() {
     );
     let mut client = process(&store, &successor_log);
     let resumed = fenced(&mut client, &next());
-    for acknowledged in [first, late] {
-        assert!(covers(&resumed, acknowledged));
+    for (acknowledged, at) in [
+        (first, "ahead of the crash"),
+        (late, "on the page the crashed successor had not fenced"),
+    ] {
+        assert!(
+            covers(&resumed, acknowledged),
+            "the next tenure lost an entry acknowledged {at}"
+        );
     }
     assert_eq!(
         first_tenure.cover_page(&mut first_client, &[entry(0, 30, 30)]),

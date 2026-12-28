@@ -32,6 +32,8 @@ use super::super::geometry::extent_count;
 use super::super::os::Platform;
 use super::super::prefetch::{LINE, hint_read};
 use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
+#[cfg(test)]
+use super::super::record::{ExpectedHeader, RecordIdentity, claim_header};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::read::{
     ChunkTables, Place, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage, VerifiedReadInfo,
@@ -968,6 +970,33 @@ enum Verdict {
     Mismatch { index: u32 },
 }
 
+/// A planted defect of the identity check: an extent index and an assignment from a stored record's identity to the
+/// expected one. [`verify`] runs the assignment ahead of `check_header` where the extent's index is at least the
+/// planted one and `claim_header` succeeds.
+#[cfg(test)]
+pub(crate) type Unread = (u32, fn(&mut RecordIdentity, &RecordIdentity));
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static UNREAD: std::cell::Cell<Option<Unread>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn unread(
+    mut expected: ExpectedHeader,
+    config: &ValidRecordConfig,
+    crc: Crc32c,
+    bytes: &[u8],
+) -> ExpectedHeader {
+    if let Some((from, assign)) = UNREAD.get()
+        && expected.position.index >= from
+        && let Ok(claimed) = claim_header(crc, config, bytes)
+    {
+        assign(&mut expected.identity, &claimed.identity);
+    }
+    expected
+}
+
 /// Verifies the arrived bytes of one operation, folding at most `budget` bytes into its running header and chunk checksums: the header first, then each chunk in order, handing off the buffer's chunks once all of them verified or the first failing one ended the operation; an extent that hands off its last chunk with an extent following advances the read to it.
 ///
 /// The current extent's header fields name its layout, checked against the extent's index and units, any lengths an earlier extent verified, the extent's end, the read's extent count and `config` before its crc is folded over the span they derive; the layout is fixed only once that crc and the identity verified.
@@ -1047,7 +1076,11 @@ fn verify<'a>(
                 let Some(computed) = fold(span, true) else {
                     break 'verdict Verdict::Suspended;
                 };
-                let header = match check_header(crc, bytes, &claimed, expected, computed) {
+                #[cfg(test)]
+                let checked = &unread(*expected, config, crc, bytes);
+                #[cfg(not(test))]
+                let checked = &*expected;
+                let header = match check_header(crc, bytes, &claimed, checked, computed) {
                     Ok(header) => header,
                     Err(mismatch) => break 'verdict Verdict::Header(mismatch),
                 };

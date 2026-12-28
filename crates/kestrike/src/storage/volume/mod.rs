@@ -249,6 +249,8 @@ mod suffix_rewrite_tests;
 mod terminal_burst_tests;
 mod tick;
 #[cfg(test)]
+pub(crate) use tick::{UNREAD, Unread};
+#[cfg(test)]
 mod tick_room_tests;
 #[cfg(test)]
 mod tick_tests;

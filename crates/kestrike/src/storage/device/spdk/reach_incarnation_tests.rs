@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 
 use super::super::attach_tests::{recorded_owner_attach, stamp_pci};
 use super::super::connect::{admit_fresh, connect_single_fresh, connect_single_restart};
+use super::super::disk_tests::cut_power;
 use super::*;
 use crate::bind::authority_tests::{Placement, hold_files, owner_records};
 use crate::bind::identity_reach;
@@ -23,7 +24,16 @@ use crate::storage::store::sim::Shared;
 use crate::storage::volume_fixture::{BUFFER, pools_maintained};
 use crate::storage::warm_sim::layout;
 
-struct Native<'a>(RefCell<Option<ArenaRegistration<'a>>>);
+#[path = "reach_history_tests.rs"]
+mod history;
+
+type Cut = Cell<Option<Vec<(u64, u32)>>>;
+
+struct Native<'a> {
+    registration: RefCell<Option<ArenaRegistration<'a>>>,
+    lands: fn(u64) -> bool,
+    cut: &'a Cut,
+}
 
 impl<'l> Rig<SpdkDisk<'l, Scripted>> for Native<'_> {
     fn tick(&self) {
@@ -35,9 +45,22 @@ impl<'l> Rig<SpdkDisk<'l, Scripted>> for Native<'_> {
     }
 
     fn stop(&self, disk: SpdkDisk<'l, Scripted>) -> bool {
-        let registration = self.0.borrow_mut().take();
+        let registration = self.registration.borrow_mut().take();
         finish(disk, registration.expect("one stop"));
         true
+    }
+
+    fn cut(&self) -> bool {
+        let waits = SCRIPT.with_borrow_mut(|script| {
+            script.finished = std::iter::repeat_n(0, 64).collect();
+            let mut queued = script.queued.iter();
+            queued.any(|&at| script.submits[at].write)
+        });
+        if waits {
+            self.cut.set(Some(cut_power(self.lands)));
+            SCRIPT.with_borrow_mut(|script| script.finished.clear());
+        }
+        waits
     }
 }
 
@@ -58,6 +81,8 @@ struct Device {
     reach: Reach,
     bdf: String,
     store: Shared,
+    lands: Cell<fn(u64) -> bool>,
+    cut: Cut,
 }
 
 impl Device {
@@ -81,6 +106,8 @@ impl Device {
             reach,
             bdf: bdf.to_owned(),
             store,
+            lands: Cell::new(|_| false),
+            cut: Cut::default(),
         }
     }
 
@@ -91,7 +118,11 @@ impl Device {
         let heap = crate::storage::test_platform::TestPlatform::heap(4096);
         let arena = pools_maintained(heap, (16, BUFFER), (9, BUFFER), (1, 16384), 2);
         let registration = registration_tests::registered(&env, &arena);
-        let native = Native(RefCell::new(Some(registration)));
+        let native = Native {
+            registration: RefCell::new(Some(registration)),
+            lands: self.lands.get(),
+            cut: &self.cut,
+        };
         let count = Cell::new(Connects::default());
         let counted = |add: fn(&mut Connects)| {
             let mut connects = count.get();
@@ -100,7 +131,7 @@ impl Device {
         };
         let connect = Admitted(|kept: Kept| {
             ready_reads(64);
-            let mut registration = native.0.borrow_mut();
+            let mut registration = native.registration.borrow_mut();
             let registration = registration.as_mut().expect("ahead of the stop");
             match kept {
                 Kept::Admission(admitted) => {
