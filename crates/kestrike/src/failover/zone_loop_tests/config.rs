@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
 
 use crate::failover::sim::layout;
+use crate::failover::single_reach::WINDOW_MAX_US;
 use crate::failover::standbys::{MAX_SLOTS, Zone};
 use crate::failover::zone_loop::config::*;
 use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
@@ -881,4 +882,25 @@ fn the_unserved_bound_follows_the_silent_window_and_the_settle_time_and_saturate
     let s = 1_000_000;
     assert_eq!(of(20 * s, 150 * s), (120 + 63 + 450 + 120) * s);
     assert_eq!(of(10 * s, u64::MAX / 3), u64::MAX);
+}
+
+/// WINDOW-BELOW-SETTLE over the defaults. A serving window at the single-reach ceiling, on a clock 226,000 parts
+/// per million slow, ends inside the default settle time and the default stopped dwell, each on a clock as fast.
+/// The least settle time `validate` admits passes the same comparison, so each settle time a zone runs with
+/// covers a window at that ceiling. A default lowered to an owner's window fails here, and so does a ceiling
+/// raised to the settle floor.
+#[test]
+fn the_default_settle_time_and_stopped_dwell_outlast_a_window_at_the_ceiling_on_drifting_clocks() {
+    let config = config_of(8);
+    let (fastest, slowest) = (1_000_000 - 226_000, 1_000_000 + 226_000);
+    for (name, time_us) in [
+        ("the default `detach_settle_us`", config.detach_settle_us),
+        ("the default `stopped_dwell_us`", config.stopped_dwell_us),
+        ("`DETACH_SETTLE_FLOOR_US`", DETACH_SETTLE_FLOOR_US),
+    ] {
+        assert!(
+            time_us * fastest > WINDOW_MAX_US * slowest,
+            "{name}, {time_us} us on the fastest clock, outlasts a window of {WINDOW_MAX_US} us on the slowest"
+        );
+    }
 }
