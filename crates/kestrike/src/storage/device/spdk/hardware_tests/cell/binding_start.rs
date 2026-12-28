@@ -2228,6 +2228,7 @@ pub(crate) fn granted(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn granted_of(
     kind: &str,
     rates: Option<(u64, u64)>,

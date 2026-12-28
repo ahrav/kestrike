@@ -945,7 +945,7 @@ fn measured(var: Var<'_>) -> i32 {
         shape_selected: clocks.selected(),
         compared: clocks.compared(),
         notes: clocks.notes(),
-        serving: binding::serving_member(),
+        serving: rated.and_then(|_| binding::serving_member()),
         pool_bytes,
         concurrency: Some(concurrency),
         ..Attached::scripted()

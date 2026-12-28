@@ -3073,14 +3073,10 @@ pub(crate) fn checked_over(
         Arena::Stand => super::device::limits().map_err(|limits| limits.code)?,
     };
     let rated = granted(&workload.kind, inputs.volume_rates, limits)?;
-    let selected = match arena {
-        Arena::Cell => Record::selected(&workload.kind, rated.as_ref())?,
+    plan.shape.record = match arena {
+        Arena::Cell => shaped(inputs.shape.as_deref(), &workload.kind, rated.as_ref())?,
         #[cfg(test)]
-        Arena::Stand => None,
-    };
-    plan.shape.record = match inputs.shape.as_deref() {
-        Some(path) => Some(recorded(path)?),
-        None => selected,
+        Arena::Stand => inputs.shape.as_deref().map(recorded).transpose()?,
     };
     if journal == Word::Plan {
         let record = plan.shape.record.take();
