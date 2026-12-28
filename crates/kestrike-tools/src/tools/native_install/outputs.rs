@@ -81,12 +81,10 @@ fn digit(byte: &u8) -> bool {
 /// The lines of a record: the bytes between its line feeds, each without the carriage return
 /// that ends it ahead of its line feed, and the bytes behind the last line feed as they stand.
 fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let mut pieces: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
+    let mut pieces = bytes.split(|byte| *byte == b'\n');
     // The last piece ends at EOF, so a carriage return at its end stands ahead of no line feed.
-    let last = pieces.pop();
-    let ended = pieces
-        .into_iter()
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+    let last = pieces.next_back();
+    let ended = pieces.map(|line| line.strip_suffix(b"\r").unwrap_or(line));
     ended.chain(last)
 }
 
