@@ -274,6 +274,8 @@ const OPTIONS: [Opt; 5] = [
 /// a log that holds no event of kind `end` of the receipt's episode, profile and role, on a line
 /// that a line feed ends, behind the exit event its last case records, one that does not hold
 /// the recorded exit events in the receipt's order with no such `end` event between two of them,
+/// one that holds such an `end` event, or another start event of a case, between the start event
+/// that case records, where the log holds it, and the exit event the case records,
 /// one that holds a start event of the role between the last exit event and that `end` event,
 /// or one whose first such `end` event holds another `status` than the integer 0, the role's
 /// code when the lane appends the event. Another run of the role that appends to that log at the

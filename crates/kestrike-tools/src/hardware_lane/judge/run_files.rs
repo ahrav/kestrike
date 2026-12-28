@@ -62,7 +62,13 @@
 //! `end` event is not credited by the event of a later run of the role under the same episode.
 //! The exit events the receipt records must stand in the log in the receipt's order, with no
 //! `end` event of the role between two of them: one run's `end` event does not credit a receipt
-//! that names exit events of two runs of the role. An `end` event counts only on a line that a
+//! that names exit events of two runs of the role. Where the log holds the start event a case
+//! records, no `end` event of the role and no other start event of the case may stand between
+//! that event and the exit event the case records: a receipt that keeps its own start event and
+//! names the exit event of a later run of the role is not credited by that run's `end` event. A
+//! start event that equals the recorded one is no other, and a case whose start event the log
+//! does not hold, as in a log with no start events, has no such bound. An `end` event counts
+//! only on a line that a
 //! line feed ends, so an append that failed within its line leaves none. Each receipt's role is
 //! held to the `end` event in its own log, and a peer's copy of that event is not compared. The
 //! receipt's `credited` and `first_failure` are its writer's word, and this event is the lane's:
@@ -76,7 +82,9 @@
 //! follow an `end` event of 0 too. A log cut ahead of the role's `end` event takes the credit of
 //! a whole run. Where another run of the role under the same episode appends at the same time,
 //! its start event or its `end` event of another status than 0 between a whole run's last exit
-//! event and its `end` event, or its `end` event between two of the whole run's exit events,
+//! event and its `end` event, or its `end` event between two of the whole run's exit events, or
+//! its `end` event or its start event of a case between that case's start event and its exit
+//! event in the whole run,
 //! takes the whole run's credit, and its `end` event of the status 0 behind the last exit event
 //! of a run that ended otherwise, or left no `end` event, credits that run. A receipt that is
 //! given every event of another run as its own is not told from that run's.
@@ -120,9 +128,10 @@
 //!
 //! The other events a receipt copies from the log, the start of a case that is no release, its
 //! readiness, an acknowledgement, a kill and every other observation, are judged from the
-//! receipt's own values by the pass and are not held to the log. Of these the last paragraph
-//! reads one, among two receipts or more whose own files leave no defect: the start event a case
-//! records, which every start event the log holds for the case must equal.
+//! receipt's own values by the pass and are not held to the log. Of these the reads take one, the
+//! start event a case records: where the log holds it, it bounds the case's run, as the paragraph
+//! on the role's end states, and among two receipts or more whose own files leave no defect
+//! every start event the log holds for the case must equal it, by the last paragraph.
 //!
 //! Each transcript is read whole and decoded as the lane's writer decodes it. The `test result:`
 //! lines the two streams print must be the case's recorded `summary`, and each witness the
@@ -329,7 +338,11 @@ struct Events {
 /// 8. Behind every recorded case, the role's own end: the log's events of kind `end` that carry
 ///    the section's `episode`, `profile` and `role`. One must stand behind the first line that
 ///    holds the last recorded case's `end`; the first lines that hold the recorded cases' `end`
-///    events must stand in the receipt's order, with no such `end` event between two of them; no
+///    events must stand in the receipt's order, with no such `end` event between two of them;
+///    for each recorded case whose `start` equals one of the log's start events of the case, no
+///    such `end` event, and no start event of the case that does not equal that `start`, may
+///    stand between the first line that holds it and the first line that holds the case's
+///    `end`, and the defect names the case; no
 ///    event of kind `start` of that episode, profile and role may stand between the last of
 ///    those lines and the first such `end` event behind it; and the `status` of that event, the
 ///    role's code when the lane appends the event, must be the integer 0. Python's `==` does not
@@ -631,6 +644,16 @@ struct Held<'a> {
     events: Result<Events, Text>,
 }
 
+/// Where the log holds the two events a recorded case names: the case's `id`; the place of the
+/// first of the log's start events of the case that equals the case's `start`, with that
+/// `start`, and none where the log holds no such event; and the place of the first of its exit
+/// events that equals the case's `end`.
+struct Placed<'a> {
+    case: &'a Value,
+    start: Option<(usize, &'a Value)>,
+    exit: usize,
+}
+
 /// The role `section` names among `roles`, the `roles` of the manifest's profile, where they hold
 /// it as an object, and none otherwise.
 fn declared_role<'a>(roles: Option<&'a Object>, section: Option<&Object>) -> Option<&'a Object> {
@@ -667,13 +690,13 @@ fn identity(run: &Path) -> Result<(u64, u64), String> {
 /// claims `claims` of the judgment's earlier cases, as items 1 to 7 of [`defect`] order them. A
 /// case whose two
 /// transcripts open claims them, and one whose recorded exit event stands in the log adds the
-/// place of the first line that holds it to `at`; a case with a defect ahead of that match adds
+/// places of its two events to `at`; a case with a defect ahead of that match adds
 /// nothing.
-fn case_defect(
+fn case_defect<'a>(
     held: &Held,
-    case: &Value,
+    case: &'a Value,
     claims: &mut Claims,
-    at: &mut Vec<usize>,
+    at: &mut Vec<Placed<'a>>,
 ) -> Option<Text> {
     let run = held.run;
     let entry = shape::object(case).ok();
@@ -776,7 +799,16 @@ fn case_defect(
             log
         ));
     };
-    at.push(*ended);
+    let start = keyed(entry, "start");
+    let starts = events.starts.iter();
+    let mut starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
+    let started = starts.find(|(_, event)| equal(event, start));
+    let started = started.map(|(at, _)| *at);
+    at.push(Placed {
+        case: id,
+        start: started.map(|at| (at, start)),
+        exit: *ended,
+    });
     // The log holds `end` in every member, so the word of `end` is the word the lane appended.
     let (recorded, logged) = (unread_word(case), unread_word(end));
     let same = match (recorded, logged) {
@@ -811,12 +843,9 @@ fn case_defect(
             return Some(text!(name, " has a release that cannot be judged: ", fault));
         }
     };
-    let start = keyed(Some(entry), "start");
     let null = matches!(entry.get("mappings_after"), Some(Value::Null));
     let said = if null { ENDED } else { DECLARED };
-    let starts = events.starts.iter();
-    let mut starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
-    let Some((started, _)) = starts.find(|(_, event)| equal(event, start)) else {
+    let Some(started) = started else {
         return Some(text!(
             name,
             " ",
@@ -830,7 +859,7 @@ fn case_defect(
     let observed: Vec<&(usize, Value)> = observed
         .filter(|(_, event)| equal(member(event, "case"), id))
         .collect();
-    let mut behind = *started;
+    let mut behind = started;
     for record in RELEASED_RECORDS {
         let at = placed(&observed, record, digest);
         let Some(at) = at.filter(|at| behind < *at && at < ended) else {
@@ -878,13 +907,13 @@ fn unread_word(holder: &Value) -> Option<&Value> {
     shape::object(holder).ok()?.get(MAPPINGS_UNREAD)
 }
 
-/// The defect of the role's own end among `events`, behind the recorded cases whose exit events
-/// stand at `places`, in the receipt's order, as item 8 of [`defect`] states it, and none where
-/// the lane ended the role with the status 0.
-fn end_defect(events: &Events, places: &[usize]) -> Option<Text> {
+/// The defect of the role's own end among `events`, behind the recorded cases whose events stand
+/// at `places`, in the receipt's order, as item 8 of [`defect`] states it, and none where the
+/// lane ended the role with the status 0.
+fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
     let log = &events.log;
-    let exit = places.last();
-    let end = exit.and_then(|exit| events.ends.iter().find(|(at, _)| exit < at));
+    let exit = places.last().map(|place| place.exit);
+    let end = exit.and_then(|exit| events.ends.iter().find(|(at, _)| exit < *at));
     let Some((exit, (at, end))) = exit.zip(end) else {
         return Some(text!(
             "the observer's log ",
@@ -894,7 +923,7 @@ fn end_defect(events: &Events, places: &[usize]) -> Option<Text> {
     };
     let ended = |from, to| events.ends.iter().any(|(at, _)| from < *at && *at < to);
     let mut pairs = places.windows(2);
-    if pairs.any(|pair| pair[0] >= pair[1] || ended(pair[0], pair[1])) {
+    if pairs.any(|pair| pair[0].exit >= pair[1].exit || ended(pair[0].exit, pair[1].exit)) {
         return Some(text!(
             "the observer's log ",
             log,
@@ -902,8 +931,33 @@ fn end_defect(events: &Events, places: &[usize]) -> Option<Text> {
              of the role"
         ));
     }
+    for place in places {
+        let Some((started, start)) = place.start else {
+            continue;
+        };
+        let again = |(at, event): &(usize, Value)| {
+            let within = started < *at && *at < place.exit;
+            within && equal(member(event, "case"), place.case) && !equal(event, start)
+        };
+        let between = if ended(started, place.exit) {
+            "an end event of the role"
+        } else if events.starts.iter().any(again) {
+            "another start event of the case"
+        } else {
+            continue;
+        };
+        return Some(text!(
+            str_of(place.case),
+            " records a start event and an exit event that are not of one run of the role: the \
+             observer's log ",
+            log,
+            " holds ",
+            between,
+            " between the two"
+        ));
+    }
     let mut starts = events.starts.iter();
-    if starts.any(|(started, _)| exit < started && started < at) {
+    if starts.any(|(started, _)| exit < *started && started < at) {
         return Some(text!(
             "the observer's log ",
             log,
