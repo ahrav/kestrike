@@ -972,11 +972,7 @@ fn an_instance_absent_from_consecutive_complete_listings_is_lost_when_silent() {
     zone.list(Ok(&[]), now + 2 * S);
     assert_eq!(zone.verdict(now + 2 * S), HostEvidence::Unknown);
     zone.list(Ok(&[]), now + 3 * S);
-    assert_eq!(
-        zone.verdict(now + 3 * S),
-        HostEvidence::Lost,
-        "two whole listings in a row with no row of a silent host's instance"
-    );
+    assert_eq!(zone.verdict(now + 3 * S), HostEvidence::Lost);
 }
 
 #[test]
