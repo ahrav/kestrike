@@ -3647,12 +3647,15 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
 /// The same-host restart reaches the fencing boundary through the host fencer and `connect_restart` on the bound
 /// volume, after `a_production_attach_reaches_live_and_serving_on_the_volume` on the same binding, and its driver or
 /// outstanding table ends through the shared proven stop. Under its owner lock ([`locked`]) the case takes the
-/// local record through the owner lock's restart admission of it against the host's mappings
-/// ([`fence_premise::recorded_pair`]), enrolls the record that admission gave ([`enrolled`]), and starts its
+/// local record through the owner lock's restart admission of it against the host's mappings and through the
+/// state directory's signed assignment, which must own it
+/// ([`fence_premise::recorded_pair`]), enrolls the record that check gave ([`enrolled`]), and starts its
 /// environment only behind both ([`fence_premise::start_behind`], then [`started`]), so each refusal ends the
 /// case with the mapped function untouched: a local record or a mappings file that does not read, a record that
 /// the admission does not pair with the host's mappings, as one that names another instance or another volume
-/// than the mappings file names, and an admitted record that the fixture refuses to enroll.
+/// than the mappings file names, a state directory whose signed assignment does not read or verify, a record
+/// that the assignment does not own, as one of another attachment or of another key incarnation, and an
+/// admitted record that the fixture refuses to enroll.
 #[test]
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {

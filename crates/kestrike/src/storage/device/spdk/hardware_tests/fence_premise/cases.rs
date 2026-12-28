@@ -17,9 +17,11 @@
 //! Both of those attach under the pair of the local record, which each takes at its start through
 //! [`recorded_pair`] and from nowhere else. Each takes its owner lock, runs that check under the lock and starts
 //! its environment only behind what the check admitted ([`start_behind`]): a record that the owner lock's
-//! restart admission does not pair with the host's present mappings ends the case there, with no environment
+//! restart admission does not pair with the host's present mappings, or that the state directory's signed
+//! assignment does not own, ends the case there, with no environment
 //! started, ahead of its side's record and of any attach. The check hands the case the record it admitted,
-//! and the case attaches under the pair of that. The restart's case enrolls the admitted record
+//! and the case attaches under the pair of that. It does not tell two attachments of one volume to one
+//! instance apart, as [`recorded_pair`] states. The restart's case enrolls the admitted record
 //! in its successor's fixture inside the same check, so a pair that fixture cannot enroll ends the case there
 //! too, ahead of the earlier incarnation's first write.
 
@@ -38,8 +40,10 @@ use super::reserve::Steps;
 use super::session::{Inputs, Side, holding, limits, pair, settle};
 use super::stamp::Form;
 use crate::bind::{Host, OwnerLock};
+use crate::failover::admission::validate_record;
 use crate::failover::evidence::Pair;
-use crate::failover::record::LocalRecord;
+use crate::failover::identity::Key;
+use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, DmaPolicy, Environment, Watchdog};
 use crate::storage::owner_fixture::TestPlatform;
@@ -110,20 +114,41 @@ pub(in super::super) fn start_behind<A, E>(
 
 /// What a case attaches under where it attaches under the recorded pair: the local record that a production
 /// attach wrote, with its pair, taken only from the authority that the owner lock's restart admission gives for
-/// that record. The admission holds the record, under the
-/// same `lock`, against the instance and boot `host`
-/// shows and against the locked mappings file, and neither connects nor runs a restart. The own key's case and
+/// that record, and only where the state directory's signed assignment owns the record. The admission holds
+/// the record, under the same `lock`, against the instance and boot `host`
+/// shows and against the locked mappings file, and neither connects nor runs a restart. Behind it the record
+/// is held to the assignment that verifies under the directory's host key, by the record rule of the attach
+/// admission (`failover::admission::validate_record`): the record names the assignment's instance, volume and
+/// attachment, and its key carries the assignment's incarnation. The production attach case's own attach
+/// admits the record under that rule, so a record that passes is the one that case attaches under. The own
+/// key's case and
 /// the restart's case each call this once, at their start, through [`start_behind`] and so ahead of their
 /// environment, of their side's record and of their bring-up,
 /// and attach under no other pair: the restart's earlier incarnations attach under the pair their side holds.
 /// The standing restart case of `hardware_tests` starts the same way: it calls this once, through
 /// [`start_behind`] and ahead of its environment's start, and restarts under the record this hands it.
 ///
+/// It hands on the record alone: the device entry the admission paired it with is the entry of the locked
+/// mappings file, which the environment's start took from the read of `locked` and each connect reads again,
+/// under the one owner lock, under which the binder refuses a bind and a release.
+///
+/// The check does not tell two attachments of one volume to one instance apart. The record and the assignment
+/// name an instance, a volume, an attachment and a key incarnation, and hold no boot, no time and nothing of
+/// the device; the production attach case writes them only where the directory holds none, with the volume's
+/// ID as the attachment. A directory that a run under an earlier attachment filled so passes under the present
+/// one, with the host identifier that run drew, and the case sets that identifier on the controller. What the
+/// volume holds is read behind the attach: a trial opens behind a Report that shows the recorded pair as the
+/// one holder, and a pair that the Report does not show holding fails the trial with no write and no fence.
+/// The standing restart case has no such step of its own: its restart sequence refuses at its own Reports.
+///
 /// # Errors
 ///
-/// In words, with nothing attached: a local record that does not read; a mappings file that does not read; and
+/// In words, with nothing attached: a local record that does not read; a mappings file that does not read;
 /// a record the admission refuses, since the host shows no instance and boot, the file names another instance
-/// or boot, the record names another instance, or the file holds no device entry of the record's volume.
+/// or boot, the record names another instance, or the file holds no device entry of the record's volume; a
+/// state directory whose host key or signed assignment does not read, or whose assignment does not verify
+/// under that key; and a record the assignment does not own, since it names another instance, volume or
+/// attachment (`Binding`) or its key carries another incarnation (`Key`).
 pub(in super::super) fn recorded_pair(
     lock: &OwnerLock,
     host: &Host,
@@ -131,7 +156,7 @@ pub(in super::super) fn recorded_pair(
     let record = lock.local().map_err(|unread| {
         format!("the local record does not read: {unread:?}; nothing is attached")
     })?;
-    match lock.restart_authority(host, record) {
+    let admitted = match lock.restart_authority(host, record) {
         Ok(Ok(authority)) => Ok(authority.into_record()),
         Ok(Err(refused)) => Err(format!(
             "the host's mappings do not admit the local record: {refused:?}; nothing is attached"
@@ -139,7 +164,25 @@ pub(in super::super) fn recorded_pair(
         Err(unread) => Err(format!(
             "the owner lock's mappings file does not read: {unread:?}; nothing is attached"
         )),
-    }
+    }?;
+    let assignment = lock.verified_assignment().map_err(|unread| {
+        format!(
+            "the state directory's signed assignment does not read or verify: {unread:?}; nothing is attached"
+        )
+    })?;
+    let signed = assignment.fields();
+    let binding = Binding {
+        instance: signed.instance.clone(),
+        volume: signed.volume.clone(),
+        attachment: signed.attachment.clone(),
+    };
+    let key = Key::attachment(signed.incarnation);
+    validate_record(&binding, key, Some(Ok(admitted))).map_err(|refused| {
+        format!(
+            "the state directory's signed assignment does not own the local record: {refused:?}; nothing is \
+             attached"
+        )
+    })
 }
 
 /// A writer's driver under `own`, in a table as deep as the attach grants up to [`DEPTH`] writes beside the
