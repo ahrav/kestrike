@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    Buffer, Disk, Failure, IO_UNIT, LIST_HOLDS, NicHold, PoolExhausted, PoolKind, ReadShare,
-    Refusal, RefusalReason, Rejected, SubmitRefusal, Terminal,
+    Buffer, Disk, Failure, IO_UNIT, LIST_HOLDS, ListRun, NicHold, PoolExhausted, PoolKind,
+    ReadShare, Refusal, RefusalReason, Rejected, SubmitRefusal, Terminal,
 };
 use super::super::extent::ExtentLocator;
 use super::super::fill::{self, FillSerial};
@@ -50,7 +50,7 @@ pub(super) struct Lending<'a> {
 }
 
 struct Pair<'a> {
-    runs: [Vec<NicHold<'a>>; 2],
+    runs: [ListRun<'a>; 2],
     set: Option<WriteSet>,
 }
 
@@ -82,7 +82,7 @@ impl Lending<'_> {
 
     pub(super) fn bytes(write_sets: u32, fills: usize, pieces: usize) -> usize {
         let pairs = Self::pairs(fills, pieces);
-        let run = pieces.saturating_mul(size_of::<NicHold<'_>>());
+        let run = ListRun::heap_bytes(pieces);
         let slots = Self::slots(write_sets, pairs);
         pairs
             .saturating_mul(size_of::<Pair<'_>>().saturating_add(run.saturating_mul(2)))
@@ -91,7 +91,10 @@ impl Lending<'_> {
 
     pub(super) fn new(write_sets: u32, fills: usize, pieces: usize) -> Self {
         let pair = || Pair {
-            runs: [Vec::with_capacity(pieces), Vec::with_capacity(pieces)],
+            runs: [
+                ListRun::with_capacity(pieces),
+                ListRun::with_capacity(pieces),
+            ],
             set: None,
         };
         let pairs: Box<[Pair<'_>]> = (0..Self::pairs(fills, pieces)).map(|_| pair()).collect();
@@ -113,7 +116,7 @@ impl<'a> Lending<'a> {
     fn release(&mut self, pair: usize) {
         let held = &mut self.pairs[pair];
         if let Some(set) = held.set.take() {
-            held.runs.iter_mut().for_each(Vec::clear);
+            held.runs.iter_mut().for_each(ListRun::clear);
             self.of[set.slot as usize] = NO_PAIR;
             self.live -= 1;
         }
@@ -638,11 +641,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(piece);
         };
         let run = &mut self.lending.pairs[pair].runs[run];
-        if run.len() == run.capacity() {
-            return Err(piece);
-        }
-        run.push(piece);
-        Ok(())
+        (self.table.list(run, piece)).map_err(|(piece, _)| piece)
     }
 
     pub(crate) fn unlend(&mut self, set: WriteSet, run: usize, buffer: &mut Buffer<'a>, at: usize) {
@@ -652,7 +651,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let mut at = at;
         let run = &mut self.lending.pairs[pair].runs[run];
         self.report.write_lists_copied += u64::from(!run.is_empty());
-        for hold in run.drain(..) {
+        for hold in run.drain() {
             let bytes = hold.bytes();
             buffer.bytes_mut()[at..at + bytes.len()].copy_from_slice(bytes);
             at += bytes.len();
