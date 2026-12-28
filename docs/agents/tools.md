@@ -3487,14 +3487,15 @@ controls from `verification/obligations.json`.
   of another form, and a record with a name on two lines, with a last line that lacks its line feed or
   with a line of another form are each an execution mismatch that names the file, the program or the
   failed cases. A record with no `failed` line whose target has no summary changes nothing: the judge
-  refuses a listed target without a summary and reads no other. The judge reads two kinds of target from the text's lines as before, since neither has a libtest log
-  tied to a `Running` line: a `doc:` target, whose cases rustdoc runs through executables it names
-  itself under a `Doc-tests` line, and a target whose `[[test]]` table in `crates/<crate>/Cargo.toml`
-  holds `harness = false`. A case of such a target that writes to its descriptors can still break its
-  line. The headers, the summary lines and the markers of a canceled or timed-out run still come from
-  the text, so bytes that a case writes to the program's streams refuse a run whose records are whole
-  where they are no UTF-8, or stand on a line that reads as such a marker or as a summary line of
-  another form. A call without `--outcomes` judges every target on the text.
+  refuses a listed target without a summary and reads no other. The judge reads two kinds of target
+  from the text's lines as before, since neither has a libtest log tied to a `Running` line: a `doc:`
+  target, whose cases rustdoc runs through executables it names itself under a `Doc-tests` line, and a
+  target whose `[[test]]` table in `crates/<crate>/Cargo.toml` holds `harness = false`. A case of such
+  a target that writes to its descriptors can still break its line. The headers, the summary lines and
+  the markers of a canceled or timed-out run still come from the text, so bytes that a case writes to
+  the program's streams refuse a run whose records are whole where they are no UTF-8, or stand on a
+  line that reads as such a marker or as a summary line of another form. A call without `--outcomes`
+  judges every target on the text.
 - `check` holds the inventory, the registry and the catalog to each other and to the crates' sources,
   and the qualified rows to their sample lines. It writes `select-tests: <problem>` on standard error
   for each problem and exits 2, and exits 0 where every rule holds. Behind the problems it writes
