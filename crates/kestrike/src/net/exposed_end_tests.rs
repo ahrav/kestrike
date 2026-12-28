@@ -181,7 +181,7 @@ fn end(cause: Cause, exposure: Exposure) -> Seen {
 }
 
 /// Every cause of the property, with the outcome it gives a request that exposed nothing: a miss for the two
-/// statuses that say the owner holds no live object, pressure for a pressure status, failure for the rest.
+/// statuses with which the owner returns no live object, pressure for a pressure status, failure for the rest.
 const CAUSES: [(Cause, Outcome); 10] = [
     (Cause::Error(Status::Missing), Outcome::Missing),
     (Cause::Error(Status::Expired), Outcome::Missing),

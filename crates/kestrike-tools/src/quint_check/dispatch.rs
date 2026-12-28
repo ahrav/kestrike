@@ -1,7 +1,9 @@
 //! Family lookup follows name order. Case generation follows module order and trusts the caller's source directory.
-//! A read of a model's text through [`read_opened`] or [`read_sized`] that is refused a
-//! reservation of its buffer leaves a note on its thread, which the listing takes through
-//! [`unreserved`].
+//! A reservation that is refused leaves a note on its thread through [`no_room`]: the buffer of a
+//! read of a model's text through [`read_opened`] or [`read_sized`], the buffer of a read of a
+//! replay's model or trace through the trace binder's reader, the JSON parse of a replay's trace
+//! (`check` of `traces.rs`), and the standbys reducer's line table and blanked copy of a model's
+//! text. The listing takes the note through [`unreserved`].
 
 use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
@@ -11,7 +13,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use super::case::property_repr;
-use super::traces::{LIMIT, Traces, verify_fixtures};
+use super::traces::{LIMIT, Traces, unaltered, verify_fixtures};
 use super::{Case, Command, Refusal, Settings, forms, suffix};
 use crate::json::{Object, Value};
 use crate::text::newlines;
@@ -306,6 +308,12 @@ impl Dispatch {
 
     /// Pass the normalized witness text used for generation. TLC step and recipe checks compare
     /// only the argument following the first `--step`.
+    ///
+    /// # Errors
+    ///
+    /// `command` propagates the refusals of `family_checks` and of the family's `argv`, and refuses a `tlc` argv that
+    /// drops the case's step or recipe. `command` refuses a replay that binds committed traces when the replay carries
+    /// a setting, a mutation, a recipe or extra text, or declares a violation, a depth or a lasso.
     pub fn command(
         &self,
         case: &Case,
@@ -314,27 +322,38 @@ impl Dispatch {
         port: Option<u16>,
         model: Option<&str>,
     ) -> Result<Vec<OsString>, Refusal> {
-        let argv = (self.family_checks(case)?.argv)(case, quint, directory, port, model)?;
+        let family = self.family_checks(case)?;
+        if case.fields().command == Command::Replay
+            && matches!(self.binding(family, case), Traces::Bound(_))
+        {
+            unaltered(case)?;
+        }
+        let argv = (family.argv)(case, quint, directory, port, model)?;
         checked_argv(case, argv)
     }
 
     /// A replay's command depends on its case alone, so `replay_test` passes empty tool arguments.
-    pub(super) fn replay_test(&self, case: &Case) -> Option<String> {
+    /// `replay_test` returns the refusal of [`Self::command`] for a replay whose command is refused.
+    pub(super) fn replay_test(&self, case: &Case) -> Result<Option<String>, Refusal> {
         self.operand(case, Command::Replay, "--exact")
     }
 
     pub(super) fn main_module(&self, case: &Case) -> Option<String> {
-        self.operand(case, Command::Tlc, "--main")
+        self.operand(case, Command::Tlc, "--main").ok()?
     }
 
-    fn operand(&self, case: &Case, command: Command, option: &str) -> Option<String> {
+    fn operand(
+        &self,
+        case: &Case,
+        command: Command,
+        option: &str,
+    ) -> Result<Option<String>, Refusal> {
         if case.fields().command != command {
-            return None;
+            return Ok(None);
         }
-        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None);
-        let argv = argv.ok()?;
-        let named = argv.iter().position(|argument| argument == option)?;
-        argv.get(named + 1)?.to_str().map(str::to_owned)
+        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None)?;
+        let named = argv.iter().position(|argument| argument == option);
+        Ok(named.and_then(|named| argv.get(named + 1)?.to_str().map(str::to_owned)))
     }
 
     /// Lists the named family's cases from its own module using caller-supplied normalized text,
@@ -532,19 +551,23 @@ pub(super) fn read_sized(
 }
 
 thread_local! {
-    /// Whether a read of a model's text on this thread was refused a reservation of its buffer
-    /// since the note was last taken. [`no_room`] sets the note on the calling
-    /// thread when a model read buffer reservation fails.
-    /// The listing
-    /// takes it through [`unreserved`] at its start and where it turns a [`Refusal`] into its
-    /// own error, so the note is read on the thread that made the read, inside the same call
-    /// of the listing's `run`. The kind does not travel in the `Refusal`: that is one
-    /// sentence, which each family's own reader words from the read's error.
+    /// Whether a reservation on this thread was refused since the note was last taken.
+    /// [`no_room`] sets the note on the calling thread: for [`read_between`], which reads a
+    /// model's text for [`read_opened`] and [`read_sized`], for the reader of a replay's
+    /// fixtures in `traces.rs`, which reads a replay's models and traces into a buffer of its
+    /// own, for the JSON parse of a trace in `check` of `traces.rs`, and for the standbys
+    /// reducer's line table and blanked copy of a model's text.
+    /// Each of the two readers leaves the note only where it returns that refused
+    /// reservation, behind a close that succeeded. The listing takes it through
+    /// [`unreserved`] where it starts to gather its cases and where it turns a [`Refusal`]
+    /// into its own error, so the note is read on the thread that made the read, inside the
+    /// same listing. The kind does not travel in the `Refusal`: that is one sentence, which
+    /// each family's own reader words from the read's error.
     static UNRESERVED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// `unreserved` takes the thread's note: whether a read of a model's text on this thread was
-/// refused a reservation of its buffer since the last call. The call clears the note.
+/// `unreserved` takes the thread's note: whether a reservation on this thread was refused
+/// since the last call. The call clears the note.
 #[cfg(target_os = "linux")]
 pub(super) fn unreserved() -> bool {
     UNRESERVED.replace(false)
@@ -563,6 +586,7 @@ fn read_between(
 ) -> io::Result<String> {
     let mut bytes = Vec::new();
     let mut chunk = [0; 1 << 16];
+    let mut lacked = false;
     let past = |held: usize, n: usize| {
         let read = held
             .checked_add(n)
@@ -581,7 +605,7 @@ fn read_between(
                 break Err(io::Error::new(io::ErrorKind::FileTooLarge, grown));
             }
             Ok(n) if bytes.try_reserve(n).is_err() => {
-                no_room();
+                lacked = true;
                 break Err(io::ErrorKind::OutOfMemory.into());
             }
             Ok(n) => bytes.extend_from_slice(&chunk[..n]),
@@ -590,6 +614,9 @@ fn read_between(
         }
     };
     close(file)?;
+    if lacked {
+        no_room();
+    }
     read?;
     let undecodable = |_| {
         io::Error::new(

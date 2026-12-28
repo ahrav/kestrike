@@ -692,8 +692,8 @@ fn identified(child: &Child) -> Identity {
 
 /// `named` is [`identified`] for the process id `pid`, with `open` as the call that opens the
 /// process descriptor. If `open` returns descriptor 0, `named` preserves it and returns
-/// [`Identity::Unheld`]: this process holds its standard input there, so a call that returns 0
-/// returned the existing standard input descriptor.
+/// [`Identity::Unheld`]: descriptor 0 can be this process's standard input or a process
+/// descriptor the kernel placed there.
 #[cfg(target_os = "linux")]
 fn named(pid: u32, open: impl FnOnce(u32) -> io::Result<OwnedFd>) -> Identity {
     use std::os::fd::IntoRawFd as _;
