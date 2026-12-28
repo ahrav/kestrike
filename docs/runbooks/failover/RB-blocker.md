@@ -63,7 +63,7 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   request ahead of each of its waits: a fresh acquisition's entry names no
   tenure, and a bring-up's names its own. A report carries that entry only while the agent's last receipt of the
   status is within `STALE_US`, no later status of the volume has replaced it and the entry fits under the cap of 128
-  entries, so a report without the entry does not show that the park ended. The restart's park supplies no owner entry for this volume: its incarnation hands the
+  entries, so a report without the entry does not show that the park ended. The restart's park on that exit supplies no owner entry for this volume: its incarnation hands the
   request to the caller of the driver, and the command that reads a kept handover is `TBD - BLOCKS EXECUTION`. For
   either retirement request, make
   [the target check](RB-retirement.md#step-1-confirm-the-request) without waiting for an entry.
