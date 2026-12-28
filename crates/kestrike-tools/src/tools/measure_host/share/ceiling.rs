@@ -171,13 +171,9 @@ impl Series {
         Ok(ceiling)
     }
 
-    pub(super) fn offered_per_s(&self, drives: usize) -> f64 {
+    pub(super) fn offered_per_s(&self) -> f64 {
         let rate = self.workload.requests_per_second() as f64;
-        rate * object_mean(&self.workload) * drives as f64
-    }
-
-    pub(super) fn drives(&self) -> usize {
-        self.sweeps.len()
+        rate * object_mean(&self.workload) * self.sweeps.len() as f64
     }
 
     fn held_load(&self, ceiling: &Ceiling) -> Result<(), Refusal> {
@@ -187,7 +183,7 @@ impl Series {
             (_, Load::Half) => 0.50,
             (_, Load::Ninety) => 0.90,
         };
-        let offered = self.offered_per_s(self.drives());
+        let offered = self.offered_per_s();
         let asked = share * ceiling.payload_per_s;
         if (offered / asked - 1.0).abs() <= OFFERED_WITHIN {
             return Ok(());

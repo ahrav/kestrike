@@ -124,7 +124,7 @@ impl Series {
         let held = self.raw_rate(record)?;
         let (against, of) = match self.load {
             Load::Saturation => (ceiling.payload_per_s, "ceiling"),
-            Load::Half | Load::Ninety => (self.offered_per_s(self.drives()), "offered load"),
+            Load::Half | Load::Ninety => (self.offered_per_s(), "offered load"),
         };
         let outside = !(RAW_BAND[0]..=RAW_BAND[1]).contains(&(held / against));
         Ok(outside.then(|| {

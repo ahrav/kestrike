@@ -42,12 +42,14 @@ owner ran a shape that the product did not select. counted_s is the least count 
   <metric>.<load>.delivered      hits and acknowledged fills a second of steady, over the raw requests
   <metric>.<load>.p90, .p99, .large-p99, .hit-p99, .fill-p99
                                  from the submit; a fill's begins at the offer of its whole object.
-                                 intended_ratio counts the cache from the intended send.
+                                 intended_ratio counts the cache from the intended send and has no bound:
+                                 met does not cover the time that a request waited behind its schedule.
                                  Over several drives met is read against the quickest drive's raw figure
                                  and missed against the slowest's
 limit names what bounds the saturation: drive where bound is 0.95 or more; in-flight where the workload holds
 fewer requests than the ceiling needed; owner-thread where the busy turns fill nine tenths of the phase and its burst;
-unstated where an owner printed no such line; else unknown. Paced rows repeat it from the same call.
+unstated where an owner printed no such line; else unknown, as it reads with no sign looked at where the call
+holds no judged saturation of the build. A mix never reads owner-thread. Paced rows repeat it from the same call.
 one_queue_bytes_per_s is the best rate of the slowest drive's climb on one queue. On nvme the cache writes a
 large object's second piece ahead of its first and the raw side writes in order, so a p99 of hits can differ
 by that alone.

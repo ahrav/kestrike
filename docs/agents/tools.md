@@ -4713,7 +4713,7 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 | 2 | `measure-composed` | a composed workload file and a seed; `judge` reads the samples file and the composed file of one composed run | the composed tape; `judge` writes that run's `MEASURE` lines |
 | 3 | `measure-symbols` | the built binary `kestrike-measure` | one line with the binary's SHA-256 and `passed`, or one line for each symbol it refuses |
 | 4 | `kestrike-measure` | the cell's `KESTRIKE_CELL_` variables and the workload file; `measure` starts `measure-tape tape` and `measure-judge samples` from the tools binary | the run's samples file `cell-samples`, its `MEASURE` lines and its `RECORD` line |
-| 5 | `measure-host` | the state directories of the owners that ran in step on one host, and the workload file | the `HOST` lines of the host; `--record` writes its record |
+| 5 | `measure-host` | the state directories of the owners that ran in step on one host, and the workload file | the `HOST` lines of the host; `--record` writes its record. `share` reads series files and the records they name, and prints `SHARE` lines beside a record of its own |
 | 6 | `measure-trace` | a checkout, the binary `kestrike-measure` and a bound in seconds | a new evidence directory of one run of `kestrike-measure measure` under trace |
 | 7 | `measure-judge` | a workload file and a samples file; `fio` and `fio-shape` read an fio output and its receipt | the `MEASURE` lines of a judged run; `fio-run` writes the fio output and its receipt |
 | 8 | `measure-raw` | the cell's `KESTRIKE_CELL_` variables; it runs `measure-judge fio-run` and `measure-judge fio`; `sweep`, `point` and `condition` read a drive named by its serial | the record and the `MEASURE` lines of one raw measure of a cell; `sweep`, `point` and `condition` write the record of a raw drive |
@@ -4925,7 +4925,9 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - The raw side runs at the shape of the ceiling's climb for the row's own load, so reads and writes each stand
   against the drive's best.
 - `limit` is a reading of the run and no proof of a cause. `owner-thread` rests on the owners' `BUSY` lines, or
-  `FILL-BUSY` for fills, over the whole phase with its burst, and `unknown` says that none of the three signs held.
+  `FILL-BUSY` for fills, over the whole phase with its burst. `unknown` says that
+  none of the three signs held, or that no sign was read: the call holds no judged saturation of that build. A mix
+  never reads `owner-thread`.
 
 ## The raw drive words
 
