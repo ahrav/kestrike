@@ -50,7 +50,7 @@ use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::index::KeyHasher;
 use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
-use crate::net::link::{Faults, LinkEnd, network};
+use crate::net::link::{Faults, LinkEnd, Net, network};
 use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client, sourced_client_of};
 use crate::net::{
     Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
@@ -1255,6 +1255,8 @@ impl Volume {
 struct Round<'r, 'm> {
     now: u64,
     clients: &'r mut [Client<'m, LinkEnd<'m>>],
+    /// Each client's link, which holds the datagrams of the last round's polls until this round's advance.
+    nets: &'r [Rc<RefCell<Net<'m>>>],
     storage: &'r Storage<TestPlatform>,
     control: &'r SimControl,
     /// The device ticks once every `pace` rounds, and `pace` is nonzero.
@@ -1588,6 +1590,7 @@ struct Acquired<'a, 'r, 'c, D: Disk> {
 thread_local! {
     static KEPT: Cell<Option<u32>> = const { Cell::new(None) };
     static SLOTS: Cell<Option<u32>> = const { Cell::new(None) };
+    static WINDOW: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 fn served<D: Disk, S: Store, L: WatermarkLog>(
@@ -1619,10 +1622,12 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let wire = Wire::holding(128 + kept);
     let receive = wire.reserving(kept);
     let entries = entries();
-    let client_wires: Vec<Wire> = (0..peers).map(|_| Wire::new()).collect();
-    let client_pools: Vec<_> = client_wires.iter().map(Wire::pool).collect();
     let slots = SLOTS.get();
+    let window = WINDOW.get();
     let board = slots.unwrap_or(4);
+    let packets = 32.max(8 + board * window.unwrap_or(4));
+    let client_wires: Vec<Wire> = (0..peers).map(|_| Wire::holding(packets)).collect();
+    let client_pools: Vec<_> = client_wires.iter().map(Wire::pool).collect();
     let releases = |_| Releases::new(board, &mut EngineBudget::new(1 << 20)).unwrap();
     let releases: Vec<Releases> = (0..peers).map(releases).collect();
     let sourcing: Vec<_> = (0..peers).map(|_| arena_with(8, 4)).collect();
@@ -1635,10 +1640,13 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             Ok(())
         };
         let sources = sources.expect("source slots");
-        let (pool, board) = (&client_pools[peer], &releases[peer]);
-        clients.push(match slots {
-            None => sourced_client(peer, pool, board, client_end, sources, nonce),
-            Some(slots) => sourced_client_of(peer, slots, pool, board, client_end, sources, nonce),
+        let (pool, releases) = (&client_pools[peer], &releases[peer]);
+        clients.push(match (slots, window) {
+            (None, None) => sourced_client(peer, pool, releases, client_end, sources, nonce),
+            _ => {
+                let caps = (board, window.unwrap_or(4));
+                sourced_client_of(peer, caps, pool, releases, client_end, sources, nonce)
+            }
         });
         owner_ends.push(owner_end);
         nets.push(net);
@@ -1772,6 +1780,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     script(&mut Round {
                         now,
                         clients: &mut clients,
+                        nets: &nets,
                         storage,
                         control: &control,
                         pace: &pace,
@@ -5992,4 +6001,72 @@ fn four_gets_of_one_client_wait_behind_two_fills_and_read_their_objects() {
         let read = (Fetched::Complete, fills[at % 2].clone());
         assert_eq!(get.as_ref(), Some(&read), "GET {at}");
     }
+}
+
+/// Returns `(elapsed_rounds, dropped_count)` for a 253,888-byte hit. Round 0 starts at the first `get` call. `Some(at)` drops every client datagram sent toward the owner in round `at`; `dropped_count` counts datagrams lost toward the owner.
+fn large_hit(lossy: Option<u64>) -> (u64, u64) {
+    WINDOW.set(Some(16));
+    let config = Config {
+        volume_bytes: 1 << 26,
+        object_bytes: 253_888,
+        ..six_keys()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let (key, object) = (object_key(1), vec![0x5A_u8; 253_888]);
+    let (mut upload, mut outcome, mut idle) = (None, None, 0_u32);
+    let (mut fetch, mut fetched) = (None, None);
+    let (mut sent_at, mut rounds, mut lost) = (None, 0_u64, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if outcome.is_none() {
+            let client = &mut round.clients[0];
+            (outcome, _) = put(client, &mut upload, (key, 0), &object, round.now);
+            return;
+        }
+        idle += 1;
+        if idle <= 3_000 || fetched.is_some() {
+            return;
+        }
+        let at = (round.now - *sent_at.get_or_insert(round.now)) / ROUND_US;
+        let faults = Faults {
+            loss: if lossy == Some(at) { 100 } else { 0 },
+            ..Faults::default()
+        };
+        round.nets[0].borrow_mut().set_faults(1, faults);
+        fetched = get(&mut round.clients[0], &mut fetch, key, round.now);
+        if fetched.is_some() {
+            (rounds, lost) = (at, round.nets[0].borrow().report(1).lost);
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, false), script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(outcome, Some(UploadOutcome::Published));
+    assert_eq!(fetched, Some((Fetched::Complete, object)));
+    (rounds, lost)
+}
+
+#[test]
+fn a_large_hit_that_loses_one_receipt_ack_ends_within_a_millisecond_of_a_hit_that_loses_none() {
+    let (clean, lost) = large_hit(None);
+    assert_eq!(lost, 0);
+    // The loss sweep starts in round 1 so the initial GET reaches the owner.
+    let lossy: Vec<(u64, u64)> = (1..clean)
+        .filter_map(|at| {
+            let (rounds, lost) = large_hit(Some(at));
+            (lost > 0).then_some((at, rounds))
+        })
+        .collect();
+    assert!(
+        lossy.len() >= 3,
+        "premise: a hit of two windows loses a datagram in three rounds or more: {lossy:?}"
+    );
+    let late: Vec<_> = (lossy.iter())
+        .filter(|(_, rounds)| *rounds > clean + 10)
+        .collect();
+    assert!(
+        late.is_empty(),
+        "a hit of {clean} rounds: (the round of the lost ACK, the hit's rounds) {lossy:?}"
+    );
 }

@@ -556,7 +556,7 @@ pub(crate) fn sourced_client<'m>(
 
 pub(crate) fn sourced_client_of<'m>(
     peer: usize,
-    slots: u32,
+    (slots, window): (u32, u32),
     pool: &'m PacketPool<'m>,
     releases: &'m Releases,
     end: LinkEnd<'m>,
@@ -565,9 +565,10 @@ pub(crate) fn sourced_client_of<'m>(
 ) -> Client<'m, LinkEnd<'m>> {
     let base = client_config(peer);
     let config = ClientConfig {
-        caps: Caps { slots, ..base.caps },
+        caps: Caps { slots, window },
         fetch: FetchConfig {
-            boxes: slots * base.fetch.window,
+            window,
+            boxes: slots * window,
             ..base.fetch
         },
         ..base
