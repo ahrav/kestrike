@@ -1,7 +1,9 @@
 //! Cache hints: write prefetches for a burst of stores that must be visible
 //! before a release, and read or write prefetches for a line whose miss would
 //! otherwise sit on the critical path, such as a bucket a derivation has
-//! just located or the records a retirement is about to touch.
+//! just located or the records a retirement is about to touch, and
+//! shared-cache read prefetches ahead of a walk over bytes that no cache
+//! holds.
 //!
 //! A run of full-line stores that miss the local cache can switch the core
 //! into a write-streaming path that completes each line at the shared cache
@@ -138,6 +140,38 @@ pub(crate) fn hint_read(address: *const u8) {
         )
     };
 }
+
+/// Hints that a walk over consecutive bytes is about to load the four lines
+/// from `address`, and asks for them at the shared cache, the outermost
+/// level, and no nearer: the lines start their trip from memory early and
+/// the core's prefetcher brings them the rest of the way. The hint is for a
+/// walk over bytes that no cache holds, whose every load would otherwise
+/// wait on memory behind the core's prefetcher alone. On a Neoverse V2 it
+/// pays only where the walk hints every line it goes on to load: a walk
+/// that leaves out one line in five runs as it does with no hint. The same
+/// hints at the core's own levels gain under half as much at their best
+/// distance and slow the walk at others, and where the shared cache already
+/// holds the bytes this hint slows the walk too.
+#[cfg(all(target_arch = "aarch64", not(miri)))]
+#[inline(always)]
+pub(crate) fn hint_walk(address: *const u8) {
+    // SAFETY: as for `hint`.
+    unsafe {
+        core::arch::asm!(
+            "prfm pldl3keep, [{0}]",
+            "prfm pldl3keep, [{0}, #64]",
+            "prfm pldl3keep, [{0}, #128]",
+            "prfm pldl3keep, [{0}, #192]",
+            in(reg) address,
+            options(nostack, preserves_flags, readonly)
+        )
+    };
+}
+
+/// An interpreter has no hint to issue.
+#[cfg(all(target_arch = "aarch64", miri))]
+#[inline(always)]
+pub(crate) fn hint_walk(_address: *const u8) {}
 
 /// Interpreters and other targets have no hint to issue.
 #[cfg(any(miri, not(any(target_arch = "aarch64", target_arch = "x86_64"))))]

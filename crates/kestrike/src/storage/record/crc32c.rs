@@ -6,6 +6,7 @@
 //! The aarch64 mechanism passes inputs shorter than its 240-byte step through one chain of CRC instructions; from one step it folds from a zero register, so the fold starts before the caller's register is known, and carries that register past the input's length with one carry-less multiply to join the two at the end.
 //! Inputs of a whole step or more fold in [`LANES`] 16-byte accumulators with the AES extension's carry-less multiply; each step also leads with [`LEAD`] bytes for the CRC instructions, which run on their own pipe while the vector pipes fold.
 //! The accumulators then fold into one, which folds forward past the last step's lead before two CRC instructions reduce it; the lead's register joins the result, and the bytes after the last step pass through the CRC instructions from that register.
+//! `update_arrived` folds as `update` does, for bytes that a device has just written to memory and that no cache holds: on aarch64 with the AES extension its fold also hints the shared cache for the four lines [`AHEAD`] bytes past each step it loads, up to the end of the bytes the caller names as following, so each line is on its way from memory before the fold reaches it. No other fold hints.
 //! A span of words fixed at compile time, an even count from 4 to 22, folds on aarch64 as 16-byte lanes in one straight-line pass, each lane carried to the last by its distance's constants; for words a caller just wrote in eight-byte stores, the first six instead pass through the CRC instructions on eight-byte loads, which those stores forward to.
 //! Every mechanism computes the same function, so a record written under one verifies under another.
 //! A hardware function is reachable only through the value detection returned, which is what makes its `unsafe` call sound.
@@ -22,6 +23,8 @@ use super::super::layout::IO_UNIT;
 use super::super::prefetch::hint;
 #[cfg(target_arch = "x86_64")]
 use super::super::prefetch::hint_read;
+#[cfg(target_arch = "aarch64")]
+use super::super::prefetch::hint_walk;
 
 /// The reflected Castagnoli polynomial.
 const POLY: u32 = 0x82F6_3B78;
@@ -290,6 +293,19 @@ impl RunningCrc {
 
     pub fn update(&mut self, bytes: &[u8]) {
         self.register = (self.crc.update)(self.register, bytes);
+    }
+
+    /// [`update`](Self::update) for bytes that a device has just written to memory, whose fold is their first read on any core, where the `follows` bytes behind them in memory arrived with them and are folded next. The register is `update`'s.
+    /// On aarch64 with the AES extension, where `bytes` and the bytes that follow span more than [`AHEAD`] bytes, the fold also hints the shared cache for the lines `AHEAD` bytes on, none of them behind the bytes that follow. The hint gains where no cache holds the bytes and costs where one does.
+    pub fn update_arrived(&mut self, bytes: &[u8], follows: usize) {
+        #[cfg(target_arch = "aarch64")]
+        if self.crc.folds_lanes() && bytes.len().saturating_add(follows) > AHEAD {
+            // SAFETY: `folds_lanes` holds only for the mechanism `hardware` builds after runtime detection confirmed `crc` and `aes`, and the field it reads is private, so the CPU implements every instruction `crc_fold_arrived` uses.
+            self.register = unsafe { crc_fold_arrived(self.register, bytes, follows) };
+            return;
+        }
+        let _ = follows;
+        self.update(bytes);
     }
 
     /// A `Some` result guarantees the CPU supports AArch64 CRC instructions, so the caller can chain them on the returned register.
@@ -1404,6 +1420,10 @@ const LANES: usize = 10;
 /// Bytes one folding step consumes.
 #[cfg(target_arch = "aarch64")]
 const STEP: usize = LEAD + 16 * LANES;
+/// Bytes ahead of its loads that a fold of arrived bytes hints at the shared cache, through [`hint_walk`]: as it loads a step, the four lines from the step's first byte plus `AHEAD`.
+/// At 12 KiB a hinted line has left memory for the shared cache before the fold reaches it; a shorter distance leaves the fold waiting on the line, and a longer one hints fewer of a buffer's lines.
+#[cfg(target_arch = "aarch64")]
+const AHEAD: usize = 12 * 1024;
 
 /// Entries of [`WORD_SHIFT`]: 0 through 2048 words, so one table read supplies the word constant for a carry past one 16 KiB segment or for a run shorter than 16,392 bytes.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -1501,6 +1521,24 @@ fn crc_fold(register: u32, bytes: &[u8]) -> u32 {
     crc_fold_into(register, bytes, &mut Discard)
 }
 
+/// [`crc_fold`] for bytes that `follows` more bytes stand behind: the same register.
+/// A step hints the lines [`AHEAD`] bytes past its first byte. Where `AHEAD` bytes or more follow, the whole fold goes through a [`Hinted`] sink; where fewer do, the whole steps that start more than `AHEAD` bytes before the end of the bytes that follow go through it, and the bytes after them fold with no hint. So the fold asks for no line behind the bytes that follow, beyond the four lines of one hint.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "crc,aes")]
+fn crc_fold_arrived(register: u32, bytes: &[u8], follows: usize) -> u32 {
+    let reach = bytes.len().saturating_add(follows).saturating_sub(AHEAD);
+    if reach >= bytes.len() {
+        return crc_fold_into(register, bytes, &mut Hinted);
+    }
+    let (ahead, last) = bytes.split_at(reach / STEP * STEP);
+    let register = if ahead.is_empty() {
+        register
+    } else {
+        crc_fold_into(register, ahead, &mut Hinted)
+    };
+    crc_fold(register, last)
+}
+
 /// `crc_fold_copy` performs [`crc_fold`] on `from`, copying each piece into equal-length `to` as the fold consumes it.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "crc,aes")]
@@ -1551,6 +1589,9 @@ fn carry(register: u32, len: usize) -> u32 {
 /// `Sink` takes the fold's input by its byte offset, whole steps as the words and vectors the fold loaded and everything else as bytes; the fold may hand over pieces out of order, and hands over every byte once.
 #[cfg(target_arch = "aarch64")]
 trait Sink {
+    /// The fold calls this as it loads the bytes at `from`, a step or the bytes after the last step. Only a sink of arrived bytes acts on it.
+    #[inline(always)]
+    fn ahead(&mut self, _from: *const u8) {}
     fn put(&mut self, at: usize, bytes: &[u8]);
     /// One step's bytes from `at`: the lane vectors, then `lead`.
     fn put_step(
@@ -1567,6 +1608,30 @@ struct Discard;
 
 #[cfg(target_arch = "aarch64")]
 impl Sink for Discard {
+    #[inline(always)]
+    fn put(&mut self, _at: usize, _bytes: &[u8]) {}
+
+    #[inline(always)]
+    fn put_step(
+        &mut self,
+        _at: usize,
+        _lanes: [std::arch::aarch64::uint8x16_t; LANES],
+        _lead: [u64; LEAD / 8],
+    ) {
+    }
+}
+
+/// `Hinted` drops every piece, as [`Discard`] does, and hints the shared cache for the four lines [`AHEAD`] bytes past each load, so that a walk over bytes no cache holds finds each line on its way from memory; [`crc_fold_arrived`] uses it.
+#[cfg(target_arch = "aarch64")]
+struct Hinted;
+
+#[cfg(target_arch = "aarch64")]
+impl Sink for Hinted {
+    #[inline(always)]
+    fn ahead(&mut self, from: *const u8) {
+        hint_walk(from.wrapping_add(AHEAD));
+    }
+
     #[inline(always)]
     fn put(&mut self, _at: usize, _bytes: &[u8]) {}
 
@@ -1629,6 +1694,7 @@ fn fold_steps<S: Sink>(bytes: &[u8], sink: &mut S) -> u32 {
     let fold = vcombine_p64(vcreate_p64(fold_low), vcreate_p64(fold_high));
     // Loads one step: its lane vectors and its lead words, whose register from zero it returns beside them; the sink takes both. A closure, so it inlines into the loop with this function's features.
     let load_step = |at: usize, step: &[u8; STEP], sink: &mut S| -> ([uint8x16_t; LANES], u32) {
+        sink.ahead(step.as_ptr());
         let (vectors, lead) = step.split_at(16 * LANES);
         let words = vectors.as_chunks::<16>().0;
         // SAFETY: each word is 16 readable bytes, and `vld1q_u8` has no alignment requirement.
@@ -1688,6 +1754,8 @@ fn fold_steps<S: Sink>(bytes: &[u8], sink: &mut S) -> u32 {
     let halves = vreinterpretq_u64_u8(veorq_u8(low, high));
     let register = __crc32cd(0, vgetq_lane_u64::<0>(halves));
     let register = __crc32cd(register, vgetq_lane_u64::<1>(halves)) ^ seed;
+    // The bytes after the last step span under four lines, so one call covers the lines `AHEAD` of them: a line left out here is one the caller's next fold waits on memory for.
+    sink.ahead(rest.as_ptr());
     sink.put(folded, rest);
     crc_words(register, rest)
 }

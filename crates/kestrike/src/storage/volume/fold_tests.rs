@@ -1,19 +1,31 @@
 //! `poll_storage_folding` passes each payload byte to the caller's fold exactly once, in order, and compares the resulting register for each chunk with its checksum in the header.
 
+use super::super::layout::IO_UNIT;
 use super::super::record::RunningCrc;
-use super::volume_tests::{CHUNK, SESSION, TICK, arena, attach, place, record, storage};
+use super::volume_tests::{BUFFER, CHUNK, SESSION, TICK, arena, attach, place, record, storage};
 use super::{ChunkFold, ReadEvent, ReadOp, ReadStatus, TickConfig};
 
 #[derive(Default)]
 struct Recorded {
     calls: Vec<(ReadOp, u64, bool, usize)>,
+    /// The `follows` of each call, in call order.
+    follows: Vec<usize>,
     bytes: Vec<u8>,
     idle: bool,
 }
 
 impl ChunkFold for Recorded {
-    fn fold(&mut self, op: ReadOp, at: u64, opens: bool, bytes: &[u8], running: &mut RunningCrc) {
+    fn fold(
+        &mut self,
+        op: ReadOp,
+        at: u64,
+        opens: bool,
+        bytes: &[u8],
+        follows: usize,
+        running: &mut RunningCrc,
+    ) {
         self.calls.push((op, at, opens, bytes.len()));
+        self.follows.push(follows);
         self.bytes.extend_from_slice(bytes);
         if !self.idle {
             running.update(bytes);
@@ -96,4 +108,34 @@ fn a_fold_that_leaves_the_register_as_it_found_it_ends_the_read_at_its_first_chu
     let (_, _, _, handed, status) = read_through(&mut fold);
     assert_eq!(status, Some(ReadStatus::ChunkMismatch { index: 0 }));
     assert_eq!(handed, Vec::<u8>::new(), "no byte is handed off");
+}
+
+/// Each of the read's buffers holds `BUFFER` bytes of the record from its first byte on, and the record's first window holds its header ahead of the first chunk.
+/// So a run's bytes and the bytes named as following it end where the run's buffer ends, and in the record's last buffer they end with the payload or in the padding behind it.
+/// A count taken from the run's first byte, one that stops at the run's chunk and a count of zero each miss that end.
+#[test]
+fn a_fold_is_told_how_many_bytes_of_its_buffer_stand_behind_its_run() {
+    let mut fold = Recorded::default();
+    let (_, payload, starts, _, status) = read_through(&mut fold);
+    assert_eq!(status, Some(ReadStatus::Complete));
+    let header = u64::from(CHUNK) - starts[1];
+    let buffer = u64::from(BUFFER);
+    let len = payload.len() as u64;
+    assert_eq!(fold.follows.len(), fold.calls.len());
+    for ((_, at, _, run), follows) in fold.calls.iter().zip(&fold.follows) {
+        let end = at + *run as u64 + *follows as u64;
+        let full = ((at + header) / buffer + 1) * buffer - header;
+        if full <= len {
+            assert_eq!(end, full, "a run at {at} of a buffer the record fills");
+        } else {
+            assert!(
+                (len..len + IO_UNIT as u64).contains(&end),
+                "a run at {at} of the record's last buffer ends at {end}"
+            );
+        }
+    }
+    assert!(
+        len > 2 * buffer,
+        "premise: the record fills two buffers and enters a third"
+    );
 }

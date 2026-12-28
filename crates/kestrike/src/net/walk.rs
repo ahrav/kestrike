@@ -305,7 +305,16 @@ pub(super) struct Lent<'o, S> {
 }
 
 impl<S: Fn(ReadOp) -> Option<Session>> ChunkFold for Lent<'_, S> {
-    fn fold(&mut self, op: ReadOp, at: u64, opens: bool, bytes: &[u8], running: &mut RunningCrc) {
+    /// The walk folds through `update` and through the data hash's own pass, neither of which hints, so it takes no count of the bytes that follow.
+    fn fold(
+        &mut self,
+        op: ReadOp,
+        at: u64,
+        opens: bool,
+        bytes: &[u8],
+        _follows: usize,
+        running: &mut RunningCrc,
+    ) {
         let Self {
             walks,
             ring,

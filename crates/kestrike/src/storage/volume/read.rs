@@ -47,15 +47,32 @@ pub struct ReadOp {
 
 /// Each `fold` call must leave `running` in the same state as [`RunningCrc::update`] on `bytes`. Verification compares the completed chunk checksum with the header value.
 pub(crate) trait ChunkFold {
-    /// `fold` receives payload bytes for `op` in object order. `at` gives the starting payload offset; `opens` marks the first bytes of a chunk.
-    fn fold(&mut self, op: ReadOp, at: u64, opens: bool, bytes: &[u8], running: &mut RunningCrc);
+    /// `fold` receives payload bytes for `op` in object order. `at` gives the starting payload offset; `opens` marks the first bytes of a chunk; `follows` counts the bytes behind `bytes` in the read's buffer, which the device wrote with them.
+    fn fold(
+        &mut self,
+        op: ReadOp,
+        at: u64,
+        opens: bool,
+        bytes: &[u8],
+        follows: usize,
+        running: &mut RunningCrc,
+    );
 }
 
+/// Folds each run as bytes that have just arrived, up to the end of the read's buffer, and does nothing more.
 pub(super) struct Plain;
 
 impl ChunkFold for Plain {
-    fn fold(&mut self, _: ReadOp, _: u64, _: bool, bytes: &[u8], running: &mut RunningCrc) {
-        running.update(bytes);
+    fn fold(
+        &mut self,
+        _: ReadOp,
+        _: u64,
+        _: bool,
+        bytes: &[u8],
+        follows: usize,
+        running: &mut RunningCrc,
+    ) {
+        running.update_arrived(bytes, follows);
     }
 }
 

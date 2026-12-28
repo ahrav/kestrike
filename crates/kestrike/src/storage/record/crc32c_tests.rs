@@ -385,6 +385,13 @@ fn agree_across_pass_lengths_and_splits(name: &str, hardware: Crc32c) {
                 TABLE.checksum(input),
                 "{name} start {start} len {len}"
             );
+            let mut arrived = hardware.start();
+            arrived.update_arrived(input, bytes.len() - start - len);
+            assert_eq!(
+                arrived.finish(),
+                TABLE.checksum(input),
+                "{name} arrived start {start} len {len}"
+            );
         }
     }
     let mut rng = SplitMix64::new(17);
@@ -399,6 +406,14 @@ fn agree_across_pass_lengths_and_splits(name: &str, hardware: Crc32c) {
             running.finish(),
             TABLE.checksum(input),
             "{name} len {len} split {split}"
+        );
+        let mut arrived = hardware.start();
+        arrived.update_arrived(&input[..split], len - split);
+        arrived.update_arrived(&input[split..], 0);
+        assert_eq!(
+            arrived.finish(),
+            TABLE.checksum(input),
+            "{name} arrived len {len} split {split}"
         );
     }
 }

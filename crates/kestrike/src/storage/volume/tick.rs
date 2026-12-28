@@ -1051,7 +1051,16 @@ fn verify<'a>(
         match payload {
             None => feed_header(running, &bytes[..range.end], piece),
             Some(start) if take > 0 => {
-                folds.fold(op, start + *fed as u64, *fed == 0, &bytes[piece], running)
+                // The buffer's bytes behind the piece arrived with it: the rest of its chunk and the chunks after it.
+                let follows = bytes.len() - piece.end;
+                folds.fold(
+                    op,
+                    start + *fed as u64,
+                    *fed == 0,
+                    &bytes[piece],
+                    follows,
+                    running,
+                )
             }
             Some(_) => {}
         }
