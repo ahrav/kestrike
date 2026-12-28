@@ -557,6 +557,9 @@ fn pool_pages(pages: usize) -> usize {
     let mapped = LinuxPlatform.map_hugepages(pages * PAGE, HugepageSize::TwoMiB);
     let base =
         mapped.unwrap_or_else(|code| panic!("premise: the pool gives {pages} pages: {code:?}"));
+    // SAFETY: the range is the mapping this call made, whole, and this function's alone.
+    let writable = unsafe { LinuxPlatform.protect_read_write(base, pages * PAGE) };
+    writable.unwrap_or_else(|code| panic!("premise: the mapping takes writes: {code:?}"));
     for page in 0..pages {
         // SAFETY: the page lies in the mapping this call made, which is writable and this function's alone.
         unsafe { base.as_ptr().add(page * PAGE).write_volatile(1) };
