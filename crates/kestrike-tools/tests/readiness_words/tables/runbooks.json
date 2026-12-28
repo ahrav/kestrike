@@ -2038,7 +2038,7 @@
   {"case": "a_committed_recovery_guide_gives_no_roll_and_no_publication_to_an_owner_with_no_capture_policy",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"cells": "publication-stuck", "cell": 4}, {"after": "`entries.roll_due` true:"}, {"before": "Both false:"}],
-   "in": ["the tenure also stands at a bound, which the deploy guide's `handoff-due` row reads ([RB-route-deploy](RB-route-deploy.md))",
+   "in": ["the tenure also stands at a bound, or a transfer request found a device write of the tenure that ended without a posted success, which the deploy guide's `handoff-due` row reads ([RB-route-deploy](RB-route-deploy.md))",
           "An owner whose duties hold a capture policy and a roll cap publishes in the roll it starts",
           "unless the record names a checkpoint it takes, as above, or a capture start with no free checkpoint slot or a stage refused for placement set the flag (`Duties::rolling` in `host/duties_roll.rs`)",
           "read that row's handoff and standby-capacity diagnosis for what the roll waits for",

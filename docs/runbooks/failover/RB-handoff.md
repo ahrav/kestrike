@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 112 |
+| Revision | 113 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -46,10 +46,14 @@
   The owner serves on and sets `entries.roll_due`, and its own roll then restarts it in place (ROLL-START in
   `host/duties_roll.rs`). The next tenure starts with no such write and takes a transfer. A tenure that cannot roll
   serves on, and no transfer of it succeeds: one with no roll cap, or one whose roll is held, as the `handoff-due`
-  row of [RB-route-deploy](RB-route-deploy.md) lists. A tenure with no capture policy sets no flag here.
+  row of [RB-route-deploy](RB-route-deploy.md) lists. A tenure with no capture policy sets no flag here. While the
+  roll of a tenure is held, that tenure takes no checkpoint as long as its log stands within half the journal's
+  blocks of the cut it published (`Duties::publish_ahead`), so `checkpoint-stale` can
+  fire on it behind 900 s.
 - A same-host restart and a roll wait for no such write. The owner's own drain proves the stop of its device ahead
   of the next start (`teardown` in `host/serve.rs`). A restart behind a killed process has no such drain and rests on
-  the next connect, which disables the controller.
+  the next connect, which disables the controller (STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`). On a
+  shared `io2` volume that is an assumption, measured with one attached host alone.
 - The withdrawal and the transfer write are one turn. The transfer write is an exact-version compare-and-swap that
   names the standby owner at `E + 1`, clears the standby and keeps the generation, the volume and the spare; it
   takes no replacement parameter and records no standby (`flip::transferred`, `Client::transfer`). From

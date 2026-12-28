@@ -1955,9 +1955,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
     }
 
-    /// Whether the tenure stands at a bound that asks for a planned same-host restart: latched by a due handoff, a
-    /// capture start refused with no free checkpoint slot, a stage refused for placement, or, for duties with no
-    /// capture policy, a due publication. The tenure keeps serving hits; the log refuses a mutation only at its own
+    /// Whether the tenure stands at a bound that asks for a planned same-host restart. The tenure keeps serving hits; the log refuses a mutation only at its own
     /// bound. The flag stays set for the rest of the tenure. Duties built through [`Duties::capturing`] and
     /// [`Duties::rolling`] start the roll that ends the tenure; duties of any other build serve at the bound until
     /// the tenure ends another way.
