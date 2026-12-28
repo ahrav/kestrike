@@ -25,6 +25,8 @@ struct StandIn {
     late_us: Cell<u64>,
     signal: Cell<Option<i32>>,
     environs: RefCell<Vec<Environ>>,
+    kind: Cell<&'static str>,
+    words: RefCell<Vec<OsString>>,
 }
 
 fn given(args: &[OsString]) -> HashMap<String, Vec<String>> {
@@ -52,6 +54,8 @@ impl StandIn {
             late_us: Cell::new(0),
             signal: Cell::new(None),
             environs: RefCell::default(),
+            kind: Cell::new("nvme"),
+            words: RefCell::default(),
         }
     }
 
@@ -208,6 +212,7 @@ impl Host for StandIn {
     fn start(&self, owners: &Owners) -> Result<Ran, String> {
         self.log.borrow_mut().push("start".to_owned());
         self.environs.borrow_mut().push(owners.environ.clone());
+        self.words.borrow_mut().extend(owners.args.iter().cloned());
         let turn = self.log.borrow().len() - 2;
         for owner in &owners.owners {
             assert_eq!(owner.device, format!("/dev/{}-{turn}", owner.serial));
@@ -250,8 +255,8 @@ impl Host for StandIn {
     }
 }
 
-fn kind() -> Vec<u8> {
-    let path = "../../verification/measurement/targets/workload-nvme.json";
+fn kind(word: &str) -> Vec<u8> {
+    let path = format!("../../verification/measurement/targets/workload-{word}.json");
     fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).expect("the sealed workload")
 }
 
@@ -268,7 +273,7 @@ fn sweep(serial: &str, load: &str, sizes: &[u8]) -> String {
 }
 
 fn ran(host: &StandIn, dir: &Path, metric: Metric, load: Load, drives: u64) -> Result<(), String> {
-    let bytes = kind();
+    let bytes = kind(host.kind.get());
     let kind = Workload::read(&bytes).expect("a workload");
     fs::write(dir.join("sizes"), &bytes).expect("the sizes");
     let drive = |at: u64| Owner {
@@ -436,5 +441,27 @@ fn an_owner_s_environment_is_the_short_run_of_the_pair_s_seed() {
         ("LIMIT_S", "430"),
     ] {
         assert_eq!(value(2, name).as_deref(), Some(expected), "{name}");
+    }
+}
+
+#[test]
+fn an_owner_of_a_local_kind_runs_the_word_that_attaches_it_and_one_of_ebs_the_other() {
+    for (kind, word, stated) in [
+        ("nvme", "kinds-measure", Some("nvme")),
+        ("hdd", "kinds-measure", Some("hdd")),
+        ("ebs", "measure", None),
+    ] {
+        let scratch = Scratch::new("measure-host-run");
+        let host = StandIn::new();
+        host.kind.set(kind);
+        ran(&host, &scratch.0, Metric::Hit, Load::Half, 1).expect("the run ends");
+        let words = host.words.borrow();
+        assert!(
+            words.len() == 10 && words.iter().all(|own| own == word),
+            "{kind}: {words:?}"
+        );
+        let environs = host.environs.borrow();
+        let own = environ::get(&environs[0], "KESTRIKE_CELL_KIND");
+        assert_eq!(own.and_then(|own| own.to_str()), stated, "{kind}");
     }
 }

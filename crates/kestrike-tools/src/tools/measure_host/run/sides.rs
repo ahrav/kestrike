@@ -4,6 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::super::command::said;
 use super::super::share::{Doc, Metric, members, pattern, words};
 use super::super::start::{Asked as Owners, Ended, Owner, Ran, WORDS};
 use super::super::unit::listed;
@@ -222,9 +223,16 @@ impl Run<'_> {
         }
         let workload = self.dir.join("workload").into_os_string();
         environ::set(&mut environ, "KESTRIKE_CELL_WORKLOAD", workload);
+        let kind = self.asked.kind.kind();
+        let word = if kind == "ebs" {
+            "measure"
+        } else {
+            environ::set(&mut environ, "KESTRIKE_CELL_KIND", kind.into());
+            "kinds-measure"
+        };
         Owners {
             program: self.measure.clone(),
-            args: vec!["measure".into()],
+            args: vec![word.into()],
             environ,
             owners: self.drives.clone(),
             dir: self.dir.join(format!("{name}-owners")),
@@ -257,6 +265,9 @@ impl Run<'_> {
         let release = made.at_us + REST_US;
         let owners = self.owners(name, pair, release);
         let ran = self.host.start(&owners)?;
+        if let Some(why) = &ran.refusal {
+            said(&format!("the owners of {name}: {why}"));
+        }
         self.unsignalled()?;
         let ended = ran.owners.iter().zip(&self.drives);
         let running = |(owner, drive): (&Ended, &Owner)| {
