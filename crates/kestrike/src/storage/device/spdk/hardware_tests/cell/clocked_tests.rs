@@ -608,6 +608,7 @@ fn a_stated_rate_takes_the_answer_of_an_owner_s_start_ahead_of_the_state_directo
     assert!(read.is_ok_and(|read| read.rated.is_some()) || start("ebs").is_some());
     let unset = checked(&[]).unwrap();
     assert_eq!((unset.rated, unset.inputs.volume_rates), (None, None));
+    assert_eq!(unset.plan.shape.rated(), None);
     assert!(!scratch.path().join("state").exists());
 }
 

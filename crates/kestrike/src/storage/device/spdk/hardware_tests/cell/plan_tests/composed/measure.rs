@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
 use super::cell::commands::{Var, crosses, own_euid, within};
-use super::cell::device::{Bound, Spdk};
+use super::cell::device::{Bound, Spdk, limits};
 use super::cell::inputs::{Inputs, Reader};
 use super::cell::measure::{
     Admitted, Claim, Concluded, Device, MARK_PAUSE, SEALED_FIVE, SEALED_WHOLE, Standing, Tenures,
@@ -290,7 +290,17 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         let bytes = regular(path).map_err(|_| VARIABLE)?;
         Record::parse(&bytes)
     };
-    plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
+    // A stated rate is the plan's to take, under the reservation limits the composed measure's owner serves
+    // under. A rated run with no shape record takes the plan's shape for the rates; one that states no rate
+    // keeps the harness's bounds.
+    let limits = limits().map_err(|limits| limits.code)?;
+    let kind = &composed.workload.kind;
+    let rated = binding::granted(kind, inputs.volume_rates, limits)?;
+    plan.shape.record = match (inputs.shape.as_deref(), rated) {
+        (Some(path), rated) => Some(recorded(path)?.rated_as(rated)),
+        (None, Some(rated)) => Record::selected(kind, Some(&rated))?,
+        (None, None) => None,
+    };
     composed.spared(fills, plan.shape.concurrency)?;
     composed.held(&plan)?;
     composed.planned(&plan)?;
@@ -690,7 +700,7 @@ fn measured(var: Var<'_>) -> i32 {
     let mut third: Option<String> = None;
     let mut stated = (None, Vec::new());
     let mut pool_bytes = None;
-    let mut compared = None;
+    let (mut compared, mut selected) = (None, None);
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: unwound(&device, standing, &*binder, limit_us),
@@ -763,7 +773,7 @@ fn measured(var: Var<'_>) -> i32 {
                 let (ran, stopped) = tenures(&of, &mut provenance.io, &mut custody, run, last)?;
                 third = ran.composed;
                 stated = (ran.settings, ran.commands);
-                compared = ran.compared;
+                (compared, selected) = (ran.compared, ran.selected);
                 Ok((ran.cell, stopped))
             });
             concluded(ran, || {
@@ -814,6 +824,7 @@ fn measured(var: Var<'_>) -> i32 {
         end,
         pool_bytes,
         compared,
+        shape_selected: selected,
         concurrency: Some(concurrency),
         ..Attached::scripted()
     };

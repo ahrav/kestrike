@@ -2,10 +2,10 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use super::cell::binding::{Records, attach, compared};
-use super::cell::device::{Spdk, io_shape};
+use super::cell::binding::{Records, attach, bounded, compared, shape_admitted};
+use super::cell::device::{QUEUE_SHORT, Spdk, granted, io_shape, polled, queued};
 use super::cell::owner::{CellRig, Cut, Refused, Shape, variant};
-use super::cell::shape::Planner;
+use super::cell::shape::{Dry, Planner};
 use super::cell::sim::Sim;
 use super::input::Member;
 use super::plan::watermarked;
@@ -57,7 +57,13 @@ impl<'a, 'l> Budgeted<'a> for Spdk<'a, 'l> {
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));
+        let io = polled(io_shape(storage, self.arena, table_depth, reserved), tick);
+        let (io, short) = queued(io, granted(disk.attach_facts()));
+        self.io = Some(io);
+        if short {
+            let _ = self.stop_driver(disk);
+            return Err(Refused::new(QUEUE_SHORT));
+        }
         let clock = ScriptedClock::trusted();
         let mut budget = EngineBudget::new(budget);
         match Volume::attach(
@@ -125,6 +131,8 @@ pub(super) struct Composed<'r, R> {
     made: Option<(bool, &'static Storage<TestPlatform>)>,
     attached: Option<&'static Storage<TestPlatform>>,
     pub(super) compared: Option<(serde_json::Value, serde_json::Value)>,
+    /// Whether every attach so far held the product's shape, as the plain measure's record states it.
+    pub(super) selected: Option<bool>,
 }
 
 impl<'r, R> Composed<'r, R> {
@@ -138,6 +146,7 @@ impl<'r, R> Composed<'r, R> {
             made: None,
             attached: None,
             compared: None,
+            selected: None,
         }
     }
 
@@ -251,10 +260,19 @@ impl<'a, R: Budgeted<'a>> CellRig<'a> for Composed<'_, R> {
         let budget = self.member.attach_budget;
         let mut volume: RigVolume<'static, 'a, Self::Disk> =
             self.rig.attach_under(storage, authority, budget)?;
+        let (rated, arena) = (self.shape.rated(), self.rig.arena());
+        if self.shape.bounded() {
+            // A shape of the host's plan holds the plan's open writes, at the rates the run states.
+            bounded(&mut volume, rated);
+        }
         let same = |(ran, product): &(serde_json::Value, serde_json::Value)| ran == product;
         if self.compared.as_ref().is_none_or(same) {
-            self.compared = compared(&mut volume, self.rig.arena(), None);
+            self.compared = compared(&mut volume, arena, rated);
         }
+        let depth = self.rig.planner().table_depth;
+        let admitted = shape_admitted(storage, arena, &Dry::attached(&mut volume), depth, rated);
+        let earlier = self.selected.unwrap_or(true);
+        self.selected = admitted.map(|admitted| admitted && earlier);
         Ok(volume)
     }
 

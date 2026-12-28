@@ -158,7 +158,8 @@ The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_
 `cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
 `cell/measure_tests.rs`, three in `cell/phases_tests.rs`, two in `cell/rules_tests.rs`, one in
 `cell/returned_tests.rs`, six in `cell/owner_tests.rs`, one in each of `cell/shape_tests.rs` and `cell/merge_tests.rs`, one in each of
-`cell/holds_tests/gone.rs`, `cell/replace_tests/act.rs` and `cell/commands_tests/replaced.rs`, and none in any
+`cell/holds_tests/gone.rs`, `cell/replace_tests/act.rs`, `cell/commands_tests/replaced.rs` and
+`cell/plan_tests/composed/run_tests.rs`, and none in any
 other `.rs` file of this directory beside the two binding files.
 The capped driver (`cell/cap.rs`) names
 `forward_single_reach!` alone for its forwards of the single-reach statement, the drain word, the latched loss

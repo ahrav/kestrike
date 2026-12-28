@@ -160,6 +160,8 @@ pub(crate) struct Record {
     sha256: String,
     values: Values,
     tick: TickConfig,
+    /// The plan's grant for the rates stated of the run's volume, under which each attach of the record's run is bounded and judged; `None` where the run states no rate.
+    rated: Option<Rated>,
 }
 
 fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
@@ -222,6 +224,7 @@ impl Record {
             sha256: sha256_of(bytes),
             values,
             tick: TICK,
+            rated: None,
         })
     }
 
@@ -243,8 +246,18 @@ impl Record {
                 write_buffers,
                 ..record.values
             },
+            rated: rated.copied(),
             ..record
         }))
+    }
+
+    /// The record of a run that states its volume's rates beside it: the run keeps the record's bounds and is judged under `rated`.
+    pub(crate) fn rated_as(self, rated: Option<Rated>) -> Self {
+        Self { rated, ..self }
+    }
+
+    pub(crate) fn rated(&self) -> Option<&Rated> {
+        self.rated.as_ref()
     }
 
     pub(crate) fn values(&self) -> Values {
@@ -271,6 +284,11 @@ impl Shape {
     /// Whether the run holds the open writes of the host's plan, as every shape of [`Record::selected`] does.
     pub(crate) fn bounded(&self) -> bool {
         self.values().write_buffers.is_some()
+    }
+
+    /// The plan's grant for the rates the run states of its volume, which the shape's record holds.
+    pub(crate) fn rated(&self) -> Option<&Rated> {
+        self.record.as_ref().and_then(Record::rated)
     }
 }
 

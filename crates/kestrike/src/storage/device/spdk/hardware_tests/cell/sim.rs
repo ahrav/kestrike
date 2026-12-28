@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use super::cap::Capped;
+use super::device::{QUEUE_SHORT, granted, queued};
 use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, variant};
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::{Planner, TABLE_DEPTH};
@@ -16,8 +17,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{TICK, config_for, facts_for};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
-    BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, TickConfig,
-    Volume,
+    BufferArena, Disk, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage,
+    TickConfig, Volume,
 };
 
 pub(crate) const SERIAL: &str = "vol0simulated";
@@ -37,6 +38,8 @@ pub(crate) struct Sim<'a> {
     pub(crate) depth: u16,
     pub(crate) tick: TickConfig,
     pub(crate) bounded: bool,
+    /// The queue pairs the last attach asked and its driver opened, as the device rig states them under `io`.
+    pub(crate) io: Option<serde_json::Value>,
     /// The queue depth each driver grants where set; else the larger of the fixture's and `depth`.
     pub(crate) grant: Option<u32>,
     pub(crate) cap: Option<u64>,
@@ -95,6 +98,7 @@ impl<'a> Sim<'a> {
             depth: TABLE_DEPTH,
             tick: TICK,
             bounded: false,
+            io: None,
             grant: None,
             cap: None,
             attempts: 1,
@@ -290,6 +294,16 @@ impl<'a> CellRig<'a> for Sim<'a> {
             tick,
             budget,
         } = self.planner();
+        // A simulated driver whose facts state a queue grant is held to it as the device rig's driver is; one
+        // whose facts state none opens no queue pairs and states none.
+        if let Some(granted) = granted(disk.attach_facts()) {
+            let (io, short) = queued(serde_json::json!({}), Some(granted));
+            self.io = Some(io);
+            if short {
+                let stopped = self.stop_driver(disk);
+                return Err(Refused::new(QUEUE_SHORT).behind(stopped));
+            }
+        }
         let attached = Volume::attach(
             storage,
             self.arena,

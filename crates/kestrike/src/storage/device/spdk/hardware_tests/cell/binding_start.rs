@@ -2211,6 +2211,7 @@ pub(crate) fn label(_records: Option<&Records>) -> &'static str {
 }
 
 /// A type with no value: the start commit's crate plans no start, so no start-form run states a rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Rated {}
 
 pub(crate) const RATES: &str = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC";

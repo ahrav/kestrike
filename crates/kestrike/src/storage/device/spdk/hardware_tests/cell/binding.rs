@@ -2176,7 +2176,7 @@ pub(crate) fn members_of(shape: &crate::storage::AttachShape) -> serde_json::Val
 }
 
 /// The grant of the host's plan for the rates stated of a run's volume, beside the reservation limits the run's owner serves under. A rated run derives each of its bounds from the two; a run that states no rate derives them from the plan of no rate.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Rated {
     pub(crate) host: crate::storage::HostGrant,
     pub(crate) limits: ReservationLimits,

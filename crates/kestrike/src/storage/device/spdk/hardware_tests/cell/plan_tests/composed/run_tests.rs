@@ -740,6 +740,97 @@ pub(super) fn fixture_run() -> Ran {
     })
 }
 
+super::cell::binding::head_form! {
+/// The fixture's composed run over a simulated device of the kind `word` whose driver opens `pairs` queue pairs, with `record` as the shape's record where one is given: the run, and what its rig stated of its last attach's queue.
+fn kinded_run(
+    word: &'static str,
+    pairs: u32,
+    record: Option<super::cell::shape::Record>,
+) -> (Ran, Option<Value>) {
+    use super::input_tests::{TAPE, WORKLOAD};
+    use crate::storage::volume_fixture::facts_for;
+    use crate::storage::{AttachFacts, QueueGrant};
+    fn facts_of(word: &str, pairs: u32, capacity: u64, transfer: u32) -> Option<AttachFacts> {
+        let mut facts = facts_for(capacity, transfer);
+        (facts.kind, _) = crate::host::plan::planned_shape(word);
+        let (entries, commands) = (256, 192);
+        facts.identify.grant(QueueGrant { entries, commands, pairs });
+        Some(facts)
+    }
+    let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
+    let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let mut plan = (composed.workload).plan("made-run-1", FULL_BYTES, 3_600_000_000);
+    plan.shape.record = record;
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    rig.facts = Some(match (word, pairs, plan.shape.values().buffer_bytes) {
+        ("ebs", 1, 16_384) => |capacity| facts_of("ebs", 1, capacity, 16_384),
+        ("ebs", 1, 262_144) => |capacity| facts_of("ebs", 1, capacity, 262_144),
+        ("nvme", 2, 16_384) => |capacity| facts_of("nvme", 2, capacity, 16_384),
+        ("nvme", 1, 16_384) => |capacity| facts_of("nvme", 1, capacity, 16_384),
+        other => panic!("no row of the case: {other:?}"),
+    });
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+        fills: Fills::default(),
+        end: End::Refill,
+        pool: None,
+    };
+    let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    });
+    (ran, rig.io.take())
+}
+
+/// A composed run over the simulated device of `ebs` states one queue pair asked and one opened, and one over `nvme` two and two. A driver of `nvme` that opens one pair where its row asks two ends the run as `queue-pairs` ahead of its first attach, with the pairs stated. An attach that stated no pairs and went on would run all five phases on the short grant.
+#[test]
+fn a_composed_run_states_the_queue_pairs_asked_and_opened_and_ends_as_queue_pairs_on_fewer() {
+    let queue = |asked: u32, opened: u32| {
+        serde_json::json!({"queue": {
+            "pairs_requested": asked, "pairs": opened, "entries": 256, "commands": 192,
+        }})
+    };
+    let (ran, io) = kinded_run("ebs", 1, None);
+    assert_eq!((ran.cell.cut.as_ref(), io), (None, Some(queue(1, 1))));
+    let (ran, io) = kinded_run("nvme", 2, None);
+    assert_eq!((ran.cell.cut.as_ref(), io), (None, Some(queue(2, 2))));
+    let (ran, io) = kinded_run("nvme", 1, None);
+    let cut = ran.cell.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!((cut, io), (Some("open refused queue-pairs"), Some(queue(2, 1))));
+}
+
+/// A composed run states `shape_selected` as the plain measure does: false under the harness's bounds, which are none of the product's. At the rates of a volume of 256,000 operations and 4,194,304,000 bytes a second, with the record the product selects for them, it reads true, and its two objects are equal at a table of 192. A product's shape planned without the rates would read 16 beside the run's 192.
+#[test]
+fn a_composed_run_at_stated_rates_reads_shape_selected_true_and_its_two_objects_equal_at_192() {
+    use super::cell::binding::Rated;
+    use super::cell::shape::Record;
+    use crate::storage::{HostGrant, ReservationLimits};
+    let (ran, _) = kinded_run("ebs", 1, None);
+    assert_eq!((ran.cell.cut.as_ref(), ran.selected), (None, Some(false)));
+    let (kind, _) = crate::host::plan::planned_shape("ebs");
+    let host = HostGrant {
+        operations: Some(256_000),
+        bytes: Some(4_194_304_000),
+        ..HostGrant::planned(kind)
+    };
+    let limits = ReservationLimits::new(2, 2, 1_000_000, 1_000_000).unwrap();
+    let rated = Rated { host, limits };
+    let record = Record::selected("ebs", Some(&rated)).unwrap();
+    let (ran, _) = kinded_run("ebs", 1, record);
+    assert_eq!((ran.cell.cut.as_ref(), ran.selected), (None, Some(true)));
+    let (shape_run, shape_product) = ran.compared.expect("the attach's two objects");
+    assert_eq!(shape_run, shape_product);
+    let members = ["table_depth", "read_commands", "read_ops", "submit_burst"];
+    let stated: Vec<_> = members.iter().map(|member| &shape_product[*member]).collect();
+    assert_eq!(stated, [192, 128, 128, 192]);
+}
+}
+
 const FILLED_WORKLOAD: &str = include_str!("fixtures/filled/workload.json");
 const FILLED_BYTES: u64 = 16 << 20;
 

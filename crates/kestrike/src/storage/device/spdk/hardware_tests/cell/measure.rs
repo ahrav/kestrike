@@ -3049,7 +3049,7 @@ pub(crate) fn checked_over(
         Arena::Stand => None,
     };
     plan.shape.record = match inputs.shape.as_deref() {
-        Some(path) => Some(recorded(path)?),
+        Some(path) => Some(recorded(path)?.rated_as(rated)),
         None => selected,
     };
     super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
