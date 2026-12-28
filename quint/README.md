@@ -4512,7 +4512,8 @@ certified end. The hole that counts there is the first block that is not valid:
 where that block is a split record's missing second block, the inserts stop at
 its first block and the hole stands one block past it. At or above that end the
 model reads a first hole as a tail, also where a later block of the suffix is
-valid, which the code takes for damage once it reads that block, and it has no
+valid, which the code takes for damage once it reads that block
+at least 1 LSN past the hole on EBS or NVMe (at least 64 on HDD), and it has no
 block that passes its identity and crc checks and fails its content, the code's
 further clause. It also has no record that stays open at its suffix's end, which
 the code reads as damage too.
@@ -4726,7 +4727,9 @@ A tombstone damaged there no longer excludes its entry, which can return where
 the checkpoint or an applied insert still holds it, on a unit that a later fill
 may have taken. That entry's checked bytes then fail the hit's identity check, so
 the hit serves no byte of the later fill, and `RecoveredIntact` names that one
-exception. The code refuses the first load over such a suffix, whose hole stands
+exception. If replay reads and verifies a block in that suffix at least 1 LSN
+past the hole on EBS or NVMe, or at least 64 on a rotating disk,
+the code refuses the first load over such a suffix, whose hole stands
 ahead of a landed block.
 The model's recovery replays every suffix of the
 chain from the cut. The Rust replay reads a suffix that a later session's

@@ -454,7 +454,7 @@ Three notes on the grid, each from a cited place.
   code's damage rule. `quint/README.md`: the suffix model's recovery takes no step for the
   "first of the code's three damage clauses, a first hole below a suffix's" certified end, and the Rust warm load
   refuses the whole "slot on any damaged suffix history". At or above that end, a first hole ahead of a later
-  block that the code read and that passed its checks is damage in the code and a tail in the model. The model has
+  block that the code read and that passed its checks is damage in the code on that evidence exactly when the LSN gap is at least 1 on EBS or NVMe, or at least 64 on a rotating disk, and a tail in the model. The model has
   no block that passes its identity and crc checks and fails its content, and no record that stays open at its
   suffix's end, which the code also reads as damage absent a prior hole. Below-end agreement compares the first physically invalid block, not a split record's start, against a common certified end; the model can raise that end before the code stores it. The section on losses states what the code does. A hole that
   the replay classes as the tail is no such damage: by itself it refuses no load, as the loss of the
