@@ -1410,8 +1410,13 @@ fn a_line_feed_comes_on_an_empty_status_end_and_one_alone_stands_unread() {
         "five line feeds came in {took:?}"
     );
     thread::sleep(Duration::from_secs(1));
-    assert!(!hold.answered_now(), "an answer with no stop");
-    assert_eq!(hold.read.len(), 7, "the line feeds that stood unread");
+    // One read takes what stands. A second read could take a line feed that the tool writes behind the first.
+    let read = hold.read_within(PROMPT, |bytes| bytes.len() >= 7);
+    assert_eq!(
+        read.as_deref(),
+        Some(&b"\n\n\n\n\n\n\n"[..]),
+        "one line feed stood unread behind the six, and no answer"
+    );
     hold.handed(&case, "pid");
     hold.stop();
     assert_eq!(hold.line_within(PROMPT).as_deref(), Some("143\n"));
