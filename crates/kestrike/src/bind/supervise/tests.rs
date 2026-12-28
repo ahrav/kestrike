@@ -3397,13 +3397,15 @@ fn the_agent_seals_through_a_backoff_with_no_child() {
     );
 }
 
-/// A report that does not replace the report file is said once, where the failure begins: over a keyed
-/// stage with a directory at the report's staging name, which no install removes, every install fails. The
-/// shell says the one line of the first, ahead of its first start, runs both starts and stops as a
-/// supervision whose installs pass does, and says no line for the installs that fail behind it in the two
-/// report periods the script waits. The state directory holds no report file. A shell that said each
-/// failure would say a line a second, and one that dropped its agent or ended at the failure would change
-/// a start or the stop.
+/// A report that does not replace the report file is said once, where the failure begins, and changes no
+/// later turn: over a keyed stage with a directory at the report's staging name, which no install removes,
+/// every install fails. The shell says the one line of the first, ahead of its first start, runs both
+/// starts as a supervision whose installs pass does, and says no line for the installs that fail behind
+/// it in the two report periods the script waits, with no report file in the state directory. The script
+/// then removes the directory, and a report stands in the file: the seals went on being made and installed.
+/// A shell that said each failure would say a line a second, one that ended at the failure would change a
+/// start or the stop, and one that dropped its agent there, or sealed no more behind it, would never write
+/// the file.
 #[test]
 fn a_report_that_is_not_installed_is_said_once_and_changes_no_start() {
     exact_child::run(
@@ -3416,6 +3418,10 @@ fn a_report_that_is_not_installed_is_said_once_and_changes_no_start() {
             let (ended, said) = supervised(&stage, &["b,x=6", "serve"], |stage| {
                 until("the second start", || stage.starts().get(1).cloned());
                 std::thread::sleep(2 * PAST_THE_PERIOD);
+                assert!(sealed(stage).is_none(), "no report file stands");
+                assert!(staging.is_dir(), "the entry at the staging name stands");
+                fs::remove_dir(&staging).unwrap();
+                until("a report behind the removal", || sealed(stage));
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(
@@ -3430,8 +3436,6 @@ fn a_report_that_is_not_installed_is_said_once_and_changes_no_start() {
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
-            assert!(sealed(&stage).is_none(), "no report file stands");
-            assert!(staging.is_dir(), "the entry at the staging name stands");
         },
     );
 }
