@@ -149,7 +149,7 @@ use super::super::frame::Status;
 use super::super::geometry::FRAGMENT_LEN;
 use super::super::link::{Draws, Faults, LinkLimits, TxRelease};
 use super::super::observe::{Failure, FirstFailure, Lenses, Registry, boundary, conserved};
-use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
 use super::super::ownership::Shard;
 use super::super::put_tests::{Drawn, Routing, Stand, fenced_coverage, stands_drawn};
 use super::super::rules::MANIFEST;
@@ -4063,7 +4063,7 @@ fn partitioned(
             let mut storage = match setup.attach {
                 None => {
                     let (shape, chunk_len) = Geometry::Fixture.shape();
-                    crate::storage::owner_fixture::storage_shaped_as(shape, chunk_len)
+                    crate::storage::owner_fixture::storage_with_read_share(shape, chunk_len, 8, 3)
                 }
                 Some(attach) => crate::storage::owner_fixture::storage_of_extents(attach),
             };
@@ -4086,7 +4086,9 @@ fn partitioned(
         },
         policy: POLICY,
     };
-    stands_drawn(drawn, (OWNER, &PRINCIPALS), routing, |stands, drivers| {
+    // Partitions run under `FOUR_SLOTS`, on the fixture's storage and on an attach shape's alike: a session gives a driver's engine four wire slots at its owner, under a share of four requests a peer.
+    let owner = (FOUR_SLOTS, &PRINCIPALS[..]);
+    stands_drawn(drawn, owner, routing, |stands, drivers| {
         let nets = [0, 1].map(|client| -> Vec<_> {
             (stands.iter())
                 .map(|stand| Rc::clone(&stand.nets[client]))

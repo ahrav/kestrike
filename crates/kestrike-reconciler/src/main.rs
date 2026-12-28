@@ -55,14 +55,17 @@ const FORMATS: [Format; 10] = [
 ];
 
 fn main() -> ExitCode {
-    if let Err(error) = kestrike::soak::core_bounded() {
-        cli::report(format_args!("core limit: {error}"));
-        return ExitCode::from(cli::EXIT_OPEN);
-    }
     if let Err(error) = kestrike::soak::limits_as_errors() {
         cli::report(format_args!("signal handlers: {error}"));
         return ExitCode::from(cli::EXIT_OPEN);
     }
+    let bounded = match kestrike::soak::core_bounded() {
+        Ok(bounded) => bounded,
+        Err(error) => {
+            cli::report(format_args!("core limit: {error}"));
+            return ExitCode::from(cli::EXIT_OPEN);
+        }
+    };
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
     if version::asked(&words) || words.first().is_some_and(|word| word == "version") {
         return ExitCode::from(version::answer("kestrike-reconciler", REVISION, &FORMATS));
@@ -78,6 +81,9 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
+    if !bounded && matches!(command, Command::Run { .. }) {
+        cli::report(format_args!("core limit: {}", kestrike::soak::CORE_AT_ZERO));
+    }
     type Load = fn(&Path) -> Result<Service, config::ConfigError>;
     let (config, load, serve): (_, Load, fn(&Service) -> u8) = match command {
         Command::Check {

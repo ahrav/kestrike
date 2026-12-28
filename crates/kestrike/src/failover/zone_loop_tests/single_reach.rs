@@ -1328,6 +1328,32 @@ fn a_lost_hosts_unenrolled_attach_beside_a_single_reach_record_is_left_as_record
     }
 }
 
+#[test]
+fn a_single_reach_shard_s_unenrolled_attach_that_a_listing_shows_keeps_no_sighting() {
+    for reach in [Reach::Shared, Reach::Instance, Reach::Attached] {
+        let mut cell = Cell::with(HOSTS, 1, true, config_of(8).validate().unwrap());
+        cell.run_until(40, |cell| hosts_of(&cell.volume(1)).len() == 2);
+        let second = hosts_of(&cell.volume(1))[1];
+        cell.unenrolled.push(second.get());
+        cell.run_until(40, |cell| !cell.attach_calls().is_empty());
+        cell.tick();
+        let seq = cell.volume(1).live(second).unwrap();
+        let entry = (volume(1), seq);
+        assert!(
+            cell.zone.sighted.contains_key(&entry),
+            "{reach:?}: under shared reach a listing that shows the instance starts the sighting"
+        );
+        with_reach(&cell, reach);
+        cell.tick();
+        assert_eq!(
+            cell.zone.sighted.contains_key(&entry),
+            reach == Reach::Shared,
+            "{reach:?}: the first survey that reads the record keeps a sighting for shared reach alone"
+        );
+        cell.clean();
+    }
+}
+
 type Wanted = fn(&Replaced) -> bool;
 
 /// The first tick of the `Shared` lost-owner fixture whose replace step reports `wanted`.

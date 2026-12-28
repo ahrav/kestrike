@@ -103,7 +103,7 @@ use super::geometry::FRAGMENT_LEN;
 use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::{Bundle, Keys, Owner};
 use super::owner_tests::{
-    OWNER, PRINCIPALS, TestOwner, client, client_config, drive, entries, key, payload,
+    MEASURED_OWNER, PRINCIPALS, TestOwner, client, client_config, drive, entries, key, payload,
     pool as owner_pool, start,
 };
 use super::packet::{PacketPool, PacketPoolError};
@@ -1446,8 +1446,10 @@ impl CallerStage<TestPlatform> for Unwinds {
 /// stopped. So where the host shows the function under none, or the
 /// reading cannot be made, nothing
 /// starts: no environment, and so no probe of the function. The
-/// configuration holds the same rule at the arena's registration, which
-/// also reads the VFIO mode and stands ahead of the port's attach; the
+/// configuration holds the same rule at the start's read of the host's
+/// posture ahead of its arena, which reads the VFIO mode as well, and at
+/// the arena's registration, which reads it again and stands ahead of the
+/// port's attach; the
 /// arena of the warm cycle's process-kill rig registers only under an
 /// IOMMU for the same reason.
 fn under_an_iommu<R>(
@@ -1475,9 +1477,13 @@ fn under_an_iommu<R>(
 /// `vfio-pci`, the kernel lists an IOMMU unit, and the function's own VFIO
 /// group is an IOMMU's. A unit that stands for another device shows
 /// nothing of a function in a no-IOMMU group. The gate reads none of the
-/// registration's other facts, so a start it admits can still be refused
-/// at its registration, behind the probe, as on a host whose VFIO runs in
-/// no-IOMMU mode beside this function's IOMMU group.
+/// registration's other facts, so a start it admits can still be refused.
+/// Ahead of its arena, and so ahead of the probe, the start holds the
+/// host's posture to the registration's rule and refuses there a host
+/// whose VFIO runs in no-IOMMU mode beside this function's IOMMU group.
+/// At its registration, behind the probe, it is refused where the
+/// environment's I/O addresses are physical, or where the posture changed
+/// behind the start's own read.
 ///
 /// # Panics
 ///
@@ -2059,7 +2065,7 @@ fn serve_bodies<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, seconds: u64) ->
     let cache_registration = cache.register().unwrap();
     let allowances = burst.port().allowances();
     let mut owner = Owner::start(
-        OWNER,
+        MEASURED_OWNER,
         Bundle {
             cache,
             registration: cache_registration,

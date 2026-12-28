@@ -517,7 +517,7 @@ fn roots_vary_the_topology_inside_its_ranges() {
 /// passing terminal.
 #[test]
 fn a_cluster_bundle_replays_to_its_digest() {
-    let manifest = manifest("cluster-broad", 5);
+    let manifest = manifest("cluster-broad", 4);
     replays_to_its_digest(admit(&manifest).unwrap());
 }
 
@@ -2060,7 +2060,7 @@ fn a_detected_leak_names_its_unsuccessful_check_in_its_bundle() {
             .count();
         assert_eq!(observed, 1, "{profile}");
     }
-    let passing_bytes = traced(admit(&manifest("cluster-broad", 5)).unwrap(), Vec::new()).sink;
+    let passing_bytes = traced(admit(&manifest("cluster-broad", 4)).unwrap(), Vec::new()).sink;
     assert_eq!(
         unsuccessful_rule(&load(&passing_bytes, u64::MAX).unwrap()),
         None
@@ -3574,10 +3574,10 @@ fn a_partial_device_read_serves_nothing_and_the_owners_heal() {
 /// fault, as does the sound run of
 /// `a_torn_device_write_publishes_nothing_and_the_owners_heal`.
 ///
-/// The range's end is a witness drawn under `GENERATOR` 5: root 113 is the
-/// first root from 30 upward, of roots 30 to 120, whose device refuses a
-/// torn hit on a qualified range, and the three counts that close the case
-/// assert each premise by name.
+/// The range's end is a witness drawn under `GENERATOR` 5: of roots 30 to
+/// 120, roots 108 and 113 are the ones whose device refuses a torn hit on
+/// a qualified range, and the range holds both. The three counts that
+/// close the case assert each premise by name.
 #[test]
 fn swarm_roots_apply_torn_writes_and_partial_reads_and_pass() {
     let mut applied = super::Applied::default();

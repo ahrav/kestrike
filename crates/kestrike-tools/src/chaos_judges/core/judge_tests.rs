@@ -340,6 +340,51 @@ fn a_start_that_is_no_judgement_exits_2_with_its_lines_and_decides_nothing() {
     );
     assert_eq!((exit, out.as_str(), err), (2, "", line));
     assert_eq!(family.decided, 0);
+    let nowhere = tree.run.beside("nowhere");
+    let receipt = tree.receipt("nowhere.json");
+    let unnamed: Vec<OsString> = vec![
+        "i-one".into(),
+        "--evidence".into(),
+        nowhere.clone().into(),
+        "--receipt".into(),
+        receipt.clone().into(),
+    ];
+    let (exit, out, err) = tree.started(&mut family, &unnamed);
+    let shown = Text::from_os(nowhere.as_os_str()).repr();
+    let line = format!(
+        "i-one: refused the evidence path: FileNotFoundError: [Errno 2] No such file or directory: \
+         {shown}\n"
+    );
+    assert_eq!((exit, out.as_str(), err), (2, "", line));
+    assert_eq!(family.decided, 0);
+    assert!(!receipt.exists(), "a refused evidence path gets no receipt");
+    fs::create_dir(&nowhere).expect("the evidence directory stands");
+    let (exit, out, err) = tree.started(&mut family, &unnamed);
+    let line =
+        "i-one: incomplete: the run wrote no run.json, so it stopped before campaign started\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (3, line, ""));
+    assert!(
+        receipt.exists(),
+        "a directory with no record keeps its receipt"
+    );
+    let file = tree.run.beside("a-file");
+    fs::write(&file, b"").expect("a file stands at the evidence path");
+    let filed = tree.receipt("a-file.json");
+    let named: Vec<OsString> = vec![
+        "i-one".into(),
+        "--evidence".into(),
+        file.into(),
+        "--receipt".into(),
+        filed.clone().into(),
+    ];
+    let (exit, out, err) = tree.started(&mut family, &named);
+    let line = "i-one: invalid: the evidence directory is no directory of its own, or is a link: \
+                NotADirectoryError\n";
+    assert_eq!((exit, out.as_str(), err.as_str()), (2, line, ""));
+    assert!(
+        filed.exists(),
+        "a path that names a file keeps its verdict's receipt"
+    );
     let exit = judge(
         &tree.start(),
         &args,

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
-use crate::host::link::Status;
+use crate::host::link::{Incarnation, Status};
 use crate::host::supervise_rules as rules;
 use crate::host::time_namespace::Source;
 use crate::net::ownership::Shard;
@@ -31,6 +31,7 @@ enum Ends {
 }
 
 const START_US: u64 = 10 * S;
+const ROLL_US: u64 = 50 * S;
 const GRACE_US: u64 = 60 * S;
 const HOUR_US: u64 = 3_600 * S;
 
@@ -81,9 +82,87 @@ fn stepped(script: &[(Ends, u64)]) -> (Vec<(u64, u32)>, Vec<u64>) {
 }
 
 #[test]
-fn eight_planned_ends_of_children_that_ran_75_seconds_each_wait_one_second() {
+fn eight_planned_ends_of_children_that_ran_75_seconds_each_start_the_next_child_at_the_end_s_reading()
+ {
     let waited = seconds_waited_and_streak_behind_each_end(&[Ends::Planned; 8], 75 * S);
-    assert_eq!(waited, [(1, 0); 8]);
+    assert_eq!(waited, [(0, 0); 8]);
+    let apart = microseconds_between_starts(Ends::Planned, 75 * S);
+    assert_eq!(apart, [75 * S; 6]);
+}
+
+#[test]
+fn a_planned_end_of_a_run_of_fifty_seconds_or_longer_waits_no_time_and_of_a_shorter_run_one_second()
+{
+    for ran_us in [ROLL_US, ROLL_US + 1, GRACE_US, GRACE_US + 1, HOUR_US] {
+        let apart = microseconds_between_starts(Ends::Planned, ran_us);
+        assert_eq!(apart, [ran_us; 6], "runs of {ran_us} us");
+        let waited = seconds_waited_and_streak_behind_each_end(&[Ends::Planned; 6], ran_us);
+        assert_eq!(waited, [(0, 0); 6], "runs of {ran_us} us");
+    }
+    for ran_us in [0, 1, S, START_US, ROLL_US - 1] {
+        let apart = microseconds_between_starts(Ends::Planned, ran_us);
+        assert_eq!(apart, [ran_us + S; 6], "runs of {ran_us} us");
+    }
+    for ends in [Ends::Fault, Ends::RerunOfAnotherKind, Ends::RoleChanged] {
+        let apart = microseconds_between_starts(ends, ROLL_US);
+        assert_eq!(apart[0], ROLL_US + S, "{ends:?}");
+    }
+
+    let mut run = Run::under(policy(), None, None);
+    let child = started(&mut run, 3 * S);
+    let wake = Ok(Some(Output::Wake { at_us: 53 * S }));
+    assert_eq!(run.step(planned_end(child, 53 * S)), wake);
+    assert_eq!(run.step(tick(53 * S - 1)), wake);
+    assert_eq!(started(&mut run, 53 * S), 53 * S);
+    let backdated = planned_end(53 * S, 52 * S);
+    let wake = Ok(Some(Output::Wake { at_us: 54 * S }));
+    assert_eq!(run.step(backdated), wake);
+    let child = started(&mut run, 54 * S);
+    let unpublished = Some(Incarnation::new(child).unwrap());
+    let handed = Event::End {
+        incarnation: Incarnation::new(child).unwrap(),
+        now_us: 104 * S,
+        label: Some(Ended::Rerun),
+        planned: true,
+        unpublished,
+    };
+    let publish = Output::Publish {
+        incarnation: Incarnation::new(child).unwrap(),
+    };
+    assert_eq!(run.step(handed), Ok(Some(publish)));
+    let taken = Event::Published {
+        incarnation: Incarnation::new(child).unwrap(),
+        accepted: true,
+    };
+    let wake = Ok(Some(Output::Wake { at_us: 104 * S }));
+    assert_eq!(run.step(taken), wake);
+    assert_eq!(started(&mut run, 104 * S), 104 * S);
+}
+
+#[test]
+fn control_a_core_that_backs_off_zero_behind_every_planned_end_fails_the_backoff_rule() {
+    let script = |plant, ran_us| {
+        let mut run = Run::under(policy(), plant, None);
+        let child = started(&mut run, 3 * S);
+        run.step(planned_end(child, 3 * S + ran_us))
+    };
+    let at_once = Some(Plant::EveryPlannedAtOnce);
+    for ran_us in [0, S, ROLL_US - 1] {
+        assert_eq!(
+            script(at_once, ran_us),
+            Err("a backoff above zero precedes each start"),
+            "{ran_us}"
+        );
+        let wake = Ok(Some(Output::Wake {
+            at_us: 4 * S + ran_us,
+        }));
+        assert_eq!(script(None, ran_us), wake, "{ran_us}");
+    }
+    let wake = Ok(Some(Output::Wake { at_us: 53 * S }));
+    assert_eq!(script(at_once, ROLL_US), wake);
+    assert_eq!(script(None, ROLL_US), wake);
+    let waits = Ok(Some(Output::Wake { at_us: 54 * S }));
+    assert_eq!(script(Some(Plant::RollWaits), ROLL_US), waits);
 }
 
 #[test]
