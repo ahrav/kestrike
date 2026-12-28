@@ -1268,8 +1268,24 @@ on the evaluator's receive clock and read a zone's status itself:
 Neither row reads `zones.flags.store`. A slow store that answers every
 read raises no store alarm, and the late status is then the one signal of
 it. Where a store fault raises a row of its own as well, the two tickets
-stand side by side. An overrun of an active unit is by itself no ground
-for a stop, a start or a repair of the service.
+stand side by side. One overrun of an active unit is by itself no ground
+for a stop, a start or a repair of the service. A run of them is a ground
+for the escalation of
+[RB-control-plane](../runbooks/failover/RB-control-plane.md#a-late-status):
+a step of the loop acts only within `tick_us` of its survey's time
+(TICK-ORDER in `crates/kestrike/src/failover/zone_loop/actuate.rs`), so
+while each tick's survey takes `tick_us` or longer every step is discarded
+and the zone repairs nothing. No row fires for that state while the
+statuses stay inside the window of `status-late`: the sealed status holds
+no field for an overrun, so no row of the catalog reads one, and the state
+reads in `status.json` alone, as `overran` true on consecutive documents
+of one run, and in the journal's overrun line of each of those ticks. The
+rows that fire are the ones the missing steps leave behind them,
+`enrolling-past-stuck-bound` and `shard-unserved` among them: in the
+loop's double a zone of 2,672 shards on 167 hosts at 20 ms a store call,
+whose every survey outlasts its tick, raises `no-standby-past-target` at
+tick 61, `enrolling-past-stuck-bound` at tick 96 and `shard-unserved` at
+tick 111 behind the loss of one host.
 
 ### Store reads
 

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 78 |
+| Revision | 79 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2021,7 +2021,18 @@ the excess, and two publishes inside the window read late where the later status
 longer by more than the rest of the window. The unit's journal gives the loop's share alone: where the lines'
 times do not reach the window, the rest is the delivery's, which step 1's Deviation routes.
 
-An overrun of an active unit is by itself no ground for a stop, a start or a repair. This section reads only. It
+One overrun of an active unit is by itself no ground for a stop, a start or a repair. A run of them is a ground
+for the escalation that the items below name by the source that took the time: a step of the loop acts only within
+`tick_us` of its survey's time, so while each tick's survey takes `tick_us` or longer every step is discarded, and
+the zone takes no lost owner's shard over, replaces no standby and writes no end
+([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). The run reads as `overran` true on
+consecutive documents of one run and as the overrun line of each of those ticks. No row of the alarm catalog reads
+either: the sealed status holds no such field, and `status-late` fires only where two accepted statuses stand more
+than its window apart, so a run of ticks between `tick_us` and that window raises no row. What fires later is what
+the missing steps leave behind them, `enrolling-past-stuck-bound` and `shard-unserved` among them: in the loop's
+double a zone of 2,672 shards on 167 hosts at 20 ms a store call, whose every survey outlasts its tick, raises
+`no-standby-past-target` at tick 61, `enrolling-past-stuck-bound` at tick 96 and `shard-unserved` at tick 111 behind
+the loss of one host. This section reads only. It
 gives no start and no repair: each of those is step 3's, behind that step's read of the unit's holds
 under the unit's lock, immediately ahead of it, as
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) states the rule.
