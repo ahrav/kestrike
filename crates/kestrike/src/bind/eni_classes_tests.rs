@@ -1226,3 +1226,120 @@ fn a_capture_whose_name_carries_another_mac_behind_its_pass_hands_out_no_state()
         }
     }
 }
+
+/// An empty `listed` establishes that the class has zero entries only
+/// when `whole` is true.
+#[test]
+fn the_ipv6_classes_report_what_each_listing_supports() {
+    let rule6 = "priority 32765 src all iif ens6 table 7 protocol 3";
+    let route_listing = |more: &[Route]| fake_routes::json(&listed6(more));
+    let nowhere = Route::to("2001:db8:2::/64").ahead(",\"nhid\":6");
+    let prefix = Route::to("2001:db8:1::/64").dev("ens6");
+    type Row<'a> = (&'a str, &'a str, String, &'a str, bool, Option<EniClass>);
+    let rows: [Row<'_>; 6] = [
+        (
+            "each listing in its form",
+            READ6[1],
+            route_listing(&[]),
+            "rules",
+            true,
+            Some(whole(&[rule6])),
+        ),
+        (
+            "an IPv6 output with another count of arrays",
+            READ6[1],
+            "[]\n[]\n".to_owned(),
+            "ip",
+            false,
+            Some(short(&[])),
+        ),
+        (
+            "an element of the link listing that is no object",
+            READ6[0],
+            "[7]\n".to_owned(),
+            "ip",
+            false,
+            None,
+        ),
+        (
+            "a link that holds no name",
+            READ6[0],
+            "[{\"ifindex\":6}]\n".to_owned(),
+            "ip",
+            false,
+            None,
+        ),
+        (
+            "a route that names no device and no next hop",
+            READ6[1],
+            route_listing(&[nowhere]),
+            "routes",
+            false,
+            Some(whole(&[rule6])),
+        ),
+        (
+            "a main-table route of the device to a prefix",
+            READ6[1],
+            route_listing(&[prefix]),
+            "routes",
+            true,
+            Some(whole(&[rule6])),
+        ),
+    ];
+    for (name, command, output, refusal, routes, rules) in rows {
+        let (fixture, kernel) = with_ipv6();
+        let naming = Rule::lookup(32765, 7).iif("ens6");
+        kernel.rules6.borrow_mut().insert(1, naming);
+        set(&kernel, command, Some(output));
+        let (state, classes) = read(&fixture, &kernel);
+        assert_eq!(state, Err(EniError::Unverifiable(refusal)), "{name}");
+        let unlisted = EniClass {
+            listed: Vec::new(),
+            whole: routes,
+        };
+        assert_eq!(
+            (&classes.defaults, &classes.tables),
+            (&unlisted, &unlisted),
+            "{name}"
+        );
+        match rules {
+            Some(rules) => assert_eq!(classes.rules, rules, "{name}"),
+            None => assert_eq!(classes.rules.listed, [rule6], "{name}"),
+        }
+    }
+}
+
+/// A listed entry prints a `null` member and a negative integer by name
+/// alone, a boolean as its name followed by its value, and nested values
+/// in member and element order. An empty object prints nothing.
+#[test]
+fn a_listed_ipv6_entry_prints_each_member_in_listed_order() {
+    let (fixture, kernel) = with_ipv6();
+    let encap = ",\"encap\":{\"encap_type\":\"ip6\",\"id\":7,\"src\":\"::\",\"dst\":\"2001:db8::9\",\
+                 \"hoplimit\":0,\"tc\":0,\"csum\":true,\"geneve_opts\":[{\"class\":258,\"type\":3,\
+                 \"data\":\"0a0b\"},{\"class\":258,\"type\":4,\"data\":\"0c\"}]}";
+    let policy = Route::to("2001:db8:3::/64")
+        .ahead(encap)
+        .dev("ens6")
+        .table(7)
+        .flag("linkdown")
+        .flag("onlink")
+        .behind(",\"expires\":-5,\"spare\":{}");
+    kernel.routes6.replace(listed6(&[policy]));
+    let naming = Rule::lookup(32765, 7).not().iif("ens6");
+    kernel.rules6.borrow_mut().insert(1, naming);
+    let (state, classes) = read(&fixture, &kernel);
+    assert_eq!(state, Err(EniError::Unverifiable("routes")));
+    let policy6 = "type 1 dst 2001:db8:3::/64 encap encap_type ip6 id 7 src :: dst 2001:db8::9 \
+                   hoplimit 0 tc 0 csum true geneve_opts class 258 type 3 data 0a0b class 258 \
+                   type 4 data 0c dev ens6 table 7 protocol 3 scope 0 metric 1024 flags linkdown \
+                   onlink expires pref medium";
+    assert_eq!(
+        classes,
+        EniClasses {
+            defaults: whole(&[]),
+            tables: whole(&[policy6]),
+            rules: whole(&["priority 32765 not src all iif ens6 table 7 protocol 3"]),
+        }
+    );
+}
