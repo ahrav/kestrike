@@ -665,6 +665,7 @@ impl Start<'_> {
                         gate: &gate,
                         standby,
                         config,
+                        path: words.config.as_path(),
                         plan,
                         owner: caps,
                         keys,

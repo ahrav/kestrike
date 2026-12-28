@@ -449,7 +449,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "It holds every other key of an owner's configuration at the values of an owner of one client, \
          so its exit status 0 judges the three values alone.",
     );
-    let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), alone.periods);
+    let serving = plan.serving(
+        Plane(Box::new(fresh_tests::plane())),
+        alone.periods,
+        crate::host::plan::tests::hosted(&plan, &std::rc::Rc::default()),
+    );
     let headroom = serving.capture.map(|(_, headroom, _)| headroom.limit());
     assert_eq!(
         headroom,
@@ -686,8 +690,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         SUFFIX.margin
     ));
     page.states(&format!(
-        "So an owner that rolls under a steady load restarts about every {warm} minutes, or sooner."
+        "So an owner that rolls under a steady load restarts about every {warm} minutes, or sooner where its \
+         changes fill the delta blocks first: about every {} seconds where no standby is named and each tenure \
+         fills its blocks.",
+        ROLL_LEAST_US / 1_000_000
     ));
+    page.states(
+        "on a simulated device and a store that both answer inside one round of 100 microseconds, for a sizing \
+         of 1,024 keys with 1,000 objects of 1 KiB cached. The roll took 4.2 ms from its start to the process's \
+         planned end, and the tenure answered its last hit 0.4 ms ahead of that end. The next start answered \
+         its first hit 11.5 ms behind its begin and acknowledged its first PUT at 11.8 ms. So no GET was \
+         answered for 11.9 ms",
+    );
     page.states(
         "for a sizing of 5,400 keys, ended the first tenure of an empty volume 240.6 s behind its open. They \
          ended a tenure that started warm 300.2 to 300.4 s behind its open, where the blocks did not end it \

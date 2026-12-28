@@ -732,6 +732,8 @@ impl Planned {
             ExitKind::Transfer { target } => record.standby == Some(target),
             ExitKind::Restart | ExitKind::Roll { .. } => true,
         };
+        #[cfg(test)]
+        let standby = standby || tests::planted(tests::Plant::TransferStandbyIgnored);
         (!standby).then_some(Resume::Standby)
     }
 

@@ -5018,6 +5018,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         (self.coverage.as_ref()).is_some_and(|fencing| fencing.coverage().is_some())
     }
 
+    pub(crate) fn start_bytes(&self) -> Option<usize> {
+        let peers = u16::try_from(self.ownership.len()).ok()?;
+        Self::charges(&self.config, &self.volume, peers)?.total()
+    }
+
     pub(crate) fn admit_reserving(
         &self,
         next: &crate::storage::NextStart<'_>,
