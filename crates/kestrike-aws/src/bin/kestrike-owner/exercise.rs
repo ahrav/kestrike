@@ -54,6 +54,8 @@
 //!   The caller's deadline bounds both.
 //! - REPORTS-OR-NO-ZERO: each word's report is one line on standard output, and a word whose report that
 //!   stream refused does not end at 0.
+//! - RECORD-BY-ITS-END: the words read the supervisor's record through the kernel crate's reader, which
+//!   takes the record's last 16 MiB. A child whose `start` line stands ahead of them is seen by no word.
 //! - A-SENT-SIGNAL-IS-NO-STATUS-1: `kill` ends at status 1 only where it sent no signal. Behind a signal
 //!   that was sent it ends at 0, or at [`UNNOTED`] where the kill file was not written or the report was
 //!   refused: a second `kill` behind either would reach the supervisor's next child.
@@ -152,6 +154,8 @@ the record it prints `supervised-restart volume=V serving=N` once the newest chi
 reads it: no end of it in the record, its last written status line of the phase Serving, and its \
 process running at that look.
 stop prints `stop unit=U state=inactive`.
+The words read the last 16 MiB of the supervisor's record: a child whose start line stands ahead of \
+them is not seen.
 Every time is a reading of this host's boot clock in microseconds. start and supervised-restart wait \
 with no bound of their own, and their caller's deadline ends them.
 statuses:";
