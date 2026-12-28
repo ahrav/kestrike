@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::authority::{FreshRecords, RAMFS_MAGIC, authority_directory, refusal_name};
-use super::authority_tests::{Placement, states};
+use super::authority_tests::{Placement, Setup, states};
 use super::binder::STAND_IN_TYPE;
 use super::configfs_pin_tests::{
     MOUNT_FAILED, NO_CHROOT, NO_MOUNT, in_a_copy_by, mount_code, own_user_namespace,
@@ -411,6 +411,20 @@ fn code(outcome: Result<(), i32>) -> i32 {
     outcome.err().unwrap_or(0)
 }
 
+fn dropped_over_a_bind(outside: &Path, made: Option<(Fixture, Setup)>) -> Result<(), i32> {
+    own_user_namespace(libc::CLONE_NEWNS).map_err(|_| NO_NAMESPACE)?;
+    let (fixture, setup) = made.ok_or(NO_LAYOUT)?;
+    let placed = [&fixture.root, &setup.state]
+        .into_iter()
+        .try_for_each(|tree| {
+            let (outside, at) = (outside.to_str().ok_or(NO_LAYOUT)?, tree.join("bound"));
+            bound(outside, at.to_str().ok_or(NO_LAYOUT)?)
+        });
+    let dropped = || drop((fixture, setup));
+    let _torn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(dropped));
+    placed
+}
+
 /// `judged` returns whether the copy ended at a refusal of the host, and panics for every other code than 0.
 fn judged(copy: &str, code: i32) -> bool {
     let row = usize::try_from(code - ROW).ok().map(|at| (at / 4, at % 4));
@@ -546,6 +560,59 @@ fn a_mount_during_a_fresh_activation_or_a_refusal_s_handling_changes_no_verdict_
                 refused |= judged(copy, outcome);
             }
             if refused {
+                not_run(REFUSED);
+            }
+        },
+    );
+}
+
+#[test]
+fn the_drops_of_a_fixture_and_a_setup_remove_their_trees_where_no_mount_point_stands_in_them() {
+    let (fixture, setup) = (Fixture::new(512), Setup::new());
+    let trees = [
+        fixture.root.clone(),
+        setup.state.parent().unwrap().to_owned(),
+    ];
+    assert!(
+        trees.iter().all(|tree| tree.is_dir()),
+        "premise: both trees stand ahead of the drops"
+    );
+    drop((fixture, setup));
+    for tree in trees {
+        let found = fs::symlink_metadata(&tree).map(drop);
+        assert_eq!(
+            found.map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound),
+            "{}",
+            tree.display()
+        );
+    }
+}
+
+#[test]
+fn a_directory_bound_below_a_fixture_s_tree_and_a_setup_s_keeps_its_file_behind_their_drops() {
+    run_body(
+        "bind::authority_mounts_tests::a_directory_bound_below_a_fixture_s_tree_and_a_setup_s_keeps_its_file_behind_their_drops",
+        DEADLINE,
+        || {
+            let until = Instant::now() + (DEADLINE - STOP);
+            let root = layout("bound-below");
+            let outside = root.0.join("plain");
+            fs::write(outside.join("kept"), "kept").unwrap();
+            let mut made = Some((Fixture::new(512), Setup::new()));
+            let outcome = in_a_copy_by(until, || code(dropped_over_a_bind(&outside, made.take())));
+            let kept = fs::read(outside.join("kept")).ok();
+            drop(made);
+            drop(root);
+            assert_eq!(
+                kept.as_deref(),
+                Some(&b"kept"[..]),
+                "the file of the directory that the copy bound below both trees ahead of their drops"
+            );
+            if judged(
+                "the copy that drops a fixture and a setup over a bind",
+                outcome,
+            ) {
                 not_run(REFUSED);
             }
         },
