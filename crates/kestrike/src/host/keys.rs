@@ -32,6 +32,9 @@
 //!   directory sync that fails behind the configuration's rename leaves the publication unconfirmed, and both
 //!   key files stay until recovery. A change of the configuration alone is that one replacement. The loader
 //!   never removes a key file, and when an earlier key file may be removed is the writer's rule to state.
+//!   The writer creates each file exclusively. The loaders return [`FileError::Mode`] if any group or other
+//!   permission bit is set. The writer places both files on storage that outlasts a boot: the loaders take a
+//!   file on tmpfs, which a boot empties.
 
 use std::ffi::OsStr;
 use std::path::Path;

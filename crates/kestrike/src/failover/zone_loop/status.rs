@@ -185,6 +185,13 @@ impl ShardState {
             | Self::OwnerUnknown => None,
         }
     }
+
+    pub(crate) fn retires_or_replaces(&self) -> bool {
+        matches!(
+            self,
+            Self::RetirementRequested | Self::Replacing { .. } | Self::ReplacementHeld
+        )
+    }
 }
 
 /// A `Blocker` identifies why the planner withholds a step for a shard's need.
