@@ -23,6 +23,8 @@ pub struct LoadLimits {
     /// Most entries a checkpoint may carry.
     pub n_max: usize,
     pub record_chunk_len: u32,
+    /// The extent count above which suffix replay filters a range-checked INSERT from its live entries.
+    pub extents: usize,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]

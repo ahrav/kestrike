@@ -147,38 +147,58 @@ impl<'s, 'a> Owner<'s, 'a> {
     }
 }
 
-/// Over one second of the boot clock the bounded owner submits 8 to 11 Reports, each at least nine tenths of a period after the last, and serves at every look. The count starts after the open, so only submissions inside that second count.
+/// Over one second of the serving clock, which the case advances in 100 turns of 10,000 us, the bounded owner submits ten Reports, each one period of 100,000 us behind the last, and serves at every look. The owner paces a Report from the reading at the last one's submit, so the readings alone decide the count and the gaps. The count starts after the open, so only submissions inside that second count.
 #[test]
 fn a_bounded_owner_sends_a_report_each_period_for_a_second_and_serves() {
     let fixture = (&gate_fixture::storage(), &gate_fixture::arena());
-    let _ = serving_member();
-    let (mut volume, control, registry) = served(fixture, drawn(true));
-    let (begun, mut submits) = (Instant::now(), Vec::new());
-    let mut sent = registry.borrow().reports();
-    while begun.elapsed() < Duration::from_secs(1) {
-        ticks(&mut volume, &control, 1);
-        assert_eq!(window_ended(&mut volume), None);
-        let now = registry.borrow().reports();
+    let mut owner = Owner::bounded(fixture);
+    let (begun, mut submits) = (owner.time.get(), Vec::new());
+    let mut sent = owner.registry.borrow().reports();
+    for turn in 0..100 {
+        assert_eq!(owner.turn(TURN_US), None, "turn {turn}");
+        let now = owner.registry.borrow().reports();
         if now != sent {
             assert_eq!(now, sent + 1, "one Report a turn at most");
-            (sent, _) = (now, submits.push(begun.elapsed()));
+            (sent, _) = (now, submits.push(owner.time.get() - begun));
         }
     }
-    assert!((8..=11).contains(&submits.len()), "{submits:?}");
-    let period = Duration::from_micros(PERIOD_US * 9 / 10);
-    let spaced = submits.windows(2).all(|pair| pair[1] - pair[0] >= period);
+    assert_eq!(submits.len(), 10, "{submits:?}");
+    let spaced = (submits.windows(2)).all(|pair| pair[1] - pair[0] == PERIOD_US);
     assert!(spaced, "{submits:?}");
-    assert_eq!(volume.authority_state(), State::Serving);
-    let token = volume.serving_token();
-    assert!(volume.admit_authority(Operation::Get, token).is_ok());
+    assert_eq!(owner.volume.authority_state(), State::Serving);
+    let token = owner.volume.serving_token();
+    let admitted = owner.volume.admit_authority(Operation::Get, token);
+    assert!(admitted.is_ok(), "{admitted:?}");
     let stated = serving_member().expect("the looks judged a Report window");
-    assert_eq!(stated["clock"], "boottime");
     assert_eq!(stated["period_us"], PERIOD_US);
     assert_eq!(stated["deadline_us"], 1_000_000);
     let reports = &stated["reports"];
     let ended = reports["ended"].as_u64().unwrap();
-    assert!(ended >= submits.len() as u64, "{stated}");
+    assert!(
+        ended >= 9,
+        "nine of the ten had a turn behind them: {stated}"
+    );
     assert_eq!(reports["given_up"], 0, "{stated}");
+}
+
+/// On the boot clock the bounded owner has a Report behind its open certified, and every look until then returns `None`. The case waits for that one Report and holds no count or gap to the host's scheduling: a window start moves only to the submit of a certified Report. An owner whose clock stands still sends none and never reaches its window's end, so the case gives the Report five seconds of the host's clock.
+#[test]
+fn a_bounded_owner_on_the_boot_clock_has_a_further_report_certified_and_serves() {
+    let fixture = (&gate_fixture::storage(), &gate_fixture::arena());
+    let _ = serving_member();
+    let (mut volume, control, _registry) = served(fixture, drawn(true));
+    let (begun, opened) = (Instant::now(), volume.serving_window().0);
+    while volume.serving_window().0 == opened {
+        let waited = begun.elapsed();
+        assert!(waited < Duration::from_secs(5), "no Report in {waited:?}");
+        ticks(&mut volume, &control, 1);
+        assert_eq!(window_ended(&mut volume), None);
+    }
+    assert_eq!(volume.authority_state(), State::Serving);
+    let stated = serving_member().expect("the looks judged a Report window");
+    assert_eq!(stated["clock"], "boottime");
+    assert!(stated["reports"]["ended"].as_u64() >= Some(1), "{stated}");
+    assert_eq!(stated["reports"]["given_up"], 0, "{stated}");
 }
 
 /// The sessions a stand of `io2` draws come from `Sessions::new` with the rig's own limits. Their authority receives the gate's three commands and, over a quarter second of the boot clock, no further one.
