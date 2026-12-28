@@ -1382,6 +1382,139 @@ fn a_refused_fill_whose_next_offer_the_start_refuses_stays_on_offer_until_it_is_
     stop(&mut rig, tenure).unwrap();
 }
 
+/// After a journal refusal, `Narrowing` sets `staged_limit` to 0 when `ops.pending()` is `None` and `arrival.unchecked()` is 1. This forces `start` to refuse the retried fill after its final fragment passes validation.
+struct Narrowing<'o, 't, 's, 'a, R: crate::storage::warm_cycle::Rig<'a>> {
+    ops: &'o mut Local<'t, 's, 'a, R>,
+    arrival: &'o super::arrival::Arrival,
+}
+
+impl<'a, R: crate::storage::warm_cycle::Rig<'a>> Ops for Narrowing<'_, '_, '_, 'a, R> {
+    fn prepare(&mut self, request: Request) {
+        self.ops.prepare(request);
+    }
+
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.ops.start(id, request)
+    }
+
+    fn begins(&mut self, id: u64, at_us: u64) -> u64 {
+        self.ops.begins(id, at_us)
+    }
+
+    fn turn(&mut self, at_us: u64) {
+        let declines = self.ops.declines.as_ref();
+        let declined = declines.is_some_and(|declines| !declines.is_empty());
+        if declined && self.ops.pending().is_none() && self.arrival.unchecked() == 1 {
+            self.ops.staged_limit = 0;
+        }
+        self.ops.turn(at_us);
+    }
+
+    fn poll(&mut self) {
+        self.ops.poll();
+    }
+
+    fn found(&self) -> bool {
+        self.ops.found()
+    }
+
+    fn failed(&self) -> Option<String> {
+        self.ops.failed()
+    }
+
+    fn ended(&self) -> Option<String> {
+        self.ops.ended()
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.ops.settle(ended);
+    }
+}
+
+/// After the journal refuses a fill, the owner offers it again. If storage refuses the fill after its final fragment passes validation, the request stays pending until storage accepts it and the journal acknowledges it.
+#[test]
+fn a_refused_fill_in_fragments_that_the_storage_refuses_behind_its_checks_stays_on_offer() {
+    use super::arrival::{Arrival, FRAGMENT, Turn};
+    use super::ops::{BLOCKS, Pool};
+    use super::timed::{Bounds, Ends, Mode, Row, counted};
+    let scratch = Scratch::new();
+    let arena = shape().cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape());
+    zero(&mut sim, scratch.path(), &shape()).unwrap();
+    let control = watched(&mut sim);
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let mut tenure = cold(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let layout = shape().admitted().unwrap();
+    let mut journal = journaled(&mut rig, &mut tenure, bounds(4, 8), &tick).unwrap();
+    let control = control.borrow().clone().expect("the rig attached a driver");
+    let held = RefCell::new(Vec::new());
+    let longest = classes.iter().map(Class::staged).max().unwrap();
+    let mut pool = Pool::drawn(SEED, longest, BLOCKS * FRAGMENT).unwrap();
+    let turn = Turn { fragments: 32, copy_bytes: 33 * FRAGMENT };
+    pool.arrival = Some(Arrival::laid(&pool, &classes, 192 + FRAGMENT, turn, 1_000).unwrap());
+    let arrival = pool.arrival.as_ref().unwrap();
+    let now = Cell::new(0u64);
+    let mut turned = || {
+        now.set(now.get() + 10_000);
+        arrival.turn(now.get());
+        held_journal_writes(&control, &layout, &mut held.borrow_mut());
+    };
+
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.journal = Some(&mut journal);
+    ops.pool = Some(&pool);
+    let (absent, refused) = loaded(&mut ops, &mut turned);
+    assert_eq!(refused, Some(Outcome::Refused), "behind {absent} fills");
+    (ops.again, ops.declines) = (true, Some(Vec::new()));
+    let limit = ops.staged_limit;
+    let rows = [Row { offset_us: None, request: fill(absent, 1) }];
+    let bounds = Bounds {
+        concurrency: std::num::NonZeroUsize::MIN,
+        cut_us: now.get() + 400_000,
+        cut: "refill-cap",
+        phase: "refill",
+        filling: true,
+        ends: Ends::AtPoll,
+    };
+    let mut clock = || {
+        now.set(now.get() + 250);
+        held_journal_writes(&control, &layout, &mut held.borrow_mut());
+        Some(now.get())
+    };
+    let mut narrowing = Narrowing { ops: &mut ops, arrival };
+    let tape = (&rows[..], &classes[..]);
+    let ran = counted(&mut narrowing, &mut clock, tape, Mode::Closed, bounds, &mut |_| Ok(()));
+    let cut = ran.expect_err("the cap ends a loop whose fill stands unacknowledged");
+    let refusals = ops.declines.as_ref().map_or(0, Vec::len);
+    assert!(refusals > 0 && ops.staged_limit == 0, "the journal refused the fill {refusals} times, and the storage's start then met the bound");
+    let found = (cut.what.as_str(), ops.pending(), arrival.unchecked());
+    assert_eq!(found, ("refill-cap", Some(absent), 0), "the cap finds the fill on offer, and the phase's cut names that key");
+
+    ops.staged_limit = limit;
+    held.borrow().iter().for_each(|&token| control.release(token));
+    let mut ended = Vec::new();
+    for _ in 0..TURNS {
+        now.set(now.get() + 10_000);
+        arrival.turn(now.get());
+        ops.step(&mut ended);
+        if !ended.is_empty() {
+            break;
+        }
+    }
+    assert_eq!((ended.as_slice(), ops.pending()), (&[(0, Outcome::Acked)][..], None));
+    let mut later = || {
+        now.set(now.get() + 10_000);
+        arrival.turn(now.get());
+    };
+    assert_eq!(sent(&mut ops, 901, get(absent), &mut later), Some(Outcome::Hit));
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
 #[test]
 fn the_record_count_follows_the_log_s_for_a_removal_an_absent_key_and_a_repeat() {
     let scratch = Scratch::new();

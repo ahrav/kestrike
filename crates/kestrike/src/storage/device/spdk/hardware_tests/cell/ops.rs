@@ -666,6 +666,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) journal: Option<&'t mut Journal>,
     pub(crate) again: bool,
     offered: Vec<(u64, Request)>,
+    /// `arriving` tracks IDs of fills restarted by `offer` while their fragments await checks. If `fill` returns `Outcome::Refused` after the final check passes, `checked` returns the request to `offered`.
+    arriving: Vec<u64>,
     /// Where set, each fill by its id, and an invalidation by none, that the journal declined since the last take, with the cause.
     #[cfg(test)]
     pub(crate) declines: Option<Vec<(Option<u64>, Refused)>>,
@@ -748,6 +750,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             journal: None,
             again: false,
             offered: Vec::new(),
+            arriving: Vec::new(),
             #[cfg(test)]
             declines: None,
             ended: None,
@@ -1081,11 +1084,13 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     fn offer(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let arrives = self.pool.and_then(Pool::arriving).is_some();
         for (id, request) in std::mem::take(&mut self.offered) {
             self.prepare(request);
             match self.start(id, request) {
                 Some(Outcome::Refused) => self.offered.push((id, request)),
                 Some(outcome) => ended.push((id, outcome)),
+                None if arrives => self.arriving.push(id),
                 None => {}
             }
         }
@@ -1126,6 +1131,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let mut through = std::mem::take(&mut self.through);
         arrival.check(pool, &mut through);
         for Checked { id, fragments } in through.drain(..) {
+            let again = self.arriving.iter().position(|&offered| offered == id);
+            let again = again.map(|at| self.arriving.swap_remove(at)).is_some();
             let Some(fragments) = fragments else {
                 ended.push((id, Outcome::Mismatched));
                 continue;
@@ -1143,6 +1150,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             };
             let body = Body::Pooled(fragments.slice());
             match self.fill(id, request, (staged, body)) {
+                Some(Outcome::Refused) if again => self.offered.push((id, request)),
                 Some(outcome) => ended.push((id, outcome)),
                 None => {
                     if let Some(filling) = self.fills.last_mut() {
