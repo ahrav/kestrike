@@ -138,7 +138,8 @@ ended and `status=wait:0x<raw>` for a wait status that is neither an exit nor a 
 unit only behind status 0. It then prints \
 `start volume=V incarnation=N serving_us=T` once the supervisor's record shows no end of its newest \
 child, the last status line written for that child is of the phase Serving, and the process that \
-child's start line names runs at that look. A start that ends short, or that its \
+child's start line names runs at that look. A child whose start line holds no start tick is never taken \
+as one that serves. A start that ends short, or that its \
 caller ends, can leave the volume bound and the unit started.
 kill prints `kill volume=V incarnation=N pid=P start_us=T before_us=T after_us=T`: the child it sent \
 SIGKILL, the time of that child's start line in the supervisor's record, and the two readings around the \
