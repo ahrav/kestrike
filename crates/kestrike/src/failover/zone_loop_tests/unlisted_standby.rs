@@ -634,8 +634,11 @@ enum Behind {
     Shown,
 }
 
-fn reserved_in_stead(restated: Option<u64>, behind: Behind) {
-    use super::takeover_fence::{FRESH_US, nominated_tick, nomination, verdict_of};
+/// The premise of the cases on a host reserved in a named standby's stead: the cell behind its restart, the named
+/// standby and the host the census reserves in its stead. The owner's own attach is ended and the provider's
+/// attach refusals are cleared.
+fn stead() -> (Cell, Host, Host) {
+    use super::takeover_fence::{FRESH_US, nominated_tick};
     let (mut cell, standby) = protected(6);
     let record = cell.shard(1);
     let owner = record.owner;
@@ -664,6 +667,14 @@ fn reserved_in_stead(restated: Option<u64>, behind: Behind) {
     assert!(successor != standby && successor != owner, "{successor:?}");
     cell.fixture.world.faults.attach.clear();
     cell.restart();
+    (cell, standby, successor)
+}
+
+fn reserved_in_stead(restated: Option<u64>, behind: Behind) {
+    use super::takeover_fence::{nomination, verdict_of};
+    let (mut cell, standby, successor) = stead();
+    let record = cell.shard(1);
+    let owner = record.owner;
     let attaches = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == successor);
     let ends =
         |outcome: &Outcome| matches!(outcome.step, Step::End { host, .. } if host == successor);
@@ -805,4 +816,217 @@ fn a_renewed_nomination_keeps_an_omitted_standby_s_slot_no_longer_than_the_takeo
         assert!(host != standby && host != owner, "{settle_s} s: {host:?}");
         assert_eq!(cell.shard(1).standby, Some(standby), "{settle_s} s");
     }
+}
+
+/// Which of two loops stands inside its step while the other runs.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Race {
+    /// The ending loop stands ahead of its volume write while the other loop designates.
+    EndStands,
+    /// The designating loop stands ahead of its shard write while the other loop ends.
+    DesignationStands,
+    /// The store answers the end's volume write unknown and applies it behind the other loop's designation.
+    EndLandsLate,
+}
+
+/// Two warmed loops over one history: the owner's own attach is ended, the listing shows the named standby, which
+/// restates its refusal with no age, and another host is reserved in its stead, enrolled and waiting. The first
+/// loop surveys while the owner's report is aged, reads the owner's host unknown and plans the fenced end of the
+/// reserved host's attach. The second surveys behind the owner's next report, reads the host live, plans no end
+/// and designates the reserved host. Each loop has settled its first read's debt, so neither writes the volume
+/// record back ahead of its step. The two steps read the volume record and the shard record; the end writes the
+/// first and the designation the second. In each order at most one of the two commits: a host whose attach is
+/// ended is not the named standby.
+fn end_races_designation(race: Race) {
+    use super::actuate::{After, Hook};
+    use super::takeover_fence::{nomination, verdict_of};
+    use super::world::World;
+    use crate::failover::reconcile::StandbyGate;
+    use crate::storage::store::sim::Arm;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let (mut cell, standby, successor) = stead();
+    let record = cell.shard(1);
+    let (owner, active) = (record.owner, record.active);
+    let hook = Hook::default();
+    let other = Cell::open(
+        &cell.fixture,
+        &cell.faults,
+        &hook,
+        &After::default(),
+        &cell.bounds,
+    );
+    let second = Rc::new(RefCell::new(other));
+    let attaches = |step: &Step| matches!(step, Step::Attach { host, .. } if *host == successor);
+    let ends =
+        |step: &Step| matches!(step, Step::End { host, fenced: true, .. } if *host == successor);
+    let designates =
+        |step: &Step| matches!(step, Step::Designate { host, .. } if *host == successor);
+    let named = instance(standby.get());
+    let gate = StandbyGate::qualified();
+    let (mut withheld, mut raced) = (false, None);
+    for _ in 0..240 {
+        let enrolled = cell.volume(1).enrolled(successor).is_some();
+        if enrolled && !cell.silent.contains(&owner.get()) {
+            cell.silent.push(owner.get());
+        }
+        if enrolled && !cell.listed(1).iter().any(|id| id == named.as_str()) {
+            cell.fixture.world.attach(active, named);
+        }
+        let entry = nomination(&cell, None);
+        let mut mine = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        if mine.plan().steps.iter().any(ends) {
+            cell.fixture.publish(owner.get(), &[]);
+            let directory = Ok(cell.fixture.directory());
+            let theirs =
+                (second.borrow_mut()).survey(directory, &mut cell.fixture.world, cell.now_us);
+            raced = Some((mine, theirs));
+            break;
+        }
+        let directory = Ok(cell.fixture.directory());
+        let world = &mut cell.fixture.world;
+        let mut warm = (second.borrow_mut()).survey(directory, world, cell.now_us);
+        warm.edit().plan.steps.clear();
+        let settled = (second.borrow_mut()).actuate(&gate, &warm, cell.now_us, world);
+        assert_eq!(settled.unwrap(), [], "{race:?}");
+        if !withheld && mine.plan().steps.iter().any(attaches) {
+            mine.edit().plan.steps.retain(|step| !attaches(step));
+            withheld = true;
+        }
+        if enrolled {
+            mine.edit().plan.steps.retain(|step| !designates(step));
+        }
+        cell.actuate(&mine);
+        cell.after_actuate();
+        if !enrolled {
+            cell.fixture.world.detach(active, named);
+        }
+    }
+    let (mut mine, mut theirs) =
+        raced.expect("premise: a survey plans the fenced end of the reserved host's attach");
+    assert_eq!(verdict_of(&mine, owner), HostEvidence::Unknown, "{race:?}");
+    assert_eq!(verdict_of(&theirs, owner), HostEvidence::Live, "{race:?}");
+    let spared = theirs.plan().steps.clone();
+    assert!(
+        spared.iter().any(designates) && !spared.iter().any(ends),
+        "{race:?}, premise: the second loop designates the reserved host and plans no end: {spared:?}"
+    );
+    mine.edit().plan.steps.retain(ends);
+    theirs.edit().plan.steps.retain(designates);
+    let attach = cell.volume(1).live(successor);
+    assert!(attach.is_some(), "{race:?}, premise: the attach is live");
+    assert_eq!(cell.shard(1).standby, Some(standby), "{race:?}");
+    let fresh = Cell::open(
+        &cell.fixture,
+        &cell.faults,
+        &cell.hook,
+        &cell.after,
+        &cell.bounds,
+    );
+    let first = Rc::new(RefCell::new(std::mem::replace(&mut cell.zone, fresh)));
+    let now_us = cell.now_us;
+    let mut twin = World::new(ZONE);
+    twin.volumes = cell.fixture.world.volumes.clone();
+    let inner = Rc::new(RefCell::new(None));
+    let verdict = |outcomes: &[Outcome]| match outcomes {
+        [outcome] => outcome.verdict,
+        outcomes => panic!("{race:?}: one step runs in each loop: {outcomes:?}"),
+    };
+    let (ended, designated) = match race {
+        Race::EndStands => {
+            let (other, theirs, done) = (second.clone(), theirs.clone(), inner.clone());
+            *cell.hook.borrow_mut() = Some((
+                Key::Volume(active),
+                Box::new(move || {
+                    let gate = StandbyGate::qualified();
+                    let ran = (other.borrow_mut()).actuate(&gate, &theirs, now_us, &mut twin);
+                    *done.borrow_mut() = Some(ran.unwrap());
+                }),
+            ));
+            let world = &mut cell.fixture.world;
+            let ended = (first.borrow_mut()).actuate(&gate, &mine, now_us, world);
+            let designated = inner.borrow_mut().take();
+            let designated = designated.expect("the end's volume write ran the second loop");
+            (ended.unwrap(), designated)
+        }
+        Race::DesignationStands => {
+            let (other, mine, done) = (first.clone(), mine.clone(), inner.clone());
+            *hook.borrow_mut() = Some((
+                Key::Shard(shard(1)),
+                Box::new(move || {
+                    let gate = StandbyGate::qualified();
+                    let ran = (other.borrow_mut()).actuate(&gate, &mine, now_us, &mut twin);
+                    *done.borrow_mut() = Some(ran.unwrap());
+                }),
+            ));
+            let world = &mut cell.fixture.world;
+            let designated = (second.borrow_mut()).actuate(&gate, &theirs, now_us, world);
+            let ended = inner.borrow_mut().take();
+            let ended = ended.expect("the designation's shard write ran the first loop");
+            (ended, designated.unwrap())
+        }
+        Race::EndLandsLate => {
+            let store = cell.store().clone();
+            *cell.hook.borrow_mut() = Some((
+                Key::Volume(active),
+                Box::new(move || store.schedule(Arm::Hold)),
+            ));
+            let world = &mut cell.fixture.world;
+            let ended = (first.borrow_mut()).actuate(&gate, &mine, now_us, world);
+            assert!(cell.hook.borrow().is_none(), "the end's volume write ran");
+            let designated = (second.borrow_mut()).actuate(&gate, &theirs, now_us, world);
+            let landed = cell.store().release();
+            assert_eq!(
+                landed.len(),
+                1,
+                "the store held the end's write: {landed:?}"
+            );
+            (ended.unwrap(), designated.unwrap())
+        }
+    };
+    let (ended, designated) = (verdict(&ended), verdict(&designated));
+    let (live, names) = (cell.volume(1).live(successor), cell.shard(1).standby);
+    match race {
+        Race::EndStands | Race::EndLandsLate => {
+            assert_eq!(designated, Verdict::Advance, "{race:?}");
+            assert_eq!(names, Some(successor), "{race:?}");
+            assert_eq!(
+                live, attach,
+                "{race:?}: the end of the designated host's attach committed"
+            );
+            let waits = match race {
+                Race::EndStands => Reason::Moved,
+                _ => Reason::Unknown,
+            };
+            assert_eq!(ended, Verdict::Wait(waits), "{race:?}");
+        }
+        Race::DesignationStands => {
+            assert_eq!(ended, Verdict::Advance, "{race:?}");
+            assert_eq!(live, None, "{race:?}");
+            assert_eq!(designated, Verdict::Wait(Reason::Moved), "{race:?}");
+            assert_eq!(
+                names,
+                Some(standby),
+                "{race:?}: the designation of the ended host committed"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_designation_ahead_of_a_fenced_end_s_volume_write_keeps_the_designated_host_s_attach_live() {
+    end_races_designation(Race::EndStands);
+}
+
+#[test]
+fn a_fenced_end_ahead_of_a_designation_s_shard_write_refuses_the_designation_of_the_ended_host() {
+    end_races_designation(Race::DesignationStands);
+}
+
+#[test]
+fn a_fenced_end_that_lands_behind_a_designation_of_its_host_ends_no_attach() {
+    end_races_designation(Race::EndLandsLate);
 }
