@@ -587,40 +587,63 @@ fn the_second_sends_of_the_restart_pass_end_once_they_have_taken_half_a_tick() {
 fn the_second_sends_of_the_disk_sweep_end_once_they_have_taken_half_a_tick() {
     use crate::failover::records::Reach;
     use crate::failover::zone_loop::directory::DiskEntry;
-    let mut fixture = Fixture::new(2, 2);
-    let volumes = EIGHT.map(|name| VolumeId::new(name).unwrap());
-    let mut listed = super::directory::listing(fixture.hosts, fixture.shards);
-    listed.disks = volumes
-        .map(|volume| DiskEntry {
-            host: crate::failover::sim::host(1),
-            volume,
-            reach: Reach::Instance,
-            units: UNITS,
-        })
-        .to_vec();
-    fixture.listing = Some(listed);
-    let disks = volumes.map(Key::Volume);
-    let (mut zone, script) = scripted(&fixture, 2);
-    lose_slowly(&script, &disks);
-    let directory = Ok(fixture.directory());
-    let mut sources = Clocked {
-        world: &mut fixture.world,
-        script: Rc::clone(&script),
+    let swept = |faults: &[Fault], lost_us: Option<u64>, surveys: u64| {
+        let mut fixture = Fixture::new(2, 2);
+        let volumes = EIGHT.map(|name| VolumeId::new(name).unwrap());
+        let mut listed = super::directory::listing(fixture.hosts, fixture.shards);
+        listed.disks = volumes
+            .map(|volume| DiskEntry {
+                host: crate::failover::sim::host(1),
+                volume,
+                reach: Reach::Instance,
+                units: UNITS,
+            })
+            .to_vec();
+        fixture.listing = Some(listed);
+        let disks = volumes.map(Key::Volume);
+        let (mut zone, script) = scripted(&fixture, 2);
+        for disk in disks {
+            lose(&script, disk, faults);
+            script.borrow_mut().timed.insert(disk, S);
+        }
+        script.borrow_mut().lost_us = lost_us;
+        let mut seen = Vec::new();
+        for tick in 0..surveys {
+            let directory = Ok(fixture.directory());
+            let mut sources = Clocked {
+                world: &mut fixture.world,
+                script: Rc::clone(&script),
+            };
+            let survey = zone.survey(directory, &mut sources, START + tick * 10 * S);
+            assert!(survey.observation().complete.store, "survey {tick}");
+            let sent = sends(&script).into_iter();
+            let sent: Vec<Key> = sent.filter(|key| disks.contains(key)).collect();
+            seen.push((sent, zone.resent()));
+        }
+        (seen, disks, script.borrow().spent_us)
     };
-    let survey = zone.survey(directory, &mut sources, START);
-    assert!(survey.observation().complete.store);
+    let (seen, disks, spent_us) = swept(&[Fault::Transport, Fault::Transport], None, 3);
+    let stopped: Vec<_> = disks[..3].iter().map(|disk| (vec![*disk; 2], 1)).collect();
     assert_eq!(
-        sends(&script),
-        slow_tick(&disks, 3),
-        "each of the sweep's first three reads takes 2 s with its second send, and the third brings their sum to \
-         6 s of a tick of 10 s; a loop that tests the sum outside the sweep alone sends all eight twice"
+        seen, stopped,
+        "each disk's read is lost at both sends: a sweep ends at its first failed read, behind one second send, \
+         and the next survey's sweep goes on at the disk behind it"
     );
-    assert_eq!(zone.resent(), 3);
+    assert_eq!(spent_us, 6 * S, "three surveys of two sends, 1 s each");
+    let (seen, disks, spent_us) = swept(&[Fault::Transport], Some(0), 2);
+    let [a, b, c, d, e, f, g, h] = disks;
     assert_eq!(
-        script.borrow().spent_us,
-        11 * S,
-        "eight first sends and three second sends, 1 s each"
+        seen,
+        [
+            (vec![a, a, b, b, c, c, d, d, e, e, f], 5),
+            (vec![g, g, h, h, f], 2)
+        ],
+        "each disk's first send is lost at once and its second answers in 1 s: the fifth second send brings \
+         their sum to 5 s of a tick of 10 s, the sixth disk is sent once and the sweep ends there; the next \
+         survey's sweep reads the two disks behind it and then that disk; a sweep with no bound sends all \
+         eight twice in the first survey"
     );
+    assert_eq!(spent_us, 8 * S, "eight sends that answered, 1 s each");
 }
 
 #[test]
