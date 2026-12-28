@@ -848,11 +848,11 @@ fn pieces(shards: Vec<Vec<Chunk>>, lanes: usize) -> Vec<(usize, Vec<Chunk>)> {
     pieces
 }
 
-/// The base buckets of one publication group, as a power of two: 4,096 buckets of two cache lines each are 512 KiB,
-/// which with their summaries fit a second-level cache of 1 MiB. Tests run four buckets a group, so a small index
-/// holds several groups a shard.
+/// The base buckets of one publication group, as a power of two: 256 buckets of two cache lines each are 32 KiB,
+/// which fit a first-level data cache of 64 KiB. Tests run four buckets a group, so a small index holds several
+/// groups a shard.
 #[cfg(not(test))]
-const RUN_BITS: u32 = 12;
+const RUN_BITS: u32 = 8;
 #[cfg(test)]
 const RUN_BITS: u32 = 2;
 

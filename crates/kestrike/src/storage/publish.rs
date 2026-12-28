@@ -626,9 +626,6 @@ fn publish<'s, P: Platform>(
     }
 }
 
-/// [`publish_restored`] hints buckets this many bindings ahead, to overlap their prefetching with the publications between.
-const HINTED_AHEAD: usize = 16;
-
 /// [`publish_restored`] publishes at most this many bindings of one shard under one hold of its gate.
 const GATE_RUN: usize = 64;
 
@@ -723,10 +720,6 @@ fn publish_from<P: Platform, B: Binding>(
         };
         let end = (*at + GATE_RUN).min(restored.len());
         loop {
-            if let Some(ahead) = restored.get(*at + HINTED_AHEAD) {
-                let prefetch = index.prefetch(true);
-                (index.hasher).hint_route(ahead.fingerprint(), &index.geometry, prefetch);
-            }
             let id = restored[*at].id();
             match prepare(
                 storage,

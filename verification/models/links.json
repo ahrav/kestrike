@@ -779,7 +779,7 @@
         {"path": "crates/kestrike/src/storage/recovery/delta_replay.rs", "quote": "pub fn patch(", "digest": "2ddf40c5f7d5a5bd7cd9048fe575016a4f7bce937ec49b9f39ee2bd83d6b2153"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted", "digest": "cf849c9f93f060cd05499dcd12cba19913d8b60d8b42024a5bc8a5ab2ae1ed1a"},
         {"path": "crates/kestrike/src/storage/portable/recovery.rs", "quote": "pub(crate) fn retained(&self, pair: (u64, u32)) -> Result<u32, Withheld>", "digest": "bc3a0360395f22627b8f884d866483315c4ba64d9dc97b50c13cd9b17923fd71"},
-        {"path": "crates/kestrike/src/storage/publish.rs", "quote": "fn publish_from<P: Platform, B: Binding>(", "digest": "5a77ab942b8647810c43961f8d59c50fdee3dc032e10f1eade284a31fdb95585"},
+        {"path": "crates/kestrike/src/storage/publish.rs", "quote": "fn publish_from<P: Platform, B: Binding>(", "digest": "622e0b9c9fac8cb4baaef4250e50bee5c94b76e7a1bbeb130dc8df2427dd177b"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn publish(&mut self)", "digest": "5ebb8b9bc1a6af8946f7b7e461ba0e7c57c54171add464c9abae4893f8c6a300"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn admits(state: State) -> bool", "digest": "7dcf8a0991087ddc02692b2d04f7d541a02bc2b5b2d85048f89b22a5e6fb4e72"},
         {"path": "crates/kestrike/src/storage/tables/lanes.rs", "quote": "pub(crate) fn install(", "digest": "c44261e9298f069a63b48891f6bd03a7a78eeb40cfdf95db486347e12a8361b3"},
