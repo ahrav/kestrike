@@ -556,8 +556,8 @@ pub struct PressureRefusals {
     pub reads: u64,
 }
 
-/// The status codes an ERROR frame carries: 1 through [`Status::ConflictingData`], the highest.
-pub const STATUSES: usize = Status::ConflictingData as usize;
+/// An ERROR frame carries a status code from 1 through [`Status::Held`].
+pub const STATUSES: usize = Status::Held as usize;
 
 impl ServeReport {
     /// ERROR frames of `status` the send call reported consumed.

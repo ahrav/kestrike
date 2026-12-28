@@ -12,7 +12,7 @@
 
 use subtle::ConstantTimeEq;
 
-use crate::index::ShardIndex;
+use crate::index::{Key, ShardIndex};
 use crate::storage::CacheVersion;
 use crate::storage::page_coverage::Fencing;
 use crate::storage::{
@@ -1171,6 +1171,7 @@ impl<'m> PutCore<'m> {
         permits: &PutPermits,
         open: Result<(), Status>,
         coverage: Option<&Fencing>,
+        resident: impl FnOnce(&Key) -> Option<CacheVersion>,
         session: Admitted,
         header: &Header,
         now_us: u64,
@@ -1204,7 +1205,7 @@ impl<'m> PutCore<'m> {
             }
             Route::Fresh if header.kind == Kind::PutBegin => {
                 match self.begin(
-                    requests, volume, permits, open, coverage, session, header, now_us,
+                    requests, volume, permits, open, coverage, resident, session, header, now_us,
                 ) {
                     Ok(table) => {
                         self.report.begun += 1;
@@ -1297,6 +1298,7 @@ impl<'m> PutCore<'m> {
         permits: &PutPermits,
         open: Result<(), Status>,
         coverage: Option<&Fencing>,
+        resident: impl FnOnce(&Key) -> Option<CacheVersion>,
         session: Admitted,
         header: &Header,
         now_us: u64,
@@ -1334,6 +1336,9 @@ impl<'m> PutCore<'m> {
                 false => Status::Contended,
             };
             return Err(BeginRefusal::Admission(status));
+        }
+        if version != CacheVersion(0) && resident(&header.key) == Some(version) {
+            return Err(BeginRefusal::Admission(Status::Held));
         }
         let attempt = volume
             .storage()

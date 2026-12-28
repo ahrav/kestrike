@@ -3,10 +3,10 @@
 use crate::storage::Crc32c;
 
 use super::frame::tests::{vector, vectors};
-use super::frame::{Field, FrameError, Kind, parse};
+use super::frame::{Field, FrameError, Kind, Status, parse};
 use super::frame_differential::{Verdict, classify, judge, judge_with};
 use super::frame_reference::{
-    BODY_START, Fields, Hit, Manifest, Refusal, VERSION, bitwise_crc32c, decode, hit,
+    BODY_START, Begun, Fields, Hit, Manifest, Refusal, VERSION, begun, bitwise_crc32c, decode, hit,
 };
 use super::frame_seed_tests::{Row as SeedRow, table};
 use super::frame_tests::{Raw, crc, goldens, reseal};
@@ -523,6 +523,32 @@ fn the_reference_reads_each_frame_of_a_hit_as_version_5_states_it() {
     }
     let get = decode(&Raw::get().bytes(), false).expect("the golden GET");
     assert_eq!(hit(&get), None, "a GET is no frame of a hit's answer");
+}
+
+/// On a PUT ERROR answering BEGIN, status 29 means `Held`. On a GET ERROR, `parse` reports `Field::Status` for the same value.
+#[test]
+fn the_reference_reads_a_put_error_s_status_as_the_answer_to_its_begin() {
+    let put_error = |status: u16| Raw::put_status(19, status, 0).bytes();
+    let listed = |bytes: &[u8]| {
+        parse(crc(), bytes, false).map(|frame| Status::from_wire(frame.header().status))
+    };
+    let unlisted = |kind| {
+        Err(FrameError::Field {
+            kind,
+            field: Field::Status,
+        })
+    };
+    assert_eq!(put_error(29)[120..122], [0x00, 0x1D]);
+    for (status, said) in [(28, None), (29, Some(Begun::Held)), (30, None)] {
+        let fields = decode(&put_error(status), false).expect("a PUT ERROR's fixed fields");
+        assert_eq!(begun(&fields), said, "status {status}");
+    }
+    assert_eq!(listed(&put_error(29)), Ok(Some(Status::Held)));
+    assert_eq!(listed(&put_error(30)), unlisted(Kind::PutError));
+    let get_error = Raw::put_status(10, 29, 0).bytes();
+    let fields = decode(&get_error, false).expect("an ERROR's fixed fields");
+    assert_eq!(begun(&fields), None, "GET's ERROR answers no BEGIN");
+    assert_eq!(listed(&get_error), unlisted(Kind::Error));
 }
 
 fn names_the_crate(source: &str) -> bool {

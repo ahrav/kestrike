@@ -22,7 +22,7 @@ const PLACEHOLDER: [u8; 16] = [0x5A; 16];
 
 const ERROR_STATUSES: &str = "status 1 to 23";
 const CANCEL_STATUSES: &str = "status 17 and 18";
-const PUT_ERROR_STATUSES: &str = "put status 1 to 28";
+const PUT_ERROR_STATUSES: &str = "put status 1 to 29";
 const PUT_CANCEL_STATUSES: &str = "put status 17 and 18";
 
 #[derive(Clone, Copy)]
@@ -566,7 +566,7 @@ fn error_and_cancel_statuses_parse_only_inside_their_ranges() {
             .header();
         assert_eq!(header.status, status);
     }
-    for status in (0..=29).filter(|status| !matches!(status, 17 | 18)) {
+    for status in (0..=30).filter(|status| !matches!(status, 17 | 18)) {
         assert_eq!(
             parse(crc(), &status_frame(11, status), false).err(),
             Some(FrameError::Field {
@@ -580,14 +580,14 @@ fn error_and_cancel_statuses_parse_only_inside_their_ranges() {
 
 #[test]
 fn put_error_and_put_cancel_statuses_parse_only_inside_their_ranges() {
-    for status in 1..=28u16 {
+    for status in 1..=29u16 {
         let frame = status_frame(19, status);
         let header = parse(crc(), &frame, false)
             .unwrap_or_else(|error| panic!("PUT ERROR {status}: {error:?}"))
             .header();
         assert_eq!(header.status, status);
     }
-    for status in 24..=28u16 {
+    for status in 24..=29u16 {
         assert_eq!(
             parse(crc(), &status_frame(10, status), false).err(),
             Some(FrameError::Field {
@@ -597,7 +597,7 @@ fn put_error_and_put_cancel_statuses_parse_only_inside_their_ranges() {
             "GET's ERROR refuses PUT status {status}"
         );
     }
-    for status in [0, 29] {
+    for status in [0, 30] {
         assert_eq!(
             parse(crc(), &status_frame(19, status), false).err(),
             Some(FrameError::Field {
@@ -607,7 +607,7 @@ fn put_error_and_put_cancel_statuses_parse_only_inside_their_ranges() {
             "PUT ERROR {status}"
         );
     }
-    for status in (0..=29).filter(|status| !matches!(status, 17 | 18)) {
+    for status in (0..=30).filter(|status| !matches!(status, 17 | 18)) {
         assert_eq!(
             parse(crc(), &status_frame(20, status), false).err(),
             Some(FrameError::Field {
@@ -1252,7 +1252,7 @@ fn frames_of(vector: &str) -> Option<Vec<Vec<u8>>> {
                 .collect(),
         ),
         _ if vector == PUT_ERROR_STATUSES => {
-            Some((1..=28).map(|status| status_frame(19, status)).collect())
+            Some((1..=29).map(|status| status_frame(19, status)).collect())
         }
         _ if vector == PUT_CANCEL_STATUSES => Some(
             [17, 18]

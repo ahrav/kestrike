@@ -202,6 +202,18 @@ pub fn hit(fields: &Fields) -> Option<Hit> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Begun {
+    Held,
+}
+
+pub fn begun(fields: &Fields) -> Option<Begun> {
+    match (fields.kind, fields.status) {
+        (19, 29) => Some(Begun::Held),
+        _ => None,
+    }
+}
+
 fn be(bytes: &[u8], at: usize, width: usize) -> u64 {
     let mut value = 0u64;
     for i in 0..width {

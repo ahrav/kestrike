@@ -3827,6 +3827,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         self.release();
                     }
                 }
+                let (registration, retries, work) = (
+                    &mut self.registration,
+                    self.config.lookup_retries,
+                    self.config.lookup_work,
+                );
+                let resident = |key: &Key| {
+                    let mut budget = WorkBudget::new(work);
+                    let lease = registration.lookup(key, retries, &mut budget).ok()?;
+                    Some(lease.cache_version())
+                };
                 self.put.take(
                     &mut self.requests,
                     &mut self.serve,
@@ -3834,6 +3844,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     &self.permits,
                     open,
                     self.coverage.as_ref(),
+                    resident,
                     session,
                     &header,
                     now_us,
