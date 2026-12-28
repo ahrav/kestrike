@@ -5349,9 +5349,13 @@ impl<'c> Fleet<'c> {
                 }
                 Effect::Unstall(at) => self.unstall(at),
                 Effect::Impair(at, on) => self.impair(at, on),
-                Effect::DeviceError(at, true) => self.cells[at].erroring += 1,
-                Effect::DeviceError(at, false) => {
-                    self.cells[at].erroring = self.cells[at].erroring.saturating_sub(1)
+                Effect::DeviceError(at, Some(until)) => {
+                    let until = until.saturating_add(self.host_start);
+                    self.cells[at].erroring.push(until);
+                }
+                Effect::DeviceError(at, None) => {
+                    let round = self.round;
+                    self.cells[at].erroring.retain(|&until| round < until);
                 }
                 Effect::Release(at) => self.release_hold(at),
                 Effect::Retire(at) => self.serve_retirement(at),
@@ -5412,6 +5416,7 @@ impl<'c> Fleet<'c> {
                 }
                 Effect::Pause(member) => lost.extend(self.lose_host(live, member, Up::Paused)?),
                 Effect::Resume(member) => {
+                    self.change_deposed(live, member);
                     self.hosts[member].up = Up::Running;
                     self.resumed.push((member, self.round));
                     self.close_losses(live, false);
@@ -5467,7 +5472,13 @@ impl<'c> Fleet<'c> {
                 self.drain_foreground(live)?;
                 self.drop_window(live, member);
             }
-            _ => self.drain(live)?,
+            _ => self.turns_while(live, (None, "a GET's outcome"), |fleet, live| {
+                (fleet.flights.iter()).any(|flight| {
+                    let watch = matches!(flight.purpose, Purpose::Neighbour | Purpose::Beside);
+                    let own = watch && fleet.cells[flight.at].holder == member;
+                    !own && fleet.awaited(live, flight)
+                })
+            })?,
         }
         let mut lost = Vec::new();
         // A tenure whose bring-up is in progress has not served, so its close counts no withdrawal.
@@ -5627,6 +5638,16 @@ impl<'c> Fleet<'c> {
             open.episode
                 .before
                 .retain(|sampled| !lost.contains(&sampled.at));
+            let drawn = open.episode.due.len();
+            open.episode.due.retain(|due| !lost.contains(&due.at));
+            self.left_out.0 += drawn - open.episode.due.len();
+        }
+        for flight in &mut self.flights {
+            let watch = matches!(flight.purpose, Purpose::Neighbour | Purpose::Beside);
+            if watch && lost.contains(&flight.at) {
+                flight.purpose = Purpose::Taken;
+                self.left_out.1 += 1;
+            }
         }
         for due in &due {
             let shard = self.cells[due.at].placement.shard.get();
@@ -5920,6 +5941,9 @@ impl<'c> Fleet<'c> {
             "a refused decision is pending at the host loop's end: {:?}",
             self.draw_refusal
         );
+        for flight in std::mem::take(&mut self.flights) {
+            self.interrupt(flight);
+        }
         self.close_losses(live, true);
         self.last_boundary(live);
         Ok(())
@@ -6442,7 +6466,6 @@ impl<'c> Fleet<'c> {
         Some((key.0, key.1, after_loss))
     }
 
-    /// Takes turns until every GET in flight to cell `at` has its outcome, and none while no GET is in flight to it.
     /// A live tenure that a takeover or another member's incarnation is about to depose serves those GETs
     /// meanwhile, so each settles under the tenure it was sent to: the fleet settles a GET against the tenure in
     /// its cell's slot, which a deposition moves.
@@ -6452,8 +6475,8 @@ impl<'c> Fleet<'c> {
     /// `Stopped::Stalled`, naming the cell's shard and the GET's outcome, when a GET is still in flight after the
     /// fleet's wait, and `Stopped::Choice` when a turn's decision was refused, as `Fleet::turns_while` returns them.
     pub(super) fn drain_cell(&mut self, live: &mut Live<'_>, at: usize) -> Result<(), Stopped> {
-        self.turns_while(live, (Some(at), "a GET's outcome"), |fleet, _| {
-            fleet.flights.iter().any(|flight| flight.at == at)
+        self.turns_while(live, (Some(at), "a GET's outcome"), |fleet, live| {
+            fleet.answers(live, at) && fleet.flights.iter().any(|flight| flight.at == at)
         })
     }
 
@@ -6826,6 +6849,7 @@ impl<'c> Fleet<'c> {
         if let Some(deposed) = live[at].take() {
             live.push(Some(deposed));
             self.depose(at, self.cells[at].holder);
+            self.part_routes(at);
             self.successive_deposed(live, at);
         }
         let serving_own = self.serves_own(live, member);
@@ -6879,7 +6903,7 @@ impl<'c> Fleet<'c> {
             let cell = &self.cells[at];
             cell.holder == member
                 && cell.placement.owner == member
-                && live[at].is_some()
+                && self.serves(live, at)
                 && !self.rising_at(at)
         })
     }
@@ -6893,7 +6917,8 @@ impl<'c> Fleet<'c> {
             let cell = &self.cells[other];
             let idle = self.flights.iter().all(|flight| flight.at != other);
             let rising = self.rising_at(other);
-            if other == at || cell.holder != member || live[other].is_none() || !idle || rising {
+            if other == at || cell.holder != member || !self.serves(live, other) || !idle || rising
+            {
                 continue;
             }
             let objects = 1..=self.config.shape.objects;
@@ -7004,7 +7029,14 @@ impl<'c> Fleet<'c> {
                 (live[at].as_ref())
                     .is_some_and(|serving| serving.withdrawn && super::awaits_teardown(serving))
             };
-            for n in objects {
+            let mut sends: std::collections::VecDeque<(u8, bool)> =
+                objects.into_iter().map(|n| (n, false)).collect();
+            while let Some((n, again)) = sends.pop_front() {
+                if again {
+                    self.turns_while(live, (Some(at), "a window of errors"), |fleet, live| {
+                        fleet.erroring(at) && !ended(live)
+                    })?;
+                }
                 let cell = &self.cells[at];
                 if cell.fenced_tenure(tenure, &cell.record_read()) || ended(live) {
                     cut = true;
@@ -7014,17 +7046,18 @@ impl<'c> Fleet<'c> {
                 let captured = cell.dropped && cell.activated_capture(tenure, n);
                 let counted = (n <= retained || (filled && n == fill) || captured)
                     && !cell.excludes(tenure, n);
-                eligible += u32::from(counted);
+                eligible += u32::from(counted && !again);
+                let errored = self.cells[at].errored;
                 let (before, missing) = (self.swept, self.swept_missing);
                 let whole = self.swept_whole;
                 self.send(live, at, n, Purpose::Sweep);
+                let swept =
+                    |flight: &super::Flight| flight.at == at && flight.purpose == Purpose::Sweep;
                 self.turns_while(live, (None, "a GET's outcome"), |fleet, live| {
-                    !fleet.flights.is_empty() && !ended(live)
+                    fleet.flights.iter().any(swept) && !ended(live)
                 })?;
                 // The fleet interrupts the outstanding sweep GET to model request termination when `serve::teardown`
                 // closes the owner.
-                let swept =
-                    |flight: &super::Flight| flight.at == at && flight.purpose == Purpose::Sweep;
                 if ended(live) && self.flights.iter().any(swept) {
                     let (open, kept) = std::mem::take(&mut self.flights)
                         .into_iter()
@@ -7043,7 +7076,11 @@ impl<'c> Fleet<'c> {
                         self.swept = before;
                     }
                 } else if self.swept == before {
-                    self.cells[at].unserved.push((tenure, n));
+                    let answered = self.swept_missing > missing || self.swept_whole > whole;
+                    match !answered && !again && self.cells[at].errored > errored {
+                        true => sends.push_back((n, true)),
+                        false => self.cells[at].unserved.push((tenure, n)),
+                    }
                 }
             }
             let (short, cell) = (self.swept < eligible, &mut self.cells[at]);

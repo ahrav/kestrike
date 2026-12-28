@@ -175,6 +175,7 @@ const EVIDENCE: Hypothesis = Hypothesis("warm-takeover");
 /// The retained cut: the capturing tenure's capture 9 and the suffixes the record names.
 const CUT: CutId = CutId(9);
 const CLIENT: ClientId = ClientId(1);
+const STALE_CLIENT: ClientId = ClientId(2);
 const METADATA: u32 = 4;
 const BODY: u64 = 40;
 const ACK: Outcome = Outcome::Acknowledged;
@@ -331,6 +332,11 @@ enum Event {
         tenure: Tenure,
         cut: CutId,
         unit: u32,
+    },
+    Unread {
+        tenure: Tenure,
+        cut: CutId,
+        units: Vec<u32>,
     },
     /// An object's label the successor's index holds from cut `cut`.
     Restore {
@@ -569,11 +575,16 @@ impl Event {
             | Self::Activate { .. }
             | Self::Dropped { .. }
             | Self::LoadRefused { .. }
+            | Self::Unread { .. }
             | Self::Surfaced => None,
         }
     }
 
     fn record(&self, script: &mut Script) {
+        self.record_by(CLIENT, script);
+    }
+
+    fn record_by(&self, client: ClientId, script: &mut Script) {
         match self {
             Self::Publish { n, label, tenure } => {
                 script.in_tenure(*tenure);
@@ -610,6 +621,7 @@ impl Event {
             Self::LoadRefused { tenure, cut, unit } => {
                 script.load_refused(EVIDENCE, (*tenure, *cut), *unit);
             }
+            Self::Unread { .. } => {}
             Self::Restore {
                 n,
                 label,
@@ -626,7 +638,7 @@ impl Event {
                 answer,
             } => {
                 script.in_tenure(Some(*tenure));
-                script.by_client(Some(CLIENT));
+                script.by_client(Some(client));
                 let (key, lengths) = (KeyId(*n), (METADATA, BODY));
                 let observed = Acceptance {
                     high_water: *high_water,
@@ -697,6 +709,7 @@ struct World {
     reservation: Rc<RefCell<Reservation>>,
     routes: Arc<ShardRoutes>,
     events: Vec<Event>,
+    stale_reads: Vec<usize>,
     objects: Vec<Object>,
     fresh: Option<LocalRecord>,
     /// `World::host` uses the first matching `generated` record in preference to the host's fixture record.
@@ -1033,6 +1046,7 @@ impl World {
             reservation,
             routes,
             events,
+            stale_reads: Vec::new(),
             objects,
             fresh: None,
             generated: Vec::new(),
@@ -1736,7 +1750,7 @@ impl World {
         );
         let mut used = self.used_drops().into_iter();
         let mut script = Script::new();
-        for event in &self.events {
+        for (at, event) in self.events.iter().enumerate() {
             let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
             let used = row && used.next() == Some(true);
             if event
@@ -1746,7 +1760,8 @@ impl World {
                 if used {
                     script.without_information_next();
                 }
-                event.record(&mut script);
+                let stale = self.stale_reads.contains(&at);
+                event.record_by(if stale { STALE_CLIENT } else { CLIENT }, &mut script);
             }
         }
         script.finish()
@@ -1852,6 +1867,7 @@ impl World {
                 | Event::Activate { .. }
                 | Event::Dropped { .. }
                 | Event::LoadRefused { .. }
+                | Event::Unread { .. }
                 | Event::Surfaced => continue,
             };
             if listed(n) {
@@ -2723,6 +2739,7 @@ struct Serving<'w> {
     /// stored shard record, whether a pair other than the tenure's own held the shared reservation, and the stored
     /// shard record's store version. `None` for an exit no duties turn named.
     exit_seen: Option<ExitSeen>,
+    flip_seen: Option<(u64, u64)>,
     /// Whether the duties named an exit of their own in the tenure's last serving turn, as they do for a
     /// store error that withdraws the client.
     duties_named: bool,
@@ -2937,6 +2954,13 @@ impl<'w> Serving<'w> {
         self.fell |= accepted < self.accepted;
         self.accepted = self.accepted.max(accepted);
         self.note_withdrawal();
+        self.note_flip();
+    }
+
+    fn note_flip(&mut self) {
+        if self.flip_seen.is_none() && self.owner.authority_report().flip.is_some() {
+            self.flip_seen = Some(self.records_seen().0);
+        }
     }
 
     /// Whether the device's count of accepted commands fell below a count the tenure read of it: in a turn's
@@ -3034,6 +3058,7 @@ impl<'w> Serving<'w> {
             line.pop();
             self.recovery_line = Some(line);
         }
+        self.note_flip();
         exit
     }
 
@@ -3365,7 +3390,7 @@ impl<'w> Serving<'w> {
         let Ok(fill) = reserved else {
             return false;
         };
-        self.stream(world, n, (fill, u64::MAX), step)
+        self.stream(world, (n, first(n)), (fill, u64::MAX), step)
     }
 
     fn fill_ending(
@@ -3379,7 +3404,7 @@ impl<'w> Serving<'w> {
         let (key, version) = (object_key(n), crate::storage::CacheVersion(0));
         let reserved =
             crate::storage::owner_fixture::reserve_at(self.storage, &key, version, metadata, body);
-        reserved.is_ok_and(|fill| self.stream(world, n, (fill, expires_at_ticks), step))
+        reserved.is_ok_and(|fill| self.stream(world, (n, first(n)), (fill, expires_at_ticks), step))
     }
 
     /// [`Serving::fill`] that publishes nothing and returns `false` when the storage refuses the fill's begin, such
@@ -3394,23 +3419,22 @@ impl<'w> Serving<'w> {
         let key = object_key(n);
         let reserved =
             crate::storage::owner_fixture::try_reserve_at(self.storage, &key, metadata, body);
-        reserved.is_some_and(|fill| self.stream(world, n, (fill, u64::MAX), step))
+        reserved.is_some_and(|fill| self.stream(world, (n, first(n)), (fill, u64::MAX), step))
     }
 
-    /// Streams the reserved `fill` of object `n` under its first label through the owner, with `step` as the round
+    /// Streams the reserved `fill` of object `n` under `label` through the owner, with `step` as the round
     /// between its writes, and publishes it when every write completed, which records the tenure's publication.
     /// `step` polls the owner once. Returns whether it published.
     fn stream(
         &mut self,
         world: &mut World,
-        n: u8,
+        (n, label): (u8, Label),
         (mut fill, expires_at_ticks): (
             crate::storage::WritableFill<'w, 'w, crate::storage::owner_fixture::TestPlatform>,
             u64,
         ),
         mut step: impl FnMut(&mut Self, &mut World),
     ) -> bool {
-        let label = first(n);
         let payload = content(n, label);
         let mut taken = 0;
         for _ in 0..400 {
@@ -3439,6 +3463,9 @@ impl<'w> Serving<'w> {
         let tenure = Some(self.tenure);
         world.events.push(Event::Publish { n, label, tenure });
         world.members.borrow_mut().set(self.tenure, n, true);
+        if label != first(n) {
+            return true;
+        }
         world.objects.push(Object {
             n,
             units: None,
@@ -4003,6 +4030,7 @@ impl<'w> Serving<'w> {
             duties: None,
             duty_exit: None,
             exit_seen: None,
+            flip_seen: None,
             duties_named: false,
             records: world.records.clone(),
             client,
@@ -4148,6 +4176,18 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
     // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
     let seeded = serving.restores == Some(world.a.named);
     let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
+    if let Some(cut) = cut
+        && lied.is_empty()
+        && let Some(units) = note.unread_on(outcome)
+    {
+        world.events.push(Event::Unread { tenure, cut, units });
+        let recovered = Step::Recovered {
+            tenure,
+            cut: Some(cut),
+        };
+        world.steps.borrow_mut().list.push(recovered);
+        return outcome;
+    }
     if !inactive {
         world.events.push(Event::Activate { tenure, cut });
     }

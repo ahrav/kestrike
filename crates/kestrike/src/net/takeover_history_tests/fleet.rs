@@ -206,6 +206,8 @@ mod queue_tests;
 #[cfg(test)]
 mod reaches_tests;
 #[cfg(test)]
+mod read_fault_tests;
+#[cfg(test)]
 mod repair_tests;
 #[cfg(test)]
 mod rerun_tests;
@@ -217,6 +219,8 @@ mod returned_owner_tests;
 mod serving_tests;
 #[cfg(test)]
 mod standby_quorum_tests;
+#[cfg(test)]
+mod stopped_tests;
 #[cfg(test)]
 mod successive_tests;
 #[cfg(test)]
@@ -1613,7 +1617,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v123-a-hold-s-row-names-the-first-report-sealed-under-it-and-a-composition-s-hold-reaches-the-agent-through-its-cell";
+    b"fleet-v124-a-paused-host-s-clock-runs-on-and-a-flip-request-for-a-tenure-its-record-left-counts-apart";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1663,6 +1667,7 @@ pub(crate) enum BringUp {
     Fenced,
     Refused,
     Unlabeled,
+    Unread,
     Opened,
     Served,
 }
@@ -1671,7 +1676,7 @@ impl BringUp {
     fn owes_a_sweep(self) -> bool {
         !matches!(
             self,
-            Self::Crashed | Self::Deposed | Self::Fenced | Self::Unlabeled
+            Self::Crashed | Self::Deposed | Self::Fenced | Self::Unlabeled | Self::Unread
         )
     }
 }
@@ -3006,6 +3011,8 @@ struct Cell {
     /// Whether the shard's last recovery ended in a blocker.
     blocked: bool,
     flip_requests: usize,
+    void_requests: usize,
+    asked: Option<usize>,
     /// The tenures that opened a client session and closed with an authority other than `Serving`.
     withdrawals: usize,
     /// [`ShardReport::reports`].
@@ -3067,7 +3074,8 @@ struct Cell {
     /// ([`Fleet::held`]).
     device_holds: BTreeSet<usize>,
     /// The windows of device errors in force on the cell's volume ([`Fleet::device_errors`]).
-    erroring: u32,
+    erroring: Vec<u64>,
+    errored: u32,
     /// Whether the cell's volume keeps one command of the next recovery fencer whose table is built there
     /// (`faults::Action::KeepCommand`); that recovery takes the flag.
     keeps: std::cell::Cell<bool>,
@@ -3317,6 +3325,8 @@ impl Cell {
             blockers: Vec::new(),
             blocked: false,
             flip_requests: 0,
+            void_requests: 0,
+            asked: None,
             withdrawals: 0,
             reports: 0,
             duty_opened: 0,
@@ -3338,7 +3348,8 @@ impl Cell {
             blocker: None,
             device: volumes::Device::Up,
             device_holds: BTreeSet::new(),
-            erroring: 0,
+            erroring: Vec::new(),
+            errored: 0,
             keeps: std::cell::Cell::new(false),
             published: std::cell::RefCell::default(),
             period_published: std::cell::Cell::new(false),
@@ -3623,9 +3634,25 @@ impl Cell {
         self.reports += serving.registry.borrow().reports() - serving.reports_from;
         let authority = serving.owner.authority_report();
         ended::closed(serving, &authority);
-        self.flip_requests += usize::from(authority.flip.is_some());
+        if let Some(target) = authority.flip {
+            let seen = [serving.exit_seen.map(|seen| seen.0), serving.flip_seen];
+            let fenced = target == serving.owner.tenure().target() && serving.detached();
+            self.count_flip(owners::tenure_at(target), seen, fenced);
+        }
         let unnamed = serving.duty_exit.is_none();
         self.withdrawals += usize::from(counted && unnamed && authority.state != State::Serving);
+    }
+
+    fn count_flip(&mut self, target: Tenure, seen: [Option<(u64, u64)>; 2], fenced: bool) {
+        let record = self.record_read();
+        let closed = (record.generation.get(), u64::from(record.attempts) * 2);
+        let named = |tenure| tenure == (target.g, target.a);
+        let [_, raised] = seen;
+        let left = raised.is_some() && !named(closed) && !seen.into_iter().flatten().any(named);
+        match fenced && left {
+            true => self.void_requests += 1,
+            false => self.flip_requests += 1,
+        }
     }
 
     /// Resolves each INVALIDATE `tenure` held and never acknowledged. It took effect when a committed version of its
@@ -3792,6 +3819,9 @@ impl Cell {
 
     /// [`Cell::judged`] beside the accounts of a history that passes, and beside none for another.
     fn judgment(&self) -> (Judged, Vec<Preserved>) {
+        if let Some(rule) = stopped_tests::broken(&self.world, self.asked) {
+            return (Judged::Violated(rule), Vec::new());
+        }
         let failed = match self.world.judged() {
             Ok(accounts) if accounted(&accounts, &self.warm()) => match self.world.off_walk[..] {
                 [] => return (Judged::Passed, accounts),
@@ -3856,6 +3886,8 @@ enum Purpose {
     Degraded,
     /// A GET of the drawn cycles' background workload (`cycles::Work`).
     Background,
+    /// A watch's GET that was in flight to a tenure when a later fault took its host.
+    Taken,
 }
 
 pub(super) struct Flight {
@@ -4302,6 +4334,9 @@ struct Fleet<'c> {
     drops: Vec<Dropped>,
     attempts: Vec<Attempt>,
     refuse_sweep: Option<u8>,
+    opens_short: bool,
+    asks: Option<stopped_tests::Asks>,
+    left_out: (usize, usize),
     sweep_waits: Vec<(u8, u64)>,
     /// For this cell and object, the fleet ends the owner's entry ([`Fleet::end_owner_entry`]) and refuses the sweep
     /// GET.
@@ -4655,6 +4690,9 @@ impl<'c> Fleet<'c> {
             drops: Vec::new(),
             attempts: Vec::new(),
             refuse_sweep: None,
+            opens_short: false,
+            asks: None,
+            left_out: (0, 0),
             sweep_waits: Vec::new(),
             fence_sweep: None,
             clock_clear: None,
@@ -5069,6 +5107,10 @@ impl<'c> Fleet<'c> {
                 .filter(|cell| kept(&cell.placement.shard))
                 .map(|cell| cell.flip_requests)
                 .sum(),
+            void_requests: (self.cells.iter())
+                .filter(|cell| kept(&cell.placement.shard))
+                .map(|cell| cell.void_requests)
+                .sum(),
         }
     }
 
@@ -5289,10 +5331,16 @@ impl<'c> Fleet<'c> {
         self.stall_watch(live);
         self.ended_round(live);
         self.device_errors(live);
+        self.ask_deposed(live);
         for (slot, serving) in live.iter_mut().enumerate() {
-            if let Some(serving) = serving
-                && self.stepping(slot)
-            {
+            if let Some(serving) = serving {
+                if !self.stepping(slot) {
+                    self.freeze_skipped(serving);
+                    // The clock and the device of a paused host advance while its processes take no turn.
+                    serving.pause(1);
+                    serving.record_turn(serving.deposed());
+                    continue;
+                }
                 if self.duty_waits(slot) {
                     // A latency charge holds the duties' next turn; the owner still polls and serves.
                     serving.step();
@@ -5380,19 +5428,21 @@ impl<'c> Fleet<'c> {
         self.settle(at, (purpose, loss), got);
     }
 
+    fn erroring(&self, at: usize) -> bool {
+        (self.cells[at].erroring.iter()).any(|&until| self.round < until)
+    }
+
     /// Fails, with an I/O error, every command the device of a cell under a window of device errors holds and has not
-    /// executed, before the cell's tenure steps, and counts each. A command fails only in a round in which its
-    /// tenure steps unfenced, since a tenure's device executes in that tenure's own turn: a tenure whose host is
-    /// paused runs no device round, so a command failed for it would wait with its fault past the window, and the
-    /// fenced device of a deposed tenure completes each waiting command with Reservation Conflict, which a command
-    /// that carries another fault refuses. Under [`Plant::ErrorsWithheld`] the window is in force and no command
-    /// fails.
+    /// executed, before the device's round, and counts each. Only commands of unfenced tenures on a running host are
+    /// eligible for the injected fault: the fenced device of a deposed tenure completes each waiting command with
+    /// Reservation Conflict, which a command that carries another fault refuses. Under [`Plant::ErrorsWithheld`] the
+    /// window stays in force and the plant withholds the fault.
     fn device_errors(&mut self, live: &Live<'_>) {
         use crate::storage::device::DeviceStatus;
         use crate::storage::device::sim::{Fault, Stage};
         const EIO: i32 = 5;
         for (slot, serving) in live.iter().take(self.cells.len()).enumerate() {
-            if self.cells[slot].erroring == 0 || !self.stepping(slot) {
+            if !self.erroring(slot) || !self.stepping(slot) {
                 continue;
             }
             let Some(serving) = serving else {
@@ -5410,6 +5460,7 @@ impl<'c> Fleet<'c> {
                 let failed = Fault::Status(DeviceStatus::Kernel(-EIO));
                 if serving.control.try_fault(token, failed).is_ok() {
                     self.volumes.errored += 1;
+                    self.cells[slot].errored += 1;
                 }
             }
         }
@@ -5483,7 +5534,10 @@ impl<'c> Fleet<'c> {
                 let tenure = live[at].as_ref().expect("the ended tenure").tenure;
                 let (_, since) = *(self.exit_waits.entry(at)).or_insert((tenure, self.round));
                 let watch = |flight: &Flight| {
-                    matches!(flight.purpose, Purpose::Neighbour | Purpose::Beside)
+                    matches!(
+                        flight.purpose,
+                        Purpose::Neighbour | Purpose::Beside | Purpose::Taken
+                    )
                 };
                 let mut here = self.flights.iter().filter(|flight| flight.at == at);
                 if !here.all(watch) || self.round < since.saturating_add(EXIT_GET_ROUNDS) {
@@ -5580,6 +5634,7 @@ impl<'c> Fleet<'c> {
             }
             Purpose::Degraded => self.served(at, (served, missing)),
             Purpose::Background => self.cycles.work.served += u32::from(served),
+            Purpose::Taken => {}
             Purpose::Neighbour | Purpose::Beside => {
                 let rising = self.rises.iter().any(|rise| {
                     rise.at != at
@@ -5699,15 +5754,41 @@ impl<'c> Fleet<'c> {
     }
 
     fn drain(&mut self, live: &mut Live<'_>) -> Result<(), Stopped> {
-        self.turns_while(live, (None, "a GET's outcome"), |fleet, _| {
-            !fleet.flights.is_empty()
+        self.turns_while(live, (None, "a GET's outcome"), |fleet, live| {
+            (fleet.flights.iter()).any(|flight| fleet.awaited(live, flight))
         })
+    }
+
+    fn answers(&self, live: &Live<'_>, at: usize) -> bool {
+        let serves = |serving: &Serving<'_>| serving.owner.authority_state() == State::Serving;
+        self.stepping(at) && live[at].as_ref().is_some_and(serves)
+    }
+
+    fn serves(&self, live: &Live<'_>, at: usize) -> bool {
+        self.windowed(live, at) && !self.attach_ended(at)
+    }
+
+    fn windowed(&self, live: &Live<'_>, at: usize) -> bool {
+        let cell = &self.cells[at];
+        let serves = |serving: &Serving<'_>| serves(cell, serving, &cell.record_read());
+        self.stepping(at) && live[at].as_ref().is_some_and(serves)
+    }
+
+    fn attach_ended(&self, at: usize) -> bool {
+        let (cell, record) = (&self.cells[at], self.cells[at].record_read());
+        let named = owners::tenure_at(crate::failover::retire::Target::of(&record));
+        cell.fenced_tenure(named, &record)
+    }
+
+    fn awaited(&self, live: &Live<'_>, flight: &Flight) -> bool {
+        flight.purpose != Purpose::Taken || self.answers(live, flight.at)
     }
 
     /// [`Fleet::drain`] of every GET but the drawn cycles' background ones.
     fn drain_foreground(&mut self, live: &mut Live<'_>) -> Result<(), Stopped> {
-        self.turns_while(live, (None, "a GET's outcome"), |fleet, _| {
-            (fleet.flights.iter()).any(|flight| flight.purpose != Purpose::Background)
+        self.turns_while(live, (None, "a GET's outcome"), |fleet, live| {
+            (fleet.flights.iter())
+                .any(|flight| flight.purpose != Purpose::Background && fleet.awaited(live, flight))
         })
     }
 
@@ -5948,8 +6029,15 @@ impl<'c> Fleet<'c> {
             cell.blockers.push(blocker);
             cell.blocked = true;
             cell.charges.push(charge);
+            let own = |event: &super::Event| matches!(event, super::Event::Unread { tenure: of, .. } if *of == tenure);
+            let unread = cell.world.events.iter().any(own);
+            if unread && self.opens_short {
+                use crate::storage::checkpoint::{PLANT, Plant};
+                PLANT.set(Some(Plant::OneShort));
+            }
             let unformatted = outcome == MetadataOutcome::Unformatted;
             let ended = match short {
+                _ if unread => BringUp::Unread,
                 Some(crate::host::Exit::Held { .. }) if unformatted => BringUp::Unlabeled,
                 _ => BringUp::Refused,
             };
@@ -7752,8 +7840,7 @@ pub(crate) const DUTY_VIEW_US: u64 = 3 * ROUND_US;
 
 /// The duties' listing deadline: an inline lane runs a listing at its submission, and the duties adopt its
 /// completion at a later turn, one round later when no other completion is ahead of it and two rounds later when one
-/// is. A paused host's tenure takes no turn and its clock stands still, so a pause neither makes a listing late nor
-/// counts toward the duties' hold of it.
+/// is.
 const DUTY_LISTING_DEADLINE_US: u64 = 2 * ROUND_US;
 
 /// The duties' listing period, five view periods.
