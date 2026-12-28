@@ -34,6 +34,9 @@ struct Shape {
     partitions: u64,
     /// The shards each host owns.
     owned: u64,
+    /// The zone's shards where they are no multiple of its hosts; the hosts then own them in turn.
+    total: Option<u64>,
+    colors: u64,
     /// Whether a whole partition is lost and not one host.
     partition: bool,
     /// Whether the standbys of the lost owners nominate.
@@ -74,12 +77,16 @@ struct Told {
     parts: Vec<ZonePart>,
 }
 
+fn shards_of(shape: &Shape) -> u64 {
+    shape.total.unwrap_or(shape.hosts * shape.owned)
+}
+
 fn partition_of(shape: &Shape, number: u64) -> u32 {
     ((number - 1) % shape.partitions) as u32
 }
 
 fn configured(shape: &Shape) -> ZoneConfig {
-    let mut config = config_of((shape.hosts * shape.owned) as usize);
+    let mut config = config_of(shards_of(shape) as usize);
     if shape.raised {
         config.standbys_per_host_max = 64;
     }
@@ -92,7 +99,8 @@ fn lay_out(shape: &Shape, cell: &mut Cell) {
         let number = entry.host.get();
         entry.placement.partition = Partition(partition_of(shape, number));
         let row = (number - 1) / shape.partitions;
-        entry.placement.color = Color(((row + (number - 1) % shape.partitions) % 2) as u16);
+        entry.placement.color =
+            Color(((row + (number - 1) % shape.partitions) % shape.colors) as u16);
     }
     if shape.raised {
         listing.host_roles_max = 64;
@@ -114,13 +122,21 @@ fn shards(cell: &Cell) -> std::ops::RangeInclusive<u32> {
     1..=cell.fixture.shards
 }
 
-/// A zone whose every shard has an enrolled standby, under a loop of the default limits that has just warmed up.
-/// The standbys enroll under raised rates, so the start window of the loop that is counted holds no start.
-fn standing(shape: &Shape) -> Cell {
+/// The shards that hold no standby once the zone stands, under a loop of raised rates and the default host limits:
+/// the hosts' limits, partitions and colors leave them none.
+fn unplaced(shape: &Shape) -> usize {
+    let cell = enrolled(shape);
+    shards(&cell)
+        .filter(|&number| !stands(&cell, number))
+        .count()
+}
+
+/// The zone behind 400 ticks at raised rates, or at the tick on which each shard has an enrolled standby.
+fn enrolled(shape: &Shape) -> Cell {
     let mut fast = configured(shape);
     (fast.enroll_inflight_max, fast.calls_per_tick) = (64, 65);
     (fast.attach_starts_per_window, fast.writes_per_tick) = (4096, 1024);
-    let shards_all = (shape.hosts * shape.owned) as u32;
+    let shards_all = shards_of(shape) as u32;
     let mut cell = Cell::with(shape.hosts, shards_all, true, fast.validate().unwrap());
     lay_out(shape, &mut cell);
     for _ in 0..400 {
@@ -129,6 +145,13 @@ fn standing(shape: &Shape) -> Cell {
         }
         cell.tick();
     }
+    cell
+}
+
+/// A zone whose every shard has an enrolled standby, under a loop of the default limits that has just warmed up. The
+/// standbys enroll under raised rates, so the start window of the loop that is counted holds no start.
+fn standing(shape: &Shape) -> Cell {
+    let mut cell = enrolled(shape);
     let left = shards(&cell)
         .filter(|&number| !stands(&cell, number))
         .count();
@@ -360,7 +383,7 @@ fn line(told: &Told) -> String {
     };
     let most = |of: fn(&Sent) -> u64| told.sent.iter().map(of).max().unwrap_or(0);
     let all = |of: fn(&Sent) -> u64| told.sent.iter().map(of).sum::<u64>();
-    let shards = shape.hosts * shape.owned;
+    let shards = shards_of(shape);
     let needs = told.owners_lost + told.standbys_lost;
     format!(
         "LOOP\thosts {}\tpartitions {}\towned {}\tshards {shards}\tlost {}\tneeds {needs}\tled {}/{} {} (s {})\tstood {}/{needs} {} (s {})\tunstood {}\tsurvey reads max {}\tacts reads max {} writes max {}\tcalls max {} all a{} d{}\tcost {} us\tdiscards {}\toverran {}\tticks {}\trows {:?}\talarms {:?}",
@@ -414,7 +437,7 @@ fn across<T: Sync>(work: &[T], run: impl Fn(&T) -> String + Sync) {
 }
 
 /// Runs each row of the file that `OZS_LOOP` names: `hosts partitions owned host|partition nominate|mute
-/// default|raised cost_us ticks`.
+/// default|raised cost_us ticks`, then the zone's shards and its colors where they differ from the defaults.
 #[test]
 fn outside_loop_of_the_rows() {
     if std::env::var_os("OZS_COUNTS").is_none() {
@@ -438,12 +461,18 @@ fn outside_loop_of_the_rows() {
                 limits,
                 cost_us,
                 ticks,
+                ref more @ ..,
             ] = words[..]
             else {
-                panic!("a row of eight words: {row}");
+                panic!("a row of eight words or more: {row}");
             };
             Shape {
                 hosts: number(hosts),
+                total: more
+                    .first()
+                    .map(|word| number(word))
+                    .filter(|total| *total > 0),
+                colors: more.get(1).map_or(2, |word| number(word)),
                 partitions: number(partitions),
                 owned: number(owned),
                 partition: lost == "partition",
@@ -454,7 +483,10 @@ fn outside_loop_of_the_rows() {
             }
         })
         .collect();
-    across(&shapes, |shape| line(&told(*shape)));
+    across(&shapes, |shape| match unplaced(shape) {
+        0 => line(&told(*shape)),
+        left => format!("UNPLACED\t{left} shards hold no standby in the whole zone\t{shape:?}"),
+    });
 }
 
 /// The store reads of one quiet survey, held to the guide's count: one of the census and three for each shard.
@@ -491,6 +523,8 @@ fn outside_ticks_of_a_new_zone_to_its_last_standby() {
     across(&work, |&(hosts, owned)| {
         let shape = Shape {
             hosts,
+            total: None,
+            colors: 2,
             partitions: 4,
             owned,
             partition: false,
@@ -521,6 +555,8 @@ fn outside_ticks_of_a_new_zone_to_its_last_standby() {
 fn led_at_20_ms(hosts: u64) {
     let told = told(Shape {
         hosts,
+        total: None,
+        colors: 2,
         partitions: 4,
         owned: 4,
         partition: false,

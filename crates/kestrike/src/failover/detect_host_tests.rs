@@ -3885,3 +3885,90 @@ fn a_gray_suspicion_that_reads_silent_behind_a_cut_stands_again_from_the_close_b
 
 #[path = "detect_attempt_tests.rs"]
 mod attempt;
+
+/// How a trial counts the suspects that make an observer suspect itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Suspects {
+    /// The threshold is this many hosts.
+    Count(usize),
+    /// The threshold is one above the most hosts that share a partition in the observer's placement, and 3 or more.
+    Largest,
+    /// [`Suspects::Largest`] with the hosts that the directory lists retired left out, as
+    /// `Directory::largest_partition` leaves them out.
+    Listed,
+    /// The threshold is 3 and each partition counts as this many suspects at most.
+    Capped(usize),
+}
+
+/// The two uses of the self-suspicion threshold, each under a number of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Trial {
+    pub(crate) suspects: Suspects,
+    /// The standing declarations that brake nominations on declared evidence; `None` takes the threshold.
+    pub(crate) brake: Option<usize>,
+}
+
+thread_local! {
+    static TRIAL: std::cell::Cell<Option<Trial>> = const { std::cell::Cell::new(None) };
+}
+
+thread_local! {
+    static RETIRED: std::cell::RefCell<Vec<Host>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn set_retired(hosts: Vec<Host>) {
+    RETIRED.set(hosts);
+}
+
+/// The trial of the running thread or, where it holds none, the one that `OZS_TRIAL` names for the process.
+fn trial() -> Option<Trial> {
+    static NAMED: std::sync::OnceLock<Option<Trial>> = std::sync::OnceLock::new();
+    let named = || {
+        let suspects = match std::env::var("OZS_TRIAL").ok()?.as_str() {
+            "largest" => Suspects::Largest,
+            "capped" => Suspects::Capped(2),
+            other => panic!("no trial {other}"),
+        };
+        let brake = Some(3);
+        Some(Trial { suspects, brake })
+    };
+    TRIAL.get().or_else(|| *NAMED.get_or_init(named))
+}
+
+pub(crate) fn set_trial(trial: Option<Trial>) {
+    TRIAL.set(trial);
+}
+
+/// The self-suspicion threshold of the running trial over `placement`, or `shipped` with no trial.
+pub(crate) fn trial_threshold(shipped: usize, placement: &[(Host, Partition)]) -> usize {
+    match trial().map(|trial| trial.suspects) {
+        Some(Suspects::Count(count)) => count,
+        Some(Suspects::Largest) => {
+            let share = |at: Partition| placement.iter().filter(|(_, p)| *p == at).count();
+            let largest = placement.iter().map(|&(_, at)| share(at)).max();
+            (largest.unwrap_or(0) + 1).max(shipped)
+        }
+        Some(Suspects::Listed) => RETIRED.with_borrow(|retired| {
+            let listed = |at: Partition| {
+                let on = placement
+                    .iter()
+                    .filter(|(h, p)| *p == at && !retired.contains(h));
+                on.count()
+            };
+            let largest = placement.iter().map(|&(_, at)| listed(at)).max();
+            (largest.unwrap_or(0) + 1).max(shipped)
+        }),
+        Some(Suspects::Capped(_)) | None => shipped,
+    }
+}
+
+pub(crate) fn trial_cap() -> Option<usize> {
+    match trial().map(|trial| trial.suspects) {
+        Some(Suspects::Capped(cap)) => Some(cap),
+        _ => None,
+    }
+}
+
+pub(crate) fn trial_brake(threshold: usize) -> usize {
+    trial().and_then(|trial| trial.brake).unwrap_or(threshold)
+}

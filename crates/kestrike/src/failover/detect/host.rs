@@ -1194,7 +1194,7 @@ impl Watch {
             }
         }
         let suspects = self.suspected();
-        if suspects >= self.bounds.self_suspect {
+        if suspects >= self.threshold() {
             // Invariant: `fits(now)` above covers the dwell.
             self.suspect_until = Some(now + self.bounds.arbiter.dwell);
         }
@@ -1272,7 +1272,10 @@ impl Watch {
         let stands =
             |p: &&Watched| peer_of(&self.detector, p.slot).stands_declared(&self.bounds.detect);
         let declared = self.peers.iter().filter(stands).count() + usize::from(!healthy);
-        let braked = declared >= self.bounds.self_suspect;
+        let limit = self.threshold();
+        #[cfg(test)]
+        let limit = super::tests::trial_brake(limit);
+        let braked = declared >= limit;
         #[cfg(test)]
         let braked = braked && !super::tests::plant("unbraked");
         braked
@@ -1422,6 +1425,10 @@ impl Watch {
     /// The peers that hold a suspicion, no ALIVE veto, no fresh declared reading, no recovery from a
     /// declared hold and no return from a silent suspicion, the count SELF-SUSPICION compares with `self_suspect`.
     fn suspected(&self) -> usize {
+        #[cfg(test)]
+        if let Some(cap) = super::tests::trial_cap() {
+            return self.suspected_capped(cap);
+        }
         let (mut counted, mut heard, mut returned) = (0, 0, 0);
         for p in &self.peers {
             let peer = peer_of(&self.detector, p.slot);
@@ -1441,10 +1448,42 @@ impl Watch {
                 false => counted += 1,
             }
         }
-        match returned >= self.bounds.self_suspect {
+        match returned >= self.threshold() {
             true => counted + heard,
             false => counted,
         }
+    }
+
+    /// The suspects that make the observer suspect itself. A trial of the tests can give another number.
+    fn threshold(&self) -> usize {
+        let threshold = self.bounds.self_suspect;
+        #[cfg(test)]
+        let threshold = super::tests::trial_threshold(threshold, &self.placement);
+        threshold
+    }
+
+    /// [`Watch::suspected`] with each partition counted as `cap` suspects at most.
+    #[cfg(test)]
+    fn suspected_capped(&self, cap: usize) -> usize {
+        let mut shares = std::collections::BTreeMap::new();
+        for p in &self.peers {
+            let peer = peer_of(&self.detector, p.slot);
+            if p.vetoed() || peer.suspicion().is_none() || peer.declares() || peer.recovers() {
+                continue;
+            }
+            let silent = matches!(p.liveness, Liveness::Dead(s) if s.failure == Failure::Silent)
+                || (peer.suspicion()).is_some_and(|s| s.failure == Failure::Silent);
+            let share: &mut (usize, usize, usize) = shares.entry(p.partition.0).or_default();
+            share.2 += usize::from(silent && p.returned);
+            match silent && self.heard_within_return(p) {
+                true => share.1 += 1,
+                false => share.0 += 1,
+            }
+        }
+        let returned: usize = shares.values().map(|share| share.2.min(cap)).sum();
+        let all = returned >= self.threshold();
+        let counted = |share: &(usize, usize, usize)| share.0 + if all { share.1 } else { 0 };
+        shares.values().map(|share| counted(share).min(cap)).sum()
     }
 
     /// A `true` result means a nomination at `now` accepts `clock`.

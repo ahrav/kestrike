@@ -193,6 +193,8 @@ mod lost_tests;
 #[cfg(test)]
 mod own_build_tests;
 #[cfg(test)]
+mod outside_zone_size_tests;
+#[cfg(test)]
 mod owner_tests;
 #[cfg(test)]
 mod park_tests;
