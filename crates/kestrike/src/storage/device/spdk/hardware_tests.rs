@@ -3555,7 +3555,7 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
 /// record rule of the attach admission (`failover::admission::validate_record`): the record names the
 /// assignment's instance, volume and attachment. An attach entry's key incarnation is the same on every
 /// volume and instance, so a directory that a run of the entry filled for another volume or instance
-/// carries it, and the attach behind the case refuses such a directory only behind the environment's start.
+/// carries it, and the case's attach refuses such a directory only behind the environment's start.
 /// A local record that stands with no `assignment` file beside it is refused: no assignment owns it. A
 /// directory with no `assignment` file and no local record, an empty directory or one that holds a host key
 /// alone, passes the assignment's holds and is written as [`recorded`] writes it. Behind the write the local
@@ -3570,8 +3570,9 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
 ///
 /// # Panics
 ///
-/// As [`recorded`] does. Where an assignment stands, a host whose instance does not read, and mappings that
-/// do not read or record no volume, panic here ahead of `connect` as they would in [`recorded`] behind it.
+/// As [`recorded`] does. Where an assignment stands, a host whose instance ID or boot ID does not read, and
+/// mappings that do not read or record no volume, panic here ahead of `connect` as they would in
+/// [`recorded`] behind it.
 #[cfg(test)]
 fn recorded_as<M: crate::bind::Metadata>(
     lock: &mut OwnerLock,
