@@ -4610,5 +4610,87 @@ fn a_second_loop_behind_its_own_detach_reads_a_mark_of_another_clock_as_kept_evi
     assert!(flip_at >= detached + TICK_US + 2 * SETTLE_US);
 }
 
+fn unbound_peer_in_another_zone(unconfirmed: bool) -> (Cell, Host) {
+    use super::super::observe::unvalued;
+    let (mut cell, lost) = lost_zone();
+    named(&mut cell);
+    let third = unrecorded_hosts(&cell, lost.active)[0];
+    plant_record(&cell, lost.active, |held| {
+        let era = held.events[0].era;
+        held.push(EventKind::Attach, third, era).unwrap();
+    });
+    let world = &mut cell.fixture.world;
+    world.attach(lost.active, instance(third.get()));
+    let mut listing = super::super::directory::listing(cell.fixture.hosts, cell.fixture.shards);
+    let row = (listing.hosts.iter_mut()).find(|entry| entry.host == third);
+    row.unwrap().placement.zone = crate::failover::standbys::Zone(2);
+    cell.fixture.listing = Some(listing);
+    if unconfirmed {
+        cell.fixture.world.volume(lost.active, unvalued());
+    }
+    cell.restart();
+    (cell, third)
+}
+
+#[test]
+fn each_maker_of_the_loss_fence_binds_an_unbound_entry_by_its_host_s_row_in_another_zone() {
+    for restaged in [false, true] {
+        let (mut cell, third) = unbound_peer_in_another_zone(restaged);
+        let mut made = None;
+        for _ in 0..12 {
+            let step = verdict(&turn(&mut cell));
+            made = cell
+                .zone
+                .fence_witness(shard(1), None)
+                .map(|witness| (step, witness));
+            if made.is_some() {
+                break;
+            }
+        }
+        let (step, witness) = made.unwrap_or_else(|| panic!("restaged {restaged}: no fence"));
+        let waits = Some(Verdict::Wait(Reason::Unconfirmed));
+        assert_eq!(step == waits, restaged, "{step:?}");
+        let listed = instance(third.get());
+        assert!(
+            witness.bound(listed.as_str()).is_some(),
+            "restaged {restaged}: the witness binds no instance of {third:?}"
+        );
+    }
+}
+
+#[test]
+fn a_sighting_of_an_unbound_entry_s_instance_beside_unread_records_writes_the_barrier_for_each_maker()
+ {
+    for restaged in [false, true] {
+        let (mut cell, third) = unbound_peer_in_another_zone(restaged);
+        for _ in 0..12 {
+            if cell.zone.fence_witness(shard(1), None).is_some() {
+                break;
+            }
+            turn(&mut cell);
+        }
+        let kept = cell.zone.fence_witness(shard(1), None);
+        assert!(kept.is_some(), "restaged {restaged}: no fence");
+        let listed = instance(third.get()).as_str().to_owned();
+        let active = cell.shard(1).active;
+        let mut rows = cell.fixture.world.volumes.iter_mut();
+        let row = rows.find(|row| row.volume == active).unwrap();
+        row.attachments = vec![listed];
+        parked_shard_write(cell.store().clone());
+        let spare = cell.shard(1).spare.unwrap();
+        cell.faults.borrow_mut().unread = Some(Key::Volume(spare.0));
+        let before = shard_commits(&cell);
+        let unread = turn(&mut cell);
+        assert_eq!(verdict(&unread), None, "restaged {restaged}");
+        let written = shard_commits(&cell) - before;
+        let released = cell.store().release();
+        assert_eq!(
+            (written, released),
+            (1, vec![Written::NotCommitted(Refusal::Condition)]),
+            "restaged {restaged}: the barrier commits the shard record and the parked write refuses"
+        );
+    }
+}
+
 #[path = "replace_order.rs"]
 mod order;

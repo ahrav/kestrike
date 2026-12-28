@@ -152,8 +152,12 @@ impl Slots {
     pub(super) fn expire(&mut self, now_us: u64, stuck_us: u64) {
         let out_us = stuck_us.saturating_mul(2);
         for passed in self.passed.values_mut() {
-            let young = |&(at_us, ..): &Failure| now_us.saturating_sub(at_us) < out_us;
-            passed.out &= passed.timed.as_ref().is_some_and(young);
+            let age_us = |&(at_us, ..): &Failure| now_us.saturating_sub(at_us);
+            passed.out &= (passed.timed.as_ref()).is_some_and(|failure| age_us(failure) < out_us);
+            // When `MOVE_WINDOW_US` exceeds `out_us`, `passed.timed` retains the failure after `passed.out` clears,
+            // until its age reaches `MOVE_WINDOW_US`.
+            let ranks = |failure: &Failure| age_us(failure) < out_us.max(MOVE_WINDOW_US);
+            passed.timed = passed.timed.filter(ranks);
         }
     }
 
@@ -237,6 +241,19 @@ impl Slots {
             doubted: BTreeSet::new(),
             paused: BTreeSet::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failed_at(
+        mut self,
+        slot: (Shard, Host),
+        volume: VolumeId,
+        at_us: u64,
+        out: bool,
+    ) -> Self {
+        let passed = self.passed.entry(slot).or_default();
+        (passed.timed, passed.out) = (Some((at_us, volume, None)), out);
+        self
     }
 
     #[cfg(test)]
@@ -483,7 +500,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 // active volume omits its instance, and keeps it through a survey that holds no listing.
                 let unlisted = match shown(volume, host) {
                     Some(shown) => !shown,
-                    None => clocks.contains_key(&record.shard),
+                    None => (clocks.get(&record.shard))
+                        .is_some_and(|clock| clock.reached >= Reached::Enrolled),
                 };
                 let open = record.reach == Reach::Shared && volume.volume == record.active;
                 let stands = !(passed.get(&(record.shard, host))).is_some_and(|passed| passed.out);
@@ -503,7 +521,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     Some(true) => Reached::Attached,
                     _ => Reached::Recorded,
                 },
-                Some(_) if waits_on(report(host), record.shard, record.active) => Reached::Waits,
+                Some(_)
+                    if waits_on(report(host), record.shard, record.active) && !unjudged(host) =>
+                {
+                    Reached::Waits
+                }
                 Some(_) => Reached::Enrolled,
             };
             let kept = (clocks.get(&held.shard).copied()).filter(|clock| {
@@ -558,6 +580,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 refuses(named.map(|report| report.as_ref()), record)
                     || reports.unhealthy(standby) >= UNHEALTHY_REPORTS
                     || verdict(standby) == Some(HostEvidence::Lost)
+                    || volume.live(standby).is_none()
             });
             let stands = match short {
                 true => sick && !judged && !waits_on(named, record.shard, record.active),
