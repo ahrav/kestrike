@@ -69,6 +69,7 @@ pub(super) const ORDER: &[&[&str]] = &[
     &["binder"],
     &["overlap"],
     &["starting"],
+    &["payload"],
 ];
 
 pub(super) fn family_names() -> impl Iterator<Item = &'static str> {
@@ -141,6 +142,7 @@ pub const DISPATCH: Dispatch = Dispatch(&[
     ("mint", &super::mint::FAMILY),
     ("overlap", &super::overlap::FAMILY),
     ("parked", &super::parked::FAMILY),
+    ("payload", &super::payload::FAMILY),
     ("pool", &super::pool::FAMILY),
     ("prefix", &super::prefix::FAMILY),
     ("preserve", &super::preserve::FAMILY),

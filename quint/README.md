@@ -7,7 +7,7 @@ active session and a re-key of every endpoint.
 The network loses, duplicates, reorders and delays frames until the
 environment sets `stable`. The tool `quint-check` runs every case and refuses
 any outcome other than the one the case declares. The scheduled and manual
-`quint` lane runs all 47 families through the Rust runner. The `judge-quint`
+`quint` lane runs all 48 families through the Rust runner. The `judge-quint`
 tool evaluates the evidence against those same declarations.
 
 ## Handlers and the client rule
@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,059 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,122 cases from all 48
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -3692,7 +3692,9 @@ lineage registrant set, which C reads from tenure arithmetic:
   payloads and rows a Publish names are durable before the store can name
   them. The code's journal also holds INSERT blocks, which this model leaves
   out; on such a backend each journal block needs a flush ahead of it as
-  well, so that no block names a payload the volume does not yet hold.
+  well, so that no block names a payload the volume does not yet hold. The
+  [payload family](#payload-ahead-model) is a second place that rests on that
+  flush: without it a lost write can uncover an altered body.
 - EXPIRY-CLOCK: an expiry excludes an entry at recovery only when the
   successor's clock bound at recovery reaches every deadline the predecessor
   recorded as expired. The model reads one `expired` set that every tenure
@@ -12511,3 +12513,213 @@ the SHA-256 of `starting.qnt` fail at that place.
 The replay covers these traces with stand-in incarnations on one thread; it
 is evidence for them and for no other schedule, and it runs no process and
 no device.
+
+## Payload-ahead model
+
+[payload.qnt](payload.qnt) models one PUT whose pieces go to the drive ahead of
+their bodies' check. A DATA frame of this form carries two tags: H over the
+header and the second tag, and T over the header and the body. The owner checks
+H, claims the piece's place, sends the piece, and checks T beside the write.
+Only behind T does the piece count for an acknowledgment, the record's first
+page and the entry. The model states the order that this form needs. The PUT of
+`crates/kestrike/src/net/put.rs` checks each frame whole ahead of its claim, so
+no byte it sends to a drive is unchecked.
+
+The instance is three pages of a drive, an object that holds them at the start,
+two uploads that take them one after the other, two pieces an upload and one
+first page a record. One session can be keyed anew once, the owner can lose its
+ownership at any step, and it can end at any step, twice in a run. A record lies
+on the pages in one of two orders, so a piece can land on an earlier record's
+piece or on its first page. The network keeps every frame: a frame arrives any
+number of times and at any later step, with its body altered under a true header
+or with an altered header.
+
+| Step | What it does |
+|---|---|
+| `receive` | Checks H and reads no byte of the body. A new key makes every earlier frame's H false. |
+| `claim` | Reads upload and session, and claims the place once. A repeat on a claimed place leaves nothing. |
+| `submit` | Sends the piece's write. With T unread it does so only while the shard record names nothing that another tenure recorded and every eviction lies below its certified end. |
+| `land`, `terminal`, `failed` | A write lands at any step ahead of its terminal, also behind its owner's end. A failed write ends the upload. |
+| `settle` | Reads what the pass over T found, at any step behind the claim, and reads upload, session and ownership again. Anything but a pass ends the upload. |
+| `acknowledge`, `firstPage`, `publish` | Each behind T. The first page takes the checksums that the passes gave, and the entry waits for every terminal. |
+| `end`, `giveBack` | A cancel, a deadline or an INVALIDATE ends the upload. Its places come back behind the terminal of every write sent to them. |
+| `evict`, `recordRemoval`, `flush`, `certify`, `reuse` | The entry leaves the index, its record reaches the drive's cache, the flush makes it durable, and the shard record's certified end passes it. The places come back behind the flush. |
+| `recordInsert`, `capture` | An INSERT's record is durable. A Publish names the index's objects. It keeps each suffix that ends above its cut, so it can leave another tenure's record named. |
+| `rekey`, `lose`, `crash` | A new key, a loss of ownership and the owner's end. |
+| `cease`, `recover` | No write of the ended owner lands any more, by a power cut or by the fence. The next start installs what the shard record's checkpoint and journal name, and it can read an INSERT or a durable removal as damaged that a later start reads whole. |
+
+The pass over a body reads bytes that stay as they are until it ends, so its own
+moment makes no difference. `settle` therefore stands for a pass on the owner's
+thread and for one on another thread, whose result comes back when the upload has
+ended or the next one holds the place.
+
+The model has two orders of the first page. By default it leaves behind the
+check of every body. With `BESIDE` it leaves with the last piece's write and
+holds the header's word for each checksum whose pass is still to come; `settle`
+then compares the word with the pass, and a difference ends the upload. While
+the shard record names a checkpoint or a suffix of another tenure, no piece goes
+ahead of its check and the first page keeps the default. A start sets that state
+where it finds an entry. A durable Publish of this tenure ends it once it keeps
+no suffix of another tenure.
+
+The same holds while the removal of an earlier object lies above the certified
+end that the shard record holds. A start classes a damaged block at or above that
+end as the tail of its suffix where no whole block follows, so it applies no
+removal of that block and installs the evicted object. Below the certified end
+the same damage refuses the start. An unknown reply raises no end: the end counts
+once the store's answer names it. The rule is the same for an eviction, for the
+old half of a REPLACE and for a removal by expiry.
+
+`claim` asks no ownership and `submit` asks the upload alone. A piece can go out
+under a lost ownership or an earlier session, and the properties hold, since the
+read behind T asks all three.
+
+Premises, which the model takes as given:
+
+- TAGS: a true T means the sender's bytes under the sender's header, and nobody
+  makes H or T without the key.
+- COMPLETED-LANDS-NO-LATER of
+  [the storage assumptions](../docs/storage-assumptions.md): a write lands ahead
+  of its terminal and never behind it.
+- DURABLE, as [the preservation model](#fault-model-and-the-premises) states it:
+  a completed write of a page or of an INSERT is on the volume. Where completion
+  precedes durability, each journal block needs a flush ahead of it, an INSERT
+  among them. `completion_is_durable` of
+  `crates/kestrike/src/storage/device/profile.rs` refuses such a controller.
+- CHECKSUM: two senders' bodies differ in their checksum. An altered body can be
+  made to match any checksum, since a crc32c is no tag, and to read as any
+  record's first page.
+
+| Property | Guarantee |
+|---|---|
+| `AckBehindBodyTag` | An acknowledged piece is the sender's bytes for that place, under a true header. |
+| `FirstPageBehindBodyTag` | In the default order, the first page is sent behind every body's check and holds the checksums of the bytes that passed. |
+| `EntryHoldsCheckedBytes` | An entry whose records every start read whole holds its own first page and its sender's bytes, so its read is a hit. |
+| `HitReturnsItsOwnBytes` | A read of an entry returns the bytes of that entry's own fill, or nothing. No hit returns an earlier object's first page over new bytes, and none returns an altered body. |
+| `OneCommandAClaim` | A claimed place has at most one write, and no frame with an altered header has one. |
+| `PlaceWaitsForTerminals` | While an owner serves, a place with a write to come belongs to that write's upload. |
+| `UncheckedOverNoNamed` | No piece whose T is unread is sent to a place where a later start can install another object. |
+| `FailedCheckEndsUpload` | A body's check that does not pass leaves no open upload. |
+| `MovedSessionEndsUpload` | Session, upload and ownership stood at the check of each piece that was acknowledged or stands behind a first page. |
+
+### The payload cases
+
+[The payload family](../crates/kestrike-tools/src/quint_check/payload.rs)
+declares 60 cases. A case with no recipe binds `BOUND` to 0, where the model
+counts no step, so a search that passes held its property in every state of the
+instance and not up to a depth.
+
+| Case | Instance | Outcome |
+|---|---|---|
+| `payload-safety` | The first page last, three tenures. | `safety`, the conjunction of the nine properties, holds in 22,449,932 distinct states. |
+| `payload-beside-safety` | The first page beside the last piece, two tenures. | `safety` without `FirstPageBehindBodyTag` holds in 19,874,364. |
+| `payload-exclusion-alone` | A read asks neither the first page's name nor a checksum, and every start reads each record whole. | `HitReturnsItsOwnBytes` holds in 12,588,160. |
+| `payload-checksum-alone` | Two tenures. The places of an evicted object come back at once, a piece goes ahead in every tenure, and no altered body is made to match. | `HitReturnsItsOwnBytes` holds in 21,153,172. |
+
+So a hit never returns an earlier object's first page over new bytes on either
+ground. The second one rests on an altered body that nobody makes to match: the
+control `eviction-queued-under-a-body-made-to-match` keeps the checksum and
+serves such a body. The exclusion carries the rule against a made body, and the
+checksum carries it where a start misread a record: a checked body can go over
+the places of an entry that one start left out and a later one installs
+(`omitted-entry-read-with-checksum-unasked`).
+
+Twelve witnesses, each checked as the inverted invariant `not(witness)`, reach a
+fill that ends well and the same entry behind a crash, a piece written with T
+unread, places that came back with an altered body on them, a repeat of an
+acknowledged piece with an altered body, a pass that outlives its upload while
+the next one holds the place, a new key, a loss of ownership and a cancel between
+H and T, a first page in a tenure whose shard record names another tenure's
+objects and one over the places of an eviction that is not certified, and an
+entry that a start left out, that a later one installed over other bytes and
+whose read is refused. Seven directed runs, each with its `-reached` case, end where their names say:
+`fill-ends-well`, `fill-recovered`, `altered-body-landed`,
+`places-of-a-refused-upload-filled`, `altered-body-landed-at-a-crash`,
+`omitted-entry-read` and `beside-first-page-landed-at-a-crash`.
+
+A control changes one place of the model. Four do not:
+`eviction-queued-and-checksum-unasked` and
+`eviction-in-the-drive-s-cache-and-checksum-unasked` also turn the read's
+checksum question off, which alone refuses the overwritten entry;
+`eviction-queued-under-a-body-made-to-match` also lets the piece go ahead over
+that eviction; and `completed-write-lost-from-the-drive-s-cache` changes nothing
+and lands one page in the drive's cache alone. A control's name stands behind
+`payload-control-`.
+
+| Control | What a writer changed | Property that fails |
+|---|---|---|
+| `acknowledged-behind-the-header-alone` | The acknowledgment follows the claim. | `AckBehindBodyTag` |
+| `first-page-ahead-of-the-bodies-check` | The first page follows the last submit. | `FirstPageBehindBodyTag` |
+| `checksum-taken-from-the-frame` | The first page holds the header's word, uncompared. | `FirstPageBehindBodyTag` |
+| `packet-back-at-the-body-s-check` | The packet returns to the pool ahead of the write's terminal. | `HitReturnsItsOwnBytes` |
+| `packet-back-at-the-terminal-alone` | The packet returns ahead of the pass over the body. | `AckBehindBodyTag` |
+| `failed-check-leaves-the-upload-open` | A failed check drops the piece alone. | `FailedCheckEndsUpload` |
+| `header-s-tag-unread` | A frame is claimed with H unread. | `OneCommandAClaim` |
+| `repeat-admitted-on-a-claimed-place` | The claim does not ask whether the place is claimed. | `OneCommandAClaim` |
+| `place-claimed-behind-the-submit` | The place is marked at the submit. | `OneCommandAClaim` |
+| `frame-of-another-upload-claimed` | The claim does not ask which upload the frame names. | `AckBehindBodyTag` |
+| `check-of-another-upload-taken` | A pass is read by its place, whichever upload it ran for. | `AckBehindBodyTag` |
+| `second-read-asks-no-session`, `-no-ownership`, `-no-upload` | The read behind T leaves one of the three out. | `MovedSessionEndsUpload` |
+| `places-back-at-a-deadline` | An ended upload's places come back at once. | `PlaceWaitsForTerminals` |
+| `start-ahead-of-the-ended-owner-s-writes` | A start gives places while a write of the ended owner can land. | `PlaceWaitsForTerminals` |
+| `eviction-queued-and-checksum-unasked` | The places come back behind the eviction's queued record, and the read asks no checksum. | `HitReturnsItsOwnBytes` |
+| `eviction-in-the-drive-s-cache-and-checksum-unasked` | The same behind the record's completed write, with its flush to come. | `HitReturnsItsOwnBytes` |
+| `eviction-queued-under-a-body-made-to-match` | The places come back behind the queued record, a piece goes ahead there, and the read asks everything. | `HitReturnsItsOwnBytes` |
+| `piece-ahead-over-an-uncertified-eviction` | A piece goes ahead behind the eviction's flush. A start reads the removal's block as damaged. | `HitReturnsItsOwnBytes` |
+| `piece-ahead-under-another-tenure-s-record`, `omitted-entry-served-over-a-piece-ahead` | A piece goes ahead while the shard record names what another tenure recorded. | `UncheckedOverNoNamed`, `HitReturnsItsOwnBytes` |
+| `reach-ended-by-the-first-Publish-alone` | A piece goes ahead behind this tenure's first Publish, which kept another tenure's suffix. | `HitReturnsItsOwnBytes` |
+| `omitted-entry-read-with-checksum-unasked` | The read asks no checksum. | `HitReturnsItsOwnBytes` |
+| `start-finds-records-by-a-scan` | A start takes any page that reads as a first page. | `HitReturnsItsOwnBytes` |
+| `beside-published-by-the-terminals-alone` | With `BESIDE`, the entry waits for the terminals and for no check. | `HitReturnsItsOwnBytes` |
+| `beside-header-s-word-uncompared` | With `BESIDE`, no word is compared with its pass. | `EntryHoldsCheckedBytes` |
+| `beside-Publish-names-a-written-record` | With `BESIDE`, a Publish names a record whose writes all ended. | `HitReturnsItsOwnBytes` |
+| `completed-write-lost-from-the-drive-s-cache` | No change of the model: a completed write stands in the drive's cache alone, against DURABLE. | `HitReturnsItsOwnBytes` |
+
+The last one shows what this form adds to the premise on completed writes. An
+altered body with the sender's checksum lands and its upload ends. The next
+upload writes the true body over it, publishes, and a power cut takes that write
+from the drive's cache while its INSERT stands. The page then holds the altered
+body under a first page whose checksum it matches. In the order that checks
+first, the page under a lost write holds no unchecked byte, so the missing flush
+of DURABLE costs an object there and serves an altered body here.
+
+### The functions at the model's steps
+
+No trace ties the model to code. This table names the function that holds each
+step in the tree, and says where the tree's PUT takes another order. A change
+that brings the form with two tags brings its row up to date.
+
+| Step | Function | What the tree does |
+|---|---|---|
+| `receive` | `KeyRing::authenticate_with_crc` of `crates/kestrike/src/net/auth.rs` | Another order: a frame has one tag, over header and body, and it is checked whole ahead of the claim. |
+| `claim` | `PutCore::data` of `crates/kestrike/src/net/put.rs`, behind `Put::takes` | A free ring slot takes the fragment once, under the upload's session, key, serial and grant. A repeat with other bytes ends the upload, where the model drops it. |
+| `submit` | `WritableFill::receive` of `crates/kestrike/src/storage/writable.rs`, then `Volume::write_at` | Checked bytes alone reach it. |
+| `land`, `terminal`, `failed` | `end_member` of `crates/kestrike/src/storage/volume/write.rs` | The set's write right ends at its last terminal, and a failed command fails the set. |
+| `settle` | `Authenticated::check_body` of `crates/kestrike/src/net/auth.rs` | Another order: ahead of the claim, so there is no second read. |
+| `acknowledge` | `PutCore::flush_acks` | At the end of the turn that took the fragment. |
+| `firstPage` | `WritableFill::receive` | The header's segment goes last, behind the last payload byte. |
+| `publish` | `WritableFill::publish` of `crates/kestrike/src/storage/publication.rs` | It refuses until every unit ended with success. |
+| `end` | `PutCore::end`, `PutCore::tick` and `PutCore::retire_peer` | An ended upload drains until its last terminal. |
+| `giveBack` | `Walk::visit` of `crates/kestrike/src/storage/release.rs` | Service returns an extent once no right is counted. |
+| `evict`, `recordRemoval`, `flush`, `certify` | `SuffixLog::record`, `SuffixLog::written` and `SuffixLog::certified` of `crates/kestrike/src/storage/recovery/suffix.rs` | A completed block raises the durable prefix; DURABLE stands in the place of the flush. A store step raises the certified end. The PUT asks neither, since it sends checked bytes alone. |
+| `reuse` | `reusable` of `crates/kestrike/src/storage/recovery/durable.rs` | It waits for the removal's block in the durable prefix, which can lie above the certified end. The model also takes a Publish that leaves the object out. Ahead of a tenure's first Publish a retirement of its own object can stay unrecorded and waits on no block; no shard record names that object. |
+| `capture`, `cleared` | `publish` and `inherited` of `crates/kestrike/src/storage/checkpoint.rs` | `inherited` says whether the record names a checkpoint or a suffix of another tenure. The PUT does not ask it, since it sends checked bytes alone. |
+| `cease` | The fence of a restart or a takeover, `crates/kestrike/src/storage/volume/fence.rs` | Ahead of the load. |
+| `recover` | `crates/kestrike/src/storage/volume/warm.rs` | It installs entries from the checkpoint and the journal and reads no payload. |
+| `hit` | The read path under IDENTITY-BEFORE-BYTES of `crates/kestrike/src/storage/mod.rs` | A chunk leaves once the header names the entry and the chunk's checksum matches. |
+
+LIMITS of the model:
+
+- The two uploads take the pages one after the other, so no two are open at once.
+- A piece is one page and one write. A run of pieces in one command, a torn page
+  and a refused submit are absent.
+- A read is one step. The lease that holds an entry's places under a longer read
+  is absent.
+- No key stands in the model, since each identity it compares holds the
+  allocation.
+- The last tenure takes no upload, and a start that finds two entries over one
+  place refuses and ends the run.
+- The journal's order and a closed suffix are absent, and the certified end
+  passes one removal at a time. A record that one start misread can come back at
+  every later start until a Publish, which allows more than those rules do.
+- Expiry, coverage and the rule on an acknowledged INVALIDATE are absent.

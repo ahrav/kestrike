@@ -36,6 +36,7 @@ mod mempool;
 mod mint;
 mod overlap;
 mod parked;
+mod payload;
 pub(crate) mod pool;
 pub(crate) mod prefix;
 pub(crate) mod preserve;

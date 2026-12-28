@@ -31,6 +31,7 @@ pub const RUN_TABLE: &[&str] = &[
     "mint",
     "overlap",
     "parked",
+    "payload",
     "pool",
     "prefix",
     "preserve",
