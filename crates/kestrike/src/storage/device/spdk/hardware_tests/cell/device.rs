@@ -957,7 +957,9 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
             let _ = volume.close();
         }
         let _ = volume.poll_storage(0, out);
+        // The measure command's rig holds limits once it took a bounded session, and looks at that session's window. A rig of a fixture bench holds none.
         if self.failed.is_none()
+            && self.limits.is_some()
             && let Some(ended) = super::binding::window_ended(volume)
         {
             noted("serving", &ended);

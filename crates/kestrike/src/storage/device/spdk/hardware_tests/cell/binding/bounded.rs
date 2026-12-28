@@ -17,9 +17,10 @@ pub(crate) const WINDOW_CLOSED: &str = "window-closed";
 pub(crate) const SERVING_WITHDRAWN: &str = "serving-withdrawn";
 
 thread_local! {
-    static TALLY: RefCell<Tally> = const { RefCell::new(Tally::new()) };
+    static TALLY: RefCell<Tally> = RefCell::default();
 }
 
+#[derive(Default)]
 struct Tally {
     /// The Report period of the last volume a look judged, `None` before one.
     period_us: Option<u64>,
@@ -42,21 +43,6 @@ fn summed(one: ReportCounts, other: ReportCounts) -> ReportCounts {
 }
 
 impl Tally {
-    const fn new() -> Self {
-        let earlier = ReportCounts {
-            submitted: 0,
-            certified: 0,
-            given_up: 0,
-        };
-        Self {
-            period_us: None,
-            tenure: None,
-            earlier,
-            answers_us: Vec::new(),
-            gap_us: 0,
-        }
-    }
-
     /// A window start moves only to the submit of a certified Report, so `now - start` at the first look that reads a new start is that Report's time from submit to answer, to within a turn. A look under another token begins a tenure and adds the last tenure's counts to `earlier`.
     fn seen(&mut self, token: Token, counts: ReportCounts, start: Option<u64>, now: u64) {
         let held = match self.tenure.take() {
@@ -114,7 +100,7 @@ pub(crate) fn serving_member() -> Option<Value> {
         earlier,
         mut answers_us,
         gap_us,
-    } = TALLY.replace(Tally::new());
+    } = TALLY.take();
     let reports = tenure.map_or(earlier, |(_, last, _)| summed(earlier, last));
     answers_us.sort_unstable();
     Some(json!({
