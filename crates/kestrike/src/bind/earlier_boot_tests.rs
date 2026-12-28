@@ -5,8 +5,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::rc::Rc;
 
 use super::binder::{
-    BindError, BindRequest, Binder, EarlierBoot, EarlierRecord, EniRequest, OtherRecord, VFIO,
-    mappings_path,
+    BindError, BindRequest, Binder, EarlierBoot, EarlierRecord, EniRequest, OtherRecord, Released,
+    VFIO, mappings_path,
 };
 use super::binder_tests::{
     ALLOWLISTED, LATER_BOOT, PEERS, kernel_logs, new_binder, observed, put_back, rebooted, request,
@@ -854,6 +854,19 @@ fn a_detached_release_keeps_an_earlier_boot_s_record_of_each_kind_whose_controll
             (record(&binder), kernel_logs(&binder)),
             (Some(stale), logs),
             "{case}: the record and the kernel's logs"
+        );
+        let replaced = "AWS9F8E7D6C5B4A3210";
+        fixture.file("sys/class/nvme/nvme1/serial", &format!("{replaced:<20}\n"));
+        let cleared = binder.release_expecting(&[], VOLUME, true).0;
+        let boot = BOOT.to_owned();
+        assert!(
+            matches!(&cleared, Ok(Released::Cleared { boot: of }) if *of == boot),
+            "{case}, a controller of another serial in the place of the recorded one: {cleared:?}"
+        );
+        assert_eq!(
+            (record(&binder), kernel_logs(&binder)),
+            (None, logs),
+            "{case}: the cleared record and the kernel's logs"
         );
     }
 }
