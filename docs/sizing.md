@@ -1305,8 +1305,12 @@ for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
 each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 1 TiB rest 6,131,672 objects, under 4 percent of the workload.
 
-- **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
-  with one host lost takes 24. A host of 10 roles takes 11 network
+- **Hosts.** 23 hosts leave 8 roles free. A shard's owner and its standby
+  stand on hosts of two colors, so where the hosts have two colors each color
+  holds one role of every shard and takes 12 hosts for the 111 shards: 24
+  hosts in all, or 26 to keep a standby for each shard with one host lost.
+  Where they have three colors, 23 hosts and 24 are enough. A host of 10
+  roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 30,554,341,890 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
