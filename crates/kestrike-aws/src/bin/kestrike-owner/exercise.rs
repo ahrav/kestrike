@@ -1,14 +1,15 @@
 //! The lab build's four words of the exercise on a lab host pair: `start`, `kill`, `supervised-restart` and
 //! `stop`. Each acts on one volume's supervised owner through its unit and its supervisor's record, and
-//! each is a thin caller: the bind command's run, the kill and the record's read are functions of the
-//! kernel crate (`kestrike::bind::supervise`), and the unit is asked through the bind tree's tool runner.
+//! each is a thin caller: the bind command's run, the kill, the record's read and the reading of whether a
+//! recorded child runs are functions of the kernel crate (`kestrike::bind::supervise`), and the unit is
+//! asked through the bind tree's tool runner.
 //! No word constructs a gate, opens a device or takes the owner lock, and none starts an owner: the unit's
 //! supervisor does.
 //!
 //! - `start --config FILE -- BIND-PROGRAM [WORD...]`: it runs the bind command once, prints
 //!   `bind status=N line=...` with the command's status and the first line of its standard output, asks
 //!   the unit to start where that status is 0, and ends at 0 once the supervisor's record shows a child
-//!   that serves (STARTED-BEHIND-THE-REQUEST).
+//!   that serves (SERVES-MEANS-RUNS).
 //! - `kill --config FILE`: it sends `SIGKILL` to the record's newest child alone, through a descriptor
 //!   held to the process ID, the start tick and the command line that the record states of it, and prints
 //!   the note of the kill, which stands in the state directory's kill file as well. One `kill` runs at a
@@ -16,8 +17,8 @@
 //! - `supervised-restart --config FILE`: it starts nothing and reads the record as it stands. Behind a
 //!   kill it waits until the record shows the killed child's end by signal 9 and a child started behind it
 //!   that reached the phase `Serving`, and prints the times of the restart on one line. Where no kill file
-//!   names a child of the record, as in a run that sends no kill, it waits until the newest child serves
-//!   and prints that child.
+//!   names a child of the record, as in a run that sends no kill, it waits until the newest child serves,
+//!   as `start` reads it, and prints that child.
 //! - `stop --config FILE`: it asks the unit to stop and ends at 0 once the unit reads `inactive`, inside a
 //!   stated bound. It releases nothing: the volume's binding stays as `start` left it.
 //!
@@ -32,11 +33,14 @@
 //!   bind command takes this command's environment, working directory and standard error, as the bind
 //!   runbook runs the bind from its operator's shell, and it is the caller's whole command: the word adds
 //!   no word to it and searches no path for it.
-//! - STARTED-BEHIND-THE-REQUEST: the record holds no mark of a supervisor's start, and a supervisor that
-//!   ended without its child's `end` line, as at its unit's stop timeout or a loss of power, leaves a
-//!   newest child that reads as serving. So `start` reads the unit's state ahead of its request and,
-//!   where the unit does not read `active`, takes for a child that serves none that the record held by
-//!   then. A unit that reads `active` runs the record's newest child.
+//! - SERVES-MEANS-RUNS: the record holds no mark of a supervisor's start, and a supervisor that ended
+//!   without its child's `end` line, as at its unit's stop timeout or a loss of power, leaves a newest
+//!   child that the record shows at the phase `Serving` with no end, whatever the unit reads then: a unit
+//!   reads `active` from its supervisor's exec, ahead of that supervisor's first `start` line. So `start`
+//!   and `supervised-restart` take the record's newest child as one that serves only where the record
+//!   shows no end of it, its last `status` line is of the phase `Serving`, and the process that its
+//!   `start` line names runs (`running` of the kernel crate). A child that served before the word began
+//!   and still runs is one that serves.
 //! - WAITS-HAVE-NO-BOUND: `start` and `supervised-restart` give their waits no bound. A child that ends
 //!   short is followed by the supervisor's next one, which can be the one that serves, so neither ends
 //!   short behind a child's end. `start` ends short where the unit reads `inactive` or `failed`;
@@ -65,7 +69,7 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use kestrike::bind::supervise::{Killed, Run, Waited, kill, killed, ran, recorded};
+use kestrike::bind::supervise::{Killed, Run, Waited, kill, killed, ran, recorded, running};
 use kestrike::bind::{Kernel, SysfsKernel, pause};
 use kestrike::failover::report::Phase;
 use kestrike::host::config::Config;
@@ -119,9 +123,8 @@ directory and standard error, as the bind runbook runs the bind from its operato
 `bind status=N line=<the program's first output line>`, with `status=signal:N` for a program a signal \
 ended, and asks for the unit only behind status 0. It then prints \
 `start volume=V incarnation=N serving_us=T` once the supervisor's record shows its newest child at the \
-phase Serving: a child the record did not hold ahead of the request, or the child of a unit that read \
-active by then. A start that ends short, or that its caller ends, can leave the volume bound and the unit \
-started.
+phase Serving and the process that child's start line names runs. A start that ends short, or that its \
+caller ends, can leave the volume bound and the unit started.
 kill prints `kill volume=V incarnation=N pid=P start_us=T before_us=T after_us=T`: the child it sent \
 SIGKILL, the time of that child's start line in the supervisor's record, and the two readings around the \
 signal. One kill runs at a time over a state directory.
@@ -133,7 +136,8 @@ are of the first child behind it that reached the phase Serving; last_status_us 
 child's last status line, its last change of phase or of withdrawal label and no time of its last status \
 period, or `none` for a child killed ahead of its first status; first_status_us is the time of the first \
 status line behind the killed child's end, whichever child wrote it. Where no kill file names a child of \
-the record it prints `supervised-restart volume=V serving=N` once the newest child serves.
+the record it prints `supervised-restart volume=V serving=N` once the newest child serves, as start \
+reads it.
 stop prints `stop unit=U state=inactive`.
 Every time is a reading of this host's boot clock in microseconds. start and supervised-restart wait \
 with no bound of their own, and their caller's deadline ends them.
@@ -173,12 +177,14 @@ pub(crate) type Bind<'a> = &'a dyn Fn(&OsStr, &[OsString]) -> io::Result<(ExitSt
 
 /// What a word reads and does beside its files: the unit's configuration directory, the run of
 /// `systemctl` with its words, which returns that program's standard output, the run of the bind command,
-/// the wait between two looks, and the two streams it prints to. The process's own invocation gives the
-/// bind tree's tool runner, the kernel crate's run of a bind command and its pause.
+/// whether a child of the record runs, the wait between two looks, and the two streams it prints to. The
+/// process's own invocation gives the bind tree's tool runner and the kernel crate's run of a bind
+/// command, its reading of a recorded child and its pause.
 pub(crate) struct Exercise<'a> {
     pub(crate) units: &'a Path,
     pub(crate) systemctl: &'a dyn Fn(&[&str]) -> io::Result<String>,
     pub(crate) bind: Bind<'a>,
+    pub(crate) running: &'a dyn Fn(&Run) -> bool,
     pub(crate) pause: &'a dyn Fn(Duration) -> io::Result<()>,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
@@ -192,6 +198,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
         units: Path::new(UNITS),
         systemctl: &|words| SysfsKernel.run("systemctl", words, ""),
         bind: &ran,
+        running: &running,
         pause: &pause,
         out: &mut out,
         err: &mut err,
@@ -199,26 +206,31 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     exercise.invoked(words)
 }
 
-/// The child of `runs` that serves, with the time of its first `Serving` status: the newest one, where the
-/// record shows no end of it and its last `status` line is of the phase `Serving`.
-fn serving(runs: &[Run]) -> Option<(&Run, u64)> {
+/// The child of `runs` that serves, with the time of its first `Serving` status (SERVES-MEANS-RUNS): the
+/// newest one, where the record shows no end of it, its last `status` line is of the phase `Serving`, and
+/// `running` reads the process that its `start` line names as one that runs.
+fn serving<'r>(runs: &'r [Run], running: &dyn Fn(&Run) -> bool) -> Option<(&'r Run, u64)> {
     let newest = runs.last()?;
-    let serves = newest.end.is_none() && newest.phase == Some(Phase::Serving);
+    let serves = newest.end.is_none() && newest.phase == Some(Phase::Serving) && running(newest);
     Some((newest, newest.serving_us.filter(|_| serves)?))
 }
 
 /// What `runs`, the children of a record, show of the restart behind the kill that `note` holds, as the
 /// report of `supervised-restart` behind its first word (TIMES-OF-THE-RECORD); `None` where they do not
 /// show it yet. A note that names no child of the record is an earlier cycle's, whose record a reset
-/// emptied, and with it or with no note the report is the child that serves.
+/// emptied, and with it or with no note the report is the child that serves, as `running` reads it.
 ///
 /// # Errors
 ///
 /// The line of a killed child whose end the record shows otherwise than by signal 9.
-fn restart(note: Option<&Killed>, runs: &[Run]) -> Option<Result<String, String>> {
+fn restart(
+    note: Option<&Killed>,
+    runs: &[Run],
+    running: &dyn Fn(&Run) -> bool,
+) -> Option<Result<String, String>> {
     let killed = note.and_then(|note| Some((note, runs.iter().rposition(|run| note.names(run))?)));
     let Some((note, at)) = killed else {
-        let (run, _) = serving(runs)?;
+        let (run, _) = serving(runs, running)?;
         let (volume, serving) = (run.start.volume.as_str(), run.start.incarnation.get());
         return Some(Ok(format!("volume={volume} serving={serving}")));
     };
@@ -377,15 +389,6 @@ impl Exercise<'_> {
             let line = "the bind command's status is not 0, and the unit is not asked for";
             return self.ended("start", UNBOUND, line);
         }
-        // STARTED-BEHIND-THE-REQUEST: what the record held of a unit that did not run by then.
-        let earlier = match self.state(unit) {
-            Ok(state) if state == "active" => None,
-            Ok(_) => match self.begun(&config.state) {
-                Ok(runs) => runs.last().map(|run| run.start),
-                Err(status) => return status,
-            },
-            Err(error) => return self.ended("start", FAILED, unasked(error)),
-        };
         if let Err(error) = (self.systemctl)(&["start", unit]) {
             return self.ended("start", FAILED, unasked(error));
         }
@@ -394,8 +397,7 @@ impl Exercise<'_> {
                 Ok(runs) => runs,
                 Err(status) => return status,
             };
-            let started = serving(&runs).filter(|(run, _)| Some(run.start) != earlier);
-            if let Some((run, serving_us)) = started {
+            if let Some((run, serving_us)) = serving(&runs, self.running) {
                 let (volume, incarnation) =
                     (run.start.volume.as_str(), run.start.incarnation.get());
                 let report = format!(
@@ -453,7 +455,7 @@ impl Exercise<'_> {
                     return self.ended(word, FAILED, line);
                 }
             };
-            match restart(note.as_ref(), &runs) {
+            match restart(note.as_ref(), &runs, self.running) {
                 Some(Ok(report)) => return self.told(word, format_args!("{word} {report}")),
                 Some(Err(line)) => return self.ended(word, FAILED, line),
                 None => {}

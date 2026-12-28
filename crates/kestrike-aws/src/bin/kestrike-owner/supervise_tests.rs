@@ -6,7 +6,8 @@
 //! cases of the exercise's four words, `start`, `kill`, `supervised-restart` and `stop`, which read the
 //! same record: each runs its word over stand-ins for the unit's service manager, the bind command and the
 //! wait between two looks ([`Stand`]), and the wait writes what a supervisor would have written by then, so
-//! no case of them reads a clock. The kill's case alone starts a process, a `sleep` that its record names.
+//! no case of them reads a clock. The stand-ins also say which of the record's children run. The kill's
+//! case and the case of the process's own word alone start a process, a `sleep` that their record names.
 //!
 //! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The three
 //! process cases run the word in a fresh process of this test executable. One gives the word a stub script
@@ -26,7 +27,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kept_threads::child;
-use kestrike::bind::supervise::{Exited, Failed, KILL_NAME, LABELS, RECORD_NAME, Stopped};
+use kestrike::bind::supervise::{Exited, Failed, KILL_NAME, LABELS, RECORD_NAME, Run, Stopped};
 use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::Config;
 use kestrike::host::link::Incarnation;
@@ -620,7 +621,7 @@ fn a_supervisor_whose_standard_error_nobody_reads_says_its_lines_and_ends_on_its
 }
 
 /// The stand-ins one run of an exercise word acts on, in place of the bind command, the unit's service
-/// manager and the supervisor that writes the record while the word waits.
+/// manager, the process table and the supervisor that writes the record while the word waits.
 struct Stand<'s> {
     /// What the bind command's run returns: the wait status the kernel states for its end and its first
     /// line, or `None` for a program that does not start.
@@ -629,17 +630,21 @@ struct Stand<'s> {
     states: &'s [&'s str],
     /// The text each wait appends to the supervisor's record; a wait behind the last appends nothing.
     appended: &'s [&'s str],
+    /// The process IDs of the record's children whose processes do not run; each other child's does.
+    gone: &'s [u32],
     /// Whether the service manager refuses a start and a stop of the unit.
     unasked: bool,
     /// Whether standard output refuses each write.
     full: bool,
 }
 
-/// A unit that reads `active` beside a bind command that ends at status 0 with the line `bound`.
+/// A unit that reads `active` beside a bind command that ends at status 0 with the line `bound`, and a
+/// record whose every child's process runs.
 const BOUND: Stand<'static> = Stand {
     bind: Some((0, "bound")),
     states: &["active"],
     appended: &[],
+    gone: &[],
     unasked: false,
     full: false,
 };
@@ -722,6 +727,7 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
         waits.set(waits.get() + 1);
         Ok(())
     };
+    let running = |run: &Run| !stand.gone.contains(&run.start.pid);
     let (mut out, mut err, mut full) = (Vec::new(), Vec::new(), Full);
     let status = {
         let out: &mut dyn io::Write = if stand.full { &mut full } else { &mut out };
@@ -729,6 +735,7 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
             units,
             systemctl: &systemctl,
             bind: &bind,
+            running: &running,
             pause: &pause,
             out,
             err: &mut err,
@@ -867,15 +874,16 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
 
 /// `start` runs the bind command once, with the words behind `--` as they stand, prints its status and its
 /// first line, asks the unit to start behind it, and ends with status 0 once the record's newest child
-/// serves. STARTED-BEHIND-THE-REQUEST: the record opens with a child that reads as serving and has no
-/// `end` line, as a supervisor that ended without one leaves it, and the unit reads `inactive` ahead of
-/// the request, so a word that took the record's newest child as it stood would end at once on a child no
+/// serves. SERVES-MEANS-RUNS: the record opens with a child at the phase `Serving` with no `end` line
+/// whose process does not run, as a supervisor that ended without that line leaves it, and the unit reads
+/// `active` at every look, as it does from its next supervisor's exec: a word that took the record's
+/// newest child by its lines alone, or by them and the unit's state, would end at once on a child no
 /// process runs. The unit's first child serves and then closes, with no `end` line yet: a word that took a
 /// child that has a `Serving` line, whatever its last one, would end there. That child then ends short
 /// and the supervisor's next one serves, so a word that ended short behind a child's end would not see
-/// it. The order of what ran holds the bind ahead of the unit's start, with one look at the unit ahead
-/// of the request and one a wait. A second `start` over the same record, with the unit reading `active`,
-/// ends on the serving child at its first look.
+/// it. The order of what ran holds the bind ahead of the unit's start, and one look at the unit a wait. A
+/// second `start` over the same record ends on the serving child, whose process runs, with no look at
+/// the unit and no wait.
 #[test]
 fn start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_newest_child_serves() {
     let (files, state, config) = lab_host("exercise-start", None);
@@ -887,7 +895,7 @@ fn start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_new
     std::fs::write(&record, earlier).expect("the record");
     let stand = Stand {
         bind: Some((0, "bound Mappings { boot: 7 }")),
-        states: &["inactive", "activating", "active"],
+        gone: &[31],
         appended: &[
             concat!(
                 "start volume=vol-0a incarnation=1 at_us=100 pid=41 started=9 command=owner run\n",
@@ -923,7 +931,7 @@ fn start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_new
     );
     let bound = format!("bind {}", bind.join(" "));
     let asked = format!("systemctl start {OWNER_UNIT}");
-    let ran = [bound.as_str(), SHOW, asked.as_str(), SHOW, SHOW, SHOW, SHOW];
+    let ran = [bound.as_str(), asked.as_str(), SHOW, SHOW, SHOW, SHOW];
     assert_eq!(
         (
             first.ran.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -937,7 +945,7 @@ fn start_runs_the_bind_command_asks_for_the_unit_behind_it_and_ends_once_the_new
         (again.status, again.out.as_str(), again.err.as_str()),
         (Some(0), printed, "")
     );
-    let ran = [bound.as_str(), SHOW, asked.as_str()];
+    let ran = [bound.as_str(), asked.as_str()];
     assert_eq!(
         (
             again.ran.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -958,7 +966,9 @@ type Short<'r> = (Stand<'r>, u8, &'r str, &'r str, &'r [&'r str], usize);
 /// not start and a report that standard output refuses end it with status 1, the unit not asked for
 /// either; a start the service manager refuses ends it with status 1; and so does a unit that reads
 /// `failed`, or `inactive`, while the record shows no child that serves, at the look that reads it, where
-/// no record stands yet.
+/// no record stands yet. Over a record whose newest child is at the phase `Serving` with no `end` line and
+/// whose process does not run, a unit that reads `failed` ends the word the same way: a word that took
+/// that child by its lines would end at 0 on it (SERVES-MEANS-RUNS).
 #[test]
 fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_where_its_unit_does() {
     let (files, state, config) = lab_host("exercise-unbound", None);
@@ -1031,18 +1041,18 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
             1,
             "bind status=0 line=bound\n",
             &refused,
-            &[&bound, SHOW, &asked],
+            &[&bound, &asked],
             0,
         ),
         (
             Stand {
-                states: &["inactive", "activating", "failed"],
+                states: &["activating", "failed"],
                 ..BOUND
             },
             1,
             "bind status=0 line=bound\n",
             &failed,
-            &[&bound, SHOW, &asked, SHOW, SHOW],
+            &[&bound, &asked, SHOW, SHOW],
             1,
         ),
         (
@@ -1053,7 +1063,7 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
             1,
             "bind status=0 line=bound\n",
             &inactive,
-            &[&bound, SHOW, &asked, SHOW],
+            &[&bound, &asked, SHOW],
             0,
         ),
     ];
@@ -1071,6 +1081,26 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
             (ran.to_vec(), waits)
         );
     }
+    let stale = concat!(
+        "start volume=vol-0a incarnation=9000 at_us=900000 pid=31 started=5 command=owner run\n",
+        "status volume=vol-0a incarnation=9000 at_us=900100 phase=Serving\n",
+    );
+    std::fs::write(&record, stale).expect("the record");
+    let stand = Stand {
+        states: &["failed"],
+        gone: &[31],
+        ..BOUND
+    };
+    let unserved = stood(&files, &record, &stand, &line);
+    assert_eq!(
+        (
+            unserved.status,
+            unserved.out.as_str(),
+            unserved.err.as_str()
+        ),
+        (Some(1), "bind status=0 line=bound\n", failed.as_str())
+    );
+    assert_eq!((unserved.ran.len(), unserved.waits), (3, 0));
     removed([files, state]);
 }
 
@@ -1155,7 +1185,10 @@ fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at
 }
 
 /// `supervised-restart` starts nothing and prints what the record shows. With no kill file it waits until
-/// the newest child serves and prints that child. Behind a kill it waits for the killed child's end, which
+/// the newest child serves and prints that child. The record of that run opens with a child at the phase
+/// `Serving` with no `end` line whose process does not run, as a supervisor that ended without that line
+/// leaves it: a word that took the newest child by its lines would print that child at its first look
+/// (SERVES-MEANS-RUNS). Behind a kill it waits for the killed child's end, which
 /// the record shows by signal 9, and for a child behind it that reached `Serving`, and prints the times of
 /// the restart. The killed child's successor ends short and the child behind that one serves and ends in
 /// the same look: `successor`, `started_us` and `serving_us` are of the child that served, whose end does
@@ -1175,7 +1208,11 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
     let (record, note) = (state.join(RECORD_NAME), state.join(KILL_NAME));
     let config = config.to_str().expect("a path of text");
     let run = |appended: &[&str]| {
-        let stand = Stand { appended, ..BOUND };
+        let stand = Stand {
+            appended,
+            gone: &[40],
+            ..BOUND
+        };
         stood(
             &files,
             &record,
@@ -1187,19 +1224,24 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
     let opens = "kestrike-owner: supervised-restart: the supervisor's record: ";
     assert_eq!((absent.status, absent.out.as_str()), (Some(1), ""));
     assert!(absent.err.starts_with(opens), "{}", absent.err);
+    let stale = concat!(
+        "start volume=vol-0a incarnation=6 at_us=4000 pid=40 started=18 command=owner run\n",
+        "status volume=vol-0a incarnation=6 at_us=4010 phase=Serving\n",
+    );
     let alone = concat!(
         "start volume=vol-0a incarnation=7 at_us=5000 pid=41 started=20 command=owner run\n",
         "status volume=vol-0a incarnation=7 at_us=5010 phase=Starting\n",
     );
     let serves = "status volume=vol-0a incarnation=7 at_us=5100 phase=Serving\n";
     let serving = "supervised-restart volume=vol-0a serving=7\n";
-    std::fs::write(&record, alone).expect("the record");
-    let sibling = run(&[serves]);
+    std::fs::write(&record, stale).expect("the record");
+    let sibling = run(&[alone, serves]);
     assert_eq!(
         (sibling.status, sibling.out.as_str(), sibling.err.as_str()),
         (Some(0), serving, "")
     );
-    assert_eq!((sibling.ran.len(), sibling.waits), (0, 1));
+    assert_eq!((sibling.ran.len(), sibling.waits), (0, 2));
+    std::fs::write(&record, format!("{alone}{serves}")).expect("the record");
     for earlier in [
         "kill volume=vol-0a incarnation=7 pid=40 start_us=5000 before_us=180 after_us=185\n",
         "kill volume=vol-0a incarnation=7 pid=41 start_us=100 before_us=180 after_us=185\n",
@@ -1404,16 +1446,18 @@ const STREAMS_CASE: &str = "supervise_tests::the_process_s_own_word_ends_at_1_wh
 
 /// The word `supervised-restart` through the entry the binary calls, in a process that runs this case
 /// alone, with the write signals set as the binary's entry sets them, over a record whose one child
-/// serves. With the process's standard output on a full device, and on a pipe whose reader has gone, the
-/// word ends with status 1; with the process's own standard output it ends with status 0.
+/// serves. That child is a `sleep` of the case's own, which the entry's own reading of a recorded child,
+/// the kernel crate's, holds as one that runs: a child that names no process would keep the word waiting.
+/// With the process's standard output on a full device, and on a pipe whose reader has gone, the word
+/// ends with status 1; with the process's own standard output it ends with status 0.
 fn refused_by_its_standard_output() {
     kestrike::native::ignore_write_signals().expect("the signals' dispositions");
     let (files, state, config) = lab_host("exercise-streams", None);
-    let record = concat!(
-        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=owner run\n",
-        "status volume=vol-0a incarnation=7 at_us=150 phase=Serving\n",
-    );
-    std::fs::write(state.join(RECORD_NAME), record).expect("the record");
+    let record = state.join(RECORD_NAME);
+    let mut served = slept(&record, 7);
+    let mut lines = std::fs::read_to_string(&record).expect("the record");
+    lines.push_str("status volume=vol-0a incarnation=7 at_us=750 phase=Serving\n");
+    std::fs::write(&record, lines).expect("the record");
     let line = words(&[
         "supervised-restart",
         "--config",
@@ -1436,13 +1480,16 @@ fn refused_by_its_standard_output() {
         [over_full, over_pipe, over_own],
         [Some(1), Some(1), Some(0)]
     );
+    served.kill().expect("the signal");
+    served.wait().expect("the process's end");
     removed([files, state]);
 }
 
 /// REPORTS-OR-NO-ZERO through the process's own invocation ([`refused_by_its_standard_output`]): the entry
 /// hands the words the process's standard output, and a word whose report that stream refuses ends with
 /// status 1. An entry that handed the words a stream whose refusal they do not see would end each of
-/// the three at 0.
+/// the three at 0. The entry also hands the words the kernel crate's reading of a recorded child, which
+/// holds the case's own process as one that runs.
 #[test]
 fn the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report() {
     let deadline = Duration::from_secs(60);

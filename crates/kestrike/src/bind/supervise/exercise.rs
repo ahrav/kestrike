@@ -1,6 +1,7 @@
 //! What the commands of a lab exercise do in a supervised volume's state directory, beside its supervisor
 //! and in another process than it: the kill of the supervised child, the note of that kill, which a later
-//! command reads, and the run of a bind command ahead of a unit's start.
+//! command reads, the reading of whether a recorded child runs, and the run of a bind command ahead of a
+//! unit's start.
 //!
 //! Invariants owned by this module:
 //!
@@ -185,6 +186,18 @@ pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
     let noted = HeldDirectory::open(state)
         .and_then(|state| replaced(&state, OsStr::new(KILL_NAME), note.as_bytes()));
     Ok((killed, noted))
+}
+
+/// Whether the child that `run` records runs: the process table shows under its process ID the start tick
+/// and the command line that its `start` line holds, and a descriptor of that process reads it as not
+/// ended. These are the reads of HELD-TO-THE-RECORD, and no signal is sent. The record holds no mark of a
+/// supervisor's start, so a supervisor that ended without its child's `end` line, as at its unit's stop
+/// timeout or a loss of power, leaves a child that the record shows with no end; no process stands under
+/// that child's identity, and this reads it as one that does not run. A `start` line with no start tick
+/// names no process, and a descriptor that does not open reads as a child that does not run.
+#[must_use]
+pub fn running(run: &Run) -> bool {
+    held(run).is_ok()
 }
 
 /// A descriptor of the process under the ID that `run` records, held to the identity `run` records

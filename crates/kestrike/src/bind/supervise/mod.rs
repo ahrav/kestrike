@@ -16,7 +16,8 @@
 //!   newest end ([`read`], [`newest`]), and each child of the record in its order ([`runs`], [`recorded`]).
 //! - `exercise` is what a lab exercise's commands do beside a running supervisor, in another process: the
 //!   kill of the supervised child through a descriptor held to its recorded identity ([`kill`]), the note
-//!   of it ([`killed`]) and the run of a bind command ([`ran`]).
+//!   of it ([`killed`]), whether a recorded child runs ([`running`]) and the run of a bind command
+//!   ([`ran`]).
 //!
 //! What the shell keeps to: it constructs no gate (the closed-gates rule of `gates_closed_tests`); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
@@ -37,7 +38,7 @@ mod shell;
 #[cfg(test)]
 mod tests;
 
-pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran};
+pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
 pub use reader::{
     EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read, recorded,
     runs,

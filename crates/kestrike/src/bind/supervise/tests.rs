@@ -2879,6 +2879,14 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
 /// the signal reached neither the supervising process, which is the case's own, nor the next child. The
 /// note names the first child and not the second, its two readings stand between the first child's
 /// `start` line and its `end` line, and the kill file holds the note's one line.
+///
+/// [`running`](super::running) reads the same identity and sends nothing. While the first child serves it
+/// reads the supervisor's own record's child as one that runs, and the child of each changed record as
+/// one that does not, but for the record whose one change is the `end` line, which names the running
+/// process. Behind the supervision's end it reads neither child of the record as running, the first
+/// among them, which the record shows with its end: a reading that asked for no more than a process
+/// under the recorded ID, or that read a child with no end as one that runs, would differ on the first
+/// two changed records.
 #[test]
 fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_child() {
     exact_child::run(
@@ -2914,6 +2922,8 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 for (record, cause) in changed {
                     assert_ne!(record, line, "{cause}");
                     fs::write(other.join(RECORD_NAME), format!("{record}\n")).unwrap();
+                    let runs = recorded(&other).unwrap();
+                    assert_eq!(runs.last().map(super::running), Some(cause == "no child"));
                     let refused = super::kill(&other).expect_err(cause);
                     let named = match refused {
                         Unkilled::Unheld => "unheld",
@@ -2928,6 +2938,8 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 let ready = [(Some(process.as_raw_fd()), libc::POLLIN)];
                 let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
                 assert!(!gone, "the refused kills left the first child running");
+                let runs = recorded(&stage.state).unwrap();
+                assert_eq!(runs.last().map(super::running), Some(true));
                 let (killed, noted) = super::kill(&stage.state).expect("the recorded child's kill");
                 noted.expect("the kill file's write");
                 *sent.lock().unwrap() = Some(killed);
@@ -2941,6 +2953,10 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 panic!("two children: {runs:#?}");
             };
             assert!(sent.names(first) && !sent.names(second), "{sent}");
+            assert_eq!(
+                runs.iter().map(super::running).collect::<Vec<_>>(),
+                [false, false]
+            );
             let waited = |end: &Option<super::Finished>| end.as_ref().map(|end| end.waited);
             assert_eq!(waited(&first.end), Some(Waited::Signal(9)));
             assert_eq!(waited(&second.end), Some(Waited::Exit(0)));
