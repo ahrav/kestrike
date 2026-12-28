@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use super::read_manifest_closing;
 use crate::fixtures::close;
 use crate::hardware_lane::shape::Fault;
-use crate::hardware_lane::{Error, check_manifest, manifest_path, read_manifest};
+use crate::hardware_lane::{CHANNEL, Error, check_manifest, manifest_path, read_manifest};
 use crate::heap;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -887,5 +887,59 @@ fn a_case_that_names_the_record_digest_the_lane_sets_is_refused() {
         copies.map(|edits| checked(&edits)),
         [Some(refused.to_owned()), Some(refused.to_owned()), None],
         "(the name among the case's inputs, the name in its role's env, the base)"
+    );
+}
+
+/// The lane makes a case's containment channel itself, behind a controller, and sets the two names
+/// of [`CHANNEL`] to the paths it made, for a case whose `inputs` name the channel; the judge asks
+/// an acknowledged exchange of that case. So a role whose `env` holds either name is refused at its
+/// first case, `a`, with the sentence `KESTRIKE_EPISODE` gets, and the base passes: its role
+/// `owner` names the channel among the `inputs` of its second case, `b`, and in no `env`. A check
+/// that reads a case's `inputs` alone for the channel passes both copies, and the lane would then
+/// hand the case `a`, which names no channel among its `inputs`, a channel path it did not make,
+/// with no controller required and no exchange judged.
+#[test]
+fn a_role_whose_env_holds_a_name_of_the_containment_channel_is_refused() {
+    let [requests, acks] = CHANNEL;
+    let refused = |name: &str| {
+        Some(format!(
+            "malformed hardware manifest: case a names {name}, which the lane sets itself"
+        ))
+    };
+    let copies = [
+        format!(
+            r#"[["set", {}, "/run/kestrike/requests"]]"#,
+            pinned(requests)
+        ),
+        format!(r#"[["set", {}, "/run/kestrike/acks"]]"#, pinned(acks)),
+        "[]".to_owned(),
+    ];
+    assert_eq!(
+        copies.map(|edits| checked(&edits)),
+        [refused(requests), refused(acks), None],
+        "(the requests' name in the role's env, the acknowledgements' name there, the base)"
+    );
+}
+
+/// The check of a role's `env` for a name of [`CHANNEL`] is the last check of a case, so a case
+/// that an earlier check refuses keeps that check's sentence. The copy holds a name of the channel
+/// in the `env` of the role `owner` and gives the role's first case, `a`, both selectors of its
+/// mappings file, which the check ahead of it refuses: the refusal is the selectors' sentence. A
+/// check that reads the `env` for the channel ahead of the selectors refuses the copy with the
+/// channel's sentence.
+#[test]
+fn a_case_with_both_selectors_keeps_its_sentence_where_its_role_s_env_holds_a_channel_name() {
+    let edits = format!(
+        r#"[["set", {INPUTS}, ["KESTRIKE_MAPPINGS", "KESTRIKE_RELEASE_STATE_DIR"]],
+            ["set", {}, "/run/kestrike/requests"]]"#,
+        pinned(CHANNEL[0])
+    );
+    assert_eq!(
+        checked(&edits).as_deref(),
+        Some(
+            "malformed hardware manifest: case a names both KESTRIKE_MAPPINGS and \
+             KESTRIKE_RELEASE_STATE_DIR, two selectors of its mappings file"
+        ),
+        "{edits}"
     );
 }
