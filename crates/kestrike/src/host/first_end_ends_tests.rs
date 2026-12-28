@@ -1,21 +1,24 @@
 //! A host's start can resume a first acquisition or leave it to the next start.
 
 use super::super::cause::Cause;
+use super::super::duties::{Duties, Records};
 use super::super::exit::Rerun;
 use super::super::held_shape_key_tests::pages;
 use super::super::recover::Recovery;
-use super::super::recover_tests::class_of;
+use super::super::recover_tests::{Identity, class_of};
+use super::super::serve::loop_tests::staged_restart_as;
 use super::resume::{Behind, fence_of, first_start_ending, resumed_start, resumed_through};
 use super::*;
+use crate::bind::refusal_marker_tests as marker_tests;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::fresh::Check;
-use crate::failover::fresh::resume::Resuming;
 use crate::failover::fresh::tests::twin::{Life, Seam};
 use crate::failover::records::{CoveragePage, ShardRecord, VolumeId};
 use crate::failover::report::{
     Ended as Label, Phase, RecordedRole, Recovery as Reported, RecoveryCheck, RecoveryKind,
     RecoveryNext, RecoveryOutcome,
 };
+use crate::failover::takeover::tests::{c_host, instance_of};
 use crate::storage::CacheVersion;
 use crate::storage::page_coverage::{Interval, encode_entries, page_of};
 use crate::storage::store::sim::{Arm, MemLog, Point, hooked};
@@ -84,7 +87,6 @@ fn started(volume: &Volume, mut start: Start) -> Ran {
     let clock = Driving::new(&control, start.faults);
     let issued = commands(&volume.registry).len();
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
-    let _resuming = Resuming::set();
     let last_page = Key::Page(shard(), 1);
     let store = hooked(
         &volume.store,
@@ -280,7 +282,6 @@ fn starts_whose_resume_never_reads_the_listing_or_page_0_page_for_nobody_holding
             store.schedule(Arm::Unavailable);
             plane.attachments(volume)
         }));
-        let resuming = Resuming::set();
         for (start, periods) in (2..).zip(BACKOFF_PERIODS) {
             let ran = later_start_on((link, run(start)), &volume, &mut listing, Vec::new());
             assert_eq!(
@@ -292,7 +293,6 @@ fn starts_whose_resume_never_reads_the_listing_or_page_0_page_for_nobody_holding
             assert_eq!((ran.open, ran.sent), (refused, vec!["report"]));
             (0..periods).for_each(|_| (turn.borrow_mut())());
         }
-        drop(resuming);
         let mut pages = firings(&turns);
         pages.retain(|(row, ..)| row == "hold-no-holder");
         let at_each_end = [2, 4, 7, 12, 21].map(|at| ("hold-no-holder".to_owned(), "page", at));
@@ -419,24 +419,67 @@ fn a_resume_that_succeeds_over_a_table_with_a_command_out_holds_at_its_bumped_te
     }
 }
 
+const INVALIDATED: (u64, u64) = (5, 9);
+
+fn acknowledged_by_the_displaced_owner(store: &Shared, key: [u8; 32]) {
+    let kept = marker_tests::displaced_owner();
+    let own = Identity {
+        host: c_host(),
+        pair: kept.pair(),
+        local: marker_tests::displaced_owner,
+    };
+    let holder = Holder {
+        volume: VolumeId::new(&kept.binding().volume).unwrap(),
+        host: own.host,
+        instance: instance_of(own.host),
+    };
+    let registry = shared_table(vec![registrant(own.pair, 1, true)]);
+    let volume = (store.clone(), media(MEDIA));
+    staged_restart_as(own, (volume, registry), |mut stage| {
+        let lane = Lane::inline(client(store), stage.storage);
+        let mut duties = Duties::new(
+            (&HostGate::qualified(), StandbyGate::qualified()),
+            lane,
+            Records {
+                holder,
+                instance: &|host| Some(instance_of(host)),
+            },
+            None,
+            super::super::lane::tests::bounds(),
+            periods(),
+        );
+        let (mut sent, mut answered) = (None, None);
+        let (served, _) = stage.serve_until(
+            |rounds, _, stop| {
+                let mut client = rounds.client.borrow_mut();
+                if client.state() != SessionState::Active {
+                    return;
+                }
+                let (low, high) = INVALIDATED;
+                sent = sent.or_else(|| client.invalidate(key, low, high).ok());
+                answered = answered.or_else(|| client.take_invalidated());
+                stop.store(answered.is_some(), Ordering::Release);
+            },
+            |owner, now| duties.turn(owner, now),
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let answered = answered.expect("the owner's INVALIDATED");
+        assert_eq!(
+            (Some(answered.request), answered.key),
+            (sent, key),
+            "the serving owner acknowledged the client's INVALIDATE"
+        );
+        assert_eq!((answered.low, answered.high), INVALIDATED);
+    });
+}
+
 #[test]
 fn a_first_start_of_a_flipped_spare_s_host_that_ended_behind_its_bump_is_resumed_and_serves() {
-    let flipped = crate::bind::refusal_marker_tests::flipped_shard();
-    let generation = fresh_tests::shard_now(&flipped).generation.get();
+    let store = marker_tests::spared_shard();
     let key = object_key(3);
-    let page = Key::Page(shard(), page_of(&key, fresh_tests::shard_record(0).pages));
-    let invalidated = CoveragePage {
-        fence: ((generation - 1) << 32) | 4,
-        saturated: false,
-        entries: encode_entries(&[(
-            key,
-            Interval::new(CacheVersion(5), CacheVersion(9)).unwrap(),
-        )]),
-    };
-    let mut displaced = client(&flipped);
-    let read = displaced.read::<CoveragePage>(page).unwrap();
-    displaced.replace(&read, invalidated.clone()).unwrap();
-    let volume = super::resume::first_start_over(flipped, Behind::Bump);
+    acknowledged_by_the_displaced_owner(&store, key);
+    marker_tests::flip_onto_the_spare(&store);
+    let volume = super::resume::first_start_over(store, Behind::Bump);
     let served = resumed_start(&volume, Behind::Bump, 2, |staged| {
         let mut stage = staged.unwrap_or_else(|short| panic!("{short:?}"));
         let fencing = stage.owner.as_mut().unwrap().coverage_mut().unwrap();
@@ -445,10 +488,15 @@ fn a_first_start_of_a_flipped_spare_s_host_that_ended_behind_its_bump_is_resumed
         serve_one_fill(stage, None)
     });
     assert_eq!(served, whole());
+    let record = fresh_tests::shard_now(&volume.store);
+    let page = Key::Page(shard(), page_of(&key, record.pages));
     let kept = client(&volume.store).read::<CoveragePage>(page).unwrap();
+    let (low, high) = INVALIDATED;
+    let interval = Interval::new(CacheVersion(low), CacheVersion(high)).unwrap();
     let fenced = CoveragePage {
-        fence: (generation << 32) | 4,
-        ..invalidated
+        fence: (record.generation.get() << 32) | 4,
+        saturated: false,
+        entries: encode_entries(&[(key, interval)]),
     };
     assert_eq!(kept.value(), &fenced);
 }
@@ -457,7 +505,6 @@ fn a_first_start_of_a_flipped_spare_s_host_that_ended_behind_its_bump_is_resumed
 fn a_resume_s_retirement_request_parks_on_a_status_as_a_first_acquisition_s_does() {
     let faults = || behind_the_look([Some(Fault::Status(FAILING))]);
     let resumed = first_start_ending(Behind::Bump, 2);
-    let _resuming = Resuming::set();
     let ran = later_start_by(&resumed, &mut fresh_tests::plane(), faults());
     let bumped = Target::of(&fresh_tests::shard_now(&resumed.store));
     assert_eq!((ran.exit, bumped.attempts), (Exit::Retire(bumped), 2));
@@ -487,7 +534,6 @@ fn a_second_attachment_that_writes_while_nobody_holds_parks_the_start_with_no_wr
     let own = fresh_tests::holder().volume;
     let second = crate::failover::sim::FOREIGN.to_owned();
     listed.listed.get_mut(&own).unwrap().push(second);
-    let _resuming = Resuming::set();
     let ran = later_start_by(&volume, &mut listed, Vec::new());
     let unheld = restart::Check::Unheld;
     assert_eq!(ran.exit, Exit::Refused(Refusal::Restart(unheld.clone())));
@@ -819,14 +865,10 @@ fn a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_sta
                     volume.registry.borrow_mut().entries.clear();
                     volume.registry.borrow_mut().rtype = 0;
                 }
-                let shut = later_start(&volume);
+                let next = later_start(&volume);
                 if cleared {
-                    let resuming = Resuming::set();
-                    let next = later_start(&volume);
-                    drop(resuming);
                     let unheld = Exit::Refused(Refusal::Restart(restart::Check::Unheld));
-                    assert_eq!((&shut.exit, &next.exit), (&unheld, &unheld), "{name}");
-                    assert_eq!((shut.sent, next.sent), (vec!["report"], vec!["report"]));
+                    assert_eq!((next.exit, next.sent), (unheld, vec!["report"]), "{name}");
                     assert_eq!(
                         fresh_tests::shard_now(&volume.store).attempts,
                         first,
@@ -835,8 +877,8 @@ fn a_start_whose_close_is_refused_or_unanswered_takes_no_tenure_and_the_next_sta
                     continue;
                 }
                 let serving = Exit::Fault("the later start served".to_owned());
-                assert_eq!(shut.exit, serving, "{name}");
-                assert_eq!(shut.sent[..3], ["report", "preempt", "report"], "{name}");
+                assert_eq!(next.exit, serving, "{name}");
+                assert_eq!(next.sent[..3], ["report", "preempt", "report"], "{name}");
                 assert_eq!(
                     fresh_tests::shard_now(&volume.store).attempts,
                     first + 1,
