@@ -273,11 +273,10 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
         if by_margin == (false, false) {
             assert_eq!(
                 second.under_the_bound_at_the_open,
-                Some(MARGIN + 2 * 6),
-                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 6 that a \
-                 pass of the lab's pool lets in, 39 rounds at the pace of the fastest sample, which the \
-                 blocks of a quarter view period set where a whole period's block each 8 to 9 rounds gives \
-                 5; the second tenure opens more than the margin under its bound, so it publishes at its \
+                Some(MARGIN + 2 * 5),
+                "the blocks the first tenure's cut lies under its bound: the margin, and twice the 5 that a \
+                 pass of the lab's pool lets in, 39 rounds at a block each 8 to 9 rounds; the second tenure \
+                 opens more than the margin under its bound, so it publishes at its \
                  open and once more ahead of its bound"
             );
         }
@@ -728,7 +727,7 @@ fn a_tenure_whose_records_fill_their_bytes_behind_its_last_slot_rolls_and_no_soo
     );
 }
 
-const MARGIN: u64 = 32;
+const MARGIN: u64 = crate::host::plan::SUFFIX.margin;
 
 fn a_warm_tenure_under_its_bound(under: u64, lead: Vec<ExitKind>, margin: (Vec<ExitKind>, u64)) {
     for (by_margin, (kinds, above)) in [(false, (lead, 0)), (true, margin)] {
@@ -807,24 +806,27 @@ fn a_warm_tenure_under_its_bound(under: u64, lead: Vec<ExitKind>, margin: (Vec<E
 }
 
 #[test]
-fn a_warm_tenure_32_blocks_under_its_bound_runs_one_pass_beside_its_fills_and_rolls_with_none() {
+fn a_warm_tenure_the_margin_under_its_bound_runs_one_pass_beside_its_fills_and_rolls_with_none() {
     let (ahead, own) = (
         ExitKind::Roll { publish: false },
         ExitKind::Roll { publish: true },
     );
-    a_warm_tenure_under_its_bound(32, vec![ahead], (vec![own], 4_067));
+    let (plan, _, _) = standby_named();
+    let above = super::delta_blocks(&plan.layout()) - MARGIN;
+    a_warm_tenure_under_its_bound(MARGIN, vec![ahead], (vec![own], above));
 }
 
 #[test]
-fn a_warm_tenure_64_blocks_under_its_bound_publishes_beside_its_fills_and_rolls_with_no_pass() {
+fn a_warm_tenure_twice_the_margin_under_its_bound_publishes_beside_its_fills_and_rolls_with_no_pass()
+ {
     let ahead = ExitKind::Roll { publish: false };
-    a_warm_tenure_under_its_bound(64, vec![ahead], (vec![ahead], 64));
+    a_warm_tenure_under_its_bound(2 * MARGIN, vec![ahead], (vec![ahead], 2 * MARGIN));
 }
 
 #[test]
-fn a_warm_tenure_96_blocks_under_its_bound_publishes_beside_its_fills_and_rolls_with_no_pass() {
+fn a_warm_tenure_three_margins_under_its_bound_publishes_beside_its_fills_and_rolls_with_no_pass() {
     let ahead = ExitKind::Roll { publish: false };
-    a_warm_tenure_under_its_bound(96, vec![ahead], (vec![ahead], 96));
+    a_warm_tenure_under_its_bound(3 * MARGIN, vec![ahead], (vec![ahead], 3 * MARGIN));
 }
 
 fn a_warm_tenure_whose_units_are_paced(unit_ms: u64, warm_tenures: u64) -> (Left, u64) {
@@ -859,10 +861,13 @@ fn a_warm_tenure_whose_units_are_paced(unit_ms: u64, warm_tenures: u64) -> (Left
 
 const UNITS: u64 = KEYS.div_ceil(41) + 1;
 
+/// At one block per millisecond, a paced pass admits three margins of blocks.
+const PACED_UNIT_MS: u64 = 3 * MARGIN / UNITS;
+
 #[test]
 fn a_cold_tenure_whose_opening_pass_wrote_one_unit_leads_its_bound_by_its_units_at_their_pace_and_refuses_no_put()
  {
-    const UNIT_MS: u64 = 4;
+    const UNIT_MS: u64 = PACED_UNIT_MS;
     let (mut plan, bytes, volume) = standby_named();
     let reach = super::delta_blocks(&plan.layout()) / 2;
     let unit_ns = UNIT_MS * 1_000_000;
@@ -906,7 +911,7 @@ fn a_cold_tenure_whose_opening_pass_wrote_one_unit_leads_its_bound_by_its_units_
 #[test]
 fn a_warm_tenure_that_has_measured_no_pass_publishes_twice_its_pass_ahead_of_its_bound_and_refuses_no_put()
  {
-    const UNIT_MS: u64 = 4;
+    const UNIT_MS: u64 = PACED_UNIT_MS;
     let (left, reach) = a_warm_tenure_whose_units_are_paced(UNIT_MS, 1);
     assert_eq!(
         left.under_the_bound_at_the_open,
@@ -1142,10 +1147,10 @@ fn ten_tenures_at_300_puts_a_second_publish_99_puts_in_100_and_open_the_same_blo
 }
 
 #[test]
-fn a_pace_that_returns_behind_a_rest_250_blocks_under_the_bound_is_read_in_a_quarter_view_period_and_no_put_is_refused()
+fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_period_and_no_put_is_refused()
  {
-    const UNIT_MS: u64 = 4;
-    const UNDER: u64 = 250;
+    const UNIT_MS: u64 = PACED_UNIT_MS;
+    const UNDER: u64 = MARGIN + 3 * UNITS * UNIT_MS / 2;
     for view_us in [50_000, 500_000] {
         let (mut plan, bytes, volume) = standby_named();
         let unit_ns = UNIT_MS * 1_000_000;
