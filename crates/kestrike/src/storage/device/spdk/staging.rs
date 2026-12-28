@@ -213,7 +213,6 @@ impl Staging {
         if matches!(self.records[index as usize], Record::Accepted { .. }) {
             self.out[self.placed[index as usize] as usize] -= 1;
         }
-        self.ranges[index as usize] = NO_READ;
         self.records[index as usize] = Record::Free;
         self.free.push(index);
     }
