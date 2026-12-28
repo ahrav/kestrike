@@ -11,7 +11,6 @@ use super::super::unit::listed;
 use super::plan::{Asked, Ceiling, Plan};
 use crate::environ::{self, Environ};
 use crate::measure::input;
-use crate::measure::reader;
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
 use crate::measure::workload::Workload;
@@ -74,13 +73,7 @@ pub(super) fn named(dir: &Path, file: &str) -> Result<String, String> {
 pub(super) fn document(path: &Path) -> Result<(Vec<u8>, Doc), String> {
     let name = path.display().to_string();
     let bytes = input::file(path, FILE_MAX_BYTES).map_err(|why| format!("{name}: {why}"))?;
-    let value = reader::parse(&bytes).map_err(|fault| format!("{name}: {fault}"))?;
-    let sha256 = sha256::hex(&bytes);
-    let doc = Doc {
-        name,
-        sha256,
-        value,
-    };
+    let doc = Doc::read(name, &bytes)?;
     Ok((bytes, doc))
 }
 
