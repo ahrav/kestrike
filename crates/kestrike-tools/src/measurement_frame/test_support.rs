@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::IDENTITY;
 use crate::text::Text;
 
 static RECORDED: LazyLock<Object> = LazyLock::new(|| {
@@ -41,6 +42,28 @@ pub(crate) fn items(value: &Value) -> &[Value] {
         Value::Array(items) => items,
         other => panic!("an array, not {other:?}"),
     }
+}
+
+/// `padded_key` returns the cell key `key` with its last value, `n_max`, replaced by an array of
+/// 1,000,000 zeros written with no space, and its first ten values in the layout of [`json::line`].
+/// The padded key names the campaign and the term that `key` names. The appended array holds
+/// 2,000,001 bytes of text, and on a 64-bit host its decode asks for one reservation of more than
+/// 16 MiB, the thread limit [`UNFIT_LIMIT`](crate::hit_gate::test_support::UNFIT_LIMIT). The helper
+/// bounds neither the first ten values nor a file that holds the key: each case that reads such a
+/// file shows for its own fixture that the read and the parse fit under that limit.
+///
+/// # Panics
+///
+/// `padded_key` panics where `key` is no JSON array of as many values as [`IDENTITY`] names.
+pub(crate) fn padded_key(key: &str) -> String {
+    let Ok(Value::Array(mut values)) = json::parse(key) else {
+        panic!("a cell key is a JSON array");
+    };
+    assert_eq!(values.len(), IDENTITY.len(), "a cell key's values");
+    values.pop();
+    let head = json::line(&Value::Array(values));
+    let head = head.strip_suffix(']').expect("an array's text");
+    format!("{head}, [{}]]", vec!["0"; 1_000_000].join(","))
 }
 
 /// `shell_word` returns `text` as one word of shell text: `text` between apostrophes, with each
