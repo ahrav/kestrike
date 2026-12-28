@@ -284,6 +284,20 @@ fn told(row: &str, shape: &str, cases: &[Case]) {
             owners(&sound(case, &pair.capped.0)),
         );
         let more: Vec<u64> = b.difference(&a).copied().collect();
+        if !a.is_empty() && std::env::var_os("OZS_NAMES").is_some() {
+            let by: Vec<_> = pair
+                .shipped
+                .0
+                .iter()
+                .filter(|((_, o), _)| a.contains(o))
+                .collect();
+            let read = case.versions.as_ref().map(|(_, _, readers)| readers);
+            print(&format!(
+                "NAMED\t{row}\t{shape}\tby {by:?}\tdead {:?}\treaders {read:?}\tnamed later {}",
+                case.dead,
+                case.before.is_some()
+            ));
+        }
         (today, capped, extra) = (today + a.len(), capped + b.len(), extra + more.len());
         fewer += a.difference(&b).count();
         runs_today += usize::from(!a.is_empty());
@@ -685,7 +699,8 @@ fn outside_capped_beside_today_on_two_directory_versions() {
                 Fault::Cut,
                 Fault::CutBesideASecond,
             ] {
-                for loss in [0, 300] {
+                let only_whole = std::env::var_os("OZS_NAMES").is_some();
+                for loss in [0, 300].into_iter().take(if only_whole { 1 } else { 2 }) {
                     let mut draws = SplitMix64::new(71);
                     let cases: Vec<Case> = (0..LOT)
                         .map(|_| drawn(sizes, change, fault, loss, &mut draws))
@@ -767,4 +782,59 @@ fn outside_a_restarted_agent_on_the_older_directory_keeps_its_shard_where_no_rec
 fn outside_a_restarted_agent_on_the_older_directory_keeps_its_shard_where_a_record_names_the_new_host()
  {
     assert_eq!(named_behind_a_restart(true), BTreeSet::new());
+}
+
+/// One observer is cut off from a whole partition, and of the other hosts outside it `hears` still hear one of its
+/// hosts, drawn, while no message is lost otherwise. 400 runs a row by lot.
+#[test]
+fn outside_capped_beside_today_by_the_hosts_that_still_hear_the_owner() {
+    if !asked() {
+        return;
+    }
+    let shapes: [&[u64]; 7] = [
+        &[2, 2, 2, 2],
+        &[3, 3, 3, 3],
+        &[4, 4, 4, 4],
+        &[2, 2, 2, 2, 2, 2, 2, 2],
+        &[4, 4, 4, 4, 4, 4],
+        &[3, 3, 3, 3, 3, 3, 3, 3],
+        &[6, 6, 6, 6, 6, 6, 6, 6],
+    ];
+    for sizes in shapes {
+        for windows in [40, 200] {
+            for hears in [1, 2, 3, 4, 6, 8] {
+                let mut draws = SplitMix64::new(83);
+                let version = Version::even(sizes);
+                let cases: Vec<Case> = (0..400)
+                    .filter_map(|at| {
+                        let partition = draws.below(sizes.len() as u64) as u32;
+                        let members = version.members(partition);
+                        let owner = pick(&mut draws, &members);
+                        let all = version.placed.iter().map(|(h, _)| *h);
+                        let mut outside: Vec<u64> = all.filter(|h| !members.contains(h)).collect();
+                        let cut = outside.swap_remove(draws.below(outside.len() as u64) as usize);
+                        for _ in 0..hears {
+                            if outside.is_empty() {
+                                return None;
+                            }
+                            outside.swap_remove(draws.below(outside.len() as u64) as usize);
+                        }
+                        let watching = [&[cut][..], &outside[..]].concat();
+                        let mut case =
+                            base(&version, watched(&version, partition, &watching), at % 4);
+                        case.windows = windows;
+                        links(cut, &members, true, &mut case.dead);
+                        for &h in &outside {
+                            links(h, &[owner], true, &mut case.dead);
+                        }
+                        Some(case)
+                    })
+                    .collect();
+                if !cases.is_empty() {
+                    let row = format!("{hears} hear the owner, {windows} windows, seed 83");
+                    told(&row, &name(sizes), &cases);
+                }
+            }
+        }
+    }
 }
