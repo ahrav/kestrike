@@ -3191,11 +3191,11 @@ zone's raised the marks.
 holds that read.
 
 The mount is one of two premises under the bytes a crash leaves, and the
-disk under the mount is the other. A raise rewrites the 64-byte slots of its
+disk under the mount is the other. A raise rewrites the 128-byte slots of its
 marks in place and syncs the file's data once, or replaces the file whole
 where it brings two or more new marks or finds no free slot, and each
-start's reload replaces the file whole, with a synced copy of a format 2 file
-and with the conversion of a format 3 file,
+start's reload replaces the file whole, with a synced copy of a format 3 file
+and with the conversion of a format 2 file,
 so the disk must write a 512-byte sector
 whole or not at all (the row SECTOR-ATOMIC of `docs/storage-assumptions.md`)
 and must hold what a returned sync wrote.
