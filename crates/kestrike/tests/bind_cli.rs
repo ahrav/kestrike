@@ -22,6 +22,9 @@ mod bus_fault;
 #[path = "support/file_size_limit.rs"]
 mod file_size_limit;
 
+#[path = "../src/storage/device/spdk/hardware_tests/cell/binding_tests/stand_in.rs"]
+mod child_writer;
+
 use file_size_limit::capped;
 
 #[path = "support/version.rs"]
@@ -338,7 +341,6 @@ fn version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_ev
 
 #[test]
 fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_repository_alone() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = scratch("build-command");
     let help = fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -355,13 +357,8 @@ fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_r
     );
     let (bin, given) = (dir.join("bin"), dir.join("given"));
     fs::create_dir(&bin).unwrap();
-    let cargo = bin.join("cargo");
-    fs::write(
-        &cargo,
-        "#!/bin/sh\nprintf '%s' \"$KESTRIKE_SOURCE_REVISION\" > \"$GIVEN\"\n",
-    )
-    .unwrap();
-    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    let stand_in = "#!/bin/sh\nprintf '%s' \"$KESTRIKE_SOURCE_REVISION\" > \"$GIVEN\"\n";
+    child_writer::written_by_a_child(&bin.join("cargo"), stand_in, Command::output);
     let inherited = std::env::var_os("PATH").unwrap();
     let path =
         std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&inherited)))
