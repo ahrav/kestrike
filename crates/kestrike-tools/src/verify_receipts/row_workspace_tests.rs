@@ -1764,3 +1764,42 @@ fn the_first_step_s_error_stream_is_told_by_its_last_line_or_as_empty_or_as_unre
     assert!(linked.starts_with(unread), "{linked}");
     assert!(!linked.contains("a line of another file"), "{linked}");
 }
+
+/// Cargo's metadata whose parse finds no room is a crash of the read, which names the
+/// reservation, and no listing without the judged commit's packages. `metadata` is the one
+/// reader of what Cargo printed. The output holds 16,384 packages. Under the thread's limit
+/// the reader is refused the one reservation that takes the array past 4,096 values, room for
+/// one more value, and with the limit lifted the same output is the listing. The control is
+/// an output that is no JSON ahead of its wide array, which is the parser's refusal under the
+/// limit, on no refused request, and without it. A reader on the parser that takes no refusal
+/// ends the test executable at the refused reservation, through the allocation error handler.
+/// The crash carries the mark of a refused reservation (`Fault::found_no_room`); a reader
+/// that builds its crash with no mark fails. The control is no fault, so it has no mark to
+/// hold.
+#[test]
+fn a_listing_of_cargo_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_empty_listing() {
+    use super::super::test_support::{ROOM, no_room, wide};
+    use crate::heap::{limited, refusals};
+
+    let printed = |first: &str| format!(r#"{{"packages": {}}}"#, wide(first, "0"));
+    let read = |printed: &str| {
+        let parsed = super::metadata(printed.as_bytes());
+        parsed
+            .map(|parsed| parsed.is_ok())
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
+    };
+
+    let valid = printed("0");
+    let fault = format!(
+        "Crash: cargo metadata printed an output whose read found no room: {}",
+        no_room(&valid)
+    );
+    let under = refusals(|| limited(ROOM, || read(&valid)));
+    assert_eq!(under, (Err((fault, true)), 1));
+    assert_eq!(read(&valid), Ok(true));
+
+    let no_json = printed("nope");
+    let under = refusals(|| limited(ROOM, || read(&no_json)));
+    assert_eq!(under, (Ok(false), 0));
+    assert_eq!(read(&no_json), Ok(false));
+}

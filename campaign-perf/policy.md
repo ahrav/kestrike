@@ -107,6 +107,9 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
   loop a read event, which is a verified chunk or a read's end, and idle otherwise.
   `busy_ns` is the summed length of the busy turns. The load has a wider rule, which
   `campaign-perf/nvme/policy.md` states under "nvme-fill-path".
+- The check hands the measure `KESTRIKE_CELL_CLOCK` as `scripted`, the clock that the
+  surveys ran under, so the number leaves out what a shipped owner spends on its clock
+  provider and on its storage's tick.
 - The driver prints no figure and names the generator where the run's `cell-record` states
   a `generator.share_ppm` of 250,000 or more, or null: the harness's own compare then
   takes too much of the saturation.

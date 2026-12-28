@@ -177,7 +177,7 @@ fn an_exit_0_with_a_saturation_error_row_fails_by_an_assertion() {
 }
 
 #[test]
-fn the_cell_table_holds_sixteen_names_of_a_run_and_three_more_of_a_local_disk() {
+fn the_cell_table_holds_seventeen_names_of_a_run_and_three_more_of_a_local_disk() {
     let path = |text: &str| PathBuf::from(text);
     let (state, workload, tools, top, shape) = (
         path("/s/r"),
@@ -223,6 +223,7 @@ fn the_cell_table_holds_sixteen_names_of_a_run_and_three_more_of_a_local_disk() 
         ("CLASS", "characterization"),
         ("SHAPE", "/t/s.json"),
         ("ADMITTED_SERIAL", "vol0123456789abcdef0"),
+        ("CLOCK", "scripted"),
         ("COMPARE", "whole"),
     ]
     .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.to_owned()));
@@ -239,7 +240,7 @@ fn the_cell_table_holds_sixteen_names_of_a_run_and_three_more_of_a_local_disk() 
     ]
     .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.to_owned()));
     let compare = |word: &str| [("KESTRIKE_CELL_COMPARE".to_owned(), word.to_owned())];
-    let common = &wanted[..15];
+    let common = &wanted[..16];
     assert_eq!(found, [common, &compare("edges"), &local].concat());
     let whole = Options {
         whole: true,
@@ -1300,6 +1301,7 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
         ("ADMITTED_SERIAL", "vol0123456789abcdef0".to_owned()),
         ("BYTES", "8192".to_owned()),
         ("CLASS", "characterization".to_owned()),
+        ("CLOCK", "scripted".to_owned()),
         ("COMMIT", COMMIT.to_owned()),
         ("COMPARE", "whole".to_owned()),
         ("CYCLE", "1".to_owned()),

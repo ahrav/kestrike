@@ -22,6 +22,9 @@ pub(crate) const UNKNOWN: u8 = 128;
 
 pub(crate) const CACHE: &str = "vol-0";
 
+/// The measure takes the shipped clock provider where this word is unset, and that provider needs a daemon on the host.
+pub(crate) const CLOCK: &str = "scripted";
+
 pub(crate) const PASSED: [&str; 4] = [
     "CAMPAIGN_PERF_DEVICE",
     "CAMPAIGN_PERF_VOLUME",
@@ -537,6 +540,7 @@ pub(crate) fn cell(
         ("CLASS", "characterization".to_owned()),
         ("SHAPE", text(inputs.shape)?),
         ("ADMITTED_SERIAL", inputs.volume.to_owned()),
+        ("CLOCK", CLOCK.to_owned()),
         ("COMPARE", options.compare(inputs.kind).to_owned()),
     ];
     let local = match inputs.kind {

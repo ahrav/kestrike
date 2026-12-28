@@ -68,6 +68,13 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   compare `whole` a large part of the owner thread's work on a fast disk is the harness's
   own. The driver names no compare: for the kind `nvme` the check hands the measure
   `KESTRIKE_CELL_COMPARE` as `edges` unless its option `--compare whole` stands.
+- **The clock provider.** The check hands the measure `KESTRIKE_CELL_CLOCK` as `scripted`,
+  so a run needs no clock daemon on the host. Both numbers leave out what a shipped owner
+  spends on its clock provider and on its storage's tick. A hit reads no provider. A
+  fill's publication reads it at most once a millisecond, which is about 0.05 percent of
+  the thread. On one drive the shipped provider moved the hits' rate by 0.01 percent, in a
+  range of -0.21 to 0.23. A change of the provider itself is no change that these units
+  can judge.
 - **The generator's bound.** The run's `cell-record` states `generator.share_ppm`, the
   part of the saturation that the harness's own compare takes, in parts per million. The
   driver prints no figure and names the generator where that share is 250,000 or more or
@@ -126,11 +133,14 @@ difference as `fill_ns`.
 - `made_ns` is the harness's own work inside those turns: the time between the loop's two
   readings around the preparation of each fill, in which the harness makes the fill's
   pattern bytes under the compare `whole`. Under `edges` no byte is made there, and
-  `made_ns` read 54 ns a fill in the plain trial run. A fill's source bytes then come from
-  a pool of about 1.2 MiB, which fits in the core's own cache of 2 MiB, so
-  `busy_ns_per_fill` holds no read of a body from memory. The load's first fills are
-  prepared ahead of its first turn, so their preparation is in neither `busy_ns` nor
-  `made_ns`.
+  `made_ns` read 54 ns a fill in the plain trial run. A fill's source bytes then come
+  from a pool of 64 MiB, so `busy_ns_per_fill` holds the read of a body from memory
+  outside the core's cache. In the trial runs that pool held 1.2 MiB and stood in the
+  core's own cache of 2 MiB, so their figure holds no such read. Whether 64 MiB stands
+  outside the cache that the cores share depends on the host, and the trials' host
+  states 36 MiB of it. So the number compares two builds on one host and is no price of
+  a fill from memory. The load's first fills are prepared ahead of its first turn, so
+  their preparation is in neither `busy_ns` nor `made_ns`.
 - What else the harness does in a busy turn stays inside the number: the loop's own clock
   readings, the staging of each sample row, and the release of each pattern buffer under
   the compare `whole`.
