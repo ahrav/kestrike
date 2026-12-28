@@ -3,7 +3,7 @@
 //!
 //! Invariant:
 //!
-//! - ONE-RESULT: The case prints at most one `RESULT` line, the cell's object with its six members. A status
+//! - ONE-RESULT: The case prints at most one `RESULT` line, the cell's object with its members. A status
 //!   other than 0 of the cell's check passes through with no line. Under an instant, `ok` is true only where
 //!   the cell's `ok` is true and [`reading::Report::verdict`] passes the reading of the start the cell
 //!   judged: every fact of the reading passes, the unit the cycle's hold left reads as that hold
@@ -384,9 +384,9 @@ pub(crate) fn failed_as(result: &mut Value, rule: &str) {
 }
 
 /// `resulted` is the gated result for the cell's result object `cell`: the same members, with `format_version`
-/// as its decimal text. Where the cell's `ok` is true and the reading has a failing `fact`, `ok` is false and
-/// `reason_code` is that fact. `None` for an object whose `format_version` is no whole number or whose `ok` is
-/// no boolean.
+/// as its decimal text. Where the cell's `ok` is true and the reading has a failing `fact`, `ok` is false,
+/// `reason_code` is that fact and `order` is left out. `None` for an object whose `format_version` is no whole
+/// number or whose `ok` is no boolean.
 pub(crate) fn resulted(cell: &Value, fact: Option<&str>) -> Option<Value> {
     let mut result = cell.clone();
     result["format_version"] = json!(cell["format_version"].as_u64()?.to_string());
