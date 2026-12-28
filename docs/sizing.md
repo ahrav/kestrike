@@ -90,7 +90,9 @@ A put that finds no free run for its object waits for one, 60 ms at the
 most, and each of the owner's 4 puts may wait at once. A client's waiting
 puts hold places of that client's own share, so they refuse no put of
 another client. Once the first put that waits has waited 30 ms, no put
-behind it takes a free run until it has its run or ends. The owner makes a
+behind it takes a free run until it has its run or ends, so a put behind it
+can end at its own 60 ms; while the owner's pass rests, having found no run
+to make, the puts behind it take free runs again. The owner makes a
 run in one pass over the slot records, 4,096 a turn: 448 turns over the
 1,835,008 slots of a plan with the most keys. The runs of 4 puts that wait
 at once take 1,792 turns, so from a turn of 34 microseconds on the last of
