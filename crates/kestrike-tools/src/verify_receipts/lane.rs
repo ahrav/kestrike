@@ -723,7 +723,10 @@ impl<'a> LaneRoot<'a> {
     /// two scopes, with one text or with two. The fault of [`attributes_hold`] for a
     /// declaration on the way whose attributes it cannot weigh, with the path of the file
     /// that holds the declaration ahead of its reason: the root, a module file, or the
-    /// sibling file whose text stands in the place of its include. The walk's fault for a module
+    /// sibling file whose text stands in the place of its include at the root's own scope.
+    /// A declaration inside the text of a sibling that an inline module includes carries
+    /// the file that holds the module's header, since the walk keeps the spans of the
+    /// root's own splice alone. The walk's fault for a module
     /// file it
     /// fails to read and for a path of 128 names or more, and the views' fault for a block
     /// comment that never closes. If the walk finds a lone carriage return in a module file, it

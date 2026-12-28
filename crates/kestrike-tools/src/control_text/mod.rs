@@ -30,11 +30,14 @@
 //! path: a source with a carriage return and no line feed behind it; a module with no path
 //! attribute for which both of its default files stand; a module or a scope on the way
 //! whose attributes the lookup's build cannot weigh; a walk past its bounds of depth, of
-//! states or of bytes; and a sibling file that a root includes where the build compiles the
-//! include and that the reader cannot take as the build does, which is one it cannot read,
+//! states or of bytes; and a sibling file that a root includes at a scope the lookup takes
+//! and that the reader cannot take as the build does, which is one it cannot read,
 //! one whose delimiters do not close within it, one that ends in a line comment with no
 //! line feed, one whose interpreter line opens a comment or a literal that ends below it,
-//! and one whose include stands under an outer attribute. By refusing the cited name: a
+//! and one whose include stands under an outer attribute. The lookup asks for the sibling
+//! of each include it would take ahead of the include's own attributes, so a sibling it
+//! cannot read is refused under a `cfg` that leaves its include out of the build as well.
+//! By refusing the cited name: a
 //! segment that is no identifier; a function below its module's outer depth or inside a
 //! macro's input; a header whose run of attributes the reader does not own whole, one
 //! behind a qualifier and one above a body that opens with an inner attribute; a module
@@ -42,6 +45,16 @@
 //! than the one read; and, for a target that runs its own harness, a table of cases in a
 //! form the reader does not read, or one that no `main` the build compiles passes to a
 //! function of the target's own.
+//!
+//! A strict lookup leaves an include as written, and reads no item through it, where the
+//! include stands in a module's file or in the root of an integration target, which no
+//! splice reads, where it stands inside an inline module and its sibling file declares a
+//! module, where it stands inside another delimiter than the brace of an inline module,
+//! where its sibling leaves a block comment open at its end, and where it is written in a
+//! form the lookup's pattern for an include does not take: a call that does not open its
+//! line, a call written otherwise than `include!("<name>");` behind an optional `::`,
+//! `core::` or `std::`, and a file name that holds a `/` or a backslash. A test that such
+//! a file alone declares is refused as one that its target does not declare.
 
 mod cases;
 mod cfg;

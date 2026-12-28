@@ -773,13 +773,15 @@ fn a_gate_the_lane_cannot_weigh_is_refused_with_the_file_that_holds_its_declarat
 /// is opened once for every lookup and both architectures, and the bytes read are charged
 /// to the root over all of them. Two siblings of half the limit and one byte each, included
 /// by two modules, pass the root's total at the second module's lookup, where a record of
-/// its own for each lookup holds each file below it. The record keeps that refusal too.
+/// its own for each lookup holds each file below it. The record keeps that refusal too, and
+/// behind it the lookup of a module whose sibling no splice has read is refused for the
+/// total with no file opened.
 #[test]
 fn the_lookups_of_one_root_read_each_sibling_once_and_share_one_charge() {
     let scratch = Scratch::new("lane-sibling-shared");
     let source = scratch.0.join("src");
     std::fs::create_dir(&source).unwrap();
-    let text = "mod a {\n    include!(\"part.rs\");\n    mod x {\n        #[test]\n        fn t() {}\n    }\n}\nmod b {\n    include!(\"first.rs\");\n}\nmod c {\n    include!(\"second.rs\");\n}\n";
+    let text = "mod a {\n    include!(\"part.rs\");\n    mod x {\n        #[test]\n        fn t() {}\n    }\n}\nmod b {\n    include!(\"first.rs\");\n}\nmod c {\n    include!(\"second.rs\");\n}\nmod d {\n    include!(\"third.rs\");\n}\n";
     let half = vec![b' '; (4 << 20) + 1];
     written(
         &scratch,
@@ -788,6 +790,7 @@ fn the_lookups_of_one_root_read_each_sibling_once_and_share_one_charge() {
             ("src/part.rs", b"#[test]\nfn held() {}\n"),
             ("src/first.rs", &half),
             ("src/second.rs", &half),
+            ("src/third.rs", b"#[test]\nfn late() {}\n"),
         ],
     );
     let (_, read) = placed_root(&scratch.0, false).unwrap().unwrap();
@@ -813,6 +816,10 @@ fn the_lookups_of_one_root_read_each_sibling_once_and_share_one_charge() {
     // A refusal is kept as a text is: the next lookup answers the same and opens nothing.
     let again = root.lane_compiles("c", Arch::X86_64, true).unwrap_err();
     assert_eq!(again.reason(), fault.reason());
+    assert_eq!(siblings.opened(), 3);
+    // Past the limit a sibling not yet read is refused for the total and stays unopened.
+    let late = root.lane_compiles("d", Arch::X86_64, true).unwrap_err();
+    assert_eq!(late.reason(), fault.reason());
     assert_eq!(siblings.opened(), 3);
 }
 
