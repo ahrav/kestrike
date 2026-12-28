@@ -21,11 +21,11 @@ fn named_slot(record: &ShardRecord) -> Option<[u64; 3]> {
     Some([first, first + 1, first + 2])
 }
 
-fn wide(seed: u64) -> (World, Ever) {
+fn wide(seed: u64, grow: Plan) -> (World, Ever) {
     let mut world = World::seeded(seed);
     let mut ever = Ever::new();
     for _ in 0..8 {
-        let built = world.incarnate(Identity::owner(), GROW, None);
+        let built = world.incarnate(Identity::owner(), grow, None);
         let ran = built.ran();
         assert_eq!(ran.exit, Exit::Stopped);
         ever.extend(ran.ever.iter().cloned());
@@ -44,7 +44,11 @@ struct Roomy {
 }
 
 fn roomy(seed: u64) -> Roomy {
-    let (mut world, mut ever) = wide(seed);
+    roomy_by(seed, GROW)
+}
+
+fn roomy_by(seed: u64, grow: Plan) -> Roomy {
+    let (mut world, mut ever) = wide(seed, grow);
     let held = world.held.clone();
     let prep = world.incarnate(Identity::owner(), READ, None);
     let ran = prep.ran();
@@ -441,7 +445,8 @@ fn damaged_at_rest(base: &Roomy, unit: u64) -> Tally {
 fn a_data_unit_the_device_cannot_read_costs_what_the_same_unit_damaged_costs_and_its_rows_stay_lost_at_later_starts()
  {
     let _capturing = Capturing::set();
-    let base = roomy(1);
+    let once = |plan: Plan| Plan { once: true, ..plan };
+    let base = roomy_by(1, once(GROW));
     let held = base.world.held.clone();
     for at in [1, 2] {
         let unit = base.slot[at];
@@ -457,7 +462,7 @@ fn a_data_unit_the_device_cannot_read_costs_what_the_same_unit_damaged_costs_and
                 world.take_over();
             }
             let (first, next) = with_reads(units, || {
-                let first = world.incarnate(identity, SETTLED, unreadable(unit));
+                let first = world.incarnate(identity, once(SETTLED), unreadable(unit));
                 (first, world.incarnate(identity, READ, None))
             });
             let ran = first.ran();
