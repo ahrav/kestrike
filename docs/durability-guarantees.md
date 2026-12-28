@@ -577,7 +577,10 @@ The places differ on three more points.
   "the slot `ck` names and the delta blocks of the record's ancestry";
   `crates/kestrike/src/storage/recovery/delta_replay.rs`, `patch`:
   "the suffix's live entries in replay order"; `crates/kestrike/src/storage/volume/warm.rs`, `convert`:
-  "is omitted, and its units stay free"). A
+  "is omitted, and its units stay free"). A slot
+  of checkpoint unit version 3 also states the eviction hand and, for each member, a read mark: the load sets
+  the restored members' marks and the slot its eviction list starts at from them, and they decide no entry
+  that the load installs and no byte that it serves. A
   change of the definition is a decision (`docs/DECISIONS.md`, the decision that defines the eligible
   membership: "A change of this definition is a decision of this file."). At a planned transfer the code stops
   fills ahead of the drain's capture pass, where the drain runs one. Before the deadline the machine returns `Step::StopFills` on its
@@ -1437,20 +1440,23 @@ object's absence is accounted to it.
   (`crates/kestrike/src/host/duties_capture.rs`, the module's documentation:
   "a pass that ends unpublished after a unit write abandons its stage, which quarantines"). The rule holds no
   fill at the open, and that is its limit. A fill that commits while the pass at the open runs, ahead of that
-  pass's proof, commits with no
+  pass's first unit write, commits with no
   suffix record, as the point on what the limit costs says of a log that nothing requires, and makes the pass
   unpublishable, as does the unrecorded removal of a member that the pass's snapshot holds
   (`crates/kestrike/src/storage/recovery/capture.rs`, `Capture::joined`:
   "insertion while a pass is in flight makes the pass unpublishable. The member's step lies above the pass's";
   `Capture::left`:
   "an unrecorded member of the snapshot makes the pass unpublishable. A recorded removal lies at or above the").
-  The pass ends unpublished with the publication still due. Where it staged no unit write, its slot is free,
+  The pass ends unpublished with the publication still due. It staged no unit write, so its slot is free,
   and the retry starts at the earlier of two times:
   one view period behind that end, and the turn at which the policy's time ceiling next comes due. So under a
   ceiling shorter than one view period the retry starts no later than the ceiling alone would place it, and under a
-  longer one it waits the view period unless the ceiling comes due first, in either case provided the start is otherwise admitted. Where the pass at the open staged a unit write, it spent its slot,
+  longer one it waits the view period unless the ceiling comes due first, in either case provided the start is otherwise admitted. From its first unit write a pass holds the closed log required until
+  it ends, so the log refuses a fill and the removal of a resident object from that write on, and neither
+  releases the pass (`Storage::hold_capture`, which `Duties::unit` calls ahead of each unit write).
+  Where the pass at the open staged a unit write, it spent its slot,
   whether or not it published, and the retry waits for the time ceiling alone, under either ceiling: a stage
-  whose unit writes fail, a pass that a change released behind a unit write, a Publish that is refused and a
+  whose unit writes fail, a Publish that is refused and a
   Publish that the store does not answer each spend a slot, and the publication that the open made due spends
   the tenure's K captures no faster than the ceiling does, one ceiling apart. That wait holds the due
   publication's own retries and no other start: a start that a planned exit asks for is not held by it and can
@@ -1488,12 +1494,11 @@ object's absence is accounted to it.
   until the next retry starts, no sooner than the same rule places it, and that retry holds the log again
   (`crates/kestrike/src/storage/recovery/suffix.rs`, `SuffixLog::hold`:
   "hold withdraws that requirement and leaves one that"). Where a pass at the open that no change releases
-  reaches its proof, the log refuses the same way each fill published from that proof
-  until the open behind a committed Publish. The tree gives a
+  stages a unit write, the log refuses the same way each fill published from that write
+  until the pass ends, and where the pass reaches its proof, until the open behind a committed Publish. The tree gives a
   floor for the retry's start and no upper bound. With `e` the turn time at which the released pass ends,
   `s` the turn time at which the retry starts, `v` the view period and `c` the turn time at which the policy's
-  time ceiling next comes due, `s >= min(e + v, c)`, and `s >= c` where the released pass staged a unit
-  write and no planned exit asks the start; each refused start between them sets the floor one view
+  time ceiling next comes due, `s >= min(e + v, c)`; each refused start between them sets the floor one view
   period behind its own turn (`crates/kestrike/src/host/duties_capture.rs`, `Duties::finish`, in its body:
   "capture.start_at = capture.start_at.max(now.saturating_add(view_us));"; `Duties::start`, in its body:
   "capture.start_at = now.saturating_add(view_us);"). A view period is at most half the withholding window,

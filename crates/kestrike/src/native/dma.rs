@@ -869,4 +869,49 @@ mod tests {
         };
         assert_eq!(NativeDma.vfio_no_iommu(), dpdk);
     }
+
+    #[test]
+    fn one_place_registers_memory_with_the_native_libraries_and_none_sends_a_raw_command() {
+        fn sources(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let kind = entry.file_type().unwrap();
+                if kind.is_dir() {
+                    sources(&entry.path(), found);
+                } else if kind.is_file() && entry.path().extension().is_some_and(|rs| rs == "rs") {
+                    found.push(std::fs::read_to_string(entry.path()).unwrap());
+                }
+            }
+        }
+        let mut found = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        let calls = |name: &str| {
+            let call = format!("sys::{name}(");
+            found
+                .iter()
+                .map(|text| text.matches(&call).count())
+                .sum::<usize>()
+        };
+        // The arena is the one region a start registers, so a held arena file covers every registered byte.
+        for registers in ["rte_extmem_register", "spdk_mem_register"] {
+            assert_eq!(calls(registers), 1, "{registers}");
+        }
+        // Each of these hands a device the caller's own buffer or one more region.
+        for hands_over in [
+            "rte_extmem_attach",
+            "rte_malloc_heap_memory_add",
+            "rte_dev_dma_map",
+            "spdk_nvme_ctrlr_cmd_admin_raw",
+            "spdk_nvme_ctrlr_cmd_io_raw",
+            "spdk_nvme_ctrlr_cmd_io_raw_with_md",
+            "spdk_nvme_ctrlr_io_cmd_raw_no_payload_build",
+            "spdk_nvme_ctrlr_cmd_security_send",
+            "spdk_nvme_ctrlr_cmd_security_receive",
+        ] {
+            assert_eq!(calls(hands_over), 0, "{hands_over}");
+        }
+    }
 }
