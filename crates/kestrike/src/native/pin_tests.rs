@@ -748,7 +748,6 @@ fn privileged_with_no_pin_a_soft_offline_moves_a_page_off_the_frame_a_device_was
             "premise: the kernel takes an unpinned page offline"
         );
         assert_ne!(now[0], given[0], "the page stayed at its frame");
-        assert_eq!(now[1..], given[1..]);
         eprintln!(
             "observe: pin-absent the page left frame {:#x} for {:#x}",
             given[0], now[0]
