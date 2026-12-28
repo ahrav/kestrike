@@ -549,6 +549,7 @@ impl Graph {
 enum Turn {
     Ahead(&'static str),
     Behind(usize),
+    Second(&'static str),
 }
 
 const BIND_TURNS: [Turn; 9] = [
@@ -563,11 +564,12 @@ const BIND_TURNS: [Turn; 9] = [
     Turn::Behind(2),
 ];
 
-const RELEASE_TURNS: [Turn; 10] = [
+const RELEASE_TURNS: [Turn; 11] = [
     Turn::Ahead("owner"),
     Turn::Ahead("readRecord"),
     Turn::Ahead("releaseConsult"),
-    Turn::Ahead("pin"),
+    Turn::Ahead("markRead"),
+    Turn::Second("markRead"),
     Turn::Ahead("groupGuard"),
     Turn::Behind(0),
     Turn::Behind(1),
@@ -672,6 +674,20 @@ impl Graph {
             })
         };
         let (line, status) = match turn {
+            Turn::Second(phase) => {
+                use super::super::super::replay_control::ahead_of as control;
+                let later = Rc::new(std::cell::RefCell::new(None));
+                let kept = later.clone();
+                let ahead = control(phase, move || {
+                    kept.replace(Some(control(phase, turned)));
+                });
+                let (line, status, _) = host.act_with(act, |binder| {
+                    binder.kernel.journal.replace(Some(journal));
+                });
+                drop(ahead);
+                later.take();
+                (line, status)
+            }
             Turn::Ahead(phase) => {
                 let ahead = super::super::super::replay_control::ahead_of(phase, turned);
                 let (line, status, _) = host.act_with(act, |binder| {
@@ -1349,4 +1365,9 @@ fn digested(graph: &Graph, states: &States, edges: &[Edge]) {
     for (what, count) in said {
         println!("EQUAL | {} | {count} | {what}", graph.name);
     }
+}
+
+#[test]
+fn instance_volume_and_interface_with_killed_and_failed_runs() {
+    quietly(|| two("volume, other's interface", true));
 }

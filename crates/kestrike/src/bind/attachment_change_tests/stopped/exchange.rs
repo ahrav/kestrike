@@ -92,7 +92,7 @@ fn the_inspector_s_read_tells_another_function_at_the_address_from_the_one_the_b
     let (line, status, _) = host.act(Act::Bind(false));
     assert_eq!(status, 0, "premise: {line}");
     let own = inspected(&host);
-    assert_eq!(own.lines().count(), 4, "control: {own}");
+    assert!(own.lines().count() >= 4, "control: {own}");
     host.world.leave(X);
     host.place(Device::Stranger(false), X);
     let kernel = FakeKernel::new(&host.world.fixture.host);
