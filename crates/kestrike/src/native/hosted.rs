@@ -343,9 +343,10 @@
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
 //!   a write and ends no start by a signal. The helper threads write
-//!   four kinds of line: the two of a start behind its guard, its ready
-//!   line and its last lines, the kept native log of a start asked to
-//!   contain, and the usage of refused words. Each helper
+//!   five kinds of line: for a guarded start, the ready line and the last
+//!   lines; the retained native log for a start with requested
+//!   containment; usage output for refused words; and the diagnostic of a
+//!   start whose hard core limit stays at zero. Each helper
 //!   blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of
 //!   its first write and for its life, whatever dispositions the
 //!   process has: such a line to a pipe whose reader closed fails as a
@@ -375,6 +376,10 @@
 //!   reader takes is lost and the step still ends at 2, as it does where
 //!   the helper could not block the three and wrote nothing. A `stop` that runs keeps the disposition and
 //!   the mask it was started with, which its words inherit.
+//!   Like usage output, the zero-limit diagnostic is best effort. A helper
+//!   thread writes the diagnostic through a duplicate of the error stream
+//!   before the start uses its streams and locks. The start waits for the
+//!   helper for at most `SAID` and then goes on.
 //!
 //! A start is a hosted client's start: `serve` and `start-fail` call the
 //! runtime's start over the native stages and hold its [`Runtime`], a
@@ -3451,10 +3456,14 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
             // CORE: a successful `setrlimit` call sets both `RLIMIT_CORE` limits to 1 byte.
             match crate::soak::core_bounded() {
                 Ok(true) => {}
-                Ok(false) => complain(format_args!(
-                    "the core limit: {}",
-                    crate::soak::CORE_AT_ZERO
-                )),
+                // Startup waits at most `SAID` for the core-limit warning, even when the write to stderr blocks.
+                Ok(false) => {
+                    if let Ok(err) = std::io::stderr().as_fd().try_clone_to_owned() {
+                        let line =
+                            format!("{PROGRAM}: the core limit: {}\n", crate::soak::CORE_AT_ZERO);
+                        let _ = within(SAID, move || File::from(err).write_all(line.as_bytes()));
+                    }
+                }
                 Err(error) => return failed(format_args!("the core limit: {error}")),
             }
             // SIGNAL: the start writes through duplicates of its own, taken here, ahead of every lock and stage.

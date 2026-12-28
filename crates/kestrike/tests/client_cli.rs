@@ -1865,10 +1865,7 @@ fn core_limited(command: &mut Command, soft: libc::rlim_t, hard: libc::rlim_t) {
     unsafe { command.pre_exec(limited) };
 }
 
-/// Another instance's mappings trigger a startup failure after the core-limit warning. The client records
-/// `failed=unstarted` in `end` and exits with status 1.
-#[test]
-fn a_start_says_that_a_hard_core_limit_of_zero_stays_and_goes_on() {
+fn keeps_a_hard_core_limit_of_zero() -> bool {
     let mut probe = Command::new("/bin/true");
     core_limited(&mut probe, 0, 0);
     core_limited(&mut probe, 1, 1);
@@ -1877,9 +1874,21 @@ fn a_start_says_that_a_hard_core_limit_of_zero_stays_and_goes_on() {
         Ok(status) => {
             assert!(status.success(), "{status}");
             println!("skipped: a child of this process may raise a hard core limit of zero");
-            return;
+            false
         }
-        Err(refused) => assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}"),
+        Err(refused) => {
+            assert_eq!(refused.raw_os_error(), Some(libc::EPERM), "{refused}");
+            true
+        }
+    }
+}
+
+/// Another instance's mappings trigger a startup failure after the core-limit warning. The client records
+/// `failed=unstarted` in `end` and exits with status 1.
+#[test]
+fn a_start_says_that_a_hard_core_limit_of_zero_stays_and_goes_on() {
+    if !keeps_a_hard_core_limit_of_zero() {
+        return;
     }
     let root = scratch("core-zero");
     let [state, bound] = ["state", "bound"].map(|name| root.join(name));
@@ -2056,6 +2065,22 @@ fn a_check_whose_output_takes_no_byte_holds_no_lock_against_a_start() {
     assert_eq!(check.wait().unwrap().code(), Some(0));
 }
 
+/// `Some(status)` records the exit status observed during polling.
+fn polled(mut child: Child) -> (Option<std::process::ExitStatus>, Output) {
+    let mut ended = None;
+    for _ in 0..15_000 {
+        ended = child.try_wait().unwrap();
+        if ended.is_some() {
+            break;
+        }
+        pause(Duration::from_millis(2));
+    }
+    if ended.is_none() {
+        child.kill().unwrap();
+    }
+    (ended, child.wait_with_output().unwrap())
+}
+
 /// A refused command line ends at 2 though its error stream takes no
 /// byte: the usage is a best effort that the step waits on for a bound of
 /// its own, two seconds. A start with a recovery deadline of zero, whose
@@ -2081,23 +2106,10 @@ fn a_refused_command_line_whose_error_stream_takes_no_byte_still_exits_two() {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(writer);
-        let mut refused = command.spawn().unwrap();
+        let refused = command.spawn().unwrap();
         // The command's own handle of the write end goes here, so the pipe ends with the child.
         drop(command);
-        // Fifteen thousand pauses of two milliseconds: thirty seconds, fifteen times the bound the program gives the line.
-        let mut ended = None;
-        for _ in 0..15_000 {
-            ended = refused.try_wait().unwrap();
-            if ended.is_some() {
-                break;
-            }
-            pause(Duration::from_millis(2));
-        }
-        // A child that still stands at its write is ended here, so the case fails by its assertion and leaves no process.
-        if ended.is_none() {
-            refused.kill().unwrap();
-        }
-        (ended, refused.wait_with_output().unwrap())
+        polled(refused)
     });
     let status = ended.and_then(|ended| ended.code());
     assert_eq!(status, Some(2), "the refused line inside the bound");
@@ -2107,6 +2119,46 @@ fn a_refused_command_line_whose_error_stream_takes_no_byte_still_exits_two() {
     reader.read_to_end(&mut taken).unwrap();
     assert!(taken.iter().all(|byte| *byte == b'.'), "the pipe's fill");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The control inherits the parent's core limit. The second start holds a hard limit of zero that it may not
+/// raise, so it attempts to write the core-limit warning to the full stderr pipe.
+#[test]
+fn a_start_under_a_hard_core_limit_of_zero_whose_error_stream_takes_no_byte_goes_on() {
+    use std::io::Read;
+    if !keeps_a_hard_core_limit_of_zero() {
+        return;
+    }
+    let client = Locked::new("core-unheard");
+    let mappings = client.bound.join("mappings");
+    foreign_mappings(&mappings);
+    for zero in [false, true] {
+        let (mut reader, writer) = full_pipe();
+        let ended = alone(|| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
+            command
+                .env_clear()
+                .args(start("serve", &client.state, &mappings))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(writer);
+            if zero {
+                core_limited(&mut command, 0, 0);
+            }
+            let started = command.spawn().unwrap();
+            // Dropping `command` closes the parent's writer so `reader` can reach EOF after the child exits.
+            drop(command);
+            polled(started).0
+        });
+        let status = ended.and_then(|ended| ended.code());
+        assert_eq!(status, Some(1), "a hard limit of zero: {zero}");
+        let end = fs::read_to_string(client.state.join("end")).unwrap();
+        assert!(end.contains("\nfailed=unstarted\n"), "{zero}: {end}");
+        fs::remove_file(client.state.join("end")).unwrap();
+        let mut taken = Vec::new();
+        reader.read_to_end(&mut taken).unwrap();
+        assert!(taken.iter().all(|byte| *byte == b'.'), "the pipe's fill");
+    }
 }
 
 /// A state directory or a mappings' directory named through a
