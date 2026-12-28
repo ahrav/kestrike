@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 99 |
+| Revision | 100 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked on a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume, and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -434,7 +434,8 @@ later record that closed either. With no such record, or where one of the reads 
       and no later one.
       [RB-unknown-write step 3](RB-unknown-write.md#step-3-decide-what-the-write-did) hands that entry here while
       the shard record still holds that `E`, and keeps it once the record names this host owner at `E + 1`: the
-      bump committed and the request is stale. A request that wraps a later refusal names the tenure at
+      record shows that a bump committed, and the request is stale. A request that wraps a later refusal names the
+      tenure at
       `E = 1`. Step 3 gives a `retention` entry neither exit.
 
     A retained refusal is a marker file `authority-refused-<hex>` in the owner host's own state directory
@@ -647,18 +648,42 @@ later record that closed either. With no such record, or where one of the reads 
     of a shard, in `failover/reconcile.rs`, refuses a record that names one), a flip leaves it unset, and every
     spare enters through the reconciler's write of a spare, which the zone loop calls for the replacement of a
     volume it judged lost.
-    Behind a `bump` with `unknown` over a record at `E = 1`, and behind a restart's `local` with `next` `flip` that
-    names `E = 1`, another incarnation of the same host can have made the bump and can be serving. The retained refusal
-    alone is no ground for either exit there. Read the host's latest report first: where an entry of the shard reads
-    `serving` or carries a tenure at the record's `(g, 2E)`, an owner lives, so take neither exit and leave the volume
-    in service. Where no report of the host sealed behind the refusal can be read, escalate to `{escalation_owner}`.
     So read `spare` in the current shard record. Where it names none, the request stands with the volume
     retained, and the operator escalates to `{escalation_owner}`. Where it names one, as behind such a
-    replacement, the retained refusal is a ground of its own for exit B, beside the evidence that a volume
-    cannot serve. Exit B stays under every other rule of this step and of step 6, and taken on a retained
+    replacement, the retained refusal is a ground for exit B beside the evidence that a volume cannot serve, and
+    only with the proof on the owner that this case asks for below. Exit B stays under every other rule of this step
+    and of step 6, and taken on a retained
     refusal it is a declared loss both persons choose on the retention, which says nothing of the volume's
     health, and their record says so. A marker that an earlier build left stays kept under this build, as behind a Confirm
     that the store refused: the code reads every marker the same way (step 2), and this rule holds for it.
+    The proof on the owner shows that the owner of the tenure in the shard record has stopped, or that the flip
+    shuts it out. Another incarnation of the same host can have made the bump that the record shows and can be
+    serving while the request still matches the record. Read the record's `attempts:` line, and take one of these
+    four as the proof:
+    - The record reads `attempts: 0`. No bump of this generation has committed, and a bump that is still out
+      expects a version that the flip's write replaces, so the flip shuts its start out. The proof ends once a
+      bump commits.
+    - The request is a `write`, a `confirm` or a `named` that step 1 confirmed at the record's own tenure. The
+      refused run held the acknowledged bump of that tenure, so it was the tenure's one owner, and it parked with
+      no device. For a restart's `local` with `next` `flip`, such an entry of this host, this volume and this
+      tenure in `{evidence_store}` is the proof.
+    - An entry of the host at the record's `(g, 2E)` reads `entries.serving` `withdrawn` or `closed`. An
+      authority in either state admits no command again (`failover/serving.rs`).
+    - The owner's instance, the one that the volume record binds to this host's live attach, reads `terminated`,
+      or reads stopped by the two reads of
+      [RB-host-replacement step 4](RB-host-replacement.md#step-4-retire-the-old-host), the one on hibernation
+      among them.
+
+    The read of a process's end on a running host is `TBD - BLOCKS EXECUTION` (no owner process or supervisor ships on
+    this tree). A report of the host with no entry for the shard is no proof: the agent seals a status only for 3 s
+    after it arrived (`STALE_US` in `host/agent.rs`), a later status of the volume, as the refused start's own, takes
+    its place, and a report holds 128 entries at most (`MAX_ENTRIES` in `failover/report.rs`). The marker, the park of
+    a run that refused on a `bump` with `unknown`, and a report that cannot be read are no proof either. At `E > 0`
+    the flip by itself stops no owner that serves: it serves on until its poll reads the flipped record. With none of
+    the four, take neither exit on the retained refusal: retain the volume and escalate to `{escalation_owner}` with
+    the request, the shard record and the reports read. Where an entry reads `serving` at the record's `(g, 2E)`, an
+    owner lives, and the volume stays in service. A volume that this step finds lost by its rule on the loss takes its
+    exit by that rule, which asks for no proof on the owner.
     A `confirm` with store class `regression`, `namespace` or `withdrawn` ends its park by itself, plain or
     wrapped in `retention`: the host's store client withdrew, so the park's first role read is refused there
     and ends the incarnation (`Rerun::Records` in `host/exit.rs`, `wait_with` in `host/serve.rs`), and no
@@ -672,9 +697,10 @@ later record that closed either. With no such record, or where one of the reads 
     whose store client withdrew, which
     [RB-blocker](RB-blocker.md#a-fresh-acquisition-that-refused-with-no-retirement-request) names for a
     `confirm` of store class `log` as well. A `bump` with `unknown` takes it too where the store client withdrew
-    while the start settled the bump: the entry reads store class `unknown` and does not name the withdrawal, and
-    the park ends at its first role read. A park of that entry that lasts past one view period shows that the
-    client did not withdraw.
+    while the start settled the bump: the entry reads store class `unknown` and does not name the withdrawal. The
+    first role read that the park attempts on a withdrawn client ends the park, unless a stop request ends it
+    ahead of that read. The process can stand still between its parked status and that read, so an entry that
+    still stands one view period later does not show that the client is usable.
   - A cause in the host's state directory or in the store that is not retained and left the record at `E = 0`
     (`local`, a `persist` shown to be a failed write, and a `bump` whose store class is none of `unknown`,
     `log` and `regression`) does not show that the volume cannot serve and is no ground for exit B. Its
@@ -734,7 +760,7 @@ later record that closed either. With no such record, or where one of the reads 
     either form (step 2). Where it wraps `bump`, its bump can still commit after the refusal, and exit A's
     restart ends the request. While the record holds `E = 0` the next start runs the fresh path again beside
     that open bump, and where the marker landed behind its failed write (step 2) that start refuses `persist`
-    with `next` `flip`, a retained refusal, which the first case of this list rules. Once the bump commits the
+    with `next` `flip`, a retained refusal, which the first case of this list rules. Once a bump commits the
     next start is a restart, and it comes with no operator act: the parked process reads the restart role at
     its next role read and ends as a rerun (`wait` in `host/serve.rs`). Where it wraps `write`, `confirm` or
     `named`, the record holds `E = 1` and the next start is a restart as well, once a role read decodes the
@@ -762,7 +788,7 @@ later record that closed either. With no such record, or where one of the reads 
     process stays parked, and a restart follows only a new start of that process. One such park ends by itself,
     as the first case of this list states for a `confirm` whose store client withdrew. A `retention` request
     that
-    wraps `bump` does not stand once its bump has committed: the restart that follows decides. Where that
+    wraps `bump` does not stand once a bump has committed: the restart that follows decides. Where that
     restart refuses `Local::Absent`, it asks for nothing and parks, and its park supplies no owner entry
     ([RB-blocker](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal)): no request is left to serve or
     to escalate; record the `retention` entry and take the host-local refusal through that section, by the
@@ -1012,9 +1038,12 @@ later record that closed either. With no such record, or where one of the reads 
   so it flips and retires a volume that lists `in-use` or `available` again all the same, and it flips over a
   second volume that turned impaired behind step 3's read, where step 3 takes neither exit yet. An exit B on
   another ground, as on a retained refusal or a foreign format, says nothing of the volume's health and repeats no
-  list. If the receipt's read no longer admits exit B by that rule, the list is incomplete, it no longer reads the
-  volume lost, it reads another impaired or lost volume beside a loss step 3 took alone, or the diagnosis changed,
-  do not run the Action: return to step 3.
+  list. For an exit B that step 3 chose on a retained refusal, take step 3's proof on the owner again now, right
+  before this attempt and before every retry of it, over this read of the shard record. Where the record reads another
+  attempt than the one step 3's proof stood on, or none of the four proofs stands, do not run the Action: retain the
+  active volume and return to step 3, which escalates a request with no proof. If the receipt's read no longer admits
+  exit B by that rule, the list is incomplete, it no longer reads the volume lost, it reads another impaired or lost
+  volume beside a loss step 3 took alone, or the diagnosis changed, do not run the Action: return to step 3.
 - **Action:** `TBD - BLOCKS EXECUTION`. The declared loss runs `Reconciler::flip_for` under an `OperatorRelease`,
   then `Reconciler::retire` of the displaced volume (`failover/reconcile.rs`); `OperatorRelease` has a test-only
   constructor and no production command reaches either step. The flip names the request's shard on the record of
@@ -1023,7 +1052,11 @@ later record that closed either. With no such record, or where one of the reads 
   `ForeignVolume` before any write. `flip_for` takes no expected spare: it reads its
   target from the shard record at call time. The release command must carry the approved spare (volume and host)
   and refuse, before any write, a shard read that names another spare, on the first round and on every retry; a
-  mismatch needs a new LISTED-SPARE observation and a new approval. Behind a receipt at `Created` with the
+  mismatch needs a new LISTED-SPARE observation and a new approval. For an exit B on a retained refusal it must also
+  carry the attempt `E` that the Target proof read and refuse, before any write, a shard read at another attempt, on
+  the first round and on every retry: `flip_for` admits a recovering request at `E + 1` too (`Retirement::admit`),
+  so without that check a round flips over the tenure of an owner whose bump committed behind the proof. Behind a
+  receipt at `Created` with the
   spare, the release command must also list the spare ahead of each round, apply the rule of `listed_layout` to
   the spare's row of that listing, and refuse, before any write of the round, a listing that fails, holds no row
   of the spare or refuses the receipt's layout. `flip_for` repeats a round whose shard write lost its version condition inside one
@@ -1073,7 +1106,9 @@ later record that closed either. With no such record, or where one of the reads 
 - **Retry or reconcile:** before every repeat, reread both records, list the spare's attachments again
   (LISTED-SPARE) and have `{approver}` check the listing: `flip_for` reads no listing, and the spare can detach or
   gain an attachment while the shard record still names it. The Target proof's reads of the receipt and, for a
-  loss, of the zone's list are taken again with them. Its read of the spare's `Size` and `Tags` behind a receipt
+  loss, of the zone's list are taken again with them, and so is its proof on the owner for an exit B on a retained
+  refusal: with no proof the repeat is not sent, the volume stays retained and the request is escalated. Its read of
+  the spare's `Size` and `Tags` behind a receipt
   at `Created` with the spare is taken again as well. After a store error the flip may still commit, so a
   reread that shows the old active volume shows no commit yet, not a refusal.
 - **Rollback or roll-forward:** none; a flipped record names the spare active for good.
