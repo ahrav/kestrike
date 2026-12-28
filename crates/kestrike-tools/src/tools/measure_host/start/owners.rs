@@ -24,35 +24,36 @@ pub(super) const OWN: [&str; 5] = [
     "KESTRIKE_CELL_HUGEPAGES",
 ];
 
-pub(super) struct Owner {
-    pub(super) device: String,
-    pub(super) serial: String,
-    pub(super) cpus: Vec<u32>,
+#[derive(Clone)]
+pub(in super::super) struct Owner {
+    pub(in super::super) device: String,
+    pub(in super::super) serial: String,
+    pub(in super::super) cpus: Vec<u32>,
 }
 
-pub(super) struct Asked {
-    pub(super) program: OsString,
-    pub(super) args: Vec<OsString>,
-    pub(super) environ: Environ,
-    pub(super) owners: Vec<Owner>,
-    pub(super) dir: PathBuf,
-    pub(super) pages: u64,
-    pub(super) words: &'static [&'static str],
-    pub(super) load_at_us: u64,
-    pub(super) limit_us: u64,
+pub(in super::super) struct Asked {
+    pub(in super::super) program: OsString,
+    pub(in super::super) args: Vec<OsString>,
+    pub(in super::super) environ: Environ,
+    pub(in super::super) owners: Vec<Owner>,
+    pub(in super::super) dir: PathBuf,
+    pub(in super::super) pages: u64,
+    pub(in super::super) words: &'static [&'static str],
+    pub(in super::super) load_at_us: u64,
+    pub(in super::super) limit_us: u64,
 }
 
-pub(super) struct Ended {
-    pub(super) state: PathBuf,
-    pub(super) pid: Option<u32>,
-    pub(super) exit: Option<i32>,
-    pub(super) signal: Option<i32>,
+pub(in super::super) struct Ended {
+    pub(in super::super) state: PathBuf,
+    pub(in super::super) pid: Option<u32>,
+    pub(in super::super) exit: Option<i32>,
+    pub(in super::super) signal: Option<i32>,
 }
 
-pub(super) struct Ran {
-    pub(super) owners: Vec<Ended>,
-    pub(super) released_us: Vec<(&'static str, u64)>,
-    pub(super) refusal: Option<String>,
+pub(in super::super) struct Ran {
+    pub(in super::super) owners: Vec<Ended>,
+    pub(in super::super) released_us: Vec<(&'static str, u64)>,
+    pub(in super::super) refusal: Option<String>,
 }
 
 struct Started {

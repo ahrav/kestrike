@@ -39,7 +39,7 @@ fn unread(why: String) -> Refusal {
     refusal("unread", why)
 }
 
-fn object_mean(workload: &Workload) -> f64 {
+pub(in super::super) fn object_mean(workload: &Workload) -> f64 {
     let classes = workload.object_bytes().iter().zip(workload.weights());
     let (bytes, weight) = classes.fold((0.0, 0.0), |(bytes, weight), (each, share)| {
         let share = *share as f64;
@@ -101,6 +101,23 @@ fn idle(doc: &Doc, list: &str, member: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<(String, f64), Refusal> {
+    let load = settings::pattern(metric);
+    let count = sweep.count("climbs").map_err(unread)?;
+    let own = (0..count).map(|at| format!("climbs.{at}")).find(|climb| {
+        sweep.text(&format!("{climb}.load")) == Ok(load)
+            && sweep.text(&format!("{climb}.size")) == Ok("workload")
+    });
+    let refused = |why: String| refusal("ceiling", format!("{}: {why}", sweep.name));
+    let climb = own.ok_or_else(|| refused(format!("no {load} climb of the workload")))?;
+    let bound = sweep.text(&format!("{climb}.bound")).map_err(unread)?;
+    if bound != "drive" {
+        return Err(refused(format!("its {load} climb reads {bound}")));
+    }
+    let held = sweep.figure(&format!("{climb}.ceiling.payload_bytes_per_s"));
+    Ok((climb, held.map_err(unread)?))
+}
+
 impl Series {
     pub(super) fn phase(&self) -> &'static str {
         match (self.metric, self.load) {
@@ -110,28 +127,11 @@ impl Series {
         }
     }
 
-    fn climb(&self, sweep: &Doc) -> Result<(String, f64), Refusal> {
-        let load = settings::pattern(self.metric);
-        let count = sweep.count("climbs").map_err(unread)?;
-        let own = (0..count).map(|at| format!("climbs.{at}")).find(|climb| {
-            sweep.text(&format!("{climb}.load")) == Ok(load)
-                && sweep.text(&format!("{climb}.size")) == Ok("workload")
-        });
-        let refused = |why: String| refusal("ceiling", format!("{}: {why}", sweep.name));
-        let climb = own.ok_or_else(|| refused(format!("no {load} climb of the workload")))?;
-        let bound = sweep.text(&format!("{climb}.bound")).map_err(unread)?;
-        if bound != "drive" {
-            return Err(refused(format!("its {load} climb reads {bound}")));
-        }
-        let held = sweep.figure(&format!("{climb}.ceiling.payload_bytes_per_s"));
-        Ok((climb, held.map_err(unread)?))
-    }
-
     fn ceiling(&self) -> Result<Ceiling, Refusal> {
         let refused = |why: &str| refusal("ceiling", why.to_owned());
         let mut climbs = Vec::new();
         for sweep in &self.sweeps {
-            let (climb, payload) = self.climb(sweep)?;
+            let (climb, payload) = climb(self.metric, sweep)?;
             let held = sweep
                 .number(&format!("{climb}.held_rung"))
                 .map_err(unread)?;

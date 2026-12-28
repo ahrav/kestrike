@@ -143,7 +143,7 @@ fn split(record: &Doc, series: &Series) -> Result<String, String> {
     })
 }
 
-pub(super) fn pattern(metric: Metric) -> &'static str {
+pub(in super::super) fn pattern(metric: Metric) -> &'static str {
     match metric {
         Metric::Hit => "random-read",
         Metric::Fill => "sequential-write",

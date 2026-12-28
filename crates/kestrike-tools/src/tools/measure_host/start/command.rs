@@ -47,7 +47,7 @@ a usage fault, too few pages, a variable or a clock that is not read, or an entr
 is not written.
 ";
 
-fn owner(word: Option<&OsString>) -> Option<Owner> {
+pub(in super::super) fn owner(word: Option<&OsString>) -> Option<Owner> {
     let (device, rest) = word?.to_str()?.split_once('=')?;
     let (serial, cpus) = rest.rsplit_once('@')?;
     let cpus = processors(cpus)?;
@@ -59,7 +59,7 @@ fn owner(word: Option<&OsString>) -> Option<Owner> {
     })
 }
 
-fn doubled(owners: &[Owner]) -> Option<String> {
+pub(in super::super) fn doubled(owners: &[Owner]) -> Option<String> {
     owners.iter().enumerate().find_map(|(at, one)| {
         let before = &owners[..at];
         let other = before.iter().find(|other| {
@@ -151,6 +151,11 @@ fn share(free: &str, owners: usize) -> Result<u64, String> {
     }
 }
 
+pub(in super::super) fn free_share(owners: usize) -> Result<u64, String> {
+    let free = fs::read_to_string(Path::new(NODE)).map_err(|error| format!("{NODE}: {error}"))?;
+    share(&free, owners)
+}
+
 fn record(asked: &Asked, ran: &Ran) -> String {
     let owners = asked.owners.iter().zip(&ran.owners).map(|(owner, ended)| {
         members([
@@ -180,6 +185,13 @@ fn record(asked: &Asked, ran: &Ran) -> String {
     format!("{record}\n")
 }
 
+pub(in super::super) fn kept(asked: &Asked) -> Result<Ran, String> {
+    let now_us = || System.monotonic_ns().map(|now| now / 1_000);
+    let ran = asked.ran(&now_us);
+    let ran = ran.map_err(|error| format!("{:?}: {error}", asked.dir))?;
+    published(&asked.dir.join(RECORD), &record(asked, &ran)).map(|()| ran)
+}
+
 fn prepared(args: &[OsString]) -> Result<Asked, String> {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     if !input::supported(os, arch) {
@@ -190,8 +202,7 @@ fn prepared(args: &[OsString]) -> Result<Asked, String> {
     if asked.dir.symlink_metadata().is_ok() {
         return Err(format!("{:?}: an entry stands at --dir", asked.dir));
     }
-    let free = fs::read_to_string(Path::new(NODE)).map_err(|error| format!("{NODE}: {error}"))?;
-    asked.pages = share(&free, asked.owners.len())?;
+    asked.pages = free_share(asked.owners.len())?;
     process::install_handlers()
         .map_err(|error| format!("the signal handlers are not installed: {error}"))?;
     process::refuse_ignored_sigchld()?;
@@ -209,24 +220,21 @@ pub(in super::super) fn run(args: &[OsString]) -> u8 {
             return 2;
         }
     };
-    let now_us = || System.monotonic_ns().map(|now| now / 1_000);
-    let ran = match asked.ran(&now_us) {
+    let ran = match kept(&asked) {
         Ok(ran) => ran,
-        Err(error) => {
-            said(&format!("{:?}: {error}", asked.dir));
-            return 2;
+        Err(why) => {
+            said(&why);
+            return if asked.dir.join(RECORD).exists() {
+                3
+            } else {
+                2
+            };
         }
     };
     if let Some(why) = &ran.refusal {
         said(why);
     }
-    match published(&asked.dir.join(RECORD), &record(&asked, &ran)) {
-        Ok(()) => u8::from(ran.refusal.is_some()),
-        Err(why) => {
-            said(&why);
-            3
-        }
-    }
+    u8::from(ran.refusal.is_some())
 }
 
 #[cfg(test)]

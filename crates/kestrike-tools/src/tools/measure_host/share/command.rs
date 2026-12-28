@@ -8,7 +8,7 @@ use super::super::record::or_null;
 use super::super::unit::{Refusal, listed, refusal};
 use super::pairs::Judged;
 use super::rows::{self, members};
-use super::series::{Load, Metric, Series};
+use super::series::{Series, words};
 use super::settings::BURST;
 use crate::measure::input;
 use crate::measure::tape::quoted;
@@ -75,17 +75,7 @@ impl Series {
     }
 
     pub(super) fn words(&self) -> (&'static str, &'static str) {
-        let metric = match self.metric {
-            Metric::Hit => "hit",
-            Metric::Fill => "fill",
-            Metric::Mixed => "mixed",
-        };
-        let load = match self.load {
-            Load::Saturation => "saturation",
-            Load::Half => "half",
-            Load::Ninety => "ninety",
-        };
-        (metric, load)
+        words(self.metric, self.load)
     }
 }
 

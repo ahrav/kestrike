@@ -10,22 +10,40 @@ const FORM: u64 = 1;
 const BURST_LEAST_S: u64 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Metric {
+pub(in super::super) enum Metric {
     Hit,
     Fill,
     Mixed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Load {
+pub(in super::super) enum Load {
     Saturation,
     Half,
     Ninety,
 }
 
-pub(super) struct Doc {
-    pub(super) name: String,
-    pub(super) value: Value,
+pub(in super::super) const METRICS: [(&str, Metric); 3] = [
+    ("hit", Metric::Hit),
+    ("fill", Metric::Fill),
+    ("mixed", Metric::Mixed),
+];
+pub(in super::super) const LOADS: [(&str, Load); 3] = [
+    ("saturation", Load::Saturation),
+    ("half", Load::Half),
+    ("ninety", Load::Ninety),
+];
+
+pub(in super::super) fn words(metric: Metric, load: Load) -> (&'static str, &'static str) {
+    let metric = METRICS.iter().find(|(_, own)| *own == metric);
+    let load = LOADS.iter().find(|(_, own)| *own == load);
+    let named = metric.zip(load);
+    named.map_or(("", ""), |(metric, load)| (metric.0, load.0))
+}
+
+pub(in super::super) struct Doc {
+    pub(in super::super) name: String,
+    pub(in super::super) value: Value,
 }
 
 impl Doc {
@@ -50,21 +68,21 @@ impl Doc {
         format!("{} holds no {form} at {path}", self.name)
     }
 
-    pub(super) fn text(&self, path: &str) -> Result<&str, String> {
+    pub(in super::super) fn text(&self, path: &str) -> Result<&str, String> {
         match self.at(path)? {
             Value::Text(text) => Ok(text),
             _ => Err(self.other(path, "text")),
         }
     }
 
-    pub(super) fn number(&self, path: &str) -> Result<u64, String> {
+    pub(in super::super) fn number(&self, path: &str) -> Result<u64, String> {
         match self.at(path)? {
             Value::Integer(number) => Ok(*number),
             _ => Err(self.other(path, "whole number")),
         }
     }
 
-    pub(super) fn figure(&self, path: &str) -> Result<f64, String> {
+    pub(in super::super) fn figure(&self, path: &str) -> Result<f64, String> {
         match self.number(path)? {
             0 => Err(format!("{} reads 0 at {path}", self.name)),
             number => Ok(number as f64),
@@ -267,18 +285,13 @@ impl Series {
                 "its burst_s reads {burst_s}, under {BURST_LEAST_S}"
             ));
         }
-        let metric = match doc.text("metric")? {
-            "hit" => Metric::Hit,
-            "fill" => Metric::Fill,
-            "mixed" => Metric::Mixed,
-            other => return Err(format!("{other:?} is no metric")),
-        };
-        let load = match doc.text("load")? {
-            "saturation" => Load::Saturation,
-            "half" => Load::Half,
-            "ninety" => Load::Ninety,
-            other => return Err(format!("{other:?} is no load")),
-        };
+        let (metric, load) = (doc.text("metric")?, doc.text("load")?);
+        let metric = METRICS.iter().find(|(name, _)| *name == metric);
+        let load = LOADS.iter().find(|(name, _)| *name == load);
+        let metric = metric.ok_or("its metric is none of hit, fill and mixed")?.1;
+        let load = load
+            .ok_or("its load is none of saturation, half and ninety")?
+            .1;
         let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = parent.unwrap_or(Path::new("."));
         let reader = Reader { dir, doc };

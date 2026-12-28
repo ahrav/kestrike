@@ -1,4 +1,4 @@
-pub(super) const WORDS: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
+pub(in super::super) const WORDS: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
 pub(super) enum Heard {
     Word(String),
