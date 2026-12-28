@@ -354,7 +354,19 @@ pub(crate) fn never_maintained() -> bool {
 }
 
 /// Each case that holds [`caller_never_maintains`], by its file under `src/` and its name.
-const HOLDERS: [(&str, &str); 15] = [
+const HOLDERS: [(&str, &str); 18] = [
+    (
+        "host/duties_capture_tests.rs",
+        "a_counted_lent_fill_stopped_with_its_header_held_or_landed_leaves_the_old_key_no_byte_of_the_new_object",
+    ),
+    (
+        "host/duties_capture_tests.rs",
+        "a_lent_fill_on_a_tenure_whose_first_publish_is_acknowledged_sends_payload_commands_while_its_pieces_are_owed",
+    ),
+    (
+        "host/duties_capture_tests.rs",
+        "a_lent_fill_over_a_lost_tail_entry_s_units_sends_no_command_ahead_of_its_count_and_the_old_object_reads_whole",
+    ),
     (
         "host/duties_capture_tests.rs",
         "a_present_pair_in_an_unflushed_tail_opens_under_a_refused_clock_and_stays_lost",
@@ -435,7 +447,7 @@ fn holders_in(text: &str) -> Vec<&str> {
 }
 
 #[test]
-fn the_guard_of_an_unmaintained_owner_has_its_fifteen_holders_and_no_other() {
+fn the_guard_of_an_unmaintained_owner_has_its_eighteen_holders_and_no_other() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = Vec::new();
     crate::oracle::guard_tests::sources(&root, &root, &mut sources);

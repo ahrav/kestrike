@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
@@ -32,7 +32,7 @@ use crate::storage::WorkBudget;
 use crate::storage::checkpoint::{
     Checkpoint, PossiblyNamed, StagedCheckpoint, UNIT_LEN, WriteRefused,
 };
-use crate::storage::device::sim::Media;
+use crate::storage::device::sim::{Media, SimControl};
 use crate::storage::gate_fixture::Control;
 use crate::storage::owner_fixture::reserve_at;
 use crate::storage::owner_fixture::{
@@ -48,11 +48,12 @@ use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store::{Item, Outcome, Refusal, Store, Unavailable, Write};
 use crate::storage::store_tests::{SPARE, shard};
 use crate::storage::test_platform::TestPlatform;
+use crate::storage::volume_fixture::{ample_io, matching, writes};
 use crate::storage::warm_sim::layout;
 use crate::storage::warm_sim::object_key;
 use crate::storage::warm_sim::{
-    KEPT_PAIRS_ALONE, REFUSE_ABSENT, REPLAY_PLANT, RETAIN_ABSENT, ReplayPlant, sequence_storage,
-    storage, wide_storage,
+    CAPS, KEPT_PAIRS_ALONE, REFUSE_ABSENT, REPLAY_PLANT, RETAIN_ABSENT, ReplayPlant,
+    sequence_storage, storage, wide_storage,
 };
 use crate::storage::warm_sim::{
     SuffixRecord, block_records_at, checkpoint_entries, expiry_of, range_records,
@@ -62,10 +63,10 @@ use crate::storage::warm_sim::{
     suffix_block, tenure_replacing,
 };
 use crate::storage::{
-    AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Decision, EXTENT_PAYLOAD,
+    AllocationId, CacheVersion, CaptureConfig, CapturePolicy, Crc32c, Decision, EXTENT_PAYLOAD,
     EngineBudget, ExtentLocator, FillPublishError, FillReserveError, IO_UNIT, LayoutError,
-    LoadCause, LoadRefusal, LookupError, MetadataOutcome, Readiness, ServiceReport, SlotIndex,
-    SlotState, Storage,
+    LoadCause, LoadRefusal, LookupError, MetadataOutcome, PoolKind, Readiness, ReceiveError,
+    ServiceReport, SlotIndex, SlotState, Storage, WritableFill,
 };
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
@@ -1051,6 +1052,8 @@ enum Step {
     Fill(u8),
     Refill(u8),
     Expiring(u8),
+    Wide(u8),
+    WideExpiring(u8),
     Invalidate(u8),
     Cut,
     Seal,
@@ -1102,14 +1105,24 @@ fn run_steps(stage: &mut Stage<'_>, steps: &[Step]) -> Ran {
             };
             let step = steps.get(at.get()).filter(|_| duties.open == Open::Opened);
             let done = match step.copied() {
-                Some(Step::Fill(n) | Step::Refill(n) | Step::Expiring(n)) => {
+                Some(
+                    Step::Fill(n)
+                    | Step::Refill(n)
+                    | Step::Expiring(n)
+                    | Step::Wide(n)
+                    | Step::WideExpiring(n),
+                ) => {
                     let (body, until) = match step {
                         Some(Step::Refill(_)) => (0x99, u64::MAX),
-                        Some(Step::Expiring(_)) => (n, LIVE_NS),
+                        Some(Step::Expiring(_) | Step::WideExpiring(_)) => (n, LIVE_NS),
                         _ => (n, u64::MAX),
                     };
                     id = filling.as_ref().map(|(fill, _)| fill.id()).or(id);
-                    let payload = (n, &content(n, body)[..]);
+                    let bytes = match step {
+                        Some(Step::Wide(_) | Step::WideExpiring(_)) => wide(n),
+                        _ => content(n, body),
+                    };
+                    let payload = (n, &bytes[..]);
                     let outcome = fill_bytes_until(owner, storage, &mut filling, payload, until);
                     if let Some(outcome) = outcome {
                         assert_eq!(outcome, Ok(()), "the FILL of object {n}");
@@ -1447,6 +1460,10 @@ fn a_present_insert_behind_a_hole_refuses_the_load_as_damage_ahead_of_the_clock(
 const LATER_SAMPLE: u64 = 2_000_001;
 
 fn present_tail() -> (Opened, Suffix, u64) {
+    present_tail_of(Step::Fill(10))
+}
+
+fn present_tail_of(tenth: Step) -> (Opened, Suffix, u64) {
     let steps = [
         Step::Periodic,
         Step::Reads(UNTRUSTED),
@@ -1455,7 +1472,7 @@ fn present_tail() -> (Opened, Suffix, u64) {
         Step::Seal,
         Step::Sample(LATER_SAMPLE),
         Step::Reads(TRUSTED),
-        Step::Fill(10),
+        tenth,
     ];
     let second = opened(&absent_cut(), TRUSTED, &steps);
     let pairs = saved(&second.left, second.ran.durable);
@@ -1632,6 +1649,628 @@ fn a_tail_entry_a_later_load_installs_over_units_a_payload_write_took_answers_a_
         assert_eq!(trusted.ran.served, [missing(9), ten, missing(11)], "{name}");
         let refused = restart(&left, UNTRUSTED, &steps).map(|opened| opened.counts);
         assert_eq!(refused, Err(clocked()), "{name}: object 10's present pair");
+    }
+}
+
+const WIDE: usize = 2 * crate::storage::volume_fixture::BUFFER as usize + 6000;
+
+const NEW: u8 = 60;
+
+struct WideCaps;
+
+impl WideCaps {
+    fn hold() -> Self {
+        CAPS.with(|caps| caps.set(Some((16, WIDE))));
+        Self
+    }
+}
+
+impl Drop for WideCaps {
+    fn drop(&mut self) {
+        CAPS.with(|caps| caps.set(None));
+    }
+}
+
+fn wide(n: u8) -> Vec<u8> {
+    let body = (0..WIDE as u32 - 4).map(|at| n ^ (at.wrapping_mul(0x9E37_79B1) >> 24) as u8);
+    object_key(n)[..4].iter().copied().chain(body).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lends {
+    Confirming,
+    Opened,
+    Published,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    Refuted,
+    HeaderHeld,
+    Landed,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Lent {
+    installed: u64,
+    reserved: Option<FillReserveError>,
+    units: (u64, u32),
+    ahead: bool,
+    log_open: bool,
+    published: u64,
+    answers: Vec<Option<ReceiveError>>,
+    sent: Vec<usize>,
+    offers: Vec<Result<usize, ReceiveError>>,
+    owed: (usize, bool),
+    refused: Option<ReceiveError>,
+    ended: Option<Result<(), FillPublishError>>,
+    last: (usize, bool),
+}
+
+struct LentOver {
+    left: Left,
+    seen: Lent,
+    payload: Vec<u8>,
+    cut: Vec<std::ops::Range<usize>>,
+}
+
+fn extent_bytes(units: (u64, u32)) -> std::ops::Range<usize> {
+    let start = (layout().units + units.0) as usize * IO_UNIT;
+    start..start + units.1 as usize * IO_UNIT
+}
+
+fn extent_writes(control: &SimControl, units: (u64, u32)) -> usize {
+    let bytes = extent_bytes(units);
+    let inside = |attempt: &&crate::storage::device::sim::Attempt| {
+        let start = attempt.start as usize;
+        start < bytes.end && bytes.start < start + attempt.bytes.len()
+    };
+    control.attempts().iter().filter(inside).count()
+}
+
+fn served_as(
+    served: &(u8, Fetched, Vec<u8>),
+    cut: &[std::ops::Range<usize>],
+    (old, lent): (&[u8], &[u8]),
+) -> (Fetched, usize, Vec<&'static str>) {
+    let (_, outcome, bytes) = served;
+    let chunk = |range: &std::ops::Range<usize>| match bytes.get(range.clone()) {
+        None => "short",
+        Some(chunk) if chunk == &old[range.clone()] => "old",
+        Some(chunk) if chunk == &lent[range.clone()] => "lent",
+        Some(_) => "other",
+    };
+    (*outcome, bytes.len(), cut.iter().map(chunk).collect())
+}
+
+fn lend_piece<'w>(
+    owner: &mut TestOwner<'w>,
+    fill: &mut WritableFill<'w, 'w, TestPlatform>,
+    arena: &'w crate::storage::BufferArena<TestPlatform>,
+    body: &[u8],
+) -> (crate::storage::device::Buffer<'w>, Option<ReceiveError>) {
+    let mut packet = arena
+        .acquire(PoolKind::ReadResponse)
+        .expect("a read buffer for the piece");
+    packet.bytes_mut()[IO_UNIT..IO_UNIT + body.len()].copy_from_slice(body);
+    let range = packet.source(IO_UNIT..IO_UNIT + body.len());
+    let piece = range.expect("the piece lies in its buffer").hold();
+    let piece = piece.expect("a device reference to the piece");
+    let checksum = Crc32c::detect().checksum(body);
+    let refusal = owner.lend_fill(fill, piece, checksum, &mut ample_io());
+    (packet, refusal.err().map(|(_, refusal)| refusal))
+}
+
+fn lent_over(
+    left: &Left,
+    (units, old): ((u64, u32), &[u8]),
+    (lends, ends, forged): (Lends, Ends, bool),
+    reading: Reading,
+) -> LentOver {
+    let ((store, media), registry) = left;
+    let volume = (store.clone(), media.clone());
+    let _captures = (ends == Ends::HeaderHeld).then(|| {
+        crate::host::serve::loop_tests::CAPTURES.set(true);
+        Planted
+    });
+    staged_reading_on(volume, registry.clone(), reading, |staged| {
+        let mut stage = staged.unwrap_or_else(|short| panic!("the restart held: {short:?}"));
+        let mut duties = capture_duties_under(&stage, policy_every(20_000_000));
+        if lends == Lends::Confirming {
+            duties.lane.inline_mut().hold();
+        }
+        let (storage, arena) = (stage.storage, stage.arena);
+        let control = stage.rounds.control.clone();
+        let (store, media) = (stage.store.clone(), stage.media.clone());
+        control.record_attempts();
+        let crc = Crc32c::detect();
+        let segment = crate::storage::volume_fixture::BUFFER as usize;
+        let bytes = extent_bytes(units);
+        let stored = || media.borrow()[bytes.clone()].to_vec();
+        let sealed = || {
+            let _ = storage.with_suffix(|log| log.flush_due(u64::MAX));
+            storage.with_suffix(|log| log.idle()).unwrap_or(false)
+        };
+        let mut seen = Lent {
+            installed: load_counts(&stage).0,
+            ..Lent::default()
+        };
+        let (mut holders, mut packets) = (Vec::new(), Vec::new());
+        let mut filling: Option<WritableFill<'_, '_, TestPlatform>> = None;
+        let mut owes_publish = lends == Lends::Published;
+        let (mut payload, mut cut, mut image) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut lent, mut counted, mut turns, mut header) = (0, 0, 0u32, 0);
+        let (mut held, mut crash, mut ended) = (None, None, None::<u32>);
+        let done = Cell::new(false);
+        let (ending, _) = stage.serve_until(
+            |_, _, stop| {
+                if done.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                let idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
+                if owes_publish && duties.open == Open::Opened {
+                    duties.capture.as_mut().unwrap().publish_due = true;
+                    owes_publish = false;
+                }
+                let reached = match lends {
+                    Lends::Confirming => duties.open == Open::Confirming,
+                    Lends::Opened => duties.open == Open::Opened,
+                    Lends::Published => {
+                        duties.open == Open::Opened && idle && published(&duties) >= 1
+                    }
+                };
+                if lends == Lends::Confirming && !reached {
+                    duties.lane.inline_mut().release();
+                }
+                if !(reached || turns > 0) || done.get() {
+                    return exit;
+                }
+                turns += 1;
+                assert!(turns < 4_000, "the lent fill ends within its turns");
+                if turns == 1 {
+                    if lends == Lends::Opened {
+                        duties.lane.inline_mut().hold();
+                    }
+                    image = stored();
+                    seen.ahead = owner.lends_ahead();
+                    (seen.log_open, seen.published) = (log_open(storage), published(&duties));
+                    let mut key = NEW + 1;
+                    let below = || (0..units.0).any(|unit| units_free(storage, (unit, 1)));
+                    while seen.reserved.is_none() && below() {
+                        assert!(
+                            key < NEW + 4,
+                            "three holds take the free units below the old object's"
+                        );
+                        match reserve_at(storage, &object_key(key), CacheVersion(0), 4, 40) {
+                            Ok(hold) => holders.push(hold),
+                            Err(refusal) => seen.reserved = Some(refusal),
+                        }
+                        key += 1;
+                    }
+                    let body = WIDE - 4;
+                    let fill = match seen.reserved {
+                        None => reserve_at(storage, &object_key(NEW), CacheVersion(0), 4, body),
+                        Some(refusal) => Err(refusal),
+                    };
+                    let mut fill = match fill {
+                        Ok(fill) => fill,
+                        Err(refusal) => {
+                            seen.reserved = Some(refusal);
+                            ended = Some(turns);
+                            return exit;
+                        }
+                    };
+                    seen.units = held_units(storage, fill.id());
+                    assert_eq!(
+                        seen.units, units,
+                        "the lent FILL took the old object's units"
+                    );
+                    let layout = fill.layout();
+                    let record = layout.record();
+                    header = record.header_bytes();
+                    cut = (0..record.chunk_count())
+                        .map(|index| record.chunk(index).expect("a chunk of the record"))
+                        .map(|chunk| chunk.start as usize..chunk.end as usize)
+                        .collect();
+                    let forge = |range: &std::ops::Range<usize>| matching(&old[range.clone()], 8);
+                    payload = match forged {
+                        true => cut.iter().flat_map(forge).collect(),
+                        false => wide(NEW),
+                    };
+                    assert!(
+                        image[header..header + WIDE] == *old,
+                        "premise: the units hold the old object's record"
+                    );
+                    let before = writes(&control);
+                    for range in &cut {
+                        let body = &payload[range.clone()];
+                        let (packet, refusal) = lend_piece(owner, &mut fill, arena, body);
+                        seen.answers.push(refusal);
+                        seen.sent.push(writes(&control) - before);
+                        if refusal.is_some() {
+                            break;
+                        }
+                        packets.push(packet);
+                        lent += 1;
+                    }
+                    filling = Some(fill);
+                    return exit;
+                }
+                let Some(fill) = filling.as_mut() else {
+                    let rested = ended.is_some_and(|at| turns >= at + 3);
+                    if rested && (lends == Lends::Confirming || sealed()) {
+                        seen.last = (extent_writes(&control, units), stored() == image);
+                        packets.clear();
+                        done.set(true);
+                    }
+                    return exit;
+                };
+                let retried = |answer: Result<usize, ReceiveError>| {
+                    let waits = matches!(
+                        answer,
+                        Err(ReceiveError::Owed
+                            | ReceiveError::TableFull
+                            | ReceiveError::PoolExhausted)
+                    );
+                    assert!(
+                        answer == Ok(0) || waits,
+                        "an offer with no byte sends a staged command or waits: {answer:?}"
+                    );
+                };
+                if turns <= 4 {
+                    seen.offers
+                        .push(owner.receive_fill(fill, &[], &mut ample_io()));
+                    if turns == 4 {
+                        seen.owed = (extent_writes(&control, units), stored() == image);
+                    }
+                    if turns == 4 && ends == Ends::Refuted {
+                        fill.refuted();
+                        seen.refused = owner.receive_fill(fill, &[], &mut ample_io()).err();
+                        filling.take().expect("the refuted fill").abort();
+                        ended = Some(turns);
+                    }
+                    return exit;
+                }
+                while counted < lent {
+                    let range = &cut[counted];
+                    let checksum = crc.checksum(&payload[range.clone()]);
+                    assert!(
+                        fill.verified(range.start as u64, checksum),
+                        "the fill counts the piece it took"
+                    );
+                    counted += 1;
+                }
+                while lent < cut.len() {
+                    let body = &payload[cut[lent].clone()];
+                    let (packet, refusal) = lend_piece(owner, fill, arena, body);
+                    if let Some(refusal) = refusal {
+                        retried(Err(refusal));
+                        break;
+                    }
+                    packets.push(packet);
+                    lent += 1;
+                }
+                retried(owner.receive_fill(fill, &[], &mut ample_io()));
+                if ends == Ends::HeaderHeld && held.is_none() {
+                    use crate::storage::Operation;
+                    use crate::storage::device::sim::Captured;
+                    let start = bytes.start as u64;
+                    let events = control.capture().events;
+                    let token = events.iter().find_map(|event| match *event {
+                        Captured::Submitted {
+                            token,
+                            operation: Operation::Write,
+                            device,
+                            ..
+                        } if device.start() == start => Some(token),
+                        _ => None,
+                    });
+                    if let Some(token) = token {
+                        control.hold(token);
+                        held = Some(token);
+                    }
+                }
+                if let (Some(token), None) = (held, crash.as_ref()) {
+                    let landed = stored();
+                    if landed[segment..header + WIDE] == payload[segment - header..] {
+                        assert!(
+                            landed[..segment] == image[..segment],
+                            "the held command's units keep the old object's bytes"
+                        );
+                        let kept = Shared(Rc::new(RefCell::new(store.0.borrow().clone())));
+                        crash = Some((kept, Rc::new(RefCell::new(media.borrow().clone()))));
+                        control.release(token);
+                    }
+                    return exit;
+                }
+                if owner.fill_progress(fill).is_ready() {
+                    let fill = filling.take().expect("the ready fill");
+                    let mut budget = WorkBudget::new(1024);
+                    let published = owner.publish_fill(fill, u64::MAX, 2, &mut budget);
+                    seen.ended = Some(published.map(drop));
+                    ended = Some(turns);
+                }
+                exit
+            },
+        );
+        assert_eq!(ending.exit, Exit::Stopped);
+        if lends == Lends::Confirming {
+            assert_eq!(duties.open, Open::Confirming, "the open ended confirming");
+        }
+        let left = match crash {
+            Some(volume) => (volume, stage.registry.clone()),
+            None => left_by(&stage),
+        };
+        drop(holders);
+        LentOver {
+            left,
+            seen,
+            payload,
+            cut,
+        }
+    })
+}
+
+fn held_back(installed: u64, units: (u64, u32), log_open: bool) -> Lent {
+    Lent {
+        installed,
+        reserved: None,
+        units,
+        ahead: false,
+        log_open,
+        published: 0,
+        answers: vec![None, None, None, None, Some(ReceiveError::Owed)],
+        sent: vec![0; 5],
+        offers: vec![Err(ReceiveError::Owed); 3],
+        owed: (0, true),
+        refused: Some(ReceiveError::Refuted),
+        ended: None,
+        last: (0, true),
+    }
+}
+
+fn matches_the_old_chunks(lent: &LentOver, old: &[u8]) -> bool {
+    let crc = Crc32c::detect();
+    lent.cut.iter().all(|range| {
+        let (new, old) = (&lent.payload[range.clone()], &old[range.clone()]);
+        new != old && crc.checksum(new) == crc.checksum(old)
+    })
+}
+
+#[test]
+fn a_lent_fill_over_a_lost_tail_entry_s_units_sends_no_command_ahead_of_its_count_and_the_old_object_reads_whole()
+ {
+    let _never = caller_never_maintains(
+        "the third start's FILL reuses object 10's units before any retired run returns",
+    );
+    let _wide = WideCaps::hold();
+    let old = wide(10);
+    for lends in [Lends::Confirming, Lends::Opened] {
+        let name = format!("the third start lends while {lends:?}");
+        let (second, _, tail) = present_tail_of(Step::Wide(10));
+        let units = second.ran.filled[1].1;
+        let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
+        second.left.0.1.borrow_mut()[at] ^= 0xff;
+        let plan = (lends, Ends::Refuted, true);
+        let third = lent_over(&second.left, (units, &old), plan, TRUSTED);
+        assert!(
+            matches_the_old_chunks(&third, &old),
+            "{name}: premise: each lent chunk has other bytes than the old chunk and its crc32c"
+        );
+        third.left.0.1.borrow_mut()[at] ^= 0xff;
+        let steps = [Step::Get(9), Step::Get(10), Step::Get(NEW)];
+        let fourth = opened(&third.left, TRUSTED, &steps);
+        let ten = served_as(&fourth.ran.served[1], &third.cut, (&old, &third.payload));
+        let later = match lends {
+            Lends::Confirming => (1, (Fetched::Complete, WIDE, vec!["old"; 5])),
+            _ => (0, (Fetched::Missing, 0, vec!["short"; 5])),
+        };
+        assert_eq!(
+            (third.seen, (fourth.counts.0, ten)),
+            (held_back(0, units, lends == Lends::Opened), later),
+            "{name}: no write command left ahead of a counted piece and the old extent kept its \
+             bytes; then the entries the fourth load installed and what object 10's key answers"
+        );
+        let others = [&fourth.ran.served[0], &fourth.ran.served[2]];
+        assert_eq!(others, [&missing(9), &missing(NEW)], "{name}");
+    }
+}
+
+#[test]
+fn a_lent_fill_on_a_tenure_whose_first_publish_is_acknowledged_sends_payload_commands_while_its_pieces_are_owed()
+ {
+    let _never = caller_never_maintains(
+        "the third start's FILL reuses object 10's units before any retired run returns",
+    );
+    let _wide = WideCaps::hold();
+    let old = wide(10);
+    let (second, _, tail) = present_tail_of(Step::Wide(10));
+    let units = second.ran.filled[1].1;
+    let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
+    second.left.0.1.borrow_mut()[at] ^= 0xff;
+    let plan = (Lends::Published, Ends::Refuted, true);
+    let third = lent_over(&second.left, (units, &old), plan, TRUSTED);
+    let expected = Lent {
+        installed: 0,
+        reserved: None,
+        units,
+        ahead: true,
+        log_open: true,
+        published: 1,
+        answers: vec![None; 5],
+        sent: vec![0, 0, 0, 1, 2],
+        offers: vec![Ok(0); 3],
+        owed: (2, false),
+        refused: Some(ReceiveError::Refuted),
+        ended: None,
+        last: (2, false),
+    };
+    assert_eq!(
+        third.seen, expected,
+        "the two commands with no header are out behind the fourth and fifth pieces, none counted"
+    );
+}
+
+#[test]
+fn a_counted_lent_fill_stopped_with_its_header_held_or_landed_leaves_the_old_key_no_byte_of_the_new_object()
+ {
+    use crate::net::Status;
+    let _never = caller_never_maintains(
+        "the third start's FILL reuses object 10's units before any retired run returns",
+    );
+    let _wide = WideCaps::hold();
+    let old = wide(10);
+    for ends in [Ends::HeaderHeld, Ends::Landed] {
+        let name = format!("the third start stops with its fill's commands {ends:?}");
+        let (second, _, tail) = present_tail_of(Step::Wide(10));
+        let units = second.ran.filled[1].1;
+        let at = block_unit(tail) as usize * IO_UNIT + IO_UNIT / 2;
+        second.left.0.1.borrow_mut()[at] ^= 0xff;
+        let plan = (Lends::Confirming, ends, false);
+        let third = lent_over(&second.left, (units, &old), plan, TRUSTED);
+        let sent = Lent {
+            ended: Some(Err(FillPublishError::History)),
+            refused: None,
+            last: (3, false),
+            ..held_back(0, units, false)
+        };
+        assert_eq!(
+            third.seen, sent,
+            "{name}: no command left ahead of a counted piece, three left behind the count and the \
+             publication ended on the closed log"
+        );
+        third.left.0.1.borrow_mut()[at] ^= 0xff;
+        let steps = [Step::Get(9), Step::Get(10), Step::Get(NEW)];
+        let fourth = opened(&third.left, TRUSTED, &steps);
+        let (_, outcome, bytes) = &fourth.ran.served[1];
+        let first_command = bytes.len() <= third.cut[2].start;
+        assert!(
+            first_command && bytes[..] == old[..bytes.len()],
+            "{name}: object 10's key hands out bytes of the old object's first command alone"
+        );
+        let expected = match ends {
+            Ends::HeaderHeld => (Fetched::Incomplete(Status::IntegrityError), false),
+            _ => (Fetched::Missing, true),
+        };
+        assert_eq!(
+            (fourth.counts.0, (*outcome, bytes.is_empty())),
+            (1, expected),
+            "{name}: the fourth load installed object 10's entry, and its key answers a read \
+             that ends on a chunk check behind old bytes, or a miss with no byte"
+        );
+        let others = [&fourth.ran.served[0], &fourth.ran.served[2]];
+        assert_eq!(others, [&missing(9), &missing(NEW)], "{name}");
+    }
+}
+
+#[test]
+fn a_lent_fill_over_an_expired_omitted_entry_s_units_sends_no_command_ahead_of_its_count_and_the_old_object_reads_whole()
+ {
+    let _wide = WideCaps::hold();
+    let old = wide(9);
+    for lends in [Lends::Confirming, Lends::Opened] {
+        let name = format!("the second start lends while {lends:?}");
+        let (left, first) = fresh(TRUSTED, &[Step::WideExpiring(9), Step::Cut]);
+        assert_eq!(saved(&left, first.durable), [vec![(9, true)], vec![]]);
+        let units = first.filled[0].1;
+        let plan = (lends, Ends::Refuted, true);
+        let second = lent_over(&left, (units, &old), plan, LATER);
+        assert!(
+            matches_the_old_chunks(&second, &old),
+            "{name}: premise: each lent chunk has other bytes than the old chunk and its crc32c"
+        );
+        let third = opened(&second.left, TRUSTED, &[Step::Get(9), Step::Get(NEW)]);
+        let nine = served_as(&third.ran.served[0], &second.cut, (&old, &second.payload));
+        assert_eq!(
+            (second.seen, (third.counts.0, nine)),
+            (
+                held_back(0, units, lends == Lends::Opened),
+                (1, (Fetched::Complete, WIDE, vec!["old"; 5]))
+            ),
+            "{name}: the load under the later reading left object 9 out, no write command left \
+             ahead of a counted piece and the old extent kept its bytes; then the load under the \
+             earlier reading installed object 9 and serves it whole"
+        );
+        assert_eq!(third.ran.served[1], missing(NEW), "{name}");
+    }
+}
+
+const CUT_OBJECTS: u8 = 48;
+
+type Row = (u8, (u64, u32));
+
+fn two_unit_cut(wide_one: Option<u8>) -> (Left, Vec<Row>) {
+    let capturing = crate::storage::session_at(3, 0);
+    let bytes = |n: u8| match wide_one == Some(n) {
+        true => wide(n),
+        false => content(n, n),
+    };
+    let (a, _) = tenure_replacing(capturing, CUT_OBJECTS, bytes, None);
+    let rows = checkpoint_entries(&storage(1), &a.media, (shard(), a.named));
+    let row = |entry: &crate::storage::CaptureEntry| {
+        let n = (1..=CUT_OBJECTS).find(|&n| object_key(n) == entry.key);
+        let locator = ExtentLocator::from_bits(entry.extents[0]);
+        let units = (locator.start_unit(), locator.len_units());
+        (n.expect("an object of the cut"), units)
+    };
+    let order = rows.iter().map(row).collect();
+    let store = crate::storage::warm_sim::shard_store(a.named, false);
+    (((store, a.media), own_holds()), order)
+}
+
+#[test]
+fn a_fill_over_the_units_of_an_entry_in_a_lost_checkpoint_unit_is_refused_until_the_slot_s_replacement_and_the_old_object_reads_whole()
+ {
+    let _wide = WideCaps::hold();
+    let entries = crate::failover::records::UNIT_ENTRIES as usize;
+    let (_, order) = two_unit_cut(None);
+    assert!(
+        order.len() == usize::from(CUT_OBJECTS) && order.len() > entries,
+        "premise: the cut's second data unit holds an entry: {order:?}"
+    );
+    let lowest = order[entries..].iter().min_by_key(|row| row.1.0);
+    let (n, _) = *lowest.expect("an entry of the second data unit");
+    let old = wide(n);
+    for lends in [Lends::Confirming, Lends::Opened] {
+        let name = format!("the second start lends while {lends:?}");
+        let (left, order) = two_unit_cut(Some(n));
+        let second_unit = &order[entries..];
+        let found = second_unit.iter().find(|row| row.0 == n);
+        let units = found.map_or((0, 0), |row| row.1);
+        assert!(
+            units.1 > 1 && second_unit.iter().all(|row| row.1.0 >= units.0),
+            "{name}: premise: the second data unit holds the wide object's entry, and no other \
+             entry of that unit lies below its units: {second_unit:?}"
+        );
+        let named = shard_record(&left.0.0).checkpoint;
+        let slot = named.expect("the record names a checkpoint").slot;
+        let unit = layout().prefix_unit(slot, 2);
+        let unit = unit.expect("the slot's second data unit") * IO_UNIT as u64;
+        let plan = (lends, Ends::Refuted, true);
+        let second = {
+            let _lost = lose_unit(unit);
+            lent_over(&left, (units, &old), plan, TRUSTED)
+        };
+        let third = opened(&second.left, TRUSTED, &[Step::Get(n), Step::Get(NEW)]);
+        let (_, outcome, bytes) = &third.ran.served[0];
+        let refused = Lent {
+            installed: entries as u64,
+            reserved: Some(FillReserveError::Bootstrapping),
+            log_open: lends == Lends::Opened,
+            last: (0, true),
+            ..Lent::default()
+        };
+        assert_eq!(
+            (second.seen, (third.counts.0, *outcome, *bytes == old)),
+            (refused, (u64::from(CUT_OBJECTS), Fetched::Complete, true)),
+            "{name}: the load installed the first data unit's entries alone and the volume \
+             refused the FILL's reservation; then the load that reads both data units installed \
+             object {n} and serves it whole"
+        );
+        assert_eq!(third.ran.served[1], missing(NEW), "{name}");
     }
 }
 
@@ -6381,25 +7020,22 @@ fn the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair() {
     });
 }
 
-/// The round observer requests NVMe Unrecovered Read Error for each submitted read whose byte range includes the start of the named slot's second data unit.
-fn staged_over_a_lost_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
+struct Planted;
+
+impl Drop for Planted {
+    fn drop(&mut self) {
+        crate::host::serve::loop_tests::CAPTURES.set(false);
+        crate::host::serve::loop_tests::ROUND_START.with(|observer| observer.replace(None));
+    }
+}
+
+fn lose_unit(unit: u64) -> Planted {
     use crate::host::serve::loop_tests::{CAPTURES, ROUND_START};
     use crate::storage::Operation;
     use crate::storage::device::DeviceStatus;
     use crate::storage::device::sim::{Captured, Fault};
-    struct Planted;
-    impl Drop for Planted {
-        fn drop(&mut self) {
-            CAPTURES.set(false);
-            ROUND_START.with(|observer| observer.replace(None));
-        }
-    }
-    let (store, media) = crate::host::serve::tests::warm_volume_wide();
-    let named = shard_record(&store).checkpoint.expect("a named checkpoint");
-    let second = layout().prefix_unit(named.slot, 2);
-    let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
     let unreadable = Fault::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)));
-    let _planted = Planted;
+    let planted = Planted;
     CAPTURES.set(true);
     let mut seen = 0;
     ROUND_START.with(|observer| {
@@ -6421,6 +7057,16 @@ fn staged_over_a_lost_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
             seen = events.len();
         })))
     });
+    planted
+}
+
+/// The round observer requests NVMe Unrecovered Read Error for each submitted read whose byte range includes the start of the named slot's second data unit.
+fn staged_over_a_lost_unit<R>(body: impl for<'w> FnOnce(Stage<'w>) -> R) -> R {
+    let (store, media) = crate::host::serve::tests::warm_volume_wide();
+    let named = shard_record(&store).checkpoint.expect("a named checkpoint");
+    let second = layout().prefix_unit(named.slot, 2);
+    let unit = second.expect("the slot's second data unit") * IO_UNIT as u64;
+    let _planted = lose_unit(unit);
     staged_over((store, media), body)
 }
 

@@ -1,15 +1,17 @@
 /// The owner and device half of one remote PUT of two fragments, in the steps the owner shows at its
 /// frames and its device terminals: BEGIN, PREPARE, DATA and CANCEL frames, an invalidation, the
 /// terminal of each write, and one successor upload of the same key after a revocation. The owner
-/// answers, submits, fails and publishes inside the step that enables it. Range 0 is the write that
-/// carries the record's header and range 1 the other payload write.
+/// answers, submits, fails and publishes inside the step that enables it. Range 0 is the write of the
+/// record's first segment, which carries the header, and range 1 the other payload write. A DATA is
+/// checked ahead of its credit (`data`) or credited with its check owed (`lend`), and `check` is the
+/// check of a lent fragment, which runs beside the write of range 1.
 module put {
   const BOUND: int
   type Event = {act: str, arg: int, ok: bool, reply: str, base: int}
   type State = {
     stage: str, credit: int -> int, data: int -> int, conflict: bool, revoked: bool,
     ws: int -> str, order: List[int], published: int, bytes: int -> int,
-    succ: str, sterm: bool, repeated: bool, cancelled: str, ev: Event
+    succ: str, sterm: bool, repeated: bool, cancelled: str, owed: int -> int, refuted: bool, ev: Event
   }
   var st: State
   var turn: int
@@ -20,10 +22,13 @@ module put {
   pure def base(credit: int -> int): int = if (credit.get(0) == 0) 0 else if (credit.get(1) == 0) 1 else 2
   pure def outstanding(ws: int -> str): bool = RANGES.exists(w => ws.get(w) == "submitted")
   pure def ending(ws: int -> str): str = if (outstanding(ws)) "draining" else "ended"
+  pure def owing(owed: int -> int): bool = FRAGS.exists(f => owed.get(f) == 1)
+  pure def payload(ws: int -> str): int -> str = ws.set(1, "submitted")
   action init = all {
     st' = {stage: "idle", credit: FRAGS.mapBy(_ => 0), data: FRAGS.mapBy(_ => 0), conflict: false, revoked: false,
       ws: RANGES.mapBy(_ => "none"), order: List(), published: 0, bytes: FRAGS.mapBy(_ => 0),
-      succ: "none", sterm: false, repeated: false, cancelled: "", ev: event("init", 0, true, "", 0)},
+      succ: "none", sterm: false, repeated: false, cancelled: "", owed: FRAGS.mapBy(_ => 0), refuted: false,
+      ev: event("init", 0, true, "", 0)},
     turn' = 0
   }
   action tick = all {turn < BOUND, turn' = turn + 1}
@@ -44,10 +49,35 @@ module put {
         else if (st.revoked and base(credit) == base(st.credit)) {...st, credit: credit, data: st.data.set(i, 1),
           ev: event("data", i, true, "ACK", base(credit))}
         else if (st.revoked) {...st, stage: "ended", ev: event("data", i, true, "Contended", 0)}
+        else if (whole and owing(st.owed)) {...st, credit: credit, data: st.data.set(i, 1),
+          ws: payload(st.ws), order: List(1), ev: event("data", i, true, "ACK", base(credit))}
         else if (whole) {...st, credit: credit, data: st.data.set(i, 1),
           ws: RANGES.mapBy(_ => "submitted"), order: List(1, 0), ev: event("data", i, true, "ACK", base(credit))}
         else {...st, credit: credit, data: st.data.set(i, 1), ev: event("data", i, true, "ACK", base(credit))}),
         repeated: st.credit.get(i) > 0}
+    }
+  }
+  /// A first DATA of fragment `i` that an unrevoked upload credits with its check owed. The DATA that
+  /// completes the upload submits range 1, and range 0 waits for the checks.
+  action lend(i: int): bool = {
+    val credit = st.credit.set(i, 1)
+    val whole = FRAGS.forall(f => credit.get(f) == 1)
+    all {tick, st.stage == "ready", st.credit.get(i) == 0, not(st.revoked),
+      st' = {...st, credit: credit, data: st.data.set(i, 1), owed: st.owed.set(i, 1), repeated: false,
+        ws: if (whole) payload(st.ws) else st.ws, order: if (whole) List(1) else st.order,
+        ev: event("lend", i, true, "ACK", base(credit))}
+    }
+  }
+  /// The check of lent fragment `i`. A false check ends the upload. The true check that leaves a whole
+  /// upload no check owed submits range 0, or ends a revoked upload.
+  action check(i: int, ok: bool): bool = {
+    val owed = st.owed.set(i, 0)
+    val last = st.ws.get(1) != "none" and not(owing(owed))
+    all {tick, st.stage == "ready", st.owed.get(i) == 1,
+      st' = if (not(ok)) {...st, refuted: true, stage: ending(st.ws), ev: event("check", i, ok, "Refuted", 0)}
+        else if (not(last)) {...st, owed: owed, ev: event("check", i, ok, "", 0)}
+        else if (st.revoked) {...st, owed: owed, stage: ending(st.ws), ev: event("check", i, ok, "Contended", 0)}
+        else {...st, owed: owed, ws: st.ws.set(0, "submitted"), order: st.order.append(0), ev: event("check", i, ok, "", 0)}
     }
   }
   action differ(i: int): bool = all {
@@ -86,9 +116,11 @@ module put {
   }
   val live = (if (Set("authority", "ready", "draining").contains(st.stage)) 1 else 0) + (if (st.succ == "writing") 1 else 0)
   val PublishedComplete = st.published == 1 implies (FRAGS.forall(i => st.credit.get(i) == 1) and
-    RANGES.forall(w => st.ws.get(w) == "written") and not(st.conflict) and not(st.revoked))
+    RANGES.forall(w => st.ws.get(w) == "written") and not(st.conflict) and not(st.revoked) and
+    not(owing(st.owed)) and not(st.refuted))
   val PublishedClientBytes = st.published == 1 implies FRAGS.forall(i => st.bytes.get(i) == 1)
-  val HeaderLast = st.ws.get(0) != "none" implies (st.ws.get(1) != "none" and st.order == List(1, 0))
+  val HeaderLast = st.ws.get(0) != "none" implies
+    (st.ws.get(1) != "none" and st.order == List(1, 0) and not(owing(st.owed)) and not(st.refuted))
   val WriteCustody = st.stage == "ended" implies not(outstanding(st.ws))
   val SuccessorIsolated = st.succ == "published" implies st.sterm
   val safety = PublishedComplete and PublishedClientBytes and HeaderLast and WriteCustody and SuccessorIsolated
@@ -108,10 +140,14 @@ module put {
   val witnessSuccessorBesideOldWrite = st.succ == "published" and outstanding(st.ws)
   val witnessLateTerminalAfterSuccessor = st.ev.act == "terminal" and st.succ == "published" and st.published == 2
   val witnessSuccessorFailed = st.succ == "failed"
+  val witnessHeaderTerminalFirst = st.ev.act == "terminal" and st.ev.arg == 0 and st.ev.ok and st.ws.get(1) == "submitted"
+  val witnessHeaderAtCheck = st.ev.act == "check" and st.ev.ok and st.ws.get(0) == "submitted"
+  val witnessRefutedDraining = st.ev.act == "check" and not(st.ev.ok) and st.stage == "draining"
+  val witnessRefutedBehindWritten = st.ev.act == "check" and not(st.ev.ok) and st.ws.get(1) == "written"
   action step = {
     nondet i = FRAGS.oneOf()
     nondet w = RANGES.oneOf()
     nondet ok = Set(true, false).oneOf()
-    any {begin, prepare, data(i), differ(i), cancel, invalidate, terminal(w, ok), sbegin, sterminal(ok)}
+    any {begin, prepare, data(i), lend(i), check(i, ok), differ(i), cancel, invalidate, terminal(w, ok), sbegin, sterminal(ok)}
   }
 }

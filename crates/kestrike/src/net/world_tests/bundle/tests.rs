@@ -398,60 +398,62 @@ fn the_uncounted_control_fails_the_datagram_accounts_on_three_roots() {
 }
 
 /// A publication claimed on the turn the run reaches its goal is judged
-/// when the run ends: from this root the `acked` control's GET completes
+/// when the run ends: from each pinned root the `acked` control's GET completes
 /// before the claim, so no stopped boundary follows the claim, and the run
 /// still ends as a violation under the rule for a publication collected
 /// without its result. The claim is the run's last turn, and a rerun
 /// limited to the run's own turn count still ends finished.
 #[test]
 fn a_claim_on_the_goals_turn_is_judged_when_the_run_ends() {
-    let mut lines =
-        crate::sim::manifest_tests::sample_lines("acked", &"a".repeat(64), "x86_64-linux");
-    lines[2].1 = "1890".to_owned();
-    let manifest = Manifest::parse(&crate::sim::manifest_tests::text(&lines)).unwrap();
-    let (terminal, _, loaded) = ran(&manifest);
-    let limited = rerun(&manifest.clone().with("turns", loaded.work.turns));
-    assert_eq!(
-        limited.report.end,
-        End::Done,
-        "premise: no stopped boundary follows the claim"
-    );
-    let published =
-        super::super::upload_code(super::super::super::upload::UploadOutcome::Published);
-    let claim = limited
-        .acts
-        .iter()
-        .find(|act| act.kind == super::super::ActionKind::PutOutcome && act.outcome == published)
-        .expect("premise: the control claimed the publication");
-    assert_eq!(
-        claim.turn as u64 + 1,
-        limited.report.turn_count,
-        "premise: the claim is the run's last turn, the turn that reaches the goal"
-    );
-    assert!(
-        matches!(
-            limited.get,
-            Some((Some(super::super::super::fetch::Outcome::Complete), _))
-        ),
-        "premise: the GET completed before the claim's turn ended the run"
-    );
-    assert!(
-        matches!(
-            terminal,
-            Terminal::Complete {
-                outcome: Outcome::Violation,
-                ..
-            }
-        ),
-        "{terminal:?}"
-    );
-    assert_eq!(
-        loaded.violation,
-        Some(super::failure_code(&Failure::Violation(
-            Obligation::History,
-            rule!("an upload collected as published without its result")
-        )))
-    );
+    for root in [1890, 6310] {
+        let manifest = rooted("acked", root);
+        let (terminal, _, loaded) = ran(&manifest);
+        let limited = rerun(&manifest.clone().with("turns", loaded.work.turns));
+        assert_eq!(
+            limited.report.end,
+            End::Done,
+            "root {root}: premise: no stopped boundary follows the claim"
+        );
+        let published =
+            super::super::upload_code(super::super::super::upload::UploadOutcome::Published);
+        let claim = limited
+            .acts
+            .iter()
+            .find(|act| {
+                act.kind == super::super::ActionKind::PutOutcome && act.outcome == published
+            })
+            .unwrap_or_else(|| panic!("root {root}: premise: the control claimed the publication"));
+        assert_eq!(
+            claim.turn as u64 + 1,
+            limited.report.turn_count,
+            "root {root}: premise: the claim is the run's last turn, the turn that reaches the goal"
+        );
+        assert!(
+            matches!(
+                limited.get,
+                Some((Some(super::super::super::fetch::Outcome::Complete), _))
+            ),
+            "root {root}: premise: the GET completed before the claim's turn ended the run"
+        );
+        assert!(
+            matches!(
+                terminal,
+                Terminal::Complete {
+                    outcome: Outcome::Violation,
+                    ..
+                }
+            ),
+            "root {root}: {terminal:?}"
+        );
+        assert_eq!(
+            loaded.violation,
+            Some(super::failure_code(&Failure::Violation(
+                Obligation::History,
+                rule!("an upload collected as published without its result")
+            ))),
+            "root {root}"
+        );
+    }
 }
 
 /// A control that reaches its goal before its plant takes effect ends

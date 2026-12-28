@@ -976,6 +976,7 @@ fn replacement(kind: Kind, seed: u64) -> Result<Replaced, String> {
     use crate::host::recover_reach_tests::local_for;
     use crate::sim::unwind::caught;
     let _facts = facts_of(kind.1);
+    let _run = crate::storage::device::sim::Run::hold(seed);
     let mut choices = Choices::of(seed);
     let mut draws = Choices::of(seed ^ 0x5eed_c0de);
     let mut fills = 0;

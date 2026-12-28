@@ -9421,7 +9421,7 @@ pub(crate) const INCIDENTS: [History; 117] = [
     // fragment's source held, and the pass declared here is the ending of a
     // run with such a turn. Under a root that gives the step its first turn
     // after the receipt covered the fragment and the client freed the
-    // source, as 193, 274, 344 and 464 do, the run ends unsuccessful under
+    // source, the run fails under
     // the premise `LOST_SOURCE_SEEN`, which `lost-seen` records behind the
     // history's other judgments.
     uploading(
@@ -12234,7 +12234,7 @@ mod tests {
     fn a_lost_fragment_freed_before_its_first_custody_turn_ends_unsuccessful_under_the_premise() {
         use super::super::tests::ends_as_declared_at;
         let unseen = unseen_hole();
-        for root in [193, 274, 464] {
+        for root in [193, 344, 464] {
             ends_as_declared_at(&unseen, root);
         }
     }
