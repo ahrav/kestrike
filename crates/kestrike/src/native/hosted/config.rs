@@ -3,13 +3,16 @@
 //! Invariants owned by this module:
 //!
 //! - OWNED: [`Config`] borrows nothing, so a start moves it to the polling thread whole; [`Dataplane::config`] lends the bring-up its own borrowed form.
-//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state, and the session policy's two values by the request driver's own bound, the check its build runs again on the policy this runtime passes it, and the slot list by the request driver's own rule, [`slots_stand`], over the clients, which its build runs again on the list this runtime passes it; a declared number of zero is no shard number by the shard's own constructor, and this module writes no comparison of the rule. Where that bound refuses the ceiling, the same bound asked with the largest ceiling says whether any ceiling covers the client's opening time, so this module forms no opening time and writes no bound of the policy. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's fetch core takes any ladder, and its client any but a retry time of zero, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one client for the one peer under the runtime's principal, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], source ports within the port numbers, a hugepage directory in an encoding the environment takes and a retained state the burst can form from the batch, the peers and the `ReadResponse` buffers its payload descriptors reference, by the wire's, the environment's and the burst's own predicates, [`ports_in_range`], [`hugedir`] and [`Burst::charge`], each the expression by which its stage refuses the same value behind the reservation, an absolute hugepage directory, entries whose buffers hold a byte, a table of at least the request slots, and a mappings path that names a `mappings` file.
+//! - CALLED, NOT COPIED: the arena's part is judged by [`BufferConfig::validate`], the endpoint's shape by [`EndpointConfig::validate`], the client's session caps by [`Caps::in_range`](crate::net::Caps::in_range) and the fetch ladder's two values by [`FetchConfig::check_ladder`](crate::net::FetchConfig::check_ladder), the checks the bring-up and the engine themselves state, and the session policy's two values by the request driver's own bound, the check its build runs again on the policy this runtime passes it, and the slot list by the request driver's own rule, [`slots_stand`], over the clients, which its build runs again on the list this runtime passes it; a declared number of zero is no shard number by the shard's own constructor, and this module writes no comparison of the rule. Where that bound refuses the ceiling, the same bound asked with the largest ceiling says whether any ceiling covers the client's opening time, so this module forms no opening time and writes no bound of the policy. The engine's client holds its caps to the same range in its own construction; this module's call refuses them first, and writes no bound of the range. The engine's fetch core takes any ladder, and its client any but a retry time of zero, so this start is the caller that holds the retry time and the resend count to the engine's low ends. This module adds only the bounds no validator holds: one slot, with a client under the runtime's principal and a peer for each endpoint it lists, a client's batch of 1 through the request driver's own bound, [`INVALIDATED_INBOX`], read from the driver and never copied, a bootstrap limit above the engine's CONFIRM repeats, a `ReadResponse` pool a put of each client can send from, by the engine's own fragment length, packet buffers whose room the native code takes, by the native pool's and the port's own predicates, [`mbuf_room`] and [`holds_frame`], source ports within the port numbers, peers that the wire's own charge and its own predicate, [`overlapping`], take, a hugepage directory in an encoding the environment takes and a retained state the burst can form from the batch, the peers and the `ReadResponse` buffers its payload descriptors reference, by the wire's, the environment's and the burst's own predicates, [`ports_in_range`], [`hugedir`] and [`Burst::charge`], each the expression by which its stage refuses the same value behind the reservation, an absolute hugepage directory, entries whose buffers hold a byte, a table of at least each client's request slots, and a mappings path that names a `mappings` file.
+//! - ONE SLOT, A CLIENT AND A PEER FOR EACH ENDPOINT IT LISTS: the runtime takes one slot, which lists the endpoints that may serve its shard, the owner and its standbys, and the request driver offers a request to an endpoint that slot lists and to no other. [`Config::validate`] refuses, ahead of any native step, each list that the request driver's own rule refuses over the clients and each peer list that the wire refuses, and beside them a second slot and a count of peers other than the clients' alone. The driver's rule is asked over the clients and, where it refuses, over the peers, so the refusal names the list at fault: `clients` where the slot list stands over the peers, `slots` where it stands over neither, and `dataplane.peers` where it stands over the clients and the peers are another count than the clients or are peers the wire refuses.
+//! - EACH CLIENT'S CHECKS, FOR EACH CLIENT: every check of a client's own value that this module makes runs for each client, in index order, so the load refuses a standby's value where it refuses the owner's same value. The first client's refusal stands as its own kind, and a later client's stands under [`ConfigError::Client`] with its index. What the load judges of no client stays the start's driver stage's for each client: its reserve against the transport's ring, its fetch boxes and its upload retry interval, as the paragraph below states.
+//! - ONE BUDGET, ONE RECEIVE A TURN, ONE ROUTE A PEER: three sizes of the start hold against several peers by the rule that holds them for one peer, with no figure of their own. The budget is one limit, `dataplane.engine_bytes`: each client's release board, its source slots' records, its request table, its own tables and its place in the driver debit that one limit in endpoint order behind the entries, and nothing is divided among the clients, so a start short for its clients is refused where a start short for one client is, at the stage that charges. The burst's retained state holds one route for each peer, and the load asks the burst's own charge with the configured count of peers. The receive reserve is the transport's ring and one batch: the request driver makes one receive a turn for its clients together, at the least batch among them, so the clients post no second ring and no second batch against the reserve, and each client's batch is held to the one reserve by itself. What grows with the clients is the data side of the receive pool, which the driver's build holds to the sum of the clients' fetch boxes at the start's driver stage, and the `ReadResponse` pool, of which each client puts from an equal share.
 //! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with the bytes needed, the limit and `entries` as the part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it. [`watchable`] states the rule once.
 //! - THE CREDENTIAL IS NO OBJECT KEY: [`PrincipalKey`] is a type of its own over the credential's 32 bytes, so no call that takes an object's key takes it. Its one public constructor changes no byte and refuses no value; the bytes are read back in this crate alone, for the engine's key entry; and it compares with nothing and prints no byte, so [`Config`] compares with nothing either and its printed form holds no key.
 //!
-//! Some refusals are not this module's. Three are made on the polling thread, at the start's driver stage behind the bring-up's stages, with the process's one start spent; a value that passes this module's check of the caps is promised neither of the first two. The first is the engine client's alone, made inside its own construction, and needs the transport, which a start acquires: a control reserve below the transport's effective receive ring plus the client's batch. The second has no check that a start can call ahead of its receive view: `fetch.boxes` below the fetch window as the fetch core clamps it, which the engine client refuses inside its own construction, or above the receive pool's data capacity, which the request driver's build refuses ahead of that construction. The third is the engine client's as well, the first check of its own construction: an upload retry interval of zero, which the client's rule on its two retry intervals, [`ClientConfig::check_retry_intervals`], names by its field. This module's one read of the upload interval is the session policy's bound, which holds the silence floor at or above it and so passes an upload interval of zero; a fetch interval of zero is refused here, by the ladder's check, ahead of that rule. The hugepage directory is judged here by its form alone: whether the directory exists and is a hugepage mount is the environment's initialization's to find, behind the reservation. The bring-up's payload pool refuses a zero descriptor count at its own stage, its burst a batch of zero, and its view stage a reserve the receive pool's count does not exceed, which this module's call of the endpoint's validator refuses first. So a configuration meets `ring + batch <= reserve < receive count`: the right half is refused here, ahead of any native step, and the left half at the start's driver stage, behind the ordered release of what the start acquired.
+//! Some refusals are not this module's. Three are made on the polling thread, at the start's driver stage behind the bring-up's stages, with the process's one start spent; a value that passes this module's check of the caps is promised neither of the first two. The first is the engine client's alone, made inside its own construction, and needs the transport, which a start acquires: a control reserve below the transport's effective receive ring plus the client's batch. The second has no check that a start can call ahead of its receive view: `fetch.boxes` below the fetch window as the fetch core clamps it, which the engine client refuses inside its own construction, or, summed over the clients, above the receive pool's data capacity, which the request driver's build refuses ahead of that construction. The third is the engine client's as well, the first check of its own construction: an upload retry interval of zero, which the client's rule on its two retry intervals, [`ClientConfig::check_retry_intervals`], names by its field. This module's one read of the upload interval is the session policy's bound, which holds the silence floor at or above it and so passes an upload interval of zero; a fetch interval of zero is refused here, by the ladder's check, ahead of that rule. The hugepage directory is judged here by its form alone: whether the directory exists and is a hugepage mount is the environment's initialization's to find, behind the reservation. The bring-up's payload pool refuses a zero descriptor count at its own stage, its burst a batch of zero, and its view stage a reserve the receive pool's count does not exceed, which this module's call of the endpoint's validator refuses first. So a configuration meets `ring + batch <= reserve < receive count`: the right half is refused here, ahead of any native step, and the left half at the start's driver stage, behind the ordered release of what the start acquired.
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -22,8 +25,9 @@ use super::super::dma::DmaPolicy;
 use super::super::ena::{EnaPort, holds_frame};
 use super::super::env::hugedir;
 use super::super::mempool::mbuf_room;
-use super::super::wire::ports_in_range;
+use super::super::wire::{Wire, overlapping, ports_in_range};
 use super::lock::WAITER_BYTES;
+use super::runtime::source_slots;
 use crate::net::driver::table::{RECORD_BYTES, Table};
 use crate::net::driver::{
     self, DriverError, INVALIDATED_INBOX, Limits, SessionPolicy, slots_stand,
@@ -35,7 +39,7 @@ use crate::net::{
 };
 use crate::storage::{
     BufferConfig, BufferConfigError, EngineBudget, EngineBudgetExceeded, HugepageSize, NodeMask,
-    PoolKind, PoolSpec,
+    PoolKind, PoolSpec, ValidatedBufferConfig,
 };
 
 /// The dataplane's bring-up value, owned: the fields of [`DataplaneConfig`], whose receive ring's bound is the count of the packet receive pool, and the limit of the budget the bring-up's stages charge.
@@ -45,7 +49,7 @@ pub struct Dataplane {
     pub pools: Vec<PoolSpec>,
     pub page: HugepageSize,
     pub nodes: NodeMask,
-    /// Receive buffers the view keeps from data use: below the receive pool's count, which is refused ahead of any native step, and at least the transport's effective receive ring plus the client's batch, which the engine's client alone refuses, at the start's driver stage.
+    /// Receive buffers the view keeps from data use: below the receive pool's count, which is refused ahead of any native step, and at least the transport's effective receive ring plus a client's batch, which each engine client alone refuses for its own batch, at the start's driver stage.
     pub reserve: u32,
     /// Descriptors of the payload pool; the payload pool's stage refuses zero.
     pub descriptors: u32,
@@ -61,7 +65,7 @@ pub struct Dataplane {
     pub teardown: Duration,
     /// Each peer's address and base UDP port.
     pub peers: Vec<(Ipv4Addr, u16)>,
-    /// The bytes the start may charge, the limit of its one budget: the completion table's entries, their buffers, records and waiters, first, then the bring-up's stages, the client's memory and the driver. It limits what the runtime charges, not the memory of the process.
+    /// The bytes the start may charge, the limit of its one budget: the completion table's entries, their buffers, records and waiters, first, then the bring-up's stages, the client's memory and the driver. It limits what the runtime charges, not the memory of the process. The limit reserves nothing and sizes nothing: each charge is compared with it and no part reads it for its own size, so a start charges the same bytes under every limit that holds them.
     pub engine_bytes: usize,
 }
 
@@ -192,9 +196,9 @@ pub struct Config {
     pub key: PrincipalKey,
     /// The epoch of the credential.
     pub key_epoch: u32,
-    /// The engine's client configuration, one for every peer in the dataplane's order. This runtime serves one owner endpoint, so one peer and one client.
+    /// The engine's client configuration, one for every peer in the dataplane's order: client `i` serves peer `i`, and the slot lists it as endpoint `i`. One client and one peer stand for each endpoint the runtime's one slot lists.
     pub clients: Vec<ClientConfig>,
-    /// The slots in configuration order: the shard each declares and the endpoints that may serve it. This runtime serves one owner endpoint, so one slot that holds endpoint 0 alone. The owner at that endpoint is offered a request only while its activating READY named the declared shard.
+    /// The slots in configuration order: the shard each declares and the endpoints that may serve it. This runtime takes one slot, which lists every endpoint that may serve its shard, the owner and its standbys, each once. The deployment writes the list before the start, and an endpoint outside it is reached only by a start from another configuration. An endpoint is offered a request only while its activating READY named the declared shard.
     pub slots: Vec<Slot>,
     /// The function that maps a key to a slot by the slot order and count, from the closed set. The request driver is built with it once, at the start's driver stage. Over this runtime's one slot every member places every key in that slot.
     pub key_function: KeyFunction,
@@ -211,7 +215,7 @@ pub struct Config {
     pub backoff_ceiling_us: u64,
     /// The session policy's silence floor, in microseconds: the least time from the admission of a request that ended in silence to the opening that silence starts. Refused below the larger retry interval of the client's fetch and upload, and by no other bound.
     ///
-    /// A floor below the client's fetch ladder is taken. With it, one request's silence can open a session again sooner than a get in flight would itself have given up, so a put admitted into a short pause of the owner can cost the gets beside it. A service that wants its gets to ride out such a pause sets the floor at or above its fetch ladder; one that wants the session opened again sooner shortens the ladder with the floor. The floor counts from the admission of the oldest request that ended in silence and from no other get's, so a get admitted later than that request can still lose its session ahead of its own ladder's end. The ladder's length follows from the client's `fetch.retry_us` and `fetch.attempts` as the engine's fetch configuration states it: the wait before each resend, doubled up to the engine's cap of doublings, with one more wait behind the last resend. At the engine's two defaults it lasts 693 milliseconds.
+    /// A floor below the client's fetch ladder is taken. With it, one request's silence can open a session again sooner than a get in flight would itself have given up, so a put admitted into a short pause of the owner can cost the gets beside it. A service that wants its gets to ride out such a pause sets the floor at or above its fetch ladder; one that wants the session opened again sooner shortens the ladder with the floor. The floor counts from the admission of the oldest request that ended in silence and from no other get's. So a floor at the ladder's length covers the first ladder of a get whose first GET was handed to the transport no later than that request's admission, where that get drew no answer and made no progress since and each of its retries was polled at its time, and no more. A get handed over later, and a get whose count of retries an answer or progress set back, as a parked get that its owner answered, can still lose its session ahead of the end of its own wait. The ladder's length follows from the client's `fetch.retry_us` and `fetch.attempts` as the engine's fetch configuration states it: the wait before each resend, doubled up to the engine's cap of doublings, with one more wait behind the last resend. At the engine's two defaults it lasts 693 milliseconds.
     pub silence_floor_us: u64,
 }
 
@@ -253,14 +257,16 @@ pub enum ConfigError {
     HugepageDir,
     /// The burst cannot form its retained state for the dataplane's batch, the peers and the arena's `ReadResponse` buffers: the burst's own charge, `Burst::charge`, which its construction calls, gives no size for them. No width of the batch is judged here, and a batch of zero stays the burst's to refuse.
     DataplaneBatch,
-    /// The mappings path is relative or names no `mappings` file; or, at the start, its directory, a directory above it or the file is one that another user than root and the starting thread's user owns or can write, its path reads an entry of a proc file system, the lock of its directory could not be taken, the directory's path led to another directory once the lock was held, the file's entry as pinned under the lock stands on a proc file system or on one whose kind cannot be read, the file could not be read (as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address), it is no client's inventory, recording a storage controller or no network interface, the host's instance or boot ID could not be read or stands under a mount, it records another host's or another boot's devices, or the network interface it records does not stand on `vfio-pci`, shows another device than an ENA by its PCI id or refuses the open of its `config`, or the mark of the boot in its directory refuses the start or could not be laid, as the text says.
+    /// The mappings path is relative or names no `mappings` file; or, at the start, its directory, a directory above it or the file is one that another user than root and the starting thread's user owns or can write, its path reads an entry of a proc file system, the lock of its directory could not be taken, the directory's path led to another directory once the lock was held, the file's entry as pinned under the lock stands on a proc file system or on one whose kind cannot be read, the file could not be read (as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address), it is no client's inventory, recording a storage controller or no network interface, the host's instance or boot ID could not be read or stands under a mount, the mount table that would show it could not be read or fails its check, it records another host's or another boot's devices, or the network interface it records does not stand on `vfio-pci`, shows another device than an ENA by its PCI id or refuses the open of its `config`, or the mark of the boot in its directory refuses the start or could not be laid, as the text says.
     Mappings(String),
-    /// The client list does not hold exactly one client: this runtime serves one owner endpoint.
+    /// The client list is not the one the slot's endpoints name. The slot list stands, by the request driver's own rule, over the dataplane's peers and not over the clients: an endpoint the slot lists has no client, the list of no client among them, or a client stands that the slot does not list. One client stands for each endpoint of the runtime's one slot.
     Clients,
-    /// The dataplane's peer list does not hold exactly one peer, the one owner endpoint the runtime's one client serves.
+    /// The dataplane's peer list is not one the clients and the wire take. It holds another count of peers than there are clients, where client `i` serves peer `i`, so an endpoint the slot lists has no peer or a peer has no client; or more peers than a peer index names, by the wire's own charge; or two peers at one address whose source ports overlap, so that a frame could name either, by the wire's own predicate, `overlapping`. The wire's construction refuses the last two at its stage, behind the reservation; this refusal comes ahead of any native step.
     Peers,
-    /// The slot list is not one the request driver's own rule, [`slots_stand`], takes over the clients, or a slot declares zero, which is no shard number. Over this runtime's one client the rule takes one slot that holds endpoint 0 alone: a list of no slot declares no shard and is refused, and so is a second slot, a slot of no endpoint, of another endpoint, or of endpoint 0 twice. The driver's build refuses the same list behind the bring-up's stages; this refusal comes ahead of any native step.
+    /// The slot list is not one slot that the request driver's own rule, [`slots_stand`], takes over the clients, or the slot declares zero, which is no shard number. The runtime takes one slot, which lists each endpoint that may serve its shard once: a list of no slot declares no shard and is refused, and so is a second slot, which is this runtime's own bound and no refusal of the driver's rule, a slot of no endpoint, a slot that lists an endpoint twice, and a slot that lists an endpoint that neither a client nor a peer stands for. The driver's build refuses the same list behind the bring-up's stages, but for the second slot; this refusal comes ahead of any native step.
     Slots,
+    /// A check of a client's own value refused a client behind the first: `index` is that client's place among `clients`, from 1, and `refusal` is the refusal as the first client's same value gives it. A refusal of a client's value that stands unwrapped is the first client's, the client at index 0, so a configuration of one client reads each refusal as its own kind. Each check of a client's value runs for each client in index order, and [`field`](Self::field) names the field of `refusal`.
+    Client { index: u32, refusal: Box<Self> },
     /// The client authenticates as another principal than the runtime's.
     Principal,
     /// The client's batch is zero, or above the INVALIDATED frames the engine keeps between two turns, the most the request driver's build takes for a batch. The driver's own build refuses the upper bound too, behind the bring-up's stages; this refusal comes ahead of any native step, from the driver's own constant.
@@ -279,13 +285,13 @@ pub enum ConfigError {
     BackoffCeiling,
     /// `silence_floor_us` lies below the larger retry interval of the client's fetch and upload, by the session policy's own bound, which the request driver's build runs again behind the stages.
     SilenceFloor,
-    /// The arena holds no `ReadResponse` buffer a put can send from: no buffer of that kind, or buffers shorter than one fragment. A hosted client puts, and its uploads leave from source slots of that pool: one slot for each of its buffers, up to the 65,536 a frame's slot index names. The engine itself admits a client with no source slot, which can only read.
+    /// The arena holds no `ReadResponse` buffer a put of each client can send from: no buffer of that kind, fewer buffers than clients, or buffers shorter than one fragment. A hosted client puts, and each client's uploads leave from source slots of its own, an equal share of that pool: one slot for each of the share's buffers, up to the 65,536 a frame's slot index names. The engine itself admits a client with no source slot, which can only read.
     Sources,
     /// A packet pool's buffers have a room the native code refuses behind the reservation: their stride has no packet layout, the data room of that layout with the native headroom passes the room an mbuf holds, or, for the receive kind, the room holds no frame of the port's MTU. The native pool and the port's start refuse the same strides at their own stages; this refusal comes ahead of any native step, from their own predicates.
     PacketRoom(PoolKind),
     /// Both byte limits, `metadata_cap` and `body_cap`, are zero, so an entry's buffer would hold no byte. One of the two may be zero. The completion table tells an entry's buffer from another's by its address and length, and buffers of no byte share one place, so a table of such entries could not refuse a terminal reported over another request's buffer. The refusal names `body_cap` for both limits: one byte or more in either limit corrects it, and each entry then owns a buffer of that room, which the start charges.
     EntryRoom,
-    /// Fewer entries than the client's request slots.
+    /// Fewer entries than a client's request slots.
     Entries,
     /// The entries' bytes cannot be counted: the buffers' `entries × (metadata_cap + body_cap)` bytes, the entries' fixed bytes or the sum of the two overflow, where `requested` reads `usize::MAX`. The one refusal of a budget's charge that names `entries`.
     EntryBytes(EngineBudgetExceeded),
@@ -312,6 +318,7 @@ impl ConfigError {
             Self::Clients => "clients",
             Self::Peers => "dataplane.peers",
             Self::Slots => "slots",
+            Self::Client { refusal, .. } => refusal.field(),
             Self::Principal => "principal",
             Self::Batch | Self::Endpoint(EndpointConfigError::Batch) => "clients.batch",
             Self::Endpoint(EndpointConfigError::Receive(PacketPoolError::Reserve)) => {
@@ -333,6 +340,17 @@ impl ConfigError {
             Self::EntryRoom => "body_cap",
             Self::Entries | Self::EntryBytes(_) => "entries",
             Self::EngineBytes { .. } => "dataplane.engine_bytes",
+        }
+    }
+
+    /// This refusal as the refusal of the client at `index` among `clients`: itself for the first client, and under [`Client`](Self::Client) with the index for a later one.
+    fn of_client(self, index: u32) -> Self {
+        match index {
+            0 => self,
+            index => Self::Client {
+                index,
+                refusal: Box::new(self),
+            },
         }
     }
 }
@@ -395,6 +413,12 @@ impl Config {
         }
     }
 
+    /// The request slots of every client's request table and release board: the largest request-slot cap among the clients, and zero for a list of no client, which the checks refuse. ONE SHAPE FOR EVERY CLIENT'S TABLE: the request driver builds each client's table from one shape, and under this count no client's table is shorter than the cap its sessions negotiate within.
+    pub(crate) fn request_slots(&self) -> u32 {
+        let caps = self.clients.iter().map(|client| client.caps.slots);
+        caps.max().unwrap_or(0)
+    }
+
     /// The session policy the runtime passes its request driver: the configuration's two values, each as given. The checks judge this value, so the policy a start validates is the one its driver is built with.
     pub(crate) fn policy(&self) -> SessionPolicy {
         SessionPolicy {
@@ -418,7 +442,7 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// The first failing check, in the order of [`ConfigError`]'s variants.
+    /// The first failing check, in the order of [`ConfigError`]'s variants, with two exceptions: the slot list is judged ahead of the peers' count, since its own rule names the clients or the slots, and each check of a client's own value, `Principal` through `SilenceFloor`, runs for every client in index order ahead of the checks behind them, so a later client's refusal stands ahead of the pools' and the entries'.
     pub(crate) fn validate(self) -> Result<Valid, ConfigError> {
         let arena = (self.dataplane.arena().validate()).map_err(ConfigError::Arena)?;
         // A WATCHED DEADLINE IS POSITIVE: the bring-up's watchdogs read a zero deadline as one already passed.
@@ -454,17 +478,84 @@ impl Config {
             );
             return Err(ConfigError::Mappings(refusal));
         }
-        let [client] = self.clients[..] else {
-            return Err(ConfigError::Clients);
-        };
-        if self.dataplane.peers.len() != 1 {
+        // ONE SLOT, BY THE DRIVER'S RULE: the request driver's own rule judges the slot list over the clients, the check its build runs again behind the stages, and one slot alone is this runtime's bound. THE LIST AT FAULT IS NAMED BY THE SAME RULE: a slot list that stands over the peers is one the clients fall short of or pass, and names the clients; any other names the slots.
+        let (clients, peers) = (self.clients.len(), self.dataplane.peers.len());
+        if !self.one_slot_over(clients) {
+            let peered = self.one_slot_over(peers);
+            return Err(if peered {
+                ConfigError::Clients
+            } else {
+                ConfigError::Slots
+            });
+        }
+        // CALLED, NOT COPIED: client `i` serves the transport's peer `i`, so the two lists are of one length, and the wire's own charge and its own predicate refuse here what its stage refuses behind the reservation: more peers than a peer index names, and two peers that a frame could name alike.
+        let wired =
+            Wire::charge(peers).is_some() && !overlapping(&self.dataplane.peers, SOURCE_PORTS);
+        if peers != clients || !wired {
             return Err(ConfigError::Peers);
         }
-        // CALLED, NOT COPIED: the request driver's own rule judges the slot list over the clients, the check its build runs again behind the stages.
-        let slots = self.slots();
-        if !slots.is_some_and(|slots| slots_stand(&slots, self.clients.len())) {
-            return Err(ConfigError::Slots);
+        // EACH CLIENT'S CHECKS, FOR EACH CLIENT: in index order, each refusal under its client's index. The shape the start keeps is the first of the largest request-slot cap, by [`request_slots`](Self::request_slots). A REQUEST TABLE'S SLOTS ALONE ARE READ FROM IT: the request driver builds each client's table from the kept shape and each client from its own value, so a client's batch is its own and never the kept shape's.
+        let slots = self.request_slots();
+        let mut widest = None;
+        for (index, client) in (0..).zip(&self.clients) {
+            let checked = self.check_client(client, &arena);
+            let shape = checked.map_err(|refusal| refusal.of_client(index))?;
+            if widest.is_none() && client.caps.slots == slots {
+                widest = Some(shape);
+            }
         }
+        // The slot list stands over the clients, so a client stands; a list of none is the clients' refusal all the same.
+        let Some(endpoint) = widest else {
+            return Err(ConfigError::Clients);
+        };
+        // A put sends from a `ReadResponse` buffer of one fragment or more, the bound the engine's own source slots hold a buffer to behind the stages. EACH CLIENT PUTS FROM SLOTS OF ITS OWN: the start gives each client an equal share of the pool's buffers, by the function it shares them out with, and a share of no buffer would leave a client that can only read.
+        let sources = arena.pool(PoolKind::ReadResponse);
+        if source_slots(&arena, clients) == 0 || sources.buffer_len < FRAGMENT_LEN {
+            return Err(ConfigError::Sources);
+        }
+        // The native code states each packet buffer's room to the device and refuses a stride behind the reservation by two predicates of its own: the pool's construction a room it cannot state, and the port's start a receive room that holds no frame of its MTU. The same two, ahead of the stages.
+        for kind in [PoolKind::PacketReceive, PoolKind::PacketHeader] {
+            let room = mbuf_room(arena.pool(kind).buffer_len as usize);
+            let framed = |room| kind != PoolKind::PacketReceive || holds_frame(room);
+            if !room.is_some_and(framed) {
+                return Err(ConfigError::PacketRoom(kind));
+            }
+        }
+        // ONE BUFFER, ONE PLACE: the completion table tells an entry's buffer from another's by its place, which buffers of no byte share, so one of the two limits gives every entry a byte.
+        if self.metadata_cap == 0 && self.body_cap == 0 {
+            return Err(ConfigError::EntryRoom);
+        }
+        let unheld = |(_, client): &(u32, &ClientConfig)| self.entries < client.caps.slots;
+        if let Some((index, _)) = (0..).zip(&self.clients).find(unheld) {
+            return Err(ConfigError::Entries.of_client(index));
+        }
+        // THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE: the budget is new here, so the debit is held against the stated limit whole.
+        let mut budget = EngineBudget::new(self.dataplane.engine_bytes);
+        self.charge_entries(&mut budget)?;
+        Ok(Valid {
+            config: self,
+            endpoint,
+            budget,
+        })
+    }
+
+    /// Whether the slot list is this runtime's over `endpoints` endpoints: one slot, under a shard number, that the request driver's own rule, [`slots_stand`], takes over that many endpoints. One slot is this runtime's bound; every other part of the answer is the driver's rule, which this module calls and does not copy.
+    fn one_slot_over(&self, endpoints: usize) -> bool {
+        let stands =
+            |slots: Vec<driver::Slot<'_>>| slots.len() == 1 && slots_stand(&slots, endpoints);
+        self.slots().is_some_and(stands)
+    }
+
+    /// The checks of one client's own value against `arena` and the runtime's values, with the endpoint's shape that the client and the dataplane give.
+    ///
+    /// # Errors
+    ///
+    /// The first failing check, in the order of [`ConfigError`]'s variants from `Principal` through `SilenceFloor`, as the first client's refusal reads.
+    fn check_client(
+        &self,
+        client: &ClientConfig,
+        arena: &ValidatedBufferConfig,
+    ) -> Result<ValidEndpointConfig<ClientRequest>, ConfigError> {
         if client.principal != self.principal {
             return Err(ConfigError::Principal);
         }
@@ -488,7 +579,7 @@ impl Config {
             receive_reserve,
             batch: client.batch,
         };
-        let endpoint = shape.validate(&arena).map_err(ConfigError::Endpoint)?;
+        let endpoint = shape.validate(arena).map_err(ConfigError::Endpoint)?;
         // CALLED, NOT COPIED: the engine's own range check judges both session caps, the window among them, which no check ahead of it reads.
         if !client.caps.in_range() {
             return Err(ConfigError::Caps);
@@ -500,7 +591,7 @@ impl Config {
         }
         // CALLED, NOT COPIED: the session policy's own bound judges the two values the runtime passes its driver, the check the driver's build runs again behind the stages.
         let policy = self.policy();
-        match policy.check(&client) {
+        match policy.check(client) {
             Ok(()) => {}
             Err(DriverError::SilenceFloor) => return Err(ConfigError::SilenceFloor),
             Err(_) => {
@@ -509,40 +600,13 @@ impl Config {
                     backoff_ceiling_us: u64::MAX,
                     ..policy
                 };
-                return Err(match widest.check(&client) {
+                return Err(match widest.check(client) {
                     Err(DriverError::BackoffCeiling) => ConfigError::BootstrapRetry,
                     _ => ConfigError::BackoffCeiling,
                 });
             }
         }
-        // A put sends from a `ReadResponse` buffer of one fragment or more, the bound the engine's own source slots hold a buffer to behind the stages.
-        let sources = arena.pool(PoolKind::ReadResponse);
-        if sources.count == 0 || sources.buffer_len < FRAGMENT_LEN {
-            return Err(ConfigError::Sources);
-        }
-        // The native code states each packet buffer's room to the device and refuses a stride behind the reservation by two predicates of its own: the pool's construction a room it cannot state, and the port's start a receive room that holds no frame of its MTU. The same two, ahead of the stages.
-        for kind in [PoolKind::PacketReceive, PoolKind::PacketHeader] {
-            let room = mbuf_room(arena.pool(kind).buffer_len as usize);
-            let framed = |room| kind != PoolKind::PacketReceive || holds_frame(room);
-            if !room.is_some_and(framed) {
-                return Err(ConfigError::PacketRoom(kind));
-            }
-        }
-        // ONE BUFFER, ONE PLACE: the completion table tells an entry's buffer from another's by its place, which buffers of no byte share, so one of the two limits gives every entry a byte.
-        if self.metadata_cap == 0 && self.body_cap == 0 {
-            return Err(ConfigError::EntryRoom);
-        }
-        if self.entries < client.caps.slots {
-            return Err(ConfigError::Entries);
-        }
-        // THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE: the budget is new here, so the debit is held against the stated limit whole.
-        let mut budget = EngineBudget::new(self.dataplane.engine_bytes);
-        self.charge_entries(&mut budget)?;
-        Ok(Valid {
-            config: self,
-            endpoint,
-            budget,
-        })
+        Ok(endpoint)
     }
 
     /// Debits `budget` once with the bytes of the completion table's entries, formed by checked arithmetic: the buffers' `entries × (metadata_cap + body_cap)` bytes, then the entries' fixed bytes, a record and a waiter for each, then their sum.

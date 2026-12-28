@@ -280,10 +280,19 @@ pub(crate) fn fence_among(
                     &[],
                 )
                 .unwrap();
+            let newest = || Ok(standby_rows(store, shard));
             steps
-                .release_attach(&gate, &record, &ended, &listings, timing, &[], &[], || {
-                    Ok(Vec::new())
-                })
+                .release_attach(
+                    &gate,
+                    &record,
+                    record.standby,
+                    &ended,
+                    &listings,
+                    timing,
+                    &[],
+                    &[],
+                    newest,
+                )
                 .unwrap();
         }
     }
@@ -6039,6 +6048,7 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
                 .release_attach(
                     &gate,
                     &shard_now(&store),
+                    shard_now(&store).standby,
                     &witness,
                     &listings,
                     settle,

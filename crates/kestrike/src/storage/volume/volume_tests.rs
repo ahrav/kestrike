@@ -3140,7 +3140,14 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
         step(&mut volume, &control, &mut out);
         volume.take_unit()
     });
-    assert_eq!(done, Some(UnitDone::Read { slot: 0, unit: 0 }));
+    assert_eq!(
+        done,
+        Some(UnitDone::Read {
+            slot: 0,
+            unit: 0,
+            count: 1
+        })
+    );
     assert_eq!(
         volume.write_room(),
         2,

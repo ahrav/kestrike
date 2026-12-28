@@ -1,4 +1,4 @@
-//! A reservation-capable test driver for the attach gate and the host fencer: [`Reserving`] passes data commands to a simulated device and answers Register, Acquire, Report, both Preempt-and-Abort forms and the ended-key Preempt itself from a modeled registrant table, so the simulated device's capture holds only medium commands. Several host doubles share one table per volume ([`reserving_as`]), each issuing its commands under its own pair. A preempt updates the table, and medium commands reach the simulated device in every reservation state. Every preempt form leaves every command already queued at a host double or the simulated device to complete in its own order, so a test over this double checks the table transition alone.
+//! A reservation-capable test driver for the attach gate and the host fencer: [`Reserving`] passes data commands to a simulated device and answers Register, Acquire, Report, both Preempt-and-Abort forms and the ended-key Preempt itself from a modeled registrant table, so the simulated device's capture holds only medium commands. Several host doubles share one table per volume ([`reserving_as`]), each issuing its commands under its own pair. A preempt updates the table. While running, a double with reservation limits refuses reads and writes with `NotVerified` until `admit_medium` receives a gate whose `own()` matches the double's pair; from then on its medium commands reach the simulated device in every reservation state. Every preempt form leaves every command already queued at a host double or the simulated device to complete in its own order, so a test over this double checks the table transition alone.
 
 #[cfg(test)]
 use std::cell::{Cell, RefCell};
@@ -457,6 +457,8 @@ pub(crate) struct Registry {
     pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
     pub(crate) unrung: bool,
+    /// The first [`Reserving`] pick on this registry that passes the `spent > 0` guard consumes `ticks_before_pick` and calls `tick(64)` on the stored control before delivering a completion or ringing a doorbell.
+    pub(crate) ticks_before_pick: Option<super::super::device::sim::SimControl>,
     /// While set, a preempt that names its issuer's own key ends every registration under that key, the issuer's
     /// included, and sets `rtype` to 0 if the removal leaves no holder.
     pub(crate) preempt_unregisters: bool,
@@ -483,6 +485,7 @@ pub(crate) struct Reserving {
     /// Set once the inner device proved its stop; every later reservation submit refuses `DeviceGone`.
     stopped: bool,
     drained: bool,
+    admitted: bool,
 }
 
 #[cfg(test)]
@@ -585,6 +588,7 @@ impl Default for Registry {
             lost_unwinds_at: None,
             held: 0,
             unrung: false,
+            ticks_before_pick: None,
             preempt_unregisters: false,
         }
     }
@@ -608,6 +612,7 @@ pub(crate) fn reserving_as(
         pending: VecDeque::new(),
         stopped: false,
         drained: false,
+        admitted: false,
     }
 }
 
@@ -624,6 +629,13 @@ impl Reserving {
     pub(crate) fn without_reservations(self) -> Self {
         Self {
             limits: None,
+            ..self
+        }
+    }
+
+    pub(crate) fn with_medium_open(self) -> Self {
+        Self {
+            admitted: true,
             ..self
         }
     }
@@ -774,6 +786,19 @@ impl Registry {
 
 #[cfg(test)]
 impl Reserving {
+    /// While running, a double with reservation limits refuses reads and writes with `NotVerified` until `admit_medium` receives a gate whose `own()` matches `self.own`. A stopped double skips the admission check.
+    fn medium_submitted(&mut self) -> Result<(), SubmitRefusal> {
+        self.registry.borrow_mut().medium += 1;
+        if self.limits.is_some() && !self.admitted && !self.stopped {
+            self.inner.count_model_refusal();
+            return Err(SubmitRefusal {
+                reason: RefusalReason::NotVerified,
+                code: None,
+            });
+        }
+        Ok(())
+    }
+
     fn mark_unrung(&mut self, token: CommandToken) {
         if self.registry.borrow().unrung {
             self.inner.leave_unrung(token);
@@ -785,6 +810,10 @@ impl Reserving {
         let spent = SPENT_PICKS.with(|picks| picks.replace(picks.get().saturating_sub(1)));
         if spent > 0 {
             return;
+        }
+        let ticked = self.registry.borrow_mut().ticks_before_pick.take();
+        if let Some(control) = ticked {
+            control.tick(64);
         }
         let latch = self.registry.borrow_mut().gone_at_pick.take();
         if let Some((control, fails)) = latch {
@@ -843,7 +872,7 @@ impl Reserving {
     }
 }
 
-// SAFETY: data commands pass unchanged to the simulated device, which keeps the contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call; with `limits` set it forwards none to that device, so medium commands stay refused while a scripted statement stands, and with `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick runs the simulated device's pick first and then takes each reservation command out of `pending` right before its one push, so a pick of that device that unwinds leaves every pending reservation command for a later pick; with `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
+// SAFETY: The double returns refused data commands before device dispatch or data-buffer access. It forwards admitted data commands unchanged to the simulated device, which upholds the data-command contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets exactly one completion unless a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call. With `limits` set the call stays at the double: a gate whose `own()` matches the double's pair admits the double's reads and writes, and the simulated device keeps its medium commands refused while a scripted statement stands. With `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick runs the simulated device's pick first and then takes each reservation command out of `pending` right before its one push, so a pick of that device that unwinds leaves every pending reservation command for a later pick; with `PICK_CAP` set, no case scripts that device's pick to unwind behind its pushes.
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
@@ -859,7 +888,7 @@ unsafe impl Disk for Reserving {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.registry.borrow_mut().medium += 1;
+        self.medium_submitted()?;
         // SAFETY: the caller's contract passes through.
         let accepted = unsafe { self.inner.submit_read(token, device, memory) };
         if accepted.is_ok() {
@@ -874,7 +903,7 @@ unsafe impl Disk for Reserving {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.registry.borrow_mut().medium += 1;
+        self.medium_submitted()?;
         // SAFETY: the caller's contract passes through.
         let accepted = unsafe { self.inner.submit_write(token, device, memory) };
         if accepted.is_ok() {
@@ -891,6 +920,8 @@ unsafe impl Disk for Reserving {
         assert!(!registry.admission_panics, "the scripted admission panics");
         if self.limits.is_none() {
             self.inner.admit_medium(gate);
+        } else if gate.own() == self.own {
+            self.admitted = true;
         }
     }
 
@@ -1054,4 +1085,73 @@ fn a_report_tally_by_issuer_refuses_a_command_logged_with_no_issuer() {
     let mut table = Registry::default();
     table.log.push(ReservationCommand::Report { not_before: 0 });
     let _ = table.reports_by(own());
+}
+
+#[test]
+fn a_reserving_double_refuses_a_read_and_a_write_until_a_gate_value_names_its_own_pair() {
+    use super::super::device::Operation;
+    use super::super::volume_fixture::{BUFFER, device_with};
+    let mut pages = [[0u8; 4096]; 7];
+    let memory: [DmaRange; 7] = std::array::from_fn(|n| {
+        DmaRange::new(std::ptr::NonNull::from(&mut pages[n]).cast(), 0, 4096)
+    });
+    let device = DeviceRange::new(0, 4096).unwrap();
+    let (disk, control) = device_with(7, BUFFER);
+    let (mut double, registry) = reserving(disk);
+    let mut next = 0_usize;
+    let mut sent = |double: &mut Reserving, write: bool| {
+        let (token, memory) = (CommandToken::from_raw(next as u64 + 1), memory[next]);
+        next += 1;
+        // SAFETY: Each command has exclusive access to its own page. The borrows used to build `memory` end before submission, and `pages` outlives the receiving double.
+        let submitted = unsafe {
+            match write {
+                true => double.submit_write(token, device, memory),
+                false => double.submit_read(token, device, memory),
+            }
+        };
+        submitted.map_err(|refusal| refusal.reason)
+    };
+    let refused = Err(RefusalReason::NotVerified);
+    assert_eq!(
+        (sent(&mut double, false), sent(&mut double, true)),
+        (refused, refused),
+        "with no gate value passed"
+    );
+    double.admit_medium(&super::Fenced::assumed_for(foreign()));
+    assert_eq!(
+        (sent(&mut double, false), sent(&mut double, true)),
+        (refused, refused),
+        "behind a gate value for another pair"
+    );
+    assert_eq!(
+        (
+            control.accepted(Operation::Read),
+            control.accepted(Operation::Write)
+        ),
+        (0, 0),
+        "a refused command stays with the double"
+    );
+    assert_eq!(medium(&control), 4, "each refused command counts");
+    double.admit_medium(&super::Fenced::assumed_for(own()));
+    assert_eq!(
+        (sent(&mut double, false), sent(&mut double, true)),
+        (Ok(()), Ok(())),
+        "behind a gate value for the double's own pair"
+    );
+    assert_eq!(
+        (
+            control.accepted(Operation::Read),
+            control.accepted(Operation::Write)
+        ),
+        (1, 1)
+    );
+    assert_eq!(
+        (registry.borrow().medium, registry.borrow().admissions.len()),
+        (6, 2),
+        "the registry counts each submit, refused or admitted, and each gate value"
+    );
+    let (disk, plain_control) = device_with(8, BUFFER);
+    let mut plain = reserving(disk).0.without_reservations();
+    assert_eq!(sent(&mut plain, false), Ok(()));
+    assert_eq!(plain_control.accepted(Operation::Read), 1);
 }

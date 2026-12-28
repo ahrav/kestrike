@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-owner-reclaim-step-preempts-then-drops-off-poll-the-close-rests-on-read-order",
+  "kind": "contract-change",
+  "changed": "The reference of owner-reclaim-step-preempts-then-drops-off-poll in verification/obligations.json, one clause. It read that the close of the order between a reconciler's end, the owner's drop and a designation of the same host holds only while the owner's View reads the volume record before the shard record. A serving owner's View sends both reads in one store call and keeps that call's shard read only beside a volume read at a version its store client held before the call, and reads the shard record again behind any other volume read (Client::read_view). The clause now reads that the close holds only while the owner's View keeps READ-ORDER, the rule of failover/poll.rs that a check uses a shard read taken at or after a point at which the volume record held the value the check judges. The invariant, the tests and the controls of the record are unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "owner-reclaim-step-preempts-then-drops-off-poll",
+    "reason": "The record's reference names the condition under which NAMED-PAIR-KEPT closes the order, and the View meets that condition by READ-ORDER in both of its forms, two calls and one."
+  }
+}
