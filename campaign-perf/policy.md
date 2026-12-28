@@ -121,7 +121,11 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
   provider and on its storage's tick.
 - The driver prints no figure and names the generator where the run's `cell-record` gives a
   `generator.share_ppm` of 250,000 or more, or none: the harness's own compare then takes
-  too much of the saturation. No run of this unit on its cell has stated that share for
+  too much of the saturation. It prints none either for a generator whose `pattern_us` is
+  0 or whose `compared_bytes` hold fewer than 128 for each hit of the saturation. The
+  record's `executable_sha256` is read by neither the check nor the driver: a driver that
+  is started with no new build behind a change of the surface prints a figure of the
+  earlier build. No run of this unit on its cell has stated that share for
   the present compare. The enrollment reads it, and a share at the bound is a finding for
   the head lead and no reason to lift the bound.
 - A busy turn holds the poll that found the work. That poll is the volume's tick, which

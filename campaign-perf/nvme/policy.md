@@ -75,15 +75,19 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   is no change that these units can judge.
 - **The evidence of a run.** The check and the driver each hold the run's `cell-record` to
   the form they read and an exit of 0, to the run, the kind, the seed, the workload, the
-  shape and the compare that they launched, and the samples file to the SHA-256 that the
-  record states. Each ends at 128 where one of these does not hold. The driver alone reads
+  shape and the compare that they launched, the samples file to the SHA-256 that the
+  record states, and the samples' first line to the run, the kind, the seed and the
+  workload that they launched. Each ends at 128 where one of these does not hold. The
+  record's `executable_sha256` is read by neither program: a driver that is started with
+  no new build behind a change of the surface prints a figure of the earlier build. The driver alone reads
   the lines `BUSY` and `FILL-BUSY`: it takes exactly one valid line of each word, holds
   their spans, hits and fills to the samples file, and ends at 128 where one of those does
   not hold.
 - **The generator's bound (working).** The record states `generator.share_ppm`, the time of
   the harness's own compare over the saturation's span, in parts per million. The driver
-  computes it from the generator's members, and at 250,000 or more, or with no such
-  record, it prints no figure and names the generator. The share is of the span and not of
+  computes it from the generator's members, and at 250,000 or more, with no such
+  record, with a `pattern_us` of 0, or with fewer `compared_bytes` than 128 for each hit
+  of the saturation, it prints no figure and names the generator. The share is of the span and not of
   `busy_ns`, so the compare's part of a hit's number is larger by the thread's idle part.
   No bound qualifies the load: the harness's preparation is taken out of its number. The
   fifteen runs of the plants' series read 15,645 to 16,380 under `edges`, and earlier runs
@@ -165,8 +169,9 @@ difference as `fill_ns`.
   of the journal's writes that a shipped owner makes.
 - What else the harness does in a busy turn stays inside the number: the loop's own clock
   readings, the staging of each sample row, the release of each pattern buffer under the
-  compare `whole`, and under `edges` a second entry into the fill's receive path, since
-  the pool hands each fill over in two pieces.
+  compare `whole`, under `edges` a second entry into the fill's receive path, since
+  the pool hands each fill over in two pieces, and the two readings of the volume's
+  counters in each turn of the load, one ahead of the poll and one behind the settle.
 - A saving is time of the owner's thread that a fill no longer costs. Work that a change
   moves to another thread, into an idle turn or outside the load is no saving, though the
   number falls by it. An audit reads `busy_turns`, `idle_turns` and `span_us` on

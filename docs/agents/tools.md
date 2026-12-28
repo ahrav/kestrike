@@ -4774,7 +4774,8 @@ difference inside the limit as well.
 
 ## The busy time of the measuring owner
 
-Beside exit 0 `kestrike-measure` prints two lines that no `measure-` tool reads: `BUSY`, the
+Beside exit 0 the words `measure` and `kinds-measure` of `kestrike-measure`, and those two
+alone, print two lines that no `measure-` tool reads: `BUSY`, the
 saturation's busy turns with its hits, and `FILL-BUSY`, the load's busy turns with its
 acknowledged fills and `made_ns`, the harness's own preparation of those fills. The usage text of
 its word `measure` states the rule of a busy turn and each member.
