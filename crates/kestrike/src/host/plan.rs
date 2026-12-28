@@ -16,8 +16,7 @@
 //!   endpoint's request slots, the clients' and a session's shares, the followers, the bursts of a storage
 //!   poll ([`Plan::tick`], POLL-TAKES-THE-TABLE), the index's fill records,
 //!   the storage's lease credits and object rights, and the two maintenance watermarks that count requests and
-//!   PUTs. With no rate stated the result is the kind's shape and counts of [`AttachShape::granted`], so such
-//!   a plan holds what it held before the rule. The layout's entries, slots and delta blocks follow the three
+//!   PUTs. The layout's entries, slots and delta blocks follow the three
 //!   sizing keys and [`SPARE`] alone, so a volume's layout is one at every grant and rate.
 //! - LOWERED-FROM-THE-PLAN: the plan asks the driver for its table ([`Plan::spdk`]). Where the driver keeps
 //!   fewer commands, the serving start derives the rule again under the driver's answer and starts the owner
@@ -262,6 +261,10 @@ const OPEN_WRITES: Option<u32> = None;
 /// The keys a shape's refusal names: the two rates stated of the volume, and the Report deadline the bound on
 /// the command table is computed under.
 const RATE: [&str; 3] = ["volume_iops", "volume_bytes_per_sec", "report_deadline_us"];
+const STATED: [&str; 2] = [RATE[0], RATE[1]];
+const RATE_WAITS: &str = "no owner starts from a stated rate of its volume: the table a rate derives waits for the \
+                          stop that ends an owner's open writes ahead of the disable, and for its runs on a device; \
+                          take both keys out of the configuration, and the owner starts with the shape of its kind";
 /// Fragments of a PUT's window, and of a session's.
 const WINDOW: u32 = 16;
 const RESERVE_UNITS: u64 = 1;
@@ -842,6 +845,17 @@ pub struct Plan {
 }
 
 impl Plan {
+    pub fn starting(
+        config: &Config,
+        recovery: CpuSet,
+        mapped: Option<&NvmeBinding>,
+    ) -> Result<Self, Refused> {
+        if config.volume_iops.is_some() || config.volume_bytes_per_sec.is_some() {
+            return Err(refused(&STATED)(RATE_WAITS.to_owned()));
+        }
+        Self::of(config, recovery, mapped)
+    }
+
     /// The plan of `config`, whose recovery helpers run on `recovery`.
     ///
     /// `mapped` is the entry the attach connects; `None` plans a shared volume.

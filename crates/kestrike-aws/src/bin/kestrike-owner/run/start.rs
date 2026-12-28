@@ -479,7 +479,7 @@ impl Start<'_> {
             Ok(entry) => entry,
             Err(failed) => return Err(self.ended(End::Failed, failed)),
         };
-        match Plan::of(config, recovery, Some(&mapped)) {
+        match Plan::starting(config, recovery, Some(&mapped)) {
             Ok(plan) => Ok((mapped, plan)),
             Err(refused) => {
                 let line = format!(

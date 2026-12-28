@@ -306,8 +306,18 @@ polling CPU of its own, and no more than 2 hosts read a whole zone that way.
 
 ## Under a stated rate
 
-An owner's configuration may state the two rates its volume is provisioned
-for, `volume_iops` and `volume_bytes_per_sec`, both or neither. With both,
+An owner's file may hold the two rates its volume is provisioned for,
+`volume_iops` and `volume_bytes_per_sec`, both or neither, and the loader
+reads them. An owner that starts from a file with either key is refused at
+its start, by both keys, on every kind of device, and `kestrike-inspect plan`
+plans through the same function (`Plan::starting`). The table a rate derives
+waits for the stop that ends an owner's open writes ahead of the disable, and
+for its runs on a device, so an owner's file states neither key today. On
+`hdd` the two keys move no count of the plan, and on a local `nvme` drive,
+which sends no reservation Report, they move none either. The rest of this
+section states what the plan's rule (`Plan::of`) derives from the two rates.
+
+With both,
 the plan takes its command table, its request slots and its buffers from one
 rule: from the commands its driver keeps accepted at once, from the buffers
 the plan grants and from those rates. State the provisioned figures and none
