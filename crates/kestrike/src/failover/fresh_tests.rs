@@ -2757,7 +2757,9 @@ pub(crate) fn activate(log: &Log) -> (Activated, Pair) {
 
 /// A local record whose pair differs from the pair the volume record enrolls for this attach refuses before any
 /// device command and requests the empty spare's retirement. A key mismatch refuses before the local record's write;
-/// a host ID mismatch under the recorded key refuses at the enrollment.
+/// a host ID mismatch under the recorded key refuses at the enrollment. Neither row sends the store a write: the
+/// enrollment write, the path's one store write ahead of the bump, stands behind both refusals, so each row leaves
+/// the store's count of received writes as the seeding left it.
 #[test]
 fn an_altered_local_record_refuses_before_any_device_command() {
     let altered = |pair| VolumeRecord {
@@ -2785,6 +2787,7 @@ fn an_altered_local_record_refuses_before_any_device_command() {
         ),
     ] {
         let store = store(shard_record(0), altered(recorded));
+        let received = store.0.borrow().received();
         let log = Log::default();
         let refused = run(
             &store,
@@ -2797,7 +2800,11 @@ fn an_altered_local_record_refuses_before_any_device_command() {
         assert_eq!(refused.flip, Some(Target::of(&shard_record(0))));
         assert_eq!(*log.borrow(), written);
         assert_eq!(shard_now(&store).attempts, 0);
-        assert_eq!(store.0.borrow().commit_count(&Key::Volume(volume_id())), 1);
+        assert_eq!(
+            store.0.borrow().received(),
+            received,
+            "{check:?}: no enrollment write, the store received no write behind its seeding"
+        );
     }
 }
 
@@ -2997,6 +3004,17 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
         ..volume_record()
     };
     let store = self::store(shard_record(0), replayed);
+    // The writes the store received, and the commits of the shard record and of its coverage pages.
+    let pages = shard_record(0).pages.get();
+    let written = |store: &Shared| {
+        let sim = store.0.borrow();
+        let commits: usize = std::iter::once(Key::Shard(shard()))
+            .chain((0..pages).map(|page| Key::Page(shard(), page)))
+            .map(|key| sim.commit_count(&key))
+            .sum();
+        (sim.received(), commits)
+    };
+    let seeded = written(&store);
     let log = Log::default();
     let mut local = Records {
         record: Some(issued.clone()),
@@ -3010,7 +3028,15 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
         ["record", "bump"],
         "a pair recorded under a key no entry derives replays with no enrollment write"
     );
-    assert_eq!(store.0.borrow().commit_count(&Key::Volume(volume_id())), 1);
+    // Behind the seeding the passing run sends the store the bump and the Confirm of the shard record and the
+    // fence's one write of each coverage page, and each of them commits. Those commits account for every write
+    // the store received, so none of them is a write of the volume record, committed or refused.
+    let (received, commits) = written(&store);
+    assert_eq!(
+        (received - seeded.0, commits - seeded.1),
+        (2 + u64::from(pages), 2 + usize::from(pages)),
+        "(the writes the store received behind the seeding, the commits of the shard record and its coverage pages)"
+    );
     for commit in [false, true] {
         let store = self::store(shard_record(0), volume_record());
         for arm in [Arm::Pass, Arm::Pass, Arm::Timeout { commit }] {
