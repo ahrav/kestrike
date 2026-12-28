@@ -90,7 +90,6 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
     }
 
-    /// Returns whether the most recent `close` returned `Draining` from the wait of FOLLOW-CLOSE.
     pub(crate) fn close_waits(&self) -> bool {
         let waits = |following: &Following| following.closing.is_some() && !following.stopping;
         self.following.as_ref().is_some_and(waits)

@@ -21,7 +21,7 @@ struct Input {
 const LATER: [(&str, &str); 14] = [
     (
         "crates/kestrike-tools/src/measure/fio.rs",
-        "d20b9053847c2a6ed280e6bc93ceb8095ad9020e020c29fff2f2bcae79590111",
+        "f23c736a62403a3f4dc956f889e5b180393d6b35a9d9884eba2a9e7081518bc4",
     ),
     (
         "crates/kestrike-tools/src/measure/input.rs",
