@@ -476,6 +476,9 @@ pub struct MaintainReport {
     /// among held or detached members.
     pub blocked_by_readers_or_io: bool,
     pub beyond_allowance: bool,
+    /// `window_resting` records whether any Headroom window step returned `Stepped::Resting` during the
+    /// reported maintenance call.
+    pub window_resting: bool,
     /// The budget stopped execution before a stage or a repeated Headroom
     /// step.
     /// `budget_exhausted` equals `stopped_by.is_some()`.
@@ -1273,6 +1276,7 @@ impl<P: Platform> Storage<P> {
         };
         report.beyond_allowance |= stepped == Stepped::Allowance;
         report.blocked_by_readers_or_io |= stepped == Stepped::Resting;
+        report.window_resting |= stepped == Stepped::Resting;
     }
 
     /// Whether the Headroom stage may repeat: the suffix reports no queue, or fewer pending blocks than half of its

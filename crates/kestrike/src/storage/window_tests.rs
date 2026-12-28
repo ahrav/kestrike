@@ -755,3 +755,28 @@ fn a_window_whose_commit_meets_a_poisoned_shard_rests_and_tries_no_resident_of_i
     );
     assert_eq!(storage.maintain_totals().evicted, 0);
 }
+
+#[test]
+fn a_call_s_report_names_a_resting_window_and_no_window_that_names_a_victim() {
+    let storage = filled(&[11, 12, 21, 26]);
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (1..=31u8)
+        .filter(|n| ![11, 12, 21, 26].contains(n))
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .collect();
+    refuse_four(&storage);
+    let report = maintain(&storage);
+    assert_eq!(
+        (report.window_resting, report.evicted),
+        (true, 0),
+        "every resident is leased, so the window's round names no victim and it rests: {report:?}"
+    );
+    drop(leases);
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    let report = maintain(&storage);
+    assert!(
+        !report.window_resting && report.evicted > 0,
+        "a window that names its victims does not rest: {report:?}"
+    );
+}

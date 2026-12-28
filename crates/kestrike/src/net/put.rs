@@ -220,6 +220,9 @@ pub struct Put<'s, 'a, P: Platform> {
 }
 
 impl<P: Platform> Put<'_, '_, P> {
+    fn claim_revoked(&self) -> bool {
+        matches!(&self.stage, Some(Stage::Claiming(attempt, ..)) if attempt.revoked())
+    }
     fn draining(&self) -> bool {
         matches!(self.stage, Some(Stage::Draining(..)))
     }
@@ -429,7 +432,7 @@ pub struct PutReport {
     pub reserve_refused: u64,
     /// Reservations refused with [`FillReserveError::ObjectSlotsFull`] because no object slot was free; a BEGIN short of a fill record counts in `refused_fill_slots` instead.
     pub reserve_refused_slots: u64,
-    /// Reservations refused with [`FillReserveError::PayloadFull`] count here when the layout's unit or extent requirements exceed every free run's capacity, or the sequence arena's blocks are exhausted. Refusals at the run-waiter cap count in [`run_wait_refused`](Self::run_wait_refused).
+    /// Reservations refused with [`FillReserveError::PayloadFull`] count here when the layout's unit or extent requirements exceed every free run's capacity, or the sequence arena exhausts its blocks. Refusals at the run-waiter cap count in [`run_wait_refused`](Self::run_wait_refused). At the deadline, a waiter in `Stage::Claiming` counts against the counter for its stored refusal; any other stage with a run wait counts here.
     pub reserve_refused_payload: u64,
     /// Reservations refused with [`FillReserveError::CleanReserve`] because the charge plus the clean reserve and the escrow of promised units exceeded the free units.
     pub reserve_refused_clean_reserve: u64,
@@ -496,6 +499,7 @@ pub(super) struct PutCore<'m> {
     /// The peer and table slot of the PUT that holds each lane, written when the PUT takes the lane; read only for a lane marked in `holding`.
     holders: Box<[(PeerId, u16)]>,
     marked_waiters: Box<[u64]>,
+    window_resting: bool,
     /// `wait_floor` is a lower bound on the marked PUTs' wait units and equals their minimum while `floor_stale` is false. A lower floor makes `proves_no_run` harder to satisfy.
     wait_floor: u64,
     /// `floor_stale` records removal of a mark at `wait_floor`. The next progress pass with work recomputes `wait_floor` by scanning remaining marks once, batching recomputation across waiter removals.
@@ -655,6 +659,7 @@ impl<'m> PutCore<'m> {
                 .into_boxed_slice(),
             holders: vec![(PeerId(0), 0); config.puts as usize].into_boxed_slice(),
             marked_waiters: vec![0; words].into_boxed_slice(),
+            window_resting: false,
             wait_floor: u64::MAX,
             floor_stale: false,
             pending: 0,
@@ -1772,6 +1777,21 @@ impl<'m> PutCore<'m> {
         self.refuse_with(requests, serve, table, status, fill_failure(status), now_us);
     }
 
+    fn end_revoked<C, P: Platform>(
+        &mut self,
+        requests: &mut Requests<C, Put<'_, '_, P>>,
+        serve: &mut ServeCore,
+        table: RequestId,
+        now_us: u64,
+    ) {
+        let status = self.reserve_status(ReserveRefusal::Fill(FillReserveError::Superseded));
+        self.fail(requests, serve, table, status, now_us);
+    }
+
+    pub(super) fn window_rests(&mut self, resting: bool) {
+        self.window_resting = resting;
+    }
+
     fn refuse_with<C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
@@ -1941,9 +1961,11 @@ impl<'m> PutCore<'m> {
         }
         // Whether the serving token admits fills at the owner's latest deadline sample, read once for the pass when a fully submitted upload asks.
         let mut admitted = None;
-        // Whether the pass's first run waiter, in rank order, has waited at least `run_wait_us / 2` microseconds. While it has, the pass skips the claims and placements of every later run waiter. `None` until the pass visits a run waiter.
+        // Whether the pass's first run waiter, in rank order, holds the later run waiters: it has waited at least `run_wait_us / 2` microseconds and `window_resting` is false. While it holds, the pass skips the claims and placements of every later run waiter. `None` until the pass visits a run waiter.
         let mut first_holds = None;
         let half_us = self.config.run_wait_us / 2;
+        let resting = self.window_resting;
+        let holds = |began: u64| !resting && now_us.saturating_sub(began) >= half_us;
         let ranked = self.next_rank;
         let held = (ranked as usize).div_ceil(u64::BITS as usize);
         let mut from = 0;
@@ -1956,23 +1978,43 @@ impl<'m> PutCore<'m> {
                 self.waiting(slot as u16),
                 "rank {rank} names a waiting slot"
             );
-            if self.is_marked(slot)
-                && (first_holds == Some(true) || storage.proves_no_run(self.wait_floor))
-            {
-                #[cfg(test)]
-                if first_holds != Some(true) {
-                    PROVEN_RUN_WAITS.with(|total| total.set(total.get() + 1));
+            if self.is_marked(slot) {
+                let proven = match first_holds {
+                    Some(true) => None,
+                    Some(false) => Some(storage.proves_no_run(self.wait_floor)),
+                    None => {
+                        let read = requests.live_put(slot).map(|(table, put)| {
+                            let units = put.stage.as_ref().and_then(Stage::run_wait);
+                            (table, put.claim_revoked(), put.wait_began_us, units)
+                        });
+                        if let Some((table, true, ..)) = read {
+                            self.end_revoked(requests, serve, table, now_us);
+                            continue;
+                        }
+                        let units = read.and_then(|read| read.3).unwrap_or(self.wait_floor);
+                        let proven = storage.proves_no_run(units);
+                        if proven && let Some((_, _, began, _)) = read {
+                            first_holds = Some(holds(began));
+                        }
+                        Some(proven)
+                    }
+                };
+                if proven != Some(false) {
+                    #[cfg(test)]
+                    if proven.is_some() {
+                        PROVEN_RUN_WAITS.with(|total| total.set(total.get() + 1));
+                    }
+                    self.report.run_waits += 1;
+                    continue;
                 }
-                self.report.run_waits += 1;
-                if first_holds.is_none() {
-                    let began = requests.live_put(slot).map(|(_, put)| put.wait_began_us);
-                    first_holds = began.map(|began| now_us.saturating_sub(began) >= half_us);
-                }
-                continue;
             }
             let Some((table, put)) = requests.live_put(slot) else {
                 continue;
             };
+            if put.claim_revoked() {
+                self.end_revoked(requests, serve, table, now_us);
+                continue;
+            }
             self.observe(put, volume);
             if put
                 .stage
@@ -1986,7 +2028,7 @@ impl<'m> PutCore<'m> {
                     }
                     Some(false) => {}
                     None => {
-                        first_holds = Some(now_us.saturating_sub(put.wait_began_us) >= half_us);
+                        first_holds = Some(holds(put.wait_began_us));
                     }
                 }
             }
