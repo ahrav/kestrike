@@ -402,6 +402,7 @@ struct Acked {
     boot: [u8; 16],
     highest_stamp: u64,
     sequence: u64,
+    at: u64,
 }
 
 struct Prepared {
@@ -454,6 +455,7 @@ pub struct Agent {
     watch: Watch,
     keys: Prepared,
     version: Option<u64>,
+    listed: bool,
     statuses: Vec<Received>,
     /// The restart grace defaults to [`RESTART_GRACE_US`].
     grace_us: u64,
@@ -477,6 +479,7 @@ pub struct Agent {
     roster: Vec<Host>,
     /// The other hosts of the last sync's placement, in host order.
     placed: Vec<Host>,
+    zone: Vec<(Host, Partition)>,
     retired: Vec<Host>,
     /// `acked` stores one entry per host in `placed` with a verified heartbeat, in host order.
     acked: Vec<Acked>,
@@ -538,7 +541,7 @@ type Listed = (Shard, ShardGeneration, u32, Option<VolumeId>);
 struct Asked {
     last: ProbeRequest,
     count: u64,
-    sent: Vec<(Host, bool)>,
+    sent: Vec<(Host, Reading)>,
 }
 
 /// Reasons [`Agent::new`] refuses construction.
@@ -595,6 +598,7 @@ impl Agent {
                 peers: Vec::new(),
             },
             version: None,
+            listed: false,
             statuses: Vec::new(),
             grace_us: RESTART_GRACE_US,
             stale_us: STALE_US,
@@ -606,6 +610,7 @@ impl Agent {
             owned: None,
             roster: Vec::new(),
             placed: Vec::new(),
+            zone: Vec::new(),
             retired: Vec::new(),
             acked: Vec::new(),
             sequence: 0,
@@ -752,8 +757,15 @@ impl Agent {
                 let last = asked.filter(|asked| asked.last == request);
                 let sent =
                     last.and_then(|asked| asked.sent.iter_mut().find(|sent| sent.0 == prober));
-                if let (Reading::Dead(_), Some(sent)) = (reading, sent) {
-                    sent.1 = true;
+                if let Some(sent) = sent {
+                    sent.1 = match reading {
+                        Reading::Dead(failure)
+                            if !self.watch.confirms(request.suspect, failure) =>
+                        {
+                            Reading::Unknown
+                        }
+                        reading => reading,
+                    };
                 }
             }
             Err(refusal) => out.refused.push(refusal),
@@ -789,39 +801,56 @@ impl Agent {
     }
 
     /// PROBE-OUTSIDE-PARTITION selects at most [`MAX_PROBERS`] recipients for `request`. `sent` holds the
-    /// recipients of the last request about the suspect, in that request's order, each with whether the detector
-    /// took its DEAD answer. The first such answerers of distinct partitions, at most [`Watch::quorum`], keep a
-    /// place and lead this request's order. The remaining places rotate over groups of the other candidates: one
-    /// group per partition, and a second one for a partition's hosts that the directory lists retired, behind
-    /// every group of other hosts. Each candidate ranks by its place in its group, then by its group's place in
-    /// that order. `count` is the number of requests sent about the suspect so far. The group window starts at
-    /// the first group and moves by the count of remaining places each request. The host place within each group
-    /// starts at this host's number and moves by one once the window has covered every group.
-    fn probers(&self, request: &ProbeRequest, count: u64, sent: &[(Host, bool)]) -> Vec<Host> {
+    /// recipients of the last request about the suspect, in that request's order, each with the reading the
+    /// detector took from it, a DEAD reading only where it confirms the observer's suspicion. The first DEAD
+    /// answerers of distinct partitions, at most [`Watch::quorum`] and at most `MAX_PROBERS - 1`, keep a place
+    /// and lead this request's order. The remaining places, one or more, rotate over groups of the other
+    /// candidates: one group per partition, and a second one for a partition's hosts that the directory lists
+    /// retired, behind every group of other hosts. Each candidate ranks by its place in its group, then by its
+    /// group's place in that order. `count` is the number of requests sent about the suspect so far. The group
+    /// window starts at the first group and moves by the count of remaining places each request. The host place
+    /// within each group starts at this host's number and moves by one once the window has covered every group.
+    fn probers(&self, request: &ProbeRequest, count: u64, sent: &[(Host, Reading)]) -> Vec<Host> {
         let candidates: Vec<(Host, Partition)> = (self.watch.placement().iter())
             .filter(|&&(host, partition)| {
                 host != self.own && host != request.suspect && partition != request.partition
             })
             .copied()
             .collect();
-        let mut kept: Vec<(Host, Partition)> = Vec::new();
-        for (answerer, _) in sent.iter().filter(|(_, dead)| *dead) {
-            let placed = candidates.iter().find(|(host, _)| host == answerer);
-            if let Some(&(host, partition)) = placed
-                && kept.len() < self.watch.quorum()
-                && kept.iter().all(|&(_, held)| held != partition)
+        let placed = |answerer: Host| {
+            candidates
+                .iter()
+                .copied()
+                .find(|(host, _)| *host == answerer)
+        };
+        let heard = sent.iter().find(|(_, reading)| *reading == Reading::Alive);
+        let heard = heard.and_then(|&(answerer, _)| placed(answerer));
+        let mut kept: Vec<(Host, Partition)> = heard.into_iter().collect();
+        let alive = kept.len();
+        for &(answerer, reading) in sent {
+            if let (Reading::Dead(_), Some((host, partition))) = (reading, placed(answerer))
+                && kept.len() - alive < self.watch.quorum()
+                && kept.len() < MAX_PROBERS - 1
+                && kept[alive..].iter().all(|&(_, held)| held != partition)
             {
                 kept.push((host, partition));
             }
         }
         let free = MAX_PROBERS.saturating_sub(kept.len());
-        let unit = |&(host, partition): &(Host, Partition)| {
-            (self.retired.binary_search(&host).is_ok(), partition.0)
+        let recent = |host: Host| {
+            let acked = self.acked.binary_search_by_key(&host, |acked| acked.host);
+            acked.is_ok_and(|at| {
+                self.turned_at.saturating_sub(self.acked[at].at) <= self.watch.reach()
+            })
         };
-        let mut units: BTreeMap<(bool, u32), (usize, usize)> = BTreeMap::new();
-        for retired in [false, true] {
+        let unit = |&(host, partition): &(Host, Partition)| {
+            let retired = self.retired.binary_search(&host).is_ok();
+            (2 * u8::from(retired) + u8::from(!recent(host)), partition.0)
+        };
+        let mut units: BTreeMap<(u8, u32), (usize, usize)> = BTreeMap::new();
+        for class in 0..4 {
             let listed = candidates.iter().map(unit);
-            for unit in listed.filter(|unit| unit.0 == retired) {
+            for unit in listed.filter(|unit| unit.0 == class) {
                 let order = units.len();
                 units.entry(unit).or_insert((order, 0)).1 += 1;
             }
@@ -873,7 +902,9 @@ impl Agent {
             let asked = Asked {
                 last: request,
                 count: count.wrapping_add(1),
-                sent: probers.into_iter().map(|prober| (prober, false)).collect(),
+                sent: (probers.into_iter())
+                    .map(|prober| (prober, Reading::Unknown))
+                    .collect(),
             };
             (self.asked).insert(request.suspect, asked);
         }
@@ -1536,11 +1567,7 @@ impl Agent {
         }
     }
 
-    fn judge(
-        &self,
-        directory: &Directory<HostProjection>,
-        placement: &[(Host, Partition)],
-    ) -> Result<Judged, WatchRefusal> {
+    fn judge(&self, directory: &Directory<HostProjection>) -> Result<Judged, WatchRefusal> {
         let (own, held) = (&self.keys.own, self.version);
         if held.is_some_and(|held| directory.version() < held) {
             return Err(WatchRefusal::Version);
@@ -1558,8 +1585,9 @@ impl Agent {
                 let peer = peers.next().filter(|peer| peer.host == host);
                 peer.is_some_and(|peer| peer.beats_under(&beat) && peer.probes_under(&probe))
             });
-            let same = repeats && peers.next().is_none();
-            return match same && placement == self.watch.placement() {
+            let same = repeats && peers.next().is_none() && keys(own.host).is_some() == self.listed;
+            let zone = directory.zone_hosts().map(Self::listed);
+            return match same && zone.eq(self.zone.iter().copied()) {
                 true => Ok(Judged::Repeats),
                 false => Err(WatchRefusal::Divergent),
             };
@@ -1583,6 +1611,9 @@ impl Agent {
 
     fn take(&mut self, directory: &Directory<HostProjection>, beats: &[Host]) {
         self.version = Some(directory.version());
+        self.listed = directory.keys().heartbeat(self.own).is_some();
+        self.zone.clear();
+        (self.zone).extend(directory.zone_hosts().map(Self::listed));
         self.keys.peers.clear();
         let taken = others(directory.keys(), self.own).map(|(host, beat, probe)| PeerKeys {
             host,
@@ -1591,13 +1622,22 @@ impl Agent {
             keyed: probe.keyed(),
         });
         self.keys.peers.extend(taken);
-        (self.acked).retain(|acked| !beats.contains(&acked.host));
+        (self.acked).retain(|acked| beats.binary_search(&acked.host).is_err());
+    }
+
+    fn listed(entry: &HostEntry) -> (Host, Partition) {
+        (entry.host, entry.placement.partition)
     }
 
     fn sync(&mut self, sync: Synced<'_>, now: u64) -> Result<(), WatchRefusal> {
-        let placed = |entry: &HostEntry| (entry.host, entry.placement.partition);
-        let placement: Vec<(Host, Partition)> = sync.directory.zone_hosts().map(placed).collect();
-        let judged = self.judge(sync.directory, &placement)?;
+        let named = sync.records.iter().flat_map(|r| [Some(r.owner), r.standby]);
+        let mut named: Vec<Host> = named.flatten().collect();
+        named.sort_unstable();
+        let placement: Vec<(Host, Partition)> = (sync.directory.zone_hosts())
+            .filter(|entry| entry.placed(named.binary_search(&entry.host).is_ok()))
+            .map(Self::listed)
+            .collect();
+        let judged = self.judge(sync.directory)?;
         let (beats, probes): (&[Host], &[Host]) = match &judged {
             Judged::Repeats => (&[], &[]),
             Judged::Takes { beats, probes } => (beats, probes),
@@ -1612,7 +1652,7 @@ impl Agent {
         self.retired.clear();
         let retired = sync.directory.zone_hosts().filter(retired);
         self.retired.extend(retired.map(|entry| entry.host));
-        (self.outstanding).retain(|(_, prober, _)| !probes.contains(prober));
+        (self.outstanding).retain(|(_, prober, _)| probes.binary_search(prober).is_err());
         if matches!(judged, Judged::Takes { .. }) {
             self.take(sync.directory, beats);
         }
@@ -1761,6 +1801,7 @@ impl Agent {
             boot,
             highest_stamp,
             sequence,
+            at: now,
         };
         let (acked, outside) = match self.watch.admit(bytes, key, now) {
             Ok(h) => (kept(h.host, h.boot, h.booted_at_us, h.sequence), None),
@@ -1781,6 +1822,7 @@ impl Agent {
                 if kept.boot == acked.boot {
                     let raised = acked.sequence > kept.sequence;
                     kept.sequence = kept.sequence.max(acked.sequence);
+                    kept.at = if raised { now } else { kept.at };
                     raised
                 } else if admitted_by_table || later_boot || acks_recent_heartbeat {
                     *kept = Acked {
