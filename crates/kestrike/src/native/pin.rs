@@ -41,6 +41,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use spdk_sys as sys;
 
 use super::dma::{DmaObserved, NativeDma};
+use crate::bind::{Word, raw};
 
 /// The slots of the ring's table: the kernel registers at most 16,384 fixed
 /// buffers with one ring.
@@ -286,9 +287,16 @@ impl KernelRing {
     /// memory.
     pub(crate) fn open() -> Result<Self, PinError> {
         let mut params = [0u64; 15];
-        // SAFETY: `params` is writable for the 120 bytes of `io_uring_params`, which the kernel reads and fills.
-        let ring =
-            unsafe { libc::syscall(libc::SYS_io_uring_setup, 1 as c_uint, params.as_mut_ptr()) };
+        let words = [
+            1,
+            params.as_mut_ptr().expose_provenance() as Word,
+            0,
+            0,
+            0,
+            0,
+        ];
+        // SAFETY: `io_uring_setup` takes one entry by value and reads and fills the 120 bytes of `io_uring_params` at `params`, which outlives the call. A descriptor it returns is new to the process.
+        let ring = unsafe { raw(libc::SYS_io_uring_setup, words) };
         let ring = c_int::try_from(ring).ok().filter(|ring| *ring >= 0);
         let ring = ring.ok_or_else(|| PinError {
             step: PinStep::Ring,
@@ -310,16 +318,16 @@ impl KernelRing {
     }
 
     fn register<T>(&self, opcode: c_uint, argument: &T) -> Result<(), i32> {
-        // SAFETY: `argument` is the structure `opcode` reads, of the size given, and each range it names is the caller's to register.
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_io_uring_register,
-                self.0.as_raw_fd(),
-                opcode,
-                std::ptr::from_ref(argument),
-                size_of::<T>() as c_uint,
-            )
-        };
+        let words = [
+            Word::from(self.0.as_raw_fd()),
+            Word::from(opcode),
+            std::ptr::from_ref(argument).expose_provenance() as Word,
+            size_of::<T>() as Word,
+            0,
+            0,
+        ];
+        // SAFETY: `io_uring_register` reads the structure `opcode` names at `argument`, of the size given, which outlives the call, and the one range that structure names. It takes page references of that range and writes no byte of it, and it leaves this process's descriptors and mappings as they are.
+        let result = unsafe { raw(libc::SYS_io_uring_register, words) };
         if result < 0 { Err(errno()) } else { Ok(()) }
     }
 
@@ -330,7 +338,7 @@ impl KernelRing {
         };
         let update = RsrcUpdate {
             offset: slot,
-            data: std::ptr::from_ref(&range).addr() as u64,
+            data: std::ptr::from_ref(&range).expose_provenance() as u64,
             nr: 1,
             ..RsrcUpdate::default()
         };
@@ -350,16 +358,10 @@ impl Ring for KernelRing {
 
 impl Drop for KernelRing {
     fn drop(&mut self) {
-        // SAFETY: the call reads no memory: its argument is null and its count 0.
-        unsafe {
-            libc::syscall(
-                libc::SYS_io_uring_register,
-                self.0.as_raw_fd(),
-                IORING_UNREGISTER_BUFFERS,
-                std::ptr::null::<c_void>(),
-                0 as c_uint,
-            )
-        };
+        let ring = Word::from(self.0.as_raw_fd());
+        let words = [ring, Word::from(IORING_UNREGISTER_BUFFERS), 0, 0, 0, 0];
+        // SAFETY: the call takes a null argument and a count of 0, so it reads no memory; it drops the ring's page references and touches no mapping.
+        unsafe { raw(libc::SYS_io_uring_register, words) };
     }
 }
 
