@@ -1302,9 +1302,8 @@ fn refusal_marker_blocks_delayed_unknown_bump_rerun_and_post_fb_restart() {
         let original = fs::read(setup.state.join("authority")).unwrap();
         let store = tests::store(tests::shard_record(0), tests::volume_record());
         if !post_fb {
-            for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
-                store.schedule(arm);
-            }
+            (0..3).for_each(|_| store.schedule(Arm::Pass));
+            tests::lose_first_bump(&store, Arm::Hold);
         }
         let log = Log::default();
         let mut card = Card::new(&log);
