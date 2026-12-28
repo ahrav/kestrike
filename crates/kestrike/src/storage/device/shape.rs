@@ -70,6 +70,20 @@ pub enum ShapeRefusal {
     Table(TableError),
 }
 
+/// A volume's reserve of payload units and object slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rest {
+    /// Units of [`IO_UNIT`](super::super::IO_UNIT) bytes.
+    pub(crate) units: u64,
+    pub(crate) slots: usize,
+}
+
+impl Rest {
+    pub const NONE: Self = Self { units: 0, slots: 0 };
+
+    pub(crate) const SHARE: u64 = 500;
+}
+
 /// `ShapeHeld` carries the [`ShapeMember`] values supplied by storage and the arena, and the storage's record
 /// chunk length. Callers pass table depth separately as `depth`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,6 +251,20 @@ impl AttachShape {
             DeviceKind::Nvme => Some(1024),
             DeviceKind::Ebs | DeviceKind::Hdd => None,
         }
+    }
+
+    pub(crate) const fn rest(kind: DeviceKind, units: u64, slots: usize) -> Rest {
+        let rest = match kind {
+            DeviceKind::Nvme => Rest {
+                units: 133_088,
+                slots: 8_000,
+            },
+            DeviceKind::Ebs | DeviceKind::Hdd => Rest::NONE,
+        };
+        if rest.units > units / Rest::SHARE || rest.slots > slots / Rest::SHARE as usize {
+            return Rest::NONE;
+        }
+        rest
     }
 
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {

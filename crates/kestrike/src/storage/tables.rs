@@ -53,6 +53,7 @@ use super::blocks::Block;
 use super::blocks::{ArenaLists, BIT_WORDS, BlockArena, ROOT_WORDS};
 use super::config::ValidatedConfig;
 use super::control::{ControlLayout, ControlLayoutOverflow, Field};
+use super::device::Rest;
 use super::extent::{
     ExtentAllocator, ExtentLocator, ExtentRoot, HeldPhase, HoldFloor, RunNode, index_capacity,
     index_table_nodes, space_words,
@@ -169,8 +170,8 @@ pub(crate) struct PoolState {
     pub pass_earliest: u32,
     /// The number of slots the waiting set marks.
     pub waiting: usize,
-    /// The durable prefix the waiting set's marks were made under.
     pub waiting_under: u64,
+    pub rest: Rest,
 }
 
 impl PoolState {
@@ -1064,6 +1065,7 @@ impl TableImage {
                 pass_earliest: u32::MAX,
                 waiting: 0,
                 waiting_under: 0,
+                rest: Rest::NONE,
             });
             self.extent_root.init(control, |_| ExtentRoot::default());
             self.extent_space.init(control, |_| 0);

@@ -142,6 +142,7 @@ use super::allocation::AllocationId;
 use super::allocation::{Departure, Owned, retire_held};
 use super::blocks::BlockArena;
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
+use super::device::Rest;
 use super::extent::HeldPhase;
 use super::gate::GateError;
 use super::grace::{self, PassCursor, Sequential};
@@ -155,10 +156,12 @@ use super::pending::{
 };
 use super::prefetch::hint;
 use super::probe::{self, Event, Primitive};
+use super::readiness::State;
 use super::recovery::{LSN_SHIFT, NO_RECORD, UNSTAGED, epoch_of, reusable};
 use super::reserve::{Returned, return_extent, return_last};
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
+use super::volume::VolumeWatermarks;
 use super::word::{self, ABANDONED, ANCHORED, DETACHED, EVICTED, LINKED, RETIRED, STATE};
 
 /// Eligibility to return one allocation, valid for exactly its incarnation
@@ -398,6 +401,14 @@ pub enum ServiceError {
     /// poisoned; a poisoned maintenance gate under [`Storage::certify`] also
     /// closes admission.
     Gate(GateError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestRefused {
+    /// A drained storage or a poisoned pool gate causes refusal.
+    Pool,
+    /// `Marks` carries the storage's watermarks at refusal.
+    Marks(Option<VolumeWatermarks>),
 }
 
 impl From<BudgetExhausted> for ServiceError {
@@ -661,12 +672,17 @@ impl<P: Platform> Storage<P> {
         // call makes on it.
         let prefix = live.journal_words().prefix.load(Ordering::Acquire);
         let closed = self.is_closed();
-        // A waiting mark holds while the durable prefix it was made under
-        // stands and admission is open. Under another prefix or a close a
+        let under = if !closed && self.rests(live, &mut tables) {
+            prefix.min(live.journal_words().certain.load(Ordering::Acquire))
+        } else {
+            prefix
+        };
+        // A waiting mark remains valid while `under` stays unchanged and
+        // admission stays open. If `under` changes or admission closes, a
         // marked slot may return, so the marks go and the pass visits every
         // retired slot again.
-        if closed || tables.state.waiting_under != prefix {
-            tables.clear_waiting(prefix);
+        if closed || tables.state.waiting_under != under {
+            tables.clear_waiting(under);
         }
         let waiting = tables.state.waiting;
         let mut report = ServiceReport {
@@ -693,7 +709,7 @@ impl<P: Platform> Storage<P> {
             bound,
             released: 0,
             attached: self.volume_attached(),
-            prefix,
+            under,
             closed,
             awaiting: 0,
         };
@@ -741,6 +757,52 @@ impl<P: Platform> Storage<P> {
         // still queued ahead of the release store delays it.
         access.release();
         Ok(report)
+    }
+
+    /// A `true` result caps the durable prefix used to test retired slots for reuse at the certified end.
+    fn rests(&self, live: &Pool, tables: &mut Tables<'_>) -> bool {
+        let rest = tables.state.rest;
+        let halted = live.journal_words().halted.load(Ordering::Relaxed);
+        if rest == Rest::NONE || halted || !self.readiness.holds(State::Live) {
+            return false;
+        }
+        let Some(marks) = live.watermarks() else {
+            return false;
+        };
+        let free = (tables.free_units()).saturating_sub(live.telemetry().escrow());
+        let slots = tables.state.ledger.free + tables.state.ledger.filling;
+        free >= marks.low_units.saturating_sub(rest.units)
+            && slots >= marks.min_free_slots.saturating_sub(rest.slots)
+            && tables.longest_free_run() >= live.telemetry().kept_run()
+            && !self.maintain.window().chosen(live)
+    }
+
+    /// # Errors
+    ///
+    /// [`RestRefused::Pool`] for a storage that is not live or whose pool gate is poisoned.
+    /// For `rest != Rest::NONE`, the method returns [`RestRefused::Marks`] with the storage's watermarks unless
+    /// all three bounds hold: the low-unit mark less `rest.units` holds the clean reserve and the largest
+    /// object's units, the retired allowance less `rest.units` holds the largest object's units, and the
+    /// free-slot floor less `rest.slots` is at least one.
+    pub(crate) fn rest_until_certified(&self, rest: Rest) -> Result<(), RestRefused> {
+        let live = self.live_pool().ok_or(RestRefused::Pool)?;
+        let marks = live.watermarks();
+        let image = &live.image;
+        let held = |marks: VolumeWatermarks| {
+            let low = marks.low_units.checked_sub(rest.units);
+            let retired = marks.retired_units.checked_sub(rest.units);
+            let slots = marks.min_free_slots.checked_sub(rest.slots);
+            low.is_some_and(|low| low >= image.reserve_units.saturating_add(image.largest_units))
+                && retired.is_some_and(|retired| retired >= image.largest_units)
+                && slots.is_some_and(|slots| slots >= 1)
+        };
+        if rest != Rest::NONE && !marks.is_some_and(held) {
+            return Err(RestRefused::Marks(marks));
+        }
+        let mut access = live.lock().ok_or(RestRefused::Pool)?;
+        access.tables().state.rest = rest;
+        access.release();
+        Ok(())
     }
 
     /// Runs or resumes the engine-wide grace certification pass over every
@@ -952,8 +1014,8 @@ struct Walk<'w, 't> {
     released: usize,
     /// Whether a volume is attached, so a parked resident retires under the gate.
     attached: bool,
-    /// The durable prefix the call loaded with acquire.
-    prefix: u64,
+    /// The durable prefix the call loaded with acquire, or the certified end where that lies below it and `Storage::rests` held.
+    under: u64,
     /// Whether the call observed admission closed under the gate.
     closed: bool,
     /// The call's count for [`ServiceReport::awaiting_journal`].
@@ -1320,7 +1382,7 @@ impl Walk<'_, '_> {
         } else {
             NO_RECORD
         };
-        if reusable(refs as u64, position, self.prefix, self.closed) {
+        if reusable(refs as u64, position, self.under, self.closed) {
             if position != NO_RECORD && position != UNSTAGED {
                 let freed = &pool.journal_words().freed;
                 freed.fetch_max((position >> LSN_SHIFT) + 1, Ordering::Release);
@@ -1388,7 +1450,7 @@ impl Walk<'_, '_> {
             || sighted & (ANCHORED | EVICTED) == EVICTED
             || sighted & (ANCHORED | RETIRED | DETACHED) == RETIRED | DETACHED;
         if sighted & RETIRED == 0 || anchor_gone {
-            let rights_alone = anchor_gone && reusable(0, position, self.prefix, self.closed);
+            let rights_alone = anchor_gone && reusable(0, position, self.under, self.closed);
             observe_held(self.tables, pool, sighted, slot, rights_alone);
         }
     }

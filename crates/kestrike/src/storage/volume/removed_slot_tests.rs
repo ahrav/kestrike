@@ -428,3 +428,149 @@ fn a_fill_sends_its_commands_ahead_once_the_certified_end_passes_each_returned_r
          with the end past it, and behind a lower end"
     );
 }
+
+/// The delta blocks of a full-pool run's tenure: each of its fills seals an INSERT block and a REMOVE block.
+const REGION: u64 = 640;
+
+/// The blocks the certified end stands behind the durable prefix in a full-pool run.
+const LAG: u64 = 5;
+
+/// The fills a full-pool run counts, behind the ones that fill the pool.
+const COUNTED: u32 = 100;
+
+/// What the counted fills of a full-pool run showed.
+#[derive(Debug)]
+struct FullPool {
+    /// Whether the suffix log opened, and what the storage answered the rest.
+    opened: bool,
+    rested: Result<(), crate::storage::RestRefused>,
+    /// The counted fills that published.
+    published: u32,
+    /// The counted fills that found every returned removal below the certified end at their start.
+    certain: u32,
+    /// The evictions the counted fills' maintenance committed.
+    evicted: u64,
+    /// The most blocks the certified end stood behind the durable prefix at a counted fill's start.
+    behind: u64,
+}
+
+/// The watermarks the host's plan composes for `config` under one PUT: a retired allowance of two largest
+/// objects and one unit, a free-slot floor of one slot, each with `rest` above it, and the structural floor of
+/// that allowance as the low-unit mark.
+fn rested_marks(
+    config: &crate::storage::StorageConfig,
+    rest: crate::storage::Rest,
+) -> crate::storage::VolumeWatermarks {
+    use super::super::owner_fixture::{floor_marks, largest_charge};
+    let marks = floor_marks(config, 1, 2 * largest_charge(config) + 1 + rest.units);
+    crate::storage::VolumeWatermarks {
+        min_free_slots: 1 + rest.slots,
+        ..marks
+    }
+}
+
+/// Fills a pool under [`rested_marks`] of six largest objects and six slots past its low-unit mark and counts
+/// [`COUNTED`] further fills of a new key each. Every fill is followed by maintenance, by the ticks that
+/// persist its blocks, by a certified end [`LAG`] blocks behind the durable prefix, and by maintenance again.
+/// The storage rests the six where `rests`, above the three removals that [`LAG`] blocks hold, and nothing
+/// otherwise.
+fn full_pool(rests: bool) -> FullPool {
+    let _region = super::warm_sim::regioned(REGION);
+    let mut rest = crate::storage::Rest::NONE;
+    let storage = super::warm_sim::storage_sized(65, |config| {
+        rest = crate::storage::Rest {
+            units: 6 * super::super::owner_fixture::largest_charge(config),
+            slots: 6,
+        };
+        config.volume.maintenance = Some(rested_marks(config, rest));
+    });
+    let buffers = arena_with(4, 9);
+    let mut dev = cold(&storage, &buffers);
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: REGION,
+    };
+    let mut limits = SUFFIX_LIMITS;
+    limits.uncertified = REGION;
+    let opened = storage
+        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    let rested = storage.rest_until_certified(match rests {
+        true => rest,
+        false => crate::storage::Rest::NONE,
+    });
+    dev.volume.lend_ahead(true);
+    let maintain = |storage: &Storage<TestPlatform>| {
+        for _ in 0..4 {
+            let _ = storage.maintain(&mut WorkBudget::new(1 << 20));
+        }
+    };
+    let mut seen = FullPool {
+        opened: matches!(opened, Ok(true)),
+        rested,
+        published: 0,
+        certain: 0,
+        evicted: 0,
+        behind: 0,
+    };
+    let (mut n, mut counted) = (0_u8, 0);
+    while counted < COUNTED && n < u8::MAX {
+        n += 1;
+        let before = storage.maintain_totals().evicted;
+        let certain = dev.volume.certain();
+        let behind = prefix(&dev).saturating_sub(dev.volume.certified_to());
+        let published = publish(&storage, &mut dev, n, &[n; 40]);
+        maintain(&storage);
+        let settled = settle(&storage, &mut dev);
+        let end = prefix(&dev).saturating_sub(LAG);
+        let certified = storage.with_suffix(|log| log.certified(end)).is_ok();
+        dev.volume.certify_to(end);
+        maintain(&storage);
+        if before > 0 {
+            counted += 1;
+            seen.published += u32::from(published && settled && certified);
+            seen.certain += u32::from(certain);
+            seen.evicted += storage.maintain_totals().evicted - before;
+            seen.behind = seen.behind.max(behind);
+        }
+    }
+    drop(dev);
+    drop(buffers);
+    drop(storage);
+    seen
+}
+
+/// A service that returned a removed slot at the durable prefix, with the certified end behind it, fails the
+/// first assertion: every fill of the control run finds a returned removal above the certified end.
+#[test]
+fn a_full_pool_that_rests_its_removals_returns_them_below_the_certified_end_for_99_of_100_fills() {
+    let rested = full_pool(true);
+    let control = full_pool(false);
+
+    for (run, seen) in [("rested", &rested), ("control", &control)] {
+        assert!(
+            seen.opened && seen.rested == Ok(()),
+            "premise: the {run} run's suffix opened and its storage took its rest: {seen:?}"
+        );
+        assert!(
+            seen.published == COUNTED && seen.evicted >= u64::from(COUNTED) - 10,
+            "premise: each counted fill of the {run} run published into a pool at its low-unit mark, which \
+             evicted for it: {seen:?}"
+        );
+        assert!(
+            seen.behind >= LAG,
+            "premise: the certified end stood {LAG} blocks behind the durable prefix in the {run} run: {seen:?}"
+        );
+    }
+    assert!(
+        rested.certain >= 99,
+        "a pool that rests its removals returns each below the certified end, so a fill finds every returned \
+         removal certified: {rested:?}"
+    );
+    assert!(
+        control.certain <= 10,
+        "the control: a pool that rests nothing returns each removal at the durable prefix, above the \
+         certified end: {control:?}"
+    );
+}
