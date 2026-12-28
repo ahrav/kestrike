@@ -6518,11 +6518,32 @@ struct Rested {
     blocks: u64,
     met: Option<u64>,
     published: u32,
+    open: u64,
+    ended: (u64, u64),
+    served: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Behind {
+    idle: u64,
+    body: usize,
+    puts: u32,
+    read_back: bool,
 }
 
 fn rested(fill: &[u32]) -> Vec<Rested> {
+    let behind = Behind {
+        idle: 40_000,
+        body: 1024,
+        puts: 3,
+        read_back: false,
+    };
+    rested_behind(fill, behind)
+}
+
+fn rested_behind(fill: &[u32], requests: Behind) -> Vec<Rested> {
     const STREAMS: usize = 13;
-    const IDLE: u64 = 40_000;
+    const RUN_WAIT: u64 = 400_000;
     let (payload, keys) = (8192_u64, 16384_u32);
     let sized = |volume_bytes| Config {
         endpoint: OWNER.endpoint,
@@ -6553,6 +6574,7 @@ fn rested(fill: &[u32]) -> Vec<Rested> {
         let mut filled = if turn == STREAMS { 0 } else { fill.len() };
         let (mut seen, mut start, mut read) = (false, None::<u64>, false);
         let (mut behind, mut published) = (0_u32, 0_u32);
+        let (mut got, mut waited) = (0_u32, 0_u64);
         let mut opened = None::<u64>;
         let mut rested = Rested::default();
         let script = &mut |round: &mut Round<'_, '_>| {
@@ -6583,7 +6605,8 @@ fn rested(fill: &[u32]) -> Vec<Rested> {
                     return;
                 }
                 let at = *opened.get_or_insert(rounds);
-                if rounds < at + IDLE {
+                rested.open = at;
+                if rounds < at + requests.idle {
                     return;
                 }
                 if !read {
@@ -6594,18 +6617,35 @@ fn rested(fill: &[u32]) -> Vec<Rested> {
                         .map_or(0, |(head, start)| head - start);
                     read = true;
                 }
-                if behind < 3 {
+                if behind < requests.puts {
                     let key = (turning_key(1 << 21 | behind), 0);
                     let client = &mut round.clients[0];
-                    if let Some(outcome) =
-                        put(client, &mut upload, key, &object[..1024], round.now).0
-                    {
+                    let body = &object[..requests.body];
+                    if let Some(outcome) = put(client, &mut upload, key, body, round.now).0 {
                         rested.published += u32::from(outcome == UploadOutcome::Published);
                         behind += 1;
                     }
                     return;
                 }
+                if requests.read_back {
+                    let forming = domain.longest_run < domain.kept_run || !journal_at_rest(round);
+                    if forming && waited < RUN_WAIT {
+                        waited += 1;
+                        return;
+                    }
+                    if got < requests.puts {
+                        let key = turning_key(1 << 21 | got);
+                        let client = &mut round.clients[0];
+                        if let Some((outcome, _)) = get(client, &mut fetch, key, round.now) {
+                            rested.served += u32::from(outcome == Fetched::Complete);
+                            got += 1;
+                        }
+                        return;
+                    }
+                }
                 if journal_at_rest(round) {
+                    let totals = round.storage.maintain_totals();
+                    rested.ended = (totals.evicted, totals.placed);
                     round.control.cut(7);
                     cut = Some(volume.copied());
                     round.stop.store(true, Ordering::Relaxed);
@@ -6733,6 +6773,60 @@ fn a_restart_with_no_request_evicts_one_window_behind_eleven_objects_of_sixty_tw
     let mut fill = vec![63];
     fill.extend([62; 11]);
     one_window_a_restart(&fill);
+}
+
+#[test]
+fn a_put_at_the_cap_as_the_first_request_behind_a_restart_is_published_and_read_back() {
+    let mut fill = vec![63];
+    fill.extend([20; 34]);
+    let first_request = Behind {
+        idle: 0,
+        body: LARGEST,
+        puts: 1,
+        read_back: true,
+    };
+    let rests = rested_behind(&fill, first_request);
+    let [first, second] = rests[..] else {
+        panic!("two tenures of one PUT: {rests:?}");
+    };
+    assert!(
+        first.kept == 63 && first.longest < 63,
+        "premise: the load keeps the run of its 63-unit resident over a longest free run that is shorter: \
+         {first:?}"
+    );
+    let window = first.kept - first.longest;
+    assert!(
+        first.met.is_some_and(|met| met <= first.open),
+        "premise: the run stands at the round that sends the PUT: {first:?}"
+    );
+    assert!(
+        (1..=window).contains(&first.evicted) && first.placed == first.evicted,
+        "ahead of the PUT the tenure evicts at the most the {window} residents of one window: {first:?}"
+    );
+    assert_eq!(
+        (first.published, first.served),
+        (1, 1),
+        "the PUT of 253,888 bytes is published at its first try and read back whole: {first:?}"
+    );
+    let (evicted, placed) = first.ended;
+    assert!(
+        placed - first.placed <= 63 && evicted - placed <= 63,
+        "behind the PUT the tenure forms the run again from one window, 63 residents at the most, and \
+         evicts a resident at the most for each unit the PUT took under the low mark: {first:?}"
+    );
+    assert!(
+        second.longest >= second.kept && second.evicted == 0,
+        "the next restart finds the run and evicts none ahead of its PUT: {second:?}"
+    );
+    assert_eq!(
+        (second.published, second.served),
+        (1, 1),
+        "a PUT of 253,888 bytes over the same key is published and read back whole: {second:?}"
+    );
+    assert!(
+        second.ended.0 <= 63,
+        "the replaced object's units return, and the tenure evicts one window at the most: {second:?}"
+    );
 }
 
 fn fills_behind_the_pool(bodies: &[usize]) -> (usize, Vec<u64>, u32, Vec<bool>) {
