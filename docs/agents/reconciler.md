@@ -755,7 +755,12 @@ second time for up to 16 of its reads ([Store reads](#store-reads)). No deadline
 bounds the whole tick. A tick takes the two listings' time, the count of
 its store reads times one read's time, and the seal and publish of its
 status: at 7 ms a read, 1,000 shards take 21.007 s of store reads, more
-than two tick periods at the default `tick_us`. The figure assumes one
+than two tick periods at the default `tick_us`. A step acts only within
+`tick_us` of its survey's time (`Discard::Overrun` in
+`crates/kestrike/src/failover/zone_loop/actuate.rs`), so a loop whose survey
+takes that long plans each repair and makes none: at 7 ms a read that holds
+from 477 shards on, and no lost shard of such a zone comes back by itself.
+The figure assumes one
 read at a time and a read that takes 7 ms. This tree holds no measurement
 of a deployed store. A zone's own journal gives its mean read time on the
 loop's clock for a tick that ran over: the overrun line's store time
@@ -1575,12 +1580,12 @@ one owner at a `view_us` of 50,000 asks 133 times this service's rate for
 its shard.
 
 An owner also writes the shard record. Once its suffix is open, a step is
-due each view period, and sooner once 32 blocks stand uncertified or the
-head comes within 32 blocks of the reserved end, and a step sends at most
+due each view period, and sooner once 128 blocks stand uncertified or the
+head comes within 128 blocks of the reserved end, and a step sends at most
 one write, which raises the certified end, the reserved end or both: the
 certified end to the suffix's durable prefix, where that prefix passed it,
 and the reserved end, where the head came
-within the margin of it or the step certifies because 32 blocks stand
+within the margin of it or the step certifies because 128 blocks stand
 uncertified (`suffix_step` in
 `crates/kestrike/src/storage/checkpoint.rs`). A step is due behind each
 checkpoint the owner publishes as well, and writes only where it finds blocks
@@ -1589,13 +1594,15 @@ one step due too. Each checkpoint the owner
 publishes is one write more, beside those of the step behind it. So an owner's writes follow its changes, about
 one for each change while they come further apart than a view period. Under
 a steady load one step is due each view period, and one more comes sooner
-each time the head comes within 32 blocks of the reserved end, which a step
-sets 64 blocks past the head (`SUFFIX` in `crates/kestrike/src/host/plan.rs`):
-once for each 32 blocks the journal grows. So the writes stay at or below
-one a view period and one for each 32 blocks of growth, which is 1.25 a view
+each time the head comes within 128 blocks of the reserved end, which a step
+sets 256 blocks past the head (`SUFFIX` in `crates/kestrike/src/host/plan.rs`):
+once for each 128 blocks the journal grows. So the writes stay at or below
+one a view period and one for each 128 blocks of growth, which is 1.0625 a view
 period where the journal grows by 8 blocks in it,
-and come to about one for each 32 blocks under a faster load,
+and come to about one for each 128 blocks under a faster load,
 beside the writes of its checkpoints, its purges, its rolls and its starts.
+In a delta region of fewer than 1,024 blocks each 128 here reads 32 and the
+256 reads 64 (`SUFFIX_SMALL`).
 A purge that no page the owner committed
 already fences costs a write of its own: the owner acknowledges an invalidate
 only once it wrote the key's coverage page, whole, with the other invalidates
@@ -2164,7 +2171,14 @@ A shard's `layout` is the layout of the shard's volumes: the `units`,
 `slots`, `slot_units` and `entries` of its owner's plan, which
 `kestrike-inspect plan` prints on its line `layout` for the owner's
 `volume_bytes`, `keys_max` and `object_bytes`, under the owner's
-`engine_bytes` where its file states one.
+`engine_bytes` where its file states one. Every host that owns the volume or
+stands by for it states the same `engine_bytes`: a standby whose file omits
+the key refuses a sizing past the default at its plan, ahead of the volume.
+A build from before the key refuses a file that states it. So on a wave the
+line is added on each of those hosts just ahead of its restart onto the
+target ([RB-wave](../runbooks/failover/RB-wave.md) step 1), and on a
+rollback to such a build it is taken out just ahead of the host's restart
+([RB-rollback](../runbooks/failover/RB-rollback.md) step 1).
 
 `host_roles_max` is the most roles one host holds, its owned shards and its
 standby entries together. Each role is a process with a dataplane network
@@ -2177,6 +2191,10 @@ CPUs less one for the roles' helpers, its volume attachments and its memory
 The device commands and the bytes a second that the instance type passes to
 its volumes bound the value as well, over what one owner asks of its
 volume, which the same section states.
+A directory that states more than 10 needs `standbys_per_host_max` in the
+service's configuration file raised to the same value. The loop gives a host
+that replaced another no shard to own, so at the default of 10 standbys the
+rest of that host's roles stay empty.
 
 A whole file follows, this guide's one example of it: a zone's first
 file, of two hosts and two shards. Each entry of `hosts`, `shards`,
