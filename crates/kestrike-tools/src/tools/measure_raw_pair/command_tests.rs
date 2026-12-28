@@ -509,7 +509,8 @@ mod on_files {
     /// The record is created with the mode 0644 whatever the umask leaves of a default mode: no group and no
     /// other account is given write on it. A umask is process-wide, so the case runs again in a child that
     /// `/bin/sh` starts behind `umask 0`, where a record created with the default mode would hold 0666, and
-    /// asserts the mode there.
+    /// asserts the mode there. A default ACL of the scratch directory would filter the record's mode in the
+    /// umask's place, so the child clears that list ahead of the record: the umask of 0 then decides.
     #[test]
     fn the_record_is_created_with_no_write_bit_of_the_group_or_of_others() {
         const NAME: &str = "the_record_is_created_with_no_write_bit_of_the_group_or_of_others";
@@ -524,6 +525,7 @@ mod on_files {
             return rerun(command, module_path!(), NAME, MODE_CHILD);
         }
         let scratch = Scratch::new("raw-pair-mode");
+        crate::paths::tests::clear_default_list(&scratch.0);
         let path = scratch.0.join("record.json");
         assert_eq!(recorded(&path, "{}\n"), Ok(()));
         let held = fs::metadata(&path).expect("the record's entry");
@@ -932,18 +934,12 @@ mod on_files {
         fs::write(&flush[1], renamed(Which::Volume)).unwrap();
         fs::write(&flush[2], renamed(Which::Wire)).unwrap();
         let record = scratch.0.join("flush-record.json");
-        let (mut out, mut err) = (String::new(), Vec::new());
-        let written = |text: &str| {
-            out.push_str(text);
-            Ok(())
-        };
-        let outcome = decided("linux", "aarch64", &lines(&flush, Some(&record)));
-        let status = ran(outcome, written, &mut err);
+        let (status, out, err) = recorded_run(&flush, &record);
         assert_eq!((status, out.as_str()), (1, ""));
         let reason =
             "belongs to a workload that asks for a flush, which the raw volume case refuses";
         assert_eq!(
-            String::from_utf8(err).expect("UTF-8"),
+            err,
             format!("measure-raw-pair: {:?}: line 1: {reason}\n", flush[1])
         );
         assert!(absent(&record), "no record for a refused pair");
@@ -1212,16 +1208,7 @@ mod on_files {
         let digest = |saturation_s: u64| sha256::hex(plan_text(4, saturation_s).as_bytes());
         let (planned, other) = (digest(1), digest(2));
         let record = scratch.0.join("record.json");
-        let run = |paths: &[PathBuf; 3]| {
-            let (mut out, mut err) = (String::new(), Vec::new());
-            let outcome = decided("linux", "aarch64", &lines(paths, Some(&record)));
-            let written = |text: &str| {
-                out.push_str(text);
-                Ok(())
-            };
-            let status = ran(outcome, written, &mut err);
-            (status, out, String::from_utf8(err).expect("UTF-8"))
-        };
+        let run = |paths: &[PathBuf; 3]| recorded_run(paths, &record);
         for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
             let text = samples(which, 3);
             let header = text.lines().next().expect("the header");
@@ -1254,16 +1241,7 @@ mod on_files {
         let (taped, other) = (tape_sha256(&workload(), 3), tape_sha256(&workload(), 5));
         assert_ne!(taped, other, "two seeds give two tapes");
         let record = scratch.0.join("record.json");
-        let run = |paths: &[PathBuf; 3]| {
-            let (mut out, mut err) = (String::new(), Vec::new());
-            let outcome = decided("linux", "aarch64", &lines(paths, Some(&record)));
-            let written = |text: &str| {
-                out.push_str(text);
-                Ok(())
-            };
-            let status = ran(outcome, written, &mut err);
-            (status, out, String::from_utf8(err).expect("UTF-8"))
-        };
+        let run = |paths: &[PathBuf; 3]| recorded_run(paths, &record);
         for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
             let text = samples(which, 3);
             let header = text.lines().next().expect("the header");

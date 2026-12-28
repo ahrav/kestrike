@@ -545,17 +545,15 @@ fn delayed(which: Which, wait_us: u64, span_us: u64) -> String {
 }
 
 /// The fixture file of `which` and seed 3 for the workload at `concurrency`, with its first `rows` open rows,
-/// from line 3, ended at the open part's end, lost on the wire by that length, and each open row behind them
-/// but the last ended at the next row's start. The first `rows` rows stay in flight to the part's end, and of
-/// the rows behind them none is in flight at the start of the next.
+/// from line 3, held in flight, and each open row behind them but the last ended at the next row's start. On
+/// the volume the held rows end at the open part's end. On the wire they are a burst: they start together,
+/// at the start of the last of them, and each ends 999,999 microseconds behind that start, inside the second
+/// behind which the raw wire case ends an exchange as lost, so each is `ok`, a trace a pinger can write. The
+/// held rows are in flight at the start of each row behind them, on the wire of each that starts inside
+/// that second, and of the rows behind them none is in flight at the start of the next.
 pub(crate) fn held_open(which: Which, concurrency: u64, rows: usize) -> String {
     let text = samples_at(which, 3, (concurrency, 1));
-    let far = BEGIN_US + 6_020_000;
-    let outcome = match which {
-        Which::Wire => "\"lost\"",
-        Which::Volume => "\"ok\"",
-    };
-    // Each line's start where it is a row, for the row ahead of it.
+    // Each line's start where it is a row, for the burst and for the row ahead of it.
     let starts: Vec<u64> = text
         .lines()
         .map(|row| match row.starts_with('[') {
@@ -563,12 +561,17 @@ pub(crate) fn held_open(which: Which, concurrency: u64, rows: usize) -> String {
             false => 0,
         })
         .collect();
+    // The start and the end of a held row that the fixture starts at `started`.
+    let held = |started: u64| match which {
+        Which::Volume => (started, BEGIN_US + 6_020_000),
+        Which::Wire => (starts[rows + 1], starts[rows + 1] + LOST_US - 1),
+    };
     let rewritten = |(index, row): (usize, &str)| {
         let at = index + 1;
         if (3..3 + rows).contains(&at) {
             let [intended, started, _] = stamps(row);
-            let row = with_stamps(row, [intended, started, far]).expect("a row");
-            row.replace("\"ok\"", outcome) + "\n"
+            let (started, ended) = held(started);
+            with_stamps(row, [intended, started, ended]).expect("a row") + "\n"
         } else if (3 + rows..3002).contains(&at) {
             let [intended, started, _] = stamps(row);
             with_stamps(row, [intended, started, starts[index + 1]]).expect("a row") + "\n"
@@ -1660,18 +1663,25 @@ fn a_volume_s_rate_part_of_fewer_rows_than_its_depth_is_refused_at_its_closing_l
 }
 
 /// The wire's open part holds at most 1,024 rows in flight at a row's start, the exchanges a pinger holds at
-/// once. The fixture's first open rows are made to end at the part's end, lost by that length, and each row
-/// behind them ends as the next starts. With the first 1,023 rows made so, each row behind them starts with
-/// 1,023 in flight, and the file is read. With the first 1,024 made so, the 1,025th, at line 1,027, starts
-/// with 1,024 in flight, and the file is refused at that line.
+/// once. The fixture's first open rows are made a burst that starts together and ends 999,999 microseconds
+/// later, inside the wire case's loss second, so no row of it is lost, and each row behind them ends as the
+/// next starts. With the first 1,023 rows made so, the row behind them starts with 1,023 in flight, and the
+/// file is read. With the first 1,024 made so, the 1,025th, at line 1,027, starts with 1,024 in flight, and
+/// the file is refused at that line.
 #[test]
 fn the_wire_s_open_part_holds_at_most_a_pinger_s_slots_of_rows_in_flight() {
     assert_eq!(SLOTS, 1024);
     let read = read(Which::Wire, &held_open(Which::Wire, 4, 1023));
-    assert!(
-        read.is_ok(),
-        "1,023 rows in flight at the start of each row behind them: {read:?}"
+    let read = read.expect("a burst of 1,023 rows is read");
+    let rows = read.open().samples();
+    let behind = rows[1023].start_us();
+    let flying = |row: &&Sample| row.ok() && row.start_us() <= behind && behind < row.end_us();
+    assert_eq!(
+        rows[..1023].iter().filter(flying).count(),
+        1023,
+        "1,023 exchanges that end ok are in flight at the start of the row behind them"
     );
+    assert!(rows[..1023].iter().all(|row| row.span_us() < LOST_US));
     assert_eq!(
         refusal(Which::Wire, &held_open(Which::Wire, 4, 1024)),
         (

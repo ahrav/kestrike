@@ -1385,6 +1385,42 @@ fn the_classes_of_one_body_size_are_one_record_size() {
     assert!(short.is_err() && long.is_err(), "counts of other classes");
 }
 
+/// The derivation holds the bound on a throughput line by record size, and a line stands where a class of
+/// one record size alone would break it. In the workload whose second class holds the large object's body,
+/// the volume's part `read` is given 600 rows of the second class, the first of them failed, 600 of the
+/// third and one of each other class, each started and ended inside the part's second: one failed row in a
+/// class's 600 is more than one in a thousand, and one in the record size's 1,200 is not. `derive` prints
+/// `hit-throughput` with no note of the row, and the line's value is the wire's part's, which counts fewer
+/// bytes: its 500 hits over the saturation section's classes at that workload's body sizes.
+#[test]
+fn a_rate_part_with_one_failed_row_in_a_record_size_s_1200_gives_its_throughput_line() {
+    let doubled = doubled();
+    let taken = |which| read_for(which, &doubled_of(&samples(which, 3)), &doubled).expect("reads");
+    let (volume, wire) = (taken(Which::Volume), taken(Which::Wire));
+    let begin_us = volume.rate(false).begin_us();
+    let classes = [0u8, 3].into_iter().chain([1; 600]).chain([2; 600]);
+    let rows = classes
+        .zip(begin_us + 1..)
+        .enumerate()
+        .map(|(at, (class, end_us))| sample(end_us, 1, class, false, at != 2));
+    let read = part("read", 4, (begin_us, begin_us + 1_000_000), rows.collect());
+    let volume = with_part(volume, 2, read);
+    assert_eq!(
+        started(volume.rate(false), 4, 1_000_000),
+        [[0, 1], [1, 600], [0, 600], [0, 1]]
+    );
+    let verdict = derive(&doubled, &volume, &wire);
+    let saturation = taped(3).saturation;
+    let bodies = [8192u128, 241_011, 241_011, 8076];
+    let hits: u128 = (0..500)
+        .map(|k| bodies[saturation[k % saturation.len()]])
+        .sum();
+    let line = &verdict.lines()[5];
+    assert_eq!((line.name(), line.value()), ("hit-throughput", hits));
+    let named = |note: &&String| note.starts_with("hit-throughput");
+    assert_eq!(verdict.notes().iter().find(named), None);
+}
+
 /// The derivation reaches the record for a volume's file of either arm of the raw volume case. A run that held
 /// a read gives the default run's seven lines and, behind the arm's note, its notes: the held reads
 /// are no rows. A run that wrote nothing gives the default run's five lines of the hit and neither line of the
