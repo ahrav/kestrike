@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use crate::index::ShardIndex;
 use crate::storage::owner_fixture::{
-    Device, Shape, SimControl, TestPlatform, arena, publish, storage_with_read_share,
+    Device, Shape, SimControl, TestPlatform, arena, publish, storage_sharing_reads,
 };
 use crate::storage::{BufferArena, EngineBudget, Storage, WorkBudget};
 
@@ -101,16 +101,20 @@ fn turn<'m>(
 ///
 /// When a GET ends other than `Complete` with its object's exact bytes, or a key's GET stays live for the bound's turns.
 fn stream(keys: u8, read_commands: u32, step: u64) -> Vec<u32> {
-    let storage = storage_with_read_share(
+    stream_visited(keys, read_commands, step, 0).0
+}
+
+fn stream_visited(keys: u8, read_commands: u32, step: u64, read_ahead: u8) -> (Vec<u32>, u64) {
+    let storage = storage_sharing_reads(
         Shape {
             units: 256,
             slots: 32,
         },
         8192,
-        u32::from(keys),
-        read_commands,
+        (u32::from(keys), read_commands),
+        read_ahead,
     );
-    let buffers = arena(2 * u32::from(keys) + 4);
+    let buffers = arena((2 + u32::from(read_ahead)) * u32::from(keys) + 4);
     let receive = pool();
     let client_pool = super::packet::test_pool(8 * u32::from(keys) + 32, 8).unwrap();
     let releases = Releases::new(u32::from(keys), &mut EngineBudget::new(1 << 20)).unwrap();
@@ -194,7 +198,7 @@ fn stream(keys: u8, read_commands: u32, step: u64) -> Vec<u32> {
             }
         }
     }
-    completed
+    (completed, owner.pass_visits().1)
 }
 
 #[test]
@@ -226,4 +230,24 @@ fn shares_above_one_under_eight_read_operations_serve_every_key() {
             "share {read_commands}: completed per key {completed:?}"
         );
     }
+}
+
+#[test]
+fn a_read_that_waits_for_a_command_is_visited_for_its_own_events() {
+    let (keys, step) = (8, 8);
+    let (completed, visits) = stream_visited(keys, 1, step, 1);
+    let gets: u64 = completed.iter().map(|&n| u64::from(n)).sum();
+    assert!(
+        gets >= 100,
+        "premise: eight keys over one read command, with a device tick each eighth turn, complete 100 GETs or \
+         more in {TURNS} turns, each behind seven waiting reads: {gets}"
+    );
+    // Seven events name the read of a one-chunk GET: the read's start, its command's submit behind a wait, the
+    // chunk's delivery, the manifest ACK, the final ACK, that ACK's one repeat and the reap of the chunk.
+    let bound = 7 * (gets + u64::from(keys));
+    assert!(
+        visits <= bound,
+        "the grant pass visited reads {visits} times for {gets} GETs, above seven visits a GET ({bound}): a read \
+         that waits for the one command is visited in turns that bring it no event"
+    );
 }

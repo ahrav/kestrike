@@ -3604,7 +3604,7 @@ fn a_publish_under_another_pass_proof_refuses() {
 
 /// A tenure of `attempts` attempts over a fresh store holding `chain` beside the checkpoint [`prior`] names, so the
 /// record's current session is `3·2^32 + 2·attempts`.
-fn tenure(
+pub(crate) fn tenure(
     attempts: u32,
     chain: &[crate::failover::records::Suffix],
 ) -> (Shared, Client<Shared, MemLog>, Target) {
@@ -6718,7 +6718,7 @@ fn a_reserved_stage_encodes_off_the_set_as_one_built_over_it() {
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     let checkpoint = |capture| Checkpoint {
         shard: shard(),
         session: SESSION,
@@ -6829,7 +6829,7 @@ fn a_stage_takes_its_units_from_the_kept_buffers_under_the_budget_with_them() {
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     let fresh = staged_into(&cut, &mut Vec::new(), EngineBudget::unlimited()).unwrap();
     let needed = fresh.units().len();
     assert!(needed > 1);

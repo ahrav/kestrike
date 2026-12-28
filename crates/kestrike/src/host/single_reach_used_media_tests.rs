@@ -105,7 +105,7 @@ fn single_start(
 fn a_single_reach_start_over_each_image_the_guard_holds_back_is_held_at_a_fresh_start_and_two_restarts_with_no_byte_changed()
  {
     let config = Config {
-        volume_bytes: 1 << 24,
+        volume_bytes: 1 << 25,
         object_bytes: 253_888,
         ..six_keys()
     };

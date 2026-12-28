@@ -13,7 +13,6 @@ use super::identify::{
 
 pub(crate) const SERIAL: &str = "vol0123456789abcdef0";
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
-#[cfg(test)]
 pub(crate) const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 /// 64 GiB of 512-byte blocks.
 #[cfg(test)]
@@ -245,7 +244,11 @@ pub(crate) fn facts_sized(fields: Fields, sectors: u64) -> AttachFacts {
     let mut c = Box::new([0u8; IDENTIFY_LEN]);
     put(&mut c, 0, &fields.vid.to_le_bytes());
     put(&mut c, 4, &padded(fields.serial, 20));
-    put(&mut c, 24, &padded(fields.model, 40));
+    let model = match STATED_HDD.get() {
+        true => INSTANCE_MODEL,
+        false => fields.model,
+    };
+    put(&mut c, 24, &padded(model, 40));
     put(&mut c, 64, &padded("2.0", 8));
     put(&mut c, 80, &0x0001_0400u32.to_le_bytes());
     c[77] = fields.mdts;

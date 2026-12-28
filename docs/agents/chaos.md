@@ -521,7 +521,9 @@ for the scenario row and each invariant it lists. Create `chaos/receipts/<run-id
 only when it is absent, since the judge creates only the receipt file. Judge only the
 rows whose receipt file is missing. `<judge tool>` is the first word of the row's
 `judge`. The judge creates its receipt exclusively: at a
-receipt path that exists it keeps the file as it is, prints no verdict and exits 2. Then
+receipt path that exists it keeps the file as it is, prints no verdict and exits 2. At an
+evidence path that names no entry it writes no receipt, prints one line on standard error
+and exits 2. Then
 run the contract check, which shows whether it accepts the completed set:
 
 ```sh
