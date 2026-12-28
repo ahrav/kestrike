@@ -138,9 +138,9 @@ pub(crate) fn ports_in_range(port: u16, ports: u16) -> bool {
     ports > 0 && port.checked_add(ports - 1).is_some()
 }
 
-/// The bytes the boxed station table of `peers` peers holds: what the wire's stage of the bring-up charges for the table, behind the wire's own state.
+/// The bytes the boxed station table of `peers` peers holds: what the wire's stage of the bring-up charges for the table, behind the wire's own state. A count whose bytes pass `usize` reads `usize::MAX`, as the request driver's size function does for its own records, so no caller takes a wrapped product for a table that fits.
 pub(crate) fn stations_charge(peers: usize) -> usize {
-    peers * size_of::<Station>()
+    peers.saturating_mul(size_of::<Station>())
 }
 
 impl<'c> Wire<'c> {
