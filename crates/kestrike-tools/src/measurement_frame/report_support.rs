@@ -63,10 +63,18 @@ pub(super) use super::frame_support::integer;
 pub(super) use super::vocabulary::string as word;
 pub(crate) use crate::hit_gate::run_support::{at, at_mut};
 
-/// `held` maps each record path to the bytes its pin names: the committed file's for a record
+/// The path at which a campaign's measured commit registers its target.
+pub(crate) const CLAIMED: &str = "verification/measurement/claimed-improvement.json";
+
+/// The record that registers the term of [`TARGET`](super::report::comparison_support::TARGET),
+/// whose stratum `recovery` is no phase.
+pub(crate) const REGISTERED: &str =
+    r#"{"class": "warm-takeover", "field": "rto", "stratum": "all"}"#;
+
+/// `pinned` maps each record path to the bytes its pin names: the committed file's for a record
 /// whose SHA-256 matches the committed record's, else [`json::dump`] of the document, whose
 /// SHA-256 [`build`] pins.
-pub(crate) fn held(records: &Records) -> HashMap<Text, Vec<u8>> {
+fn pinned(records: &Records) -> HashMap<Text, Vec<u8>> {
     let (committed, _) = committed();
     RecordKind::ALL
         .into_iter()
@@ -81,6 +89,13 @@ pub(crate) fn held(records: &Records) -> HashMap<Text, Vec<u8>> {
             (Text::from(path), bytes)
         })
         .collect()
+}
+
+/// `held` maps each record path to the bytes [`pinned`] gives it, and [`CLAIMED`] to [`REGISTERED`].
+pub(crate) fn held(records: &Records) -> HashMap<Text, Vec<u8>> {
+    let mut files = pinned(records);
+    files.insert(Text::from(CLAIMED), REGISTERED.as_bytes().to_vec());
+    files
 }
 
 /// The held read returns `Ok(Some(bytes))` for paths in `held(records)` and `Ok(None)` for other
@@ -316,9 +331,10 @@ impl Campaign {
     }
 
     /// `commit_records` creates exclusively, at each record path of the campaign's tree, the file
-    /// [`held`] gives for the campaign's records, commits the tree and returns the commit's id.
+    /// [`pinned`] gives for the campaign's records, commits the tree and returns the commit's id.
+    /// The commit holds no file at [`CLAIMED`].
     pub(crate) fn commit_records(&self) -> String {
-        for (path, bytes) in held(&self.records) {
+        for (path, bytes) in pinned(&self.records) {
             let relative = path.to_str().expect("a record path is UTF-8");
             written(&self.tree.root().join(relative), &bytes);
         }

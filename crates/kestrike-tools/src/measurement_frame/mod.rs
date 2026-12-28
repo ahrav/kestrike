@@ -31,6 +31,14 @@
 //! foreground reservation and the campaign authority. `revisions.json` logs every version of the
 //! frame, statistics and policy records with the SHA-256 of its bytes, in order from version 1.
 //!
+//! A commit can also hold `claimed-improvement.json` in that directory: the one term whose
+//! improvement a campaign that measures the commit may claim. It is one JSON object of exactly the
+//! members `class`, `field` and `stratum`, each a filled text taken as written, the stratum one of
+//! the hit gate's phases or `all`, as `{"class": "warm-takeover", "field": "rto", "stratum":
+//! "all"}`. It is none of the four records: no pin names it, the log holds no entry for it and
+//! `check` does not read it. `report` reads it at a campaign's commit alone, as `target` below
+//! states.
+//!
 //! [`FIXED`] holds the canonical SHA-256 of each record's content apart from its owner inputs:
 //! [`fixed`] hashes the record with its version, pins, envelope values other than E_max,
 //! population manifest, the sources of every field, stage and calibration
@@ -191,7 +199,8 @@
 //!   under. When a campaign omits `policy`, `report` returns `exploratory`. A campaign naming an
 //!   earlier logged policy reads `retained` where its revision's commit holds the three records it
 //!   names, the policy record there states the pin's version and its campaign id is the one that
-//!   `campaign` below derives for it: it is registered
+//!   `campaign` below derives for it, and, where its pin names a version above 6 and it names a
+//!   target, that commit registers the target's term as `target` below states: it is registered
 //!   under that version, and its receipt records that registration alone. A receipt issued under
 //!   the campaign's own policy version shows whether it was judged, and with what verdict.
 //!   `report` refuses such a campaign where its commit holds the three records it names under
@@ -202,7 +211,9 @@
 //!   the three records the campaign names at `verification/measurement/`, or holds it under
 //!   another digest, gives a reason of the receipt and binds no gate samples; the commit is the
 //!   hit gate's candidate, whose hash seeds every run's schedule and workload, so the records
-//!   precede the runs.
+//!   precede the runs. For a campaign whose pin names a version above 6 and that names a target, a
+//!   commit that does not register the target's term, as `target` below states, gives a reason of
+//!   the receipt and binds no gate samples as well.
 //! - `campaign`: `measure-` and the first 16 hex digits of SHA-256 over the digests of the frame,
 //!   statistics and policy the campaign names, the commit and the patch digest, and a revision
 //!   contrast's baseline commit and patch digest, joined by `/`. A campaign whose policy pin names
@@ -296,12 +307,23 @@
 //!   campaign as a nonempty text. Under a
 //!   policy version whose campaign id takes the target, the target must be named before the blocks
 //!   are scheduled, since the id that seeds their orders holds its class, field and posture
-//!   selection. For a campaign judged under the records' policy, a block that the campaign lists in
+//!   selection, and the campaign's commit must register the target's term: its tree holds
+//!   `claimed-improvement.json` under `verification/measurement/`, in the form the records' section
+//!   states, with the key's class, its field, and its stratum where that is one of the hit gate's
+//!   phases or `all` where it is not. A commit that holds no such file, a refused read of it, a
+//!   file off that form and a file of another term are each a reason of the receipt, also where
+//!   the target's key names no term: under a later policy the campaign then reads `inconclusive`
+//!   and not `retained`, and under the records' policy the bound verdict reads `INCONCLUSIVE`.
+//!   For a campaign judged under the records' policy, a block that the campaign lists in
 //!   another order than the derived id seeds is a comparison reason, and the bound verdict then
 //!   reads `INCONCLUSIVE`. The listed order is the driver's declaration: blocks listed in the
-//!   seeded order show neither that they ran in it nor when the target was named, whole blocks
-//!   relisted under a rewritten id draw no reason, and a group of one block has one order under
-//!   every id.
+//!   seeded order do not show that they ran in it, whole blocks relisted under a rewritten id draw
+//!   no reason on the id or the order, and a group of one block has one order under every id. The
+//!   tree of the commit fixes one term all the same, so a campaign that names another term there
+//!   draws the registration's reason, relisted or not. The registered term can be one the commit
+//!   inherits and no choice made anew, and it dates neither the commit nor the blocks. A second
+//!   commit that registers the other term gives no such reason, and a campaign there leaves H
+//!   undecided without hit-gate runs of that commit.
 //! - `safety`: the hit gate's AWS safety manifest, which [`crate::hit_gate::safety_gaps`] judges,
 //!   whose standing or created resources cover every campaign host's instance and every volume the
 //!   blocks and the calibration name, plus `host_hours`; its budget and host hours must lie within

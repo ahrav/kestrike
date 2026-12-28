@@ -22,16 +22,16 @@ use crate::measurement_frame::report::comparison_support::{
     scored_campaign,
 };
 use crate::measurement_frame::report_support::{
-    Seams, at, at_mut, held, manifest, supported, word,
+    CLAIMED, Seams, at, at_mut, held, manifest, supported, word,
 };
 use crate::measurement_frame::samples_support::samples_file;
 use crate::measurement_frame::test_support::{items, members, padded_key};
 use crate::measurement_frame::vocabulary::{
-    CLASSES, COLD, ENVELOPE, EVIDENCE, HEADER, LAST_TARGETLESS, RECORDS_PATH, REGRESSION, RETAINED,
-    UNDECIDED, WARM_ONLY,
+    CLASSES, COLD, ENVELOPE, EVIDENCE, H, HEADER, LAST_TARGETLESS, PASS, RECORDS_PATH, REGRESSION,
+    RETAINED, UNDECIDED, WARM_ONLY,
 };
 use crate::measurement_frame::{
-    DECLARED, RESERVATION, aa_control, hardware_gaps, identity_values, improvement, pin,
+    DECLARED, RESERVATION, Sources, aa_control, hardware_gaps, identity_values, improvement, pin,
 };
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -120,6 +120,40 @@ fn safety(campaign: &mut Comparison) -> &mut Object {
 
 fn report(campaign: &mut Comparison, records: &Records, log: &Value) -> Value {
     run_report(campaign, records, log, None)
+}
+
+/// `report_held` is [`report`] with `held` in the place of the held read of the campaign's records
+/// and the report's own result in the place of a panic.
+fn report_held(
+    campaign: &mut Comparison,
+    log: &Value,
+    held: impl FnMut(&Sources, &Text, &Text) -> Result<Option<Vec<u8>>, Refusal>,
+) -> Result<Value, Refusal> {
+    let seams = Seams::default().held(held).pair(passing_gate());
+    campaign.report(log, &supported(), seams)
+}
+
+/// The files of [`held`] for `records` without the record of a registered target: what the held
+/// read serves of a commit that registers no target.
+fn unclaimed(records: &Records) -> HashMap<Text, Vec<u8>> {
+    let mut files = held(records);
+    files
+        .remove(&Text::from(CLAIMED))
+        .expect("the support's held read serves a registered target");
+    files
+}
+
+/// A held read that serves `files` at every commit and counts in `reads` each read of [`CLAIMED`].
+fn counting(
+    files: HashMap<Text, Vec<u8>>,
+    reads: &Cell<u32>,
+) -> impl FnMut(&Sources, &Text, &Text) -> Result<Option<Vec<u8>>, Refusal> + '_ {
+    move |_, _, path| {
+        if *path == CLAIMED {
+            reads.set(reads.get() + 1);
+        }
+        Ok(files.get(path).cloned())
+    }
 }
 
 fn reasons_of(value: &Value) -> Vec<String> {
@@ -380,6 +414,23 @@ fn a_revision_contrast_cites_a_resolving_artifact_and_cell() {
         "the revision contrast cites no campaign artifact and cell",
     );
     assert_eq!(at(ticket_of(&receipt), "verdict"), &word(UNDECIDED));
+    // A campaign that names no target reads no registered target: over a commit that holds the
+    // record and over one that holds none it gives that whole receipt, with no read of the record.
+    // That rejects a read made for every campaign above the last targetless version, also one
+    // whose result is dropped.
+    let reads = Cell::new(0_u32);
+    let served = [
+        crate::measurement_frame::report_support::held(&records),
+        unclaimed(&records),
+    ];
+    for files in served {
+        let found = report_held(&mut campaign, &log, counting(files, &reads));
+        assert!(
+            found.as_ref() == Ok(&receipt),
+            "the receipt of a campaign with no target stands whatever the commit registers"
+        );
+    }
+    assert_eq!(reads.get(), 0, "a campaign with no target reads no record");
 }
 
 const ID_MISMATCH: &str = "the campaign id is not ";
@@ -433,13 +484,15 @@ fn off_order(reason: &str) -> bool {
         )
 }
 
-/// What one report shows of a campaign's id and of its blocks' order: the receipt's reasons that name
-/// the campaign id, whether a reason of the comparison names a block [`off_order`], the ticket's
-/// verdict and its `merges` member as the ticket holds it, `None` where it holds none.
+/// What one report shows of a campaign's id, of the target its commit registers and of its blocks'
+/// order: the receipt's reasons that name the campaign id, the receipt's reasons that open with
+/// what the commit registers, whether a reason of the comparison names a block [`off_order`], the
+/// ticket's verdict and its `merges` member as the ticket holds it, `None` where it holds none.
 #[derive(Debug, PartialEq)]
 struct Scheduling {
     arm: String,
     id_reasons: Vec<String>,
+    registered: Vec<String>,
     off_order: bool,
     verdict: String,
     merges: Option<Value>,
@@ -448,9 +501,14 @@ struct Scheduling {
 impl Scheduling {
     fn of(arm: String, receipt: &Value) -> Self {
         let ticket = ticket_of(receipt);
+        let registers = format!("commit {COMMIT} registers ");
         Self {
             arm,
             id_reasons: id_reasons(receipt),
+            registered: reasons_of(receipt)
+                .into_iter()
+                .filter(|reason| reason.starts_with(&registers))
+                .collect(),
             off_order: reasons_of(section(receipt))
                 .iter()
                 .any(|reason| off_order(reason)),
@@ -459,10 +517,17 @@ impl Scheduling {
         }
     }
 
-    fn expected(arm: String, id_reasons: Vec<String>, off_order: bool, verdict: &str) -> Self {
+    fn expected(
+        arm: String,
+        id_reasons: Vec<String>,
+        registered: Vec<String>,
+        off_order: bool,
+        verdict: &str,
+    ) -> Self {
         Self {
             arm,
             id_reasons,
+            registered,
             off_order,
             verdict: verdict.to_owned(),
             merges: Some(Value::Bool(false)),
@@ -509,26 +574,35 @@ fn relist(campaign: &mut Comparison, id: &str) {
 }
 
 /// The blocks of each arm stand in the order the scored campaign's id seeds, and each arm cites a
-/// receipt that holds a judged entry for the cell it names, so every target resolves.
+/// receipt that holds a judged entry for the cell it names, so every target resolves. The commit of
+/// every arm but the last form of a changed arm registers the term of the scored cell,
+/// `warm-takeover/rto/all`.
 ///
 /// The control arms keep the term: the scheduled cell, the same three words on another host, and a
 /// stratum that is no phase in the place of another. Each reads the regression with no reason on the
-/// id or the order, and the two arms that name another cell cite a receipt of other bytes. That
-/// rejects a judge that refuses every target and an id that hashes the receipt's digest, the whole
-/// cell text or the raw stratum.
+/// id, the registered target or the order, and the two arms that name another cell cite a receipt
+/// of other bytes. That rejects a judge that refuses every target, an id that hashes the receipt's
+/// digest, the whole cell text or the raw stratum, and a comparison of the raw stratum with the
+/// registered one.
 ///
 /// The changed arms name another class, another field or a phase as the stratum: three terms whose
-/// ids seed another order for these blocks. Each is reported with the file's id left, where the
-/// receipt names the id the changed target derives, and with the file's id and safety tag rewritten
-/// to that id, where no reason names the id. Both forms hold a block off its seeded order, with
-/// the ticket undecided and `merges` false. That rejects an id with no target, with one or two of the
-/// three words or with `all` for a phase, and a check of the file's `campaign` member that seeds no
-/// order.
+/// ids seed another order for these blocks, and none of them the term the commit registers. Each is
+/// reported with the file's id left, where the receipt names the id the changed target derives, and
+/// with the file's id and safety tag rewritten to that id, where no reason names the id. Both forms
+/// hold a block off its seeded order, with the ticket undecided and `merges` false. That rejects an
+/// id with no target, with one or two of the three words or with `all` for a phase, and a check of
+/// the file's `campaign` member that seeds no order.
 ///
-/// The third form of each changed arm holds a known limit of the frame: the listed order is the
-/// driver's declaration, so whole blocks relisted under a rewritten id draw no reason. The same
-/// blocks, moved inside their set into the order the changed id seeds, read the regression under the
-/// changed target with no reason on the id or the order.
+/// The third form of each changed arm moves the same blocks, inside their set, into the order the
+/// changed id seeds: the listed order is the driver's declaration, so no reason names the id or a
+/// block's order. In all three forms the receipt names the term the commit registers, which the
+/// campaign does not name, and in the third that reason alone leaves the ticket undecided, with
+/// `merges` false. That rejects a judge that reads no registered target, one that compares fewer
+/// than the three words and one that reads `all` for a phase.
+///
+/// The fourth form is the third over a commit that registers the changed term. It reads the
+/// regression of the blocks under the changed target with no reason on the id, the registered
+/// target or the order: another term stands at a commit that registers it.
 ///
 /// The last arm writes a target behind blocks that were scheduled with none: the campaign is built
 /// to cite nothing, holds the seven-part id when its blocks are made, and then cites the scored
@@ -548,6 +622,10 @@ fn a_term_changed_or_added_behind_these_blocks_holds_them_off_the_order_its_id_s
         (campaign, records, log, cited)
     };
     let mismatch = |id: &str| format!("{ID_MISMATCH}{id}, the one its records and revision derive");
+    let unnamed = format!(
+        "commit {COMMIT} registers the target warm-takeover/rto/all, which the campaign does not \
+         name"
+    );
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     let controls = [
         ("the scheduled cell", TARGET.clone(), "recovery"),
@@ -575,6 +653,7 @@ fn a_term_changed_or_added_behind_these_blocks_holds_them_off_the_order_its_id_s
         expected.push(Scheduling::expected(
             arm.to_owned(),
             Vec::new(),
+            Vec::new(),
             false,
             REGRESSION,
         ));
@@ -584,20 +663,23 @@ fn a_term_changed_or_added_behind_these_blocks_holds_them_off_the_order_its_id_s
             "another class",
             renamed(WARM, "same-host-restart"),
             ["same-host-restart", "rto", "all"],
+            r#"{"class": "same-host-restart", "field": "rto", "stratum": "all"}"#,
         ),
         (
             "another field",
             renamed("rto", "goodput"),
             [WARM, "goodput", "all"],
+            r#"{"class": "warm-takeover", "field": "goodput", "stratum": "all"}"#,
         ),
         (
             "a phase as the stratum",
             renamed("recovery", "publish"),
             [WARM, "rto", "publish"],
+            r#"{"class": "warm-takeover", "field": "rto", "stratum": "publish"}"#,
         ),
     ];
-    for (arm, cell, [class, field, stratum]) in changed {
-        for form in ["left", "rewritten", "relisted"] {
+    for (arm, cell, [class, field, stratum], record) in changed {
+        for form in ["left", "rewritten", "relisted", "registered"] {
             let (mut campaign, records, log, _) = citing(&cell);
             let id = worked(
                 &records,
@@ -606,30 +688,56 @@ fn a_term_changed_or_added_behind_these_blocks_holds_them_off_the_order_its_id_s
             if form != "left" {
                 identified(&mut campaign.value, &id);
             }
-            if form == "relisted" {
+            if form == "relisted" || form == "registered" {
                 relist(&mut campaign, &id);
             }
-            let receipt = report(&mut campaign, &records, &log);
+            let receipt = if form == "registered" {
+                let mut files = held(&records);
+                files.insert(Text::from(CLAIMED), record.as_bytes().to_vec());
+                report_held(&mut campaign, &log, move |_, _, path| {
+                    Ok(files.get(path).cloned())
+                })
+                .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"))
+            } else {
+                report(&mut campaign, &records, &log)
+            };
             assert_eq!(
                 string(at(at(ticket_of(&receipt), "target"), "cell")),
                 cell,
                 "{arm}, {form}"
             );
+            if form == "relisted" {
+                let reasons = reasons_of(ticket_of(&receipt));
+                assert!(
+                    reasons.contains(&unnamed),
+                    "{arm}, {form}: {unnamed:?} stands in the ticket's {reasons:?}"
+                );
+            }
             let row = match form {
                 "left" => Scheduling::expected(
                     format!("{arm}, the file's id left"),
                     vec![mismatch(&id)],
+                    vec![unnamed.clone()],
                     true,
                     UNDECIDED,
                 ),
                 "rewritten" => Scheduling::expected(
                     format!("{arm}, the file's id and tag rewritten"),
                     Vec::new(),
+                    vec![unnamed.clone()],
                     true,
                     UNDECIDED,
                 ),
-                _ => Scheduling::expected(
+                "relisted" => Scheduling::expected(
                     format!("{arm}, the id and tag rewritten and the blocks relisted"),
+                    Vec::new(),
+                    vec![unnamed.clone()],
+                    false,
+                    UNDECIDED,
+                ),
+                _ => Scheduling::expected(
+                    format!("{arm}, relisted over a commit that registers the changed term"),
+                    Vec::new(),
                     Vec::new(),
                     false,
                     REGRESSION,
@@ -661,10 +769,129 @@ fn a_term_changed_or_added_behind_these_blocks_holds_them_off_the_order_its_id_s
             &records,
             &[COMMIT, PATCH, BASE, PATCH, WARM, "rto", "all"],
         ))],
+        Vec::new(),
         true,
         UNDECIDED,
     ));
     assert_eq!(found, expected);
+}
+
+/// What the registered target leaves open: a second commit can register another term, and the
+/// blocks of the first then stand under it, without a hit gate of its own.
+///
+/// The held read answers by commit: the three records at both commits, the term of the scored cell
+/// at [`COMMIT`] and `warm-takeover/goodput/all` at a second commit. The hit gate judged [`COMMIT`]
+/// against [`BASE`]: the binding reads the campaign's gate file, which names that candidate, and
+/// takes a passing receipt for it.
+///
+/// The regressing campaign of the scored cell at [`COMMIT`] holds no reason on what a commit
+/// registers, and its ticket reads `PASS` for H.
+///
+/// The same blocks are then reported at the second commit under the goodput cell, with the file's
+/// id and safety tag rewritten to the id that commit and term derive and the whole blocks relisted
+/// in the order it seeds. No reason of the receipt opens with `commit ` or names the id, and no
+/// block stands off its order: the ticket reads the regression of the blocks under the other term.
+/// Its H is undecided and the gate's result names the other candidate, with `merges` false. That
+/// rejects a judge that reads the record at the gate's candidate in the place of the campaign's
+/// commit, which names the term of the scored cell, and a gate's pass credited to a commit the
+/// gate did not judge.
+#[test]
+fn a_second_commit_that_registers_another_term_takes_the_blocks_without_a_gate_of_its_own() {
+    use crate::hit_gate::run_support::{IDS, stand_in};
+    use crate::measurement_frame::binding::hit_gate_by;
+    use crate::measurement_frame::binding::tests::judged;
+    use crate::measurement_frame::report_support::{GATE_JUDGE, REGISTERED, digest};
+    const SECOND: &str = "dddddddddddddddddddddddddddddddddddddddd";
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let document = supported();
+    let gate_file = format!(r#"{{"candidate": "{COMMIT}"}}"#);
+    let reference = campaign.file("hit-gate.json", gate_file.as_bytes());
+    campaign.fields().insert("hit_gate", reference);
+    let mut passed = judged("pass", "i-h1", false, Some(Object::new()));
+    object(&mut passed).insert("main", word(BASE));
+    assert_eq!(at(&passed, "candidate"), &word(COMMIT));
+    let judge = Text::from(GATE_JUDGE);
+    let files = unclaimed(&records);
+    let seams = || {
+        Seams::default()
+            .held(|_, commit, path| {
+                let registered = if *commit == COMMIT {
+                    REGISTERED
+                } else if *commit == SECOND {
+                    r#"{"class": "warm-takeover", "field": "goodput", "stratum": "all"}"#
+                } else {
+                    return Ok(None);
+                };
+                if *path == CLAIMED {
+                    Ok(Some(registered.as_bytes().to_vec()))
+                } else {
+                    Ok(files.get(path).cloned())
+                }
+            })
+            .binding(|reference, commit, hosts| {
+                hit_gate_by(
+                    reference,
+                    commit,
+                    hosts,
+                    &document,
+                    digest(),
+                    &IDS,
+                    &stand_in,
+                    &judge,
+                    &|_, _, _, gate, _, _, _| {
+                        assert_eq!(
+                            gate,
+                            &literal(&gate_file),
+                            "the gate judges the file that names its candidate"
+                        );
+                        Ok(passed.clone())
+                    },
+                )
+            })
+    };
+    let commit_reasons = |receipt: &Value| -> Vec<String> {
+        reasons_of(receipt)
+            .into_iter()
+            .filter(|reason| reason.starts_with("commit "))
+            .collect()
+    };
+    let h_of = |receipt: &Value| string(at(at(ticket_of(receipt), "members"), H));
+    let receipt = campaign
+        .report(&log, &document, seams())
+        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+    assert_eq!(commit_reasons(&receipt), Vec::<String>::new());
+    assert_eq!(h_of(&receipt), PASS);
+    object(at_mut(&mut campaign.value, "revision")).insert("commit", word(SECOND));
+    let goodput = TARGET.replace(r#""rto""#, r#""goodput""#);
+    let mut cited = cited_receipt();
+    let entry = at(at(&cited, "cells"), &TARGET).clone();
+    object(at_mut(&mut cited, "cells")).insert(goodput.as_str(), entry);
+    campaign.cite(Some(&cited));
+    target_mut(&mut campaign).insert("cell", word(&goodput));
+    let id = worked(
+        &records,
+        &[SECOND, PATCH, BASE, PATCH, WARM, "goodput", "all"],
+    );
+    identified(&mut campaign.value, &id);
+    relist(&mut campaign, &id);
+    let receipt = campaign
+        .report(&log, &document, seams())
+        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+    assert_eq!(
+        string(at(at(ticket_of(&receipt), "target"), "cell")),
+        goodput
+    );
+    assert_eq!(commit_reasons(&receipt), Vec::<String>::new());
+    let arm = "the second commit".to_owned();
+    assert_eq!(
+        Scheduling::of(arm.clone(), &receipt),
+        Scheduling::expected(arm, Vec::new(), Vec::new(), false, REGRESSION)
+    );
+    assert_eq!(h_of(&receipt), UNDECIDED);
+    holds(
+        &strings(at(at(&receipt, "hit_gate"), "reasons")),
+        "the hit gate judged another candidate than the commit",
+    );
 }
 
 #[test]
@@ -1571,9 +1798,21 @@ fn no_judged_entry(cell: &str) -> String {
 /// any text, a kind test that replaces the verdict's and a test that takes `inconclusive` alone.
 /// Under the first two keys, an entry of a listed verdict and kind resolves as well, which rejects
 /// a test of the key's field or of the key's kind against the frame that stands beside the entry's.
+///
+/// Each citing campaign names the term of its own key, `warm-takeover`, the key's field and `idle`,
+/// and its commit registers that term, so the citation alone decides each outcome.
 #[test]
 fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
     let (records, log) = scored(None, &[&warm_idle()]);
+    let files = held(&records);
+    let registered = |field: &str| match field {
+        "bind_rate" => r#"{"class": "warm-takeover", "field": "bind_rate", "stratum": "idle"}"#,
+        "rto" => r#"{"class": "warm-takeover", "field": "rto", "stratum": "idle"}"#,
+        "origin_demand" => {
+            r#"{"class": "warm-takeover", "field": "origin_demand", "stratum": "idle"}"#
+        }
+        other => panic!("no arm cites a cell of the field {other}"),
+    };
     let mut judged = Comparison::new(&records);
     let pairs = [
         ("bind_rate", "hardware", false),
@@ -1620,10 +1859,15 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
         campaign.full(&number(regressing), WARM);
         campaign
     };
-    let outcome = |campaign: &mut Comparison, cited: &Value, cell: &str| {
+    let outcome = |campaign: &mut Comparison, cited: &Value, cell: &str, field: &str| {
         campaign.cite(Some(cited));
         target_mut(campaign).insert("cell", word(cell));
-        let receipt = report(campaign, &records, &log);
+        let mut files = files.clone();
+        files.insert(Text::from(CLAIMED), registered(field).as_bytes().to_vec());
+        let receipt = report_held(campaign, &log, move |_, _, path| {
+            Ok(files.get(path).cloned())
+        })
+        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
         let unjudged = reasons_of(ticket_of(&receipt)).contains(&no_judged_entry(cell));
         let (target, verdict) = uncited(&receipt);
         let target = match &target {
@@ -1643,7 +1887,10 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
     for (field, kind, resolves) in pairs {
         let cell = key_of(field, kind);
         let name = format!("the report's entry for {field} with {kind} evidence");
-        found.push((name.clone(), outcome(&mut citing(&cell), &held, &cell)));
+        found.push((
+            name.clone(),
+            outcome(&mut citing(&cell), &held, &cell, field),
+        ));
         expected.push((name, outcome_of(&cell, resolves)));
     }
     let judged = r#"{"evidence": "hardware", "verdict": "inconclusive"}"#;
@@ -1652,7 +1899,10 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
         let mut copy = held.clone();
         object(at_mut(&mut copy, "cells")).insert(cell.as_str(), literal(judged));
         let name = format!("{judged} under the key of {field} with {kind} evidence");
-        found.push((name.clone(), outcome(&mut citing(&cell), &copy, &cell)));
+        found.push((
+            name.clone(),
+            outcome(&mut citing(&cell), &copy, &cell, field),
+        ));
         expected.push((name, outcome_of(&cell, true)));
     }
     let cell = key_of("rto", "hardware");
@@ -1674,7 +1924,10 @@ fn a_target_resolves_on_an_entry_of_a_listed_verdict_and_evidence_kind_alone() {
     for (entry, resolves) in entries {
         let mut copy = held.clone();
         object(at_mut(&mut copy, "cells")).insert(cell.as_str(), literal(entry));
-        found.push((entry.to_owned(), outcome(&mut campaign, &copy, &cell)));
+        found.push((
+            entry.to_owned(),
+            outcome(&mut campaign, &copy, &cell, "rto"),
+        ));
         expected.push((entry.to_owned(), outcome_of(&cell, resolves)));
     }
     assert_eq!(found, expected);
@@ -1818,6 +2071,163 @@ fn each_validity_source_alone_withholds_a_regression() {
     assert_withheld(&receipt, &registered);
 }
 
+/// A campaign whose id takes its target stands only where its commit registers the target's term.
+/// Each row reports the regressing scored campaign, whose target names `warm-takeover/rto/all`,
+/// over a held read that answers for the record of the registered target as the row states. The
+/// receipt holds the row's reason, the ticket holds it too and is undecided while rto still bounds
+/// as a regression, and the report read the record once, at the campaign's commit.
+///
+/// A commit with no record and a refused read each withhold the verdict, which rejects absence or
+/// a failed read taken as nothing to check. A record off its form registers no target: bytes that
+/// are no JSON, a list, a missing member, a fourth member, a member that is no text, an empty
+/// text, a stratum that is neither a phase nor `all`, and a repeated member whose last value
+/// names the campaign's field. That rejects a failed parse taken as nothing to check, a reader
+/// that keeps the last of two repeated members and a reader that projects the record's stratum
+/// as it projects the key's. A record of an unknown class, of another field or of a phase is a
+/// record of another term, which the reason names as the record spells it.
+///
+/// The controls: the registered term with its members in another order and a line feed behind
+/// them reads the regression with no reason on the commit, which rejects a comparison of bytes;
+/// and a read that faults ends the report with that fault.
+#[test]
+fn a_commit_that_does_not_register_the_target_s_term_withholds_a_regression() {
+    let (mut campaign, records, log) = scored_default(&number(regressing));
+    let files = unclaimed(&records);
+    let malformed = format!(
+        "commit {COMMIT} holds a verification/measurement/claimed-improvement.json that is not \
+         one object of a class, a field and a stratum, so it registers no target"
+    );
+    let another = |term: &str| {
+        format!("commit {COMMIT} registers the target {term}, which the campaign does not name")
+    };
+    type Answer = Result<Option<&'static str>, Refusal>;
+    let rows: Vec<(&str, Answer, String)> = vec![
+        (
+            "no record",
+            Ok(None),
+            format!(
+                "commit {COMMIT} holds no verification/measurement/claimed-improvement.json, so \
+                 it registers no target"
+            ),
+        ),
+        (
+            "a refused read",
+            Err(Refusal::refused(Text::from("the read refuses"))),
+            "the read refuses, so the registered target is unestablished".to_owned(),
+        ),
+        (
+            "bytes that are no JSON",
+            Ok(Some("not json")),
+            malformed.clone(),
+        ),
+        ("a list", Ok(Some("[]")), malformed.clone()),
+        (
+            "no stratum",
+            Ok(Some(r#"{"class": "warm-takeover", "field": "rto"}"#)),
+            malformed.clone(),
+        ),
+        (
+            "a fourth member",
+            Ok(Some(
+                r#"{"class": "warm-takeover", "field": "rto", "stratum": "all", "receipt": "r"}"#,
+            )),
+            malformed.clone(),
+        ),
+        (
+            "a field that is no text",
+            Ok(Some(
+                r#"{"class": "warm-takeover", "field": 7, "stratum": "all"}"#,
+            )),
+            malformed.clone(),
+        ),
+        (
+            "an empty class",
+            Ok(Some(r#"{"class": "", "field": "rto", "stratum": "all"}"#)),
+            malformed.clone(),
+        ),
+        (
+            "a stratum that is neither a phase nor all",
+            Ok(Some(
+                r#"{"class": "warm-takeover", "field": "rto", "stratum": "recovery"}"#,
+            )),
+            malformed.clone(),
+        ),
+        (
+            "a repeated field whose last value is the campaign's",
+            Ok(Some(
+                r#"{"class": "warm-takeover", "field": "goodput", "field": "rto", "stratum": "all"}"#,
+            )),
+            malformed,
+        ),
+        (
+            "an unknown class",
+            Ok(Some(
+                r#"{"class": "unknown", "field": "rto", "stratum": "all"}"#,
+            )),
+            another("unknown/rto/all"),
+        ),
+        (
+            "another field",
+            Ok(Some(
+                r#"{"class": "warm-takeover", "field": "goodput", "stratum": "all"}"#,
+            )),
+            another("warm-takeover/goodput/all"),
+        ),
+        (
+            "a phase as the stratum",
+            Ok(Some(
+                r#"{"class": "warm-takeover", "field": "rto", "stratum": "publish"}"#,
+            )),
+            another("warm-takeover/rto/publish"),
+        ),
+    ];
+    // The held read of one report: `answer` for the record of the registered target, which it
+    // counts and holds to the campaign's commit, and the three records at any other path.
+    let reads = Cell::new(0_u32);
+    let answering = |answer: &Answer| {
+        let answer = answer.clone();
+        let (files, reads) = (&files, &reads);
+        move |_: &Sources, commit: &Text, path: &Text| {
+            if *path != "verification/measurement/claimed-improvement.json" {
+                return Ok(files.get(path).cloned());
+            }
+            assert!(
+                *commit == COMMIT,
+                "the record is read at the campaign's commit"
+            );
+            reads.set(reads.get() + 1);
+            answer
+                .clone()
+                .map(|bytes| bytes.map(|bytes| bytes.as_bytes().to_vec()))
+        }
+    };
+    for (name, answer, reason) in &rows {
+        reads.set(0);
+        let receipt = report_held(&mut campaign, &log, answering(answer))
+            .unwrap_or_else(|refusal| panic!("{name}: the campaign reports: {refusal}"));
+        assert_eq!(reads.get(), 1, "{name}: one read of the record");
+        holds(&reasons_of(&receipt), reason);
+        assert_withheld(&receipt, reason);
+    }
+    reads.set(0);
+    let reordered = "{\"stratum\": \"all\", \"field\": \"rto\", \"class\": \"warm-takeover\"}\n";
+    let receipt = report_held(&mut campaign, &log, answering(&Ok(Some(reordered))))
+        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+    assert_eq!(reads.get(), 1, "one read of the record");
+    let named: Vec<String> = reasons_of(&receipt)
+        .into_iter()
+        .filter(|reason| reason.starts_with("commit "))
+        .collect();
+    assert_eq!(named, Vec::<String>::new());
+    assert_eq!(at(ticket_of(&receipt), "verdict"), &word(REGRESSION));
+    let fault = Refusal::fault(Text::from("the read faults"));
+    let ended = report_held(&mut campaign, &log, answering(&Err(fault.clone())));
+    assert!(
+        ended == Err(fault),
+        "a fault of the record's read is the report's own"
+    );
+}
+
 #[test]
 fn the_comparison_states_that_its_values_are_declarations() {
     let (records, log) = scored(None, &[&warm_idle()]);
@@ -1904,6 +2314,10 @@ const RETAINED_ABSENT: [&str; 8] = [
 /// later policy and is judged under its own. That rejects a derivation that takes the target under
 /// every policy version, and one that reads the version of the records' policy where the campaign's
 /// own pin decides.
+///
+/// The commit of every report holds no record of a registered target, and no report reads one:
+/// each expectation stands over that commit. That rejects a registered target required under every
+/// policy version, or from the last targetless version on.
 #[test]
 fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
     let (records, log) = committed();
@@ -1927,12 +2341,15 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
     let mut surrogate = value.clone();
     object(at_mut(&mut surrogate, "target")).insert("cell", word(&unhashable));
     let calls = Cell::new(0_u32);
+    let reads = Cell::new(0_u32);
     let gate = passing_gate();
     let seams = || {
-        Seams::default().holding(records).binding(|_, _, _| {
-            calls.set(calls.get() + 1);
-            Ok(gate.clone())
-        })
+        Seams::default()
+            .held(counting(unclaimed(records), &reads))
+            .binding(|_, _, _| {
+                calls.set(calls.get() + 1);
+                Ok(gate.clone())
+            })
     };
     for (relogged, relog) in [
         build(None, None, Some(&next_version), true),
@@ -1977,13 +2394,28 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
         &reasons_of(ticket_of(&judged)),
         &format!("the target receipt holds no cell {unhashable}"),
     );
+    assert_eq!(
+        reads.get(),
+        0,
+        "a campaign under the last targetless version reads no registered target"
+    );
 }
 
 /// A campaign keeps the id of its own policy version under a later policy: one registered under a
 /// version above [`LAST_TARGETLESS`] reads `retained` with the ten-part id while its target's
-/// receipt is absent. With the target's field changed and the scheduled id kept, it reads
-/// `inconclusive` with the one reason that names the id the changed field derives.
-/// That rejects a derivation that takes the target only while the campaign's policy is the records'.
+/// receipt is absent, over a commit that registers its target's term, `warm-takeover/rto/all`.
+/// With the target's field changed and the scheduled id kept, it reads `inconclusive` with two
+/// reasons: the one that names the id the changed field derives, then the one that names the term
+/// the commit registers. That rejects a derivation that takes the target only while the campaign's
+/// policy is the records'.
+///
+/// Three more campaigns each read `inconclusive` with one reason alone, so none of them is
+/// retained. The changed field under the id and the safety tag it derives names the registered
+/// term, which rejects a registration held against the id alone. The first campaign over a commit
+/// that holds no record names the missing record, which rejects a reason that a ticket alone
+/// carries, since this receipt holds none. A target whose key `row` names no term, under the
+/// seven-part id that such a key derives, names the registered term, which rejects a check that
+/// passes over a key with no term.
 ///
 /// The decode of the target's key stands ahead of the `retained` return. Under the limit the plain
 /// campaign reads `retained`, so the limit alone refuses nothing of this report, and the campaign
@@ -2036,11 +2468,50 @@ fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
     let receipt = reported(&renamed);
     assert_eq!(at(&receipt, "verdict"), &word("inconclusive"));
     let changed = worked(&own, &[COMMIT, PATCH, BASE, PATCH, WARM, "goodput", "all"]);
+    let unnamed = format!(
+        "commit {COMMIT} registers the target warm-takeover/rto/all, which the campaign does not \
+         name"
+    );
     assert_eq!(
         reasons_of(&receipt),
-        [format!(
-            "{ID_MISMATCH}{changed}, the one its records and revision derive"
-        )]
+        [
+            format!("{ID_MISMATCH}{changed}, the one its records and revision derive"),
+            unnamed.clone()
+        ]
+    );
+    let mut rewritten = renamed.clone();
+    identified(&mut rewritten, &changed);
+    let mut unkeyed = value.clone();
+    object(at_mut(&mut unkeyed, "target")).insert("cell", word("row"));
+    identified(&mut unkeyed, &worked(&own, &[COMMIT, PATCH, BASE, PATCH]));
+    for (arm, value) in [
+        ("the changed field under its own id", &rewritten),
+        ("a key that names no term", &unkeyed),
+    ] {
+        let receipt = reported(value);
+        assert_eq!(
+            (string(at(&receipt, "verdict")), reasons_of(&receipt)),
+            ("inconclusive".to_owned(), vec![unnamed.clone()]),
+            "{arm}"
+        );
+    }
+    let files = unclaimed(&own);
+    let seams = Seams::default()
+        .held(move |_, _, path| Ok(files.get(path).cloned()))
+        .binding(|_, _, _| panic!("a campaign under an earlier policy reaches no hit gate"));
+    let receipt = campaign
+        .report_value(&later, &log, &value, manifest(), seams)
+        .unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+    assert_eq!(
+        (string(at(&receipt, "verdict")), reasons_of(&receipt)),
+        (
+            "inconclusive".to_owned(),
+            vec![format!(
+                "commit {COMMIT} holds no verification/measurement/claimed-improvement.json, so \
+                 it registers no target"
+            )]
+        ),
+        "no record at the commit"
     );
     let mut padded = value.clone();
     object(at_mut(&mut padded, "target")).insert("cell", word(&padded_key(&TARGET)));
@@ -2221,6 +2692,11 @@ fn policy_at(version: u64) -> (Records, Value) {
 /// entry as unjudged. That rejects either condition under every version, a call that passes a fixed
 /// answer, a gate at version 7 alone, and a test of the key's campaign ahead of the entry's, which
 /// would name the key in the entry's place.
+///
+/// Each campaign's first report is made again over a commit that holds no record of a registered
+/// target. Under the pin of 5 the whole receipt stands and the record is not read; under the pin
+/// of 8 the receipt names the missing record. That rejects a registered target required under
+/// every version, and one required at version 7 alone.
 #[test]
 fn the_id_and_the_citation_take_the_target_s_rules_above_the_last_targetless_version_alone() {
     let (five, five_log) = policy_at(5);
@@ -2257,6 +2733,29 @@ fn the_id_and_the_citation_take_the_target_s_rules_above_the_last_targetless_ver
             *TARGET,
             "a policy pin of {version}"
         );
+        let reads = Cell::new(0_u32);
+        let bare = report_held(&mut campaign, log, counting(unclaimed(records), &reads));
+        if version == 5 {
+            assert!(
+                bare.as_ref() == Ok(&receipt),
+                "a policy pin of 5 gives one receipt whatever the commit registers"
+            );
+            assert_eq!(reads.get(), 0, "a policy pin of 5 reads no record");
+        } else {
+            let bare = bare.unwrap_or_else(|refusal| panic!("the campaign reports: {refusal}"));
+            holds(
+                &reasons_of(&bare),
+                &format!(
+                    "commit {COMMIT} holds no verification/measurement/claimed-improvement.json, \
+                     so it registers no target"
+                ),
+            );
+            assert_eq!(
+                reads.get(),
+                1,
+                "a policy pin of {version} reads the record once"
+            );
+        }
         let mut bare = cited_receipt();
         let entry = literal(r#"{"verdict": "inconclusive"}"#);
         object(at_mut(&mut bare, "cells")).insert(unnamed.as_str(), entry);

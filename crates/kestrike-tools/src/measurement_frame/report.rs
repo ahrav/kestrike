@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::binding::{demote, hit_gate};
 use super::bound::{index, object, texts};
-use super::campaign::{admit_hosts, campaign_id, check_shape, registration};
+use super::campaign::{admit_hosts, campaign_id, check_shape, registration, unregistered};
 use super::cell::{Summarized, judge_cell};
 use super::check::check;
 use super::columns::{columns, frame_gaps, hardware_gaps, identity_values};
@@ -86,8 +86,23 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// citation problem is a reason of the ticket of a revision contrast judged under the records'
 /// policy, and there the key still gives the id its words. The seeded order is held against the
 /// order in which the campaign lists its blocks, which is the driver's declaration: a block listed
-/// in another order is a reason of the comparison, and blocks in the seeded order show neither that
-/// they ran in it nor when the target was named.
+/// in another order is a reason of the comparison, and blocks in the seeded order do not show that
+/// they ran in it.
+///
+/// A campaign whose policy pin names a version above `LAST_TARGETLESS` and that names a target
+/// stands only where its commit registers that target's term, as [`unregistered`] reads it from the
+/// commit's tree: a commit that holds no such record, a refused read of it, a record off its form
+/// and a record of another term are each a reason of the receipt, also for a target whose key
+/// names no term. Such a campaign does not read `retained`; judged under the records' policy, the
+/// reason withholds the ticket's verdict, demotes the hit gate's result and binds no gate samples,
+/// as an unestablished registration does. The tree so fixes one term for the campaigns of a
+/// commit, and a campaign that names another term there draws that reason also where its whole
+/// blocks are relisted in the order the other term's id seeds. The registered term can be one the
+/// commit inherits and no choice made anew, and it dates neither the commit nor the blocks. A
+/// second commit that registers the other term gives no such reason; the ticket of a campaign
+/// there leaves H undecided without gate runs of that commit, since the binding takes a gate's
+/// verdict for the candidate the gate judged alone. A campaign with no target, and one whose pin
+/// names a version at or below `LAST_TARGETLESS`, reads no such record.
 ///
 /// `records` and `log` are what [`load`](super::load) returns; `document` is a manifest that passed
 /// the whole-manifest check of [`read_document`](crate::hit_gate::read_document) and the hit gate's
@@ -99,7 +114,8 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 ///
 /// The root of `sources` is an absolute, resolved path, as [`check`] requires. [`check`] can start
 /// Git, the lister's build and the lister of `sources`, and [`git_show`] starts
-/// Git for each record at the campaign's commit. The caller is each child's only waiter until it is
+/// Git for each record at the campaign's commit and, for a campaign that names a target under a
+/// pin above `LAST_TARGETLESS`, once more for the target that commit registers. The caller is each child's only waiter until it is
 /// reaped: `SIGCHLD` stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and
 /// `SIGPIPE` stays ignored until the call returns. `sources` sets the time limit of each
 /// Cargo and lister child and of Git's listing of the tracked files, counted from its spawn
@@ -139,8 +155,10 @@ const UNHELD: &str = "the campaign's policy record is not JSON: the JSON object 
 /// cell. `report` faults
 /// where a member it reads is missing or of another type than
 /// the shape check admits; a header value off its type is a reason of the receipt. A fault while reading a
-/// control's evidence or a cell's samples ends the report. A refused read of a record in
-/// [`registration`], of a control's evidence or of a cell's samples, and a refusal of
+/// control's evidence or a cell's samples ends the report, and so do a fault of the held read of
+/// the target a commit registers and the [`Refusal::unfit`] of that record's parse. A refused read
+/// of a record in [`registration`], of the registered target in [`unregistered`], of a control's
+/// evidence or of a cell's samples, and a refusal of
 /// [`per_request`], are reasons of the receipt or of its cell, and the binding and [`cited`] write
 /// the problems of their references as reasons.
 #[allow(clippy::too_many_arguments)]
@@ -493,6 +511,13 @@ fn report_with(
             &expected,
             ", the one its records and revision derive"
         ));
+    }
+    // The commit registers one term for every campaign that names a target under the id's rule,
+    // a target whose key names no term among them.
+    if targeted && fields.get("target").is_some() {
+        let words = named.as_ref().map(|term| term.words.each_ref());
+        let read = |commit: &Text, path: &Text| held(sources, commit, path);
+        provenance.extend(unregistered(commit, words, read)?);
     }
     let another_frame =
         || refused("the campaign names another frame or statistics version than its policy");
