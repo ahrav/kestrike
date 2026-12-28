@@ -50,6 +50,11 @@
 //! pass and that PUT as the load's last. The handler's path stands behind every timed part: no figure is
 //! taken between the signal and the exit.
 //!
+//! These are the ends of a load whose session opened. Where none opens, the case takes its transport
+//! back, stops its port and fails with the closing line of a fill that opened no session. Ahead of the
+//! bring-up, an input that is refused fails the case as the module's other client cases fail theirs,
+//! with no port to stop.
+//!
 //! The handler stands for the load alone. A `SIGTERM` that arrives behind the load's end, a second one
 //! among them, meets the action the process started with, by default its end; a `SIGKILL` ends it at any
 //! point, and so does an end the handler cannot serve. Such an end is a kill of a process that holds a
@@ -648,7 +653,7 @@ fn carried_client<'m, D: Datagrams<'m>>(
 }
 
 /// Writes the keys of the module's text through the lab owner (the module's text states the inputs, the
-/// three ends and the wait).
+/// three ends of a load whose session opened, the end of a fill that opened none, and the wait).
 #[test]
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS and the KESTRIKE_EXERCISE_* values of the module's text"]
 fn fill() {
@@ -674,25 +679,30 @@ fn fill_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, load: &Load) ->
     let mut pump = Wall::new();
     // The handler stands for the load alone: behind the load's end the signal's earlier action is back.
     let handler = Serving::installed_on(libc::SIGTERM).expect("SIGTERM accepts the handler");
-    let mut client = carried_client(view, &releases, sources, burst, &mut pump)
-        .map_err(|_| "no session")
-        .expect("the session opened");
-    let ended = loaded(
-        &mut client,
-        &mut pump,
-        load,
-        (WAIT_US, SETTLE_US),
-        Serving::requested,
-        |pass, _| eprintln!("fill: pass {pass} published"),
-    );
-    drop(handler);
     let mut stopped = None;
-    let (line, passed) = finished(client, pump.now_us(), &ended, Serving::asked(), |burst| {
+    let mut stop = |burst: Burst<'_, EnaPort<'e>>| {
         let port = stopped.insert(burst.into_port());
-        port.stop()
-            .map(drop)
-            .map_err(|unproven| format!("{unproven:?}"))
-    });
+        port.stop().map_err(|unproven| format!("{unproven:?}"))
+    };
+    let (line, passed) = match carried_client(view, &releases, sources, burst, &mut pump) {
+        Ok(mut client) => {
+            let ended = loaded(
+                &mut client,
+                &mut pump,
+                load,
+                (WAIT_US, SETTLE_US),
+                Serving::requested,
+                |pass, _| eprintln!("fill: pass {pass} published"),
+            );
+            drop(handler);
+            finished(client, pump.now_us(), &ended, Serving::asked(), stop)
+        }
+        // No session opened: the transport comes back, and the port is stopped as at a load's end.
+        Err(burst) => {
+            let unopened = Err("fill: no session opened".to_owned());
+            closed(&unopened, Serving::asked(), stop(*burst))
+        }
+    };
     eprintln!("{line}");
     assert!(passed, "{line}");
     stopped.expect("the port, behind its stop")
@@ -1080,7 +1090,7 @@ fn a_load_ends_at_its_first_put_that_is_not_published_with_that_put_on_one_line(
 /// more, and the pump's clock stays below the wait. A request that stands ahead of the first PUT ends the
 /// load with none named and none made. The closing line says how the load ended and, in words, whether
 /// the port's DMA stop was proven: a stop that was not proven fails the case whatever the load did, and a
-/// load that failed a PUT fails it behind a proven stop.
+/// load that failed a PUT, or a fill whose session did not open, fails it behind a proven stop.
 #[test]
 fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names_its_last() {
     let third = Ok(Ended::Asked {
@@ -1109,7 +1119,7 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
         assert_eq!(pump.owner.answered(), 3);
     });
     let refused = "fill: key 2 generation 7: Failed(PermissionDenied)";
-    let rows: [(Result<Ended, String>, Result<(), String>, &str, bool); 5] = [
+    let rows: [(Result<Ended, String>, Result<(), String>, &str, bool); 6] = [
         (
             Ok(Ended::Written),
             Ok(()),
@@ -1140,6 +1150,12 @@ fn a_load_that_is_asked_to_stop_starts_no_further_put_and_its_closing_line_names
             Err(refused.to_owned()),
             Ok(()),
             "fill: key 2 generation 7: Failed(PermissionDenied); the port's DMA stop is proven",
+            false,
+        ),
+        (
+            Err("fill: no session opened".to_owned()),
+            Ok(()),
+            "fill: no session opened; the port's DMA stop is proven",
             false,
         ),
     ];
