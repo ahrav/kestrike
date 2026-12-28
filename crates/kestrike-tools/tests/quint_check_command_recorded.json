@@ -45,7 +45,7 @@
    "quint/fill.qnt": "c34dfe2c2d9c2d000fbf6f27a7b180e40bf96a70",
    "quint/gate.qnt": "407eafc0772905a8f49b5cd2f89c52f55794e8c2",
    "quint/grace.qnt": "b18527190ebd60e1b79694a2b7ca51aeabf3eb04",
-   "quint/identity.qnt": "185255f61ea5f2409c7ec5e6e4c5ff9ee50d7277",
+   "quint/identity.qnt": "5ae28ba05026c294230d906077ee7d7b817a9136",
    "quint/joins.qnt": "33a49f389b9b47c02d69d0727ec39ffdd4bf167a",
    "quint/keyops.qnt": "357dd8fbdf12144ec37c371a614e2a9457f9c901",
    "quint/lookup.qnt": "c2bfac0aeef7cef9e9d7c0befbde3f0191c0584b",
@@ -143,6 +143,19 @@
      "the-window-family-runs-a-case"
     ],
     "command": "the row's values for its copy of window.qnt, written from the file commit holds with no start of the recorder: the SHA-256 and the byte length of the copy and that digest in its results.json; models names that blob for quint/window.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
+   },
+   {
+    "commit": "38f9e6090ac51320828b0ae9bb1e4a1856d4fa61",
+    "paths": [
+     "quint/identity.qnt"
+    ],
+    "blobs": {
+     "quint/identity.qnt": "5ae28ba05026c294230d906077ee7d7b817a9136"
+    },
+    "rows": [
+     "the-identity-family-runs-a-case"
+    ],
+    "command": "the row's values for its copy of identity.qnt, written from the file commit holds with no start of the recorder: the SHA-256 and the byte length of the copy and that digest in its results.json; models names that blob for quint/identity.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
    }
   ],
   "note": "Each row is the record of one start of the Python runner quint/check.py in a clean worktree of this commit. The model changed once since: quint/loss.qnt stands at blob 5f3e877efa59bdb0665177218468ee5906710bfe, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-loss-family-runs-a-case again in a worktree of this commit that held that file in the model's place, on main at 22c6ef1b206c210aa0c3dfc1425c47a4bf19c6cb. That row differs from the record of this commit in the SHA-256 and the byte length of its copy of loss.qnt and in that digest in its results.json, and in nothing else. The model of the watchdog family changed twice since as well: quint/watchdog.qnt stands at blob f37f1bb62e01a939a4a500fe212829c9b12ec727, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-watchdog-family-runs-a-case again in a tree of this commit that held that file in the model's place. That row differs from the record of this commit in its copy of watchdog.qnt, which it holds by SHA-256 and byte length where the record held the text, and in that digest in its results.json, and in nothing else. Over the unchanged worktree the same start, read the same way, gave the row of this commit. Every other row, and every other blob of models, is the record of this commit. The model of the overlap family changed once since as well: quint/overlap.qnt stands at blob 8964c4c1495ee39c32426d70404b3cf5bbd0d332, which models names for it. The row the-overlap-family-runs-a-case holds that model's SHA-256 and byte length for its copy of overlap.qnt, and that digest, which the same runner's inputs gave for the row's case under Python 3.9.25, in its results.json; it differs from the record of this commit in nothing else."
@@ -1077,8 +1090,8 @@
      "text": "module identityCase {\n  import identity(BOUND = 6).* from \"./identity\"\n}\n"
     },
     "out/identity-typecheck/identity.qnt": {
-     "sha256": "ce3438912d66a758d0432ab9ad14eb0ddb88ee2f5ea08aca00c47f353abd0282",
-     "bytes": 10065
+     "sha256": "961d4b820d04dc468cc1d6c6ef7faa3835013896e833f5c8b165f59fb146c83b",
+     "bytes": 11107
     },
     "out/identity-typecheck/quint.log": {
      "text": ""
@@ -1087,7 +1100,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"identity-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"identity.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"6\"\n      },\n      \"inputs\": {\n        \"identity.qnt\": \"ce3438912d66a758d0432ab9ad14eb0ddb88ee2f5ea08aca00c47f353abd0282\",\n        \"case.qnt\": \"1dfbef296e74c7b6e0609616524603616998a510496f9422decfe5ca2c12f670\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"identity-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"identity.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"6\"\n      },\n      \"inputs\": {\n        \"identity.qnt\": \"961d4b820d04dc468cc1d6c6ef7faa3835013896e833f5c8b165f59fb146c83b\",\n        \"case.qnt\": \"1dfbef296e74c7b6e0609616524603616998a510496f9422decfe5ca2c12f670\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },
