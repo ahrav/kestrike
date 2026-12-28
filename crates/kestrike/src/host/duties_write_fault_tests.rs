@@ -1740,8 +1740,12 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
             }
             if incarnation > 2 && !rolling {
                 assert!(ran.turns > 3_000, "{row}: {}", ran.turns);
-                let tickets = [("handoff-due", 1), ("publication-stuck", 1)];
-                assert_eq!(firing(&ran.entries), tickets, "{row}");
+                let fired = [
+                    ("handoff-due", 1),
+                    ("publication-stuck", 1),
+                    ("replacement-refused", 1),
+                ];
+                assert_eq!(firing(&ran.entries), fired, "{row}");
                 let last = ran.entries.last().expect("an entry of the tenure");
                 let due = (last.roll_due, last.publication_due);
                 assert_eq!(due, (Some(true), Some(true)), "{row}");

@@ -2710,6 +2710,7 @@
     "publication-stuck",
     "replacement-exhausted",
     "replacement-issued",
+    "replacement-refused",
     "retention-damage",
     "suffix-backlog-full",
     "suffix-flush-lag"
