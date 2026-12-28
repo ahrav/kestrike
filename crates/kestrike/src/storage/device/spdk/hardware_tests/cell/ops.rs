@@ -247,21 +247,6 @@ impl Pool {
         })
     }
 
-    pub(crate) fn twin(&self) -> Option<Self> {
-        let copied = |bytes: &Vec<u8>| {
-            let mut twin = Vec::new();
-            twin.try_reserve_exact(bytes.len()).ok()?;
-            twin.extend_from_slice(bytes);
-            Some(twin)
-        };
-        Some(Self {
-            seed: self.seed,
-            heads: copied(&self.heads)?,
-            rests: copied(&self.rests)?,
-            longest: self.longest,
-        })
-    }
-
     pub(crate) fn slice(&self, key: u64, version: u64, len: usize) -> Option<Slice> {
         if len > self.longest {
             return None;
@@ -274,6 +259,11 @@ impl Pool {
             rest: ((high + low) % blocks) as usize * BLOCK,
             len,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> (&[u8], &[u8]) {
+        (&self.heads, &self.rests)
     }
 
     pub(crate) fn whole(&self, id: u64) -> bool {
@@ -299,7 +289,7 @@ impl Slice {
         }
     }
 
-    pub(crate) fn equal(&self, pool: &Pool, at: usize, bytes: &[u8]) -> bool {
+    fn equal(&self, pool: &Pool, at: usize, bytes: &[u8]) -> bool {
         let head = self.len.min(BLOCK);
         let (first, rest) = bytes.split_at(head.saturating_sub(at).min(bytes.len()));
         let from = self.head + at.min(head);
@@ -520,7 +510,18 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) verified: Option<Verified>,
     pub(crate) versions: Option<Vec<(u64, u64)>>,
     pub(crate) pool: Option<&'t Pool>,
-    compared: u64,
+    pub(crate) timed: bool,
+    compared: Compared,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Compared {
+    pub(crate) bytes: u64,
+    pub(crate) ns: Option<u64>,
+}
+
+fn clock_ns() -> Option<u64> {
+    crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,7 +570,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             verified: None,
             versions: None,
             pool: None,
-            compared: 0,
+            timed: false,
+            compared: Compared {
+                bytes: 0,
+                ns: Some(0),
+            },
         })
     }
 
@@ -593,6 +598,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     #[cfg(test)]
+    pub(super) fn prepared_pooled(&self) -> bool {
+        let body = self
+            .prepared
+            .as_ref()
+            .and_then(|prepared| prepared.body.as_ref());
+        matches!(body, Some(Body::Pooled(_)))
+    }
+
+    #[cfg(test)]
     pub(super) fn write_prepared(&mut self, request: Request, body: Option<Vec<u8>>) {
         self.prepared = Some(Prepared {
             request,
@@ -609,7 +623,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         self.drained
     }
 
-    pub(crate) fn compared(&self) -> u64 {
+    pub(crate) fn compared(&self) -> Compared {
         self.compared
     }
 
@@ -782,7 +796,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
 
     fn deliver(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let (seed, keep, pool) = (self.seed, self.keep_hits, self.pool);
-        let mut compared = 0u64;
+        let (timed, mut compared) = (self.timed, self.compared);
         let mut events = std::mem::take(&mut self.events);
         let (volume, counted) = (&*self.volume, &mut self.drained);
         self.draining.retain(|&(id, op, outcome)| {
@@ -813,12 +827,21 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                         let (matched, read) = match (check, pool) {
                             (Check::Drawn(pattern), _) => (pattern.matches(bytes), bytes.len()),
                             (Check::Pooled(Some(slice)), Some(pool)) => {
-                                slice.compared(pool, reading.seen, bytes, reading.whole)
+                                let began = timed.then(clock_ns);
+                                let read = slice.compared(pool, reading.seen, bytes, reading.whole);
+                                if let Some(began) = began {
+                                    let spent = began
+                                        .zip(clock_ns())
+                                        .and_then(|(began, ended)| ended.checked_sub(began));
+                                    compared.ns = (compared.ns.zip(spent))
+                                        .and_then(|(sum, spent)| sum.checked_add(spent));
+                                }
+                                read
                             }
                             (Check::Pooled(_), _) => (false, 0),
                         };
                         reading.matched &= matched;
-                        compared = compared.saturating_add(read as u64);
+                        compared.bytes = compared.bytes.saturating_add(read as u64);
                         reading.seen += bytes.len();
                         if keep {
                             if reading.seen > reading.class.staged() {
@@ -875,7 +898,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             reading.grant(self.volume);
         }
         self.events = events;
-        self.compared = self.compared.saturating_add(compared);
+        self.compared = compared;
     }
 }
 

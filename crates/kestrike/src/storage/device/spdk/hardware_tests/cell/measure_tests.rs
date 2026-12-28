@@ -1327,10 +1327,7 @@ fn the_command_hands_ended_the_generator_as_the_probe_states_it() {
         "                    let clock: Clock<'_> = (&mut clock_us, plan.limit_us);\n",
         "                    *generated = match pool.as_ref() {\n",
         "                        None => generator(&ran.samples, buffer, seed, clock),\n",
-        "                        Some(pool) => {\n",
-        "                            let replay = replay(pool, tape, &plan);\n",
-        "                            generator_pooled(&ran.samples, buffer, replay, clock)\n",
-        "                        }\n",
+        "                        Some(_) => generator_timed(&ran.samples),\n",
         "                    };\n",
         "                    ran\n",
         "                };\n",
@@ -3976,7 +3973,7 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
     );
     let opens = r#"[{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901894,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":"harness","format_version":32772,"generation":3,"open":"cold","owner_file":true,"reason_code":"Unloadable","session":12884901898,"warm_reads_peak":null},{"authority":"fixture","coverage":"harness","fallback":null,"format_version":32772,"generation":3,"open":"cold","owner_file":false,"reason_code":"Open","session":12884901900,"warm_reads_peak":null}]"#;
     let behind = format!(
-        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"none","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
+        r#""hugepages":null,"install_patches":{installed},"io":null,"journal":"closed","judge":null,"kernel_read":"ok","kind":"made","limit":null,"load_end":"0.40 0.50 0.60","load_source":"/proc/loadavg","load_start":"0.10 0.20 0.30","measures":0,"opens":{opens},{WHOLE_WRITTEN}"phases":["load","steady","saturation","restart","refill"],"release":null,"restart_wait_us":null,"run":"made-run-1","rustc":{rustc},"samples_sha256":"{a}","seed":6,"shape":null,"targets_sha256":"{b}","teardown":null,"tools_sha256":"{f}","unstopped":null,"verdict":"none","warm":{{"install_run":1048576}},"wc_manifest_sha256":"{c}","workload_sha256":"{workload}"}}"#
     );
     assert_eq!(
         end.record.to_string(),
@@ -4241,7 +4238,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
 }
 
 #[test]
-fn the_record_line_stays_within_4337_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
+fn the_record_line_stays_within_4339_bytes_with_every_count_and_both_patch_sets_at_their_largest() {
     let storage = plan().shape.storage(false).unwrap();
     let arena = plan().shape.arena(TestPlatform::heap(4096));
     let scratch = Scratch::new();
@@ -4310,11 +4307,11 @@ fn the_record_line_stays_within_4337_bytes_with_every_count_and_both_patch_sets_
     let members = [
         r#""clock":"scripted""#,
         r#""compare":"whole""#,
-        r#""journal":"none""#,
+        r#""journal":"closed""#,
         r#""phases":["load","steady","saturation","restart","refill"]"#,
     ];
     let added: usize = members.iter().map(|member| member.len() + 1).sum();
-    assert_eq!(added, 113);
+    assert_eq!(added, 115);
     for member in members {
         assert_eq!(line.matches(member).count(), 1, "{member}");
     }
@@ -4596,6 +4593,19 @@ fn the_input_check_reads_the_two_words_and_refuses_edges_beside_the_class_candid
         ("COMPARE", "sampled", "whole or edges"),
         ("ENDS", "refill", "saturation"),
     ];
+    let stand = on_low_cpus(|| {
+        let changed = super::inputs_tests::given(&whole, &[("COMPARE", "sampled"), ("ENDS", "x")]);
+        super::measure::checked(&|name| changed.get(name).cloned().map(Into::into)).map(drop)
+    });
+    let named = stand
+        .as_ref()
+        .err()
+        .map(|why| why.contains("COMPARE") || why.contains("ENDS"));
+    assert_ne!(
+        named,
+        Some(true),
+        "the stand's check reads neither word: {stand:?}"
+    );
     for (name, word, rule) in refusals {
         let refused = format!("KESTRIKE_CELL_{name}: {word}: {rule}");
         assert_eq!(checked(&[(name, word)]).err(), Some(refused), "{name}");
@@ -4618,6 +4628,12 @@ fn the_input_check_reads_the_two_words_and_refuses_edges_beside_the_class_candid
         .err()
         .map(|why| why.contains("COMPARE"));
     assert_ne!(named, Some(true), "{whole_compare:?}");
+    let short = [candidate[0], candidate[1], ("ENDS", "saturation")];
+    let refused = format!(
+        "KESTRIKE_CELL_ENDS: saturation: {}",
+        super::measure::CANDIDATE_FIVE
+    );
+    assert_eq!(checked(&short).err(), Some(refused));
 }
 
 #[test]
@@ -4632,21 +4648,36 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
     let member = |end: &super::record::Ended, name: &str| end.record[name].clone();
     let names = ["clock", "compare", "journal"];
     let stated: Vec<_> = names.iter().map(|name| member(&plain, name)).collect();
-    let expected = serde_json::json!(["scripted", "whole", "none"]);
+    let expected = serde_json::json!(["scripted", "whole", "closed"]);
     assert_eq!(serde_json::Value::Array(stated), expected);
     let five = serde_json::json!(super::phases::PHASES);
     assert_eq!(member(&plain, "phases"), five);
     let judge = || Ok::<_, Unjudged>(Vec::new());
-    let edges = Attached { compare: "edges" };
-    let short = super::phases_tests::short(&scratch);
+    let edges = Attached {
+        compare: "edges",
+        end: super::phases::End::Saturation,
+    };
+    let short = super::phases_tests::short();
     let ended = cell_ended(run, Ok(&short), released(), judge, provenance(), edges);
     let stated: Vec<_> = names.iter().map(|name| member(&ended, name)).collect();
-    let expected = serde_json::json!(["scripted", "edges", "none"]);
+    let expected = serde_json::json!(["scripted", "edges", "closed"]);
     assert_eq!(serde_json::Value::Array(stated), expected);
     let three = serde_json::json!(["load", "steady", "saturation"]);
     assert_eq!(member(&ended, "phases"), three);
     let verdict = serde_json::json!("none");
     assert_eq!((ended.exit, &ended.record["verdict"]), (0, &verdict));
+    assert_eq!(ended.record["measures"], 0);
+    for member in ["gets_reported_from_draining", "payload_writes"] {
+        let keys: Vec<&str> = (ended.record[member].as_object().unwrap().keys())
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["load", "saturation", "steady"], "{member}");
+        assert_eq!(
+            plain.record[member].as_object().unwrap().len(),
+            5,
+            "{member}"
+        );
+    }
     let refused = cell_ended(
         run,
         Err("the bind was refused".to_owned()),

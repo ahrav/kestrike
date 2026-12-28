@@ -23,7 +23,7 @@ use super::device::{
     Bound, Lent, bound, cell_arena, finish, held_dir, no_iommu_allowed, reported, state_of, unbound,
 };
 use super::inputs::{Base, Inputs, Reader, USAGE, Workload};
-use super::ops::{Class, Compare, Pattern, Pool};
+use super::ops::{Compare, Pattern, Pool};
 use super::owner::{
     Cpus, ENGINE_BUDGET, Shape, cpus, dir_identity, recover_held_store, recover_store, startable,
 };
@@ -2938,14 +2938,19 @@ pub(crate) fn checked_over(
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
-    let compare = Compare::named(var)?;
-    let end = End::named(var)?;
-    if (compare, inputs.class.as_str()) == (Compare::Edges, "candidate") {
-        return Err(Reader::refused(
-            Compare::VARIABLE,
-            compare.word(),
-            CANDIDATE_WHOLE,
-        ));
+    let (compare, end) = match arena {
+        Arena::Cell => (Compare::named(var)?, End::named(var)?),
+        #[cfg(test)]
+        Arena::Stand => (Compare::Whole, End::Refill),
+    };
+    if inputs.class == "candidate" {
+        if compare == Compare::Edges {
+            let word = compare.word();
+            return Err(Reader::refused(Compare::VARIABLE, word, CANDIDATE_WHOLE));
+        }
+        if end == End::Saturation {
+            return Err(Reader::refused(End::VARIABLE, "saturation", CANDIDATE_FIVE));
+        }
     }
     patched(&inputs.class, sets)?;
     let upward = |part| part == std::path::Component::ParentDir;
@@ -3188,43 +3193,6 @@ pub(crate) fn share_ppm(compared_bytes: u64, pattern_us: u64, span_us: u64) -> O
     u64::try_from(share).ok()
 }
 
-pub(crate) type Replay<'r> = (&'r Pool, &'r [super::timed::Row], &'r [Class]);
-
-fn replayed(
-    pool: &Pool,
-    twin: &Pool,
-    (rows, classes): (&[super::timed::Row], &[Class]),
-    piece: usize,
-) -> Option<bool> {
-    let mut left = PATTERN_BYTES;
-    let (mut matched, mut id) = (true, 0u64);
-    while left > 0 {
-        let row = rows.get((id % rows.len() as u64) as usize)?;
-        let class = classes.get(row.request.class)?;
-        let slice = pool.slice(row.request.key, row.request.version, class.staged())?;
-        if slice.len() == 0 {
-            return None;
-        }
-        let whole = pool.whole(id);
-        let mut at = 0;
-        while at < slice.len() && left > 0 {
-            let received = slice.piece(twin, at);
-            let received = &received[..received.len().min(piece)];
-            let (equal, read) = slice.compared(pool, at, received, whole);
-            if read > left {
-                matched &= slice.equal(pool, at, &received[..left]);
-                left = 0;
-            } else {
-                matched &= equal;
-                left -= read;
-            }
-            at += received.len();
-        }
-        id = id.checked_add(1)?;
-    }
-    Some(matched)
-}
-
 pub(crate) fn generator(
     samples: &Samples,
     buffer_bytes: u32,
@@ -3234,49 +3202,27 @@ pub(crate) fn generator(
     generated(samples, buffer_bytes, seed, clock, Pattern::matches)
 }
 
-pub(crate) fn replay<'r>(pool: &'r Pool, tape: &'r Tape, plan: &'r Plan) -> Replay<'r> {
-    let rows = match tape.saturation().is_empty() {
-        true => tape.load(),
-        false => tape.saturation(),
-    };
-    (pool, rows, plan.shape.classes.as_slice())
-}
-
-pub(crate) fn generator_pooled(
-    samples: &Samples,
-    buffer_bytes: u32,
-    (pool, rows, classes): Replay<'_>,
-    (clock, limit_us): Clock<'_>,
-) -> serde_json::Value {
+pub(crate) fn generator_timed(samples: &Samples) -> serde_json::Value {
     let null = serde_json::Value::Null;
     let Some(saturation) = samples.spanned("saturation") else {
         return null;
     };
     let span_us = saturation.end_us.saturating_sub(saturation.begin_us);
     let hit_bytes = saturation.hit_bytes;
-    let Some(compared_bytes) = saturation.compared_bytes else {
+    let (Some(compared_bytes), Some(compare_ns)) =
+        (saturation.compared_bytes, samples.compare_ns())
+    else {
         return null;
     };
-    if span_us == 0 || hit_bytes == u64::MAX || rows.is_empty() {
+    if span_us == 0 || hit_bytes == u64::MAX {
         return null;
     }
-    if until(clock(), limit_us) < GENERATOR_RESERVE {
-        return null;
-    }
-    let piece = usize::try_from(buffer_bytes).unwrap_or(usize::MAX).max(1);
-    let Some(twin) = pool.twin() else {
-        return null;
+    let wide = |value: u64| u128::from(value);
+    let pattern_ns = match compared_bytes {
+        0 => 0,
+        bytes => (wide(compare_ns) * wide(PATTERN_BYTES as u64)).div_ceil(wide(bytes)),
     };
-    let twin = std::hint::black_box(twin);
-    let Some(first) = clock().filter(|&at| at < limit_us) else {
-        return null;
-    };
-    let matched = replayed(pool, &twin, (rows, classes), piece);
-    let last = clock().filter(|&at| at < limit_us);
-    let (Some(last), Some(true)) = (last, std::hint::black_box(matched)) else {
-        return null;
-    };
-    let Some(pattern_us) = last.checked_sub(first).filter(|&elapsed| elapsed > 0) else {
+    let Ok(pattern_us) = u64::try_from(pattern_ns.div_ceil(1_000).max(1)) else {
         return null;
     };
     match share_ppm(compared_bytes, pattern_us, span_us) {
@@ -3347,6 +3293,8 @@ pub(crate) fn generated(
 }
 
 pub(crate) const CANDIDATE_WHOLE: &str = "whole beside the class candidate, which asks for a sealed row, and a sealed row is read under the whole compare";
+
+pub(crate) const CANDIDATE_FIVE: &str = "unset beside the class candidate, which asks for a sealed row, and a sealed row is read from a run of five phases";
 
 pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edges compare";
 
@@ -3555,10 +3503,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                     let clock: Clock<'_> = (&mut clock_us, plan.limit_us);
                     *generated = match pool.as_ref() {
                         None => generator(&ran.samples, buffer, seed, clock),
-                        Some(pool) => {
-                            let replay = replay(pool, tape, &plan);
-                            generator_pooled(&ran.samples, buffer, replay, clock)
-                        }
+                        Some(_) => generator_timed(&ran.samples),
                     };
                     ran
                 };
@@ -3606,6 +3551,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         provenance,
         Attached {
             compare: compare.word(),
+            end,
         },
     );
     let locked = sealing.is_some();

@@ -782,6 +782,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             return Err(halt(rig, tenure, Cut::new("reader")));
         };
         ops.pool = self.pool;
+        ops.timed = span.phase == "saturation";
         let limit_us = self.plan.limit_us;
         let (cut_us, cut) = match span.cap_us {
             Some(cap_us) if cap_us < limit_us => (cap_us, "refill-cap"),
@@ -948,11 +949,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             cycle,
             Span::of("saturation"),
         )?;
-        if self.end == End::Saturation {
-            return stop(rig, tenure);
-        }
         clean_stop(rig, tenure, &mut admitting(&mut self.clock, plan.limit_us))?;
         drop(storages);
+        if self.end == End::Saturation {
+            return Ok(());
+        }
 
         let stopped_us = self.waited("restart", &mut || {})?;
         let begin_us = self.now()?;

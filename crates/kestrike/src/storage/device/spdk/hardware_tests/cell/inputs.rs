@@ -318,23 +318,31 @@ and the product verifies each byte it hands off against its own checksums under 
 compare does not read the bytes between a get's first and last 64 on 63 gets of 64: a read that hands off
 other bytes there with both ends and the length right ends hit on those gets, where the whole compare ends it
 mismatched.
-Under edges the generator's reading is of the edges compare: behind the last phase the owner's thread
-compares, between the two readings, objects of the saturation section's rows, taken in the tape's order and
-again from its first row, the load section's rows where the saturation section holds none, in pieces of the
-shape's buffer_bytes against a second copy of the pool, each object by the rule of a get of its number, until
-the compare has read 67108864 bytes; compared_bytes is then the count of the bytes that the compare read for
-the saturation's gets, the two ends of each and every byte of one in 64, which stands below hit_bytes.
-A run of the class candidate takes the whole compare alone: edges beside it is refused at the input check.
-Optional: KESTRIKE_CELL_ENDS, the phase a run ends behind: saturation, and the refill where the variable is
-unset. Another word, an empty one included, is refused at the input check. Under saturation the run stops
-its tenure behind the saturation's closing line with no clean stop, runs no restart and no refill and no
-second zeroing, and runs no judge, which takes a file of five phases: beside no end of exit 1 it ends with
-exit 0, no MEASURE line, its BUSY line and a RECORD whose measures is 0 and whose verdict is none. RECORD
+Under edges the generator's reading is of the edges compare, and no pattern is compared behind the last
+phase: the saturation's loop reads CLOCK_MONOTONIC in nanoseconds ahead of and behind each compare of a chunk
+and sums the differences. compared_bytes is the count of the bytes that the compare read for the saturation's
+gets, the two ends of each and every byte of one in 64, which stands below hit_bytes; pattern_us is the time
+that 67108864 bytes take at that rate, in whole microseconds rounded up and at least 1, and share_ppm is the
+stated quotient. A reading that fails, or a sum past 64 bits, leaves generator null.
+A run of the class candidate takes the whole compare and five phases alone: edges beside it, and
+KESTRIKE_CELL_ENDS beside it, is refused at the input check.
+Optional: KESTRIKE_CELL_ENDS, the phase a run ends behind: saturation, its one value, and the refill where
+the variable is unset. Another word, an empty one included, is refused at the input check. Under saturation
+the run is load, steady and saturation: it stops its tenure behind the saturation's closing line with the
+clean stop, releases the volume, and runs no second zeroing, no restart and no refill; the step gate asks
+three words and ends behind the third; and no judge starts, which takes a file of five phases: beside no end
+of exit 1 the command ends with exit 0, no MEASURE line, its BUSY line and a RECORD whose measures is 0 and
+whose verdict is none. No figure of such a run shows anything of a restart or a refill, so none shows
+anything of the invariants I2, I4 or I6. RECORD
 states under phases the names of the phases whose timed loop ran to its closing line, in their order: the
 five of a run that ran to its end, load, steady and saturation of a run that ended behind its saturation,
-and fewer for a run that was cut. RECORD states under clock the word scripted, since each tenure's volume
-attaches the cases' clock, which reports each reading trusted, and under journal the word none, since the
-measured owner opens no suffix log.
+and fewer for a run that was cut; in the record of a run under KESTRIKE_CELL_ENDS=saturation,
+gets_reported_from_draining and payload_writes hold those three phases' keys and no key of restart or refill.
+RECORD states under clock the word scripted, since each tenure's volume
+attaches the cases' clock, which reports each reading trusted, and under journal the word closed, since the
+measured owner acknowledges a fill with no suffix log open.
+The two words are the measure command's own: the composed measure and the measure of io2 read neither, compare
+whole, draw each body ahead of its fill and run five phases.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
 made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
 set up ahead of the first of them. It makes those bytes only

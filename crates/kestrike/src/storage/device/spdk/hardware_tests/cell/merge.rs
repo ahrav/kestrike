@@ -80,7 +80,7 @@ where units lists no unit and, where it lists one, of the type and the form the 
 run of 1 to 64 letters, digits, ., _ or -, a kind of 1 to 32 lowercase letters, digits or -, a class of baseline,
 noise, characterization or candidate, a seed under 16777216, a commit of 40 lowercase hexadecimal digits, a
 workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, a compare of whole or
-edges, a journal of none or open, and a shape that is null where unit 1's
+edges, a journal of closed or open, and a shape that is null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the eight members the record lists for a unit, of their types, each with a
 state that is an absolute path with no .. component, no : or NUL, no other unit's path and, where the unit's
@@ -158,8 +158,9 @@ share_ppm is not the quotient of its other members or whose span_us and hit_byte
 the unit's samples file, one whose hit_bytes is the largest 64-bit count, or is 0 beside compared_bytes above 0
 or above 0 beside compared_bytes of 0, one whose compared_bytes stand below its hit_bytes under the whole
 compare, or a share_ppm at or above the bound; a clock other than scripted, a compare other than whole or
-edges, a journal other than none or open, or phases other than the five in order, which a unit that ended
-behind its saturation states; an owner CPU at or past the driver's
+edges, a journal other than closed or open, phases other than the five in order, which a unit that ended
+behind its saturation states, or the five phases beside no restart or refill key of
+gets_reported_from_draining or payload_writes; an owner CPU at or past the driver's
 lcore bound or a recovery count of 0 or of 1024, the CPU set's capacity, or more; hugepages with an arena of 0,
 above the unit's share or above 16384 pages, the 32 GiB that the measure command's pools may take, a share
 above its free count, or, beside a shape, an arena other than the pages of 2 MiB that the shape's pools take,
@@ -612,8 +613,10 @@ struct Drained {
     load: Keyed<Count>,
     steady: Keyed<Count>,
     saturation: Keyed<Count>,
-    restart: Keyed<Count>,
-    refill: Keyed<Count>,
+    #[serde(default)]
+    restart: Option<Keyed<Count>>,
+    #[serde(default)]
+    refill: Option<Keyed<Count>>,
 }
 
 #[derive(Deserialize)]
@@ -637,8 +640,10 @@ struct Written {
     load: Keyed<Carried>,
     steady: Keyed<Carried>,
     saturation: Keyed<Carried>,
-    restart: Keyed<Carried>,
-    refill: Keyed<Carried>,
+    #[serde(default)]
+    restart: Option<Keyed<Carried>>,
+    #[serde(default)]
+    refill: Option<Keyed<Carried>>,
 }
 
 #[derive(Deserialize)]
@@ -664,7 +669,7 @@ fn compared(word: &str) -> bool {
 }
 
 fn journaled(word: &str) -> bool {
-    ["none", "open"].contains(&word)
+    ["closed", "open"].contains(&word)
 }
 
 fn phased(phases: &[String]) -> bool {
@@ -1281,15 +1286,25 @@ impl Record {
         ];
         let Keyed(drained) = &self.gets_reported_from_draining;
         let phases = [
-            &drained.load,
-            &drained.steady,
-            &drained.saturation,
-            &drained.restart,
-            &drained.refill,
+            Some(&drained.load),
+            Some(&drained.steady),
+            Some(&drained.saturation),
+            drained.restart.as_ref(),
+            drained.refill.as_ref(),
         ];
+        let counted = phases.iter().flatten();
         marks.iter().any(|mark| mark.is_some())
             || self.kernel_read.is_none()
-            || phases.iter().any(|Keyed(count)| count.hit > 0)
+            || counted.into_iter().any(|Keyed(count)| count.hit > 0)
+    }
+
+    fn five(&self) -> bool {
+        let (Keyed(drained), Keyed(written)) =
+            (&self.gets_reported_from_draining, &self.payload_writes);
+        drained.restart.is_some()
+            && drained.refill.is_some()
+            && written.restart.is_some()
+            && written.refill.is_some()
     }
 
     fn header(&self) -> Option<String> {
@@ -1351,6 +1366,9 @@ fn head(dir: &Path, given: &Path, bound_ppm: u64, built: &str) -> Result<Head, S
         return Err(format!(
             "{RECORD} names other phases than the five, and the merge takes units of five phases"
         ));
+    }
+    if !read.five() {
+        return Err(other(RECORD));
     }
     let header = read.header().ok_or_else(|| other(RECORD))?;
     let past =

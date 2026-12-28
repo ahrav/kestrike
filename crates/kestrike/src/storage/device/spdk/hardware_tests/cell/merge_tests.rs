@@ -6895,7 +6895,7 @@ fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_st
         ("clock", json!("shipped")),
         ("clock", json!("")),
         ("compare", json!("sampled")),
-        ("journal", json!("closed")),
+        ("journal", json!("none")),
     ] {
         let refusal = form_refused(key, value.clone());
         assert!(refusal.ends_with(other), "{key} {value}: {refusal}");
@@ -6945,7 +6945,7 @@ fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_st
     let stated = (&record["clock"], &record["compare"], &record["journal"]);
     assert_eq!(
         stated,
-        (&json!("scripted"), &json!("whole"), &json!("none"))
+        (&json!("scripted"), &json!("whole"), &json!("closed"))
     );
     assert_eq!(record["phases"].as_array().unwrap().len(), 5);
 }

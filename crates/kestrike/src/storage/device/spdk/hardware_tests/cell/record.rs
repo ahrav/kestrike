@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::inputs::{Base, Inputs};
 use super::ops::{Drained, Written};
 use super::owner::{Cpus, Cut, FORM};
-use super::phases::{Busy, PHASES, Ran};
+use super::phases::{Busy, End, PHASES, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
@@ -123,16 +123,25 @@ pub(crate) type Released = Result<String, String>;
 
 pub(crate) struct Attached {
     pub(crate) compare: &'static str,
+    pub(crate) end: End,
 }
 
 pub(crate) const CLOCK: &str = "scripted";
-pub(crate) const JOURNAL: &str = "none";
+pub(crate) const JOURNAL: &str = "closed";
 
 impl Attached {
     #[cfg(test)]
     pub(crate) fn scripted() -> Self {
         Self {
             compare: super::ops::Compare::Whole.word(),
+            end: End::Refill,
+        }
+    }
+
+    fn listed(&self) -> &'static [&'static str] {
+        match self.end {
+            End::Refill => &PHASES,
+            End::Saturation => &PHASES[..3],
         }
     }
 }
@@ -271,14 +280,14 @@ fn ended_with(
     };
     let exit = i32::from(!matches!(verdict, Some(Ok(_))));
     let opens: Vec<Value> = ran.map_or(Vec::new(), rows);
-    let drained: serde_json::Map<String, Value> = (PHASES.iter())
+    let drained: serde_json::Map<String, Value> = (attached.listed().iter())
         .map(|&phase| {
             let counts = ran.map_or(Drained::default(), |ran| ran.drained_in(phase));
             let counts = json!({"hit": counts.hit, "other": counts.other});
             (phase.to_owned(), counts)
         })
         .collect();
-    let written: serde_json::Map<String, Value> = (PHASES.iter())
+    let written: serde_json::Map<String, Value> = (attached.listed().iter())
         .map(|&phase| {
             let counts = ran.map_or(Written::default(), |ran| ran.written_in(phase));
             let counts = json!({"commands": counts.commands, "members": counts.members});

@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::measure::{StepEnds, generator_pooled, stepping};
+use super::measure::{StepEnds, generator_timed, stepping};
 use super::ops::{Class, Pool};
 use super::owner::{CellRig, Cut, Opened, Refused, Shape, Turn};
 use super::owner_tests::{Exchange, Scratch};
@@ -5090,13 +5090,13 @@ fn a_loop_s_processor_time_is_the_rise_between_its_two_readings_or_none() {
     assert_eq!(spent([Some(9), Some(8)], [Some(5), Some(7)]), [None, None]);
 }
 
-fn run_taking(plan: &Plan, scratch: &Scratch, pool: Option<&Pool>, end: End) -> Ran {
-    let tape = Tape::parse(TAPE).unwrap();
+fn run_taking(plan: &Plan, pool: Option<&Pool>, end: End, step_us: u64) -> Ran {
+    let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let now = Cell::new(FIRST_US);
     let mut rig = Watched::new(&arena, &plan.shape, &now);
     let clock = || {
-        now.set(now.get() + 250);
+        now.set(now.get() + step_us);
         Some(now.get())
     };
     let taken = (pool, end);
@@ -5110,13 +5110,13 @@ fn closed(ran: &Ran) -> Vec<&'static str> {
 }
 
 #[test]
-fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_counts_the_bytes_it_read() {
+fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_times_the_bytes_it_read() {
     let plan = plan();
     let tape = Tape::parse(TAPE).unwrap();
     let (whole, _) = ran(&plan, &Scratch::new());
     let longest = plan.shape.largest().unwrap();
     let pool = Pool::drawn(tape.header().seed, longest).unwrap();
-    let edges = run_taking(&plan, &Scratch::new(), Some(&pool), End::Refill);
+    let edges = run_taking(&plan, Some(&pool), End::Refill, STEP_US);
     assert_eq!((cut_of(&whole), cut_of(&edges)), (None, None));
     assert_eq!(edges.samples.text(), whole.samples.text());
     assert_eq!(closed(&edges), PHASES);
@@ -5137,46 +5137,77 @@ fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_counts_the_
         hits > 0 && read < pooled.hit_bytes && wholes < hits,
         "{read} {hits}"
     );
-
-    let rows = super::measure::replay(&pool, &tape, &plan);
-    assert_eq!(rows.1.len(), tape.saturation().len());
-    let mut readings = [Some(0), Some(100), Some(400)].into_iter();
-    let mut clock = || readings.next().flatten();
-    let figures = generator_pooled(&edges.samples, 16_384, rows, (&mut clock, u64::MAX));
+    assert_eq!(
+        whole.samples.compare_ns(),
+        None,
+        "the whole compare is timed behind the run"
+    );
+    let compare_ns = edges
+        .samples
+        .compare_ns()
+        .expect("each reading of the saturation");
     let span_us = pooled.end_us - pooled.begin_us;
-    let share = u128::from(read) * 300 * 1_000_000 / (67_108_864 * u128::from(span_us));
+    let pattern_us = (u128::from(compare_ns) * 67_108_864)
+        .div_ceil(u128::from(read))
+        .div_ceil(1_000)
+        .max(1) as u64;
+    let share =
+        u128::from(read) * u128::from(pattern_us) * 1_000_000 / (67_108_864 * u128::from(span_us));
     let stated = serde_json::json!({
         "pattern_bytes": 67_108_864,
-        "pattern_us": 300,
+        "pattern_us": pattern_us,
         "hit_bytes": pooled.hit_bytes,
         "compared_bytes": read,
         "span_us": span_us,
         "share_ppm": share as u64,
     });
-    assert_eq!(figures, stated);
-    let failed = generator_pooled(&edges.samples, 16_384, rows, (&mut || None, u64::MAX));
-    assert!(failed.is_null());
-    let mut still = || Some(7);
-    let unmoved = generator_pooled(&edges.samples, 16_384, rows, (&mut still, u64::MAX));
-    assert!(
-        unmoved.is_null(),
-        "a second reading that is not above the first"
-    );
-    let none = (rows.0, &rows.1[..0], rows.2);
-    let mut readings = [Some(0), Some(100), Some(400)].into_iter();
-    let mut clock = || readings.next().flatten();
-    assert!(generator_pooled(&edges.samples, 16_384, none, (&mut clock, u64::MAX)).is_null());
+    assert_eq!(generator_timed(&edges.samples), stated);
+    assert!(generator_timed(&whole.samples).is_null());
+    assert!(generator_timed(&Samples::bounded(0)).is_null());
     let other = Pool::drawn(tape.header().seed ^ 1, longest).unwrap();
-    let mismatched = run_taking(&plan, &Scratch::new(), Some(&other), End::Refill);
-    assert_eq!(cut_of(&mismatched), None);
-    assert_eq!(mismatched.samples.text(), whole.samples.text());
+    let again = run_taking(&plan, Some(&other), End::Refill, STEP_US);
+    assert_eq!(cut_of(&again), None);
+    assert_eq!(again.samples.text(), whole.samples.text());
 }
 
 #[test]
-fn a_run_that_ends_behind_its_saturation_closes_three_phases_and_opens_once() {
+fn the_generator_of_the_edges_compare_states_the_time_of_67108864_bytes_at_the_counted_rate() {
+    use super::ops::Compared;
+    let header = Tape::parse(TAPE).unwrap().header().clone();
+    let spanned = |compared: Compared| {
+        let mut samples = Samples::bounded(FILE_LIMIT);
+        samples.header(&header, "r").unwrap();
+        samples.begin("saturation", 1_000, None).unwrap();
+        samples.end_counted(2_001_000, compared).unwrap();
+        samples
+    };
+    let timed = |bytes: u64, ns: Option<u64>| generator_timed(&spanned(Compared { bytes, ns }));
+    let figures = timed(1 << 20, Some(500_000));
+    let stated = serde_json::json!({
+        "pattern_bytes": 67_108_864,
+        "pattern_us": 32_000,
+        "hit_bytes": 0,
+        "compared_bytes": 1 << 20,
+        "span_us": 2_000_000,
+        "share_ppm": 250,
+    });
+    assert_eq!(figures, stated);
+    assert_eq!(timed(1 << 20, Some(500_001))["pattern_us"], 32_001);
+    assert_eq!(timed(1 << 20, Some(0))["pattern_us"], 1);
+    let idle = timed(0, Some(0));
+    assert_eq!(
+        (&idle["pattern_us"], &idle["share_ppm"]),
+        (&1.into(), &0.into())
+    );
+    assert!(timed(1 << 20, None).is_null(), "a reading that failed");
+    assert!(timed(1, Some(u64::MAX)).is_null(), "a time past 64 bits");
+}
+
+#[test]
+fn a_run_that_ends_behind_its_saturation_closes_three_phases_behind_a_clean_stop_and_opens_once() {
     let plan = plan();
     let (whole, _) = ran(&plan, &Scratch::new());
-    let short = run_taking(&plan, &Scratch::new(), None, End::Saturation);
+    let short = run_taking(&plan, None, End::Saturation, STEP_US);
     assert_eq!(cut_of(&short), None);
     assert!(short.samples.whole());
     assert_eq!(closed(&short), ["load", "steady", "saturation"]);
@@ -5187,8 +5218,54 @@ fn a_run_that_ends_behind_its_saturation_closes_three_phases_and_opens_once() {
     assert_eq!(short.samples.text(), &text[..cut]);
     assert!(short.samples.spanned("saturation").is_some());
     assert_eq!(short.samples.spanned("restart"), None);
+    let phases: Vec<_> = (short.drained.iter().map(|(phase, _)| *phase)).collect();
+    assert_eq!(phases, ["load", "steady", "saturation"]);
 }
 
-pub(crate) fn short(scratch: &Scratch) -> Ran {
-    run_taking(&plan(), scratch, None, End::Saturation)
+#[test]
+fn a_slow_cache_whose_full_run_is_cut_as_replay_behind_leaves_a_run_that_ends_behind_its_saturation_whole()
+ {
+    let plan = plan();
+    let steps = [SLOW_US, 20_000, 40_000, 80_000, 160_000];
+    let behind = |step_us: &u64| {
+        let full = run_taking(&plan, None, End::Refill, *step_us);
+        cut_of(&full).is_some_and(|cut| cut.starts_with("replay-behind: restart"))
+    };
+    let slow = steps.into_iter().find(behind);
+    let step_us = slow.expect("a step at which the restart's replay falls behind");
+    let fast = run_taking(&plan, None, End::Refill, STEP_US);
+    assert_eq!(cut_of(&fast), None, "the same run at the cases' step");
+    let short = run_taking(&plan, None, End::Saturation, step_us);
+    assert_eq!(cut_of(&short), None, "at a step of {step_us} us");
+    assert!(short.samples.whole());
+    assert_eq!(closed(&short), ["load", "steady", "saturation"]);
+}
+
+#[test]
+fn a_gated_run_that_ends_behind_its_saturation_asks_three_words_and_ends_its_gate() {
+    let plan = plan();
+    let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let now = Cell::new(FIRST_US);
+    let mut rig = Watched::new(&arena, &plan.shape, &now);
+    let steps = rig.steps.clone();
+    let readings = AtomicUsize::new(0);
+    let (ends, mut step) = gate();
+    let (ran, heard) = std::thread::scope(|scope| {
+        let heard = scope.spawn(|| starter(ends, (&steps, &readings), |_| Release::Now));
+        let taken = (None, End::Saturation);
+        let (dir, clock) = (scratch.path(), walled(&now));
+        let ran = gated_pooled(&mut rig, dir, &plan, &tape, clock, Some(&mut step), taken);
+        drop(step);
+        (ran, heard.join().unwrap())
+    });
+    assert_eq!(rig.starts, rig.sim.stops, "every driver started is stopped");
+    assert_eq!(cut_of(&ran), None);
+    assert_eq!(heard, ["load\n", "steady\n", "saturation\n"]);
+    assert_eq!(closed(&ran), ["load", "steady", "saturation"]);
+    assert_eq!(ran.restart_wait_us, None);
+}
+
+pub(crate) fn short() -> Ran {
+    run_taking(&plan(), None, End::Saturation, STEP_US)
 }
