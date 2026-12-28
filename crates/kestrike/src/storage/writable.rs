@@ -258,13 +258,6 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     staging: Option<Staging<'a>>,
     /// Whether the last `receive` returned `Ok` after a submit it made was refused, for the call's budget or by the volume.
     submit_refused: bool,
-    owed: u32,
-}
-
-#[derive(Clone, Copy)]
-enum Given {
-    Verified(u32),
-    Stated(u32),
 }
 
 /// The object a fill writes: its whole `metadata_len` and `body_len` and
@@ -576,7 +569,6 @@ fn revalidated<'s, 'a, P: Platform>(
                 extent,
                 staging: None,
                 submit_refused: false,
-                owed: 0,
             })
         }
         Err(error) => {
@@ -903,7 +895,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         checksum: u32,
         budget: &mut WorkBudget,
     ) -> Result<usize, ReceiveError> {
-        self.receive_piece(volume, input, Some(Given::Verified(checksum)), budget)
+        self.receive_piece(volume, input, Some(checksum), budget)
     }
 
     /// Each lending fragment contains the payload bytes of one record chunk. `lends` returns the first fragment's length.
@@ -918,9 +910,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         Some((first.end - first.start) as usize)
     }
 
-    /// `piece` is a device reference to the payload's next lending fragment; `checksum` is the caller-supplied crc32c for that fragment.
-    /// When `checksum` is the crc32c of the bytes, the record stores the checksums that [`receive`](Self::receive) stores for the same bytes.
-    /// Each accepted piece increments `self.owed`. Call [`verified`](Self::verified) after confirming that the pieces match their supplied CRC32C checksums.
+    /// `lend` takes the payload's next lending fragment from `piece`, a device reference to the fragment's bytes. The caller verified that the crc32c of those bytes is `checksum`, as [`receive_verified`](Self::receive_verified) requires of its input.
+    /// The record stores the checksums that [`receive`](Self::receive) stores for the same bytes.
     ///
     /// # Errors
     ///
@@ -928,7 +919,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ///
     /// # Panics
     ///
-    /// As [`receive`](Self::receive).
+    /// As [`receive_verified`](Self::receive_verified).
     pub fn lend<D: Disk>(
         &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
@@ -993,7 +984,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         }
         run.len += span;
         self.received += len as u64;
-        self.owed += 1;
         let received = self.received - extent.offset;
         if at + len as u64 == segment_end(layout, segment, index)
             && flush(
@@ -1002,7 +992,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                 &self.record,
                 volume,
                 &extent,
-                (received, self.owed),
+                received,
                 budget,
             )
             .is_err()
@@ -1010,14 +1000,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             self.submit_refused = true;
         }
         Ok(())
-    }
-
-    /// Call `verified(pieces)` after confirming that each of `pieces` pieces accepted by [`lend`](Self::lend) matches its supplied CRC32C checksum. If `pieces` exceeds `self.owed`, `verified` returns `false` and leaves `self.owed` unchanged.
-    #[must_use]
-    pub fn verified(&mut self, pieces: u32) -> bool {
-        let left = self.owed.checked_sub(pieces);
-        self.owed = left.unwrap_or(self.owed);
-        left.is_some()
     }
 
     fn copy_lent<D: Disk>(
@@ -1028,16 +1010,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         budget: &mut WorkBudget,
     ) -> Result<(), (NicHold<'a>, ReceiveError)> {
         let len = piece.bytes().len();
-        self.owed += 1;
-        match self.receive_piece(volume, piece.bytes(), Some(Given::Stated(checksum)), budget) {
+        match self.receive_piece(volume, piece.bytes(), Some(checksum), budget) {
             Ok(taken) => {
                 assert_eq!(taken, len, "a fragment of the cut lies in one segment");
                 Ok(())
             }
-            Err(refusal) => {
-                self.owed -= 1;
-                Err((piece, refusal))
-            }
+            Err(refusal) => Err((piece, refusal)),
         }
     }
 
@@ -1058,17 +1036,16 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
         input: &[u8],
-        checksum: Option<Given>,
+        checksum: Option<u32>,
         budget: &mut WorkBudget,
     ) -> Result<usize, ReceiveError> {
         // The register, folded from zero, of the input from `taken` on, which `fold_derived` keeps while the caller's checksum gives it. Deriving it first leaves the checks below no checksum to hold in a register.
-        let mut unfolded = checksum.filter(|_| input.len() >= DERIVE_MIN).map(|given| {
-            let (Given::Verified(checksum) | Given::Stated(checksum)) = given;
-            let crc = volume.crc();
-            crc.from_zero(checksum, &crc.zero_run(input.len() as u64))
-        });
-        let checked = matches!(checksum, Some(Given::Verified(_)));
-        let owed = self.owed;
+        let mut unfolded = checksum
+            .filter(|_| input.len() >= DERIVE_MIN)
+            .map(|checksum| {
+                let crc = volume.crc();
+                crc.from_zero(checksum, &crc.zero_run(input.len() as u64))
+            });
         self.submit_refused = false;
         if !volume.serves(self.storage) {
             return Err(ReceiveError::ForeignVolume);
@@ -1139,7 +1116,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                     &self.record,
                     volume,
                     &extent,
-                    (received, owed),
+                    received,
                     budget,
                 )?;
             }
@@ -1196,7 +1173,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                     layout,
                     received,
                     (input, taken..taken + count),
-                    (register, checked),
+                    register,
                     (index, offset),
                     volume.crc(),
                 ),
@@ -1211,7 +1188,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                     &self.record,
                     volume,
                     &extent,
-                    (received + count as u64, owed),
+                    received + count as u64,
                     budget,
                 )
                 .is_err()
@@ -1432,7 +1409,7 @@ fn fold_derived(
     layout: &RecordLayout,
     received: u64,
     (input, piece): (&[u8], Range<usize>),
-    (register, checked): (&mut u32, bool),
+    register: &mut u32,
     place: (u64, usize),
     crc: Crc32c,
 ) {
@@ -1453,13 +1430,11 @@ fn fold_derived(
             if part.len() >= after.len() {
                 let rest = crc.fold_from_zero(after);
                 let derived = carried_back(crc, *register ^ rest, after.len() as u64);
-                if checked {
-                    debug_assert_eq!(
-                        derived,
-                        crc.fold_from_zero(part),
-                        "a checksum of other bytes than the input's"
-                    );
-                }
+                debug_assert_eq!(
+                    derived,
+                    crc.fold_from_zero(part),
+                    "a checksum of other bytes than the input's"
+                );
                 to.copy_from_slice(part);
                 *running = RunningCrc::from_register(crc, crc.append(before, &run, derived));
                 *register = rest;
@@ -1502,13 +1477,13 @@ fn flush<'s, 'a, P: Platform, D: Disk>(
     record: &AttemptRecord<'s>,
     volume: &mut Volume<'s, 'a, P, D>,
     extent: &Extent,
-    (received, owed): (u64, u32),
+    received: u64,
     budget: &mut WorkBudget,
 ) -> Result<(), ReceiveError> {
     let layout = &extent.layout;
     let segment = volume.segment_len() as u64;
     let at = layout.header_bytes() as u64 + received;
-    let complete = received == layout.payload_len() && owed == 0;
+    let complete = received == layout.payload_len();
     if at == segment_end(layout, segment, staging.index)
         && let Some(current) = staging.current.take()
         && let Err((current, refusal)) = submit_segment(
