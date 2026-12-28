@@ -5,7 +5,7 @@
 use crate::failover::records::Host;
 use crate::failover::zone_loop::config::ZoneConfig;
 use crate::failover::zone_loop::plan::{Step, Survey};
-use crate::failover::zone_loop::status::{EnrollPhase, Limit, ShardState};
+use crate::failover::zone_loop::status::{Blocker, EnrollPhase, Limit, ShardState};
 use crate::net::ownership::Shard;
 
 use super::actuate::{Cell, census_of};
@@ -209,5 +209,11 @@ fn more_shards_than_the_window_admits_lose_their_standby_s_partition_and_the_res
         .map(|tick| (tick, rest.clone()))
         .collect();
     assert_eq!(waits, expected);
-    assert_eq!(settled(&cell.survey()), SHARDS as usize);
+    let last = cell.survey();
+    let owners = (1..=SHARDS).map(|number| super::observe::owner_of(number, HOSTS).get());
+    let orphaned = owners.filter(|owner| partition.contains(owner)).count();
+    let rows = last.status().shards.iter();
+    let stalled = rows.filter(|row| row.blocker == Some(Blocker::StandbyStalled));
+    let read = (settled(&last), stalled.count());
+    assert_eq!(read, (SHARDS as usize - orphaned, orphaned));
 }

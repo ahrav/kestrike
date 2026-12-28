@@ -31,6 +31,15 @@ fn names(listed: &[&str]) -> BTreeSet<String> {
 
 /// A refusal's reason names the scratch directory as `DIR`.
 fn judged(files: &[(&str, &str)], records: bool, own: bool) -> Result<Value, (i32, String)> {
+    judged_run(RUN, files, records, own)
+}
+
+fn judged_run(
+    run: &str,
+    files: &[(&str, &str)],
+    records: bool,
+    own: bool,
+) -> Result<Value, (i32, String)> {
     let scratch = Scratch::new("outcomes");
     for (name, text) in files {
         fs::write(scratch.0.join(name), text).expect("the record is written");
@@ -45,7 +54,7 @@ fn judged(files: &[(&str, &str)], records: bool, own: bool) -> Result<Value, (i3
         ignored: names(&["d"]),
     };
     let identities = vec![("noisy".to_owned(), identity)];
-    let mut summaries = parse_summaries(&Text::from(RUN)).expect("the run's text parses");
+    let mut summaries = parse_summaries(&Text::from(run)).expect("the run's text parses");
     let told = |error: Error| match error {
         Error::Refused(refusal) => {
             let directory = scratch.0.display().to_string();
@@ -58,7 +67,7 @@ fn judged(files: &[(&str, &str)], records: bool, own: bool) -> Result<Value, (i3
     if records {
         let inputs = |path: &Path| read(path).map(Cow::Owned);
         let own = |target: &str| own && target == "noisy";
-        let unread = recorded(&Text::from(RUN), &mut summaries, &own, &scratch.0, &inputs);
+        let unread = recorded(&Text::from(run), &mut summaries, &own, &scratch.0, &inputs);
         for (target, unread) in unread.map_err(told)? {
             let Some(Value::Object(counts)) = report.get_mut(&target) else {
                 panic!("the report holds {target}");
@@ -96,8 +105,13 @@ fn a_run_whose_text_breaks_an_outcome_line_is_credited_on_its_record() {
         report,
         json::parse(expected).expect("the expected report is JSON")
     );
-    let reasoned = "ok a\nok b\nok c\nignored: needs a device d\n";
-    assert!(judged(&record(reasoned), true, false).is_ok());
+    for ignored in ["ignored: needs a device d", "ignored:  d"] {
+        let reasoned = format!("ok a\nok b\nok c\n{ignored}\n");
+        assert!(
+            judged(&record(&reasoned), true, false).is_ok(),
+            "{ignored:?}"
+        );
+    }
 }
 
 /// Each row is a directory that the judge refuses with code 4 and the row's reason.
@@ -112,7 +126,7 @@ fn each_fault_of_the_records_refuses_the_run_with_the_file_and_the_program() {
         ("other-00ff.1.outcomes", "ok a\n"),
     ];
     let unnamed = [("noisy-0123456789abcdef.outcomes", WHOLE)];
-    let rows: [(&[(&str, &str)], &str); 11] = [
+    let rows: [(&[(&str, &str)], &str); 13] = [
         (
             &[],
             "noisy: the program noisy-0123456789abcdef has no record in DIR",
@@ -157,6 +171,16 @@ fn each_fault_of_the_records_refuses_the_run_with_the_file_and_the_program() {
              'ok c <0.01s>'",
         ),
         (
+            &record("ok a\nfailed: b\nok c\nignored d\n"),
+            "the record noisy-0123456789abcdef.7.outcomes holds a line that is no outcome: \
+             'failed: b'",
+        ),
+        (
+            &record("ok a\nok b\nok c\nignored: d\n"),
+            "the record noisy-0123456789abcdef.7.outcomes holds a line that is no outcome: \
+             'ignored: d'",
+        ),
+        (
             &unnamed,
             "the entry 'noisy-0123456789abcdef.outcomes' of DIR has no record's name",
         ),
@@ -168,6 +192,49 @@ fn each_fault_of_the_records_refuses_the_run_with_the_file_and_the_program() {
             "{files:?}"
         );
     }
+}
+
+/// The run's text holds two headers of one target and one summary, and each of the two programs left a
+/// record. The judge refuses the run with both programs named, in the order of their headers, whichever
+/// record holds a `failed` line and where neither does.
+#[test]
+fn two_programs_of_one_target_refuse_the_run_whatever_their_records_hold() {
+    const SECOND: &str =
+        "     Running unittests src/lib.rs (target/debug/deps/noisy-fedcba9876543210)\n";
+    let failed = "ok a\nfailed b\nok c\nignored d\n";
+    let [first, second] = ["noisy-0123456789abcdef", "noisy-fedcba9876543210"];
+    for (run, order) in [
+        (format!("{SECOND}{RUN}"), [second, first]),
+        (format!("{RUN}{SECOND}"), [first, second]),
+    ] {
+        for held in [[failed, WHOLE], [WHOLE, failed], [WHOLE, WHOLE]] {
+            let files = [
+                ("noisy-0123456789abcdef.7.outcomes", held[0]),
+                ("noisy-fedcba9876543210.8.outcomes", held[1]),
+            ];
+            let reason = format!(
+                "noisy: the programs {} and {} are both started for one target",
+                order[0], order[1]
+            );
+            assert_eq!(judged_run(&run, &files, true, false), Err((4, reason)));
+        }
+    }
+}
+
+/// A program whose `Running` line stands in the text with no summary behind it can leave a record. The
+/// judge refuses the run on that record's `failed` line, and the summaries alone name no such target.
+#[test]
+fn a_failed_outcome_of_a_target_without_a_summary_refuses_the_run() {
+    let run = format!("     Running tests/other.rs (target/debug/deps/other-00ff)\n{RUN}");
+    let files = [
+        ("noisy-0123456789abcdef.7.outcomes", WHOLE),
+        ("other-00ff.1.outcomes", "ok y\nfailed z\n"),
+    ];
+    let reason = "other reports failed outcomes ['z'] and produced no summary";
+    assert_eq!(
+        judged_run(&run, &files, true, false),
+        Err((4, reason.to_owned()))
+    );
 }
 
 /// The judge reads outcomes from the run text for a target with its own harness.

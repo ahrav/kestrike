@@ -351,6 +351,11 @@ fn stopping(state: InstanceState) -> bool {
     matches!(state, InstanceState::Stopping | InstanceState::Stopped)
 }
 
+pub fn instance_healthy(instance: InstanceEvidence) -> bool {
+    let running = InstanceState::Running;
+    matches!(instance, InstanceEvidence::Listed { state, checks: StatusCheck::Ok, .. } if state == running)
+}
+
 fn status_ok(status: VolumeStatus) -> Option<bool> {
     match status {
         VolumeStatus::InsufficientData => None,
@@ -457,6 +462,7 @@ struct Seen {
     // The slot of the current boot: each higher sequence of it stamps an advance.
     current: Option<usize>,
     latest: Option<Arc<HostReport>>,
+    holds_last: bool,
     // `unhealthy` counts consecutive promoted reports with unhealthy status from the same boot, ending at `latest`.
     unhealthy: u32,
     held_us: Option<u64>,
@@ -509,6 +515,7 @@ impl ReportMemory {
                 boots: [None; BOOTS],
                 current: None,
                 latest: None,
+                holds_last: false,
                 unhealthy: 0,
                 held_us: None,
                 waits: Vec::new(),
@@ -541,6 +548,7 @@ impl ReportMemory {
         let host = report.writer.host;
         let boots = seen.boots;
         let promoted = Self::advance(seen, &report, admission, now_us);
+        seen.holds_last = promoted;
         // WAITS-SEEN: `advance` records a report by its slot of `boots`, also where it promotes no boot.
         if seen.boots == boots {
             return;
@@ -647,6 +655,22 @@ impl ReportMemory {
         self.hosts.get(&host)?.taken_us
     }
 
+    /// An unanswered or refused read resets the quiet interval for `host`.
+    pub(crate) fn quiet_us(&self, host: Host, now_us: u64) -> u64 {
+        let Some(seen) = self.hosts.get(&host) else {
+            return 0;
+        };
+        let marks = [
+            seen.taken_us,
+            seen.advanced_us,
+            seen.unanswered_us,
+            seen.restarted_us,
+            seen.refused_us,
+        ];
+        let spoke_us = marks.into_iter().flatten().fold(seen.baseline_us, u64::max);
+        now_us.saturating_sub(spoke_us)
+    }
+
     /// WAITS-SEEN: the loop time of the last report the memory took for `host` that holds a wait entry of `shard`
     /// and `volume`, `None` when it keeps none.
     pub(crate) fn waited(&self, host: Host, shard: Shard, volume: VolumeId) -> Option<u64> {
@@ -659,6 +683,13 @@ impl ReportMemory {
     /// [`ReportMemory::silence`] reads come from one accepted report.
     pub(crate) fn latest(&self, host: Host) -> Option<&Arc<HostReport>> {
         self.hosts.get(&host)?.latest.as_ref()
+    }
+
+    /// `holds_last` returns `true` when [`ReportMemory::latest`] of `host` is the last report the reader accepted
+    /// from it. It returns `false` after a report that the memory records and does not promote, until the next
+    /// promoted report, and for an untracked host.
+    pub(crate) fn holds_last(&self, host: Host) -> bool {
+        (self.hosts.get(&host)).is_some_and(|seen| seen.holds_last)
     }
 
     /// Marks `host`'s report read at `now_us` unanswered and clears the held report's [`ReportMemory::gap_us`]. The

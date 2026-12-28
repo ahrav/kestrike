@@ -2743,6 +2743,77 @@ fn a_fresh_refusal_on_an_entry_at_the_record_s_tenure_is_a_refused_restart_and_k
     assert!(gate.unreleased().any(|held| held.id == restart.id));
 }
 
+/// The park of a restart that refused a shard record no host can complete on states a refused restart, and the
+/// gate reads it as one. A restart of host 1 on shard 1 is admitted and stands unreleased; its incarnation
+/// refuses the record's named checkpoint, or its page cap, and parks ahead of any tenure. While the host's report
+/// holds no entry of the shard the action grades `Inconclusive` and the gate waits. The park's entry is the one
+/// the host's own builder makes (`host::recover::uncompletable_status`) for the record's shard and active volume
+/// over the refused attempt: the role `owner`, no tenure, the kind `restart` and the outcome `refused`. Under it
+/// the action grades `RestartRefused` and the gate halts. The same entry under another volume than the record's
+/// active one is no entry of the action's shard, and the action grades `Inconclusive` again.
+#[test]
+fn the_park_of_a_restart_refused_on_a_record_no_host_can_complete_on_grades_as_a_refused_restart() {
+    use crate::failover::restart::Check;
+    use crate::host::agent::tests::parked_uncompletable;
+    use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
+    let page_cap = Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap));
+    for check in [Check::Named, page_cap] {
+        let mut world = solo();
+        let mut gate = super::gate();
+        let action = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]).admitted[0];
+        assert_eq!((action.host, action.shard.0), (host(1), shard(1)));
+        world.later(1);
+        world.unreported.push(shard(1));
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Inconclusive,
+            "{check:?}: a report with no entry of the shard"
+        );
+        let waiting = tick(&mut gate, &mut world, Vec::new());
+        assert_ne!(waiting.state, State::Halted, "{:?}", waiting.reason);
+
+        let record = world.records[&shard(1)];
+        let run = crate::host::link::tests::run(7);
+        let parked = parked_uncompletable(&record, check.clone(), run);
+        let entry = parked.entry.expect("the parked status carries an entry");
+        assert_eq!(
+            (
+                entry.shard,
+                entry.volume,
+                entry.tenure,
+                entry.recovery.age_us
+            ),
+            (record.shard, record.active, None, None),
+            "{check:?}: the park's entry names the record's shard and active volume, no tenure and no age"
+        );
+        world.unreported.clear();
+        world.later(1);
+        world.entries.insert(shard(1), entry);
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Unhealthy(Reason::RestartRefused),
+            "{check:?}: the park's entry for the record's shard and active volume"
+        );
+        let elsewhere = VolumeEntry {
+            volume: VolumeId::new("vol-0b").unwrap(),
+            ..entry
+        };
+        world.entries.insert(shard(1), elsewhere);
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            Grade::Inconclusive,
+            "{check:?}: the same entry under another volume than the record's active one"
+        );
+        world.entries.insert(shard(1), entry);
+        let halted = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (halted.state, halted.reason),
+            (State::Halted, Some(Reason::RestartRefused)),
+            "{check:?}"
+        );
+    }
+}
+
 #[test]
 fn a_restart_parked_for_want_of_a_holder_grades_a_refused_restart_and_halts_the_gate() {
     use crate::failover::report::{Ended, Phase, RecoveryCheck, RecoveryKind, RecoveryNext};
@@ -3081,7 +3152,7 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_
     const HELD: (ShardState, Option<Blocker>) = (ShardState::ReplacementHeld, None);
     const HOLDER: (ShardState, Option<Blocker>) =
         (ShardState::Protected, Some(Blocker::RecordedHolderHold));
-    let cases: [(&str, Spoil, Result<(), Reason>); 11] = [
+    let cases: [(&str, Spoil, Result<(), Reason>); 14] = [
         (
             "a held replacement on another shard",
             |world| {
@@ -3157,6 +3228,30 @@ fn a_delivery_on_a_view_no_tick_read_is_refused_for_each_standing_halt_input_of_
                 world.states.insert(shard(2), HELD);
             },
             Err(Reason::ReplacementHeld),
+        ),
+        (
+            "a withdrawal by conflict on a host that reports the target digest",
+            |world| {
+                world.hosts.get_mut(&host(3)).unwrap().digest = Some(NEW);
+                world.entry(3).withdrawal = Some(Withdrawal::Conflict);
+            },
+            Err(Reason::Withdrawal),
+        ),
+        (
+            "the operator's zone hold beside the store alarm",
+            |world| {
+                world.inputs.operator = true;
+                world.inputs.store_alarm = true;
+            },
+            Err(Reason::OperatorHold),
+        ),
+        (
+            "the store alarm beside a record at a later tenure",
+            |world| {
+                world.inputs.store_alarm = true;
+                world.records.get_mut(&shard(1)).unwrap().attempts += 1;
+            },
+            Err(Reason::StoreRegression),
         ),
     ];
     for (name, spoil, expected) in cases {

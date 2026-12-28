@@ -44,7 +44,8 @@
  * record named a run ahead of them and no `end` record stood, the `end`
  * record behind them is that run's as its writer writes one, each pair once
  * and `ok=true` by the start's rule computed again over the record's facts,
- * and the host's free hugepages equal that record's first count. It tries the
+ * its first and second counts are that `ready` record's, and the host's free
+ * hugepages equal that first count. It tries the
  * lock every turn and ends at 1 once the `ready` record is no longer the one
  * it noted; a service that keeps itself alive keeps the lock, and the wait.
  *
@@ -1301,7 +1302,12 @@ static ssize_t record_read(int state, const char *name, char *text)
  * The words run whatever the state directory reads, as a child whose exit this
  * process reaps under the default action of SIGCHLD, and the step never calls
  * kestrike_start, so its child is no copy of a process that did. A stop that
- * found no run has no start to bind the `end` record to. A whole `end` record
+ * found no run has no start to bind the `end` record to. Beside the run it
+ * notes the `ready` record's first and second counts: a `serve` writes both
+ * records from the same two counts, so the noted start's `end` record holds
+ * each as the same text, `unread` among them, and one that names the run
+ * with another first or second count disagrees with the `ready` record of
+ * that run. A whole `end` record
  * is the writer's as well: the text `end_pairs` writes again from the facts
  * read, so each pair once, in its order and spelling, with the shortfall and
  * the verdict that the start's own rule gives again over those facts.
@@ -1309,7 +1315,7 @@ static ssize_t record_read(int state, const char *name, char *text)
 static int stop(const char *path, char **words)
 {
 	char ready[RECORD + 3], end[RECORD + 3], again[RECORD + 3], run[RECORD], theirs[RECORD];
-	char pair[4][COUNT], counts[3][COUNT], count[COUNT];
+	char pair[4][COUNT], noted[2][COUNT], counts[3][COUNT], count[COUNT];
 	uint64_t kilobytes = 0, backing = 0;
 	int64_t first;
 	struct stat entry;
@@ -1324,10 +1330,10 @@ static int stop(const char *path, char **words)
 	whole = length > 0 &&
 		sscanf(ready, " format=c1 word=serve run=%[^\n] first=%47[^\n] second=%47[^\n]"
 			      " start_us=%47[^\n]",
-		       run, pair[0], pair[1], pair[2]) == 4 &&
+		       run, noted[0], noted[1], pair[2]) == 4 &&
 		snprintf(again, sizeof again,
 			 "\nformat=c1\nword=serve\nrun=%s\nfirst=%s\nsecond=%s\nstart_us=%s\n", run,
-			 pair[0], pair[1], pair[2]) > 0 &&
+			 noted[0], noted[1], pair[2]) > 0 &&
 		strcmp(again, ready) == 0;
 	(void)signal(SIGCHLD, SIG_DFL);
 	if (posix_spawnp(&child, words[0], NULL, NULL, words, environ) != 0)
@@ -1372,6 +1378,8 @@ static int stop(const char *path, char **words)
 		return failed("the state directory holds no whole end record", "");
 	if (strcmp(theirs, run) != 0)
 		return failed("the end record is another start's than the one that was up", "");
+	if (strcmp(counts[0], noted[0]) != 0 || strcmp(counts[1], noted[1]) != 0)
+		return failed("the ready and end records of the run disagree on their counts", "");
 	if (!ok)
 		return failed("the end record reads no stop that freed", "");
 	first = count_of(counts[0], &kilobytes);

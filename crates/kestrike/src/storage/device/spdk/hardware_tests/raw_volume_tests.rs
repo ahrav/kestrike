@@ -13,10 +13,11 @@ use super::super::super::disk_tests::{
 use super::super::super::limits::NamespaceFacts;
 use super::super::super::stop_tests::unproven_registers;
 use super::{
-    Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, Pages, Plan, Request, Rig, Settled,
-    Shape, Stamp, Tape, admitted, arena, concluded, created, durable, hexadecimal, identity,
-    length, loaded, named, part, part_rows, patch_sets, placed, placed_below, queue, read_start,
-    reserved, run, sha256, stopped, timed, vacant, write_start,
+    Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, PLAN_BYTES, Pages, Plan, Request, Rig,
+    Settled, Shape, Stamp, TAPE_LINES_BYTES, TAPE_ROW_BYTES, Tape, admitted, arena, concluded,
+    created, durable, hexadecimal, identity, length, loaded, named, opened, part, part_rows,
+    patch_sets, placed, placed_below, queue, read_start, request, reserved, run, sha256, stopped,
+    tape_bytes, timed, vacant, write_start,
 };
 use crate::native::{Environment, Unregistered, registration_tests};
 use crate::storage::device::loss_pairing::unlatched;
@@ -2249,6 +2250,89 @@ fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin() {
     cleared(&[&path], &[&dir]).unwrap();
 }
 
+/// A sink that keeps what the run wrote and counts its flushes where the run's clock can read the count.
+struct Counted<'c> {
+    text: Vec<u8>,
+    flushes: &'c Cell<usize>,
+}
+
+impl std::io::Write for Counted<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes.set(self.flushes.get() + 1);
+        Ok(())
+    }
+}
+
+/// Runs the fixture's tape by the fixture's plan over the scripted driver named for `case`, under a clock that
+/// rises a millisecond a read and stands at zero for the three reads behind the first submit that follows the
+/// run's `after`-th flush: the header's is the first, behind the prefill, and the open part's the second. Returns
+/// the run's end, the flushes it made and the names of the parts it wrote, with no command outstanding.
+fn fallen(case: &str, after: usize) -> (Result<(), String>, usize, Vec<String>) {
+    let (arena, mut disk) = scripted(case, 256 << 10);
+    let (reads, flushes) = (Cell::new(0_u64), Cell::new(0_usize));
+    let (stood, low) = (Cell::new(None), Cell::new(0));
+    let clock = || {
+        let submits = SCRIPT.with_borrow(|script| script.submits.len());
+        // The submits that stand at the first read behind that flush are those of what the run wrote and
+        // ran before it, and a submit above them is the first of the part that follows.
+        if flushes.get() == after && stood.get().is_none() {
+            stood.set(Some(submits));
+        }
+        let read = 1000 * reads.replace(reads.get() + 1);
+        if stood.get().is_some_and(|stood| submits > stood) && low.get() < 3 {
+            low.set(low.get() + 1);
+            return 0;
+        }
+        read
+    };
+    let mut out = Counted {
+        text: Vec::new(),
+        flushes: &flushes,
+    };
+    let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
+    assert_eq!(low.get(), 3, "three reads fell");
+    assert!(idle(), "no command is outstanding");
+    let text = String::from_utf8(out.text).unwrap();
+    let written = parts(&text).into_iter().map(|part| part.name).collect();
+    (ended, flushes.get(), written)
+}
+
+/// SPAN: the run holds each clock read to the read before it. The clock rises a millisecond a read through the
+/// prefill, the open part and the begin of the part `read-1`. The three reads behind the first submit of that
+/// part stand at zero, below the part's begin, and the clock rises again behind them. The part runs to its end
+/// by reads that never fall, with no command left outstanding, and the run ends with that part's name: the
+/// samples hold the open part and no line of `read-1`. A rig that took the pick's read below the row's start,
+/// or a turn's read below the part's begin, would count a span or the part's time from the later read to the
+/// earlier one.
+#[test]
+fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_part() {
+    let (ended, flushes, written) = fallen("fallen", 2);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part read-1 or ahead of it"
+    );
+    assert_eq!((flushes, written), (2, vec!["open".to_owned()]));
+}
+
+/// SPAN: a clock read that falls in the open part ends the run with that part's name and none of its rows
+/// written. The three reads behind the open part's first submit stand at zero. The part runs to its end, and
+/// the run ends there: the samples hold the header alone. A run that held the rate parts to the guard and not
+/// the open part would write the open part's lines and end at the part `read-1`.
+#[test]
+fn a_clock_read_below_the_read_before_it_in_the_open_part_ends_the_run_with_no_part_written() {
+    let (ended, flushes, written) = fallen("fallen-open", 1);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part open or ahead of it"
+    );
+    assert_eq!((flushes, written), (1, Vec::<String>::new()));
+}
+
 /// The header's `facts` hold, ahead of the tape's digest that ends them, the SHA-256 of the plan's text as the
 /// case read it. Two plans that give the same block, transfer and commands of the longest object, the fixture's
 /// and one whose first class holds 8,000 bytes, give two headers, which differ in that digest alone; each digest
@@ -2635,8 +2719,9 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
 /// second name's removal is refused here, behind a link that was made: the final name is removed again, the
 /// file stands whole under its second name, and the sentence says that the name is removed and its directory
 /// synced. Where the final name's removal is refused as well, the name stands and the sentence says that it
-/// may. The removals are the case's own, which refuse an entry by its path; the link, the directory's handle
-/// and its syncs are the file system's.
+/// may. Where the directory's sync behind that removal fails, the sentence says that the removal is not
+/// settled. The removals are the case's own, which refuse an entry by its path, and so is the sync that
+/// fails; the link, the directory's handle and its other syncs are the file system's.
 #[test]
 fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_it_did() {
     use std::io::Write;
@@ -2653,7 +2738,7 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
         true => held("second"),
         false => std::fs::remove_file(entry),
     };
-    let refused = named(&second, &samples, second_held).unwrap_err();
+    let refused = named(&second, &samples, second_held, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name is removed again \
@@ -2669,12 +2754,21 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
         b"a run's lines\n",
         "the file keeps its second name"
     );
+    // The same with a sync of the directory that fails behind the final name's removal: the refusal says
+    // that the removal is not settled.
+    let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
+    let refused = named(&second, &samples, second_held, unsynced).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples file's final name is not settled: the second name is held; the name may still stand, \
+         since its removal is not settled either: the directory takes no sync"
+    );
     // Both removals are refused: the link stands.
     let both_held = |entry: &Path| match entry == second {
         true => held("second"),
         false => held("final"),
     };
-    let refused = named(&second, &samples, both_held).unwrap_err();
+    let refused = named(&second, &samples, both_held, std::fs::File::sync_all).unwrap_err();
     assert_eq!(
         refused,
         "the samples file's final name is not settled: the second name is held; the name may still stand, \
@@ -2687,6 +2781,65 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
     );
     assert_eq!(std::fs::read(&second).unwrap(), b"a run's lines\n");
     cleared(&[&samples, &second], &[&dir]).unwrap();
+}
+
+/// A sync that fails behind the second name's removal leaves the samples file under its final name, its one
+/// name: a run that passed keeps its samples. The removal is the file system's, and the directory's sync is the
+/// case's own, which fails. The refusal says that the file stands under that name alone with its directory
+/// not synced, the file holds its bytes there, and its second name is gone. A step that took the final name
+/// back there would remove the file's only name.
+#[test]
+fn a_sync_that_fails_behind_the_removal_keeps_the_samples_file_under_its_final_name() {
+    use std::io::Write;
+    let dir = scratch("raw-volume-unsynced");
+    let samples = dir.join("volume.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let mut file = created(&second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    drop(file);
+    let removed = |entry: &std::path::Path| std::fs::remove_file(entry);
+    let unsynced = |_: &std::fs::File| Err(std::io::Error::other("the directory takes no sync"));
+    let refused = named(&second, &samples, removed, unsynced).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples file's final name is not settled: the directory takes no sync; the file stands under \
+         that name alone, and its directory is not synced"
+    );
+    assert_eq!(
+        std::fs::read(&samples).unwrap(),
+        b"a run's lines\n",
+        "the file keeps its one name"
+    );
+    let gone = second.symlink_metadata();
+    assert!(
+        gone.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+        "the second name is removed"
+    );
+    cleared(&[&samples], &[&dir]).unwrap();
+}
+
+/// A second name that is no entry at its removal, as behind another process that removed it between the link
+/// and that step, leaves the final name the file's one name: the step goes on to the sync and passes, and the
+/// file holds its bytes under the final name. The removal here is the case's own: it removes the entry and
+/// reports that it found none. A step that took the final name back for that error would remove the file's
+/// only name.
+#[test]
+fn a_second_name_that_is_gone_at_its_removal_leaves_the_final_name_standing() {
+    use std::io::Write;
+    let dir = scratch("raw-volume-gone");
+    let samples = dir.join("volume.samples");
+    let second = placed_below(&samples, |_| Ok(())).unwrap();
+    let mut file = created(&second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    drop(file);
+    let gone = |entry: &std::path::Path| {
+        std::fs::remove_file(entry)?;
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    };
+    let settled = named(&second, &samples, gone, std::fs::File::sync_all);
+    assert_eq!(settled, Ok(()));
+    assert_eq!(std::fs::read(&samples).unwrap(), b"a run's lines\n");
+    cleared(&[&samples], &[&dir]).unwrap();
 }
 
 /// The sentence by which the rig refuses the range of `len` bytes of the class `class`: it ends the case ahead of
@@ -2944,7 +3097,7 @@ fn admitted_of(
     commit: &str,
 ) -> Result<(Plan, Tape, u32, Vec<Stamp>), String> {
     let arm = Arm::default();
-    admitted(|| Ok(plan.to_owned()), || Ok(tape.to_owned()), commit, arm)
+    admitted(|| Ok(plan.to_owned()), |_| Ok(tape.to_owned()), commit, arm)
 }
 
 /// What the case fixes ahead of the attach, beside the samples path: it reads the plan and the tape the plan
@@ -3001,9 +3154,9 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
     let absent = dir.join("absent.tape");
     let unbounded = PLAN_TEXT.replace("concurrency 2", "concurrency 0");
     let called = Cell::new(0);
-    let tape = || {
+    let tape = |bound| {
         called.set(called.get() + 1);
-        loaded("KESTRIKE_RAW_TAPE", &absent, true)
+        loaded("KESTRIKE_RAW_TAPE", &absent, bound)
     };
     let refused = admitted(|| Ok(unbounded), tape, COMMIT, Arm::default()).map(drop);
     assert_eq!(
@@ -3018,7 +3171,7 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
         format!("KESTRIKE_RAW_TAPE: {unloaded}")
     );
     assert_eq!(called.get(), 1);
-    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"), false);
+    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"), PLAN_BYTES);
     let refused = admitted(plan, tape, COMMIT, Arm::default()).map(drop);
     assert_eq!(
         refused.unwrap_err(),
@@ -3038,8 +3191,8 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
 /// the kernel's table of symbols, which reports no byte, where the host gives it, and where not the case
 /// writes that this part did not run. A FIFO with no writer, at the plan's path and at the tape's, is refused
 /// by its type: each load runs on a thread of its own, and one that waited for a writer would stand past the
-/// bound of the wait, behind which the case lets it go by a writer's open. A tape's file longer than the
-/// plan's bound is loaded whole, byte for byte.
+/// bound of the wait, behind which the case lets it go by a writer's open. A tape's file above the plan's
+/// bound is loaded whole, byte for byte, at a bound of its own length.
 #[test]
 fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_s_reader() {
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -3047,11 +3200,11 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let (plan, fifo, tape) = (dir.join("plan"), dir.join("fifo"), dir.join("tape"));
     let padded = |bytes: usize| format!("{PLAN_TEXT}{}", "9".repeat(bytes - PLAN_TEXT.len()));
     let called = Cell::new(0);
-    let uncalled = || {
+    let uncalled = |_| {
         called.set(called.get() + 1);
         Err("the tape's loader is called".to_owned())
     };
-    let load = || loaded("KESTRIKE_RAW_PLAN", &plan, false);
+    let load = || loaded("KESTRIKE_RAW_PLAN", &plan, PLAN_BYTES);
     std::fs::write(&plan, padded(16_384)).unwrap();
     assert_eq!(load().map(|text| text.len()), Ok(16_384));
     let refused = admitted(load, uncalled, COMMIT, Arm::default()).map(drop);
@@ -3060,8 +3213,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
         "the plan's lines or classes are outside its form"
     );
     std::fs::write(&plan, padded(16_385)).unwrap();
-    let past =
-        "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes a plan's text is read to";
+    let past = "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes its text is read to";
     let refused = admitted(load, uncalled, COMMIT, Arm::default()).map(drop);
     assert_eq!(refused.unwrap_err(), past);
     assert_eq!(called.get(), 0, "no tape behind a plan that is not loaded");
@@ -3081,7 +3233,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     if matches!(reported, Ok((true, 0))) && yielded > 1 << 20 {
         crate::instrument::reset_peak();
         let before = crate::instrument::live_bytes();
-        let refused = loaded("KESTRIKE_RAW_PLAN", symbols, false);
+        let refused = loaded("KESTRIKE_RAW_PLAN", symbols, PLAN_BYTES);
         let grown = crate::instrument::peak_bytes().wrapping_sub(before);
         assert_eq!(refused.unwrap_err(), past);
         assert!(
@@ -3095,10 +3247,13 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `path` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+    for (name, limit) in [
+        ("KESTRIKE_RAW_PLAN", PLAN_BYTES),
+        ("KESTRIKE_RAW_TAPE", u64::MAX),
+    ] {
         let (sent, ended) = std::sync::mpsc::channel();
         let at = fifo.clone();
-        let loader = std::thread::spawn(move || sent.send(loaded(name, &at, whole)));
+        let loader = std::thread::spawn(move || sent.send(loaded(name, &at, limit)));
         let read = ended.recv_timeout(std::time::Duration::from_secs(20));
         while read.is_err() && !loader.is_finished() {
             let mut writer = std::fs::OpenOptions::new();
@@ -3121,7 +3276,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let long = long_tape(1024);
     assert!(long.len() > 16_385, "{} bytes", long.len());
     std::fs::write(&tape, &long).unwrap();
-    let whole = loaded("KESTRIKE_RAW_TAPE", &tape, true);
+    let whole = loaded("KESTRIKE_RAW_TAPE", &tape, long.len() as u64);
     assert_eq!(whole.as_deref(), Ok(long.as_str()));
     cleared(&[&plan, &fifo, &tape], &[&dir]).unwrap();
 }
@@ -3163,6 +3318,133 @@ fn the_tape_s_text_is_dropped_ahead_of_the_rows_reservation() {
         "{grown} bytes live at the most, with a storage of {storage} and a text of {}",
         tape.len()
     );
+}
+
+/// INPUTS: a file that reports more bytes than the bound its loader is handed is refused by its length, with
+/// none of its bytes held, and a file at its bound is read whole. The case hands the loader bounds of its own.
+/// A tape's file of 50,000 open rows, above a megabyte, is read byte for byte at a bound of its length, with
+/// its bytes live on the case's thread, and is refused at a bound one byte below, with fewer than 4,096 bytes
+/// live at the most: the loader's sentence and the path, and no byte of the file. A file one byte above a
+/// plan's bound is refused the same way. A loader that judged the length only behind its read would refuse
+/// each file as well, with the file's bytes live.
+#[test]
+fn a_file_above_its_bound_is_refused_by_its_length_with_none_of_its_bytes_held() {
+    let dir = scratch("raw-volume-length");
+    let path = dir.join("launched");
+    let long = long_tape(50_000);
+    let bytes = long.len() as u64;
+    assert!(bytes > 1 << 20, "a tape of {bytes} bytes");
+    std::fs::write(&path, &long).unwrap();
+    let live = |name: &str, limit: u64| {
+        crate::instrument::reset_peak();
+        let before = crate::instrument::live_bytes();
+        let text = loaded(name, &path, limit);
+        let grown = crate::instrument::peak_bytes().wrapping_sub(before);
+        (text, grown as u64)
+    };
+    let (whole, grown) = live("KESTRIKE_RAW_TAPE", bytes);
+    assert_eq!(whole.as_deref(), Ok(long.as_str()));
+    assert!(grown >= bytes, "{grown} bytes live for a file of {bytes}");
+    drop(whole);
+    let (refused, grown) = live("KESTRIKE_RAW_TAPE", bytes - 1);
+    let past = |name: &str, limit: u64| {
+        Err(format!(
+            "{name}: the file holds more than the {limit} bytes its text is read to"
+        ))
+    };
+    assert_eq!(refused, past("KESTRIKE_RAW_TAPE", bytes - 1));
+    assert!(grown < 4096, "{grown} bytes live for a refused file");
+    std::fs::write(&path, "9".repeat(16_385)).unwrap();
+    let (refused, grown) = live("KESTRIKE_RAW_PLAN", PLAN_BYTES);
+    assert_eq!(refused, past("KESTRIKE_RAW_PLAN", 16_384));
+    assert!(grown < 4096, "{grown} bytes live for a refused file");
+    cleared(&[&path], &[&dir]).unwrap();
+}
+
+/// INPUTS: the tape's bound is stated from the plan's population at the widest lines the case's readers take.
+/// A header of a kind of 32 bytes and a seed of 20 digits is read, and so is each section's opening with
+/// counts of 20 digits: 166, 47, 75 and 53 bytes with their line feeds, the 341 of the bound. A row of each
+/// section with a key and an offset of 20 digits and the class 254, the last of a plan's 255, is read: 41, 56
+/// and 40 bytes. For a population of 64 the bound is 1,879,053,717 bytes: the 341, 64 rows of 41 and of 40
+/// bytes, and 33,554,432 open rows of 56. The arithmetic is checked at both of its steps: the greatest
+/// population with a bound in 64 bits, 227,737,581,133,709,914, has one 48 bytes below the greatest number,
+/// the next population is refused for the sum, and 227,737,581,156,908,045, the first whose rows alone pass
+/// 64 bits, by 29 bytes, is refused where a product that wrapped would give it a bound of 1,879,048,562. The
+/// case admits its inputs with the bound of the plan's population
+/// handed to the tape's loader, and a plan whose population gives no bound in 64 bits is refused ahead of the
+/// tape's load.
+#[test]
+fn the_tape_s_bound_is_stated_from_the_plan_s_population_at_the_widest_lines_read() {
+    let most = u64::MAX;
+    let (kind, digest) = ("k".repeat(32), "0".repeat(64));
+    let header = format!(
+        "{{\"form\":1,\"kind\":\"{kind}\",\"seed\":{most},\"workload_sha256\":\"{digest}\"}}"
+    );
+    assert!(identity(&header).is_some(), "{header}");
+    let openings = [
+        ("load", format!("{{\"section\":\"load\",\"rows\":{most}}}")),
+        (
+            "open",
+            format!("{{\"section\":\"open\",\"rows\":{most},\"rate\":{most}}}"),
+        ),
+        (
+            "saturation",
+            format!("{{\"section\":\"saturation\",\"rows\":{most}}}"),
+        ),
+    ];
+    for (name, line) in &openings {
+        assert!(opened(line, name).is_some(), "{line}");
+    }
+    let lengths =
+        [&header, &openings[0].1, &openings[1].1, &openings[2].1].map(|line| line.len() + 1);
+    assert_eq!(lengths, [166, 47, 75, 53]);
+    assert_eq!(TAPE_LINES_BYTES, 166 + 47 + 75 + 53);
+    let rows = [
+        (
+            format!("[null,\"fill\",{most},254,1]"),
+            ("load", most, 0, 0),
+        ),
+        (
+            format!("[{most},\"get\",{most},254,1]"),
+            ("open", most, 1_000_000, 0),
+        ),
+        (
+            format!("[null,\"get\",{},254,1]", most - 1),
+            ("saturation", 0, 0, most),
+        ),
+    ];
+    let mut written = String::new();
+    for ((line, place), bytes) in rows.iter().zip(TAPE_ROW_BYTES) {
+        let row = request(line, *place, &mut written);
+        assert_eq!(row.map(|row| row.class), Some(254), "{line}");
+        assert_eq!(line.len() as u64 + 1, bytes, "{line}");
+    }
+    assert_eq!(TAPE_ROW_BYTES, [41, 56, 40]);
+    assert_eq!(tape_bytes(64), Ok(341 + 64 * (41 + 40) + 33_554_432 * 56));
+    assert_eq!(tape_bytes(64), Ok(1_879_053_717));
+    let unbounded = "the plan's population_objects of 18446744073709551615 gives its tape's file no bound in 64 bits";
+    assert_eq!(tape_bytes(most), Err(unbounded.to_owned()));
+    assert_eq!(
+        tape_bytes(227_737_581_133_709_914),
+        Ok(18_446_744_073_709_551_567)
+    );
+    for population in [227_737_581_133_709_915, 227_737_581_156_908_045] {
+        assert!(tape_bytes(population).is_err(), "{population}");
+    }
+    let handed = Cell::new(0);
+    let tape = |bound| {
+        handed.set(bound);
+        Ok(TAPE_TEXT.to_owned())
+    };
+    admitted(|| Ok(PLAN_TEXT.to_owned()), tape, COMMIT, Arm::default()).unwrap();
+    assert_eq!(handed.get(), 341 + 4 * (41 + 40) + 33_554_432 * 56);
+    let crowded = PLAN_TEXT.replace(
+        "population_objects 4",
+        &format!("population_objects {most}"),
+    );
+    let refused = admitted(|| Ok(crowded), tape, COMMIT, Arm::default()).map(drop);
+    assert_eq!(refused.unwrap_err(), unbounded);
+    assert_eq!(handed.get(), 341 + 4 * (41 + 40) + 33_554_432 * 56);
 }
 
 /// The samples file's flush hands the buffered lines to the file and then syncs the file, and reports a sync that
@@ -3221,6 +3503,33 @@ fn the_minute_of_patience_runs_from_the_last_completion() {
         rows,
         [(2000, 59_902_000, false), (3000, 119_803_000, false)]
     );
+}
+
+/// SPAN: the minute of patience counts one unbroken wait of a command. A read completes at once. The queue
+/// then stands idle for 40 seconds, until the next row is due, and that row's read is outstanding for 40
+/// seconds more. From the first read's completion to the second's, 80 seconds pass, and neither the idle
+/// queue nor the second read's wait reaches the minute: the wait runs from the submit that ended the idle
+/// queue, so the part ends with both rows complete. A minute counted from the last completion alone would
+/// end the case 60 seconds behind the first read's completion, with the second read 20 seconds old.
+#[test]
+fn the_minute_of_patience_runs_from_the_submit_that_ends_an_idle_queue() {
+    let (arena, mut disk) = scripted("idle", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    SCRIPT.with_borrow_mut(|script| {
+        // The first turn's pick returns the first read. With no command outstanding the driver polls nothing,
+        // so the 39,996 idle turns behind it take no entry. The pick of the second row's turn and the picks of
+        // the 39,999 turns behind that one return nothing; the next returns the read.
+        script.finished.push_back(1);
+        script.finished.extend(std::iter::repeat_n(0, 1 + 39_999));
+    });
+    rig.open(4, &[row(0, 0, 0), row(40_000_000, 3, 0)], &stepped())
+        .unwrap();
+    let rows: Vec<_> = rig
+        .rows
+        .iter()
+        .map(|row| (row.start_us, row.span_us, row.failed))
+        .collect();
+    assert_eq!(rows, [(2000, 1000, false), (40_001_000, 40_001_000, false)]);
 }
 
 /// SPAN: a row's end is the clock read behind its last completion, so a row whose span its stamp's `u32` of
@@ -4165,7 +4474,10 @@ fn a_run_of_both_arms_behind_the_attach_holds_the_read_and_writes_nothing() {
 /// holds a read takes the tape whole, as the default run does.
 #[test]
 fn a_run_that_writes_nothing_takes_the_open_section_s_reads_alone() {
-    let texts = (|| Ok(PLAN_TEXT.to_owned()), || Ok(TAPE_TEXT.to_owned()));
+    let texts = (
+        || Ok(PLAN_TEXT.to_owned()),
+        |_: u64| Ok(TAPE_TEXT.to_owned()),
+    );
     let (read, cut, depth, storage) = admitted(texts.0, texts.1, COMMIT, READS).unwrap();
     assert_eq!((read, depth, storage.capacity()), (plan(), 64, 300_000));
     let kept = [
@@ -4266,7 +4578,7 @@ fn a_run_that_writes_nothing_is_refused_a_tape_row_of_no_class_of_the_plan() {
     let three = PLAN_TEXT
         .replace(" 8076\n", "\n")
         .replace(" 48 0\n", " 48\n");
-    let texts = (|| Ok(three.clone()), || Ok(TAPE_TEXT.to_owned()));
+    let texts = (|| Ok(three.clone()), |_: u64| Ok(TAPE_TEXT.to_owned()));
     let unclassed = "the tape holds an empty section or a row of no class of the plan";
     let refused = admitted(texts.0, texts.1, COMMIT, READS).map(drop);
     assert_eq!(refused.unwrap_err(), unclassed);

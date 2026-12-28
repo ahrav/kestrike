@@ -112,6 +112,10 @@ pub trait VolumeSource {
     fn late(&mut self) -> bool {
         false
     }
+
+    fn spent_us(&mut self) -> Option<u64> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -871,6 +871,9 @@ thread_local! {
     /// A case scripts the errno of the next unlink of the staging file that the same cleanup makes on this
     /// thread: the unlink fails with it ahead of the call, so the staging file stands.
     pub(crate) static CLEANUP_UNLINK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    /// A case sets `SAMPLED` to act once in the path writer's clearing, between its read of the leftover's
+    /// length on the pin and its attempt to lock the leftover.
+    pub(crate) static SAMPLED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 fn occupied(displaced: &OsStr) -> String {
@@ -1479,11 +1482,15 @@ impl Mappings {
         Self::kept_in(directory, name, bytes, false, None)
     }
 
-    fn cleared(directory: &HeldDirectory, name: &OsStr, shown: &Path) -> io::Result<()> {
+    fn cleared(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        shown: &Path,
+    ) -> io::Result<Option<KeptStaging>> {
         let mut staging = name.to_owned();
         staging.push(STAGING_SUFFIX);
         match directory.link_metadata(&staging) {
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(None),
             _ => {}
         }
         let judged = filesystem_user()
@@ -1500,6 +1507,10 @@ impl Mappings {
                 if meta.len() > 0 {
                     return Err(Keeping::Bytes(meta.len()));
                 }
+                #[cfg(test)]
+                if let Some(act) = SAMPLED.take() {
+                    act();
+                }
                 let held = super::held_directory::reopened(&staging, &pinned, false)
                     .or_else(|_| super::held_directory::reopened_write_only(&staging, &pinned))
                     .map_err(Keeping::Unopened)?;
@@ -1508,15 +1519,21 @@ impl Mappings {
                     Err(fs::TryLockError::WouldBlock) => return Err(Keeping::Live),
                     Err(fs::TryLockError::Error(error)) => return Err(Keeping::Unexamined(error)),
                 }
-                unlinked(directory, &staging, &pinned)
+                // A writer that held the lock at the first read can have written and let go since, so the
+                // cleanup rereads the length on the locked descriptor.
+                let locked = held.metadata().map_err(Keeping::Unexamined)?;
+                if locked.len() > 0 {
+                    return Err(Keeping::Bytes(locked.len()));
+                }
+                unlinked(directory, &staging, &pinned).map(|()| users.0)
             });
         let shown = shown.display();
         match judged {
-            Ok(()) => Ok(()),
+            Ok(user) => Ok(Some(KeptStaging(Kept::Removed(staging, user, 0)))),
             Err(Keeping::Unopened(absent) | Keeping::Unlinked(absent))
                 if absent.kind() == io::ErrorKind::NotFound =>
             {
-                Ok(())
+                Ok(None)
             }
             Err(
                 Keeping::Unopened(error) | Keeping::Unexamined(error) | Keeping::Unlinked(error),
@@ -1708,14 +1725,20 @@ impl Mappings {
     pub(crate) fn write_kept_answered(
         path: &Path,
         bytes: &[u8],
+        told: &mut dyn FnMut(String),
     ) -> io::Result<(File, io::Result<()>)> {
         let (parent, name) = HeldDirectory::split(path)?;
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
-        Self::cleared(&directory, name, parent)?;
-        let file = Self::installed_in(&directory, name, bytes, false, None)?;
-        let installed = directory.links(name, &file);
-        Ok((file, Self::settled(directory, installed)))
+        let removed = Self::cleared(&directory, name, parent)?;
+        let written = Self::installed_in(&directory, name, bytes, false, None).map(|file| {
+            let installed = directory.links(name, &file);
+            (file, Self::settled(directory, installed))
+        });
+        if let Some(removed) = removed {
+            told(removed.located(parent, "").to_string());
+        }
+        written
     }
 
     /// Replaces the entry `name` of `directory` with `bytes` through the steps of

@@ -11,7 +11,7 @@ use super::store::{
     AT_ONCE, Bumped, Client, Item, Key, Outcome, ReadFailure, Refusal, Regression, Store,
     StoreError, Tallied, Unavailable, Version, Watermark, WatermarkLog, Write,
 };
-use super::store::{Enrolled, Read};
+use super::store::{Enrolled, Read, Resends};
 use crate::failover::flip::{VolumeMismatch, volume_state};
 use crate::failover::records::{
     ATTEMPTS_MAX, Ancestry, CodecError, CoveragePage, CreationSource, Host, Layout, Lineage,
@@ -74,6 +74,16 @@ pub(crate) fn record() -> ShardRecord {
 /// A client over `store` with its own durable log.
 pub(crate) fn client(store: &Shared) -> Client<Shared, MemLog> {
     Client::open(store.clone(), MemLog::default()).unwrap()
+}
+
+/// The store checks `read.version()` and treats `next.encode()` as opaque bytes.
+pub(crate) fn overwrite(store: &Shared, read: &Read<ShardRecord>, next: &ShardRecord) {
+    let write = Write::Exact {
+        expect: read.version(),
+        value: next.encode(),
+    };
+    let outcome = store.clone().write(&Key::Shard(next.shard), &write);
+    assert!(matches!(outcome, Outcome::Committed(_)));
 }
 
 /// The single-reach form of `record`: `Reach::Instance`, with no spare and no standby.
@@ -1889,15 +1899,14 @@ fn a_lost_read_takes_one_second_send_from_the_caller_s_count_and_each_failed_sen
         let created = client.create(key, record()).unwrap();
         let failed = faults.len() as u64;
         table.0.borrow_mut().faults = faults.iter().cloned().collect();
-        let mut resends = before;
-        let result = client.read_resent::<ShardRecord>(key, &mut resends);
+        let (result, left) = read_resent(&mut client, key, before);
         let expected = if read {
             Ok(created)
         } else {
             Err(StoreError::Unavailable)
         };
         assert_eq!(result, expected, "{faults:?} at {before}");
-        assert_eq!(resends, behind, "{faults:?} at {before}");
+        assert_eq!(left, behind, "{faults:?} at {before}");
         assert_eq!(table.0.borrow().gets, sends, "{faults:?} at {before}");
         let tallied = client.outcomes().total(Tallied::Unavailable);
         assert_eq!(tallied, failed, "{faults:?} at {before}");
@@ -1917,20 +1926,27 @@ fn a_lost_read_keeps_its_cause_across_another_client_s_refused_read_inside_its_s
         let mut table = table.0.borrow_mut();
         table.faults = [Fault::Transport, throttled].into();
         table.nested = Some(Box::new(move || {
-            let mut resends = 1;
-            let read = second.read_resent::<ShardRecord>(key, &mut resends);
-            *seen.borrow_mut() = Some((read, resends));
+            *seen.borrow_mut() = Some(read_resent(&mut second, key, 1));
         }));
     }
-    let mut resends = 1;
-    let read = first.read_resent::<ShardRecord>(key, &mut resends);
-    assert_eq!((read, resends), (Ok(created), 0));
+    assert_eq!(read_resent(&mut first, key, 1), (Ok(created), 0));
     let refused = (Err(StoreError::Unavailable), 1);
     assert_eq!(inside.borrow_mut().take(), Some(refused));
     assert_eq!(table.0.borrow().gets, 3);
 }
 
 type OverDynamo = Client<Dynamo<TableExchange>, MemLog>;
+
+fn read_resent(
+    client: &mut OverDynamo,
+    key: Key,
+    left: u32,
+) -> (Result<Read<ShardRecord>, StoreError>, u32) {
+    let mut unread = || None;
+    let mut resends = Resends::timed(left, (0, 2), &mut unread);
+    let read = client.read_resent::<ShardRecord>(key, &mut resends);
+    (read, resends.left())
+}
 
 /// A client over the production class and a fresh table, with handles on the table and on the client's log.
 fn over_dynamo() -> (OverDynamo, TableExchange, MemLog) {
@@ -2872,6 +2888,7 @@ fn recorded(host: u64) -> crate::failover::records::RecordedPair {
             ),
         },
         attach: host as u32 - 1,
+        limits: None,
     }
 }
 
@@ -3480,16 +3497,44 @@ fn records_at_their_caps_commit_under_the_item_limit() {
         shard: Some(shard()),
         ..volume
     };
-    assert_eq!(named_volume.encode().len(), VOLUME_MAX);
+    assert_eq!(named_volume.encode().len(), 951);
     owner.replace(&unnamed, named_volume.clone()).unwrap();
     assert_eq!(
         *client(&store).read::<VolumeRecord>(key).unwrap().value(),
         named_volume
     );
+    let limits = crate::failover::records::StatedLimits {
+        slots: core::num::NonZeroU64::new(64).unwrap(),
+        payload_units: core::num::NonZeroU64::new(4096).unwrap(),
+        reserve_units: core::num::NonZeroU64::new(1).unwrap(),
+        chunk_len: NonZeroU32::new(65536).unwrap(),
+        encoding: crate::storage::device::BlockWrite::Atomic,
+        largest_units: NonZeroU32::new(17).unwrap(),
+        admitted: true,
+    };
+    let mut stating = VolumeRecord {
+        volume: VolumeId::new("vol-0e").unwrap(),
+        ..named_volume.clone()
+    };
+    for pair in &mut stating.pairs {
+        pair.limits = Some(limits);
+    }
+    assert_eq!(stating.encode().len(), VOLUME_MAX);
+    let key = Key::Volume(stating.volume);
+    owner.create(key, stating.clone()).unwrap();
+    assert_eq!(
+        *client(&store).read::<VolumeRecord>(key).unwrap().value(),
+        stating
+    );
     let narrow = Shared::new();
     narrow.0.borrow_mut().limit = SHARD_MAX - 1;
+    let paged = ShardRecord {
+        page_cap: NonZeroU32::new(SHARD_MAX as u32 - 1).unwrap(),
+        ..named
+    };
+    assert_eq!(paged.encode().len(), SHARD_MAX);
     assert_eq!(
-        client(&narrow).create_shard(named).map(drop),
+        client(&narrow).create_shard(paged).map(drop),
         Err(StoreError::Refused(Refusal::Rejected))
     );
 }
@@ -3856,9 +3901,10 @@ fn a_read_group_that_is_not_sent_counts_no_unavailable_read() {
     owner.read::<CoveragePage>(keys[0]).unwrap();
     store.schedule(Arm::StaleCurrentRead);
     let asked = store.0.borrow().requests(&keys[1]);
-    let results = owner.read_until::<CoveragePage>(&[keys[0], keys[0], keys[1]], |read| {
-        matches!(read, Err(StoreError::Withdrawn))
-    });
+    let results =
+        owner.read_until::<CoveragePage>(&[keys[0], keys[0], keys[1]], usize::MAX, |read| {
+            matches!(read, Err(StoreError::Withdrawn))
+        });
     let results: Vec<Result<(), StoreError>> =
         results.into_iter().map(|result| result.map(drop)).collect();
     let regression = Err(StoreError::Regression(Regression::Value(keys[0])));
@@ -4105,7 +4151,7 @@ fn read_until_ends_at_the_refused_result_and_records_the_marks_raised_with_one_l
         }
         log.log.fail.set(fails);
         let mut shown = 0;
-        let results = owner.read_until::<CoveragePage>(&keys, |read| {
+        let results = owner.read_until::<CoveragePage>(&keys, usize::MAX, |read| {
             shown += 1;
             read.is_err() || shown == 3
         });
@@ -5421,7 +5467,7 @@ fn a_read_step_whose_caller_unwinds_after_a_raise_withdraws_the_client() {
                 assert!(read.is_ok() && !unwinds, "the caller unwinds");
                 false
             };
-            reader.read_until(&keys, shown).len()
+            reader.read_until(&keys, usize::MAX, shown).len()
         }));
         let later = reader.read::<CoveragePage>(keys[0]).map(drop);
         if !unwinds {
@@ -6182,6 +6228,7 @@ fn a_create_commits_only_a_shard_whose_pages_hold_at_most_the_entries_a_start_lo
         let (pages, cap) = (record.pages, record.page_cap);
         for (at, create) in creates.into_iter().enumerate() {
             let store = Shared::new();
+            store.0.borrow_mut().limit = usize::try_from(cap.get()).unwrap();
             if over.is_some() {
                 store.schedule(Arm::Unavailable);
             }
@@ -6199,6 +6246,94 @@ fn a_create_commits_only_a_shard_whose_pages_hold_at_most_the_entries_a_start_lo
             );
             unused_arm(&store);
             assert_eq!(store.0.borrow().keys().count(), 0, "{pages} {cap} {at}");
+        }
+    }
+}
+
+#[test]
+fn a_create_commits_only_a_shard_whose_page_cap_its_store_commits_under_each_page_key() {
+    use crate::failover::records::Reach;
+    type Create =
+        fn(&mut Client<Shared, MemLog>, ShardRecord) -> Result<Read<ShardRecord>, StoreError>;
+    let creates: [Create; 2] = [Client::create_shard, |client, record| {
+        client.create(Key::Shard(record.shard), record)
+    }];
+    let capped = |pages: u16, cap: u32| ShardRecord {
+        pages: NonZeroU16::new(pages).unwrap(),
+        page_cap: NonZeroU32::new(cap).unwrap(),
+        ..single_reach(Reach::Shared)
+    };
+    let rows = [
+        ("the class's limit", None, capped(2, 409_600), true),
+        (
+            "a byte above the class's limit",
+            None,
+            capped(2, 409_601),
+            false,
+        ),
+        (
+            "five pages of 734,003 entries, the ceiling's count",
+            None,
+            capped(5, 35_232_163),
+            false,
+        ),
+        (
+            "the limit of a class that commits less",
+            Some(409_554),
+            capped(2, 409_554),
+            true,
+        ),
+        (
+            "a byte above the limit of a class that commits less",
+            Some(409_554),
+            capped(2, 409_555),
+            false,
+        ),
+        (
+            "the limit of another class",
+            Some(409_554),
+            capped(2, 409_600),
+            false,
+        ),
+    ];
+    for (what, lowered, record, taken) in rows {
+        let cap = record.page_cap.get();
+        let built = || {
+            let store = Shared::new();
+            if let Some(limit) = lowered {
+                store.0.borrow_mut().limit = limit;
+            }
+            store
+        };
+        let full = Write::Create(vec![0; usize::try_from(cap).unwrap()]);
+        let held = built().write(&Key::Page(record.shard, 0), &full);
+        assert_eq!(
+            held == Outcome::Committed(Version::FIRST),
+            taken,
+            "{what}: the class's answer to a value of {cap} bytes is {held:?}"
+        );
+        for (at, create) in creates.into_iter().enumerate() {
+            let store = built();
+            if !taken {
+                store.schedule(Arm::Unavailable);
+            }
+            let created = create(&mut client(&store), record);
+            if taken {
+                let made = created.map(Read::into_value);
+                assert_eq!(made, Ok(record), "{what} {at}");
+                continue;
+            }
+            let refusal = CodecError::PageCap {
+                cap: u64::from(cap),
+                limit: lowered.map_or(409_600, |limit| limit as u64),
+            };
+            assert_eq!(
+                created.map(drop),
+                Err(StoreError::Codec(refusal)),
+                "{what} {at}"
+            );
+            unused_arm(&store);
+            assert_eq!(store.0.borrow().keys().count(), 0, "{what} {at}");
         }
     }
 }

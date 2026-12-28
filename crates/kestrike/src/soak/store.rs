@@ -1314,8 +1314,6 @@ fn headed(at: u64) {
     }
 }
 
-/// The store's watermark log: a [`FileLog`] whose path names `watermark` through the held store directory, beside
-/// a clone of that hold, so the path names that directory for as long as the log is in use.
 pub(super) struct HeldLog {
     log: FileLog,
     dir: HeldDir,
@@ -1324,10 +1322,6 @@ pub(super) struct HeldLog {
 impl HeldLog {
     /// The log of `watermark` in `dir`, behind the sweep of the log's staging entries in `dir`, which unlinks
     /// each entry it removes and syncs the directory.
-    ///
-    /// # Errors
-    ///
-    /// [`FileLog::new`]'s, and an error of kind `Other` that lists the entries the sweep kept.
     fn in_dir(dir: &HeldDir) -> io::Result<Self> {
         let log = FileLog::in_dir(dir.0.as_fd(), "watermark")?;
         let (removed, kept) = log.swept(dir.0.as_fd());
@@ -2117,7 +2111,7 @@ type Named = (Shard, Host, Namespace);
 /// line names it:
 ///
 /// 1. A mapping whose reach is not `Shared`, by the comparison the bound soak makes before it opens its store
-///    (`policy::admitted`) and with that refusal's text and code, since a lab owner fences through
+///    (`policy::admitted`), since a lab owner fences through
 ///    reservations alone. The reach is the one the mapping's device kind and PCI identity state: the single
 ///    reach of a kind that has one, and `Shared` for every other. A `Shared` reach does not say that the
 ///    driver attaches the mapping.
@@ -3028,6 +3022,15 @@ const TENANCY_WINDOW_US: u64 = 10_000_000;
 #[cfg(any(test, feature = "measure"))]
 const TENANCY_PERIOD_US: u64 = 100_000;
 
+/// The reservation limits a rig starts the driver of a [`draw_bounded`] tenancy under: 2 registrants, 2 commands,
+/// and 1,000,000 us for a Report and for a Register or an Acquire. The draw's bounds take their registrant bound
+/// and their Report deadline from this value, so the driver's limits and the authority's bounds agree.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn bounded_limits() -> crate::storage::ReservationLimits {
+    crate::storage::ReservationLimits::new(2, 2, 1_000_000, 1_000_000)
+        .expect("two registrants, two commands and deadlines above zero")
+}
+
 #[cfg(any(test, feature = "measure"))]
 pub(crate) struct RecordsRefused;
 
@@ -3085,6 +3088,41 @@ impl Draw {
 
 #[cfg(any(test, feature = "measure"))]
 pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Draw {
+    drawn(lock, own, |session| {
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        crate::storage::ServingAuthority::fixture_limits_under(limits, session)
+    })
+}
+
+/// [`draw`] whose shared-reach authority is the soak's bounded tenure of `own` on
+/// [`BootClock`](crate::storage::BootClock): one retry, a window of `TENANCY_WINDOW_US`, a Report period of
+/// `TENANCY_PERIOD_US`, a clock error of 0, and the registrant bound and Report deadline of [`bounded_limits`].
+/// The attach gate's Report opens its window, and it sends a Report each period.
+#[cfg(any(test, feature = "measure"))]
+pub(crate) fn draw_bounded(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -> Draw {
+    drawn(lock, own, |session| {
+        let limits = bounded_limits();
+        let bounds = crate::failover::bounds::Bounds::new(
+            limits.registrants(),
+            1,
+            TENANCY_WINDOW_US,
+            limits.report_timeout(),
+            TENANCY_PERIOD_US,
+            0,
+        )
+        .expect("a window above the period and the deadline");
+        let clock = Box::new(crate::storage::BootClock::default());
+        super::bound::tenure(bounds, session, own, clock, None)
+    })
+}
+
+/// A draw whose shared-reach authority `shared` builds from the session the store gives.
+#[cfg(any(test, feature = "measure"))]
+fn drawn(
+    lock: &mut OwnerLock,
+    own: crate::failover::evidence::Pair,
+    shared: impl FnOnce(Session) -> crate::storage::ServingAuthority,
+) -> Draw {
     let nvme = lock
         .mappings()
         .unwrap()
@@ -3092,7 +3130,6 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
         .expect("the mappings record a volume");
     let reach = reach(&nvme);
     if reach == Reach::Shared {
-        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
         let session = match shared_opened(lock, &nvme) {
             Ok(opened) => opened.session,
             Err(Unopened::Records(text)) => {
@@ -3103,9 +3140,8 @@ pub(crate) fn draw(lock: &mut OwnerLock, own: crate::failover::evidence::Pair) -
             }
             Err(Unopened::Other(text)) => panic!("{text}"),
         };
-        let authority = crate::storage::ServingAuthority::fixture_limits_under(limits, session);
         return Draw::Drawn(Box::new(Tenancy {
-            authority,
+            authority: shared(session),
             records: None,
         }));
     }
