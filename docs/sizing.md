@@ -166,11 +166,30 @@ started warm from it. No device has run an owner above the first table's
 keys. The plan's times stand as they were: the delta region's blocks, the
 pace of a capture pass's unit writes, the roll cap and the capture ceiling
 are constants, so a pass over more entries takes longer in proportion. A
-pass writes one unit of 41 entries each 100 microseconds. Above 4,100,000
-entries its paced writes alone pass the roll cap of 10 seconds: above this
-a requested exit does not end inside its cap, so its fills stop for the cap
-and the tenure resumes. Above 24,600,000 entries the paced writes alone pass
-the capture ceiling of 60 seconds, and passes run back to back.
+pass writes one unit of 41 entries each 100 microseconds. It writes each
+unit and reads it back, 8,192 bytes that the recovery share of 67,108,864
+bytes a second is charged on each device kind. So behind the share's first
+burst a pass takes the lesser of the two rates, 8,192 units a second by the
+share against 10,000 by the pace, which is 335,872 entries a second. Above
+3,358,720 entries a pass at that rate passes the roll cap of 10 seconds:
+above this a requested exit does not end inside its cap, so its fills stop
+for the cap and the tenure resumes. Above 20,152,320 entries it passes the
+capture ceiling of 60 seconds, and passes run back to back. By the pace
+alone the two counts are 4,100,000 and 24,600,000, which hold under a share
+that admits 10,000 units a second or more.
+
+The same rate bounds the fills beside a pass. A tenure holds at most 42,577
+publications ([How a tenure ends](#how-a-tenure-ends)), past that room each
+PUT ends failed until the tenure rolls, and a roll starts only while no pass
+runs (`Duties::roll_starts` in `crates/kestrike/src/host/duties_roll.rs`).
+So the fills past the room fail until a pass that is open at the room's end
+settles. A pass spans as many publications of the room as arrive in its
+time, and it spans half the room, 21,288 publications, from that count over
+the pass's time: 893 fills a second at 8,000,000 keys, whose pass takes
+23.8 s. From that rate on, every pass that starts in the second half of the
+room is still open at the room's end. The figure is arithmetic over the
+plan's values, and no run on a drive or on a simulated device stands behind
+it.
 
 Every host that owns or stands by for a volume states the same
 `engine_bytes`: a standby whose file omits the key refuses a sizing past
@@ -178,6 +197,22 @@ the default at its plan, ahead of the volume. A build from before the key
 refuses a file that states it, so the line is added behind the build and
 taken out ahead of an earlier one, and a volume of more keys than
 268,435,456 bytes admit has no plan under an earlier build.
+
+State an `engine_bytes` above the least value that holds. The refusal at
+the engine budget prints the charge it asked as `requested`, and that count
+is exact to the byte for the build that printed it. A later build can charge
+the same sizing more: two builds of 27 and 28 December 2026 moved the charge
+that the plan's cases hold for one sizing from 268,438,792 to 268,438,800
+and to 268,438,816 bytes, by 8 and by 16 bytes. An owner whose file states
+the least value of the build before such a move is refused at its next
+start, which ends with status 2, and its supervisor starts it no more. Leave
+1,048,576 bytes above the printed count: that holds 65,536 moves of 16
+bytes, and the host holds that much more for the owner. A build that changes
+what it charges for an entry moves the charge by that change for each entry,
+which no fixed room holds, and a file that omits the key at the most keys of
+the table above has no room at all. So ahead of a wave the target build's
+`kestrike-inspect plan` runs over each owner's values
+([RB-wave](runbooks/failover/RB-wave.md) step 1).
 
 ## What each owner and each standby takes
 
@@ -389,8 +424,18 @@ recovery share of 64 MiB a second (`WARM_READS`, `pools` and `recovery` in
 first burst of 1,310,720 bytes, five commands. A slot holds 41 entries in
 each unit of 4 KiB behind its first unit, so a checkpoint of 131,072 objects
 is 13,099,008 bytes in 51 commands, which the share admits in 0.18 s, and one
-of 1,835,008 objects, the most a plan admits, is 183,328,768 bytes in 700
-commands, which it admits in 2.7 s.
+of 1,835,008 objects, the most that the absent `engine_bytes` admits, is
+183,328,768 bytes in 700 commands, which it admits in 2.7 s.
+
+For a larger owner the rule is the read's bytes, less that first burst, over
+the share: a slot is 4,096 bytes for each 41 objects that rest and one unit
+more, so at 67,108,864 bytes a second the read takes 1.49 s for each
+1,000,000 objects. A slot of 8,000,000 objects is 799,223,808 bytes, which
+the share admits in 11.9 s, and one of 20,000,000 objects is 1,998,053,376
+bytes, in 29.8 s. With the delta blocks behind it, from 39,645,853 objects on
+the two reads pass the 60 seconds that the agent gives a restart. Each of
+these times is the bytes over the one share, so a start whose reads are
+charged to another rate takes the same bytes over that rate.
 
 The share bounds the read from below on every device. One command at a time
 keeps up with it on a device that answers 262,144 bytes inside 3.9 ms, and

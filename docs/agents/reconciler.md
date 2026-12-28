@@ -1962,7 +1962,14 @@ A shard's `layout` is the layout of the shard's volumes: the `units`,
 `slots`, `slot_units` and `entries` of its owner's plan, which
 `kestrike-inspect plan` prints on its line `layout` for the owner's
 `volume_bytes`, `keys_max` and `object_bytes`, under the owner's
-`engine_bytes` where its file states one.
+`engine_bytes` where its file states one. Every host that owns the volume or
+stands by for it states the same `engine_bytes`: a standby whose file omits
+the key refuses a sizing past the default at its plan, ahead of the volume.
+A build from before the key refuses a file that states it. So on a wave the
+line is added on each of those hosts just ahead of its restart onto the
+target ([RB-wave](../runbooks/failover/RB-wave.md) step 1), and on a
+rollback to such a build it is taken out just ahead of the host's restart
+([RB-rollback](../runbooks/failover/RB-rollback.md) step 1).
 
 `host_roles_max` is the most roles one host holds, its owned shards and its
 standby entries together. Each role is a process with a dataplane network

@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child::{self, ExactChild, Launch, Launched};
 use kestrike::bind::supervise::frames;
-use kestrike::bind::{Host, Metadata, OwnerLock};
+use kestrike::bind::{Host, Metadata, OwnerBudgets, OwnerLock};
 use kestrike::failover::assignment::Content;
 use kestrike::failover::records::{CoveragePage, Namespace, VolumeId};
 use kestrike::failover::report::Ended as Label;
@@ -778,6 +778,40 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         (1, said(&over)),
         "a process's own run that enters no budgets in its host's table goes on"
     );
+    let (host, trees) = identity_host(Some(("i-0123456789abcdef0", BOOT)));
+    let meminfo = "MemTotal:        2359296 kB\nMemAvailable:    2359296 kB\n";
+    std::fs::write(host.proc.join("meminfo"), meminfo).expect("the host's meminfo");
+    let locks = trees.join("locks");
+    let beside = || {
+        let entered = OwnerBudgets::enter(&host, &locks, Path::new("/beside.conf"), 1);
+        entered.map(drop).map_err(|refused| refused.to_string())
+    };
+    let run = || {
+        let (mut direct, asked) = (Vec::<u8>::new(), Cell::new(None));
+        let handoffs = || {
+            asked.set(Some(beside()));
+            patient(Kept::default(), Kept::default())
+        };
+        let line = words(&line(&config, "1", "none"));
+        let _status = on(&host, &locks, &line, &mut direct, &handoffs);
+        asked.take()
+    };
+    let during = {
+        let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
+        std::thread::scope(|scope| scope.spawn(run).join().expect("the run's thread"))
+    };
+    let standing = format!(
+        "the host reports 2415919104 bytes of memory, fewer than the 2415919105 bytes the budgets of its \
+         owners admit: {} 2415919104 bytes, this start's /beside.conf 1 bytes",
+        config.display()
+    );
+    assert_eq!(
+        during,
+        Some(Err(standing)),
+        "a run that drops its entry behind the enter admits a start beside it while it runs"
+    );
+    assert_eq!(beside(), Ok(()), "the run's entry stands behind its return");
+    std::fs::remove_dir_all(trees).expect("the host's trees");
     removed([files, state]);
 }
 

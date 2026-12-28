@@ -5839,7 +5839,7 @@ const OWNER_KEYS_AT_ONE_TIB: [(u64, u64); 3] = [
     (super::OBJECT_LIMIT, 1_533_878),
 ];
 const OWNERS_OF_TEN_MILLION_KEYS: [u64; 3] = [7; 3];
-const GUARD_PAYLOAD_UNITS: usize = (1 << 29) - 64;
+const EARLIER_GUARD: usize = 1 << 26;
 const START_COVERAGE_ENTRIES: usize = 3_670_015;
 const WARM_ATTACH_BYTES_AN_ENTRY: usize = 136;
 const DRIVE: u64 = 5_624_999_997_440;
@@ -5874,14 +5874,29 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_a_payload_past_two_ti
             assert!(!plans, "{object}: {keys} keys and {more} more plan");
         }
     }
-    let guard =
-        |payload| super::recovery(cpus(), 1, payload, 262_144).map(|limits| limits.input_bytes);
-    assert_eq!(guard(GUARD_PAYLOAD_UNITS), Ok((1 << 26) + 2 * 262_144));
+    let guarded = |keys: u64| {
+        let plan = sized(2 * TIB, 4 * KIB, keys).expect("a volume of 2 TiB plans");
+        let layout = plan.layout();
+        let payload = 2 * TIB / IO_UNIT as u64 - layout.units;
+        let guard = plan.storage.volume().recovery.input_bytes - 2 * 262_144;
+        let rounded = u64::from(layout.entries).next_multiple_of(64) + payload.next_multiple_of(64);
+        assert_eq!(rounded <= 1 << 29, guard <= EARLIER_GUARD, "{keys}");
+        (layout.entries, layout.units, payload, guard)
+    };
     assert_eq!(
-        guard(GUARD_PAYLOAD_UNITS + 1),
-        Ok((1 << 26) + 8 + 2 * 262_144)
+        guarded(18_112),
+        (18_176, 18_176, 536_852_736, EARLIER_GUARD)
     );
-    assert_eq!((GUARD_PAYLOAD_UNITS * IO_UNIT) as u64, 2 * TIB - 256 * KIB);
+    assert_eq!(
+        guarded(18_113),
+        (18_177, 18_176, 536_852_736, EARLIER_GUARD + 8)
+    );
+    let unrounded = guarded(18_080);
+    assert_eq!(unrounded, (18_144, 18_172, 536_852_740, EARLIER_GUARD + 8));
+    assert!(
+        u64::from(unrounded.0) + unrounded.2 <= 1 << 29,
+        "no rounding"
+    );
     for keys in (3..=4096).chain((13..29).map(|step| 1 << step)) {
         let wide = sized(2 * TIB + (1 << 30), 4 * KIB, keys);
         assert_eq!(wide.is_ok(), keys <= 1 << 20, "{keys}");

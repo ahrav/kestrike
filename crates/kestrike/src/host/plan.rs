@@ -273,9 +273,21 @@ const CAPTURE_UNIT_NS: u64 = 100_000;
 const ROLL_US: u64 = 10_000_000;
 // A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
 const _: () = assert!(ROLL_US > 0);
-/// A capture pass can write at most this many entries within the roll cap.
-const ROLL_PASS_ENTRIES: u64 = ROLL_US * 1_000 / CAPTURE_UNIT_NS * UNIT_ENTRIES;
-const _: () = assert!(ROLL_PASS_ENTRIES == 4_100_000);
+/// The volume's recovery I/O budget is 64 MiB/s for one owner.
+const SHARE: HostShare = HostShare {
+    bytes: 64 << 20,
+    interval: 1_000_000,
+    owners: 1,
+};
+/// Pacing and [`SHARE`] bound the capture rate. Each captured unit consumes budget for one write and one read-back.
+const PASS_UNITS_A_SECOND: u64 = {
+    let paced = 1_000_000_000 / CAPTURE_UNIT_NS;
+    let part = SHARE.bytes / SHARE.owners as u64 * 1_000_000 / SHARE.interval;
+    let shared = part / (2 * IO_UNIT as u64);
+    if paced < shared { paced } else { shared }
+};
+const ROLL_PASS_ENTRIES: u64 = ROLL_US / 1_000_000 * PASS_UNITS_A_SECOND * UNIT_ENTRIES;
+const _: () = assert!(ROLL_PASS_ENTRIES == 3_358_720);
 /// When `record.standby` is `None`, `roll_starts` requires the tenure to have been open for at least `roll.least_us`
 /// microseconds. `ROLL_LEAST_US` is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
 pub(super) const ROLL_LEAST_US: u64 = 50_000_000;
@@ -447,11 +459,7 @@ fn recovery(
         input_bytes: guard.saturating_add(funded),
         output_bytes,
         adopt: jobs,
-        io: HostShare {
-            bytes: 64 << 20,
-            interval: 1_000_000,
-            owners: 1,
-        },
+        io: SHARE,
     })
 }
 

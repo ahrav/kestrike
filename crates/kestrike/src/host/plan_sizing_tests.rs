@@ -354,21 +354,74 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A pass writes one unit of {unit_entries} entries each {unit_us} microseconds."
     ));
+    let shares = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(|kind| {
+        let mapped = crate::host::recover_reach_tests::mapped(kind);
+        let config = configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap();
+        let plan = Plan::of(&config, CpuSet::empty(), Some(&mapped)).expect("each kind plans");
+        let io = plan.storage.volume().recovery.io;
+        io.bytes / u64::from(io.owners) * 1_000_000 / io.interval
+    });
+    assert_eq!(shares, [shares[0]; 3], "one share on each kind");
+    let paced = 1_000_000_000 / super::super::CAPTURE_UNIT_NS;
+    let shared = shares[0] / (2 * unit);
+    let rate = paced.min(shared) * unit_entries;
     page.states(&format!(
-        "Above {} entries its paced writes alone pass the roll cap of {} seconds: above this a requested \
-         exit does not end inside its cap",
-        grouped(super::super::ROLL_PASS_ENTRIES),
-        super::super::ROLL_US / 1_000_000
+        "It writes each unit and reads it back, {} bytes that the recovery share of {} bytes a second is \
+         charged on each device kind.",
+        grouped(2 * unit),
+        grouped(shares[0])
     ));
-    let ceiling_ns = super::super::CAPTURE_CEILING_NS;
     page.states(&format!(
-        "Above {} entries the paced writes alone pass the capture ceiling of {} seconds",
-        grouped(ceiling_ns / super::super::CAPTURE_UNIT_NS * unit_entries),
-        ceiling_ns / 1_000_000_000
+        "a pass takes the lesser of the two rates, {} units a second by the share against {} by the pace, \
+         which is {} entries a second",
+        grouped(shared),
+        grouped(paced),
+        grouped(rate)
+    ));
+    let roll_s = super::super::ROLL_US / 1_000_000;
+    assert_eq!(rate * roll_s, super::super::ROLL_PASS_ENTRIES);
+    page.states(&format!(
+        "Above {} entries a pass at that rate passes the roll cap of {roll_s} seconds: above this a requested \
+         exit does not end inside its cap",
+        grouped(rate * roll_s)
+    ));
+    let ceiling_s = super::super::CAPTURE_CEILING_NS / 1_000_000_000;
+    page.states(&format!(
+        "Above {} entries it passes the capture ceiling of {ceiling_s} seconds",
+        grouped(rate * ceiling_s)
+    ));
+    page.states(&format!(
+        "By the pace alone the two counts are {} and {}, which hold under a share that admits {} units a \
+         second or more.",
+        grouped(paced * unit_entries * roll_s),
+        grouped(paced * unit_entries * ceiling_s),
+        grouped(paced)
+    ));
+    let room = suffix_payload_cap() / 96;
+    let wide = Sizing::of(64 * GIB, 8_000_000, 1024, 2 * GIB).expect("8,000,000 keys plan");
+    let pass_ms = u64::from(wide.layout.entries) * 1_000 / rate;
+    assert_eq!((room / 2, pass_ms), (21_288, 23_818));
+    page.states(&format!(
+        "it spans half the room, {} publications, from that count over the pass's time: {} fills a second at \
+         8,000,000 keys, whose pass takes 23.8 s",
+        grouped(room / 2),
+        room / 2 * 1_000 / pass_ms
     ));
     page.states(&format!(
         "a volume of more keys than {} bytes admit has no plan under an earlier build",
         grouped(ENGINE_BYTES)
+    ));
+    let least = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES).unwrap_err();
+    assert!(least.refusal.contains("requested: 268438816 }"), "{least}");
+    page.states(
+        "two builds of 27 and 28 December 2026 moved the charge that the plan's cases hold for one sizing from \
+         268,438,792 to 268,438,800 and to 268,438,816 bytes, by 8 and by 16 bytes",
+    );
+    let room_bytes = 1_u64 << 20;
+    page.states(&format!(
+        "Leave {} bytes above the printed count: that holds {} moves of 16 bytes",
+        grouped(room_bytes),
+        grouped(room_bytes / 16)
     ));
 
     let drive = 5_625_000_000_000 / unit * unit;
@@ -1041,11 +1094,32 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!((few, soon, many, late), (51, 175, 700, 2_712));
     page.states(&format!(
         "so a checkpoint of 131,072 objects is {} bytes in {few} commands, which the share admits in 0.18 \
-         s, and one of {} objects, the most a plan admits, is {} bytes in {many} commands, which it admits \
-         in 2.7 s.",
+         s, and one of {} objects, the most that the absent `engine_bytes` admits, is {} bytes in {many} \
+         commands, which it admits in 2.7 s.",
         grouped(small),
         grouped(most),
         grouped(large)
+    ));
+    let million_ms =
+        1_000_000 * unit / crate::failover::records::UNIT_ENTRIES * 1_000 / share.bytes;
+    let ((eight, _, eight_ms), (twenty, _, twenty_ms)) = (read(8_000_000), read(20_000_000));
+    assert_eq!((million_ms, eight_ms, twenty_ms), (1_488, 11_889, 29_753));
+    page.states(&format!(
+        "a slot is {} bytes for each {} objects that rest and one unit more, so at {} bytes a second the read \
+         takes 1.49 s for each 1,000,000 objects. A slot of 8,000,000 objects is {} bytes, which the share \
+         admits in 11.9 s, and one of 20,000,000 objects is {} bytes, in 29.8 s.",
+        grouped(unit),
+        crate::failover::records::UNIT_ENTRIES,
+        grouped(share.bytes),
+        grouped(eight),
+        grouped(twenty)
+    ));
+    let both = |objects: u64| read(objects).0 - burst + delta * unit;
+    let inside = largest(|objects| both(objects) <= 60 * share.bytes, most, 1 << 32);
+    page.states(&format!(
+        "With the delta blocks behind it, from {} objects on the two reads pass the 60 seconds that the agent \
+         gives a restart.",
+        grouped(inside + 1)
     ));
     assert_eq!(long * 1_000_000 / share.bytes, 3_906);
     page.states(&format!(

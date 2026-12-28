@@ -1190,7 +1190,8 @@ fn the_share_is_the_one_the_host_s_plan_states() {
     let plan = sources
         .iter()
         .find(|(path, _)| path.ends_with("kestrike/src/host/plan.rs"));
-    let stated = plan.unwrap().1.split("io: HostShare {").nth(1).unwrap();
+    let opens = "const SHARE: HostShare = HostShare {";
+    let stated = plan.unwrap().1.split(opens).nth(1).unwrap();
     let stated: String = stated
         .split('}')
         .next()
