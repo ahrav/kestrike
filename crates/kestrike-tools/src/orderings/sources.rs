@@ -44,7 +44,7 @@
 //! searched; a `.rs` file that cannot be read, that holds a
 //! lone `\r` or that the token reader refuses; a macro whose tokens hold `mod` or a path
 //! attribute, except the one definition of [`WRAPPER`] and its calls as told below, and the word
-//! `macro`; the name [`WRAPPER`] outside that definition and those calls;
+//! `macro`; the name [`WRAPPER`] elsewhere than at the head of that definition and of those calls;
 //! a `mod` keyword outside macro tokens that does not start a
 //! module declaration; a module declaration whose name holds a character outside ASCII; an
 //! attribute whose tokens hold `path` directly before `=`, at any depth of the file's tokens, in
@@ -72,7 +72,7 @@
 //! definition, in the crate's `mod.rs` and in the form [`wrapper_definitions`] holds, a call that
 //! [`wrapper_call`] reads as an item is the declaration it holds and has the standing of that
 //! declaration written plain there: each form of its attribute is test-only. In every other tree the definition and the calls are macros whose tokens hold
-//! `mod`.
+//! `mod`, save that beside a second definition of other tokens in another file the module read still takes a call.
 //!
 //! Repository paths are texts relative to the checkout's top. A path joins with `/`, drops empty and
 //! `.` components and keeps `..`, and a root of exactly two slashes stays. The confinement check
@@ -639,7 +639,7 @@ struct Declarations {
     /// The line and the byte range of the bracket group of each definition of [`WRAPPER`] that
     /// `macros` leaves out.
     definitions: Vec<(usize, Range<usize>)>,
-    /// The lines of each other place that names [`WRAPPER`], in a reading of the whole source.
+    /// The lines of each name [`WRAPPER`] that heads none of those, in a reading of the whole source.
     strays: Vec<usize>,
 }
 
@@ -1187,8 +1187,8 @@ struct Modules {
     recorded: BTreeMap<String, String>,
     bare: BTreeSet<String>,
     kin: BTreeMap<String, Vec<Spelling>>,
-    /// The count of the definitions of [`WRAPPER`] that the reading holds, and `None` where the file
-    /// names the macro outside those and the calls that the reading takes.
+    /// The count of the definitions of [`WRAPPER`] that the reading holds, and `None` where a reading of
+    /// the whole source meets a name of [`Declarations::strays`]. [`Reading::Live`] looks for none.
     defined: Option<usize>,
 }
 
@@ -1482,9 +1482,9 @@ fn wrapped(
 /// returns `Ok(None)`, or where a module name the walk examines contains `/`.
 ///
 /// A call of [`WRAPPER`] counts as the declaration it holds and as no opaque invocation where `mod.rs`
-/// holds the macro's one definition, in each file of the walk ahead of the first, `mod.rs` included, that names
-/// the macro in another way. The name in a file off the walk, or in the one it ends in, is [`Scope::stop`]'s to
-/// report. A name that one scope declares both plain and in such a call yields `None`.
+/// holds the macro's one definition, in each file of the walk ahead of the first, `mod.rs` included, that holds
+/// a name of [`Declarations::strays`]. Such a name off the walk, or in a file entered with no module of the path
+/// left, is [`Scope::stop`]'s to report. A name that one scope declares both plain and in such a call yields `None`.
 ///
 /// # Errors
 ///
@@ -2462,7 +2462,7 @@ const UNREAD: &str = "a source that cannot be read";
 const RETURN: &str = "a source that holds a carriage return with no line feed behind it";
 const REFUSED: &str = "a source that the token reader refuses";
 const MADE: &str = "a macro whose tokens hold `mod` or a path attribute";
-const NAMED: &str = "the name `test_module` outside the macro's one definition and its calls";
+const NAMED: &str = "the name `test_module` elsewhere than at the head of the macro's one definition and of its calls";
 const INCLUDES: &str = "an `include!` whose file may hold a module";
 const MACRO_ITEM: &str = "a `macro` item";
 const BINARY: &str = "a binary root that declares a module file";

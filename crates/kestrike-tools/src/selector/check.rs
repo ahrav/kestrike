@@ -1532,7 +1532,7 @@ const RENAMED: &str = " under another name through #[path]";
 const BELOW_PATH: &str = " below a #[path] attribute, a mount this check does not read";
 const NO_FILE: &str = " by a mod line whose file does not exist";
 const MACRO_MOUNT: &str = ", whose expansion can declare a module this check does not read";
-const WRAPPED: &str = " inside a call that hands it to the unit_test! in scope there, whose target alone compiles it, and the keeper hands its tests to another";
+const WRAPPED: &str = " inside a call that hands it to the unit_test! in scope there, so a unit target that keeps tests of the keeper drops the module";
 
 fn misplaced(path: &str, words: &str) -> Text {
     text!("the unit_test! of ", path, words)
@@ -1936,7 +1936,7 @@ fn holds_mod(all: &[Entry], text: &str, group: usize) -> bool {
 pub(crate) const WRAPPER: &str = "test_module";
 
 /// The rules of [`WRAPPER`]'s one definition, as [`spelled`] joins their tokens: a call declares the one
-/// module it names, in the targets that keep the tests of the `unit_test!` in scope at the call.
+/// module it names, in the worker's target and each that keeps the tests of the `unit_test!` in scope there.
 const WRAPPER_RULES: &str = "($visibility:vismod$name:ident;)=>{unit_test!{#[cfg(any())]fndropped(){}$visibilitymod$name;}};";
 
 /// `WRAPPER_LINES` is the subset of [`ORDINARY_LINES`] that a call of [`WRAPPER`] may carry: each form
@@ -4182,7 +4182,7 @@ struct NetLibrary {
 /// with one problem per refusal reason, or a single problem from `root_marker` if it rejects
 /// `net/mod.rs`. A module that `net/mod.rs` declares above its `unit_test!`, with no attribute or one
 /// of `ORDINARY_LINES` and no inner `cfg`, has a prefix. For such a declaration, a module of the same
-/// name below `unit_test!` produces a problem instead of a prefix. `own_unit_tests` reads a
+/// name below `unit_test!` produces a problem instead of a prefix. `own_unit_tests` reads the keepers of a
 /// candidate `.rs` file under `net` only where [`chain`] returns `Declared` for it. Such a file
 /// whose one `unit_test!` [`unit_tests`] and [`keeper_refusals`] accept, and for which [`chain`]
 /// returns `Declared(None)`, has the prefix of the module that holds the definition.

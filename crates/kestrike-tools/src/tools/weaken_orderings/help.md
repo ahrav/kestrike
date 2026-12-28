@@ -412,10 +412,12 @@ where its own tokens hold no
 `::core::compile_error`, the one path of the lookup's list. An admitted
 call of `test_module!`, in the form the scope rule below states, is
 cleared too and is the declaration it holds, where `mod.rs` holds the
-macro's one definition. A file of the walk that names the macro in
-another way is read again with each such call opaque; the lookup takes
-back no clearance in a file ahead of that one, reads the file it ends
-in for no name, and holds a call in `lib.rs` for opaque. A module that
+macro's one definition. From the first file of the walk on, `mod.rs`
+included, that holds the name elsewhere than at the head of that
+definition and of such calls, each such call is opaque. The lookup takes
+back no clearance in an earlier file, looks for no name in a file that it
+enters with no module of the path left, and holds a call in `lib.rs` for
+opaque. A module that
 one scope declares both plain and in such a call has no model source.
 Every other
 item invocation is opaque, `thread_local!`, `include!` and a macro of
@@ -563,8 +565,8 @@ a `.rs` file that cannot be read, that holds a carriage return with no
 line feed behind it or that the token reader refuses; a macro, its
 definition or an invocation, whose tokens hold `mod` or a path
 attribute, apart from the one definition of `test_module!` and its
-admitted calls; the name `test_module` outside those, or as the name of
-the module that such a call declares; the keyword
+admitted calls; the name `test_module` elsewhere than at the head of
+those, as in the module's name or the visibility that a call holds; the keyword
 `macro`; a `mod` keyword outside a macro's
 tokens that starts no module declaration, as among an attribute's
 arguments; a module declaration whose name holds a character outside
@@ -599,8 +601,8 @@ its place. The rule holds the definition and the call's `cfg` by the
 joined text of their tokens, which passes over a doc comment on the
 definition, and the call by its bytes, which holds the layout and
 parses no visibility. Beside a second definition with other tokens the
-survey stops on the name, and the module read still takes each such
-call for its declaration, with no refusal at the call. Inside inline `mod` blocks a bare declaration and a path
+survey stops on the name, and the module read takes each call for its
+declaration, or refuses it where `mod.rs` holds that definition. Inside inline `mod` blocks a bare declaration and a path
 attribute both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the

@@ -891,18 +891,25 @@ A plain declaration stays lawful. Wrap one only where all of this holds:
 - The module compiles under `cfg(test)` alone, and no target that drops it
   uses an item of it or of a module below it, a method it adds to a type
   among them.
-- Neither it nor a module below it defines a `unit_test!` or names a root macro.
+- Neither it nor a module below it defines a `unit_test!`, imports one or names
+  a root macro, which each name that ends in `_unit_test` counts for.
 - The declaration has no doc comment and one attribute, `#[cfg(test)]` or
   `#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]`, which
   the call keeps. One without an attribute, in a test-only file, gains
   `#[cfg(test)]` on its call.
-- No list of `frozen_paths` holds the declaring file or a file at or below the
-  module, and no JSON record under `scripts/`, `verification/` or `chaos/`
-  holds, as a whole string, the path by which the test listings name the
-  module or a module or test below it.
+- No list of `frozen_paths`, in the `project.yaml` of `chaos/`,
+  `verification/invariants/` and `verification/checkpoint-recovery/`, covers
+  the declaring file or a file at or below the module.
+- No JSON record under `scripts/`, `verification/` or `chaos/` holds, as a whole
+  string, the path by which the test listings name the module or a module or
+  test below it. Neither check below judges this; search as with
+  `git grep -E '"(kestrike::)?storage::x_tests(::|")' -- scripts verification chaos`.
 - Its file stands outside `net/world_tests/`, and the declaring file is none
   of `host/gate.rs`, `failover/reconcile.rs` and `failover/assignment.rs`,
   where the closed-gates rule refuses the call.
+- Until the other work open there has landed, the declaring file stands outside
+  `bind/supervise/`, `failover/rollout_tests/`, each `hardware_tests/` and
+  `net/takeover_history_tests/fleet.rs` with `fleet/`.
 
 A call holds the visibility and the one `mod` item on one line, as above. No
 formatter reads the tokens between its braces: `weaken-orderings check` stops
@@ -7794,6 +7801,7 @@ pull request that cites a mutation report, follow
 - Every ignored test of a target that `scripts/test-inventory.json` declares
   has one row in `scripts/test-registry.json` with a class
   and a cause that repeats the source attribute's text;
+  a row for a test below a [wrapped](#test-wraps) module takes the wrap out;
   `bash scripts/tool.sh select-tests check` checks the match and the registry's
   `baseline` revision. The driver and the check of `campaign-perf/bench/`
   are packages outside the workspace and the inventory, and the selector
@@ -7971,6 +7979,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   repeats. Each ID is the path cargo prints: its modules follow the `mod`
   declarations from the crate root (or the integration test's root) to
   that file, and its last name is a `#[test]` fn there outside comments.
+  A [wrapped](#test-wraps) declaration on that way comes out in the same change:
+  for a test below one, `admit` says `declares no #[test] fn`.
   Some test build meets every `cfg` on one way to the test together: the
   inner attributes that open each module from the root on, the attributes
   of each `mod` item passed and the test's own, weighed over a free choice
@@ -8614,8 +8624,8 @@ every target: a new target compiles that support again, about 6,140 MiB on
 the split of the test support, so that a target compiles the support of the
 tests it keeps. The [wrapped](#test-wraps) declarations of `net`,
 `storage` and `failover` are its first step. What waits: the test modules
-that a record names, that carry a `#[path]` or that stand at or below
-`net/world_tests/`, those that `cell_unit` and the library keep, and the
+that a record names, that carry a `#[path]` or that a place named under
+[Test wraps](#test-wraps) keeps plain, those that `cell_unit` and the library keep, and the
 worker's own share. Where unit tests do move, each lane
 that runs tests of the moved module
 in the library's target (Miri and its sweep, Loom, ThreadSanitizer, litmus,

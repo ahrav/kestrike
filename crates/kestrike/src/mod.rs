@@ -30,9 +30,9 @@
 // fixtures. A keeping root puts its test attribute on the first item,
 // `dropped`, and `#[cfg(any())]` removes both. The call takes the
 // visibility and the `mod` item alone; the module's `cfg` stands on the
-// call. `docs/agents/ci.md` says which declarations may stand in one, and
-// `select-tests check` and `weaken-orderings check` hold this definition to
-// its tokens.
+// call. "Test wraps" of `docs/agents/ci.md` says which declarations may
+// stand in one, and `select-tests check` and `weaken-orderings check` hold
+// this definition to its tokens.
 #[cfg(test)]
 macro_rules! test_module {
     ($visibility:vis mod $name:ident;) => {
