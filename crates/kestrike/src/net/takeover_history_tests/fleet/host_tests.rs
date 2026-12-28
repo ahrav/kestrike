@@ -10385,6 +10385,7 @@ fn a_role_read_that_returns_the_fresh_role_logs_no_planted_activation() {
         ..record
     };
     commit_shard(&fleet, &unattempted);
+    unobserve(&fleet, member);
 
     let grounds = [Grounds::shared(fleet.share_on(member))];
     let pools = [Pools::new(&grounds[0])];
@@ -11832,6 +11833,14 @@ pub(super) fn commit(fleet: &Fleet<'_>, key: Key, value: Vec<u8>) {
 /// Commits `record` as the next version of its shard's stored record.
 pub(super) fn commit_shard(fleet: &Fleet<'_>, record: &ShardRecord) {
     commit(fleet, Key::Shard(record.shard), record.encode());
+}
+
+/// `unobserve` preserves `member`'s watermark marks and sets each presence to unobserved.
+pub(super) fn unobserve(fleet: &Fleet<'_>, member: usize) {
+    use crate::storage::store::WatermarkLog;
+    let mut log = fleet.hosts[member].log.clone();
+    let bare = log.held().unobserved();
+    log.record(&bare).expect("a record of the host's log");
 }
 
 /// Three view periods of the wait of s0's standby. The first reads s0's record. The store then commits a bump of
