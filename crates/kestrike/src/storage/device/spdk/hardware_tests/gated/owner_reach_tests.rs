@@ -607,7 +607,7 @@ fn the_cache_s_admission_refuses_another_volume_s_assignment_and_a_missing_one_a
 
 const SHAPES: [(DeviceKind, [u32; 7]); 2] = [
     (DeviceKind::Nvme, [72, 72, 1, 131_072, 96, 1, 0]),
-    (DeviceKind::Hdd, [8, 8, 0, 262_144, 16, 1, 262_144]),
+    (DeviceKind::Hdd, [8, 8, 0, 262_144, 48, 1, 262_144]),
 ];
 
 fn members(shape: &Shape) -> [u32; 7] {
