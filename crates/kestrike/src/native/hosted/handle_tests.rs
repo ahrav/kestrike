@@ -9,8 +9,10 @@ use super::handle::{
     Ticket,
 };
 use super::lock::Report;
+use super::runtime::StartError;
 use crate::failover::identity::Exhid;
 use crate::native::PortCounts;
+use crate::native::bringup;
 use crate::net::driver::table::{Started, Table, Work};
 use crate::net::driver::{self, Limits, Object, Outcome, Request, Submit, Terminal};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
@@ -1205,4 +1207,19 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     let completion = ended(&scene, ticket);
     assert_eq!(completion.outcome(), Outcome::Published);
     assert_eq!(completion.admitted_us(), Some(turn_us));
+}
+
+/// A shell contained twice tells one notice, which names the stages noted ahead of the first containment. The second containment ends no request and tells nothing, so the first notice stands whole until a start or a stop reads it.
+///
+/// The case rejects a second containment that tells a notice of its own in the first one's place: the first took the list, so such a notice names no stage.
+#[test]
+fn a_second_containment_leaves_the_first_notice_standing_with_its_stages() {
+    let shell = shell(1);
+    let completed = [bringup::Stage::Arena, bringup::Stage::Environment];
+    completed.iter().for_each(|stage| shell.acquired(*stage));
+    shell.contain();
+    shell.contain();
+    let held = completed.to_vec();
+    let told = Some(Err(StartError::Contained { held }));
+    assert_eq!(shell.tell.told(), told);
 }

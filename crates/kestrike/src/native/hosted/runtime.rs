@@ -909,6 +909,23 @@ where
     shell.tell.told()
 }
 
+/// `given` behind a shell's wake, as a start hands its bring-up the supervisor it was given, for a case that asks a supervisor with no runtime: a shell over `table` for one endpoint, with `completed` noted as the stages a start completed. Returns a handle of that shell, the supervisor that contains the shell ahead of `given`, and the read of the shell's word, which waits for a word as a starter does.
+#[cfg(test)]
+pub(crate) fn woken(
+    table: driver::table::Table,
+    completed: &[bringup::Stage],
+    given: Arc<dyn Supervisor>,
+) -> (
+    Handle,
+    Arc<dyn Supervisor>,
+    impl FnOnce() -> Option<Told> + use<>,
+) {
+    let shell = Shell::new(table, 1);
+    completed.iter().for_each(|stage| shell.acquired(*stage));
+    let supervisor = contained::over(&shell, given);
+    (shell.handle(), supervisor, move || shell.tell.told())
+}
+
 /// The polling thread: builds the rig, runs the bring-up with the runtime's body under the start's `reservation`, tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device. It stays with the process as well where the bring-up, a stage, a hook or the body unwinds: the bring-up then runs no release stage and leaves the port, the pools and the arena held, and this thread's caller outlives the unwind. The hook ahead of the arena's release is the exception among them: an unwind out of it stands behind every release stage but the arena's, so the arena stays mapped, and the lock stays with the process as well.
 fn polling<S, P>(
     charged: &Charged,

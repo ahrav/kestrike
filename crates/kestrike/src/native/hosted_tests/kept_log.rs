@@ -11,10 +11,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
+#[cfg(debug_assertions)]
+use super::super::bringup::Stage;
 use super::super::bringup::{KeptLog, ReleaseStage};
 use super::super::bringup_tests::{Hooks, Plant, Process, hosted_guarded, run_in_scratch};
 use super::super::dataplane_tests::{BOOT, mappings};
+#[cfg(debug_assertions)]
+use super::super::hosted::runtime::woken;
 use super::super::hosted::{Locked, Logged, Streams, native_bench};
+#[cfg(debug_assertions)]
+use super::super::hosted::{StartError, Taken as Woke};
 use super::super::watchdog::Supervisor;
 #[cfg(debug_assertions)]
 use super::pipe;
@@ -26,6 +32,10 @@ use super::{
 use crate::bind::{BOOT_MARK_NAME, OwnerLock};
 #[cfg(debug_assertions)]
 use crate::instrument::refuse_every;
+#[cfg(debug_assertions)]
+use crate::net::driver::table::Table;
+#[cfg(debug_assertions)]
+use crate::net::driver::{Limits, Outcome};
 use crate::storage::device::connect::HELD;
 
 /// The libtest IDs of the cases, under which a child process runs each body.
@@ -516,22 +526,58 @@ impl Drop for Piped {
     }
 }
 
+/// The scene of the second arm of the allocation's case: `given` behind the runtime's wake, over a shell with two stages noted and a waiter parked on a queued get, which no polling side takes. Returns the supervisor that wakes ahead of `given`, and what the case reads behind the park: the waiter's request ended `Contained`, and the notice names the two stages. The waiter keeps what its wait returned and stays parked for the life of the process, so the refusal meets nothing of its own.
+///
+/// The wait for the waiter's park ends once the lock counts it parked, and the wait for its outcome once it stored it; each fails at the cases' deadline. A wake that tells no notice leaves the notice's read waiting, which the child's deadline ends.
+#[cfg(debug_assertions)]
+fn behind_the_wake(given: Arc<dyn Supervisor>) -> (Arc<dyn Supervisor>, impl FnOnce()) {
+    let completed = [Stage::Arena, Stage::Environment];
+    let limits = Limits {
+        metadata_cap: 4,
+        body_cap: 12,
+    };
+    let (handle, supervisor, notice) = woken(Table::new(1, limits), &completed, given);
+    let submitted = handle.get([7; 32], 0, handle.now_us() + 60_000_000);
+    let ticket = submitted.expect("the table takes the get").ticket;
+    // What the waiter read: 0 until its wait returns, then 1 for `Contained` and 2 for any other answer.
+    let ended = Arc::new(AtomicU8::new(0));
+    let waiter = {
+        let (handle, ended) = (handle.clone(), Arc::clone(&ended));
+        std::thread::spawn(move || {
+            let taken = handle.wait(ticket);
+            let contained =
+                matches!(&taken, Woke::Done(done) if done.outcome() == Outcome::Contained);
+            ended.store(if contained { 1 } else { 2 }, Ordering::SeqCst);
+            loop {
+                std::thread::park();
+            }
+        })
+    };
+    let parks = || handle.parked_on(ticket.entry) > 0;
+    assert!(reaches(parks), "the premise: the waiter parks in its wait");
+    let woke = move || {
+        let read = || ended.load(Ordering::SeqCst) != 0;
+        assert!(reaches(read), "the wake reaches the parked waiter");
+        let read = ended.load(Ordering::SeqCst);
+        assert_eq!(read, 1, "the waiter's request ends `Contained`");
+        let held = completed.to_vec();
+        let told = Some(Err(StartError::Contained { held }));
+        assert_eq!(notice(), told, "the notice names the completed stages");
+        // The waiter is parked for the life of this process.
+        std::mem::forget(waiter);
+    };
+    (supervisor, woke)
+}
+
 /// A client asked to contain allocates nothing from the request to its park, on the asking thread or on the helper of its log. In a child process of the case's own, the test allocator refuses every allocation of every thread from the entry of `contain` to the park's hook: the process reaches the park alive, the helper has let its stream go by then, and the stream holds the kept log's lines. A refused allocation ends a Rust process, and here it would end a client whose stop is unproven at the point where its park was to keep the memory its device may still reach.
 ///
 /// The case rejects a supervisor that starts the helper of its log where it is asked, one whose request or wait allocates, and a helper that copies a line of the log: each meets the refusal, which aborts the child.
+///
+/// The second arm asks through the runtime's wake, as a port and a watchdog ask a hosted start's supervisor: over a shell with two stages noted and a waiter parked on a queued get, the wake contains the table, wakes the waiter and tells its notice ahead of the program's supervisor, under the same refusal. The waiter reads `Contained` and the notice names the two stages. That arm rejects a wake that copies the list of the completed stages for its notice, or allocates anywhere between the request and the park.
 #[cfg(debug_assertions)]
 #[test]
 fn a_client_asked_to_contain_allocates_nothing_from_the_request_to_its_park() {
     crate::exact_child::run(UNALLOCATED, DEADLINE, || {
-        let (mut reader, pipe) = pipe();
-        let gone = Arc::new(AtomicBool::new(false));
-        let kept = KeptLog::default();
-        kept.keep(PROBE.to_owned());
-        let err = Piped {
-            pipe,
-            gone: Arc::clone(&gone),
-        };
-        let supervisor = Logged::over(kept, Box::new(err));
         // The harness's own thread allocates where it begins its wait for this case and not behind it: its state reads `S` once it waits.
         let waits = || {
             let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
@@ -539,32 +585,53 @@ fn a_client_asked_to_contain_allocates_nothing_from_the_request_to_its_park() {
             state.is_some_and(|state| state.starts_with('S'))
         };
         assert!(reaches(waits), "the premise: the harness's thread waits");
-        // What the park found: 0 until it is reached, then 1 where the helper had let its stream go and 2 where it had not.
-        let parked = Arc::new(AtomicU8::new(0));
-        let (case, at_park) = (std::thread::current(), Arc::clone(&parked));
-        let asked = std::thread::spawn(move || {
-            HELD.set(Some(Box::new(move |_: &str| {
-                let written = gone.load(Ordering::SeqCst);
-                // The park is reached: the refusal ends here, ahead of this hook's own drop and of the case's reads.
-                refuse_every(false);
-                at_park.store(if written { 1 } else { 2 }, Ordering::SeqCst);
-                case.unpark();
-            })));
-            refuse_every(true);
-            supervisor.contain();
-        });
-        let began = Instant::now();
-        while parked.load(Ordering::SeqCst) == 0 {
-            assert!(began.elapsed() < DEADLINE, "the supervisor parks");
-            std::thread::park_timeout(Duration::from_millis(10));
+        for through_the_wake in [false, true] {
+            let (mut reader, pipe) = pipe();
+            let gone = Arc::new(AtomicBool::new(false));
+            let kept = KeptLog::default();
+            kept.keep(PROBE.to_owned());
+            let err = Piped {
+                pipe,
+                gone: Arc::clone(&gone),
+            };
+            let logged: Arc<dyn Supervisor> = Arc::new(Logged::over(kept, Box::new(err)));
+            let (supervisor, woke) = match through_the_wake {
+                true => {
+                    let (supervisor, woke) = behind_the_wake(logged);
+                    (supervisor, Some(woke))
+                }
+                false => (logged, None),
+            };
+            // What the park found: 0 until it is reached, then 1 where the helper had let its stream go and 2 where it had not.
+            let parked = Arc::new(AtomicU8::new(0));
+            let (case, at_park) = (std::thread::current(), Arc::clone(&parked));
+            let asked = std::thread::spawn(move || {
+                HELD.set(Some(Box::new(move |_: &str| {
+                    let written = gone.load(Ordering::SeqCst);
+                    // The park is reached: the refusal ends here, ahead of this hook's own drop and of the case's reads.
+                    refuse_every(false);
+                    at_park.store(if written { 1 } else { 2 }, Ordering::SeqCst);
+                    case.unpark();
+                })));
+                refuse_every(true);
+                supervisor.contain();
+            });
+            let began = Instant::now();
+            while parked.load(Ordering::SeqCst) == 0 {
+                assert!(began.elapsed() < DEADLINE, "the supervisor parks");
+                std::thread::park_timeout(Duration::from_millis(10));
+            }
+            let parked = parked.load(Ordering::SeqCst);
+            assert_eq!(parked, 1, "the premise: the helper's write ended");
+            let mut written = vec![0; PROBE.len()];
+            reader.read_exact(&mut written).expect("the log's bytes");
+            assert_eq!(written, PROBE.as_bytes(), "the log, under the refusal");
+            if let Some(woke) = woke {
+                woke();
+            }
+            // The asking thread is parked for the life of this process.
+            std::mem::forget(asked);
         }
-        let parked = parked.load(Ordering::SeqCst);
-        assert_eq!(parked, 1, "the premise: the helper's write ended");
-        let mut written = vec![0; PROBE.len()];
-        reader.read_exact(&mut written).expect("the log's bytes");
-        assert_eq!(written, PROBE.as_bytes(), "the log, under the refusal");
-        // The asking thread is parked for the life of this process.
-        std::mem::forget(asked);
     });
 }
 

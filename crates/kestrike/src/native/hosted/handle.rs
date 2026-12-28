@@ -37,8 +37,8 @@ pub(crate) struct Shell {
     noted: AtomicBool,
     /// The one word the polling thread tells its starter, and behind it the notice of a containment, which whichever thread contains tells: a start and a stop each wait here on the polling thread, and each returns on the notice with no join.
     pub(crate) tell: Arc<Tell<Told>>,
-    /// The bring-up's stages the start has completed, in the start's order: what a containment's notice names as held. The polling thread writes one behind each stage, and the thread that contains copies the list.
-    acquired: Mutex<Vec<bringup::Stage>>,
+    /// The bring-up's stages the start has completed, in the start's order: what a containment's notice names as held. The polling thread writes one behind each stage, and the first containment takes the list for its notice, which leaves `None`: the thread that contains copies nothing.
+    acquired: Mutex<Option<Vec<bringup::Stage>>>,
 }
 
 /// The client port's six counts as one read gave them, with the instant that dates that read: what the snapshot's seven members of the port hold. All seven are absent until a first read, and from the turn whose look at the port first finds a recovery of it begun or its link other than up.
@@ -113,23 +113,29 @@ impl Shell {
             turns: Mutex::new(turns),
             noted: AtomicBool::new(false),
             tell: Arc::new(Tell::new()),
-            acquired: Mutex::new(Vec::new()),
+            acquired: Mutex::new(Some(Vec::new())),
         })
     }
 
-    /// Notes a bring-up stage the start completed, behind the stages noted before it.
+    /// Notes a bring-up stage the start completed, behind the stages noted before it. Behind a containment's notice, which took the list, it notes nothing.
     pub(crate) fn acquired(&self, stage: bringup::Stage) {
         let mut acquired = self.acquired.lock().unwrap_or_else(PoisonError::into_inner);
-        acquired.push(stage);
+        if let Some(acquired) = acquired.as_mut() {
+            acquired.push(stage);
+        }
     }
 
-    /// Publishes a containment, from whichever thread contains. WAKE FIRST, THEN HOLD: the table is contained under its lock, which ends every request that has no terminal `Contained`, refuses every later lend, get, invalidate and put `Contained` and wakes every waiter and the polling thread; the notice is then told, naming the stages the start had completed, which wakes a start or a stop that waits on the polling thread. The call returns behind both, so its caller may hold its thread for good behind it. A second call ends no request and tells the notice again.
+    /// Publishes a containment, from whichever thread contains. WAKE FIRST, THEN HOLD: the table is contained under its lock, which ends every request that has no terminal `Contained`, refuses every later lend, get, invalidate and put `Contained` and wakes every waiter and the polling thread; the notice is then told, naming the stages the start had completed, which wakes a start or a stop that waits on the polling thread. The call returns behind both, so its caller may hold its thread for good behind it.
+    ///
+    /// NOTHING IS ALLOCATED HERE, AND THE NOTICE IS TOLD ONCE: a thread that is asked to contain stands between the request and its park, where a refused allocation would end the process the park is there to keep. So the notice takes the list of the completed stages out of the shell in place of a copy, and the table's containment, its marks and its signals allocate nothing. Every containment is told behind the start's last acquisition, in a stage that refuses, in the release, while the runtime serves or behind its stop's join, so the list the first one takes is whole. A later call finds the list taken: it contains the table again, which ends no request, and tells no second notice. The first notice stands until a start or a stop reads it, and a second one would have held the same list.
     pub(crate) fn contain(&self) {
         self.lock.contain();
-        let acquired = self.acquired.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = acquired.clone();
+        let mut acquired = self.acquired.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = acquired.take();
         drop(acquired);
-        self.tell.send(Err(StartError::Contained { held }));
+        if let Some(held) = held {
+            self.tell.send(Err(StartError::Contained { held }));
+        }
     }
 
     /// Records a polling turn's report: the driver's counters as the turn left them, `rows`, the driver's row of each endpoint in endpoint order where the turn could have changed one and `None` where the driver's word said that none changed, one turn more in the count of the finished turns, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it once a turn, ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
