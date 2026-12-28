@@ -176,7 +176,7 @@ pub(super) struct Script {
     pub(super) finished: VecDeque<usize>,
     /// How many of the commands it reaps, oldest first, each of the next completion polls that reaps a queued command retries in place of running its callback; an empty queue retries none.
     pub(super) retries: VecDeque<usize>,
-    /// Commands a poll wrote again for a retry that no `Call::Poll` has rung since, oldest first.
+    /// Commands a poll wrote again for a retry that no `Call::Poll` has rung since, oldest first. The end of a command's queue pair and a successful detach end it as they end a queued one.
     pub(super) unrung: Vec<usize>,
     /// For each `Call::Poll`, in order, the retried commands its ring released.
     pub(super) rings: Vec<usize>,
@@ -1171,7 +1171,8 @@ unsafe impl Native for Scripted {
         answered((cc, csts), Answer::Registers(cc, csts))
     }
 
-    /// Completes every queued command with an abort status, however many there are.
+    /// Completes every command of the queue pair with an abort status, however many there are: the queued ones,
+    /// then the ones a poll wrote again for a retry that no ring has released.
     unsafe fn free_io_qpair(qpair: *mut sys::spdk_nvme_qpair) -> i32 {
         record(Call::Free, qpair.addr());
         let freed = qpair.addr();
@@ -1180,7 +1181,10 @@ unsafe impl Native for Scripted {
             let (aborted, kept): (VecDeque<usize>, VecDeque<usize>) = (script.queued.drain(..))
                 .partition(|&submission| script.submits[submission].qpair == freed);
             script.queued = kept;
-            Vec::from(aborted)
+            let (written, kept): (Vec<usize>, Vec<usize>) = (script.unrung.drain(..))
+                .partition(|&submission| script.submits[submission].qpair == freed);
+            script.unrung = kept;
+            aborted.into_iter().chain(written).collect()
         });
         for submission in aborted {
             run_io(submission, Some(ABORTED_BY_REQUEST));
@@ -1188,7 +1192,7 @@ unsafe impl Native for Scripted {
         answered(0, Answer::Rc(0))
     }
 
-    /// A detach that succeeds completes every command still queued, on the I/O queue or the admin queue, with an abort status.
+    /// A detach that succeeds completes every command still queued, on the I/O queue or the admin queue, with an abort status, and with the queued ones each command a poll wrote again for a retry that no ring has released.
     unsafe fn detach(ctrlr: *mut sys::spdk_nvme_ctrlr) -> i32 {
         record(Call::Detach, ctrlr.addr());
         if let Some(detaching) = SCRIPT.with_borrow_mut(|script| script.detaching.take()) {
@@ -1201,7 +1205,9 @@ unsafe impl Native for Scripted {
                     .map(|(callback, arg, _)| (callback, arg, std::ptr::null_mut()))
                     .collect();
                 (
-                    script.queued.drain(..).collect(),
+                    (script.queued.drain(..))
+                        .chain(std::mem::take(&mut script.unrung))
+                        .collect(),
                     (sets.into_iter())
                         .chain(script.features.drain(..))
                         .chain(script.admin.drain(..))
