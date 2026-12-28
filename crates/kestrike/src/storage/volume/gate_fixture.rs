@@ -1117,6 +1117,10 @@ unsafe impl Disk for Reserving {
         self.inner.service();
     }
 
+    fn ring(&mut self) -> u32 {
+        Disk::ring(&mut self.inner)
+    }
+
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.inner.attach_facts()
     }

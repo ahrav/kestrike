@@ -2484,6 +2484,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 .fail_refused(&mut self.requests, &mut self.serve, &self.volume, now_us);
             let _ = self.volume.take_refusal_saved();
         }
+        self.volume.ring();
         self.put.flush_acks(&mut self.requests, &mut self.serve);
         if self.admission == Admission::Closed {
             if !self.quiesced() {
