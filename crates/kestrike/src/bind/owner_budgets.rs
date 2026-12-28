@@ -9,14 +9,15 @@
 //!   takes, so the sum counts the locked entries.
 //! - PROCESSOR-TAKEN: while it holds [`TABLE_LOCK`], [`OwnerBudgets::enter`] chooses the caller's processor, binds
 //!   the calling thread to it and writes it into the caller's entry. A free processor is a permitted processor
-//!   that no locked entry names. `enter` uses the processors returned by `spread` as candidates, restricting
-//!   them to the controller's node when that node contains at least one of them. `enter` takes
+//!   that no locked entry names. The owner's processor lies below `spdk_sys::RTE_MAX_LCORE`, and `enter` gives
+//!   `spread` the free processors below that limit. `enter` uses the processors returned by `spread` as candidates,
+//!   restricting them to the controller's node when that node contains at least one of them. `enter` takes
 //!   [`Seating::standing`] if it is a candidate and the highest candidate otherwise.
 //!   A later call reads the locked entry and takes another processor. When the bind returns
 //!   `Ok(Some(refused))`, `enter` writes the entry and appends a line containing `refused` to `seat.said`.
-//! - NODES-SPREAD: for each node that holds a free processor, `spread` sums the bytes of the locked entries
+//! - NODES-SPREAD: for each node that holds a processor it is given, `spread` sums the bytes of the locked entries
 //!   whose processors stand on that node. An entry's bytes are the `bytes` its owner passed to `enter`, and
-//!   the bytes of an entry that names no processor count for node 0. If any node with a free processor
+//!   the bytes of an entry that names no processor count for node 0. If any such node
 //!   reports enough free 2 MiB hugepages to cover [`Seating::arena`], `spread` drops each node whose count
 //!   reads below that. `spread` returns the free processors of the remaining nodes with the smallest sum.
 //! - RECOVERY-APART: a seat's recovery set contains the free processors remaining immediately after `enter`
@@ -130,6 +131,8 @@ pub enum BudgetsRefusal {
     Processors {
         permitted: usize,
         free: usize,
+        /// The free processors below `spdk_sys::RTE_MAX_LCORE`.
+        cores: usize,
         standing: Vec<(String, Option<u32>)>,
         start: String,
     },
@@ -177,6 +180,7 @@ impl Display for BudgetsRefusal {
             Self::Processors {
                 permitted,
                 free,
+                cores,
                 standing,
                 start,
             } => {
@@ -186,6 +190,14 @@ impl Display for BudgetsRefusal {
                      {free} of them free, where a start takes one free processor for its owner and a second \
                      permitted one for its recovery:"
                 )?;
+                if *free > 0 && *cores == 0 {
+                    let limit = spdk_sys::RTE_MAX_LCORE;
+                    write!(
+                        f,
+                        " none of the free ones lies below {limit}, the native environment's limit on a \
+                         core's number, and an owner's processor lies below it;"
+                    )?;
+                }
                 for (name, processor) in standing {
                     match processor {
                         Some(processor) => write!(f, " {name} holds processor {processor},")?,
@@ -299,11 +311,17 @@ impl OwnerBudgets {
         let free: Vec<u32> = free
             .filter(|processor| !processors.contains(&Some(*processor)))
             .collect();
-        let Some(mut seat) = seat(host, seating, &permitted, &free, &standing, &processors) else {
+        let cores = free.iter().copied();
+        let cores: Vec<u32> = cores
+            .filter(|processor| *processor < spdk_sys::RTE_MAX_LCORE)
+            .collect();
+        let sets = (&permitted, free.as_slice(), cores.as_slice());
+        let Some(mut seat) = seat(host, seating, sets, &standing, &processors) else {
             let names = standing.into_iter().map(|(name, _)| name);
             return Err(BudgetsRefusal::Processors {
                 permitted: permitted.len(),
                 free: free.len(),
+                cores: cores.len(),
                 standing: names.zip(processors).collect(),
                 start: name,
             });
@@ -454,17 +472,16 @@ fn spread(
 fn seat(
     host: &Host,
     seating: &Seating<'_>,
-    permitted: &BTreeSet<u32>,
-    free: &[u32],
+    (permitted, free, cores): (&BTreeSet<u32>, &[u32], &[u32]),
     owners: &[(String, u64)],
     processors: &[Option<u32>],
 ) -> Option<Seat> {
-    if free.is_empty() || permitted.len() < 2 {
+    if cores.is_empty() || permitted.len() < 2 {
         return None;
     }
     let controller = seating.controller;
     let wanted = controller.and_then(|address| Some((address, controller_node(host, address)?)));
-    let spread = spread(host, seating.arena, free, owners, processors);
+    let spread = spread(host, seating.arena, cores, owners, processors);
     let near = wanted.map(|(_, node)| {
         let near = spread.iter().filter(|(_, at)| *at == Some(node));
         near.map(|(processor, _)| *processor).collect::<Vec<u32>>()
