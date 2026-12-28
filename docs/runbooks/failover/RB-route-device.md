@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 38 |
+| Revision | 39 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device` and `hold-recorded-holder` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -237,15 +237,17 @@ shard, and every shard of the host moves once its heartbeats stop.
 the time on the owner's serving clock since the submission of the last Report that showed the owner's own pair
 holding (`authority_report_on` in `storage/volume/authority.rs`). Each such Report starts the owner's serving
 window anew. A serving owner submits a Report every Report period whatever it serves (`authority_report_due` in
-the same file), so while its device answers each Report inside its deadline the age stays
-within the larger of its Report period and its Report deadline, plus one deadline, for a tenure that serves nothing as for one under writes.
+the same file), so while its device answers each Report inside its deadline the age stays within the larger of
+its Report period and its Report deadline, plus one deadline, for a tenure that serves nothing as for one under
+writes.
 
 Where a serving owner's device completes no commands, or fails every command including the reservation's
 Reports with a status that neither aborts nor deposes, the window ends and the owner keeps custody and its
-tenure. A Report that ends inside its deadline with such a status closes the window at once. Where no Report ends, the owner gives
-up each Report at its deadline, and the window runs out one serving window behind the submission of the last
-Report that showed the owner holding; until then the entry reads no refusal and the owner admits reads, whose
-device commands stay outstanding. The entry goes on reading `entries.serving` `serving` under the same
+tenure. A Report that ends inside its deadline with such a status closes the window at once. Where no Report
+ends, the owner gives up each Report at its deadline, and the window runs out one serving window behind the
+submission of the last Report that showed the owner holding; until then the entry reads no refusal and the
+owner admits reads, whose device commands stay outstanding. The entry goes on reading `entries.serving`
+`serving` under the same
 `entries.tenure`, with no `entries.withdrawal` and no `entries.exit`, and behind the window's end it carries
 `entries.refusal`: `report-timeout` where no Report ended inside its deadline, `report-malformed` where a
 Report ended with such a status. The owner admits nothing
@@ -282,9 +284,9 @@ The row is silent for:
 - a device that answers its Reports and withholds single commands: the window renews and the age stays young.
   The ticket `owner-stalled` reads such a tenure's flat count of reads
   ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true));
-- a device that answers some Reports late and one in time in each window: the window renews and the age stays
-  young. The tenure's count of Reports given up is its one sign (`Volume::authority_report_counts`), and no host
-  report carries that count.
+- a device that answers some Reports late and one inside its deadline in each serving window: the window renews
+  and the age stays within one serving window. The owner's count of Reports given up (`given_up` of
+  `ReportCounts` in `storage/volume/authority.rs`) is the one sign of it, and no report carries that count.
 
 Three tickets can read the same event beside the page. Where the reconciler reads host reports, `shard-recovering`
 counts the shard in class `recovering`, by zone and with no shard named
