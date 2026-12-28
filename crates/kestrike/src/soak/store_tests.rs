@@ -6457,6 +6457,43 @@ fn a_shared_client_s_raise_keeps_the_checkpoint_that_another_client_adopted() {
 }
 
 #[test]
+fn a_shared_client_s_raise_records_the_presence_it_observed_and_the_next_open_admits_the_record() {
+    use crate::failover::records::NamedCheckpoint;
+    let state = state("shared-log-presence");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let (mut one, _) = gated_client(&lock).unwrap();
+    let read = one.read::<ShardRecord>(key).unwrap();
+    let named = NamedCheckpoint {
+        slot: 0,
+        session: crate::net::ownership::session_of(1, 2 * read.value().attempts),
+        capture: 1,
+        units: 1,
+    };
+    let published = ShardRecord {
+        checkpoint: Some(named),
+        ..*read.value()
+    };
+    let replaced = one.replace(&read, published).map(|read| read.version());
+    drop(one);
+    let (mut next, _) = gated_client(&lock).unwrap();
+    let reread = next
+        .read::<ShardRecord>(key)
+        .map(|read| (read.version(), read.value().checkpoint));
+    drop(next);
+    drop(lock);
+    remove(&state);
+    let committed = read.version().next().unwrap();
+    assert_eq!(
+        (replaced, reread),
+        (Ok(committed), Ok((committed, Some(named)))),
+        "(a shared client's publish of a checkpoint over the unnamed record it read; the read of that record \
+         by the next client to open the store, over the log the publish raised)"
+    );
+}
+
+#[test]
 fn a_joining_shared_open_whose_look_fails_returns_its_refusal_and_leaves_the_registry_free() {
     run_body(
         "soak::store::tests::a_joining_shared_open_whose_look_fails_returns_its_refusal_and_leaves_the_registry_free",

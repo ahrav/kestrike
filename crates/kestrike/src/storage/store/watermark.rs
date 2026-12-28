@@ -544,6 +544,10 @@ impl Watermark {
     #[cfg(any(test, feature = "measure"))]
     fn merge(&mut self, entry: Entry, mark: &Mark) {
         let held = self.marks.entry(entry).or_insert_with(|| mark.clone());
+        // `seen` records the presence observed at `version`. The incoming observation wins ties.
+        if mark.version >= held.version {
+            held.seen = mark.seen.clone();
+        }
         held.version = held.version.max(mark.version);
         held.value = held.value.max(mark.value);
         if held.order() < mark.order() {
