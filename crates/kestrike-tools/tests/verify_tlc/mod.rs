@@ -181,9 +181,15 @@ fn tlc_records() -> Vec<String> {
         .collect()
 }
 
+fn recorded(fixture: &Fixture) {
+    let record = fixture.evidence.join("commit.txt");
+    fs::write(record, format!("{REVISION}\n")).expect("the lane's commit");
+}
+
 fn judged_scheduled() -> Fixture {
     let mut fixture = Fixture::new();
     fixture.scheduled();
+    recorded(&fixture);
     let judged = fixture.judge();
     assert_eq!(judged.ran.code, Some(0), "{}", judged.ran);
     fs::write(fixture.evidence.join("exit.txt"), "0\n").expect("the lane's end");
@@ -300,6 +306,7 @@ fn aggregated(lanes: &Path) -> [Value; 2] {
 fn credit_and_aggregate_refuse_a_complete_receipt_beside_another_end_than_the_lane_s_judgment() {
     let mut fixture = Fixture::new();
     fixture.scheduled();
+    recorded(&fixture);
     fixture.write();
     let judged = ran(fixture.command(&fixture.words("judge")).envs(RUN));
     assert_eq!(judged.code, Some(0), "{judged}");
