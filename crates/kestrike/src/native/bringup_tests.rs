@@ -4347,6 +4347,7 @@ fn the_native_binding_refuses_a_stale_inventory_and_a_second_start_with_nothing_
                 config,
                 inventory,
                 MarkKeeper::Start(&lock),
+                None,
                 Arc::new(Recorder::new()),
                 &lines,
                 platform,

@@ -54,7 +54,7 @@ use super::checkpoint;
 use super::count::recount;
 use super::eni::{
     ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, Listings,
-    NetState, Sighting, one_station, replay_order,
+    NetState, Sighting, one_station, replay_order, respells_tos,
 };
 use super::group::GroupError;
 use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
@@ -66,6 +66,7 @@ use super::local_fs;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock, RouteStepRefusal};
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
 use super::metadata::Metadata;
+use super::names;
 use super::wc::{WcError, WcManifest};
 use crate::net::MAX_PEERS;
 
@@ -1382,11 +1383,14 @@ impl<K: Kernel> Binder<K> {
 
     /// Reads the version of the host's `ip` through a listing run of
     /// `ip -V` and holds it to the closed form's floor
-    /// ([`listing::admitted`]). A bind makes the read ahead of its first
-    /// other `ip` process and a release ahead of its first driver write,
-    /// each only where it names an ENI: the binder reads the JSON an `ip`
-    /// from that floor on prints, and a listing of an older one would be
-    /// refused behind a device's move.
+    /// ([`listing::admitted`]). A bind that names an ENI makes the read
+    /// ahead of its first other `ip` process, and a release that restores
+    /// one ahead of its first driver write; no other bind and no other
+    /// release makes it. The floor has the reasons that
+    /// [`listing::FLOOR`] states, and no listing shows them: the closed
+    /// form takes the link, address and neighbor listings of an `ip` of
+    /// 6.1.0 as it takes those of 6.2.0, so this read is what refuses
+    /// such a tool.
     ///
     /// # Errors
     ///
@@ -1401,10 +1405,12 @@ impl<K: Kernel> Binder<K> {
     /// Builds the ENI record the bind writes: the resolution, the network
     /// state read beside its metadata requests, and the driver state release
     /// restores, with the peers' next hops left for `bind` to resolve under
-    /// the device lock.
+    /// the device lock. The host's names files are judged first, ahead of
+    /// the first `ip` program ([`names::check`]).
     ///
     /// # Errors
     ///
+    /// `Names` for names files outside their closed form;
     /// `Unverifiable("version")` for a host whose `ip` is below the closed
     /// form's floor or whose version cannot be read, ahead of every other
     /// `ip` process ([`Self::admit_ip`]). The resolution's, VFIO and
@@ -1418,6 +1424,7 @@ impl<K: Kernel> Binder<K> {
         posture: VfioPosture,
         read: &Cell<Listings>,
     ) -> Result<EniChecked, BindError> {
+        names::check(&self.host).map_err(|refusal| BindError::Eni(EniError::Names(refusal)))?;
         self.admit_ip()
             .map_err(|_| BindError::Eni(EniError::Unverifiable("version")))?;
         let ip = self.start_ip();
@@ -1496,6 +1503,9 @@ impl<K: Kernel> Binder<K> {
     /// `Request`, ahead of every check of a device, where the request names
     /// no device, or an ENI with no peer, with more than [`MAX_PEERS`], or
     /// with a peer that names no single station ([`one_station`]).
+    /// `Eni(Names)` where the request names an ENI and the host's names
+    /// files of `ip` are outside their closed form, ahead of the first `ip`
+    /// process and of every driver write.
     /// `Lock` also when another holder has a requested device's lock,
     /// `OtherOwner` when one of `request.others` records a requested device,
     /// `RecordChanged` with the directory when a lookup of another owner's
@@ -2699,7 +2709,12 @@ impl<K: Kernel> Binder<K> {
     /// where the recorded boot ID or the host's boot ID is not in the
     /// kernel's form or a recorded device fails the clear's device rule;
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
-    /// manifest; `NotRecorded` when an address no longer holds its
+    /// manifest; when restoring an ENI, `Eni(Names)` when the
+    /// host's names files of `ip` are outside their closed form and
+    /// `Mappings(Format("eni.routes"))` when a recorded route's word behind
+    /// `tos` spells a number in another form than `ip` lists, each ahead of the
+    /// device checks, the guards, every restore and every `ip` process;
+    /// `NotRecorded` when an address no longer holds its
     /// recorded device on `vfio-pci`, its original driver or none, or its
     /// driver lookup fails, or when the controller's live PCI pair differs
     /// from the recorded pair or falls outside the PCI pairs the recorded
@@ -3049,7 +3064,13 @@ impl<K: Kernel> Binder<K> {
 
     /// `restore_checked` guards the VFIO group of each recorded device on
     /// `vfio-pci` and restores every recorded device while the caller holds
-    /// the device locks. If the recorded controller fails the device check,
+    /// the device locks. For a record that holds an ENI, after verifying the
+    /// network namespace, it judges the
+    /// host's names files ([`names::check`]) and the spelling of each
+    /// recorded route's word behind `tos` ([`respells_tos`]), ahead of the device
+    /// checks, the guards and the first driver write: `Eni(Names)` and
+    /// `Mappings(Format("eni.routes"))` restore nothing and keep the record.
+    /// If the recorded controller fails the device check,
     /// its `ids` contain at least one PCI pair, and [`Host::function_left`]
     /// returns `true` for its address, the restore skips that address. The
     /// return value indicates whether the restore skipped an address. When
@@ -3070,8 +3091,13 @@ impl<K: Kernel> Binder<K> {
         devices: &[Recorded<'_>],
         detached: bool,
     ) -> Result<bool, BindError> {
-        if mappings.eni.is_some() {
+        if let Some(eni) = &mappings.eni {
             (self.host.leader_network("network")).map_err(BindError::Eni)?;
+            let named = names::check(&self.host)
+                .map_err(|refusal| BindError::Eni(EniError::Names(refusal)))?;
+            if (eni.net.routes.iter()).any(|route| respells_tos(route, &named)) {
+                return Err(BindError::Mappings(MappingsError::Format("eni.routes")));
+            }
         }
         let mut on_vfio = Vec::new();
         let mut left = false;
