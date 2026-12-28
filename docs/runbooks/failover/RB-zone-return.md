@@ -166,7 +166,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   read under the lock is answered by that read, the same way back's pass taken again. Behind the pass the run
   takes what its way back orders, with each repeat, read and verification that the field of that way back asks.
   Of the ways back of step 5's Action, those that order this step again take this pass, and this rule adds none
-  to that Action. The pass restarts no running `{restart_wait}` deadline.
+  to that Action and withholds no pass from the way back behind a stop of step 5's precondition, the stops taken
+  in a repeat of that precondition that that Action orders among them. The pass restarts no running
+  `{restart_wait}` deadline.
   So read `holds.operator` wherever the return relies on the hold,
   whoever set it: in the document of each repetition of step 2, right before each start of step 3, with each
   report read in the preconditions of steps 3 and 5 (pending entries and further reads for no advance included),

@@ -326,16 +326,20 @@ escalate to `{escalation_owner}` with the rows.
   completed, as it cannot where the store does not give or the operator file does not state a property that this
   Action asks for that search or for a write whose outcome is not known at the release of the lock, they record
   no abandonment and release the lock: the hold stays set and the question goes to this runbook's escalation
-  owner, who decides nothing new. Where none stands so, they write the record in that holding, giving in it
-  beside its own time the time at which that search was completed under the lock, and before they release the
-  lock they read it back through this Action's search by `zone` from the `version` that the record names
-  (inclusive): only the record among those returned that identifies that execution and whose time shows that it
-  was written in this holding counts as its read-back. Without that read-back, or where that search cannot be
-  completed, they release the lock and stop: they count no claim as ended, write the record no second time in
-  that holding and send the question to this runbook's escalation owner, who decides nothing new, and the
-  abandonment counts neither as recorded nor as absent until the search of a later holder of the lock shows
-  which. The search, the write and the read-back of that holding are operations of this step in
-  `{evidence_store}` under the lock and count in the sum that this Action holds against `{evidence_store_wait}`:
+  owner, who decides nothing new. Where the search is completed under every property that this Action asks of
+  the store and returns no claim and no record of going on of that execution, they record no abandonment,
+  release the lock and send no question to this runbook's escalation owner, and nothing changes for the hold.
+  Where the search returns a claim or a record of going on of that execution and none stands so, they write the
+  record in that holding, giving in it beside its own time the time at which that search was completed under the
+  lock, and before they release the lock they read it back through this Action's search by `zone` from the
+  `version` that the record names (inclusive): only the record among those returned that identifies that
+  execution and whose time shows that it was written in this holding counts as its read-back. Without that
+  read-back, or where that search cannot be completed, they release the lock and stop: they count no claim as
+  ended, write the record no second time in that holding and send the question to this runbook's escalation
+  owner, who decides nothing new, and the abandonment counts neither as recorded nor as absent until the search
+  of a later holder of the lock shows which. The search, the write and the read-back of that holding are
+  operations of this step in `{evidence_store}` under the lock and count in the sum that this Action holds
+  against `{evidence_store_wait}`:
   past it the operation then open counts as not completed, also where the store answers later, and the two
   persons release the lock and stop in that same way. A claim or a record of going on that a run records behind
   a stop ends that stop as a ground of an abandonment and voids no abandonment already recorded; an abandonment
@@ -511,26 +515,28 @@ escalate to `{escalation_owner}` with the rows.
   the claim's read-back failed, with the `zone`, the `version` and the time of the read under the lock that the
   claim carries, and when the run released the lock and stopped; a person of the pass whose read-back failed
   makes that record, also behind a later search, from what that pass read and wrote and from no claim that a
-  search returned, and a record that this Evidence, or what the persons who make the search by this execution's
-  name themselves hold, shows to have been made otherwise, by no person of that pass or from a claim that a
-  search returned, is none for the Action, which then stands as where `{evidence_store}` took no write of that
-  record; where neither shows that, a record of that failed read-back that stands here is the record for the
-  Action, also for persons who were not of that pass. If the store takes no write, the stop stands whether
-  recorded or not. Where the search by this execution's name of a later pass, completed under every property
-  that the Action asks of the store, returns that claim as the run's own and returns no claim that this run did
-  not record, record here with the next write `{evidence_store}` takes from this run the claim as returned, with
-  its `zone`, its `version` and its time, and that it counts as read back from that search. An abandonment of
-  that run is recorded here as well, as the Action states it. So is each record of going on, with the things
-  that the Action gives it, read back before the run releases the lock; the abandonment record names the last
-  claim or record of going on that the two persons' search returned and gives the time at which that search was
-  completed under the lock, and where its read-back failed the two persons record here, with the next write
-  `{evidence_store}` takes for that run, that it failed and when they released the lock and stopped. For each
-  question this step sends to this runbook's escalation owner, the persons who sent it record here, with the
-  next write `{evidence_store}` takes from this run, the hold it was sent for (`zone` and directory `version`),
-  its ground, the time it was sent and their names: no question waits for that record, and no stop and no
-  release of the lock waits for the question, for an answer or for that record; only a later read that finds
-  that record for the same hold and the same ground sends no second question; and the record changes no ground
-  on which the hold stays set and is no evidence of an end of reliance and no permission to clear or to resume.
+  search returned, and names in it the two persons of that pass and which of them makes it; a record that lacks
+  either, or names another as making it, is one that this Evidence shows to have been made otherwise, and a
+  record that this Evidence, or what the persons who make the search by this execution's name themselves hold,
+  shows to have been made otherwise, by no person of that pass or from a claim that a search returned, is none
+  for the Action, which then stands as where `{evidence_store}` took no write of that record; where neither
+  shows that, a record of that failed read-back that stands here is the record for the Action, also for persons
+  who were not of that pass. If the store takes no write, the stop stands whether recorded or not. Where the
+  search by this execution's name of a later pass, completed under every property that the Action asks of the
+  store, returns that claim as the run's own and returns no claim that this run did not record, record here with
+  the next write `{evidence_store}` takes from this run the claim as returned, with its `zone`, its `version`
+  and its time, and that it counts as read back from that search. An abandonment of that run is recorded here as
+  well, as the Action states it. So is each record of going on, with the things that the Action gives it, read
+  back before the run releases the lock; the abandonment record names the last claim or record of going on that
+  the two persons' search returned and gives the time at which that search was completed under the lock, and
+  where its read-back failed the two persons record here, with the next write `{evidence_store}` takes for that
+  run, that it failed and when they released the lock and stopped. For each question this step sends to this
+  runbook's escalation owner, the persons who sent it record here, with the next write `{evidence_store}` takes
+  from this run, the hold it was sent for (`zone` and directory `version`), its ground, the time it was sent and
+  their names: no question waits for that record, and no stop and no release of the lock waits for the question,
+  for an answer or for that record; only a later read that finds that record for the same hold and the same
+  ground sends no second question; and the record changes no ground on which the hold stays set and is no
+  evidence of an end of reliance and no permission to clear or to resume.
 
 ### Step 2: Watch what waits
 
