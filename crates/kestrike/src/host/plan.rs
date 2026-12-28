@@ -131,10 +131,10 @@
 //! fit the start's budget, as the text on that charge above states. It is sized for the most entries the engine
 //! budget admits, and a sizing of fewer entries leaves the start's budget room for more blocks:
 //! [`Plan::with_region`] plans a region that its caller names in the place of the four a key, up to the blocks
-//! whose full replay fits the start's budget beside the warm attach's bounds for the sizing's own entries and
-//! 160 MiB ([`Plan::region_ceiling`]). A case of this module holds a tenure over the lab configuration's widest
-//! region, 9,795 blocks, to a PUT for each block and a warm restart behind them. No program of this tree names
-//! a region: each plans by [`Plan::of`].
+//! whose full replay fits the start's budget beside the warm attach's bounds and the side list for the sizing's
+//! own entries, with 160 MiB to spare ([`Plan::region_ceiling`]). A case of this module holds a tenure over the
+//! lab configuration's widest region, 9,795 blocks, to a PUT for each block and a warm restart behind them. No
+//! program of this tree names a region: each plans by [`Plan::of`].
 //!
 //! A session holds four request slots and a peer's share of the owner's table of eight is four, so the share
 //! refuses no GET that a client's session lets it send once the peer's earlier requests have left the table, and
@@ -397,7 +397,8 @@ pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
     Ok((cpus, owner))
 }
 
-/// The most delta blocks a layout of `entries` entries asks, ahead of the three of the root's rounding:
+/// The most delta blocks a layout of `entries` entries asks, ahead of the three of the root's rounding, where a
+/// checkpoint slot takes `slot_units` units and the slots' prefix floor is `floor` units:
 /// [`JOURNAL_MAX`], or where the start's budget holds more, the blocks whose full replay fits it beside the warm
 /// attach's other bounds for those entries, the side list of that many entries and [`JOURNAL_RESERVE`], in whole
 /// steps of a reservation. The terms are the ceiling's case's: the storage's estimate of the slot decode and of
@@ -482,7 +483,8 @@ fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
 ///
 /// # Errors
 ///
-/// The words of an entry cap outside its type, and of a region outside those bounds, which name the bounds.
+/// The words of an entry cap, a slot or a prefix that passes its type, of an entry cap with no prefix floor, and
+/// of a region outside those bounds, which name the bounds.
 fn layout_over(keys: u64, largest: u64, spare: u32, region: Option<u64>) -> Result<Layout, String> {
     let (entries, floor, slot) = entry_cap(keys, largest, spare)?;
     let journal = match region {
@@ -806,8 +808,9 @@ impl Plan {
         Self::over(config, recovery, mapped, None)
     }
 
-    /// The plan of `config` over a delta region of `blocks` blocks in the place of the four a key that
-    /// [`Plan::of`] asks: every other value is that plan's.
+    /// The plan of `config` over a delta region of `blocks` blocks, and the root's rounding beyond them, in the
+    /// place of the four a key that [`Plan::of`] asks. The values the plan counts from its prefix, the payload's
+    /// units among them, follow the region, and every other value is that plan's.
     ///
     /// # Errors
     ///

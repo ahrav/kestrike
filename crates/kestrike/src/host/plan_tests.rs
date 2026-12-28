@@ -2309,10 +2309,11 @@ fn a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects(
     bound_and_restart(&config, &plan, 1027);
 }
 
-/// The same tenure and restart over the widest region the start's budget holds for the lab configuration's
-/// entries: 9,792 blocks and the three of the root's rounding. One client's PUTs, a round trip apart, take a
-/// block each, so the tenure publishes 9,795 of them where the plan's own region takes 1,027, and the restart
-/// behind the power cut replays the whole region warm inside the same budget of the start.
+/// The same tenure and restart over the widest region the plan admits for the lab configuration's entries:
+/// 9,792 blocks, whose full replay leaves the start's budget 160 MiB or more, and the three of the root's
+/// rounding. One client's PUTs, a round trip apart, take a block each, so the tenure publishes 9,795 of them
+/// where the plan's own region takes 1,027, and the restart behind the power cut replays the whole region warm
+/// inside the same budget of the start.
 #[test]
 fn a_tenure_over_the_budgets_region_publishes_a_put_for_each_of_its_blocks_and_restarts_warm() {
     let config = Config {
@@ -2428,7 +2429,8 @@ fn bound_and_restart(config: &Config, plan: &Plan, blocks: u64) {
     // A window of 256 KiB holds 64 blocks, and the bring-up reads fewer than 47 blocks beside the region's
     // windows: 1,027 blocks take fewer than 64 reads.
     assert!(reads < blocks.div_ceil(64) as usize + 47, "{reads} reads");
-    // Of 1,027 PUTs over eight keys the first three keys end at version 128 and the other five at 127.
+    // Each key is served at its last version: of 1,027 PUTs over eight keys the first three keys end at version
+    // 128 and the other five at 127.
     let last = |key: u64| (Fetched::Complete, object(key, last_version(key)));
     assert_eq!(served, (0..KEYS).map(last).collect::<Vec<_>>());
     assert!(taken, "the restarted tenure takes no PUT");
