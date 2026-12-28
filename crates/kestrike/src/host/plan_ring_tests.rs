@@ -307,6 +307,8 @@ fn an_owner_of_single_reach_that_evicts_through_four_regions_keeps_the_keys_it_p
 enum End {
     /// The tenure stops behind a PUT.
     Stopped,
+    /// The tenure stops after a PUT publishes while its record remains in the log's open block.
+    Resting,
     /// The power is cut behind an acknowledged INVALIDATE that the tenure took while a pass was in flight, where
     /// the store's record names the cut of the pass before.
     AheadOfThePublish,
@@ -355,7 +357,12 @@ fn restarted(end: End) -> Restarted {
 
     const KEYS: u64 = 8;
     roll_tests::reset();
-    let (config, plan, volume) = single_reach(64);
+    let (config, mut plan, volume) = single_reach(64);
+    let mut stepping = LAB;
+    if end == End::Resting {
+        (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (300_000_000, 150_000_000);
+        stepping.pass_run = Some(1);
+    }
     let region = delta_blocks(&plan.layout());
     let mut versions = BTreeMap::new();
     let mut removed = BTreeSet::new();
@@ -363,8 +370,9 @@ fn restarted(end: End) -> Restarted {
     let (mut rounds, mut open) = (0_u64, false);
     let (mut gone, mut acked) = (None::<(u64, u64, u64, u64)>, false);
     let (mut cut, mut named) = (None::<Volume>, (0_u32, 0_u64));
+    let mut rested = false;
     let script = &mut |round: &mut Round<'_, '_>| {
-        if cut.is_some() {
+        if cut.is_some() || rested {
             return;
         }
         rounds += 1;
@@ -399,7 +407,7 @@ fn restarted(end: End) -> Restarted {
             return;
         }
         let turned = named.0 >= 4 && record.cut > 2 * region;
-        if turned && upload.is_none() {
+        if turned && upload.is_none() && end != End::Resting {
             if end == End::Stopped {
                 round.stop.store(true, Ordering::Relaxed);
                 return;
@@ -436,12 +444,18 @@ fn restarted(end: End) -> Restarted {
             Some(UploadOutcome::Published) => {
                 versions.insert(n, version);
                 sent += 1;
+                let rests = round.storage.with_suffix(|log| !log.idle());
+                if end == End::Resting && sent >= 200 && rests == Ok(true) {
+                    rested = true;
+                    round.stop.store(true, Ordering::Relaxed);
+                }
             }
+            Some(_) if end == End::Resting => {}
             Some(other) => panic!("PUT {sent} ended {other:?}"),
         }
     };
     let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
-    let (bytes, serving) = (config.volume_bytes, (1, Some(LAB)));
+    let (bytes, serving) = (config.volume_bytes, (1, Some(stepping)));
     let fresh = (Role::Fresh, &volume);
     let first = single_reach_served(device, &plan, bytes, fresh, serving, script);
     let rolls = roll_tests::starts();
@@ -506,6 +520,22 @@ fn a_restart_over_the_volume_a_turned_tenure_of_single_reach_leaves_serves_each_
     assert!(
         left.named.0 >= 4 && left.named.1 > 2 * 259,
         "premise: the record names a cut in the journal's third turn: {left:?}"
+    );
+    assert_eq!(left.wanted.len(), 8, "{left:?}");
+    assert_eq!(left.installed, 8, "the restart loads warm: {left:?}");
+    assert!(
+        left.read == served_as_wanted(&left.wanted),
+        "a published version is not served"
+    );
+}
+
+#[test]
+fn a_stop_behind_a_put_whose_record_rests_in_the_open_block_leaves_that_version_for_the_restart() {
+    let left = restarted(End::Resting);
+    assert_eq!(
+        (left.rolls, &left.exits),
+        (0, &(Exit::Stopped, Exit::Stopped)),
+        "{left:?}"
     );
     assert_eq!(left.wanted.len(), 8, "{left:?}");
     assert_eq!(left.installed, 8, "the restart loads warm: {left:?}");
@@ -599,4 +629,203 @@ fn a_warm_tenure_of_single_reach_that_opens_short_publishes_at_once_and_the_next
         );
         assert_eq!((first.rolls, second.rolls, third.rolls), (0, 0, 0));
     }
+}
+
+#[derive(Debug)]
+struct Carried {
+    exit: Exit,
+    offered: u64,
+    acknowledged: u64,
+    silent_us: u64,
+}
+
+fn carried(unit_ns: u64, pace: u64, (from_s, to_s): (u64, u64)) -> Carried {
+    use std::cmp::Reverse;
+    use std::collections::{BinaryHeap, VecDeque};
+    use std::num::{NonZeroU16, NonZeroU32};
+
+    use super::{Upload, put_for, single_reach_served};
+    use crate::failover::records::ShardRecord;
+    use crate::host::recover::Role;
+    use crate::net::UploadOutcome;
+    use crate::storage::IO_UNIT;
+
+    const FILL: u64 = 32_768;
+    const KEYS: u64 = 4_096;
+    type Job = Reverse<(u64, u64, u64, u64, u32)>;
+    type Lane = (Upload, Option<(u64, u64, u32)>, Vec<u8>);
+    roll_tests::reset();
+    let sized = |volume_bytes| Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 65_536,
+        object_bytes: 1 << 10,
+        volume_bytes,
+        ..configured()
+    };
+    let probe = planned_on(&sized(1 << 30), DeviceKind::Nvme).expect("the keys plan");
+    let config = sized((probe.layout().units + FILL) * IO_UNIT as u64);
+    let mut plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
+    (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (unit_ns, unit_ns / 2);
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shaped = ShardRecord {
+        pages: NonZeroU16::new(64).expect("pages"),
+        page_cap: NonZeroU32::new(409_600).expect("a cap"),
+        ..single(fresh_tests::shard_record(0), Reach::Instance)
+    };
+    let volume = Volume {
+        store: created(first_generation(shaped), |shared| {
+            fresh_tests::store(shared, record)
+        }),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let (base, pool) = (FILL - KEYS, KEYS as usize);
+    let (from_us, to_us) = (from_s * 1_000_000, to_s * 1_000_000);
+    let mut version = vec![1_u64; pool];
+    let mut jobs: BinaryHeap<Job> = (0..FILL).map(|n| Reverse((0, n, n, 1, 0))).collect();
+    let mut lanes: Vec<Lane> = (0..4).map(|_| (None, None, Vec::new())).collect();
+    let mut sends: BinaryHeap<Reverse<(u64, usize, u64, u32)>> = BinaryHeap::new();
+    let mut asked: Vec<Option<(u64, u64)>> = vec![None; pool];
+    let mut idle: VecDeque<usize> = VecDeque::new();
+    let (mut published, mut rounds, mut seq, mut began) = (0_u64, 0_u64, FILL, None::<u64>);
+    let (mut due_all, mut offered, mut acknowledged) = (0_u64, 0_u64, 0_u64);
+    let (mut last_us, mut silent_us) = (from_us, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let now = round.now;
+        for (lane, (upload, job, object)) in lanes.iter_mut().enumerate() {
+            if job.is_none() {
+                match jobs.peek() {
+                    Some(&Reverse((at, _, n, v, tries))) if at <= now => {
+                        jobs.pop();
+                        *object = ring_object(n, v);
+                        *job = Some((n, v, tries));
+                    }
+                    _ => continue,
+                }
+            }
+            let (n, v, tries) = job.expect("a job");
+            let put = (&object[..], 86_400_000);
+            let client = &mut round.clients[lane % 2];
+            let Some(outcome) = put_for(client, upload, (ring_key(n), v), put, now).0 else {
+                continue;
+            };
+            *job = None;
+            match outcome {
+                UploadOutcome::Published if began.is_none() => published += 1,
+                UploadOutcome::Published => {
+                    let i = (n - base) as usize;
+                    version[i] = v;
+                    idle.push_back(i);
+                }
+                _ => {
+                    seq += 1;
+                    let wait = (5_000_u64 << tries.min(6)).min(320_000);
+                    jobs.push(Reverse((now + wait, seq, n, v, tries + 1)));
+                }
+            }
+        }
+        if began.is_none() {
+            if published < FILL {
+                return;
+            }
+            idle = (0..pool).collect();
+            began = Some(now);
+        }
+        let at = now - began.expect("the span began");
+        while let Some(done) = round.clients[0].take_invalidated() {
+            let n = u64::from_le_bytes(done.key[..8].try_into().expect("eight bytes"));
+            let i = n.wrapping_sub(base) as usize;
+            let Some((sent_us, high)) = asked.get(i).copied().flatten() else {
+                continue;
+            };
+            if high != done.high {
+                continue;
+            }
+            acknowledged += u64::from(sent_us >= from_us);
+            if (from_us..to_us).contains(&at) {
+                silent_us = silent_us.max(at - last_us);
+                last_us = at;
+            }
+            asked[i] = None;
+            seq += 1;
+            jobs.push(Reverse((now + 20_000, seq, n, high + 1, 0)));
+        }
+        let due = at.min(to_us) * pace / 1_000_000;
+        while due_all < due {
+            due_all += 1;
+            offered += u64::from(at >= from_us);
+            if let Some(i) = idle.pop_front() {
+                asked[i] = Some((at, version[i]));
+                sends.push(Reverse((rounds, i, version[i], 0)));
+            }
+        }
+        while let Some(&Reverse((when, i, high, tries))) = sends.peek() {
+            if when > rounds {
+                break;
+            }
+            sends.pop();
+            if asked[i].map(|(_, named)| named) != Some(high) {
+                continue;
+            }
+            match round.clients[0].invalidate(ring_key(base + i as u64), 0, high) {
+                Ok(_) => {
+                    let wait = (20_000_u64 << tries.min(6)).min(1_000_000);
+                    sends.push(Reverse((rounds + wait / 100, i, high, tries + 1)));
+                }
+                Err(_) => sends.push(Reverse((rounds + 1, i, high, tries))),
+            }
+        }
+        if at >= to_us + 3_000_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let stepping = Stepping {
+        store_us: 20_000,
+        ..LAB
+    };
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let fresh = (Role::Fresh, &volume);
+    let serving = (2, Some(stepping));
+    let exit = single_reach_served(device, &plan, config.volume_bytes, fresh, serving, script);
+    Carried {
+        exit,
+        offered,
+        acknowledged,
+        silent_us: silent_us.max(to_us - last_us),
+    }
+}
+
+fn carries(unit_ns: u64, pace: u64, span: (u64, u64)) {
+    let carried = carried(unit_ns, pace, span);
+    assert_eq!(carried.exit, Exit::Stopped, "{carried:?}");
+    assert!(carried.offered >= (span.1 - span.0) * pace, "{carried:?}");
+    assert!(
+        carried.acknowledged * 1_000 >= carried.offered * 999,
+        "{carried:?}"
+    );
+    assert!(carried.silent_us < 1_000_000, "{carried:?}");
+}
+
+#[test]
+fn an_owner_whose_pressed_pass_takes_ten_seconds_is_acknowledged_3_500_changes_a_second() {
+    carries(24_000_000, 3_500, (15, 45));
+}
+
+#[test]
+fn an_owner_whose_pressed_pass_takes_ten_seconds_is_acknowledged_4_500_changes_a_second() {
+    carries(24_000_000, 4_500, (15, 45));
+}
+
+#[test]
+fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_3_500_changes_a_second() {
+    carries(75_000_000, 3_500, (35, 95));
+}
+
+#[test]
+fn an_owner_whose_pressed_pass_takes_thirty_seconds_is_acknowledged_4_500_changes_a_second() {
+    carries(75_000_000, 4_500, (35, 95));
 }

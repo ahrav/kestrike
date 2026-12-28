@@ -150,6 +150,7 @@ pub(super) struct Capture {
     spanned: Option<(u64, u64)>,
     pub(super) rates: [(u64, u64); 2],
     pub(super) lets: u64,
+    pass_ns: u64,
     turns: u64,
     turn_us: u64,
     cut_from: Option<Option<u64>>,
@@ -410,6 +411,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             spanned: None,
             rates: [(0, 0); 2],
             lets: 0,
+            pass_ns: 0,
             turns: 0,
             turn_us: 0,
             cut_from: None,
@@ -767,6 +769,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
         };
         capture.lets = blocks_let_in(pass_us, seen).saturating_add(margin);
+        let pass_ns = u64::try_from(pass_us.saturating_mul(1_000)).unwrap_or(u64::MAX);
+        if capture.pass_ns != pass_ns {
+            let given = storage.with_suffix_counted(|log| log.paces(pass_ns, margin));
+            capture.pass_ns = given.map_or(capture.pass_ns, |()| pass_ns);
+        }
         if spare && publish_ahead_due(&log, record, margin, pass_us, seen) {
             capture.publish_due = true;
         }
