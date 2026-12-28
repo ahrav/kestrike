@@ -443,9 +443,28 @@ labels! {
 }
 
 impl Withdrawal {
-    /// For matching labels, the decoder requires a clear `flip` bit and a serving state of `Withdrawn` or `Closed`.
-    pub(crate) const fn decodes_withdrawn_unflipped(self) -> bool {
-        matches!(self, Self::Unverified | Self::HolderVolume | Self::Suspend)
+    pub(crate) const fn requests_flip(self) -> bool {
+        match self {
+            Self::Report
+            | Self::ForceDetach
+            | Self::Attachment
+            | Self::Modification
+            | Self::RestartCheck
+            | Self::Exhausted => true,
+            Self::RecordedHolder
+            | Self::Unheld
+            | Self::Conflict
+            | Self::PreemptAborted
+            | Self::ActivationRecord
+            | Self::Planned
+            | Self::Flipped
+            | Self::NewerFence
+            | Self::LaterTenure
+            | Self::Regression
+            | Self::Unverified
+            | Self::HolderVolume
+            | Self::Suspend => false,
+        }
     }
 }
 
@@ -2505,8 +2524,8 @@ fn take_fields<const N: usize>(e: &[u8; N], out: &mut VolumeEntry) -> Result<(),
         serving,
         Some(serving::State::Withdrawn | serving::State::Closed)
     );
-    let no_flip = withdrawal.is_some_and(Withdrawal::decodes_withdrawn_unflipped);
-    field(!no_flip | (withdrawn & !out.flip))?;
+    let paired = withdrawal.is_none_or(|label| withdrawn & (label.requests_flip() == out.flip));
+    field(paired)?;
     out.refusal = f.label(t.refusals)?;
     out.enumeration = f.pick(t.enumerations)?;
     out.watermark = f.pick(t.watermarks)?;
