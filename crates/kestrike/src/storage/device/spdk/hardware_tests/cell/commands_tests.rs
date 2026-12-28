@@ -6360,8 +6360,11 @@ fn a_second_owner_is_refused_where_the_start_s_one_owner_record_is_a_gated_owner
     assert_eq!(entry(None), (Ok(()), true), "no such entry");
     let refused = || (Err("entered".to_owned()), false);
     let empty: Effect = |at| std::fs::write(at, b"").unwrap();
-    // The record of a takeover's form stands ahead of its start's tenure record and shows no entered tenure.
-    assert_eq!(entry(Some(("takeover", empty))), (Ok(()), true));
+    // The records of a takeover's form and of a start's instant stand ahead of the start's tenure record and show no
+    // entered tenure.
+    for kind in ["takeover", "armed"] {
+        assert_eq!(entry(Some((kind, empty))), (Ok(()), true), "{kind}");
+    }
     let cut: Effect = |at| std::fs::write(at, b"{\"form\":1,\"run\":\"made").unwrap();
     // The link names no entry, so no read through it succeeds. An admission that follows the link, or that
     // counts the name only where a read of the entry succeeds, takes the link for no entry and admits a
