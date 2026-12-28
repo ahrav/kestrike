@@ -53,7 +53,7 @@ const ENTERED: &[Row] = &[];
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
-    ("VolumeRecord", (2, 4), (2, 4)),
+    ("VolumeRecord", (2, 5), (2, 4)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),

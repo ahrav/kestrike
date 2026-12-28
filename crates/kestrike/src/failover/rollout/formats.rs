@@ -276,8 +276,8 @@ impl FormatSet {
     }
 
     /// This build's set, read from its codecs' version constants and, for the attachment era, from the era this build
-    /// writes and the floor its decoder accepts. The volume record's write range holds every version this build's
-    /// writers give a record: it runs to format 4, which a writer gives every record that names a shard.
+    /// writes and the floor its decoder accepts. `FormatSet::current()` advertises `VolumeRecord` read formats 2
+    /// through 5 and write formats 2 through 4.
     /// [`compatible`] reads these ranges and no stored record, so it refuses a build that reads volume formats 2 and
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
@@ -301,10 +301,16 @@ impl FormatSet {
                     version(records::SHARD_CREATE_MAX.max(records::SHARD_SUCCESSOR_MAX)),
                 ),
             },
-            Family::VolumeRecord => Versions::both(
-                version(records::VOLUME_VERSION),
-                version(records::STAMP_VERSION),
-            ),
+            Family::VolumeRecord => Versions {
+                reads: (
+                    version(records::VOLUME_VERSION),
+                    version(records::LIMITS_VERSION),
+                ),
+                writes: (
+                    version(records::VOLUME_VERSION),
+                    version(records::STAMP_VERSION),
+                ),
+            },
             Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
             Family::Receipt => Versions {
