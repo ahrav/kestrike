@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use crate::custody::Lock;
 use crate::custody_tests::{Scratch, repository, script, stranger};
-use crate::inputs::{Kind, WORKLOAD};
+use crate::inputs::{Kind, SHAPE, WORKLOAD};
 use crate::measuring::{
-    BASE, CACHE, GATE, Gate, Host, Inputs, MAX_LIMIT_S, Named, Options, RECORD, ROOM, SHAPE,
-    UNSTOPPED, admitted, cell, contract, hold, judged, made, measure_command, node, pinned, placed,
+    BASE, CACHE, GATE, Gate, Host, Inputs, MAX_LIMIT_S, Named, Options, RECORD, ROOM, UNSTOPPED,
+    admitted, cell, contract, hold, judged, made, measure_command, node, pinned, placed,
     private_dir, recorded, room, status, verified,
 };
-use crate::samples::{Launched, Saturation};
+use crate::record::{Launched, RECORD as CELL_RECORD};
+use crate::samples::Saturation;
 use crate::tree::tree_id;
 
 const BENCH: &str = "campaign-perf/bench";
@@ -126,7 +127,20 @@ fn launched() -> Launched {
         kind: Kind::Ebs,
         seed: 3,
         workload_sha256: "ab".to_owned(),
+        shape_sha256: "cd".to_owned(),
     }
+}
+
+fn record_of(samples: &str) -> String {
+    let digest = crate::sha256::hex(samples.as_bytes());
+    format!(
+        "{{\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"samples_sha256\":\"{digest}\"}}\n"
+    )
+}
+
+fn kept(state: &Path, samples: &str) {
+    fs::write(state.join("cell-samples"), samples).expect("written");
+    fs::write(state.join(CELL_RECORD), record_of(samples)).expect("written");
 }
 
 #[test]
@@ -136,9 +150,23 @@ fn an_exit_0_with_a_clean_samples_file_passes_and_one_with_none_is_unknown() {
     assert!(
         judged(&launched(), &scratch.0, passed).is_err_and(|reason| reason.contains("unknown"))
     );
-    fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
+    kept(&scratch.0, CLEAN);
     let counted = judged(&launched(), &scratch.0, passed).expect("the run passes");
     assert_eq!((counted.gets, counted.hits), (1, 1));
+    let changed = CLEAN.replace("[5,5,6,", "[5,5,7,");
+    fs::write(scratch.0.join("cell-samples"), changed).expect("written");
+    let refusal = judged(&launched(), &scratch.0, passed).expect_err("another file");
+    let wanted = "cell-samples: other bytes than the record states";
+    assert!(
+        refusal.contains("unknown") && refusal.ends_with(wanted),
+        "{refusal}"
+    );
+    fs::remove_file(scratch.0.join(CELL_RECORD)).expect("removed");
+    let refusal = judged(&launched(), &scratch.0, passed).expect_err("no record");
+    assert!(
+        refusal.contains("unknown") && refusal.contains(CELL_RECORD),
+        "{refusal}"
+    );
 }
 
 #[test]
@@ -148,6 +176,7 @@ fn an_exit_0_with_a_fifo_in_the_samples_file_s_place_is_unknown_with_no_wait_for
         .arg(scratch.0.join("cell-samples"))
         .status();
     assert!(made.expect("mkfifo starts").success());
+    fs::write(scratch.0.join(CELL_RECORD), record_of("")).expect("written");
     let (sender, receiver) = std::sync::mpsc::channel();
     let state = scratch.0.clone();
     std::thread::spawn(move || sender.send(judged(&launched(), &state, ExitStatus::from_raw(0))));
@@ -163,7 +192,7 @@ fn an_exit_0_with_a_fifo_in_the_samples_file_s_place_is_unknown_with_no_wait_for
 #[should_panic(expected = "the measure run r exited")]
 fn a_measure_exit_other_than_0_fails_by_an_assertion_over_a_clean_file() {
     let scratch = Scratch::new("exited");
-    fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
+    kept(&scratch.0, CLEAN);
     let _ = judged(&launched(), &scratch.0, ExitStatus::from_raw(1 << 8));
 }
 
@@ -172,7 +201,7 @@ fn a_measure_exit_other_than_0_fails_by_an_assertion_over_a_clean_file() {
 fn an_exit_0_with_a_saturation_error_row_fails_by_an_assertion() {
     let scratch = Scratch::new("error-row");
     let text = CLEAN.replace("8192,\"hit\"", "8192,\"error\"");
-    fs::write(scratch.0.join("cell-samples"), text).expect("written");
+    kept(&scratch.0, &text);
     let _ = judged(&launched(), &scratch.0, ExitStatus::from_raw(0));
 }
 
@@ -1011,12 +1040,13 @@ plan="$KESTRIKE_CELL_TOP/plan"
 printf '%s\n' "$@" > "$state/arguments"
 env | grep -E '^KESTRIKE_(CELL_|ALLOW_NO_IOMMU=)' | LC_ALL=C sort > "$state/environment"
 readlink "/proc/$$/fd/0" > "$state/input"
-workload="$(sha256sum < "$KESTRIKE_CELL_WORKLOAD")"
+digest() { sha256sum < "$1" | cut -d ' ' -f 1; }
 if [ -e "$plan/samples" ]; then
-  printf '{"form":1,"kind":"%s","seed":%s,"workload_sha256":"%s","run":"%s"}\n' \
-    "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" "${workload%% *}" \
-    "$(cat "$plan/run" 2> /dev/null || echo "$KESTRIKE_CELL_RUN")" > "$state/cell-samples"
-  tail -n +2 "$plan/samples" >> "$state/cell-samples"
+  cp "$plan/samples" "$state/cell-samples"
+  printf '{"run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"samples_sha256":"%s"}\n' \
+    "$(cat "$plan/run" 2> /dev/null || echo "$KESTRIKE_CELL_RUN")" "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" \
+    "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$(digest "$(cat "$plan/shape" 2> /dev/null || echo "$KESTRIKE_CELL_SHAPE")")" \
+    "$(digest "$state/cell-samples")" > "$state/cell-record"
 fi
 if [ -e "$plan/hold" ]; then
   n=0; while [ ! -e "$plan/go" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
@@ -1241,8 +1271,7 @@ fn a_reader_that_ends_behind_the_first_line_leaves_a_verified_run_at_128_and_nev
     };
     assert_eq!(first.expect("the first line reads"), cell.first_line(state));
     assert!(state.join("arguments").is_file(), "the measure ran");
-    let (rows, held) = (CLEAN.lines().skip(1), text(state.join("cell-samples")));
-    assert!(held.lines().skip(1).eq(rows), "{held}");
+    assert_eq!(text(state.join("cell-samples")), CLEAN);
     let reason = shown(err);
     let wanted = "check verify: standard output cannot be written: Broken pipe (os error 32)\n";
     assert_eq!(reason, wanted);
@@ -1328,16 +1357,21 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
 
 #[test]
 fn a_verified_run_of_a_local_disk_starts_its_word_with_the_disk_s_serial_and_the_cache_s_name() {
+    launched_on_a_disk(&[], "KESTRIKE_CELL_COMPARE=edges");
+    launched_on_a_disk(&["--compare", "whole"], "KESTRIKE_CELL_COMPARE=whole");
+}
+
+fn launched_on_a_disk(added: &[&str], compare: &str) {
     let cell = Cell::new("disk");
     let disk = cell.top.join(DISK_BENCH);
     fs::create_dir_all(&disk).expect("made");
     fs::write(disk.join(WORKLOAD), b"{\"kind\": \"nvme\"}\n").expect("written");
     fs::write(disk.join(SHAPE), b"{}\n").expect("written");
     cell.plan(0, Some(CLEAN));
-    let options = Options {
-        inputs: DISK_BENCH.to_owned(),
-        ..options()
-    };
+    let words = "--inputs campaign-perf/nvme/bench --bytes 8192 --seed 3 --limit-s 60";
+    let words = words.split(' ').chain(added.iter().copied());
+    let words: Vec<String> = words.map(str::to_owned).collect();
+    let options = Options::parse(&words).expect("the options read");
     let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
     ran.expect("the run is verified");
     let runs = cell.runs();
@@ -1348,7 +1382,7 @@ fn a_verified_run_of_a_local_disk_starts_its_word_with_the_disk_s_serial_and_the
     let environment = text(state.join("environment"));
     for line in [
         "KESTRIKE_CELL_KIND=nvme",
-        "KESTRIKE_CELL_COMPARE=edges",
+        compare,
         "KESTRIKE_CELL_SERIAL=vol0123456789abcdef0",
         "KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0",
         "KESTRIKE_CELL_VOLUME=vol-0",
@@ -1380,13 +1414,18 @@ fn with_no_base_commit_the_run_s_record_and_the_measure_name_the_copy_s_tree() {
 }
 
 #[test]
-fn a_run_whose_samples_state_another_run_is_unknown() {
-    let cell = Cell::new("other-run");
-    cell.plan(0, Some(CLEAN));
-    fs::write(cell.top.join("plan/run"), b"check-1-2-3\n").expect("written");
-    let refusal = cell.run().expect_err("another run's samples are refused");
-    assert!(refusal.contains("its outcome is unknown"), "{refusal}");
-    assert!(refusal.contains("a header of another run"), "{refusal}");
+fn a_run_whose_record_states_another_run_or_shape_is_unknown() {
+    for (name, text, fault) in [
+        ("run", "check-1-2-3\n", "the record is of another run"),
+        ("shape", "/dev/null\n", "the record is of another shape"),
+    ] {
+        let cell = Cell::new("other-record");
+        cell.plan(0, Some(CLEAN));
+        fs::write(cell.top.join("plan").join(name), text).expect("written");
+        let refusal = cell.run().expect_err("another record is refused");
+        assert!(refusal.contains("its outcome is unknown"), "{refusal}");
+        assert!(refusal.contains(fault), "{refusal}");
+    }
 }
 
 #[test]

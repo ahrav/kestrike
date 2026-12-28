@@ -856,14 +856,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     if let Some(reading) = reading.as_deref_mut() {
                         let version = info.identity().version;
                         let (key, len) = (reading.key, reading.class.staged());
-                        let (_, check) = (reading.pattern).get_or_insert_with(|| {
+                        let (first, check) = (reading.pattern).get_or_insert_with(|| {
                             let check = match pool {
                                 None => Check::Drawn(Pattern::new(seed, key, version)),
                                 Some(pool) => Check::Pooled(pool.slice(key, version, len)),
                             };
                             (version, check)
                         });
-                        let bytes = chunk.bytes();
+                        let (bytes, alike) = (chunk.bytes(), *first == version);
                         let (matched, read) = match (check, pool) {
                             (Check::Drawn(pattern), _) => (pattern.matches(bytes), bytes.len()),
                             (Check::Pooled(Some(slice)), Some(pool)) => {
@@ -882,7 +882,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                             }
                             (Check::Pooled(_), _) => (false, 0),
                         };
-                        reading.matched &= matched;
+                        reading.matched &= matched && alike;
                         compared.bytes = compared.bytes.saturating_add(read as u64);
                         reading.seen += bytes.len();
                         if keep {
@@ -944,7 +944,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 }
 
-/// `judge` returns `Mismatched` regardless of `status` when a handed-off chunk differs from the pattern or `reading.seen` exceeds `reading.class.staged()`. Otherwise, `info == None` or `status != ReadStatus::Complete` yields `Error`. When `reading.pattern` is `Some`, a `Hit` requires `identity.version` to match the pattern version.
+/// `judge` returns `Mismatched` regardless of `status` when a handed-off chunk differs from the pattern or from the first chunk's version, or `reading.seen` exceeds `reading.class.staged()`. Otherwise, `info == None` or `status != ReadStatus::Complete` yields `Error`. When `reading.pattern` is `Some`, a `Hit` requires `identity.version` to match the pattern version.
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
     let Class { metadata, body } = reading.class;
     let length = reading.class.staged();
@@ -956,10 +956,8 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
     };
     let identity = info.identity();
     let first = reading.pattern.as_ref().map(|(version, _)| *version);
-    let version = [first, reading.asked].into_iter().flatten();
-    let version = version
-        .into_iter()
-        .all(|version| version == identity.version);
+    let mut held = [first, reading.asked].into_iter().flatten();
+    let version = held.all(|version| version == identity.version);
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
     let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {

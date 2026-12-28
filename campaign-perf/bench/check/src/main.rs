@@ -12,6 +12,9 @@ mod inputs;
 mod json;
 mod measuring;
 mod recipe;
+#[path = "../../src/record.rs"]
+#[expect(dead_code, reason = "the driver alone reads the generator")]
+mod record;
 mod samples;
 #[path = "../../src/sha256.rs"]
 mod sha256;

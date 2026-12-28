@@ -7,6 +7,8 @@ use crate::json::Value;
 
 pub(crate) const WORKLOAD: &str = "workload.json";
 
+pub(crate) const SHAPE: &str = "shape.json";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Ebs,

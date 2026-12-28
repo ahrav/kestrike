@@ -28,9 +28,10 @@ directory. The correctness command of `project.toml` starts one. The bench comma
 unit, `target/campaign-perf/driver` followed by `campaign-perf/nvme/bench/run.json`,
 starts one too and prints the figures.
 
-A harness task changes none of `campaign-perf/bench/check/`, the three sources that the
+A harness task changes none of `campaign-perf/bench/check/`, the four sources that the
 check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
-`campaign-perf/bench/src/json.rs` and `campaign-perf/bench/src/sha256.rs`),
+`campaign-perf/bench/src/json.rs`, `campaign-perf/bench/src/record.rs` and
+`campaign-perf/bench/src/sha256.rs`),
 `campaign-perf/nvme/bench/workload.json` and `campaign-perf/nvme/bench/shape.json`.
 
 - **The driver and the check are those of `campaign-perf/bench/`.** They read the device
@@ -70,23 +71,31 @@ check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
   `KESTRIKE_CELL_COMPARE` as `edges` unless its option `--compare whole` stands.
 - **The clock provider.** The check hands the measure `KESTRIKE_CELL_CLOCK` as `scripted`,
   so a run needs no clock daemon on the host. Both numbers leave out what a shipped owner
-  spends on its clock provider and on its storage's tick. A hit reads no provider. A
-  fill's publication reads it at most once a millisecond, which is about 0.05 percent of
-  the thread. On one drive the shipped provider moved the hits' rate by 0.01 percent, in a
-  range of -0.21 to 0.23. A change of the provider itself is no change that these units
-  can judge.
-- **The generator's bound.** The run's `cell-record` states `generator.share_ppm`, the
-  part of the saturation that the harness's own compare takes, in parts per million. The
-  driver prints no figure and names the generator where that share is 250,000 or more or
-  is null. The plain trial run under `edges` read 10,202, and the runs under `whole` read
-  237,000 to 240,000.
+  spends on its clock provider and on its storage's tick. A change of the provider itself
+  is no change that these units can judge.
+- **The evidence of a run.** The check and the driver each hold the run's `cell-record` to
+  the run, the kind, the seed, the workload and the shape that they launched, and the
+  samples file to the SHA-256 that the record states. The driver takes exactly one valid
+  line of each word, `BUSY` and `FILL-BUSY`, and holds their spans, hits and fills to the
+  samples file. Each ends at 128 where one of these does not hold.
+- **The generator's bound (working).** The record states `generator.share_ppm`, the time of
+  the harness's own compare over the saturation's span, in parts per million. The driver
+  computes it from the generator's members, and at 250,000 or more, or with no such
+  record, it prints no figure and names the generator. The share is of the span and not of
+  `busy_ns`, so the compare's part of a hit's number is larger by the thread's idle part.
+  No bound qualifies the load: the harness's preparation is taken out of its number. The
+  plain trial run under `edges` read 10,202, and the runs under `whole` read 237,000 to
+  240,000.
 - **Correctness.** The correctness command names `--compare whole`, so it holds every byte
   of every hit to its key's pattern at the version the read reports. It also holds that
   version to the get's own, which is 1 in this workload. The check fails a run by an
   assertion where the measure exits nonzero, a get reads `mismatched`, a get of the
   saturation reads `error`, or the saturation holds no hit. A candidate that hands off
   other bytes between a record's first and last 64 is refused there; a bench run would
-  show it on one hit in 64 alone.
+  show it on one hit in 64 alone. Under `whole` the harness hands a fill's bytes over in
+  one piece, and under `edges` 64 bytes and then the rest. So a fault of the second
+  hand-over alone, which a bench run times, is held to every byte on one hit in 64 of the
+  bench run and by no hit of the correctness run.
 
 ## nvme-hit-path
 
@@ -114,9 +123,14 @@ measure's line `BUSY`, the saturation phase's count.
   samples file.
 - `min_effect`, `design_effect`, `max_block_regression` and the share of attributed cost
   are set at the enrollment, from the noise of runs on the units' host and from the shift
-  between two builds of one commit. In the plants' trial `made_ns`, which is time of
-  source that no patch touched, read 2 to 2.5 percent lower in each planted build than in
-  the plain one.
+  of both units' numbers between two builds that behave alike and differ in their bytes.
+  Two builds of one tree can be the same bytes and do not show it. In the plants' series
+  under `whole`, `made_ns`, which is time of source that no patch touched, read 2 to 2.5
+  percent lower in each planted build than in the plain one.
+- A saving is time of the owner's thread that a hit no longer costs, by the rule of
+  `campaign-perf/policy.md` under "What must stay": work that a change moves out of the
+  busy turns is no saving. An audit reads `busy_turns`, `idle_turns` and `span_us` on the
+  line `BUSY` of the run's output.
 
 ## nvme-fill-path
 
@@ -133,21 +147,24 @@ difference as `fill_ns`.
 - `made_ns` is the harness's own work inside those turns: the time between the loop's two
   readings around the preparation of each fill, in which the harness makes the fill's
   pattern bytes under the compare `whole`. Under `edges` no byte is made there, and
-  `made_ns` read 54 ns a fill in the plain trial run. A fill's source bytes then come
-  from a pool of 64 MiB, so `busy_ns_per_fill` holds the read of a body from memory
-  outside the core's cache. In the trial runs that pool held 1.2 MiB and stood in the
-  core's own cache of 2 MiB, so their figure holds no such read. Whether 64 MiB stands
-  outside the cache that the cores share depends on the host, and the trials' host
-  states 36 MiB of it. So the number compares two builds on one host and is no price of
-  a fill from memory. The load's first fills are prepared ahead of its first turn, so
-  their preparation is in neither `busy_ns` nor `made_ns`.
+  `made_ns` read 54 ns a fill in the plain trial run. The load's first fills are prepared
+  ahead of its first turn, so their preparation is in neither `busy_ns` nor `made_ns`.
+- Under `edges` a fill's bytes come from a pool of 64 MiB. The load fills its keys in their
+  order, and each key's slice starts 32,768 bytes behind the last one's, so a fill reads
+  again a part of what the fills ahead of it read. What the number holds of a read from
+  memory therefore depends on the host's caches. It compares two builds on one host and is
+  no price of a fill from memory. In the trial runs the pool held 1.2 MiB and stood in the
+  core's own cache.
+- The measured owner acknowledges a fill with its journal closed, so the number holds none
+  of the journal's writes that a shipped owner makes.
 - What else the harness does in a busy turn stays inside the number: the loop's own clock
-  readings, the staging of each sample row, and the release of each pattern buffer under
-  the compare `whole`.
+  readings, the staging of each sample row, the release of each pattern buffer under the
+  compare `whole`, and under `edges` a second entry into the fill's receive path, since
+  the pool hands each fill over in two pieces.
 - A saving is time of the owner's thread that a fill no longer costs. Work that a change
   moves to another thread, into an idle turn or outside the load is no saving, though the
-  number falls by it. An audit reads `busy_turns`, `idle_turns` and `span_us` of the line
-  beside the number.
+  number falls by it. An audit reads `busy_turns`, `idle_turns` and `span_us` on
+  the line `FILL-BUSY` of the run's output.
 - `fills` counts the fills of the load that ended acknowledged. The driver holds it to the
   load's acknowledged rows in the run's samples file.
 - Surface (**working**): `storage/writable.rs`, `storage/volume/write.rs` and
@@ -169,15 +186,22 @@ difference as `fill_ns`.
   for a twentieth of that unit's own figure: for the hit, once where the volume's tick
   hands over a read's end (`crates/kestrike/src/storage/volume/tick.rs`), and for the
   fill, once where a fill first takes its staging buffer
-  (`crates/kestrike/src/storage/writable.rs`). No patch is committed. A series is five
-  runs a side at one seed, plain and planted by turns, and compares the medians of the two
-  sides. The planted unit's number must rise by about 5 percent and the other's stay. A
-  series with a run missing gives no verdict. Each side is one build, so the comparison
-  also holds whatever else differs between the two builds: report `made_ns` over `fills`
-  of each side beside it.
-- **The stop rule.** Where the hit's plant moves the median of its number by under 2.5
-  percent, or a plant moves the other unit's median by more than 1 percent, neither unit
-  is enrolled.
+  (`crates/kestrike/src/storage/writable.rs`). No patch is committed. A series is ten runs
+  at one seed, plain and planted by turns with the plain one first. A plant's move of a
+  number is the median of its five planted runs over the median of its five plain runs,
+  less 1. The expected move is the spin's own length, timed alone on the host, over the
+  plain median. Each plant has to move its own number by 0.5 to 1.5 times that (working)
+  and the other number by 1 percent at most, up or down. A series with a run missing gives
+  no verdict.
+- Each side of a series is one build, so the comparison also holds whatever else differs
+  between the two. Report for each side the generator's `pattern_us`, which times the
+  harness's compare under `edges`, and `made_ns` over `fills`, which times no making
+  there.
+- **The stop rule.** Where the hit's plant moves its own number by under 2.5 percent, a
+  plant stands outside its band, or a plant moves the other unit's number by more than 1
+  percent, neither unit is enrolled. The report of the enrollment holds every run of every
+  series, a stopped or an incomplete one among them. A second series of a plant runs only
+  behind a change of the plant, of the harness or of the host that the report names.
 
 ## findings
 

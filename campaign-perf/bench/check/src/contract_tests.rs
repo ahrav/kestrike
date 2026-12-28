@@ -5,9 +5,9 @@ use std::process::Command;
 
 use crate::building::{CHECK_NAME, DRIVER, DRIVER_NAME, LINK, OUT};
 use crate::custody_tests::{Scratch, repository};
-use crate::inputs::{Kind, WORKLOAD};
+use crate::inputs::{Kind, SHAPE, WORKLOAD};
 use crate::measuring::{
-    ALLOWANCES, BASE, MAX_LIMIT_S, Named, Options, PASSED, SHAPE, UNKNOWN, contract, measure_word,
+    ALLOWANCES, BASE, MAX_LIMIT_S, Named, Options, PASSED, UNKNOWN, contract, measure_word,
 };
 
 const BENCH: &str = "campaign-perf/bench";

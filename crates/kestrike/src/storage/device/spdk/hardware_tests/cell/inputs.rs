@@ -508,7 +508,7 @@ with a phase left open or absent, for one in which a get ended mismatched and fo
 counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS line counts every get row of its
 phase, and its counts are held to no limit of rows.
 A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's,
-or more bytes than its class holds, whether the read then completed or failed; its read completed under another
+a chunk of another version than its first chunk's, or more bytes than its class holds, whether the read then completed or failed; its read completed under another
 key than the one asked; it completed under another version than its first chunk's or its get's; it completed with another
 split of metadata and body than its class's; it completed with another count of bytes than its class's. A read
 that did not complete and handed off the pattern's bytes alone, no more than its class holds, or none, ends

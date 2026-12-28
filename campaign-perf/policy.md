@@ -78,9 +78,10 @@ byte for byte: each merge of `main` into the contract's branch sets the list aga
 the merged sealed file. A case of the check compares the two files whole and admits the
 five values alone as their difference.
 
-A harness task changes none of `campaign-perf/bench/check/`, the three sources that the
+A harness task changes none of `campaign-perf/bench/check/`, the four sources that the
 check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
-`campaign-perf/bench/src/json.rs` and `campaign-perf/bench/src/sha256.rs`),
+`campaign-perf/bench/src/json.rs`, `campaign-perf/bench/src/record.rs` and
+`campaign-perf/bench/src/sha256.rs`),
 `campaign-perf/bench/workload.json` and `campaign-perf/bench/shape.json`. They are the
 contract's correctness check and the unit's two inputs, and they stand under
 `campaign-perf/bench/` because the campaign's judge keeps that directory alone of the
@@ -99,7 +100,8 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
   `BUSY` object holds `phase`, which reads `saturation`, and `busy_ns`, `busy_turns`,
   `idle_turns`, `hits`, `span_us`, `cpu_ns` and `owner_cpu_ns` of that phase. The driver
   reads `busy_ns` and `hits` from that line and divides. This unit's row reads nothing of
-  `FILL-BUSY`, and the driver refuses a run that prints none.
+  `FILL-BUSY`. The driver ends at 128 where a run does not print exactly one valid line of
+  each word, or where one of them disagrees with the samples file.
 - A turn of the timed loop (`timed.rs` under
   `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`) runs from the loop's
   clock reading ahead of one poll of the volume to its reading ahead of the next poll,
@@ -110,9 +112,11 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
 - The check hands the measure `KESTRIKE_CELL_CLOCK` as `scripted`, the clock that the
   surveys ran under, so the number leaves out what a shipped owner spends on its clock
   provider and on its storage's tick.
-- The driver prints no figure and names the generator where the run's `cell-record` states
-  a `generator.share_ppm` of 250,000 or more, or null: the harness's own compare then
-  takes too much of the saturation.
+- The driver prints no figure and names the generator where the run's `cell-record` gives a
+  `generator.share_ppm` of 250,000 or more, or none: the harness's own compare then takes
+  too much of the saturation. No run of this unit on its cell has stated that share for
+  the present compare. The enrollment reads it, and a share at the bound is a finding for
+  the head lead and no reason to lift the bound.
 - A busy turn holds the poll that found the work. That poll is the volume's tick, which
   applies the device's terminals, verifies the arrived bytes by their checksums and
   submits the next commands, so the turn holds the execution of the surface on the
@@ -231,7 +235,9 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   `busy_ns` of processor time on one thread of its own process, after the measure
   returns. It measures that spend by `CLOCK_PROCESS_CPUTIME_ID` and adds it to
   `busy_ns` before it divides. It stretches the time behind `busy_ns_per_fill` the same
-  way with a spend of its own. An ordinary run prints the measured figures unchanged.
+  way with a spend of its own, so it does not show which of the two numbers the row
+  reads: the audit compares the metric's name in the row with the unit's. An ordinary run
+  prints the measured figures unchanged.
 - Guardrail `hit_throughput`, higher is better: the body bytes a second of the
   saturation phase's get rows that read `hit`, as the measure's judge computes its line
   `ebs.hit-throughput` (the sum of those rows' bytes over the phase's span from its
@@ -261,7 +267,9 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   `mismatched`, where a get row of the saturation phase reads `error`, or where that
   phase holds no hit; it exits 128, an unknown outcome that the
   campaign's judge reads as no assertion, where it starts no measure, where the run's
-  samples file cannot be read whole in the writer's five phases, or where it cannot write
+  `cell-record` is of another run, kind, seed, workload or shape, where its samples file
+  cannot be read whole in the writer's five phases or holds other bytes than the record
+  states, or where it cannot write
   one of its two lines to standard output, as where the reader of that output has gone:
   it writes each line through a locked standard output and ends at 128 on the first line
   before any measure starts, or on the last behind a verified run. Status 101 means a

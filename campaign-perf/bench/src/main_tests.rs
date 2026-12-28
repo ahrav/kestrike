@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use crate::inputs::{Kind, WORKLOAD};
+use crate::inputs::{Kind, SHAPE, WORKLOAD};
 use crate::verify::{self, CHECK};
 use crate::{Call, Ended, STATE_ROOT, driven, json, options, sha256, slow, taken, workload};
 
@@ -16,6 +16,7 @@ const STAND_IN: &str = r#"#!/bin/sh
 run=check-$$-1-000000001
 state=$CAMPAIGN_PERF_STATE_ROOT/$run
 kind=${STAND_IN_KIND-ebs}
+GENERATOR='{"compared_bytes":67108864,"hit_bytes":24576,"pattern_bytes":67108864,"pattern_us":200,"share_ppm":10000,"span_us":20000}'
 workload=$(sha256sum < "$3/workload.json") || exit 128
 workload=${workload%% *}
 mkdir -p "$state" || exit 128
@@ -28,8 +29,8 @@ if [ "${STAND_IN_SAMPLES-}" != none ]; then
 cat > "$state/cell-samples" <<EOF
 {"form":1,"kind":"${STAND_IN_HEADER_KIND-$kind}","seed":${STAND_IN_SEED-$7},"workload_sha256":"${STAND_IN_WORKLOAD-$workload}","run":"$run"}
 {"phase":"load","begin_us":1}
-[1,1,2,"fill",$7,8192,"acked"]
-[2,2,10001,"fill",$7,8192,"acked"]
+[1,1,2,"fill",$7,8192,"${STAND_IN_FILLED-acked}"]
+[2,2,10001,"fill",$7,8192,"${STAND_IN_FILLED-acked}"]
 {"phase":"load","end_us":10001}
 {"phase":"steady","begin_us":10002}
 {"phase":"steady","end_us":10004}
@@ -46,8 +47,13 @@ cat > "$state/cell-samples" <<EOF
 EOF
 fi
 echo
-printf '{"form":1,"run":"%s","generator":%s}\n' "${STAND_IN_RECORD_RUN-$run}" \
-  "${STAND_IN_GENERATOR-{\"compared_bytes\":1,\"share_ppm\":10202\}}" > "$state/cell-record"
+digest() { sha256sum < "$1" | cut -d ' ' -f 1; }
+samples=none
+if [ -f "$state/cell-samples" ]; then samples=$(digest "$state/cell-samples"); fi
+if [ -n "${STAND_IN_LATE_ROW-}" ]; then sed -i 's/,10015,/,10016,/' "$state/cell-samples"; fi
+cat > "$state/cell-record" <<EOF
+{"form":1,"kind":"$kind","run":"${STAND_IN_RECORD_RUN-$run}","seed":$7,"workload_sha256":"$workload","shape":{"sha256":"${STAND_IN_SHAPE-$(digest "$3/shape.json")}"},"samples_sha256":"$samples","generator":${STAND_IN_GENERATOR-$GENERATOR}}
+EOF
 echo 'MEASURE {"target": "'"$kind"'.hit-throughput", "value": 1052000849, "low": 1049531224, "high": 1053680042, "members": {"warm_install_run": 1048576}}'
 echo 'MEASURE {"target": "'"$kind"'.fill-throughput", "value": 880321041, "low": 872847957, "high": 885643796, "members": {"warm_install_run": 1048576}}'
 echo "BUSY {\"busy_ns\":20000000,\"busy_turns\":2,\"cpu_ns\":60000000,\"hits\":${STAND_IN_HITS-3},\"idle_turns\":5,\"owner_cpu_ns\":59000000,\"phase\":\"saturation\",\"span_us\":${STAND_IN_SPAN-20000}}"
@@ -121,6 +127,7 @@ impl Rig {
         fs::create_dir(&root).expect("made");
         script(&top.join(CHECK), STAND_IN);
         fs::write(top.join(BENCH).join(WORKLOAD), STATED).expect("written");
+        fs::write(top.join(BENCH).join(SHAPE), "{}\n").expect("written");
         fs::write(top.join("run.json"), RUN_FILE).expect("written");
         Self {
             _scratch: scratch,
@@ -312,6 +319,7 @@ fn a_run_of_a_local_disk_reads_the_rows_and_the_samples_of_its_own_kind() {
     fs::create_dir_all(&disk).expect("made");
     let text = "{\"kind\": \"nvme\", \"seeds\": [6, 7]}\n";
     fs::write(disk.join(WORKLOAD), text).expect("written");
+    fs::write(disk.join(SHAPE), "{\"read_ops\": 8}\n").expect("written");
     let run_file = RUN_FILE.replace(BENCH, "campaign-perf/nvme/bench");
     fs::write(rig.top.join("run.json"), run_file).expect("written");
     let (seed, kind) = (("CAMPAIGN_SEED", "1"), ("STAND_IN_KIND", "nvme"));
@@ -439,6 +447,16 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
     for (name, value, fault) in [
         ("STAND_IN_WORKLOAD", "ab", "a workload of SHA-256 ab, and"),
         (
+            "STAND_IN_SHAPE",
+            "ab",
+            "the record is of another shape than",
+        ),
+        (
+            "STAND_IN_LATE_ROW",
+            "1",
+            "cell-samples: other bytes than the record states",
+        ),
+        (
             "STAND_IN_SPAN",
             "20001",
             "the saturation holds 20000 microseconds, and BUSY states 20001",
@@ -451,6 +469,11 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
     ] {
         unknown(Rig::new("other").driven(&[seed, (name, value)]), fault);
     }
+    let none = [("STAND_IN_FILLED", "refused"), ("STAND_IN_FILLS", "0")];
+    unknown(
+        Rig::new("no-fills").driven(&[seed, none[0], none[1]]),
+        "the load holds 0 acknowledged fills in 7000000 ns",
+    );
     let all = ("STAND_IN_MADE", "9000000");
     unknown(
         Rig::new("all-made").driven(&[seed, all]),
@@ -465,19 +488,40 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
 #[test]
 fn a_run_that_the_generator_bounds_or_whose_share_is_unknown_gives_no_figure() {
     let seed = ("CAMPAIGN_SEED", "7");
+    let stated = |pattern_us: u64, share_ppm: &str, span_us: u64| {
+        format!(
+            "{{\"compared_bytes\":67108864,\"hit_bytes\":24576,\"pattern_bytes\":67108864,\"pattern_us\":{pattern_us},\"share_ppm\":{share_ppm},\"span_us\":{span_us}}}"
+        )
+    };
     let ran =
         |generator: &str| Rig::new("generator").driven(&[seed, ("STAND_IN_GENERATOR", generator)]);
-    let (ended, out) = ran(r#"{"share_ppm":249999}"#);
+    let (ended, out) = ran(&stated(4_999, "249950", 20_000));
     assert_eq!(ended, Ok(()));
     assert!(out.contains("METRIC busy_ns_per_hit="), "{out}");
     let merge = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/merge.rs";
-    let twin = "pub(crate) const BOUND_PPM: u64 = 250_000;";
-    assert!(tracked(merge).contains(twin), "the cell's own bound");
-    let bound = "the harness bounds the run: generator.share_ppm is 250000";
-    unknown(ran(r#"{"share_ppm":250000}"#), bound);
-    let absent = "generator.share_ppm is no whole number";
-    for generator in ["null", r#"{"share_ppm":null}"#, "{}"] {
-        unknown(ran(generator), absent);
+    let bound = crate::GENERATOR_PPM.to_string();
+    let twin = format!(
+        "pub(crate) const BOUND_PPM: u64 = {}_{};",
+        &bound[..3],
+        &bound[3..]
+    );
+    assert!(tracked(merge).contains(&twin), "the cell's own bound");
+    let bounds = "the harness bounds the run: generator.share_ppm is 250000";
+    unknown(ran(&stated(5_000, "250000", 20_000)), bounds);
+    for (generator, fault) in [
+        ("null".to_owned(), "generator is a value that is no object"),
+        ("{}".to_owned(), "members are not exactly"),
+        (
+            stated(5_000, "null", 20_000),
+            "generator.share_ppm is no whole number",
+        ),
+        (
+            stated(5_000, "10000", 20_000),
+            "which its own members do not give",
+        ),
+        (stated(200, "10000", 20_001), "the saturation holds 20000"),
+    ] {
+        unknown(ran(&generator), fault);
     }
     let other = ("STAND_IN_RECORD_RUN", "check-1-2-3");
     unknown(

@@ -1165,7 +1165,7 @@ fn a_whole_run_whose_generator_is_null_ends_with_exit_1_and_the_cut_generator() 
         "The command runs the judge without its flag --gets. In that run a tools build that meets the condition under KESTRIKE_CELL_TOOLS prints MEASURE lines alone, and the command takes no other line: a GETS line there ends the command with exit 1. A tools build that takes --gets prints, in a run of `measure-judge samples --gets` over the published samples file that exits 0, one GETS line for each phase behind its MEASURE lines: the phase's gets and those of them that ended refused and error. A run of it that exits 1 gives no count, and it exits 1 for a file with a phase left open or absent, for one in which a get ended mismatched and for one in which one measure counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS line counts every get row of its phase, and its counts are held to no limit of rows.",
         "a build with both `measure-tape tape` and `measure-judge samples`,",
         "whose judge prints GETS lines only under its flag --gets; the judge first",
-        "A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's, or more bytes than its class holds, whether the read then completed or failed; its read completed under another key than the one asked; it completed under another version than its first chunk's or its get's; it completed with another split of metadata and body than its class's; it completed with another count of bytes than its class's. A read that did not complete and handed off the pattern's bytes alone, no more than its class holds, or none, ends error.",
+        "A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's, a chunk of another version than its first chunk's, or more bytes than its class holds, whether the read then completed or failed; its read completed under another key than the one asked; it completed under another version than its first chunk's or its get's; it completed with another split of metadata and body than its class's; it completed with another count of bytes than its class's. A read that did not complete and handed off the pattern's bytes alone, no more than its class holds, or none, ends error.",
         "A samples file in which a get ended mismatched is one the judge refuses: it exits 1 and the command ends with exit 1 and no MEASURE line.",
         "the command's clock read at or past the limit, or its reading failed,",
         "at the reading behind the samples file's publication step, which each run that reaches its record takes,",
@@ -3980,6 +3980,11 @@ fn a_run_with_no_get_reported_from_the_draining_state_reads_zeros_in_every_phase
         end.record.to_string(),
         format!("{ahead}{NONE_DRAINED}{behind}")
     );
+    let escaped = end.record.to_string().contains('\\');
+    assert!(
+        !escaped,
+        "the performance contracts' reader takes no escape"
+    );
 
     let unbound = Err("bind: Posture".to_owned());
     let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
@@ -4473,11 +4478,11 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
         .strip_prefix("BUSY ")
         .expect("the saturation's busy line");
     let busy: serde_json::Value = serde_json::from_str(line).unwrap();
-    let count = |name: &str| {
-        busy[name]
-            .as_u64()
-            .unwrap_or_else(|| panic!("{name}: {busy}"))
+    let counted = |line: &serde_json::Value, name: &str| {
+        let count = line[name].as_u64();
+        count.unwrap_or_else(|| panic!("{name}: {line}"))
     };
+    let count = |name: &str| counted(&busy, name);
     assert_eq!((end.exit, &busy["phase"]), (0, &"saturation".into()));
     assert_eq!((count("hits"), count("span_us")), (hits, end_us - begin_us));
     let busy_ns = count("busy_ns");
@@ -4498,11 +4503,7 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
     let acked = |row: &&serde_json::Value| row[3] == "fill" && row[6] == "acked";
     let fills = load.clone().filter(acked).count() as u64;
     let stated: serde_json::Value = serde_json::from_str(filled).unwrap();
-    let count = |name: &str| {
-        stated[name]
-            .as_u64()
-            .unwrap_or_else(|| panic!("{name}: {stated}"))
-    };
+    let count = |name: &str| counted(&stated, name);
     assert_eq!(stated["phase"], "load");
     assert!(fills > 0);
     assert_eq!((count("fills"), count("span_us")), (fills, span_us));

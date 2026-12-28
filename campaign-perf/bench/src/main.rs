@@ -2,6 +2,7 @@
 
 mod inputs;
 mod json;
+mod record;
 mod samples;
 mod sha256;
 mod slow;
@@ -14,6 +15,8 @@ mod inputs_tests;
 mod json_tests;
 #[cfg(test)]
 mod main_tests;
+#[cfg(test)]
+mod record_tests;
 #[cfg(test)]
 mod samples_tests;
 #[cfg(test)]
@@ -34,7 +37,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use inputs::{Kind, WORKLOAD};
+use inputs::{Kind, SHAPE, WORKLOAD};
+use record::{Launched, RECORD, Record};
 
 const USAGE: &str = "\
 usage: driver <run file>
@@ -48,16 +52,15 @@ CAMPAIGN_PERF_STATE_ROOT, and prints the METRIC lines and the WORK line. busy_ns
 hits of BUSY, and busy_ns_per_fill is busy_ns less made_ns over fills of FILL-BUSY. With
 CAMPAIGN_SLOW=<f>, a decimal above 0 and at most 1, it spends f times each of those two times of
 processor time behind the run and adds each spend to its time. It exits with the check's status where
-that is not 0, and 128 where it read no whole run or where the run's cell-record states a
-generator.share_ppm of 250000 or more, or none.";
+that is not 0, and 128 where it read no whole run, where the run's cell-record is of another run,
+workload, shape or samples file, and where that record states a generator.share_ppm of 250000 or more,
+or none.";
 
 pub(crate) const UNKNOWN: u8 = 128;
 
 pub(crate) const STATE_ROOT: &str = "CAMPAIGN_PERF_STATE_ROOT";
 
 pub(crate) const SAMPLES: &str = "cell-samples";
-
-pub(crate) const RECORD: &str = "cell-record";
 
 /// The generator's share of a saturation at which a run gives no figure. It equals `BOUND_PPM` of the measurement cell's `merge.rs`.
 pub(crate) const GENERATOR_PPM: u64 = 250_000;
@@ -127,6 +130,9 @@ fn main() -> ExitCode {
 fn opened(path: &Path) -> Result<fs::File, Ended> {
     let shown = path.display();
     let failed = |error: io::Error| Ended::Unknown(format!("{shown} cannot be read: {error}"));
+    if !fs::symlink_metadata(path).map_err(failed)?.is_file() {
+        return Err(Ended::Unknown(format!("{shown} is no regular file")));
+    }
     let mut options = fs::OpenOptions::new();
     let file = options.read(true).custom_flags(NONBLOCK).open(path);
     let file = file.map_err(failed)?;
@@ -182,20 +188,24 @@ pub(crate) fn taken(seeds: &[u64], judge_seed: u64) -> Option<u64> {
         .copied()
 }
 
-fn read(path: &Path) -> Result<samples::Samples, Ended> {
-    let shown = path.display();
-    let file = opened(path)?;
-    samples::read(io::BufReader::new(file))
-        .map_err(|fault| Ended::Unknown(format!("{shown}: {fault}")))
+/// `read` refuses a samples file of other bytes than those of the SHA-256 `judged`.
+fn read(path: &Path, judged: &str) -> Result<samples::Samples, Ended> {
+    let failed = |fault: String| Ended::Unknown(format!("{}: {fault}", path.display()));
+    let mut reader = io::BufReader::new(sha256::Digested::new(opened(path)?));
+    let samples = samples::read(&mut reader).map_err(failed)?;
+    match reader.into_inner().hex() == judged {
+        true => Ok(samples),
+        false => Err(failed("other bytes than the record states".to_owned())),
+    }
 }
 
 fn agree(
     said: &verify::Said,
     samples: &samples::Samples,
-    (kind, seed): (Kind, u64),
-    workload_sha256: &str,
+    launched: &Launched,
 ) -> Result<(), String> {
-    let header = &samples.header;
+    let (header, kind, seed) = (&samples.header, launched.kind, launched.seed);
+    let workload_sha256 = &launched.workload_sha256;
     let hits = u64::try_from(samples.hit_us.len()).ok();
     if header.run != said.run || header.seed != seed || header.kind != kind.word() {
         return Err(format!(
@@ -207,7 +217,7 @@ fn agree(
             kind.word()
         ));
     }
-    if header.workload_sha256 != workload_sha256 {
+    if header.workload_sha256 != *workload_sha256 {
         return Err(format!(
             "the samples file is of a workload of SHA-256 {}, and the driver read one of {workload_sha256}",
             header.workload_sha256
@@ -256,22 +266,43 @@ fn agree(
     Ok(())
 }
 
-/// `unbounded` refuses a run whose record states no share of the harness's own compare, or one at [`GENERATOR_PPM`] or above.
-fn unbounded(record: &str, run: &str) -> Result<(), String> {
-    let record = json::parse(record)?;
-    if record.member("run").and_then(json::Value::text) != Some(run) {
-        return Err(format!("the record is of another run than {run}"));
+/// `unbounded` refuses a run at [`GENERATOR_PPM`] or above, by the share of the harness's own compare in the saturation. It computes that share from the generator's members, whose span has to be `span_us`.
+fn unbounded(generator: Option<&json::Value>, span_us: u64) -> Result<(), String> {
+    let absent = || "the harness's share is unknown: generator".to_owned();
+    let names = [
+        "compared_bytes",
+        "pattern_us",
+        "pattern_bytes",
+        "span_us",
+        "share_ppm",
+        "hit_bytes",
+    ];
+    let members = generator.ok_or_else(absent)?.members(names);
+    let members = members.map_err(|fault| format!("{} is {fault}", absent()))?;
+    let mut counts = [0u64; 6];
+    for (count, (member, name)) in counts.iter_mut().zip(members.into_iter().zip(names)) {
+        let whole = member.whole();
+        *count = whole.ok_or_else(|| format!("{}.{name} is no whole number", absent()))?;
     }
-    let generator = record.member("generator");
-    let share = generator.and_then(|generator| generator.member("share_ppm")?.whole());
-    match share {
-        Some(share) if share < GENERATOR_PPM => Ok(()),
-        Some(share) => Err(format!(
-            "the harness bounds the run: generator.share_ppm is {share}, and a figure needs less than {GENERATOR_PPM}"
+    let [compared, pattern_us, pattern_bytes, span, stated, _] = counts;
+    if span != span_us {
+        return Err(format!(
+            "the generator's span is {span} microseconds, and the saturation holds {span_us}"
+        ));
+    }
+    let wide = |one: u64, other: u64| u128::from(one) * u128::from(other);
+    let cost = wide(compared, pattern_us).checked_mul(1_000_000);
+    let share = cost.and_then(|cost| cost.checked_div(wide(pattern_bytes, span)));
+    if share != Some(u128::from(stated)) {
+        return Err(format!(
+            "generator.share_ppm is {stated}, which its own members do not give"
+        ));
+    }
+    match stated < GENERATOR_PPM {
+        true => Ok(()),
+        false => Err(format!(
+            "the harness bounds the run: generator.share_ppm is {stated}, and a figure needs less than {GENERATOR_PPM}"
         )),
-        None => Err(
-            "generator.share_ppm is no whole number, so the harness's share is unknown".to_owned(),
-        ),
     }
 }
 
@@ -309,6 +340,7 @@ pub(crate) fn driven(
     let directory = inputs::placed(&call.top, &options.inputs).map_err(unknown)?;
     let read_workload = text(&directory.join(WORKLOAD))?;
     let workload_sha256 = sha256::hex(read_workload.as_bytes());
+    let shape_sha256 = sha256::hex(text(&directory.join(SHAPE))?.as_bytes());
     let (kind, seeds) =
         workload(&read_workload).map_err(|fault| unknown(format!("{shown}: {fault}")))?;
     let seed = taken(&seeds, judge_seed);
@@ -335,11 +367,20 @@ pub(crate) fn driven(
     let lines = lines.map_err(unknown)?;
     let said = verify::said(&lines, kind).map_err(unknown)?;
     let state = root.join(&said.run);
-    let record = state.join(RECORD);
-    unbounded(&text(&record)?, &said.run)
-        .map_err(|fault| unknown(format!("{}: {fault}", record.display())))?;
-    let samples = read(&state.join(SAMPLES))?;
-    agree(&said, &samples, (kind, seed), &workload_sha256).map_err(unknown)?;
+    let launched = Launched {
+        run: said.run.clone(),
+        kind,
+        seed,
+        workload_sha256,
+        shape_sha256,
+    };
+    let path = state.join(RECORD);
+    let stated = |fault: String| unknown(format!("{}: {fault}", path.display()));
+    let record = Record::of(&text(&path)?, &launched).map_err(stated)?;
+    let judged = record.samples_sha256().map_err(stated)?;
+    let samples = read(&state.join(SAMPLES), judged)?;
+    unbounded(record.generator(), samples.span_us[samples::SATURATION]).map_err(stated)?;
+    agree(&said, &samples, &launched).map_err(unknown)?;
     let work = work::digest(judge_seed, &samples);
     let mut hit_us = samples.hit_us;
     let p99 = samples::nearest_rank(&mut hit_us, 99);

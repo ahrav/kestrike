@@ -599,6 +599,8 @@ fn the_digest_line_is_written_for_a_run_whose_record_states_no_cut_and_for_no_ot
         ("closing(", 0),
         ("published(", 1),
         ("uncut", 2),
+        ("composed_busy_relayed(", 1),
+        (" busy_relayed(", 0),
     ] {
         assert_eq!(command.matches(word).count(), count, "{word}");
     }

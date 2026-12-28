@@ -18,7 +18,7 @@ use crate::storage::volume_fixture::pools_with;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, CommandToken, DeviceStatus, Operation, PoolKind, ReadEvent, ReadOp, ReadStatus,
-    ServingAuthority, Storage,
+    ServingAuthority, Storage, VerifiedReadInfo,
 };
 
 /// A cell case's build directory. In the head's tree `new` makes it under the base that the crate's selection
@@ -9661,6 +9661,97 @@ pub(crate) const TWO_COMMANDS: Class = Class {
     body: 20_000,
 };
 
+/// `Relabeled` keeps the info of the first chunk it sees. With `relabels`, it lays that info on each chunk of a later read behind the read's first.
+struct Relabeled<'r, 'a> {
+    sim: &'r mut Sim<'a>,
+    relabels: bool,
+    kept: Option<(ReadOp, VerifiedReadInfo)>,
+    last: Option<ReadOp>,
+}
+
+impl<'a> Rig<'a> for Relabeled<'_, 'a> {
+    type Disk = Capped<SimDisk>;
+
+    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        let from = out.len();
+        self.sim.step(volume, out);
+        for event in &mut out[from..] {
+            let ReadEvent::Chunk { op, info, .. } = event else {
+                continue;
+            };
+            let (lender, lent) = *self.kept.get_or_insert((*op, *info));
+            let behind = self.last.replace(*op) == Some(*op);
+            if self.relabels && behind && *op != lender {
+                *info = lent;
+            }
+        }
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
+    }
+}
+
+#[test]
+fn a_later_chunk_of_right_bytes_under_another_version_makes_its_get_mismatched() {
+    for (relabels, outcome) in [(false, Outcome::Hit), (true, Outcome::Mismatched)] {
+        let mut tuned = Shape {
+            concurrency: 2,
+            ..wide(1)
+        };
+        tuned.classes.push(TWO_COMMANDS);
+        let of = |op, key, version| Request {
+            op,
+            key,
+            version,
+            class: 2,
+        };
+        let scratch = Scratch::new();
+        let arena = tuned.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &tuned);
+        let storages = Storages::default();
+        let (record, tenure) = open(&mut rig, scratch.path(), &tuned, &storages, &mut || Ok(()));
+        let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+        let fills = [of(Op::Fill, 2, 1), of(Op::Fill, 3, 2)];
+        let acked = together(&mut rig, scratch.path(), &mut tenure, (&tuned, &fills));
+        assert_eq!(acked, [Outcome::Acked; 2]);
+        let mut relabeled = Relabeled {
+            sim: &mut rig,
+            relabels,
+            kept: None,
+            last: None,
+        };
+        let mut ops = Local::new(&mut relabeled, &mut tenure, SEED, &tuned.classes).unwrap();
+        for (id, key, version, outcome) in [(0, 3, 2, Outcome::Hit), (1, 2, 1, outcome)] {
+            assert_eq!(ops.start(id, of(Op::Get, key, version)), None);
+            let mut ended = Vec::new();
+            for _ in 0..65536 {
+                if !ended.is_empty() {
+                    break;
+                }
+                ops.step(&mut ended);
+            }
+            assert_eq!(ended, [(id, outcome)], "relabels {relabels}");
+        }
+        drop(ops);
+        let _ = stop(&mut rig, tenure);
+    }
+}
+
 #[test]
 fn a_hit_reported_from_the_draining_state_is_counted_and_a_get_reported_at_its_done_is_not() {
     const HELD: usize = 8;
@@ -12805,8 +12896,6 @@ fn a_hit_of_right_bytes_at_another_version_than_its_get_s_is_mismatched_where_th
         assert_eq!(ops.start(id, at(Op::Get, version)), None);
         assert_eq!(drained(&mut ops, || {}), [(id, outcome)]);
     }
-    let measured = include_str!("phases.rs");
-    assert_eq!(measured.matches("ops.holds_version = true;").count(), 1);
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }

@@ -2144,6 +2144,8 @@ fn a_turn_that_submits_or_ends_a_command_or_takes_bytes_is_busy_in_the_load_and_
                 ..ending
             };
             assert_eq!((saturation, readings), (none, quiet.1), "{name}");
+            let (first, _) = through(&[step, Step::End], true);
+            assert_eq!(first, Turns { idle: 0, ..both }, "{name} in the first turn");
         }
     }
 }

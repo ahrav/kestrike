@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use crate::building::{MEASURE_NAME, OUT, TOOLS_NAME};
 use crate::custody::{self, Lock};
-use crate::inputs::{self, Kind, WORKLOAD};
-use crate::samples::{self, Launched, Saturation};
+use crate::inputs::{self, Kind, SHAPE, WORKLOAD};
+use crate::record::{Launched, RECORD as CELL_RECORD, Record};
+use crate::samples::{self, Saturation};
 use crate::{json, sha256, system, tree};
 
 /// `verify` exits `UNKNOWN` when preparation, command execution, sample processing, or a write of
@@ -40,9 +41,7 @@ pub(crate) const GATE: &str = "device.lock";
 
 pub(crate) const UNSTOPPED: &str = "cell-unstopped";
 
-pub(crate) const SHAPE: &str = "shape.json";
-
-const WORKLOAD_LIMIT: u64 = 1 << 20;
+const TEXT_LIMIT: u64 = 1 << 20;
 
 pub(crate) const RECORD: &str = "check-commit";
 
@@ -273,30 +272,26 @@ pub(crate) fn judged(
         "the measure run {name} exited {status}; its records stand in {}",
         state.display()
     );
-    let samples = state.join("cell-samples");
-    let read = |error: std::io::Error| samples::Fault::Read(error.to_string());
-    let opened = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(custody::NONBLOCK)
-        .open(&samples)
-        .map_err(read)
-        .and_then(|file| {
-            if file.metadata().map_err(read)?.is_file() {
-                Ok(file)
-            } else {
-                Err(samples::Fault::Read("it is no regular file".to_owned()))
-            }
-        });
-    let counted = opened
-        .and_then(|file| samples::saturation(BufReader::new(file), launched))
-        .map_err(|fault| {
-            format!(
-                "the measure run {name} exited 0 and its outcome is unknown: {}: {fault}",
-                samples.display()
-            )
-        })?;
+    let counted = recounted(launched, state).map_err(|fault| {
+        format!("the measure run {name} exited 0 and its outcome is unknown: {fault}")
+    })?;
     hold(name, &counted);
     Ok(counted)
+}
+
+/// `recounted` counts the samples file of the bytes that the measure's judge read, by the digest in the run's record.
+fn recounted(launched: &Launched, state: &Path) -> Result<Saturation, String> {
+    let (record, samples) = (state.join(CELL_RECORD), state.join("cell-samples"));
+    let stated = |fault: String| format!("{}: {fault}", record.display());
+    let record = Record::of(&bounded_text(&record)?, launched).map_err(stated)?;
+    let named = |fault: String| format!("{}: {fault}", samples.display());
+    let file = custody::regular(&samples).map_err(named)?;
+    let mut reader = BufReader::new(sha256::Digested::new(file));
+    let counted = samples::saturation(&mut reader).map_err(|fault| named(fault.to_string()))?;
+    match reader.into_inner().hex() == record.samples_sha256().map_err(stated)? {
+        true => Ok(counted),
+        false => Err(named("other bytes than the record states".to_owned())),
+    }
 }
 
 pub(crate) fn hold(run: &str, counted: &Saturation) {
@@ -370,6 +365,7 @@ pub(crate) struct Contract {
     pub(crate) shape: PathBuf,
     pub(crate) kind: Kind,
     pub(crate) workload_sha256: String,
+    pub(crate) shape_sha256: String,
     pub(crate) named: Named,
 }
 
@@ -380,27 +376,31 @@ pub(crate) fn contract(
 ) -> Result<Contract, String> {
     let directory = inputs::placed(top, inputs)?;
     let workload = regular(directory.join(WORKLOAD))?;
-    let (kind, workload_sha256) = kind(&workload)?;
+    let shape = regular(directory.join(SHAPE))?;
+    let text = bounded_text(&workload)?;
+    let kind = json::parse(&text).and_then(|value| Kind::of(&value));
     Ok(Contract {
-        kind,
-        workload_sha256,
+        kind: kind.map_err(|fault| format!("{}: {fault}", workload.display()))?,
+        workload_sha256: sha256::hex(text.as_bytes()),
+        shape_sha256: sha256::hex(bounded_text(&shape)?.as_bytes()),
         workload,
-        shape: regular(directory.join(SHAPE))?,
+        shape,
         named: Named::of(top, base)?,
     })
 }
 
-/// `kind` returns the device kind and the SHA-256 of the bytes that state it.
-fn kind(workload: &Path) -> Result<(Kind, String), String> {
-    let named = |fault: String| format!("{}: {fault}", workload.display());
-    let found = fs::symlink_metadata(workload).map_err(|error| named(error.to_string()))?;
-    let held = custody::read_held(workload, &found, WORKLOAD_LIMIT + 1)?;
-    if held.len() as u64 > WORKLOAD_LIMIT {
-        return Err(named(format!("it passes {WORKLOAD_LIMIT} bytes")));
+/// `bounded_text` reads a regular file of at most [`TEXT_LIMIT`] bytes.
+fn bounded_text(path: &Path) -> Result<String, String> {
+    let named = |fault: String| format!("{}: {fault}", path.display());
+    let found = fs::symlink_metadata(path).map_err(|error| named(error.to_string()))?;
+    if !found.is_file() {
+        return Err(named("it is no regular file".to_owned()));
     }
-    let text = std::str::from_utf8(&held).map_err(|_| named("it is not UTF-8".to_owned()))?;
-    let kind = json::parse(text).and_then(|value| Kind::of(&value));
-    Ok((kind.map_err(named)?, sha256::hex(&held)))
+    let held = custody::read_held(path, &found, TEXT_LIMIT + 1)?;
+    if held.len() as u64 > TEXT_LIMIT {
+        return Err(named(format!("it passes {TEXT_LIMIT} bytes")));
+    }
+    String::from_utf8(held).map_err(|_| named("it is not UTF-8".to_owned()))
 }
 
 fn regular(path: PathBuf) -> Result<PathBuf, String> {
@@ -477,6 +477,7 @@ impl Run {
                 kind: contract.kind,
                 seed: options.seed,
                 workload_sha256: contract.workload_sha256,
+                shape_sha256: contract.shape_sha256,
             },
             measure,
             state,
