@@ -1148,34 +1148,53 @@ fn a_full_slot_with_an_entry_across_every_read_boundary_peaks_within_its_estimat
 }
 
 /// The bytes every routing of the rows of a full slot of `units` units keeps the guards of `destinations`
-/// destinations within: per destination its slot and unit bitmaps and the four key words of a vector's least
-/// capacity, and per row three words, its key fingerprint word, that word's doubling slack and its sort scratch.
+/// destinations within: per destination its slot bitmap, its unit words and the four key words of a vector's least
+/// capacity, and per row three words, its key fingerprint word, that word's doubling slack and its sort scratch. A
+/// destination's unit words are the fewer of the words of a bit for each unit of its share and the rows' count,
+/// stated here from the shares and no function of the decode.
 /// `checkpoint::tests::the_estimate_charges_the_guards_buffers_the_bound_every_routing_keeps` holds the estimate's
 /// charge for the guards' buffers to this bound.
 pub(crate) fn guard_bound(units: usize, limits: &super::LoadLimits, destinations: usize) -> u128 {
     let rows = (units as u128 - 1) * ROWS as u128;
-    let guard = guard_bytes(limits, destinations, rows as u64) as u128 + 4 * 8;
-    destinations as u128 * guard + rows * 3 * 8
+    let count = destinations as u128;
+    let slots = (limits.slot_count as u128).div_ceil(count).max(1);
+    let payload = u128::from(limits.payload_end - limits.payload_start);
+    let share = payload.div_ceil(count).max(1);
+    let guard = (slots.div_ceil(64) + share.div_ceil(64).min(rows)) * 8 + 4 * 8;
+    count * guard + rows * 3 * 8
 }
 
 /// A full slot whose rows all route to one destination, over 9 and over 69 destinations, and a slot of one entry per
-/// destination over 69, hold their guards' buffers within the charge [`guard_bound`] states for them: the bitmaps,
-/// key words and sort scratch every guard hands its runner after its seal, which the guards can hold at once, fit
-/// it, while the one guard's key words, which the last of the full slot's 1025 data units doubles, stand just under
-/// twice its entries and each guard of one entry holds a vector's least capacity.
+/// destination over 69, hold their guards' buffers within the charge [`guard_bound`] states for them: the slot
+/// bitmaps, unit words, key words and sort scratch every guard hands its runner after its seal, which the guards can
+/// hold at once, fit it, while the one guard's key words, which the last of the full slot's 1025 data units doubles,
+/// stand just under twice its entries and each guard of one entry holds a vector's least capacity. The guards hold
+/// the units' bits over a payload of eight units an entry, and the rows' spans over one of 2^40 units, where each
+/// of nine guards reserves the slot's 42,025 words and one of them fills them.
 #[test]
 fn a_slot_routed_to_one_destination_holds_its_guard_buffers_within_the_charge() {
-    for (count, destinations, spread) in [
-        (41 * 1025, 9, false),
-        (41 * 1025, 69, false),
-        (69, 69, true),
+    for (count, destinations, spread, wide) in [
+        (41 * 1025, 9, false, false),
+        (41 * 1025, 69, false, false),
+        (69, 69, true, false),
+        (41 * 1025, 9, false, true),
     ] {
+        let payload_end = match wide {
+            true => 1 << 40,
+            false => 8 * count as u64 + 8,
+        };
         let limits = super::LoadLimits {
-            payload_end: 8 * count as u64 + 8,
+            payload_end,
             slot_count: count + 1,
             n_max: count + 1,
             ..limits()
         };
+        let share = payload_end.div_ceil(destinations as u64);
+        assert_eq!(
+            unit_words(share, 41 * 1025).1,
+            wide,
+            "{share} units a guard"
+        );
         let (hasher, _) = routing(destinations);
         let route = |key: &[u8; 32]| {
             let mut words = [0; crate::index::LANES];
@@ -1301,17 +1320,24 @@ fn pairwise(spans: &[(u64, u32)]) -> bool {
 
 /// Over 300 generated sets of up to 120 one-extent entries, whose rows fill up to three one-unit windows, the decode
 /// refuses a set as `Overlap` exactly where two of its extents share a unit, by a comparison of every pair, and loads
-/// every other set, under a guard that holds the units' bits and under one that holds the rows' spans: the sets lie
+/// every other set, under a guard that holds the units' bits and under guards that hold the rows' spans: the sets lie
 /// in 2,048 units, whose 32 words the 41 rows of one data unit outnumber, and the spans stand under the tests' payload
-/// of 2^20 units. A third of the sets are packed end to end and share no unit, a third are packed but for their
-/// last extent, which starts on the first's unit, and a third are drawn over the units. A guard of spans that
-/// judged each window alone, or neighbours in arrival order, passes a set whose overlap lies across two windows.
+/// of 2^20 units and, over four destinations of 8,192 units each, around the edge between the first two, where an
+/// extent across the edge leaves each of the two guards a span. A third of the sets are packed end to end and share
+/// no unit, a third are packed but for their last extent, which starts on the first's unit, and a third are drawn
+/// over the units. A guard of spans that judged each window alone, or neighbours in arrival order, passes a set
+/// whose overlap lies across two windows.
 #[test]
 fn spans_overlap_exactly_where_two_extents_share_a_unit_as_the_bits_decide() {
     assert_eq!(unit_words(2048, 41), (32, false));
     assert_eq!(unit_words(1 << 20, 3 * 41), (3 * 41, true));
+    assert_eq!(unit_words(8192, 3 * 41), (3 * 41, true));
     let narrow = super::LoadLimits {
         payload_end: 2048,
+        ..limits()
+    };
+    let edged = super::LoadLimits {
+        payload_end: 4 * 8192,
         ..limits()
     };
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;
@@ -1339,10 +1365,6 @@ fn spans_overlap_exactly_where_two_extents_share_a_unit_as_the_bits_decide() {
         if case % 3 == 1 {
             spans[count - 1].0 = 0;
         }
-        let mut entries = entries(count);
-        for (entry, &(start, len)) in entries.iter_mut().zip(&spans) {
-            entry.extents = vec![ExtentLocator::new(start, len).unwrap().bits()];
-        }
         let overlaps = pairwise(&spans);
         refused += usize::from(overlaps);
         // The encode holds 41 rows a unit in entry order, so two extents share a window where they share a row unit.
@@ -1350,8 +1372,13 @@ fn spans_overlap_exactly_where_two_extents_share_a_unit_as_the_bits_decide() {
             (0..at).any(|other| at / 41 == other / 41 && pairwise(&[spans[at], spans[other]]))
         });
         across += usize::from(overlaps && !within);
-        for limits in [narrow, limits()] {
-            let (streamed, batch) = both_under(&entries, limits, 1);
+        // The sets stand 1,024 units below the edge at unit 8,192 under the four destinations.
+        for (limits, destinations, from) in [(narrow, 1, 0), (limits(), 1, 0), (edged, 4, 7168)] {
+            let mut entries = entries(count);
+            for (entry, &(start, len)) in entries.iter_mut().zip(&spans) {
+                entry.extents = vec![ExtentLocator::new(from + start, len).unwrap().bits()];
+            }
+            let (streamed, batch) = both_under(&entries, limits, destinations);
             let units = limits.payload_end;
             assert_eq!(streamed, batch, "case {case} of {units}");
             match overlaps {
