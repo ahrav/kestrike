@@ -1544,10 +1544,15 @@ struct Ceilings {
 /// elapsed since the first `Opened` turn. When `change_after` is `Some(after)`, the tenure invalidates object 4 on
 /// the first turn when `idle(&duties)` holds and at least `after * CEILING_US` microseconds have elapsed since the
 /// first `Opened` turn. The removal appends one REMOVE record to the tenure's suffix.
-fn ceilings_of_a_warm_tenure(ceilings: u64, change_after: Option<u64>) -> Ceilings {
+fn ceilings_of_a_warm_tenure(
+    ceilings: u64,
+    change_after: Option<u64>,
+    defer_blocks: u64,
+) -> Ceilings {
     let mut left = None;
     staged_over(warm_volume_certified(0), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy_every(CEILING_US * 1_000)));
+        let policy = policy_every(CEILING_US * 1_000).deferring(defer_blocks);
+        let mut duties = step_duties(&stage, Some(policy));
         let storage = stage.storage;
         let (mut opened, mut changed) = (None, None);
         let (mut looked, mut viewed) = (None, None);
@@ -1606,7 +1611,7 @@ fn ceilings_of_a_warm_tenure(ceilings: u64, change_after: Option<u64>) -> Ceilin
 
 #[test]
 fn an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear() {
-    let left = ceilings_of_a_warm_tenure(60, None);
+    let left = ceilings_of_a_warm_tenure(60, None, 0);
     assert_eq!(
         left.starts.len(),
         1,
@@ -1621,7 +1626,7 @@ fn an_idle_tenure_starts_one_pass_in_sixty_ceilings_and_keeps_roll_due_clear() {
 
 #[test]
 fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
-    let left = ceilings_of_a_warm_tenure(12, Some(5));
+    let left = ceilings_of_a_warm_tenure(12, Some(5), 0);
     let changed = left.changed.expect("the INVALIDATE ran");
     assert_eq!(
         left.starts.len(),
@@ -1649,6 +1654,22 @@ fn one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling() {
          start, {looked} submitted at the due turn"
     );
     assert_eq!(left.published, 2);
+    assert_eq!(left.refused, Some(0));
+    assert!(!left.roll_due);
+}
+
+#[test]
+fn one_change_within_the_policy_s_blocks_starts_no_pass_at_the_ceilings_behind_it() {
+    let left = ceilings_of_a_warm_tenure(12, Some(5), 1);
+    let changed = left.changed.expect("the INVALIDATE ran");
+    assert_eq!(
+        left.starts.len(),
+        1,
+        "the pass whose checkpoint names the tenure and none behind the change at {changed}: {:?}",
+        left.starts
+    );
+    assert!(left.starts[0] < changed, "{:?}", left.starts);
+    assert_eq!(left.published, 1);
     assert_eq!(left.refused, Some(0));
     assert!(!left.roll_due);
 }
