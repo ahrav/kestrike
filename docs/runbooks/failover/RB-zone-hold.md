@@ -3,11 +3,11 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 27 |
+| Revision | 28 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
-| Entry conditions | A zone event in which new attaches or replacements would add risk, or its end. |
+| Entry conditions | A zone event in which new attaches or replacements would add risk, a return decided under an installed wave ([RB-rollback](RB-rollback.md) step 2), or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
 | Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to write this run's claim when it relies on an inherited hold, with a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); `{state_dir}`; the state and `InvocationID` of the unit `kestrike-reconciler` on `{reconciler_host}`, read by the command of step 2's check (steps 1 and 2); `{store_read_role}` for step 2's record reads; for a clear beside a `Replacing` row, `{ec2_read_role}` for the state of its volume, `{config}` for `replacements_inflight_max`, and root on `{reconciler_host}` for the read of which build runs; `{report_viewer}` for step 2's read of an owner's last host report (the tool is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` and `{approver}` |
@@ -15,7 +15,7 @@
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
 | Verification | `holds.operator` in `status.json` reads the value set or, for a run stopped at step 1 on a failed read-back of its claim, true at the `directory_version` the run found. |
 | Escalation | `{escalation_owner}` |
-| Entry points | A planned action; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold. |
+| Entry points | A planned action; step 2 of [RB-rollback](RB-rollback.md), for a return decided under an installed wave; the standby-capacity row `fresh-held-operator` reads a fresh need under the hold. |
 | Evidence | Both directory versions and the documents after them, and for each run the hold's value as read, the reason recorded for it and whether the run changed it, and for a run that relies on an inherited hold, that the run relies on the hold and the run's end (step 1), in `{evidence_store}`. A run that relies on an inherited hold records its claim there by `zone` and directory `version` at its read, giving the time of that read under the lock and naming its execution. For the claim, its read-back, the run's end, the abandonment record and the search ahead of a clear, each run uses the directory file's `zone` number, read with `version` under the lock. |
 
 ## What the code does
@@ -64,7 +64,7 @@ of a `Rollback` reads no hold: one
 that the gate installs under the hold restarts nothing until a tick reads the hold clear, so a rollback's restarts
 wait for the clear, which follows step 1's rules: a hold whose reason is unresolved, or on which another run relies,
 stays set. A `Rollback` that the gate decided under the hold is not sent a second time for the clear: the installed wave goes on by itself, the same command under the same order reads its first answer and changes nothing, and a new `Rollback` takes a new order ([RB-wave](RB-wave.md), ORDERED). A hold set
-while the gate holds an unreleased action withholds each copy that the gate has yet to send. An action with no copy out spends none of its progress bound under it; one with a copy out that stays unverified, and that the gate has not read resumed in place, halts the gate once a tick reads its age past the bound, which a tick refused whole does not read ([RB-wave](RB-wave.md) step 4). A first attempt that the gate read resumed in place stands outside that bound: it waits for its one retry, which the gate judges anew once a tick reads the hold clear. A hold is best set while the gate holds no unreleased action. A clear
+while the gate holds an unreleased action withholds each copy that the gate has yet to send. An action with no copy out spends none of its progress bound under it; one with a copy out that stays unverified, and that the gate has not read resumed in place, halts the gate once a tick reads its age past the bound, which a tick refused whole does not read ([RB-wave](RB-wave.md) step 4). A first attempt that the gate read resumed in place stands outside that bound: it waits for its one retry, which the gate judges anew once a tick reads the hold clear. A hold is best set while the gate holds no unreleased action. A return decided under an installed wave cannot wait for that: its hold is set at the decision ([RB-rollback](RB-rollback.md) step 2). A clear
 ends no latched halt and renews no authorization. An installed wave or rollback goes on with no further command
 where the authorization the gate holds still stands and no other check of the gate holds it; where that
 authorization lapsed under the hold (its `until_us` passed, or a successor gate took the wave), the wave admits
