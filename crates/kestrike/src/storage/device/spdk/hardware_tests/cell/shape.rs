@@ -162,8 +162,8 @@ impl Values {
     }
 }
 
-/// The small PUTs of an `hdd` plan of 524,224 keys or more.
-pub(crate) const SMALL: u32 = 224;
+/// Eight joined commands of 64 records of one page each.
+pub(crate) const SMALL: u32 = 512;
 
 pub(crate) fn mask_of(node: u32) -> Result<NodeMask, String> {
     NodeMask::from_nodes(&[node as usize]).ok_or_else(|| format!("node {node}"))
