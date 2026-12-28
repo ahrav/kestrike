@@ -545,7 +545,7 @@ pub(crate) const DECLINED: [Candidate; 52] = [
              and `hold_once` call it; `hold` is called by the native driver's attach, stop, \
              fence and teardown and their watchdogs, on a controller they hold, by the soak's \
              park and, in a test build, by the hardware cases and the cases that read a park; \
-             `hold_once` is called by the hosted client's three parks; no profile's plan \
+             `hold_once` is called by the hosted client's parks; no profile's plan \
              attaches a controller, runs a soak, starts a hosted client or runs such a case",
         ),
     },

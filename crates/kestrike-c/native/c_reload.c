@@ -30,7 +30,10 @@
  *
  * Behind an answer for which the header's table "When the process may end"
  * reads "stays alive" the program keeps itself alive: a first or a second
- * start so answered. It keeps itself alive as well behind a stop whose report
+ * start so answered. Beyond that table it keeps itself alive behind a start
+ * refused at a stage from the environment's through the port's attach, where
+ * the table reads "may end": the stage's number alone shows the program no
+ * proven stop. It keeps itself alive as well behind a stop whose report
  * reads the contained outcome, behind a second start that came up beside the
  * first, which leaves two runtimes, and behind a stop that did not return
  * KESTRIKE_OK. It prints its line ahead of the hold, but for a first start so

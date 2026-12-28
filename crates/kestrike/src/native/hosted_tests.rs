@@ -1431,7 +1431,7 @@ fn started_over(
     let ended = ended.expect("the start parks or returns");
     match &ended {
         Ended::Parked(parked) => {
-            // The park is the starter's own: for a function in reach, or behind a containment whose notice its runtime's drop returned on.
+            // The park holds the starter's thread: its own half of the hold for a function in reach, or the contained notice, which its straight line pays behind a start or a stop that returned on a containment's notice and its runtime's drop pays in an unwind.
             let known = [HELD_IN_REACH, HELD_CONTAINED];
             assert!(known.contains(&&*parked.notice), "the park's notice");
             assert!(!start.is_finished(), "the start ended behind its park");
@@ -1466,7 +1466,7 @@ fn parked_over(
 /// or was unread, where the second count is no lower on every page size or
 /// names other sizes, where ready went unreported and where the release
 /// held; the end record says which. Where the release held with the
-/// stop's outcome absent, as at a pool behind the port's own stop, the
+/// stop's outcome `Contained`, as at a pool behind the port's own stop, the
 /// start clears its network function's bus mastering once more, reads the
 /// clear back and ends at 1 behind that end record: it does not park.
 ///
@@ -2226,7 +2226,7 @@ fn a_served_start_in_reach_whose_ready_step_unwinds_its_starter_still_parks_with
 
 /// A served start whose stop is contained holds its process also where its starter unwinds out of its ready step. The start comes up; its ready step is entered and panics, and the unwind drops the runtime, whose release leaves the port's stop unproven: the port asks the supervisor, the runtime tells the containment, and the supervisor parks the polling thread. The runtime's drop joins nothing on that notice and parks the starter there, with the contained notice and no end record.
 ///
-/// A hold that is paid only on the starter's straight line fails here: the unwind passes that line by, the starter's thread ends, and the process goes on to hand back memory behind an unproven stop.
+/// The case rejects a drop that returns on the containment's notice, on the program's path: the starter's thread then ends with its unwind, and the process goes on to hand back memory behind an unproven stop.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3269,7 +3269,7 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
             let _ = std::fs::remove_dir_all(&shared);
         }
 
-        // A release held at the undo leaves the stop's outcome absent, behind the port's own stop: the start reads its function stopped, publishes its end record and ends at 1.
+        // A release held at the undo leaves the stop's outcome `Contained`, behind the port's own stop: the start reads its function stopped, publishes its end record and ends at 1.
         let held = scratch("check-held");
         let refused = (None, Some(Plant::Refuse(ReleaseStage::Undo)));
         // A wrong form of the rule parks this start, which the child's deadline then ends.

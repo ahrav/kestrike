@@ -126,9 +126,10 @@ fn released(scene: &Scripted) -> (usize, usize, usize) {
     (steps.undone(), memory.calls(Op::Unmap).len(), memory.live())
 }
 
-/// Under `Plant::Refuse(ReleaseStage::PortStop)` the port's stop fails at the runtime's stop, and the port asks the `Holding` supervisor. Each waiter then reads `Outcome::Contained`, the supervisor's lend reads `Refusal::Contained`, and the stop returns `on_the_notice()` while `Holding` blocks the polling thread. The release has undone no registration and unmapped nothing while `Holding` blocks, and the same holds after `Holding` returns and the polling thread ends. The queued gets and put share one absolute deadline, measured `wait_us` from the `handle.now_us()` call before submission. The helper stops the runtime only once the lock counts each waiter parked, and reads each waiter's outcome within the cases' bound, so it rejects a containment that ends each request and signals nobody; its two reads of the release reject one that goes on behind the unproven stop once the supervisor returned.
+/// Under `Plant::Refuse(ReleaseStage::PortStop)` the port's stop fails at the runtime's stop, and the port asks the `Holding` supervisor. Each waiter then reads `Outcome::Contained`, the supervisor's lend reads `Refusal::Contained`, and the stop returns `on_the_notice()` while `Holding` blocks the polling thread. The release has undone no registration and unmapped nothing while `Holding` blocks, and the same holds after `Holding` returns and the polling thread ends. The queued gets and put share one absolute deadline, measured `wait_us` from the `handle.now_us()` call before submission. The case starts its stop once the lock counts each waiter parked, asserts that count behind the stop's start, where its thread no longer owns the runtime, and reads each waiter's outcome within the cases' bound, so it rejects a containment that ends each request and signals nobody; the control, whose waiters read `Expired` parked or not, asserts no park. its two reads of the release reject one that goes on behind the unproven stop once the supervisor returned.
 fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
     let (scene, held) = held_over(bringup_tests::Plant::Refuse(ReleaseStage::PortStop));
+    let wakes = plant.is_none();
     let mut roomy = config();
     roomy.entries = 8;
     let runtime = (scene.start(roomy, None, plant)).expect("the start needs no owner");
@@ -152,18 +153,25 @@ fn an_unproven_stop_contains(plant: Option<Plant>, wait_us: u64) {
         });
         ended_as
     });
-    // The test waits for every waiter to park so containment exercises the wakeup path.
+    // The containment is to find each waiter parked, so that its wake is what ends the waiter's wait. The loop asserts nothing: this thread still owns the runtime, and a failed assertion here would drop it into the port's unproven stop, where the drop holds this thread. The loop ends once the lock counts each waiter parked, or at the earlier of the cases' bound and the requests' deadline.
     let began = Instant::now();
-    while tickets
-        .iter()
-        .any(|ticket| handle.parked_on(ticket.entry) == 0)
-    {
-        assert!(began.elapsed() < PROMPT, "each waiter parks in its wait");
+    let parked = loop {
+        if tickets
+            .iter()
+            .all(|ticket| handle.parked_on(ticket.entry) > 0)
+        {
+            break true;
+        }
+        if began.elapsed() >= PROMPT || handle.now_us() >= deadline_us {
+            break false;
+        }
         thread::yield_now();
-    }
+    };
     let mut lent = handle.lend().expect("an entry is free");
     assert!(lent.write(b"body"));
     let stopped = stopping(runtime);
+    // The control's waiters read `Expired` parked or not, so the control asserts no park.
+    assert!(parked || !wakes, "each waiter parks in its wait");
     let began = Instant::now();
     while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
         assert!(began.elapsed() < PROMPT, "the stop closes admission");

@@ -67,6 +67,9 @@
  * any effect. A `serve` that cannot start ends at 1 with its reason on the
  * error stream, or keeps itself alive where the header's table "When the
  * process may end" reads "stays alive", behind such an answer of the start.
+ * Beyond that table it keeps itself alive behind a start refused at a stage
+ * from the environment's through the port's attach, where the table reads
+ * "may end": the stage's number alone shows the program no proven stop.
  * It keeps itself alive as well behind a stop whose report reads the
  * contained outcome, whose `end` record it attempts first, and behind a stop
  * that did not return KESTRIKE_OK, which shows no runtime down. A process that

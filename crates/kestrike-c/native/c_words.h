@@ -517,10 +517,13 @@ static const char *credential_read(struct start *start)
 }
 
 /*
- * Whether the header's table "When the process may end" reads "stays alive"
- * behind `answer`, an answer of kestrike_start other than KESTRIKE_OK: a
- * panic, and a stage from the environment's to the port's attach, whose number
- * shows no proven stop of a device the environment's probe may have reached.
+ * Whether the two programs keep their process alive behind `answer`, an
+ * answer of kestrike_start other than KESTRIKE_OK. A panic is the answer for
+ * which the header's table "When the process may end" reads "stays alive".
+ * The programs hold beyond that table as well, behind a stage from the
+ * environment's to the port's attach, where the table reads "may end": the
+ * stage's number alone shows them no proven stop of a device the
+ * environment's probe may have reached.
  */
 static int start_holds(int32_t answer)
 {

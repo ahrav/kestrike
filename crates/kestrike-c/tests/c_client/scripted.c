@@ -15,7 +15,9 @@
  *
  * The start, the handle and the stop answer as a runtime does that came up
  * and stopped with nothing held. The nine calls of a request refuse: the case
- * sends no request line.
+ * sends no request line. Under the script `contained`, the word of
+ * KESTRIKE_SCRIPT_STOP, the stop answers as one that contained its runtime: a
+ * release held at the header pool beside the contained outcome.
  *
  * `poll` returns the C library's answer. Under a script, the word of
  * KESTRIKE_SCRIPT_READY, it first holds back its first answer that standard
@@ -83,11 +85,18 @@ int32_t kestrike_handle(kestrike_runtime_token runtime,
 int32_t kestrike_stop(kestrike_runtime_token runtime,
 		      kestrike_stop_report *report)
 {
+	const char *script = getenv("KESTRIKE_SCRIPT_STOP");
+
 	(void)runtime;
 	memset(report, 0, sizeof *report);
 	report->held_present = KESTRIKE_ABSENT;
 	report->outcome_present = KESTRIKE_PRESENT;
 	report->outcome = KESTRIKE_OUTCOME_STOPPED;
+	if (script != NULL && strcmp(script, "contained") == 0) {
+		report->held_present = KESTRIKE_PRESENT;
+		report->held = KESTRIKE_RELEASE_HEADER_POOL;
+		report->outcome = KESTRIKE_OUTCOME_CONTAINED;
+	}
 	return KESTRIKE_OK;
 }
 
