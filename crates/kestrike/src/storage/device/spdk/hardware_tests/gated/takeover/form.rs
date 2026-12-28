@@ -172,8 +172,14 @@ fn held(by: &str, base: &Base, start: u64, given: Option<Form>) -> Result<(), St
     ))
 }
 
-pub(crate) fn matched(base: &Base, given: Option<Form>) -> Result<(), String> {
-    held("a command of it", base, last(base)?, given)
+/// `matched` holds the word of a command to the form of the start `ordinal`, the one that the command asks.
+///
+/// # Errors
+///
+/// The refusal of that start's form record, a record of the recording disk beside no form record, and the variable
+/// with both forms where they differ.
+pub(crate) fn matched(base: &Base, ordinal: u64, given: Option<Form>) -> Result<(), String> {
+    held("a command of it", base, ordinal, given)
 }
 
 fn last(base: &Base) -> Result<u64, String> {

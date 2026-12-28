@@ -1,5 +1,6 @@
 //! The adapter of an armed tenure: it stands between the gated owner and the adapter the tenure would run through
-//! unarmed, and puts the recording disk inside the cap of each driver that adapter hands out. The hold's adapter
+//! unarmed, and puts the recording disk on the capped driver that adapter hands out, so the rig's cap holds the disk's
+//! own commands as it holds the cache's. The hold's adapter
 //! [`hold::Recording`] keeps a record of the cache's own writes, and [`TakeoverAdapter`] keeps none of them: its
 //! disk writes blocks of its own to the named extents and records those.
 
@@ -11,6 +12,7 @@ use super::super::super::cell::measure::Stopped;
 use super::super::super::cell::owner::{CellRig, Refused};
 use super::super::hold::{self, Arming, Tenure, recapped};
 use super::super::owner::{Admitting, Attacher, Inside, Restarting, Stored, Tenured};
+use super::block::extents;
 use super::disk::{Armed, Kept, Recorder};
 use super::form::EXTENTS;
 use crate::bind::FreshRecords;
@@ -18,39 +20,53 @@ use crate::failover::evidence::Pair;
 use crate::failover::records::Layout;
 use crate::host::incarnation::Single;
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{BufferArena, Disk, ReservationLimits};
+use crate::storage::{BufferArena, DeviceGeometry, Disk, ReservationLimits};
 
 struct TakeoverAdapter<'a, W> {
     inner: W,
     arena: &'a BufferArena<TestPlatform>,
     armed: Option<Armed>,
+    ends: u64,
     kept: Kept<'a>,
 }
 
-/// `roomy` passes a driver whose queue holds the disk's own commands beside a full command table. With less room
-/// the driver would refuse, as behind a full queue, a command that it takes from an unarmed tenure.
+/// `roomy` passes a driver whose queue holds the disk's own commands beside a full command table, and whose cap leaves
+/// the named extents whole above the end of the tenure's shape. With less queue the driver would refuse, as behind a
+/// full queue, a command that it takes from an unarmed tenure. With less room above the shape the disk would write
+/// where the cache can place an object.
 ///
 /// # Errors
 ///
-/// The refusal `takeover-depth`, behind the driver's stop.
-fn roomy<'a, R: CellRig<'a>>(rig: &mut R, disk: R::Disk) -> Result<R::Disk, Refused> {
+/// The refusals `takeover-depth` and `takeover-bound`, each behind the driver's stop.
+fn roomy<'a, R: CellRig<'a>>(rig: &mut R, disk: R::Disk, ends: u64) -> Result<R::Disk, Refused> {
     let needed = u32::from(rig.planner().table_depth) + EXTENTS as u32;
-    let depth = disk.geometry().queue_depth;
-    if depth >= needed {
+    let DeviceGeometry {
+        queue_depth: depth,
+        capacity,
+        ..
+    } = disk.geometry();
+    let (code, reason) = if depth < needed {
+        let reason = format!(
+            "the driver's queue of {depth} holds no takeover's commands beside the cache's: both take {needed}"
+        );
+        ("takeover-depth", reason)
+    } else if extents(capacity).is_none_or(|[first, ..]| first < ends) {
+        let reason = format!(
+            "the driver's cap of {capacity} bytes holds no named extents above a shape that ends at {ends}"
+        );
+        ("takeover-bound", reason)
+    } else {
         return Ok(disk);
-    }
-    let reason = format!(
-        "the driver's queue of {depth} holds no takeover's commands beside the cache's: both take {needed}"
-    );
+    };
     let refused = Refused {
         reason: Some(reason),
-        ..Refused::new("takeover-depth")
+        ..Refused::new(code)
     };
     Err(refused.behind(rig.stop_driver(disk)))
 }
 
 impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a, W> {
-    type Inner = Recorder<'a, W::Inner>;
+    type Inner = Recorder<'a, Capped<W::Inner>>;
 
     fn limits(&self) -> ReservationLimits {
         self.inner.limits()
@@ -62,7 +78,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
 
     fn gated(&mut self, rig: &mut R) -> Result<R::Disk, Refused> {
         let disk = self.inner.gated(rig)?;
-        roomy(rig, disk)
+        roomy(rig, disk, self.ends)
     }
 
     fn fresh(
@@ -99,14 +115,12 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
         let bytes = capped.geometry().capacity;
         let armed = self.armed.take().expect("one driver a tenure");
         let kept = Rc::clone(&self.kept);
-        let recorder = Recorder::new(capped.into_inner(), armed, self.arena, kept);
+        let recorder = Recorder::new(capped, armed, self.arena, kept);
         recapped(recorder, bytes)
     }
 
     fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk {
-        let bytes = disk.geometry().capacity;
-        let inner = recapped(disk.into_inner().returned(), bytes);
-        self.inner.unwrap(inner)
+        self.inner.unwrap(disk.into_inner().returned())
     }
 
     fn single<'s>(&self, rig: &R, local: &FreshRecords<'s>) -> Result<Option<Single<'s>>, String> {
@@ -121,7 +135,8 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
 /// `tenured` is [`hold::tenured`] for a start that was given a takeover's form or none. With no `armed` it is that
 /// call and nothing else. With one the tenure runs over the recording disk, inside the writes record's wrapper
 /// where one runs, and a buffer that a command of the disk still held at the hand-back returns to its pool here,
-/// behind a stop the rig proved.
+/// behind a stop the rig proved. A tenure whose disk could not confirm a record ends with the cause `takeover-record`,
+/// so its owner publishes no clean end.
 pub(crate) fn tenured<'a, R, W, T>(
     rig: &mut R,
     inside: W,
@@ -137,14 +152,20 @@ where
     let Some(armed) = armed else {
         return hold::tenured(rig, inside, arming, tenure);
     };
-    let kept = Kept::default();
+    let (kept, unconfirmed) = (Kept::default(), Rc::clone(&armed.unconfirmed));
     let recording = TakeoverAdapter {
         inner: inside,
         arena: rig.arena(),
+        ends: armed.ends,
         armed: Some(armed),
         kept: Rc::clone(&kept),
     };
-    let (tenured, latched) = hold::tenured(rig, recording, arming, tenure);
+    let (mut tenured, latched) = hold::tenured(rig, recording, arming, tenure);
+    if unconfirmed.get() {
+        tenured
+            .ended
+            .get_or_insert_with(|| "takeover-record".to_owned());
+    }
     if let Stopped::Clean | Stopped::Unfinished(_) = tenured.stopped {
         for buffer in kept.borrow_mut().drain(..) {
             drop(ManuallyDrop::into_inner(buffer));

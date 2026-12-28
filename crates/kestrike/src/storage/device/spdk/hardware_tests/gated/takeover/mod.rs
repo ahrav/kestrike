@@ -17,7 +17,8 @@
 //! - PASS-THROUGH: the recording disk hands each command of the cache to the driver, and each terminal of one
 //!   to the cache, unchanged and in the driver's order. It keeps the terminals of its own commands, which
 //!   carry tokens that no command table issues. An armed driver starts with a queue slot for each of its own
-//!   commands beside the cache's table, and an armed arena holds a buffer for each beside the cache's fills.
+//!   commands beside the cache's table, and an armed arena holds a buffer for each beside the cache's fills. The driver
+//!   of a kind that one host alone reaches gets no such slots: a start and an owner of that kind refuse the word.
 //! - BEHIND-OPEN: the disk writes a record only for a command that asks, and a command asks only behind the
 //!   start's accepted open record. So a record of the disk stands beside that open record.
 

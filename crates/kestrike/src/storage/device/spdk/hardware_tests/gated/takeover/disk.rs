@@ -3,27 +3,36 @@
 //!
 //! Invariants, beside those of the module:
 //!
-//! - OWN-TOKENS: a command of the disk carries [`token`] of its extent, whose low 16 bits lie past every slot of a
-//!   command table, and each extent has at most one command with the driver. So no token of the disk equals one of
-//!   the cache's outstanding tokens.
+//! - OWN-TOKENS: a command of the disk carries [`token`] of its extent, whose low 16 bits read 65,535. No table has a
+//!   slot of that number, since a table's depth is at most 65,535, and the disk refuses a command that another caller
+//!   submits under one of the four tokens. The greatest raw value is none of them: the driver's own canary read carries
+//!   it. Each extent has at most one command with the driver. So no token of the disk
+//!   equals an outstanding token of the cache.
 //! - BUFFER-HELD: the buffer of a command goes back to its pool behind the command's terminal or behind a proven
 //!   stop of the driver, and not before. A buffer whose command has neither when the driver is handed back stays
 //!   in [`Kept`] until the adapter has the rig's stop.
-//! - OWN-RANGE: each command of the disk covers one named extent whole. The driver below the disk is not capped, and
-//!   the ranges follow from the owner's byte bound in [`Armed`] alone, so none reaches past that bound.
+//! - OWN-RANGE: each command of the disk covers one named extent whole. The extents are the units directly below the cap
+//!   of the driver the disk stands on, which refuses a range that ends past it.
+//! - ONE-STREAM: the first status that deposes the owner, on a command of the disk or of the cache, ends the stream for
+//!   the rest of the tenure, and so does the driver's loss or its proven stop. No later ask begins another.
+//! - LIVE-ANSWER: the disk states the stream's record for an ask only while the driver holds a write that it took for
+//!   each named extent, behind a pick that offered them to the device. So the record shows four writes out at that
+//!   pick, and nothing of a later moment.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use serde::Serialize;
 
 use super::super::super::cell::commands::told;
-use super::super::super::cell::exercise::record_name;
+use super::super::super::cell::exercise::{opening, record_name};
 use super::super::super::cell::inputs::Base;
 use super::super::super::cell::measure::inside;
+use super::super::super::cell::owner::Opened;
 use super::super::super::cell::state;
 use super::super::instants::{ASK_PERIOD_US, line, recorded};
 use super::block::{Block, Tag, extents};
@@ -33,67 +42,79 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     AttachFacts, Buffer, BufferArena, CommandToken, Completion, CompletionSink, DeviceGeometry,
     DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, LossWord, PoolKind, QuiesceStatus,
-    ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
+    RefusalReason, ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
 };
 
 /// How long the disk waits for the terminals of its own writes when the tenure hands its driver back.
 pub(crate) const PATIENCE_US: u64 = 1_000_000;
 
-/// What arms a tenure's disk: where its records go and whose they are, the owner's byte bound, the clock its records
-/// state and [`PATIENCE_US`], which a case shortens where nothing runs its device at the hand-back.
+/// What arms a tenure's disk: where its records go and whose they are, the end of the tenure's shape in bytes, the
+/// clock its records state and [`PATIENCE_US`], which a case shortens where nothing runs its device at the hand-back.
+/// `unconfirmed` is set once a record's publication failed. The disk publishes nothing behind that, since the entry at
+/// the record's name can then be another writer's.
 pub(crate) struct Armed {
     pub(crate) dir: PathBuf,
     pub(crate) base: Base,
     pub(crate) ordinal: u64,
-    pub(crate) bound: u64,
+    pub(crate) ends: u64,
     pub(crate) clock: fn() -> Option<u64>,
     pub(crate) patience_us: u64,
+    pub(crate) unconfirmed: Rc<Cell<bool>>,
 }
 
 /// The buffers of commands that had no terminal when the tenure's driver was handed back.
 pub(super) type Kept<'a> = Rc<RefCell<Vec<ManuallyDrop<Buffer<'a>>>>>;
 
 impl Armed {
-    fn published(&self, act: Act, record: &impl Serialize) {
-        let name = record_name(act.kind(), self.ordinal);
-        if let Err(error) = state::publish(&self.dir, &name, line(record).as_bytes()) {
-            told(format_args!("{name}: {:?}", error.kind()));
+    /// `published` returns whether the record's publication is confirmed.
+    fn published(&self, act: Act, record: &impl Serialize) -> bool {
+        if self.unconfirmed.get() {
+            return false;
         }
+        let name = record_name(act.kind(), self.ordinal);
+        let published = state::publish(&self.dir, &name, line(record).as_bytes());
+        if let Err(error) = &published {
+            told(format_args!("{name}: {:?}", error.kind()));
+            self.unconfirmed.set(true);
+        }
+        published.is_ok()
     }
 }
 
-/// One named extent with the buffer of its commands. `out` is set from a command's submit to its terminal.
+/// One named extent with the buffer of its commands. `out` is set from a command's submit to its terminal, and `taken`
+/// from the driver's word that it took the command: a submit that unwound leaves `out` alone.
 struct Slot<'a> {
     range: DeviceRange,
     buffer: ManuallyDrop<Buffer<'a>>,
     out: bool,
+    taken: bool,
 }
 
-/// The stream of `pending` writes. `begun` marks the extents that had a write submitted, `shown` that the record
-/// stands under the ask of `of`, and `over` that no further write is submitted: behind a deposing status.
+/// The stream of `pending` writes. `submitted` counts each write that the driver took and each whose submit unwound, and
+/// `shown` marks that the record stands under the ask of `of`.
 struct Stream {
     of: Of,
     first: u64,
     submitted: u64,
-    begun: [bool; EXTENTS],
     terminals: BTreeMap<Raw, u64>,
     shown: bool,
-    over: bool,
 }
 
 /// The token of the disk's command on the extent `extent`.
 fn token(extent: usize) -> CommandToken {
-    CommandToken::from_raw(u64::MAX - extent as u64)
+    CommandToken::from_raw(u64::MAX - ((extent as u64 + 1) << 16))
 }
 
 fn extent_of(token: CommandToken) -> Option<usize> {
-    let extent = usize::try_from(u64::MAX - token.raw()).ok()?;
-    (extent < EXTENTS).then_some(extent)
+    let above = u64::MAX - token.raw();
+    let extent = usize::try_from(above >> 16).ok()?.checked_sub(1)?;
+    (above & 0xffff == 0 && extent < EXTENTS).then_some(extent)
 }
 
 /// The driver of an armed tenure. It holds buffers of the arena while a stream runs or a write of one is out.
 /// `admitted` is set at the first gate pass, `answered` is the number of the last ask the disk took, and `refused`
-/// is set once an ask that does not read was told.
+/// is set once an ask that the disk does not take was told. `deposed` is set at the first status that deposes the owner.
+/// `preempt` is the cache's own Preempt that is with the driver: its status is no verdict on the owner.
 pub(super) struct Recorder<'a, D> {
     disk: D,
     armed: Armed,
@@ -107,6 +128,8 @@ pub(super) struct Recorder<'a, D> {
     slots: Vec<Slot<'a>>,
     sequence: u64,
     stream: Option<Stream>,
+    deposed: bool,
+    preempt: Option<CommandToken>,
     stopped: bool,
 }
 
@@ -131,12 +154,15 @@ impl<'a, D: Disk> Recorder<'a, D> {
             slots: Vec::new(),
             sequence: 0,
             stream: None,
+            deposed: false,
+            preempt: None,
             stopped: false,
         }
     }
 
     /// `handed` moves what the driver gave to `sink` in its order, takes the disk's own completions out, and
-    /// returns their count. What the sink refuses stays for the next pick.
+    /// returns their count. What the sink refuses stays for the next pick. It looks at each status first, so a
+    /// terminal of the cache that deposes the owner ends the stream ahead of the turn that would refill it.
     fn handed(&mut self, sink: &mut CompletionSink<'_>) -> usize {
         let mut own = 0;
         let mut fresh = std::mem::take(&mut self.fresh);
@@ -146,7 +172,15 @@ impl<'a, D: Disk> Recorder<'a, D> {
                 self.landed(extent, completion.status);
                 false
             }
-            None => sink.push(*completion).is_err(),
+            None => {
+                let preempt = self.preempt == Some(completion.token);
+                self.deposed |= self.admitted && !preempt && completion.status.deposes();
+                let handed = sink.push(*completion).is_ok();
+                if preempt && handed {
+                    self.preempt = None;
+                }
+                !handed
+            }
         });
         self.fresh = fresh;
         own
@@ -154,22 +188,28 @@ impl<'a, D: Disk> Recorder<'a, D> {
 
     fn landed(&mut self, extent: usize, status: DeviceStatus) {
         if let Some(slot) = self.slots.get_mut(extent) {
-            slot.out = false;
+            (slot.out, slot.taken) = (false, false);
         }
+        self.deposed |= status.deposes();
         if let Some(stream) = &mut self.stream {
             *stream.terminals.entry(status.into()).or_default() += 1;
-            stream.over |= status.deposes();
         }
+    }
+
+    /// `ceased` is whether the tenure takes no further write of a stream (ONE-STREAM).
+    fn ceased(&self) -> bool {
+        self.deposed || self.stopped || self.disk.lost()
     }
 
     /// `turn` runs behind each pick of a serving tenure: it looks for an ask and submits what is due.
     fn turn(&mut self) {
-        let Some(now) = self.admitted.then(self.armed.clock).flatten() else {
+        if !self.admitted {
             return;
-        };
-        self.look(now);
+        }
+        if let Some(now) = (self.armed.clock)() {
+            self.look(now);
+        }
         self.streamed();
-        // A submit that unwound takes the stream with it and can leave a write with the driver.
         if self.stream.is_none() && self.outstanding() == 0 {
             self.freed();
         }
@@ -189,7 +229,10 @@ impl<'a, D: Disk> Recorder<'a, D> {
         if !self.slots.is_empty() {
             return true;
         }
-        let lent = extents(self.armed.bound).into_iter().map(|start| {
+        let Some(starts) = extents(self.disk.geometry().capacity) else {
+            return false;
+        };
+        let lent = starts.into_iter().map(|start| {
             let range = DeviceRange::new(start, UNIT as u32).ok()?;
             Some((range, self.arena.acquire(PoolKind::ReceiveWrite).ok()?))
         });
@@ -200,6 +243,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
             range,
             buffer: ManuallyDrop::new(buffer),
             out: false,
+            taken: false,
         };
         self.slots = lent.into_iter().map(slot).collect();
         true
@@ -209,31 +253,47 @@ impl<'a, D: Disk> Recorder<'a, D> {
         self.slots.iter().filter(|slot| slot.out).count() as u64
     }
 
-    /// `look` reads the directory for an ask at most once in [`ASK_PERIOD_US`]. An ask that finds a stream that is
-    /// ending or no free buffer stands for a later look.
+    /// `look` reads the directory for an ask at most once in [`ASK_PERIOD_US`]. An ask stands for a later look where the
+    /// start's open record does not stand yet, where no buffer is free, and once the stream has ceased. An ask of
+    /// another session than the accepted open's is told once and taken by no look.
     fn look(&mut self, now: u64) {
         if now.saturating_sub(self.looked_us) < ASK_PERIOD_US {
             return;
         }
         self.looked_us = now;
-        let armed = &self.armed;
-        let ask = match recorded::<Ask>(&armed.dir, ASK, armed.ordinal, &armed.base) {
-            Ok(ask) => ask.filter(|ask| ask.of.ask > self.answered),
+        match self.due() {
+            Ok(Some(ask)) if !self.ceased() && self.lent() => {
+                self.answered = ask.of.ask;
+                self.asked(ask);
+            }
+            Ok(_) => {}
             Err(why) => {
                 if !std::mem::replace(&mut self.refused, true) {
                     told(format_args!("{why}"));
                 }
-                None
             }
-        };
-        let closing = self.stream.as_ref().is_some_and(|stream| stream.over);
-        let Some(ask) = ask.filter(|_| !closing) else {
-            return;
-        };
-        if self.lent() {
-            self.answered = ask.of.ask;
-            self.asked(ask);
         }
+    }
+
+    /// `due` is an ask that the disk has not taken, of the session that the start's accepted open record states.
+    fn due(&self) -> Result<Option<Ask>, String> {
+        let Armed {
+            dir, base, ordinal, ..
+        } = &self.armed;
+        let ask = recorded::<Ask>(dir, ASK, *ordinal, base)?;
+        let Some(ask) = ask.filter(|ask| ask.of.ask > self.answered) else {
+            return Ok(None);
+        };
+        let Some((open, _)) = opening(dir, *ordinal, base)? else {
+            return Ok(None);
+        };
+        if open.open == Opened::Refused || open.session != Some(ask.of.session) {
+            let name = record_name(ASK, *ordinal);
+            return Err(format!(
+                "{name} is of another session than the start's accepted open"
+            ));
+        }
+        Ok(Some(ask))
     }
 
     /// `asked` begins the stream. A further ask leaves a stream that runs as it is, and the stream's record then
@@ -245,60 +305,85 @@ impl<'a, D: Disk> Recorder<'a, D> {
             of: of.clone(),
             first,
             submitted: 0,
-            begun: [false; EXTENTS],
             terminals: BTreeMap::new(),
             shown: false,
-            over: false,
         });
         (stream.of, stream.shown) = (of, false);
     }
 
-    /// `streamed` submits the next write of each extent whose last one ended, states the record once each extent had
-    /// one, and ends a stream that is over once no write is out.
+    /// `streamed` submits the next write of each extent whose last one ended, states the record for an ask that waits
+    /// (LIVE-ANSWER), and ends a stream that has ceased once no write is out.
     fn streamed(&mut self) {
-        let Some(mut stream) = self.stream.take() else {
+        let Some(session) = self.stream.as_ref().map(|stream| stream.of.session) else {
             return;
         };
         for extent in 0..EXTENTS {
-            if stream.over {
-                break;
+            if self.slots[extent].out || self.ceased() {
+                continue;
             }
+            // The attempt is counted ahead of its submit, which can unwind behind the driver's take: its number is
+            // then used up, and its terminal lands on the stream that issued it. A refusal takes both back.
+            self.sequence += 1;
+            self.attempts(|submitted| submitted + 1);
             let block = Block {
                 tag: Tag::Pending,
-                session: stream.of.session,
+                session,
                 extent: extent as u64,
-                sequence: self.sequence + 1,
+                sequence: self.sequence,
             };
-            if self.written(extent, &block) {
-                self.sequence += 1;
-                stream.submitted += 1;
-                stream.begun[extent] = true;
+            if !self.written(extent, &block) {
+                self.sequence -= 1;
+                self.attempts(|submitted| submitted - 1);
             }
         }
-        if !stream.shown && stream.begun == [true; EXTENTS] {
-            stream.shown = true;
-            self.stated(&stream, None);
+        if self.stream.as_ref().is_some_and(|stream| !stream.shown) && self.offered() {
+            let stated = |stream: &Stream| self.stated(stream, None);
+            let shown = self.stream.as_ref().is_some_and(stated);
+            if let Some(stream) = &mut self.stream {
+                stream.shown = shown;
+            }
         }
-        match stream.over && self.outstanding() == 0 {
-            true => self.closed(&stream),
-            false => self.stream = Some(stream),
+        if self.ceased() && self.outstanding() == 0 {
+            self.closed();
         }
     }
 
-    fn stated(&self, stream: &Stream, ended: Option<Ended>) {
+    fn attempts(&mut self, count: impl FnOnce(u64) -> u64) {
+        if let Some(stream) = &mut self.stream {
+            stream.submitted = count(stream.submitted);
+        }
+    }
+
+    /// `offered` is whether the driver holds a write that it took for each extent behind a pick that found the device
+    /// with nothing more to report. A driver can keep a write it took to itself until its next pick with room, so this
+    /// makes one. What that pick gives the cache stays in `fresh`, ahead of what the cache's next pick gives.
+    fn offered(&mut self) -> bool {
+        let taken = |slots: &[Slot<'_>]| slots.iter().all(|slot| slot.taken);
+        let room = self.fresh.capacity().saturating_sub(self.fresh.len());
+        if !taken(&self.slots) || room == 0 {
+            return false;
+        }
+        self.disk
+            .pick_completions(&mut CompletionSink::new(&mut self.fresh, room));
+        self.handed(&mut CompletionSink::new(&mut Vec::new(), 0));
+        self.disk.drained() && !self.ceased() && taken(&self.slots)
+    }
+
+    fn stated(&self, stream: &Stream, ended: Option<Ended>) -> bool {
         let record = Pending {
             of: stream.of.clone(),
             extents: self.slots.iter().map(ranged).collect(),
             first: stream.first,
             ended,
         };
-        self.armed.published(Act::Pending, &record);
+        self.armed.published(Act::Pending, &record)
     }
 
-    fn closed(&self, stream: &Stream) {
-        if !stream.shown {
+    /// `closed` ends the stream and states what it left, also for a stream that no ask has had a record of yet.
+    fn closed(&mut self) {
+        let Some(stream) = self.stream.take() else {
             return;
-        }
+        };
         let terminals = stream.terminals.iter();
         let ended = Ended {
             submitted: stream.submitted,
@@ -307,7 +392,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
                 .collect(),
             outstanding: self.outstanding(),
         };
-        self.stated(stream, Some(ended));
+        self.stated(&stream, Some(ended));
     }
 
     /// `written` submits a write of `block` to its extent where no command is out on that extent, and returns whether
@@ -329,7 +414,21 @@ impl<'a, D: Disk> Recorder<'a, D> {
         // other command is out under it (OWN-TOKENS). The disk hands the driver on only through `returned`.
         let submitted = unsafe { self.disk.submit_write(token(extent), slot.range, memory) };
         slot.out = submitted.is_ok();
+        slot.taken = slot.out;
         slot.out
+    }
+
+    /// `callers` refuses a command that another caller submits under a token of the disk: its terminal would be taken
+    /// for one of the disk's own. No command table issues such a token.
+    fn callers(&self, token: CommandToken) -> Result<(), SubmitRefusal> {
+        let reason = match self.stopped {
+            true => RefusalReason::DeviceGone,
+            false => RefusalReason::NotVerified,
+        };
+        match extent_of(token) {
+            Some(_) => Err(SubmitRefusal { reason, code: None }),
+            None => Ok(()),
+        }
     }
 
     /// `returned` gives the driver up for the rig's stop. It submits nothing more, and takes the terminals of the
@@ -338,20 +437,19 @@ impl<'a, D: Disk> Recorder<'a, D> {
     pub(super) fn returned(mut self) -> D {
         let (clock, patience) = (self.armed.clock, self.armed.patience_us);
         let until = clock().map_or(0, |now| now.saturating_add(patience));
+        let mut fresh = std::mem::take(&mut self.fresh);
+        let room = fresh.capacity();
+        fresh.clear();
         while !self.stopped && self.outstanding() > 0 && inside(clock(), until) {
-            let room = self.fresh.capacity();
             self.disk
-                .pick_completions(&mut CompletionSink::new(&mut self.fresh, room));
-            for completion in std::mem::take(&mut self.fresh) {
+                .pick_completions(&mut CompletionSink::new(&mut fresh, room));
+            for completion in fresh.drain(..) {
                 if let Some(extent) = extent_of(completion.token) {
                     self.landed(extent, completion.status);
                 }
             }
-            self.fresh.reserve(room);
         }
-        if let Some(stream) = self.stream.take() {
-            self.closed(&stream);
-        }
+        self.closed();
         self.freed();
         self.disk
     }
@@ -362,10 +460,12 @@ fn ranged(slot: &Slot<'_>) -> [u64; 2] {
 }
 
 // SAFETY: `Recorder<D>` hands every call of the cache to the inner driver with its arguments unchanged, so the
-// caller's obligations cover the inner call. Its own commands keep the contract as the module's invariants state:
+// caller's obligations cover the inner call. It refuses a submit under one of its own four tokens ahead of the inner
+// driver, which then takes nothing. Its own commands keep the contract as the module's invariants state:
 // each token is unique among the driver's (OWN-TOKENS), and each buffer is the disk's alone from the submit to the
 // command's end (BUFFER-HELD). A pick takes the disk's own completions out and keeps one the sink refuses for the
-// next pick, so each command of the cache is reported once, in the inner driver's order (I2, I5).
+// next pick, so each command of the cache is reported once, in the inner driver's order (I2, I5). A pick whose inner
+// pick unwinds hands on what that one pushed and resumes the unwind (I12).
 unsafe impl<D: Disk> Disk for Recorder<'_, D> {
     fn geometry(&self) -> DeviceGeometry {
         self.disk.geometry()
@@ -377,6 +477,7 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        self.callers(token)?;
         // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
         unsafe { self.disk.submit_read(token, device, memory) }
     }
@@ -387,6 +488,7 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        self.callers(token)?;
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         unsafe { self.disk.submit_write(token, device, memory) }
     }
@@ -409,27 +511,39 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         command: ReservationCommand,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        self.callers(token)?;
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
-        unsafe { self.disk.submit_reservation(token, command, memory) }
+        let submitted = unsafe { self.disk.submit_reservation(token, command, memory) };
+        if submitted.is_ok() && matches!(command, ReservationCommand::PreemptEnded(_)) {
+            self.preempt = Some(token);
+        }
+        submitted
     }
 
     /// A pick that took completions of the disk's own asks the driver again for what they displaced, so the sink
-    /// holds what a pick of the bare driver would have left there.
+    /// holds what a pick of the bare driver would have left there. So it does where the driver's pick unwinds behind
+    /// its pushes: they are handed on ahead of the unwind, and the disk takes no turn.
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.handed(sink);
         loop {
             let room = sink.remaining();
-            self.disk
-                .pick_completions(&mut CompletionSink::new(&mut self.fresh, room));
-            if self.handed(sink) == 0 {
+            let (disk, fresh) = (&mut self.disk, &mut self.fresh);
+            let pick = || disk.pick_completions(&mut CompletionSink::new(fresh, room));
+            let unwound = catch_unwind(AssertUnwindSafe(pick)).err();
+            let own = self.handed(sink);
+            if let Some(payload) = unwound {
+                resume_unwind(payload);
+            }
+            if own == 0 {
                 break;
             }
         }
         self.turn();
     }
 
+    /// A completion of the cache that waits here is one the device reported.
     fn drained(&self) -> bool {
-        self.disk.drained()
+        self.fresh.is_empty() && self.disk.drained()
     }
 
     /// Behind the first gate pass the driver admits the disk's own commands too.
@@ -438,7 +552,7 @@ unsafe impl<D: Disk> Disk for Recorder<'_, D> {
         self.disk.admit_medium(gate);
     }
 
-    /// Behind a proven stop no completion is reported (I6), also none that an unwound pick left here.
+    /// Behind a proven stop no completion is reported (I6), also none that waits here for the cache's next pick.
     fn quiesce(&mut self) -> QuiesceStatus {
         let status = self.disk.quiesce();
         if status == QuiesceStatus::Stopped {

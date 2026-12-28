@@ -203,9 +203,10 @@ the cache's own owner.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern: both starts, `fill`,
-  `reuse` and `check`. The workload file gives the pattern's classes and weights and no key count. Unset, the
+  `reuse`, `check` and the takeover's `pending`. The workload file gives the pattern's classes and weights and no key count. Unset, the
   count is 2048, which a gated `start` refuses with 2.
 - The workload file's `rates.concurrency` is the tenure's PUT width, and `start` exits 2 for a width above 15,
+  or above 11 where it is given a takeover's form,
   ahead of its launch and of the device's bind, as the owner does ahead of its tenure: the arena a gated tenure
   places holds 16 receive-write buffers at every width, and a width needs one for each PUT of its cap, the width
   and 2 at the least, and one more.
@@ -350,20 +351,32 @@ write is unknown, since a wipe clears no byte of the device.
 
 ### The recording disk and `pending`
 
-An armed owner runs its tenure over a disk of the harness's own, between the cache's cap and the driver. The
-disk passes every command and every terminal of the cache through unchanged. It issues writes of its own to the
-named extents, under tokens that no command of the cache carries, and keeps their terminals. The armed driver
+An armed owner runs its tenure over a disk of the harness's own, between the cache's cap and the driver.
+The driver stands under the cap of `KESTRIKE_CELL_BYTES`, and the disk takes the named extents from it. The disk
+passes every command and every terminal of the cache through unchanged. It issues writes of its own to the
+named extents, under four tokens that no command table can issue and that it refuses to any other caller, and keeps
+their terminals. The armed driver
 starts with four queue slots beside the cache's table depth; a driver that grants fewer refuses the start with
-`takeover-depth`.
+`takeover-depth`, and a cap that leaves the four units no room above the tenure's shape refuses it with
+`takeover-bound`. An armed arena keeps four fill buffers for the disk, so an armed start admits a PUT width four
+buffers lower than an unarmed one.
 
 The disk writes only when a command asks. A command leaves its ask at `cell-takeover-ask.<start>`, which the
-disk reads at most once in 10 ms, on the owner's thread.
+disk reads at most once in 10 ms, on the owner's thread. It takes an ask of the session that the start's accepted
+open record states, and of no other.
 
-`pending` runs behind the fill, on the host of the former. It waits until the owner's journal is certified and
-persisted to its head, with every acknowledged act owed and no act in flight. Then it asks the disk to keep one
-write submitted for each named extent, and prints `PENDING <record>` once each extent had one. It exits 1 with
-no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, and 2 where the
-variable is unset or names another form than the cycle's last start was given.
+`pending` runs behind the fill, on the host of the former, with the fill's `KESTRIKE_CELL_KEYS`. It waits until the
+owner's record shows the journal idle: certified and
+persisted to its end, with every acknowledged act owed and no act in flight. A checkpoint's capture or publication
+can still run or start behind that, so the line shows no quiet store. Then `pending` asks the disk to keep one
+write submitted for each named extent, and prints `PENDING <record>` once four writes that the driver took are out
+together, behind a pick that offered them to the device. It exits 1 with
+no line where the journal or the record does not come inside `KESTRIKE_CELL_LIMIT_S`, which bounds each of the two
+waits by itself, and at once behind a refused open or where the record
+of its ask states a stream that has ended, another session or other extents. It exits 2 where
+`KESTRIKE_CELL_TAKEOVER`
+is unset or names another form than the start it asks was given, and for a workload that lies in the state
+directory.
 
 `cell-pending.<start>` is one JSON line:
 
@@ -373,11 +386,13 @@ variable is unset or names another form than the cycle's last start was given.
 | `session`, `ask` | the tenure's session and the number of the ask it answers |
 | `extents` | the four named extents as `[start, end)`, in bytes of the device |
 | `first` | the sequence number of the stream's first write |
-| `ended` | `null` while the disk may still submit, and for good where the owner was killed. Behind an end that the disk saw: `submitted`, the count of the writes; `terminals`, how many ended with each raw status; `outstanding`, the writes whose terminal the disk did not take. The driver's stop ended those, and each may have landed. |
+| `ended` | `null` while the disk may still submit, and for good where the owner was killed or the disk could not confirm the closing record. Behind an end that the disk saw: `submitted`, the count of the writes, one whose submit unwound among them; `terminals`, how many ended with each raw status, each entry a `status` (`{"nvme": n}` or `{"kernel": n}`) and its `count`; `outstanding`, the writes whose terminal the disk did not take. Each of those may have landed, and may still land until the driver's stop is proven. |
 
 A block repeats one word of 32 bytes: `pending` and a zero byte, then the session, the extent's index and the
-write's sequence number, each a little-endian number of eight bytes. The stream ends at a status that deposes
-the owner and at the tenure's hand-back.
+write's sequence number, each a little-endian number of eight bytes. The stream ends for the tenure at the first
+status that deposes the owner, on a write of the disk or on a command of the cache, at the driver's loss and at the
+tenure's hand-back. No later ask begins another. A record whose publication fails ends the tenure with
+`takeover-record`, so its owner leaves no clean end.
 
 ## The clock's word
 

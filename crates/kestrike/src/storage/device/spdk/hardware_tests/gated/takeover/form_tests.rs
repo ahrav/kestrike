@@ -77,7 +77,7 @@ fn an_armed_shape_ends_four_units_below_the_owner_s_bytes() {
 }
 
 /// The open record of an accepted start 1.
-fn accepted(base: &Base) -> String {
+pub(super) fn accepted(base: &Base) -> String {
     let opened = OpenRecord {
         open: Opened::Cold,
         reason_code: "opened fresh".to_owned(),
@@ -219,6 +219,32 @@ fn a_history_whose_records_contradict_each_other_admits_no_start() {
         for given in [None, own] {
             assert_eq!(admitted(&base, 2, given), Err(why.clone()));
         }
+    }
+}
+
+/// A command takes the form of the start it asks, by that start's ordinal: a start of another form that opens behind
+/// the command's choice changes nothing of it. A start with no form record and a record of the recording disk is
+/// refused for either word.
+#[test]
+fn a_command_takes_the_form_of_the_start_it_asks_and_not_of_the_last_one() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let (own, foreign) = (Some(Form::Own), Some(Form::Foreign));
+    enters(&base, 1, own);
+    enters(&base, 2, foreign);
+    let other = |start: u64, (first, second)| {
+        let why = differs(start, (first, second));
+        Err(why.replace("a start behind it", "a command of it"))
+    };
+    assert_eq!(matched(&base, 1, own), Ok(()));
+    assert_eq!(matched(&base, 1, foreign), other(1, (own, foreign)));
+    assert_eq!(matched(&base, 2, foreign), Ok(()));
+    assert_eq!(matched(&base, 2, own), other(2, (foreign, own)));
+    gone(&base, "takeover", 2);
+    lays(&base, "pending", 2, "");
+    let why = "cell-pending.2 stands with no cell-takeover.2 of its start";
+    for given in [None, own, foreign] {
+        assert_eq!(matched(&base, 2, given), Err(why.to_owned()));
     }
 }
 
@@ -679,7 +705,7 @@ fn the_tenure_runs_over_the_shorter_shape_under_the_owner_s_own_byte_bound() {
                  arming.map(|arming|(Direct::sparing(limits,spare),limits,arming))";
     let bounds = [
         spare,
-        "bound:base.bytes,",
+        "ends:shape.bytes,",
         ",bytes:base.bytes,",
         ",bytes:shape.bytes",
     ];

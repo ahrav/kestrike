@@ -2,10 +2,11 @@
 
 use super::form::{EXTENTS, NAMED_BYTES, UNIT};
 
-/// The first bytes of the named extents: the [`EXTENTS`] units directly below the owner's byte bound `bound`.
-pub(super) fn extents(bound: u64) -> [u64; EXTENTS] {
-    let first = bound.saturating_sub(NAMED_BYTES);
-    std::array::from_fn(|at| first + (at * UNIT) as u64)
+/// The first bytes of the named extents: the [`EXTENTS`] units directly below the byte bound `bound`, or `None` where
+/// that many do not lie below it.
+pub(super) fn extents(bound: u64) -> Option<[u64; EXTENTS]> {
+    let first = bound.checked_sub(NAMED_BYTES)?;
+    Some(std::array::from_fn(|at| first + (at * UNIT) as u64))
 }
 
 /// What a block written to a named extent is for: a write of the stream.

@@ -7,7 +7,7 @@ use super::form::UNIT;
 fn the_named_extents_are_the_last_four_units_of_the_owner_s_bytes() {
     assert_eq!(
         extents(67_108_864),
-        [67_092_480, 67_096_576, 67_100_672, 67_104_768]
+        Some([67_092_480, 67_096_576, 67_100_672, 67_104_768])
     );
 }
 

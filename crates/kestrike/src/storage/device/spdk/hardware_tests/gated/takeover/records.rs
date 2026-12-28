@@ -79,8 +79,9 @@ pub(super) struct Pending {
     pub(super) ended: Option<Ended>,
 }
 
-/// What the stream left: `outstanding` counts the writes whose terminal the disk did not take. The driver's stop
-/// ended them, and each may have landed.
+/// What the stream left. `submitted` counts the writes that the driver took and those whose submit unwound.
+/// `outstanding` counts the writes whose terminal the disk did not take: each may have landed, and may still land
+/// until the driver's stop is proven.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Ended {
     pub(super) submitted: u64,

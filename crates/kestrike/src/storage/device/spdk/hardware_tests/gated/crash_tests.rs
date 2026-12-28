@@ -42,7 +42,7 @@ use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
-pub(super) const KEYS: u64 = 8;
+const KEYS: u64 = 8;
 const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 
@@ -51,7 +51,7 @@ const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/work
 pub(super) struct Cycle {
     pub(super) setup: Setup,
     pub(super) exercise: Exercise,
-    pub(super) acts: Acts,
+    acts: Acts,
 }
 
 impl Cycle {
@@ -143,7 +143,12 @@ fn killable(rig: &mut Sim<'_>, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>, mut
     let attached = Rc::new(RefCell::new(None::<SimControl>));
     let watched = Rc::clone(&attached);
     rig.watch = Some(Box::new(move |control| {
-        *watched.borrow_mut() = control.cloned();
+        let ended = watched.replace(control.cloned());
+        // The rig drops its driver behind this call. The cache's table knows none of the recording disk's writes, so
+        // without this a copy of the control could still land one from a buffer that the stop gave back.
+        if let (None, Some(ended)) = (control, ended) {
+            ended.drop_pending();
+        }
     }));
     let servicing = move || {
         if let Some(control) = attached.borrow().as_ref() {
@@ -230,15 +235,15 @@ pub(super) fn tenure_over<T: Send>(
             shape: takeover::shortened(shape(), given.takeover).unwrap(),
             ..Run::of(ordinal)
         };
-        let mut inside = Doubled::new();
-        inside.registry = Rc::clone(&doubled.registry);
+        let inside = doubled.again();
         let armed = given.takeover.map(|_| takeover::Armed {
             dir: cycle.dir().to_path_buf(),
             base: cycle.base().clone(),
             ordinal,
-            bound: shape().bytes,
+            ends: takeover::shortened(shape(), given.takeover).unwrap().bytes,
             clock: clock_us,
             patience_us: 0,
+            unconfirmed: Rc::default(),
         });
         let by = By(&cycle.setup, run);
         let (tenured, _) = takeover::tenured(rig, inside, Arming::Plain, by, armed);
@@ -364,7 +369,7 @@ fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, Strin
     ((exit, String::from_utf8(out.text).unwrap()), live)
 }
 
-pub(super) fn check(exercise: &Exercise) -> (i32, String) {
+fn check(exercise: &Exercise) -> (i32, String) {
     let mut out = Vec::new();
     let exit = check_into(exercise, &mut out);
     (exit, String::from_utf8(out).unwrap())
