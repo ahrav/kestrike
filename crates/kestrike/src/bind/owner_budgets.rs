@@ -390,7 +390,7 @@ impl OwnerBudgets {
     /// - [`BudgetsRefusal::Kept`] when `kept` plus the standing byte counts, this entry's among them,
     ///   exceeds `MemTotal`. The entry keeps its line.
     pub fn grow(&mut self, host: &Host, locks: &Path, kept: u64) -> Result<(), BudgetsRefusal> {
-        let total = host.total_memory().map_err(BudgetsRefusal::Memory)?;
+        let total = memory(host)?;
         let at = refused(locks);
         let (table, _lock) = table(locks, TABLE_WAIT).map_err(|failed| at((None, failed)))?;
         let Standing {
@@ -438,7 +438,7 @@ impl OwnerBudgets {
         bytes: u64,
         seating: &Seating<'_>,
     ) -> Result<(), BudgetsRefusal> {
-        let total = host.total_memory().map_err(BudgetsRefusal::Memory)?;
+        let total = memory(host)?;
         let at = refused(locks);
         let short = |short| BudgetsRefusal::Owners { owners, short };
         let (table, _lock) = table(locks, TABLE_WAIT).map_err(|failed| at((None, failed)))?;
@@ -601,6 +601,10 @@ impl OwnerBudgets {
             bytes,
         })
     }
+}
+
+fn memory(host: &Host) -> Result<u64, BudgetsRefusal> {
+    host.total_memory().map_err(BudgetsRefusal::Memory)
 }
 
 fn bound(
