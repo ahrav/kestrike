@@ -5582,23 +5582,18 @@ fn repeated_finds_exactly_the_equal_words() {
 /// What a storage's finalization returned.
 type Finalized = Result<super::super::super::Finalization, super::super::super::FinalizeError>;
 
-/// Runs a warm attempt of three entries to its commit stage, after every pair was published and before
-/// `LoadComplete`, then either ends it there by withdrawal or, with `commit`, lets it commit; releases the volume and
-/// closes admission. With `sweep`, the close service then runs to a complete report twice, with certification and
-/// slot service after each call. Returns the units free after the release and after the service, the finalization's
-/// result and the unmap count.
-fn closed_after_its_publication(
+/// At `Stage::Commit`, the warm attempt has published all three pairs and still awaits `LoadComplete`. The helper
+/// commits if `commit` is true and withdraws otherwise, then releases the volume.
+fn released_after_its_publication(
     commit: bool,
-    sweep: bool,
-) -> ((u64, u64), (u64, u64), Finalized, usize) {
-    use super::super::super::budget::WorkBudget;
-    use super::super::super::publication_tests::drain;
-    use super::super::super::test_platform::Op;
+) -> (
+    Storage<TestPlatform>,
+    super::super::super::BufferArena<TestPlatform>,
+) {
     let (store, entries, _) = written(3);
-    let mut storage = narrow();
-    let platform_log = storage.platform.log();
+    let storage = narrow();
     let buffers = arena_with(4, 9);
-    let (held, serviced) = {
+    {
         let (mut volume, control) = attach_over(&storage, &buffers, &store).unwrap();
         let load = decoded(&storage, &entries, volume.authority.session().get(), false);
         volume.assume_warm(load, fenced(&[])).unwrap();
@@ -5631,22 +5626,57 @@ fn closed_after_its_publication(
             out.clear();
         }
         assert!(volume.release().is_ok());
-        let held = units(&storage);
-        storage.close();
-        drain(&storage);
-        if sweep {
-            for _ in 0..2 {
-                let report = storage
-                    .close_service(&mut WorkBudget::new(1 << 16))
-                    .unwrap();
-                assert!(report.complete, "premise: {report:?}");
-                drain(&storage);
-            }
+    }
+    (storage, buffers)
+}
+
+/// Runs a warm attempt of three entries to its commit stage, after every pair was published and before
+/// `LoadComplete`, then either ends it there by withdrawal or, with `commit`, lets it commit; releases the volume and
+/// closes admission. With `sweep`, the close service then runs to a complete report twice, with certification and
+/// slot service after each call. Returns the units free after the release and after the service, the finalization's
+/// result and the unmap count.
+fn closed_after_its_publication(
+    commit: bool,
+    sweep: bool,
+) -> ((u64, u64), (u64, u64), Finalized, usize) {
+    use super::super::super::budget::WorkBudget;
+    use super::super::super::publication_tests::drain;
+    use super::super::super::test_platform::Op;
+    let (mut storage, _buffers) = released_after_its_publication(commit);
+    let platform_log = storage.platform.log();
+    let held = units(&storage);
+    storage.close();
+    drain(&storage);
+    if sweep {
+        for _ in 0..2 {
+            let report = storage
+                .close_service(&mut WorkBudget::new(1 << 16))
+                .unwrap();
+            assert!(report.complete, "premise: {report:?}");
+            drain(&storage);
         }
-        (held, units(&storage))
-    };
+    }
+    let serviced = units(&storage);
     let ended = storage.finalize(&mut WorkBudget::new(1 << 16));
     (held, serviced, ended, platform_log.ranges(Op::Unmap).len())
+}
+
+#[test]
+fn a_close_behind_a_warm_attempt_ended_past_its_publication_keeps_the_storage_mapped_and_frees_the_arena()
+ {
+    use super::super::super::test_platform::Op;
+    use super::super::super::{CloseBlockers, CloseRefusal, Released};
+    let (mut storage, buffers) = released_after_its_publication(false);
+    let log = storage.platform.log();
+    let installed = CloseBlockers {
+        held_slots: 3,
+        ..CloseBlockers::default()
+    };
+    assert_eq!(storage.close_out(), Err(CloseRefusal::Held(installed)));
+    assert_eq!(log.ranges(Op::Unmap), []);
+    assert!(log.live_bytes() > 0);
+    assert_eq!(storage.mapped_bytes(), log.live_bytes());
+    assert!(matches!(buffers.release(), Ok(Released::Complete)));
 }
 
 /// ENDED-HOLDS past the publication: a warm attempt withdrawn after it published every pair and before its commit

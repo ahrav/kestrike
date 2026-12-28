@@ -198,6 +198,12 @@ impl Log {
         self.0.lock().unwrap().live.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn live_bytes(&self) -> usize {
+        let log = self.0.lock().unwrap();
+        log.live.iter().map(|range| range.len).sum()
+    }
+
     /// Bases and extents of every successful mapping of either kind, in
     /// order, for release oracles that cover hugepage mappings too.
     #[cfg(test)]

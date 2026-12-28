@@ -171,6 +171,10 @@ pub(crate) fn storage_sampled(sample: u64) -> Storage<TestPlatform> {
     storage
 }
 
+pub(crate) fn log_of(storage: &Storage<TestPlatform>) -> super::super::super::test_platform::Log {
+    storage.platform.log()
+}
+
 pub(crate) fn insertion_steps_left(storage: &Storage<TestPlatform>, left: u64) {
     let step = &storage.pool().insert_step;
     step.store(u64::MAX - left, std::sync::atomic::Ordering::Relaxed);

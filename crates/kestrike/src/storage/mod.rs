@@ -637,6 +637,10 @@ mod claimable_units_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod clean_reserve_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod close_out;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod close_out_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod closing;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod closing_tests;
@@ -1148,6 +1152,8 @@ pub use attempt::{
 pub use builder::{Builder, PromiseError};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use cache::{Cache, CacheError};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use close_out::{CLOSE_PASSES, CLOSE_STEP, CloseOut, CloseRefusal};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use closing::{CloseBlockers, CloseError, CloseStage, ClosingReport};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
