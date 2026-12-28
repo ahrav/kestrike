@@ -176,14 +176,6 @@ impl Staging {
         self.accept_on(token, pair)
     }
 
-    pub(crate) fn accept_apart(&mut self, token: u64) -> Option<u32> {
-        let last = self.out.len() - 1;
-        match self.out[last] < self.commands {
-            true => self.accept_on(token, last),
-            false => self.accept(token),
-        }
-    }
-
     /// `accept_write` reuses a lane's qpair while its pin matches. On a pin mismatch, it chooses a qpair with the fewest outstanding commands. It returns `None` if the chosen qpair has at least `commands` outstanding commands or all records are in use. For `lane == None`, it delegates to `accept`.
     pub(crate) fn accept_write(&mut self, token: u64, lane: Option<(u32, u64)>) -> Option<u32> {
         let Some(lane) = lane else {

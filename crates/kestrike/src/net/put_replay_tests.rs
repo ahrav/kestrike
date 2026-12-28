@@ -667,7 +667,6 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     }
     let result = RefCell::new(None);
     scene(&PRINCIPALS, |mut scene| {
-        scene.control.set_apart(driver != Driver::OnePair);
         let mut replay = Replay {
             driver,
             object: payload(2 * FRAGMENT_LEN as usize, 41),
@@ -719,10 +718,6 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
                 let outstanding =
                     ws.iter().filter(|state| **state == "submitted").count() + usize::from(writing);
                 counted(i, scene.control.outstanding(), idle, outstanding)?;
-                let apart = scene.control.apart_writes();
-                if apart != usize::from(replay.writes[0].is_some()) {
-                    return Err(format!("writes apart at {i}: {apart}"));
-                }
                 for (range, recorded) in ws.iter().enumerate() {
                     let found = match replay.writes[range].map(|token| ended(&scene, token)) {
                         None => "none",

@@ -5273,7 +5273,6 @@ fn waiting_header_unit(borrower_first: bool, freed: fn(usize) -> Vec<usize>) -> 
     let mut shown = None;
     let storage = lending_storage(4, PUTS, 5);
     scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
-        scene.control.set_apart(true);
         let (room, share) = (
             scene.owner.volume_write_room(),
             scene.owner.put_peer_share(),

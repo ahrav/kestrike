@@ -103,7 +103,6 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, bool)>, String> {
     let storage = wide(2, 8);
     let buffers = arena_with(8, 4);
     let mut dev = Device::new(&storage, &buffers);
-    dev.control.set_apart(true);
     dev.volume.lend_ahead(true);
     let crc = Crc32c::detect();
     let payload = bytes(LEN, 0x1e47);

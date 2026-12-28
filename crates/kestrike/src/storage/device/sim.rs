@@ -557,8 +557,6 @@ struct Command {
     /// `gathered` owns the write-list bytes in piece order and keeps `memory` valid while the command is pending.
     gathered: Option<Box<[u8]>>,
     pieces: Vec<DmaRange>,
-    /// The command waits on the device's second queue pair.
-    apart: bool,
 }
 
 /// A pending command's progress.
@@ -699,11 +697,6 @@ struct Core {
     calls: usize,
     /// Loss queries the disk half received, an unwinding one included.
     loss_queries: usize,
-    /// The seed of the [`Run`] the building thread held.
-    run: Option<u64>,
-    /// The device has a second queue pair, which takes each write sent apart.
-    apart: bool,
-    apart_writes: usize,
     lane: Option<(u32, u64)>,
     named_writes: usize,
     /// Commands accepted and device completions delivered over the device's life, by operation, read first; unlike the event ring they never drop an entry.
@@ -927,7 +920,7 @@ thread_local! {
     static RUN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-/// A [`Run`] guard scopes the calling thread's run seed. Each device records the seed active at construction.
+/// A [`Run`] guard scopes the calling thread's run seed. Each device built under it seeds its generator from the run's seed and its configured seed.
 #[must_use = "the guard's drop restores the run it replaced"]
 pub(crate) struct Run(Option<u64>);
 
@@ -1052,10 +1045,9 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
     let posted = VecDeque::with_capacity(depth + config.script.injections as usize);
     let refusals = VecDeque::with_capacity(config.script.refusals as usize);
     let footprint = Footprint::default();
-    let run = RUN.get();
-    let mut drawn = run.map(|seed| SplitMix64::new(seed ^ Run::DEVICE));
-    let apart = drawn.as_mut().is_some_and(|draws| draws.below(2) == 1);
-    let seed = drawn.map_or(config.seed, |mut draws| config.seed ^ draws.next_u64());
+    let seed = RUN.get().map_or(config.seed, |run| {
+        config.seed ^ SplitMix64::new(run ^ Run::DEVICE).next_u64()
+    });
     let core = Rc::new(RefCell::new(Core {
         rng: SplitMix64::new(seed),
         store,
@@ -1093,9 +1085,6 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         evicted: 0,
         calls: 0,
         loss_queries: 0,
-        run,
-        apart,
-        apart_writes: 0,
         lane: None,
         named_writes: 0,
         accepted: [0; 2],
@@ -1506,7 +1495,6 @@ impl Core {
             awaits_cover: None,
             gathered: None,
             pieces: Vec::new(),
-            apart: false,
         });
         self.capture(Captured::Submitted {
             token,
@@ -2098,35 +2086,14 @@ impl Core {
         }
     }
 
-    /// `Some(false)` limits the tick to the first queue pair; `Some(true)` limits it to the second. `None` serves every command ready for `stage`.
-    fn served(&mut self, stage: Stage) -> Option<bool> {
-        self.run?;
-        let ready = |apart: bool| {
-            (self.pending.iter())
-                .any(|command| command.apart == apart && command.ready_for(stage, self.now))
-        };
-        if !(ready(false) && ready(true)) {
-            return None;
-        }
-        match self.rng.below(3) {
-            0 => None,
-            1 => Some(false),
-            _ => Some(true),
-        }
-    }
-
     /// Picks up to `max` commands of `stage`'s ready set in seeded order over the pending store's order, and executes each, also posting it for `Stage::Post`.
     fn tick(&mut self, max: u32, stage: Stage) {
         if self.halted {
             return;
         }
-        let served = self.served(stage);
         for _ in 0..max {
             let (pending, now) = (&self.pending, self.now);
-            let ready = |at: &usize| {
-                let command = &pending[*at];
-                command.ready_for(stage, now) && served.is_none_or(|pair| command.apart == pair)
-            };
+            let ready = |at: &usize| pending[*at].ready_for(stage, now);
             let count = (0..pending.len()).filter(ready).count();
             if count == 0 {
                 return;
@@ -2175,23 +2142,6 @@ unsafe impl Disk for SimDisk {
     ) -> Result<(), SubmitRefusal> {
         let mut core = self.0.borrow_mut();
         core.submit(Operation::Write, token, device, memory)?;
-        core.named_writes += usize::from(core.lane.is_some());
-        Ok(())
-    }
-
-    unsafe fn submit_write_apart(
-        &mut self,
-        token: CommandToken,
-        device: DeviceRange,
-        memory: DmaRange,
-    ) -> Result<(), SubmitRefusal> {
-        let mut core = self.0.borrow_mut();
-        core.submit(Operation::Write, token, device, memory)?;
-        core.apart_writes += 1;
-        let second = core.apart;
-        if let Some(command) = core.pending.last_mut() {
-            command.apart = second;
-        }
         core.named_writes += usize::from(core.lane.is_some());
         Ok(())
     }
@@ -2326,10 +2276,6 @@ unsafe impl Disk for SimDisk {
 
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
         self.0.borrow_mut().lane = lane;
-    }
-
-    fn writes_apart(&self) -> bool {
-        self.0.borrow().apart
     }
 
     fn quiesce(&mut self) -> QuiesceStatus {
@@ -2631,18 +2577,9 @@ impl SimControl {
         self.0.borrow().calls
     }
 
-    /// [`Disk::lost`] calls the disk half has received.
-    pub(crate) fn apart_writes(&self) -> usize {
-        self.0.borrow().apart_writes
-    }
-
     pub(crate) fn named_writes(&self) -> (usize, Option<(u32, u64)>) {
         let core = self.0.borrow();
         (core.named_writes, core.lane)
-    }
-
-    pub(crate) fn set_apart(&self, apart: bool) {
-        self.0.borrow_mut().apart = apart;
     }
 
     pub(crate) fn loss_queries(&self) -> usize {

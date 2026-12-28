@@ -155,7 +155,7 @@ use super::pending::{
 };
 use super::prefetch::hint;
 use super::probe::{self, Event, Primitive};
-use super::recovery::{NO_RECORD, epoch_of, reusable};
+use super::recovery::{LSN_SHIFT, NO_RECORD, UNSTAGED, epoch_of, reusable};
 use super::reserve::{Returned, return_extent, return_last};
 use super::slot::Record;
 use super::tables::{SlotIndex, SlotState, Tables};
@@ -1321,6 +1321,10 @@ impl Walk<'_, '_> {
             NO_RECORD
         };
         if reusable(refs as u64, position, self.prefix, self.closed) {
+            if position != NO_RECORD && position != UNSTAGED {
+                let freed = &pool.journal_words().freed;
+                freed.fetch_max((position >> LSN_SHIFT) + 1, Ordering::Release);
+            }
             let work = self.work(pass, slot);
             // The next member in this bitmap word is likely returned too,
             // so its record is requested for the store while this return

@@ -681,83 +681,33 @@ fn runs_replay_by_seed_and_seeds_reorder_completions() {
     );
 }
 
-/// `pair_ticks` returns whether the device has two queue pairs and the one-based ticks when `pick` delivers each completion, in submission order: a plain write, then a write sent apart.
-fn pair_ticks(run: Option<u64>, seed: u64, apart: Option<bool>) -> (bool, [usize; 2]) {
-    let arena = arena();
-    let _run = run.map(Run::hold);
-    let (mut disk, control) = modeled(seed);
-    if let Some(apart) = apart {
-        control.set_apart(apart);
-    }
-    let buffers = [0, 1].map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap());
-    submit(&mut disk, Operation::Write, 0, block(0), &buffers[0]).unwrap();
-    let memory = buffers[1].range(LEN).unwrap();
-    // SAFETY: the test holds `buffers[1]`, forms no view of it, and keeps the arena mapped until the command's completion is picked.
-    unsafe { disk.submit_write_apart(token(1), block(1), memory) }.unwrap();
-    let mut ended = [0; 2];
-    for tick in 1..=2 {
-        control.tick(64);
-        for completion in pick(&mut disk, 8).0 {
-            ended[completion.token.raw() as usize] = tick;
-        }
-    }
-    assert_eq!(control.outstanding(), 0, "{}", control.describe());
-    drop(buffers);
-    assert!(arena.release().is_ok());
-    (disk.writes_apart(), ended)
-}
-
-/// The run seed determines the default queue-pair count independently of the device seed. Outside a run, the device defaults to one queue pair.
 #[test]
-fn a_run_s_seed_draws_one_queue_pair_or_two_for_each_device_built_under_it() {
-    let pairs = |run: u64, seed: u64| pair_ticks(Some(run), seed, None).0;
-    let drawn: Vec<bool> = (0..64).map(|run| pairs(run, 7)).collect();
-    for (run, &two) in drawn.iter().enumerate() {
-        assert_eq!(pairs(run as u64, 7), two, "run {run} replays");
-        assert_eq!(
-            pairs(run as u64, 11),
-            two,
-            "run {run} under another device seed"
-        );
+fn a_run_s_seed_reorders_the_completions_of_each_device_built_under_it_and_the_guard_s_drop_restores_the_run_it_replaced()
+ {
+    let under = |run: u64, seed: u64| {
+        let _run = Run::hold(run);
+        posted_order(seed).0
+    };
+    let outside = posted_order(7).0;
+    let orders: Vec<_> = (0..8).map(|run| under(run, 7)).collect();
+    for (run, order) in orders.iter().enumerate() {
+        assert_eq!(under(run as u64, 7), *order, "run {run} replays");
     }
-    let two = drawn.iter().filter(|two| **two).count();
-    assert!((16..=48).contains(&two), "{two} of 64 runs drew two pairs");
-    assert!(!pair_ticks(None, 7, None).0, "outside a run");
+    assert!(orders.iter().any(|order| *order != orders[0]), "{orders:?}");
+    assert!(orders.iter().any(|order| *order != outside), "{orders:?}");
+    let seeds: Vec<_> = (1..=8).map(|seed| under(0, seed)).collect();
+    assert!(seeds.iter().any(|order| *order != seeds[0]), "{seeds:?}");
+    let differs = (orders.iter().position(|order| *order != orders[0])).unwrap() as u64;
     {
-        let _outer = Run::hold(drawn.iter().position(|two| *two).unwrap() as u64);
-        drop(Run::hold(drawn.iter().position(|two| !*two).unwrap() as u64));
-        let (disk, _control) = modeled(7);
-        assert!(
-            disk.writes_apart(),
+        let _outer = Run::hold(0);
+        drop(Run::hold(differs));
+        assert_eq!(
+            posted_order(7).0,
+            orders[0],
             "an inner guard's drop restores the outer run"
         );
     }
-    assert!(!pair_ticks(None, 7, None).0, "behind the guard's drop");
-}
-
-/// With one ready write per pair in a two-pair run, the first tick completes both writes or either write alone. The second tick completes any remaining write. A single-pair run and a device configured with `set_apart(true)` outside a run complete both writes on the first tick.
-#[test]
-fn a_tick_of_a_run_s_two_pair_device_ends_either_pair_s_command_a_tick_ahead_of_the_other_s() {
-    let mut seen = std::collections::BTreeSet::new();
-    for run in 0..64 {
-        let (two, ended) = pair_ticks(Some(run), 7, None);
-        assert_eq!(pair_ticks(Some(run), 7, None).1, ended, "run {run} replays");
-        if two {
-            seen.insert(ended);
-        } else {
-            assert_eq!(ended, [1, 1], "run {run} drew one pair");
-        }
-    }
-    assert_eq!(
-        seen.into_iter().collect::<Vec<_>>(),
-        [[1, 1], [1, 2], [2, 1]],
-        "the three orders two pairs give"
-    );
-    assert_eq!(
-        pair_ticks(None, 7, Some(true)),
-        (true, [1, 1]),
-        "a second pair a case sets outside a run"
-    );
+    assert_eq!(posted_order(7).0, outside, "behind the guard's drop");
 }
 
 #[test]
