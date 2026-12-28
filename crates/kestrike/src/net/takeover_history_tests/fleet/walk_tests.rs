@@ -410,6 +410,7 @@ fn every_tick(
     let mut ends: BTreeMap<String, Vec<u64>> = BTreeMap::new();
     let (mut twice, mut beside, mut taken, mut runs) = (Vec::new(), Vec::new(), 0, 0);
     let mut unserved = Vec::new();
+    let (mut most, mut served) = (0, true);
     for lost in (20..=390).step_by(2) {
         let acts: Vec<(u64, Act)> = acts
             .iter()
@@ -445,12 +446,31 @@ fn every_tick(
             beside.push(lost);
         }
         taken += report.takeovers;
+        let open: Vec<(u64, u64, u64)> = (log.admitted.iter())
+            .filter(|(_, zone, ..)| *zone == 1)
+            .map(|&(from, _, host, shard)| {
+                let mut ends = log.restarted.iter();
+                let end = ends.find(|&&(z, h, s, at)| (z, h, s) == (1, host, shard) && at > from);
+                (from, end.map_or(u64::MAX, |&(.., at)| at), host)
+            })
+            .collect();
+        for &(at, ..) in &open {
+            let hosts: std::collections::BTreeSet<u64> = (open.iter())
+                .filter(|&&(from, end, _)| from <= at && at < end)
+                .map(|&(.., host)| host)
+                .collect();
+            most = most.max(hosts.len());
+        }
+        served &= report.shards.iter().all(|shard| shard.blockers.is_empty());
         if report.shards.iter().any(|shard| !shard.blockers.is_empty()) {
             unserved.push(lost);
         }
     }
     println!(
         "=== {name}: {runs} losses, one a tick; a shard restarted twice at {twice:?}; hosts or loads beside each other at {beside:?}; takeovers {taken}; a shard with a blocker at the end at {unserved:?}"
+    );
+    println!(
+        "    most hosts with an admitted restart not yet done, at any admission: {most}; every shard settled with no blocker: {served}"
     );
     for (end, at) in ends {
         println!(
