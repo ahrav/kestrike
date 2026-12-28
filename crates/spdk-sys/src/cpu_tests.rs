@@ -560,10 +560,20 @@ fn constructor_sections(file: &Path) -> Vec<String> {
         .collect()
 }
 
+const SANITIZER_CONSTRUCTOR: &str = ".init_array.00099";
+
+fn own_constructor_sections(file: &Path) -> Vec<String> {
+    let mut sections = constructor_sections(file);
+    if cfg!(spdk_sys_asan) {
+        sections.retain(|section| section != SANITIZER_CONSTRUCTOR);
+    }
+    sections
+}
+
 #[test]
 fn the_entry_s_priority_100_is_below_each_constructor_priority_of_the_linked_archives() {
     let out = Path::new(env!("OUT_DIR"));
-    let entry = constructor_sections(&out.join("libspdk_sys_cpu.a"));
+    let entry = own_constructor_sections(&out.join("libspdk_sys_cpu.a"));
     assert_eq!(entry, [".init_array.00100"]);
     let mut archives: Vec<PathBuf> = fs::read_dir(out.join("archives"))
         .unwrap()
@@ -572,7 +582,7 @@ fn the_entry_s_priority_100_is_below_each_constructor_priority_of_the_linked_arc
     archives.sort();
     let mut lowest = u32::MAX;
     for archive in &archives {
-        for section in constructor_sections(archive) {
+        for section in own_constructor_sections(archive) {
             let priority = match section.strip_prefix(".init_array") {
                 Some("") => Some(u32::MAX),
                 Some(numbered) => numbered.strip_prefix('.').and_then(|n| n.parse().ok()),
