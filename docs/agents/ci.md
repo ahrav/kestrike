@@ -3873,8 +3873,10 @@ one.
                          at or after its file's `from`; with none the shard ends as `roles.json` names it, since a
                          version before the span may be followed by one the collection lacks.
   others-keep-owner      clause 2: every version a shard the target did not own holds after its reference names the
-                         reference's owner; a change of a shard with no role on the target meets the guardrail "a
-                         takeover of a shard with no role on the stopped host".
+                         reference's owner, and names the target standby only where the shard's last reference
+                         version does; a change of owner of a shard with no role on the target meets the guardrail
+                         "a takeover of a shard with no role on the stopped host", and a version that names the
+                         target standby meets none.
   no-volume-created      clause 3: `provider.jsonl` holds no volume created in the run window and no CreateVolume call
                          by the reconciler principal in it, the guardrail "any CreateVolume by the reconciler
                          principal".
@@ -7487,8 +7489,11 @@ volume, in the family `Activation`, `RecordHeader`, `RecoveryBlock`,
 `CheckpointUnit` or `ClockContract`, adds in the same change a read of the
 forms that a volume holds, from its checkpoint slots and its suffix, and the
 gate's refusal of a transfer and of a restart onto a build that does not read
-one of them. No scan holds a commit to this paragraph; review does. Until that
-read stands, the stops for a person in
+one of them. The change that lets a build stop reading a `CheckpointUnit`
+version, or write another one, adds in the same change the fact that a gate
+can read, the slot's unit version beside the checkpoint's name in the shard
+record, and the gate's rule over it. No scan holds a commit to this paragraph;
+review does. Until that read stands, the stops for a person in
 `docs/runbooks/failover/RB-rollback.md` and
 `docs/runbooks/failover/RB-wave.md` compare the builds that attached a device
 with the release's target alone, and no stop covers a handoff onto a host on
