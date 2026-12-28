@@ -3039,6 +3039,42 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
     }
 }
 
+#[test]
+fn a_confirm_asks_for_a_flip_on_ten_of_the_fourteen_store_answers() {
+    use crate::failover::flip::FlipRefusal;
+    use crate::failover::records::{CodecError, SuccessorRule};
+    use crate::storage::store::Regression;
+    let answers = [
+        (StoreError::Unavailable, false),
+        (StoreError::Refused(Refusal::Condition), false),
+        (StoreError::Refused(Refusal::Rejected), false),
+        (StoreError::Refused(Refusal::Denied), false),
+        (StoreError::Refused(Refusal::Unsent), false),
+        (StoreError::Unknown, false),
+        (StoreError::Throttled, true),
+        (StoreError::Absent, true),
+        (StoreError::Codec(CodecError::Length), true),
+        (StoreError::Successor(SuccessorRule::Identity), true),
+        (StoreError::Flip(FlipRefusal::NoSpare), true),
+        (StoreError::Stale(Stale::Target), true),
+        (StoreError::AttemptsExhausted, true),
+        (
+            StoreError::Regression(Regression::Checkpoint(shard())),
+            true,
+        ),
+        (StoreError::Withdrawn, true),
+        (StoreError::Namespace, true),
+        (StoreError::Log, false),
+    ];
+    let variants: std::collections::HashSet<_> = (answers.iter())
+        .map(|(error, _)| std::mem::discriminant(error))
+        .collect();
+    assert_eq!(variants.len(), 14, "one row at least for each store answer");
+    for (error, flip) in answers {
+        assert_eq!(confirm_flips(&error), flip, "{error:?}");
+    }
+}
+
 /// A checkpoint named after the bump fails the Confirm's condition; the Confirm's read then finds it and refuses
 /// with the own target's flip.
 #[test]
