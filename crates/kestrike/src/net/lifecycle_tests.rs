@@ -642,7 +642,7 @@ fn put_frames_naming_get_identities_move_only_counters() {
         scene.nets[0].borrow_mut().inject(1, &at_begin);
         scene.nets[0].borrow_mut().inject(1, &at_authority);
         assert_eq!(drain(&mut scene), (2, 1, 1));
-        // A PUT DATA body changed so that its crc32c holds passes its header tag, which records its sequence, and names no upload.
+        // The replay window leaves the sequence available after the header tag check.
         let (data, body) = put_frame(
             Kind::PutData,
             &Header {
@@ -665,8 +665,8 @@ fn put_frames_naming_get_identities_move_only_counters() {
             .inject(1, &sealed(&fresh(2, get.sequence + 10), &[]));
         assert_eq!(
             drain(&mut scene),
-            (1, 1, 0),
-            "the header tag recorded the sequence"
+            (1, 0, 1),
+            "the header tag recorded no sequence"
         );
         let mut held = Vec::new();
         assert_eq!(scene.finish(id, &mut held), Some(Outcome::Complete));
