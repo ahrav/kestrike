@@ -497,9 +497,11 @@ fn ended_preempt() -> ReservationCommand {
     ReservationCommand::PreemptEnded(preempt.unwrap())
 }
 
-/// A status that deposes the owner ends the stream whichever command it is on, in the pick that brings it: a
-/// terminal of the cache's beside a free extent, and one of the disk's while an ask waits. The terminal of the
-/// cache's Preempt of an ended key is no verdict. The driver's loss ends the stream as a deposition does.
+/// A status that deposes the owner ends the stream in the pick that brings it, also on a command of the cache: here on
+/// one that ends beside a write of the disk, whose extent then takes no refill, and an ask that comes behind it begins
+/// no other stream. The terminal of the cache's Preempt of an ended key is no verdict. The driver's loss ends the
+/// stream as a deposition does. A deposing terminal of the disk's own write stands in
+/// [`the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes`].
 #[test]
 fn no_write_of_the_stream_follows_a_status_that_deposes_or_the_driver_s_loss() {
     let begun = |arena| {
@@ -1017,6 +1019,28 @@ fn the_disk_writes_below_the_rig_s_cap_on_a_larger_device() {
     assert_eq!(inner.0.borrow().taken.len(), EXTENTS);
 }
 
+/// Under a cap of three units no four named extents lie, so an ask begins no stream, takes no buffer and has no
+/// answer. A disk that counted its extents down from the cap alone would write to a start below the device's first
+/// byte, wrapped to one far past the cap.
+#[test]
+fn a_cap_with_no_room_for_four_extents_takes_no_write_of_the_disk() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let whole = free(&arena);
+    let inner = Handle::default();
+    let capped = Capped::new(inner.clone(), 12_288);
+    let capped = capped.unwrap_or_else(|_| panic!("a cap below the device's end"));
+    let mut disk = Recorder::new(capped, armed(&setup, 0), &arena, Kept::default());
+    asks(&setup.state, 1);
+    passed(&mut disk);
+    for _ in 0..2 {
+        turned(&mut disk, 8);
+    }
+    drop(disk.returned());
+    assert_eq!((inner.own(0), free(&arena)), (Vec::new(), whole));
+    assert_eq!(standing(&setup), None);
+}
+
 /// `Handle` keeps the trait's defaults: `lost` answers false and `loss_word` answers `None`.
 #[test]
 fn the_bare_double_keeps_the_default_loss_answers() {
@@ -1338,8 +1362,10 @@ fn a_record_whose_directory_sync_failed_is_the_disk_s_last() {
     assert!(desk.borrow().unconfirmed);
 }
 
-/// A disk that cannot confirm a record says so in its tenure's end, so the owner publishes no clean one. The record
-/// that its last publication would have replaced stands with no end.
+/// A disk that cannot confirm a record says so in its tenure's end, so the owner publishes no clean one. The disk
+/// publishes nothing behind the failure: where its first record failed, the name stays empty once the entry that
+/// stood there is gone, and a disk that went on would leave its closing record there. The entry that failed the
+/// closing record stays.
 #[test]
 fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
     for first in [true, false] {
@@ -1355,6 +1381,7 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
                 let (open, _) = opening(dir, 1, &exercise.base).unwrap().unwrap();
                 asks_as(dir, 1, open.session.unwrap());
                 std::thread::sleep(Duration::from_millis(200));
+                std::fs::remove_dir(&record).unwrap();
                 return 1;
             }
             let (exit, out) = ran(exercise);
@@ -1370,8 +1397,36 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
             (&Stopped::Clean, Some("takeover-record")),
             "{first}: {tenured:?}"
         );
-        assert!(record.is_dir(), "{first}: the entry stays");
+        assert_eq!(record.exists(), !first, "{first}");
     }
+}
+
+/// A stop of the driver that the rig cuts short ends the tenure as unfinished, with the driver gone: no write of the
+/// disk is left to the device's queue by then, and every buffer is back in its pool. A rig that dropped its driver
+/// with the disk's writes pending could still read a buffer that the pool lent again.
+#[test]
+fn a_stop_that_ends_unfinished_leaves_the_device_no_write_of_the_disk() {
+    let cycle = Cycle::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let whole = free(&arena);
+    let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+    rig.stop_refuses = true;
+    let copy = Rc::new(RefCell::new(None::<SimControl>));
+    let copied = Rc::clone(&copy);
+    let device: Device = Box::new(move |control| *copied.borrow_mut() = Some(control.clone()));
+    let commands = |_: &AtomicBool| {
+        assert_eq!(fill(&cycle.exercise, &OWN), (0, String::new()));
+        ran(&cycle.exercise)
+    };
+    let rigs = (&mut rig, &mut doubled);
+    let (tenured, (exit, out), _) = tenure_over(&cycle, rigs, (1, &OWN), device, commands);
+    assert_eq!(exit, 0, "{out}");
+    let unfinished = Stopped::Unfinished("stop-driver".to_owned());
+    assert_eq!(tenured.stopped, unfinished, "{tenured:?}");
+    let ended = standing(&cycle.setup).unwrap()["ended"].clone();
+    assert!(ended["outstanding"].as_u64() > Some(0), "{ended}");
+    let copy = copy.take().expect("the device's control");
+    assert_eq!((copy.held().len(), free(&arena)), (0, whole));
 }
 
 /// A tenure that ended with another cause keeps it beside a record that its disk could not confirm, and the owner tells
