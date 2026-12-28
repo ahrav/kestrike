@@ -57,7 +57,7 @@
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use super::budget::{WorkBudget, WorkKind};
 use super::evict::{
@@ -88,6 +88,7 @@ pub(super) struct DeadlineRegions {
     bounds: [AtomicU32; REGIONS],
     earliest: AtomicU32,
     unplaced: AtomicBool,
+    clean: AtomicUsize,
 }
 
 impl DeadlineRegions {
@@ -96,7 +97,12 @@ impl DeadlineRegions {
             bounds: [const { AtomicU32::new(u32::MAX) }; REGIONS],
             earliest: AtomicU32::new(u32::MAX),
             unplaced: AtomicBool::new(false),
+            clean: AtomicUsize::new(usize::MAX),
         }
+    }
+
+    pub(super) fn holds(&self, slots: usize) -> bool {
+        self.clean.load(Ordering::Relaxed) < slots
     }
 
     #[inline(always)]
@@ -184,7 +190,7 @@ impl<P: Platform> Storage<P> {
         // Every early return reports the mark as it stands; a funded run
         // reports the mark at its end instead.
         report.mark_pending = live.pending_mark().is_pending();
-        let clean = &self.maintain.swept_clean;
+        let clean = &self.deadlines.clean;
         let Some(sample) = self.platform.now_ticks() else {
             report.clock_unavailable = true;
             if clean.load(Ordering::Relaxed) != usize::MAX {
@@ -247,7 +253,7 @@ impl<P: Platform> Storage<P> {
         }
         report.commit = framed.commit;
         // When `swept` is true and `roomy` is false, `Commit::Poisoned` and `Commit::Corrupt` count
-        // `report.visited` toward `swept_clean`.
+        // `report.covered` toward `clean`.
         let met = framed
             .commit
             .is_some_and(|commit| !matches!(commit, Commit::Poisoned | Commit::Corrupt));
