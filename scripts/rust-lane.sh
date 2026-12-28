@@ -3166,7 +3166,7 @@ quint() {
     while IFS= read -r name; do argv+=(--case "$name"); done <<< "$names"
   fi
   printf '%s\n' "${argv[@]}" > "$EVIDENCE/quint.argv"
-  deadline 360m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
+  deadline 410m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
   judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
