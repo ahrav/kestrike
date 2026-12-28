@@ -656,8 +656,8 @@ fn a_zone_field_that_reads_other_than_the_listing_s_name_leaves_the_instances_un
 /// check detail also holds elements the adapter never reads, among them
 /// an `availabilityZoneId`, whose name the zone field's begins and whose
 /// text is no zone name, every row holds a scheduled event and an impaired
-/// attached-EBS status, and each state code has a bit of its high byte
-/// set.
+/// attached-EBS status, and the codes of the running, stopped and
+/// terminated states each have a bit of their high byte set.
 #[test]
 fn a_row_with_an_extra_element_or_another_state_code_lists_the_same() {
     let extra = "<item><futureField><nested>x</nested></futureField><availabilityZoneId>use1-az2</availabilityZoneId>";
