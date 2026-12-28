@@ -2366,6 +2366,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
         },
         transport: Mux::new(owner_ends),
         receive: &receive,
+        body_check_cpus: Vec::new(),
     };
     let side = serving.map_or(0, |_| {
         let mut priced = EngineBudget::new(plan.allowance());

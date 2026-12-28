@@ -902,6 +902,7 @@ impl Fleet<'_> {
             },
             transport: Mux::new(vec![owner_end]),
             receive: &pools.receive,
+            body_check_cpus: Vec::new(),
         };
         let mut budget = EngineBudget::new(1 << 26);
         let cell = &mut self.cells[at];

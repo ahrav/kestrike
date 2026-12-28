@@ -6151,6 +6151,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(())
     }
 
+    pub fn body_check_threads(&self) -> usize {
+        self.checks.threads()
+    }
+
     pub fn check_bodies_on(&mut self, cpus: &[usize]) -> std::io::Result<()> {
         if self.checks.out() != 0 {
             return Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy));

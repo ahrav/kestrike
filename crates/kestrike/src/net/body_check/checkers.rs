@@ -39,6 +39,13 @@ impl<H: Held, P: Copy, R: Runtime> Checkers<H, P, R> {
         self.set.iter_mut().for_each(|checker| checker.rekey(ring));
     }
 
+    pub fn threads(&self) -> usize {
+        self.set
+            .iter()
+            .filter(|checker| checker.on_thread())
+            .count()
+    }
+
     pub fn out(&self) -> u32 {
         self.set.iter().map(Checker::out).sum()
     }

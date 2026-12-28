@@ -180,6 +180,16 @@ impl<H: Held, P: Copy, R: Runtime> Checker<H, P, R> {
         Arc::clone(&self.live)
     }
 
+    pub fn on_thread(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Thread {
+                handle: Some(_),
+                ..
+            }
+        )
+    }
+
     pub fn out(&self) -> u32 {
         self.pushed.wrapping_sub(self.taken)
     }
