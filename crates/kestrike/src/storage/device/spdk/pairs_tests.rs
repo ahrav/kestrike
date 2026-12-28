@@ -178,6 +178,24 @@ fn a_read_beside_a_pair_s_last_read_stays_on_that_pair_while_it_has_room() {
 }
 
 #[test]
+fn a_read_the_native_layer_refused_leaves_its_pair_s_last_read_as_it_was() {
+    let mut pages = vec![0u8; 4 * PAGE];
+    let mut disk = driver("scripted:pairs-refused", limits_of(8, 10, 2), 2, &mut pages);
+    assert_eq!(submit_at(&mut disk, Kind::Read, (0, 0), &mut pages), Ok(()));
+    SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENOMEM));
+    assert_eq!(
+        submit_at(&mut disk, Kind::Read, (1, 1), &mut pages),
+        Err(RefusalReason::QueueFull)
+    );
+    assert_eq!(submit_at(&mut disk, Kind::Read, (1, 1), &mut pages), Ok(()));
+    assert_eq!(
+        placed(),
+        [0, 0, 0],
+        "the retry begins where the first pair's last accepted read ended, as the refused submit did"
+    );
+}
+
+#[test]
 fn a_write_leaves_the_first_pair_only_once_it_is_full_and_the_depth_is_both_pairs_commands() {
     let mut pages = vec![0u8; 13 * PAGE];
     let limits = limits_of(8, 100, 2);

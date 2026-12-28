@@ -2772,6 +2772,9 @@ impl<N: Native> SpdkDisk<'_, N> {
             }
         });
         if rc == 0 {
+            if !write {
+                (self.staging()).keep_read(index, (device.start(), device.end()));
+            }
             return Ok(());
         }
         self.staging().refuse(index);
