@@ -176,8 +176,8 @@
       },
       "mutant": {
         "path": "crates/kestrike/src/storage/volume/write.rs",
-        "old": "if record.progress.outstanding_commands == 0 {",
-        "new": "if !written || record.progress.outstanding_commands == 0 {",
+        "old": "let last = record.progress.outstanding_commands == 0;",
+        "new": "let last = !written || record.progress.outstanding_commands == 0;",
         "expect": "the slot counts one right while the held command is outstanding"
       },
       "oracle": "Record held-write-extent-refuses-reservation of verification/obligations.json, whose invariant reads: \"While the held command is outstanding the slot counts one right at two readings, ahead of the abort and after the abort, the service and the reservations, of which the first is taken behind the sibling's failed terminal in the first two cases and with all three commands outstanding in the third and fourth; the write set outlives its fill, service returns nothing and holds the slot, and the reservations take every free unit but the clean reserve and share no unit with the fill's extent, so the storage refuses the next one for want of units with the fill's nine units held\". The expected count is the one right the tests state for the command they hold, and the extents compared are the locators the reservations returned and the fills' extents as device byte ranges.",
@@ -283,8 +283,8 @@
       },
       "mutant": {
         "path": "crates/kestrike/src/storage/volume/write.rs",
-        "old": "if record.progress.outstanding_commands == 0 {",
-        "new": "if record.progress.outstanding_commands == 1 {",
+        "old": "let last = record.progress.outstanding_commands == 0;",
+        "new": "let last = record.progress.outstanding_commands == 1;",
         "expect": "held to the last terminal"
       },
       "oracle": "Record abandoned-fill-held-until-terminal-native of verification/obligations.json, whose invariant reads: \"In both abort paths the slot counts one right after the payload completions and after service with the header write held, every reservation that the storage granted in the loop is disjoint from the saved extent, and after the header is released and the volume settles the right and set counts are zero and service frees the slot\". The expected counts are the ones the tests state for the holds and releases they script, and the extent is the locator saved before the fill's first receive.",
