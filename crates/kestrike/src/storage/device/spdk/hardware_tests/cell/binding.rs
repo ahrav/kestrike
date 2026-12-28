@@ -2233,6 +2233,13 @@ pub(crate) fn puts(kind: &str) -> Option<u32> {
     DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)
 }
 
+/// The bytes a second of a capture pass of the host's plan for a volume of `kind`.
+pub(crate) fn paced(kind: &str) -> u64 {
+    use crate::storage::AttachShape;
+    let paced = |kind| AttachShape::pass_share(kind).0;
+    DeviceKind::parse(kind).map_or(AttachShape::SHARED_PASS.0, paced)
+}
+
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
     DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
 }

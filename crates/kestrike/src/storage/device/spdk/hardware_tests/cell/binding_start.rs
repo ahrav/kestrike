@@ -2234,6 +2234,10 @@ pub(crate) fn puts(_kind: &str) -> Option<u32> {
     None
 }
 
+pub(crate) fn paced(_kind: &str) -> u64 {
+    0
+}
+
 pub(crate) fn events<D: crate::storage::Disk>(
     _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> usize {
@@ -2425,7 +2429,7 @@ impl Journal {
     pub(crate) fn share(
         _recovery: &crate::storage::RecoveryLimits,
         _sized: (usize, usize),
-        _buffer_bytes: u32,
+        _paced: (u32, u64),
     ) -> Result<crate::storage::HostShare, String> {
         Err("journal: the start form opens none".to_owned())
     }

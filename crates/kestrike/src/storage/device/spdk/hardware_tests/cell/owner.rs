@@ -27,7 +27,7 @@ use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
-    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
+    Platform, QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
     ValidatedBufferConfig, WarmSource,
 };
 
@@ -249,8 +249,12 @@ impl Shape {
         Ok(largest.into_iter().max().ok_or("classes: none")?)
     }
 
+    fn paced(&self) -> Option<u64> {
+        self.record.as_ref().and_then(Record::journal)
+    }
+
     pub(crate) fn journaled(&self) -> bool {
-        self.record.as_ref().is_some_and(Record::journal)
+        self.paced().is_some()
     }
 
     pub(crate) fn layout(&self) -> Result<Layout, String> {
@@ -425,9 +429,9 @@ impl Shape {
         let output = window.saturating_mul(recovery.output_bytes / recovery.input_bytes);
         recovery.input_bytes = recovery.input_bytes.max(window);
         recovery.output_bytes = recovery.output_bytes.max(output);
-        if self.journaled() {
+        if let Some(paced) = self.paced() {
             let sized = (slots, payload / IO_UNIT);
-            recovery.io = Journal::share(recovery, sized, values.buffer_bytes)?;
+            recovery.io = Journal::share(recovery, sized, (values.buffer_bytes, paced))?;
         }
         if warm {
             // The plan budgets for `warm_reads` concurrent checkpoint windows and one guard per job above `WINDOWS`.
@@ -1606,7 +1610,13 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         })
     })();
     match attempt {
-        Ok(tenure) => (record, Some(tenure)),
+        Ok(tenure) => {
+            if let Err(unlocked) = rig.arena().platform().lock_program() {
+                let line = format_args!("cell: the program's pages stay unlocked: {unlocked}");
+                super::said::said(line);
+            }
+            (record, Some(tenure))
+        }
         Err(refused) => {
             record.stop = refused.stop;
             record.fallback = false;

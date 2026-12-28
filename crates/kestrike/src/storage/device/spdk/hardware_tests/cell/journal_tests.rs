@@ -649,7 +649,7 @@ fn publish_before_suffix_an_opening_whose_publication_fails_opens_no_log() {
 
 fn journaled_plan() -> super::phases::Plan {
     let mut plan = super::phases_tests::planned(200_000);
-    let record = super::shape::Record::journaled(None, plan.shape.concurrency);
+    let record = super::shape::Record::journaled(None, plan.shape.concurrency, "ebs");
     plan.shape.record = Some(record);
     plan
 }
@@ -716,7 +716,7 @@ fn planned_shape(keys: u64) -> Shape {
         record: None,
         cpus: None,
     };
-    let record = super::shape::Record::journaled(None, shape.concurrency);
+    let record = super::shape::Record::journaled(None, shape.concurrency, "ebs");
     Shape {
         record: Some(record),
         ..shape
@@ -767,28 +767,33 @@ fn filled_to_the_end(keys: u64, every: u64) -> (u64, Option<String>, (u64, u64, 
 }
 
 #[test]
-fn a_journal_runs_under_the_bounds_that_the_host_s_plan_holds_for_its_device_s_kind() {
-    use crate::host::plan::planned_suffix;
+fn a_journal_runs_under_the_bounds_and_the_pace_that_the_host_s_plan_holds_for_its_device_s_kind() {
+    use crate::host::plan::{planned_pace, planned_suffix};
     use crate::storage::volume_fixture::facts_for;
     let shape = planned_shape(400);
-    let storage = shape.storage(false).unwrap();
     let layout = shape.admitted().unwrap();
     let under = |word: Option<&str>| {
+        let record = super::shape::Record::journaled(None, shape.concurrency, word.unwrap_or("ebs"));
+        let shape = Shape { record: Some(record), ..shape.clone() };
+        let (_, config, _) = shape.plan(false).unwrap();
+        let storage = shape.storage(false).unwrap();
         let facts = word.map(|word| {
             let mut facts = facts_for(shape.bytes, 131_072);
             (facts.kind, _) = crate::host::plan::planned_shape(word);
             facts
         });
-        let (_, bounds, _) = Journal::planned(layout, &storage, facts.as_ref()).unwrap();
-        bounds
+        let (_, bounds, capture) = Journal::planned(layout, &storage, facts.as_ref()).unwrap();
+        let io = config.volume().recovery.io;
+        let pace = [capture.paced_unit_ns, capture.fast_unit_ns, io.bytes, io.interval];
+        (bounds, pace)
     };
     for word in ["ebs", "nvme", "hdd"] {
-        assert_eq!(under(Some(word)), planned_suffix(word), "{word}");
+        assert_eq!(under(Some(word)), (planned_suffix(word), planned_pace(word)), "{word}");
     }
-    let nvme = under(Some("nvme"));
+    let (nvme, pace) = under(Some("nvme"));
     let stated = (nvme.limits.uncertified, nvme.step, nvme.margin, nvme.limits.flush_ns);
-    assert_eq!(stated, (256, 256, 128, 250_000));
-    assert_eq!(under(None), planned_suffix("ebs"));
+    assert_eq!((stated, pace[2]), ((256, 256, 128, 250_000), 200_000_000));
+    assert_eq!(under(None), under(Some("ebs")));
 }
 
 #[test]

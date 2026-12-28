@@ -172,7 +172,7 @@ pub(crate) struct Record {
     sha256: String,
     values: Values,
     tick: TickConfig,
-    journal: bool,
+    journal: Option<u64>,
 }
 
 fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
@@ -236,24 +236,25 @@ impl Record {
             sha256: sha256_of(bytes),
             values,
             tick: TICK,
-            journal: false,
+            journal: None,
         })
     }
 
-    pub(crate) fn journaled(record: Option<Self>, concurrency: u32) -> Self {
+    pub(crate) fn journaled(record: Option<Self>, concurrency: u32, kind: &str) -> Self {
         let absent = || Self {
             sha256: String::new(),
             values: Values::absent(concurrency),
             tick: TICK,
-            journal: false,
+            journal: None,
         };
         Self {
-            journal: true,
+            journal: Some(super::binding::paced(kind)),
             ..record.unwrap_or_else(absent)
         }
     }
 
-    pub(crate) fn journal(&self) -> bool {
+    /// The bytes a second of a capture pass where the volume holds a journal.
+    pub(crate) fn journal(&self) -> Option<u64> {
         self.journal
     }
 

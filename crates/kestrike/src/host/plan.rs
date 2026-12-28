@@ -232,11 +232,13 @@ const CLIENTS: [&str; 1] = ["client"];
 const METADATA_CAP: usize = 64;
 /// An owner caches each object in one extent, so the body must leave room for `METADATA_CAP` bytes of metadata.
 const OBJECT_LIMIT: u64 = EXTENT_PAYLOAD - METADATA_CAP as u64;
-/// The fewest delta blocks a layout asks, ahead of the three by which the root's unit rounds every prefix up: the
-/// margins of the suffix bounds a tenure runs under ([`SUFFIX`]), twice a reservation's step and the margin ahead
-/// of its end, and the blocks a tenure keeps above its certified end. The duties open a tenure's suffix only
-/// where one step fits the region.
-pub(crate) const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
+const EXTENTS: usize = (OBJECT_LIMIT + METADATA_CAP as u64).div_ceil(EXTENT_PAYLOAD) as usize;
+const _: () = assert!(EXTENTS == 1);
+/// The minimum delta layout uses [`SUFFIX_SMALL`].
+pub(crate) const JOURNAL_MIN: u64 =
+    2 * (SUFFIX_SMALL.step + SUFFIX_SMALL.margin) + SUFFIX_SMALL.limits.uncertified;
+/// The minimum delta region size in blocks for [`SUFFIX`].
+const SUFFIX_REGION: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncertified;
 /// The changes of one tenure that the delta region is sized for, for each key of the configuration. Under [`SUFFIX`] a
 /// block is sealed at the poll behind its first record, so one client's changes behind the suffix's opening take
 /// a block each.
@@ -288,16 +290,24 @@ const RECEIVE: (u32, u32) = (1024, 600);
 pub(crate) const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
-/// The interval between the unit writes of a capture pass, in nanoseconds.
-const CAPTURE_UNIT_NS: u64 = 100_000;
+/// Each checkpoint unit in a capture pass consumes two I/O units of the recovery I/O share.
+const UNIT_SHARE: u64 = 2 * IO_UNIT as u64;
+
+/// `unit_ns` returns the interval between capture unit writes, rounded up to whole nanoseconds. It treats `bytes`
+/// as a rate in bytes per second, with a minimum of 1.
+const fn unit_ns(bytes: u64) -> u64 {
+    let bytes = if bytes == 0 { 1 } else { bytes };
+    (UNIT_SHARE * 1_000_000_000).div_ceil(bytes)
+}
 /// The cap of a roll at the tenure's bound, in microseconds of the turn clock. A roll that has not withdrawn the
 /// tenure inside it resumes the tenure in place.
 const ROLL_US: u64 = 10_000_000;
 // A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
 const _: () = assert!(ROLL_US > 0);
 /// A capture pass can write at most this many entries within the roll cap.
-const ROLL_PASS_ENTRIES: u64 = ROLL_US * 1_000 / CAPTURE_UNIT_NS * UNIT_ENTRIES;
-const _: () = assert!(ROLL_PASS_ENTRIES == 4_100_000);
+const ROLL_PASS_ENTRIES: u64 = ROLL_US * 1_000 / unit_ns(AttachShape::SHARED_PASS.0) * UNIT_ENTRIES;
+const _: () =
+    assert!(unit_ns(AttachShape::SHARED_PASS.0) == 122_071 && ROLL_PASS_ENTRIES == 3_358_679);
 /// When `record.standby` is `None`, `roll_starts` requires the tenure to have been open for at least `roll.least_us`
 /// microseconds. `ROLL_LEAST_US` is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
 pub(super) const ROLL_LEAST_US: u64 = 50_000_000;
@@ -353,34 +363,39 @@ pub const fn coverage_ceiling() -> u64 {
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
 const PLACEMENT: PlacementConfig = PlacementConfig { control_home: 0 };
-/// The bounds a tenure's mutation suffix runs under on a shared volume.
+/// These bounds apply to delta regions of at least [`SUFFIX_REGION`] blocks. A mapped device's kind determines
+/// `flush_ns`; otherwise the plan uses `SUFFIX.limits.flush_ns`.
 pub const SUFFIX: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
         flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
+        uncertified: 256,
+    },
+    step: 256,
+    margin: 128,
+};
+/// These bounds apply to delta regions of fewer than [`SUFFIX_REGION`] blocks.
+pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
+    limits: SuffixLimits {
         uncertified: 64,
+        ..SUFFIX.limits
     },
     step: 64,
     margin: 32,
 };
 
-pub(crate) fn suffix_bounds(flush_ns: u64, uncertified: u64, region: u64) -> SuffixBounds {
-    let (step, margin) = (uncertified, uncertified / 2);
-    let held = (step.saturating_add(margin).saturating_mul(2)).saturating_add(uncertified);
-    let (uncertified, step, margin) = match held <= region {
-        true => (uncertified, step, margin),
-        false => (SUFFIX.limits.uncertified, SUFFIX.step, SUFFIX.margin),
-    };
-    let limits = SuffixLimits {
-        flush_ns,
-        uncertified,
-        ..SUFFIX.limits
+pub(crate) fn suffix_bounds(flush_ns: u64, region: u64) -> SuffixBounds {
+    let bounds = match SUFFIX_REGION <= region {
+        true => SUFFIX,
+        false => SUFFIX_SMALL,
     };
     SuffixBounds {
-        limits,
-        step,
-        margin,
+        limits: SuffixLimits {
+            flush_ns,
+            ..bounds.limits
+        },
+        ..bounds
     }
 }
 
@@ -475,17 +490,15 @@ fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
 /// pass's cursor overflows it. A pass is due on the time ceiling, for a publication the suffix asks or a cold
 /// open owes, which the duties count as the byte trigger, and where a roll asks its start. The duties feed the
 /// byte trigger no changed
-/// bytes, so it stands at its type's bound. The side list covers a pass, so no pass is boosted, and the three
-/// values that size the boost's reserve bind nothing: the decision delay and the removal rate stand at the least
-/// the policy's constructor admits, and the fast interval at the paced one.
-pub(crate) fn capture(slots: usize) -> CaptureConfig {
+/// bytes, so it stands at its type's bound.
+pub(crate) fn capture(slots: usize, (paced, pressed): (u64, u64)) -> CaptureConfig {
     CaptureConfig {
         n_max: slots,
         slot_bound: slots,
         byte_trigger: u64::MAX,
         time_ceiling_ns: CAPTURE_CEILING_NS,
-        paced_unit_ns: CAPTURE_UNIT_NS,
-        fast_unit_ns: CAPTURE_UNIT_NS,
+        paced_unit_ns: unit_ns(paced),
+        fast_unit_ns: unit_ns(pressed),
         decision_ns: 1,
         max_removals_per_second: 1,
         q_cap: slots,
@@ -513,7 +526,7 @@ pub(crate) fn recovery(
     cpus: CpuSet,
     slots: usize,
     payload: usize,
-    buffer_bytes: u32,
+    (buffer_bytes, share): (u32, u64),
 ) -> Result<RecoveryLimits, String> {
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
         .and_then(|words| words.checked_mul(8));
@@ -532,7 +545,7 @@ pub(crate) fn recovery(
         output_bytes,
         adopt: jobs,
         io: HostShare {
-            bytes: 64 << 20,
+            bytes: share,
             interval: 1_000_000,
             owners: 1,
         },
@@ -562,6 +575,7 @@ fn warm_terms(
         slot_count: entries,
         n_max: entries,
         record_chunk_len: CHUNK,
+        extents: EXTENTS,
     };
     let named = NamedCheckpoint {
         units: layout.slot_units,
@@ -592,7 +606,8 @@ fn warm_terms(
         .and_then(|sum| sum.checked_add(guard.checked_mul(2)?))
         .and_then(|sum| sum.checked_add(side))
         .and_then(|sum| sum.checked_add(backing))
-        .and_then(|sum| sum.checked_add(place))?;
+        .and_then(|sum| sum.checked_add(place))
+        .and_then(|sum| sum.checked_add(BUDGET / COVERAGE_SHARE))?;
     terms.checked_add(terms / TERMS_MARGIN)
 }
 
@@ -933,7 +948,6 @@ impl Plan {
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
-        let uncertified = AttachShape::suffix_uncertified(kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
@@ -957,6 +971,7 @@ impl Plan {
         let shape = shaped.shape;
         let requests = Requests::of(&shaped, config.clients.len());
         let walk_slots = AttachShape::walk_slots(kind);
+        let pass = AttachShape::pass_share(kind);
         let sizing = refused(&SIZING);
         let typed = |keys: &'static [&'static str], words: &str| refused(keys)(words.to_owned());
         let body = (usize::try_from(config.object_bytes).ok())
@@ -974,7 +989,7 @@ impl Plan {
         let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let region = crate::failover::records::delta_blocks(&layout);
-        let suffix = suffix_bounds(flush_ns, uncertified, region);
+        let suffix = suffix_bounds(flush_ns, region);
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -1017,7 +1032,7 @@ impl Plan {
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,
-            recovery: self::recovery(recovery, slots, payload, shape.buffer_bytes)
+            recovery: self::recovery(recovery, slots, payload, (shape.buffer_bytes, pass.0))
                 .map_err(&sizing)?,
         };
         let storage = StorageConfig {
@@ -1039,7 +1054,7 @@ impl Plan {
             (charges.total()).ok_or_else(|| sizing("storage: the engine charge".to_owned()))?;
         let charged = storage.engine_budget().charge(total);
         charged.map_err(|error| refused(&ENGINE)(format!("storage: {error:?}; {ENGINE_WORDS}")))?;
-        let capture = capture(slots);
+        let capture = capture(slots, pass);
         let mut side = EngineBudget::new(usize::MAX);
         let sized = CapturePolicy::new(capture, 0, &mut side);
         sized.map_err(|error| sizing(format!("capture policy: {error:?}")))?;
@@ -1638,4 +1653,4 @@ pub mod sizing;
 #[path = "plan_tests.rs"]
 pub(super) mod tests;
 #[cfg(test)]
-pub(crate) use tests::{planned_shape, planned_suffix};
+pub(crate) use tests::{planned_pace, planned_shape, planned_suffix};

@@ -3151,6 +3151,13 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
             "    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)\n",
             "}\n",
             "\n",
+            "/// The bytes a second of a capture pass of the host's plan for a volume of `kind`.\n",
+            "pub(crate) fn paced(kind: &str) -> u64 {\n",
+            "    use crate::storage::AttachShape;\n",
+            "    let paced = |kind| AttachShape::pass_share(kind).0;\n",
+            "    DeviceKind::parse(kind).map_or(AttachShape::SHARED_PASS.0, paced)\n",
+            "}\n",
+            "\n",
             "pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {\n",
             "    DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))\n",
             "}\n",
@@ -3357,6 +3364,10 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
             "\n",
             "pub(crate) fn puts(_kind: &str) -> Option<u32> {\n",
             "    None\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn paced(_kind: &str) -> u64 {\n",
+            "    0\n",
             "}\n",
             "\n",
             "pub(crate) fn events<D: crate::storage::Disk>(\n",
@@ -3599,7 +3610,7 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
             "    pub(crate) fn share(\n",
             "        _recovery: &crate::storage::RecoveryLimits,\n",
             "        _sized: (usize, usize),\n",
-            "        _buffer_bytes: u32,\n",
+            "        _paced: (u32, u64),\n",
             "    ) -> Result<crate::storage::HostShare, String> {\n",
             "        Err(\"journal: the start form opens none\".to_owned())\n",
             "    }\n",
@@ -4842,13 +4853,15 @@ fn tick_uses(warm: &str) -> Vec<String> {
 }
 
 #[test]
-fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_three_uses_alone() {
+fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_five_uses_alone() {
     let warm = include_str!("../../../../volume/warm.rs");
     let named = [
         "pub(super) const INSTALL_RUN: usize = 1 << 20;",
         "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",
         "_ => panic!(\"KESTRIKE_MEASURE_INSTALL_RUN takes one value, shipped\"),",
+        "let run = |at: usize| (entries - at).min(INSTALL_RUN);",
         "let mut left = INSTALL_RUN;",
+        "let run = (extents(lane) - marks.marked).min(INSTALL_RUN);",
         ".map(|runs| pending(runs).min(INSTALL_RUN) as u64)",
         "(destination, &pairs[at..pairs.len().min(at + INSTALL_RUN)])",
     ];

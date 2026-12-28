@@ -247,14 +247,13 @@ impl Journal {
     pub(crate) fn share(
         recovery: &crate::storage::RecoveryLimits,
         (slots, payload): (usize, usize),
-        buffer_bytes: u32,
+        paced: (u32, u64),
     ) -> Result<crate::storage::HostShare, String> {
-        crate::host::plan::recovery(recovery.cpus, slots, payload, buffer_bytes)
-            .map(|limits| limits.io)
+        crate::host::plan::recovery(recovery.cpus, slots, payload, paced).map(|limits| limits.io)
     }
 
-    /// The bounds are those of the attached device's kind. A driver that states no facts takes the bounds of
-    /// `SUFFIX`.
+    /// The bounds and the pace of a pass are those of the attached device's kind. A driver that states no facts
+    /// takes those of an EBS volume.
     pub(crate) fn planned(
         layout: Layout,
         storage: &Storage<TestPlatform>,
@@ -263,15 +262,18 @@ impl Journal {
         use crate::host::plan::{SUFFIX, capture, suffix_bounds};
         use crate::storage::AttachShape;
         let region = crate::failover::records::delta_blocks(&layout);
-        let bounds = facts.map_or(SUFFIX, |facts| {
-            let flush_ns = AttachShape::suffix_flush_ns(facts.kind);
-            suffix_bounds(
-                flush_ns,
-                AttachShape::suffix_uncertified(facts.kind),
-                region,
-            )
-        });
-        Some((layout, bounds, capture(storage.pool().records().len())))
+        let (flush_ns, pass) = facts.map_or(
+            (SUFFIX.limits.flush_ns, AttachShape::SHARED_PASS),
+            |facts| {
+                let kind = facts.kind;
+                (
+                    AttachShape::suffix_flush_ns(kind),
+                    AttachShape::pass_share(kind),
+                )
+            },
+        );
+        let capture = capture(storage.pool().records().len(), pass);
+        Some((layout, suffix_bounds(flush_ns, region), capture))
     }
 
     pub(crate) fn members(storage: &Storage<TestPlatform>) -> usize {
