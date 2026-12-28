@@ -461,7 +461,7 @@ pub(crate) mod sha_one;
 #[cfg(test)]
 test_module! { mod shaper_held_count_tests; }
 #[cfg(test)]
-test_module! { mod short_request_pass_tests; }
+mod short_request_pass_tests;
 mod slot_index;
 #[cfg(test)]
 test_module! { mod sources_refusal_tests; }
