@@ -762,6 +762,13 @@ impl ZoneBounds {
         self.fence_us
     }
 
+    /// The takeover's bound, `fence_us + silent_us`. A nomination holds its standby's place for this span, counted
+    /// from the slot's failure (`unlisted_standby` in `zone_loop::plan`) or from the first survey that read the
+    /// standby's takeover waiting (`ZoneLoop::silent`).
+    pub fn takeover_us(&self) -> u64 {
+        self.fence_us.saturating_add(self.silent_us)
+    }
+
     pub fn unserved_us(&self) -> u64 {
         let silences = self.silent_us.saturating_mul(2);
         STANDBY_WAIT_US

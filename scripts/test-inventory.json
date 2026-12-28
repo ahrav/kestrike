@@ -3867,6 +3867,7 @@
             "failover::zone_loop::tests::successor::a_read_that_shows_a_successor_named_behind_the_survey_counts_for_the_name_the_step_read",
             "failover::zone_loop::tests::survey::a_refused_takeover_keeps_a_timed_out_standby_its_place_for_the_takeover_s_bound_alone",
             "failover::zone_loop::tests::unlisted_standby::a_nomination_that_lost_its_standby_the_slot_ends_no_attach_of_the_host_reserved_in_its_stead",
+            "failover::zone_loop::tests::unlisted_standby::a_renewed_nomination_keeps_an_omitted_standby_s_slot_no_longer_than_the_takeover_s_bound",
             "failover::zone_loop::tests::successor::lost_owner::a_standby_displaced_at_its_owner_s_loss_fences_the_host_reserved_in_its_stead_and_takes_over",
             "failover::zone_loop::tests::survey::a_timed_out_standby_keeps_its_attach_request_behind_a_successor_that_failed_in_its_turn",
             "failover::zone_loop::tests::survey::a_timed_out_standby_s_attach_over_a_volume_of_another_shard_is_refused_once",

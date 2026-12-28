@@ -207,7 +207,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let waited_for = !UNWAITED.get();
         #[cfg(not(test))]
         let waited_for = true;
-        let takeover_us = (self.bounds.fence_us()).saturating_add(self.bounds.silent_us());
+        let takeover_us = self.bounds.takeover_us();
         let fresh_us = self.bounds.fresh_us();
         let unlisted = !observation.complete.instances;
         let (due_us, last_us) = (self.bounds.nomination_due_us(), self.survey.last_us);

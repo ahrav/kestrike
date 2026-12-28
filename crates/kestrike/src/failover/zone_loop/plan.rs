@@ -1189,8 +1189,7 @@ pub(super) fn unlisted_standby(
     };
     let live = seen(record.owner).is_some_and(|seen| seen.verdict == HostEvidence::Live);
     // A nomination can keep the standby waiting through the takeover deadline, measured from the slot failure.
-    let takeover_us = bounds.fence_us().saturating_add(bounds.silent_us());
-    let fencing = since_us <= takeover_us
+    let fencing = since_us <= bounds.takeover_us()
         && seen(host).is_some_and(|seen| nominated(bounds, seen, records, record.owner, 0));
     let waits = fencing || taking;
     live && !waits && omits(view, record, host) == Some(true)

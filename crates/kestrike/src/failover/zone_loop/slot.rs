@@ -149,8 +149,8 @@ impl Slots {
         self.doubted.contains(&shard)
     }
 
-    pub(super) fn expire(&mut self, now_us: u64, stuck_us: u64) {
-        let out_us = stuck_us.saturating_mul(2);
+    /// A slot's failure stands while its age is below `out_us`.
+    pub(super) fn expire(&mut self, now_us: u64, out_us: u64) {
         for passed in self.passed.values_mut() {
             let age_us = |&(at_us, ..): &Failure| now_us.saturating_sub(at_us);
             passed.out &= (passed.timed.as_ref()).is_some_and(|failure| age_us(failure) < out_us);
@@ -360,9 +360,13 @@ fn timed(passed: &BTreeMap<(Shard, Host), Passed>) -> BTreeSet<(Shard, Host)> {
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     pub(super) fn settle_slots(&mut self, observation: &Observation, now_us: u64) {
-        let stuck_us = self.bounds.config().attach_stuck_us;
+        let config = self.bounds.config();
         let fresh_us = self.bounds.fresh_us();
-        self.survey.slots.expire(now_us, stuck_us);
+        // LISTED-STANDBY: `unlisted_standby` measures the takeover's bound from a slot's failure, so the failure
+        // stands two ticks past that bound and a survey past the bound reads it.
+        let past_us = (self.bounds.takeover_us()).saturating_add(config.tick_us.saturating_mul(2));
+        let out_us = config.attach_stuck_us.saturating_mul(2).max(past_us);
+        self.survey.slots.expire(now_us, out_us);
         let Slots { passed, walks, .. } = &mut self.survey.slots;
         for walk in walks.values_mut() {
             if now_us.saturating_sub(walk.last_us) >= MOVE_WINDOW_US {
