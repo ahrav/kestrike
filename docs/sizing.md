@@ -238,8 +238,12 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,088,066,079 bytes and the three
-  budgets hold 2,430,243,359 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is about 1,088 MB and the three budgets
+  hold about 2,430 MB. The command's line `budgets` gives a sizing's own sum
+  as `sum_bytes`, and an owner's start enters that sum in its host's table
+  of owner budgets, which refuses the start where the sums of the host's
+  running owners pass the host's `MemTotal` (BUDGETS-SUMMED in
+  `crates/kestrike/src/bind/owner_budgets.rs`). A larger owner's three budgets are larger, and so
   is the start budget of a volume whose guard lifts a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
@@ -271,7 +275,7 @@ higher than each of the five allows on the host:
   `crates/kestrike/src/host/plan.rs`), so a host with a role on every CPU
   runs the helpers on polled CPUs;
 - the volume attachments of the instance type;
-- its memory, at what the list above gives one role;
+- its memory, at the `sum_bytes` of each role's sizing and its hugepages;
 - the device commands and the bytes a second that the instance type passes
   to its volumes, over what one owner asks of its volume.
 
@@ -1187,8 +1191,9 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
-  and 210 hugepages of 2 MiB, beside what the native environment takes. The
+  interfaces, 11 CPUs, 10 volume attachments, about 24,304 MB of memory,
+  10 times the `sum_bytes` of this owner, and 210 hugepages of 2 MiB,
+  beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count

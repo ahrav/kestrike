@@ -516,13 +516,21 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped((example.engine_budget + 2 * BUDGET) as u64)
     ));
     let top = sized(GIB, 1_834_944, 1024);
+    // The slot decode's estimate is 16 bytes larger in this target than in a program, so the page gives a
+    // start's allowance and its sum to the megabyte, which both builds state alike.
     page.states(&format!(
-        "at {} keys of {} bytes on 1 GiB the start's allowance is {} bytes and the three budgets hold {} bytes",
+        "at {} keys of {} bytes on 1 GiB the start's allowance is about {} MB and the three budgets hold about \
+         {} MB",
         grouped(1_834_944),
         grouped(1024),
-        grouped(top.allowance as u64),
-        grouped(top.budgets)
+        grouped(top.allowance as u64 / 1_000_000),
+        grouped(top.budgets / 1_000_000)
     ));
+    assert!(top.allowance > BUDGET);
+    page.states(
+        "The command's line `budgets` gives a sizing's own sum as `sum_bytes`, and an owner's start enters that \
+         sum in its host's table of owner budgets",
+    );
     assert_eq!(
         top.budgets,
         (top.engine_budget + top.allowance + top.headroom) as u64
@@ -1430,15 +1438,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
          {spared}.",
         hosts * max - roles
     ));
-    let role = (example.engine_budget + 2 * BUDGET) as u64;
+    // A role enters its plan's budgets in its host's table, and the example's owner stands near the most keys,
+    // where a warm start's charges pass the start budget: three budgets at that budget's least size state less
+    // than the host's table sums.
+    assert!(example.budgets > (example.engine_budget + 2 * BUDGET) as u64);
     page.states(&format!(
-        "A host of {max} roles takes {} network interfaces, {} CPUs, {max} volume attachments, {} bytes \
-         of memory and {} hugepages of 2 MiB",
+        "A host of {max} roles takes {} network interfaces, {} CPUs, {max} volume attachments, about {} MB of \
+         memory, {max} times the `sum_bytes` of this owner, and {} hugepages of 2 MiB",
         max + 1,
         max + 1,
-        grouped(max * role),
+        grouped(max * example.budgets / 1_000_000),
         max * (backing / huge)
     ));
+    page.states("its memory, at the `sum_bytes` of each role's sizing and its hugepages;");
     page.states("An owner's coverage stands beside both: at most 208 bytes for each entry of its shard's pages");
     page.states(&format!(
         "The coverage of {max} owners adds at most {} bytes where each shard's pages stand at the create's \
