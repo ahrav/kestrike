@@ -1351,8 +1351,11 @@ impl Host {
         let routes = self
             .kernel_text(&self.task_net().join("route"))
             .ok_or(EniError::Unverifiable("route"))?;
+        // The kernel parts a table's fields with ASCII white space, and a device's name can hold
+        // white space outside ASCII: a field is cut at ASCII white space alone, here and in the
+        // IPv6 table below, so that a name is compared whole.
         let default = routes.lines().skip(1).any(|line| {
-            let mut fields = line.split_whitespace();
+            let mut fields = line.split_ascii_whitespace();
             fields.next() == Some(netdev) && fields.next() == Some("00000000")
         });
         // A host without IPv6 has no IPv6 route table; any other read failure leaves the routes unknown.
@@ -1363,7 +1366,7 @@ impl Host {
         };
         let v6_default = v6_table.is_some_and(|table| {
             table.lines().any(|line| {
-                let fields: Vec<&str> = line.split_whitespace().collect();
+                let fields: Vec<&str> = line.split_ascii_whitespace().collect();
                 fields.len() == 10
                     && fields[0] == "0".repeat(32)
                     && fields[1] == "00"
@@ -1557,7 +1560,11 @@ impl Host {
         };
         let mut link_local = None;
         for line in v6_addresses.lines() {
-            let fields: Vec<&str> = line.split_whitespace().collect();
+            // The kernel parts the table's fields with ASCII white space, and a device's name can
+            // hold white space outside ASCII, as a name that is this device's and such a
+            // character: a field is cut at ASCII white space alone, so that the address of a
+            // device of that name is not read as this device's.
+            let fields: Vec<&str> = line.split_ascii_whitespace().collect();
             let [address, _, _, scope, _, device] = fields[..] else {
                 return Err(EniError::Unverifiable("addresses"));
             };

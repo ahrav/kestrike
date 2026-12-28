@@ -88,6 +88,39 @@ fn the_fixture_renders_the_listings_the_tool_printed() {
     );
 }
 
+/// A device whose name is the ENI's name and a space outside ASCII is
+/// another device, and its link-local address is not the ENI's. The
+/// kernel's table of IPv6 addresses parts its fields with ASCII white
+/// space, so the name stands whole in its line. Here the ENI holds no
+/// link-local address, the other device holds one with its local-table
+/// entry, and a `fe80::/64` with the kernel's protocol at metric 256
+/// stands on the ENI. With no link-local address the kernel keeps no such
+/// entry of its own, so the capture refuses with `routes`; the same host
+/// without that route is captured. A read that cut the table's lines at
+/// every white space takes the other device's address as the ENI's and
+/// admits the route, which a release does not replay.
+#[test]
+fn a_link_local_address_of_a_device_named_with_a_space_outside_ascii_is_not_the_eni_s() {
+    const OTHER: &str = "ens6\u{2003}";
+    let captured = |routes: &[Route]| {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        fixture.file(
+            "proc/thread-self/net/if_inet6",
+            &format!("fe800000000000000000000000000009 07 40 20 80 {OTHER}\n"),
+        );
+        let own = [Route::local("fe80::9", OTHER), Route::multicast("ens6")];
+        kernel.routes6.replace([&own[..], routes].concat());
+        fixture.host.net_state(&kernel, "ens6")
+    };
+    let control = captured(&[]);
+    assert!(
+        control.is_ok(),
+        "the host without the hand-made route: {control:?}"
+    );
+    assert_eq!(captured(&[Route::link_local("ens6")]), ROUTES);
+}
+
 /// On a host with IPv6 a capture feeds one `ip -6 -json -details -N`
 /// process three listings, the host's links, every IPv6 route and the
 /// IPv6 rules, in that order, and takes the route listing and the rule

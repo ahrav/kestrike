@@ -672,6 +672,52 @@ fn routes_listings_and_drivers_fail_closed() {
     );
 }
 
+/// A default route through a device whose name is the ENI's name and a
+/// space outside ASCII is no default route of the ENI. The kernel parts
+/// the fields of its two route tables with ASCII white space, so the name
+/// stands whole in its line: the ENI resolves beside such a route in the
+/// IPv4 table and in the IPv6 table, and each table refuses the ENI as
+/// the host's management interface where its line names the ENI itself.
+/// A read that cut a line at every white space takes either route as the
+/// ENI's and refuses a device that carries none.
+#[test]
+fn a_default_route_of_a_device_named_with_a_space_outside_ascii_is_not_the_eni_s() {
+    let metadata = FakeMetadata::new();
+    let zeros = "0".repeat(32);
+    let tables = |name: &str| {
+        [
+            (
+                "proc/thread-self/net/route",
+                format!("Iface\tDestination\tGateway\tFlags\n{name}\t00000000\t0101000A\t0003\n"),
+            ),
+            (
+                "proc/thread-self/net/ipv6_route",
+                format!(
+                    "{zeros} 00 {zeros} 00 {zeros} 00000400 00000001 00000000 00000003 {name}\n"
+                ),
+            ),
+        ]
+    };
+    let mut seen = Vec::new();
+    for ((path, other), (_, own)) in tables("ens6\u{2003}").into_iter().zip(tables("ens6")) {
+        let fixture = Fixture::new(512);
+        fixture.file(path, &other);
+        let beside = fixture.host.resolve_eni(&metadata, ENI).map(drop);
+        fixture.file(path, &own);
+        let through = fixture.host.resolve_eni(&metadata, ENI).map(drop);
+        seen.push((beside, through));
+    }
+    assert_eq!(
+        seen,
+        [
+            (Ok(()), Err(EniError::Management)),
+            (Ok(()), Err(EniError::Management))
+        ],
+        "(beside the other device's default route, with the ENI's own) in the IPv4 table and in \
+         the IPv6 table"
+    );
+}
+
 /// A MAC the host assigned, an IPv6 default route through the device, and
 /// any IPv6 address beyond one link-local address, which lie outside what
 /// release restores, all refuse.
