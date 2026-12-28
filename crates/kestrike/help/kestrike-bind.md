@@ -716,8 +716,8 @@ in a row print the same links, routes and rules, element for element,
 and hold each element a run before them printed. Two such runs may
 differ in the number of a route's `expires`, in the flags `linkdown`
 and `dead` of a route and of its next hops, and in the digits of a
-number with a sign, a fraction or an exponent, as a bridge's timers
-are, and in nothing else. A link
+number with a sign, a fraction or an exponent, or one past 64 bits, as a
+bridge's timers are, and in nothing else. A link
 whose state changes while the bind reads, as a carrier that arrives
 does, makes it read once more; a link that leaves while it reads, like
 a route or a rule that leaves, refuses the bind with `ip`. A
