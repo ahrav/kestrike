@@ -1322,6 +1322,11 @@ fn a_release_keeps_its_record_where_its_eni_stands_on_no_driver_at_an_address_of
         [Some("nvme".to_owned()), None],
         "premise: the failed release left the ENI on no driver"
     );
+    assert_eq!(
+        world.fixture.host.driver_override(ENI_BDF).flatten(),
+        Some("ena".to_owned()),
+        "premise: under the override its restore wrote ahead of the refused bind"
+    );
     let before = world.records();
     let outcome = world.release(Owner::A, true);
     assert!(outcome.refused("OtherOwner"), "{outcome:?}");
@@ -1419,4 +1424,24 @@ fn a_clear_passes_another_owner_s_earlier_record_that_names_its_address_for_anot
         assert!(outcome.writes.is_empty(), "{owner:?}: {outcome:?}");
     }
     assert_eq!(world.driver(X).as_deref(), Some("nvme"));
+}
+
+#[test]
+fn a_release_restores_a_controller_on_no_driver_under_its_bind_s_override_beside_an_earlier_record_of_its_address()
+ {
+    let world = World::bound_at_a_departed_volume_s_address();
+    let dead = world.bytes(Owner::B);
+    let host = &world.fixture.host;
+    fs::remove_file(host.pci(X).join("driver")).unwrap();
+    fs::remove_dir_all(host.sys.join("class/nvme").join(&world.at[X])).unwrap();
+    assert_eq!(
+        (world.driver(X), host.driver_override(X).flatten()),
+        (None, on_vfio()),
+        "premise: the state behind a bind that was killed between its unbind and its bind"
+    );
+    let outcome = world.release(Owner::A, true);
+    assert_eq!(outcome.end, Some(Released::Restored), "{outcome:?}");
+    assert_eq!(world.driver(X).as_deref(), Some("nvme"));
+    assert!(world.gone(Owner::A), "the released record");
+    assert!(world.bytes(Owner::B) == dead, "the other owner's record");
 }

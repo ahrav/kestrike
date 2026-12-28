@@ -251,7 +251,7 @@ struct Consulted<'a> {
     /// The controller's serial or the ENI's ID.
     name: &'a str,
     /// Each caller driver write at `bdf` reaches the device that carries `name`.
-    held: bool,
+    held: &'a dyn Fn() -> bool,
 }
 
 /// [`Binder::bind_earlier`] returns the replaced record's boot ID followed by the mappings from the bind
@@ -1762,6 +1762,7 @@ impl<K: Kernel> Binder<K> {
             .iter()
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
+        let held = || true;
         let consulted: Vec<Consulted<'_>> = (controller.iter())
             .map(|(_, found, _, _)| (found.bdf.as_str(), found.serial.as_str()))
             .chain(eni.iter().map(|(_, checked)| {
@@ -1771,7 +1772,7 @@ impl<K: Kernel> Binder<K> {
             .map(|(bdf, name)| Consulted {
                 bdf,
                 name,
-                held: true,
+                held: &held,
             })
             .collect();
         checkpoint::step("consultRecords", "", || {
@@ -2104,6 +2105,7 @@ impl<K: Kernel> Binder<K> {
                 let at = || bdf.clone();
                 let there = |device: &&Consulted<'_>| device.bdf == bdf.as_str();
                 let named = |device: &&Consulted<'_>| device.name == name.as_str();
+                let unheld = |device: &&Consulted<'_>| there(device) && !(device.held)();
                 let held = match earlier {
                     true => (devices.iter().find(|device| !clear && named(device)))
                         .map(|device| {
@@ -2111,7 +2113,7 @@ impl<K: Kernel> Binder<K> {
                             (device, OtherRecord::Named { boot, at })
                         })
                         .or_else(|| {
-                            (devices.iter().find(|device| !device.held && there(device)))
+                            (devices.iter().find(unheld))
                                 .map(|device| (device, OtherRecord::Unheld { boot: boot() }))
                         }),
                     false => match (&current, clear) {
@@ -2914,19 +2916,27 @@ impl<K: Kernel> Binder<K> {
             .collect::<Result<Vec<_>, _>>()?;
         let detached = volume.is_some_and(|(_, detached)| detached);
         let on = |bdf: &str, driver: &str| self.host.driver(bdf).as_deref() == Some(driver);
+        let moved = |bdf: &str| {
+            on(bdf, VFIO) || self.host.driver_override(bdf).flatten().as_deref() == Some(VFIO)
+        };
         let carried = |n: &NvmeBinding| {
             let found = self.carrier(n).and_then(Result::ok);
             found.is_some_and(|found| found.bdf == n.bdf && found.serial == n.serial)
         };
-        let nvme = (mappings.nvme.iter()).map(|n| Consulted {
+        let (on, moved, carried) = (&on, &moved, &carried);
+        let nvme_held = (mappings.nvme.as_ref())
+            .map(|n| move || earlier || detached || moved(&n.bdf) || carried(n));
+        let eni_held = (mappings.eni.as_ref())
+            .map(|e| move || earlier || moved(&e.eni.bdf) || on(&e.eni.bdf, ENA_DRIVER));
+        let nvme = (mappings.nvme.iter().zip(&nvme_held)).map(|(n, held)| Consulted {
             bdf: &n.bdf,
             name: &n.serial,
-            held: earlier || detached || on(&n.bdf, VFIO) || carried(n),
+            held,
         });
-        let eni = (mappings.eni.iter()).map(|e| Consulted {
+        let eni = (mappings.eni.iter().zip(&eni_held)).map(|(e, held)| Consulted {
             bdf: &e.eni.bdf,
             name: &e.eni.id,
-            held: earlier || on(&e.eni.bdf, VFIO) || on(&e.eni.bdf, ENA_DRIVER),
+            held,
         });
         let consulted: Vec<Consulted<'_>> = nvme.chain(eni).collect();
         checkpoint::step("releaseConsult", "", || {

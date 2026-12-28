@@ -3608,7 +3608,8 @@ route:
     address, and a release in its directory refuses it: escalate. A record of an earlier boot that names
     the address for another device refuses no bind.
     It refuses a release of a record of the running boot only where that release does not hold what
-    stands at the address to its own record: the address is empty, or its function is on no driver, on a
+    stands at the address to its own record: the address is empty, or its function carries no `vfio-pci`
+    override and is on no driver, on a
     driver that is neither `vfio-pci` nor the kernel driver of its kind, or a controller on `nvme` that
     the host does not show under the recorded volume's serial.
     That release's `remedy:` line names what ends the refusal: the other owner's bind with
