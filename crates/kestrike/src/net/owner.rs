@@ -2428,6 +2428,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
             self.serve.reap(&mut self.requests);
             self.regrant = true;
+            // Releasing after the reap lets a waiting GET start its read before this turn's grant pass.
+            if self.serve.waiting() > 0 {
+                self.release(now_us);
+            }
         }
         self.grant();
         #[cfg(test)]
@@ -2486,7 +2490,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.send_batch(now_us);
             self.offer_kept();
         }
-        self.release();
+        self.release(now_us);
         if now_us >= self.serve.control_due_us() {
             let exceeded = self.transport.egress_exceeded();
             self.serve.control(now_us, exceeded);
@@ -3750,7 +3754,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             .supersede(&mut self.requests, session.peer, wire, now_us);
                         // Release ended requests whose reads the volume confirms have drained so their slots are available for GET admission.
                         if self.requests.census().draining > 0 {
-                            self.release();
+                            self.release(now_us);
                         }
                         let outcome = self
                             .serve
@@ -3823,7 +3827,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         self.serve
                             .supersede(&mut self.requests, session.peer, wire, now_us);
                     if ended {
-                        self.release();
+                        self.release(now_us);
                     }
                 }
                 self.put.take(
@@ -3902,7 +3906,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     _ => None,
                 }
             }
-            GetOutcome::Replayed | GetOutcome::Dropped | GetOutcome::Refused(_) => None,
+            GetOutcome::Replayed
+            | GetOutcome::Dropped
+            | GetOutcome::Refused(_)
+            | GetOutcome::Waiting => None,
         };
         id.is_some_and(|id| {
             self.parked.holds(id)
@@ -4285,7 +4292,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Releases every ended request whose read the volume proves drained, unbinding the read.
-    fn release(&mut self) {
+    /// Starts each newly admitted GET's read at `now_us`.
+    fn release(&mut self, now_us: u64) {
         let Self {
             requests,
             serve,
@@ -4295,7 +4303,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             parked,
             ..
         } = self;
-        serve.release_drained(requests, |id| {
+        serve.release_drained(requests, now_us, |id| {
             // A parked request's slot is released once the wake pass detached its follower.
             let held = parked.holds(id);
             #[cfg(test)]
@@ -4325,6 +4333,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 _ => true,
             }
         });
+        while let Some((id, peer, key, deadline_us)) = self.serve.take_woken(&self.requests) {
+            self.start_read(id, peer, &key, None, deadline_us, now_us);
+        }
     }
 
     /// Cancels the read of every request that ended while its read runs.

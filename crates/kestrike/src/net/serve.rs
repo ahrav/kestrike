@@ -15,7 +15,8 @@
 //! - An ACK's receipt mask names the fragments the client holds above its base; the fragments below the highest held one that the mask leaves out are holes, and the core queues them for resending ahead of new fragments, at most once per guard interval per request, so one lost fragment costs about a round trip instead of a retry interval; the guard is [`HOLE_GUARD_US`] before a request's first round and before the first round after its receipt base advances, and doubles with each further round while the base stands, up to [`HOLE_GUARD_DOUBLINGS`] times, so a request whose holes lie on a flow that delivers nothing resends into that flow at lengthening intervals; a hole round never names an unsent fragment, and a mask that does is stale. A retry falls due after a wait without progress that starts at `retry_us` and doubles with each retry since the request's last progress, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times, at most `attempts` times. The first retry since progress resends the last sent fragment alone, each later one restarts from the receipt base, and each clears the queued holes; the deadline and attempt exhaustion end the request with one ERROR. A duplicate GET with the same fingerprint and session tightens the deadline and requeues the unacknowledged work of the live request and its one read, or replays the cached terminal; a duplicate from the same session with another fingerprint is refused `ConflictingRequest`, and one from another session is refused `SessionMismatch` while the request is live and dropped with no reply once it ended.
 //! - A logical end stops every send except a queued ERROR at once and drops every retained chunk no device reads. The request keeps its table slot and peer share, draining, until three conditions hold together: its ERROR, if any, was sent or cleared by a matching CANCEL or the session's retirement; every device reference to its chunks returned; and the caller's drain predicate proves its read drained.
 //! - GET, ACK and CANCEL name a peer's wire ID, which the namespace resolves. [`GetOutcome::Read`] returns the namespace's table handle for subsequent read events and drain checks.
-//! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
+//! - GET bound: `gets` equals the namespace's live GET records, active and draining, since [`ServeCore::get`] admits each one and [`ServeCore::release_drained`] releases each one. A fresh GET is admitted only while `gets` stands below the read-backed count the core was created with, and each live GET record is charged against that count until its release. At that count a GET the namespace has room for waits as the next item states or is refused `RequestPressure` under [`PressureRefusals::reads`], settled as every pressure refusal is; a GET the namespace itself refuses keeps the namespace's refusal and its cause.
+//! - When [`ServeCore::release_drained`] releases a draining GET record, the admission conditions in effect at release govern whether a waiting GET can proceed. If the client repeats the GET while it waits, the owner refuses the repeat with `RequestPressure`.
 //! - A PARKED answer identifies only its frame's wire request, key and session in the peer's reply ring. [`ServeCore::queue_parked`] queues one when its caller took a GET frame for a request it holds parked, unless the peer's ring still queues that request's answer, which then answers the frame too: a ring queues one answer at most for a request. [`ServeCore::answer_read`] queues one for a request that waits on its read. The core starts none on a timer. It stages under its peer's pacer and the egress shaper, and binds no manifest: sending it, dropping it at a full ring with the count, or emptying it at a matching CANCEL, at the request's end or wake, at the chunk or read end that ends its wait on its read, or at the session's retirement changes no request.
 //! - A cached terminal answers duplicates with a matching session and fingerprint while `now_us < max(deadline_us, end_us) + linger_us`, with the expiry addition saturating. Within that time it answers an ACK of its session too, with at most one reply for one ACK: the final ACK of a completed request's manifest and key counts as a replay alone, and a cached ERROR answers an ACK under its key, whichever manifest, base and grant the ACK names, since an error row holds the GET's fingerprint and neither a manifest nor a receipt base; so a reader that holds the manifest and resends ACKs alone learns of a terminal the network lost. While the ended request's own ERROR is still due, or its peer's ring still queues an ERROR of that request, that ERROR alone answers the ACK. Every other ACK that names no live request counts as stale and draws no reply. Fresh admission clears the row and advances the watermark; session retirement clears both.
 //! - Bounded idle work: every request with a frame to send has its ready bit set; each unended request's due time is at most its deadline and, while it waits on receipt, its retry time, an ended request's due time is `u64::MAX`, and `tick_due_us` is at most every due time; a slot's ended bit is set exactly while it holds an ended request; a reply round runs only while a ring entry is queued, and a peer's busy bit is set exactly while its ring queues an entry, so a round jumps from an empty ring to the next peer whose ring queues one. A poll with no ready bit set reads only the ready count, a poll whose ready requests have nothing to send clears each of their bits once, and a data round visits a request whose peer is out of pacing tokens at most once per poll; a tick before its bound returns at once, and otherwise visits only requests whose due time has passed, which includes every request whose deadline or retry is due; a drain release visits only ended requests whose holding bit is clear, since an ended request keeps a chunk exactly while its holding bit is set; a reap visits only requests whose holding bit is set, which every request keeping a passed or ended chunk a device reads has, and a reap with no holding bit set reads only the holder count.
@@ -157,6 +158,8 @@ pub enum GetOutcome {
     Dropped,
     /// Refused with a queued ERROR of this status.
     Refused(Status),
+    /// The GET waits in its wire slot's cell behind a draining GET record of its peer. [`ServeCore::release_drained`] admits it.
+    Waiting,
 }
 
 /// The fields a GET binds, which a duplicate must repeat.
@@ -475,6 +478,36 @@ impl<C: Chunk> Serve<C> {
 }
 
 impl<C> Serve<C> {
+    fn admitted(ask: &Ask, now_us: u64) -> Self {
+        Self {
+            peer: ask.session.peer,
+            epoch: ask.session.epoch,
+            request: ask.request,
+            fingerprint: ask.fingerprint,
+            deadline_us: ask.deadline_us,
+            manifest: None,
+            chunks: [const { None }; HELD_CHUNKS],
+            held: 0,
+            runs: ZeroRuns::new(),
+            commanded: 0,
+            read_complete: false,
+            base: 0,
+            granted: ask.fingerprint.grant,
+            next: 0,
+            resend: 0,
+            holes: 0,
+            holes_at_us: 0,
+            hole_rounds: 0,
+            empty_due: false,
+            error_due: None,
+            progress_us: now_us,
+            answered_us: 0,
+            attempts: 0,
+            ended: false,
+            disarmed: false,
+        }
+    }
+
     /// The request's deadline, which a duplicate only tightens.
     pub(super) fn deadline_us(&self) -> u64 {
         self.deadline_us
@@ -545,6 +578,9 @@ pub struct ServeReport {
     pub refused_pressure: PressureRefusals,
     /// `refused_draining` counts the `RequestPressure` refusals of a GET that arrived while an ended request still drained.
     pub refused_draining: u64,
+    /// `waited` counts GETs that wait behind a draining GET record of their peer; `woken` counts the subset that [`ServeCore::release_drained`] admits.
+    pub waited: u64,
+    pub woken: u64,
 }
 
 /// `busy` counts [`NamespaceRefusal::Busy`](super::NamespaceRefusal::Busy) refusals for GETs; `peer` and `table` count [`RequestPressure::Peer`] and [`RequestPressure::Table`] refusals, respectively. When the namespace has capacity, `reads` counts GET refusals at the read-backed limit, and `peer` also counts GET refusals when the requesting peer holds `get_places` live GET records.
@@ -669,6 +705,12 @@ pub struct ServeCore {
     peer_gets: Box<[u32]>,
     /// To reserve slots for a peer's PUTs, GET admission requires that the peer hold fewer than `get_places` GET records.
     get_places: u32,
+    /// One cell a wire slot of a peer, peer `p`'s at `p * config.slots`: the fresh GET that waits for a place behind a draining GET record of its peer, as the module's invariant on a waiting GET states.
+    waiting: Box<[Option<Ask>]>,
+    /// The occupied cells of `waiting`.
+    waiters: u32,
+    /// One bit per table slot, set while the slot holds a record that a release admitted from the wait and that [`take_woken`](Self::take_woken) has not handed to the caller.
+    woken: Box<[u64]>,
     /// The checksum mechanism DATA fragments' body crcs come from.
     crc: Crc32c,
     /// Table slot `s` owns rows `s * rows` up to `(s + 1) * rows` of each of the three tables below. A chunk keeps one of its slot's rows from delivery until it is dropped.
@@ -719,8 +761,13 @@ impl ServeCore {
             .checked_add(usize::from(peers) * size_of::<u8>())?
             .checked_add(usize::from(peers) * size_of::<u32>())?
             .checked_add(Self::ready_words(u32::from(peers)) * size_of::<u64>())?
-            .checked_add(5 * Self::ready_words(request_slots) * size_of::<u64>())?
+            .checked_add(6 * Self::ready_words(request_slots) * size_of::<u64>())?
             .checked_add((request_slots as usize) * size_of::<u64>())?
+            .checked_add(
+                (config.slots as usize)
+                    .checked_mul(usize::from(peers))?
+                    .checked_mul(size_of::<Option<Ask>>())?,
+            )?
             .checked_add((batch as usize).checked_mul(size_of::<Staged>())?)
     }
 
@@ -837,6 +884,9 @@ impl ServeCore {
             read_backed,
             peer_gets: vec![0; usize::from(peers)].into_boxed_slice(),
             get_places,
+            waiting: vec![None; config.slots as usize * usize::from(peers)].into_boxed_slice(),
+            waiters: 0,
+            woken: vec![0; words].into_boxed_slice(),
             crc: Crc32c::detect(),
             rows: slot_rows,
             window_crcs,
@@ -1095,35 +1145,7 @@ impl ServeCore {
             }
             Route::Fresh => {}
         }
-        let serve = || {
-            Request::Get(Serve {
-                peer: session.peer,
-                epoch: session.epoch,
-                request: header.request,
-                fingerprint,
-                deadline_us,
-                manifest: None,
-                chunks: [const { None }; HELD_CHUNKS],
-                held: 0,
-                runs: ZeroRuns::new(),
-                commanded: 0,
-                read_complete: false,
-                base: 0,
-                granted: header.grant,
-                next: 0,
-                resend: 0,
-                holes: 0,
-                holes_at_us: 0,
-                hole_rounds: 0,
-                empty_due: false,
-                error_due: None,
-                progress_us: now_us,
-                answered_us: 0,
-                attempts: 0,
-                ended: false,
-                disarmed: false,
-            })
-        };
+        let serve = || Request::Get(Serve::admitted(&ask, now_us));
         // The bound stands behind the namespace's own checks: at the bound the namespace is asked first, and its refusal answers where it has one, so a table whose every slot a read backs is refused as it is without the bound.
         let peer = usize::from(session.peer.0);
         let places = (self.peer_gets.get(peer)).is_some_and(|held| *held < self.get_places);
@@ -1133,11 +1155,17 @@ impl ServeCore {
             requests.admissible(session.peer, id).map(|()| None)
         };
         let table = match admitted {
-            Ok(Some(table)) => table,
+            Ok(Some(table)) => {
+                self.leave(session.peer, id, false);
+                table
+            }
             Err(Refusal::Outside) => return self.refuse(&ask, Status::InvalidRequest),
             Err(Refusal::Stale) => return GetOutcome::Dropped,
             Err(Refusal::Exhausted) => return self.refuse(&ask, Status::CounterExhausted),
             refused @ (Ok(None) | Err(Refusal::Busy | Refusal::Pressure(_))) => {
+                if !matches!(refused, Err(Refusal::Busy)) && self.wait(requests, &ask, now_us) {
+                    return GetOutcome::Waiting;
+                }
                 match refused {
                     Ok(_) if places => self.report.refused_pressure.reads += 1,
                     Ok(_) => self.report.refused_pressure.peer += 1,
@@ -1168,18 +1196,141 @@ impl ServeCore {
                 return self.refuse(&ask, Status::RequestPressure);
             }
         };
-        self.report.requests += 1;
-        self.gets += 1;
-        self.peer_gets[peer] += 1;
-        // The due time covers a retry from admission too, so a wait that starts before it passes needs no arming.
-        self.arm(
-            table,
-            deadline_us.min(now_us.saturating_add(self.config.retry_us)),
-        );
+        self.count_admitted(table, &ask, now_us);
         GetOutcome::Read {
             id: table,
             deadline_us,
         }
+    }
+
+    fn count_admitted(&mut self, table: RequestId, ask: &Ask, now_us: u64) {
+        self.report.requests += 1;
+        self.gets += 1;
+        self.peer_gets[usize::from(ask.session.peer.0)] += 1;
+        // The due time covers a retry from admission too, so a wait that starts before it passes needs no arming.
+        self.arm(
+            table,
+            (ask.deadline_us).min(now_us.saturating_add(self.config.retry_us)),
+        );
+    }
+
+    fn cell(&self, peer: PeerId, slot: u16) -> Option<usize> {
+        let width = self.config.slots as usize;
+        let at = usize::from(peer.0) * width + usize::from(slot);
+        (usize::from(slot) < width && at < self.waiting.len()).then_some(at)
+    }
+
+    fn leave(&mut self, peer: PeerId, wire: RequestId, own: bool) {
+        if self.waiters == 0 {
+            return;
+        }
+        let Some(at) = self.cell(peer, wire.slot()) else {
+            return;
+        };
+        let left = self.waiting[at].is_some_and(|kept| {
+            let kept = RequestId::from_wire(kept.request).generation();
+            kept < wire.generation() || (own && kept == wire.generation())
+        });
+        if left {
+            self.waiting[at] = None;
+            self.waiters -= 1;
+        }
+    }
+
+    fn wait<C: Chunk, F>(&mut self, requests: &Requests<C, F>, ask: &Ask, now_us: u64) -> bool {
+        let peer = ask.session.peer;
+        let wire = RequestId::from_wire(ask.request);
+        let Some(at) = self.cell(peer, wire.slot()) else {
+            return false;
+        };
+        if let Some(kept) = self.waiting[at].take() {
+            self.waiters -= 1;
+            if kept.request == ask.request {
+                return false;
+            }
+        }
+        let width = self.config.slots as usize;
+        let row = at - usize::from(wire.slot());
+        let waiting = self.waiting[row..row + width]
+            .iter()
+            .flatten()
+            .filter(|kept| kept.deadline_us > now_us)
+            .count();
+        let mut draining = 0;
+        let mut from = 0;
+        while let Some(slot) = next_set(&self.ended, from) {
+            from = slot + 1;
+            let id = requests.table().live_id(slot);
+            let of_peer = id.and_then(|id| requests.serve(id));
+            draining += usize::from(of_peer.is_some_and(|serve| serve.peer == peer));
+        }
+        if waiting >= draining {
+            return false;
+        }
+        self.waiting[at] = Some(*ask);
+        self.waiters += 1;
+        self.report.waited += 1;
+        true
+    }
+
+    fn admit_waiting<C: Chunk, F>(
+        &mut self,
+        requests: &mut Requests<C, F>,
+        peer: PeerId,
+        now_us: u64,
+    ) {
+        let Some(row) = self.cell(peer, 0) else {
+            return;
+        };
+        for at in row..row + self.config.slots as usize {
+            let Some(ask) = self.waiting[at] else {
+                continue;
+            };
+            let places = self.gets < self.read_backed
+                && self.peer_gets[usize::from(peer.0)] < self.get_places;
+            if ask.deadline_us > now_us && !places {
+                return;
+            }
+            let wire = RequestId::from_wire(ask.request);
+            let admitted = if ask.deadline_us > now_us {
+                requests.admit(peer, wire, || Request::Get(Serve::admitted(&ask, now_us)))
+            } else {
+                Err(Refusal::Stale)
+            };
+            if matches!(admitted, Err(Refusal::Pressure(_))) {
+                return;
+            }
+            self.waiting[at] = None;
+            self.waiters -= 1;
+            if let Ok(table) = admitted {
+                self.report.woken += 1;
+                self.count_admitted(table, &ask, now_us);
+                let slot = usize::from(table.slot());
+                self.woken[slot / 64] |= 1 << (slot % 64);
+                return;
+            }
+        }
+    }
+
+    pub(super) fn waiting(&self) -> u32 {
+        self.waiters
+    }
+
+    pub(super) fn take_woken<C: Chunk, F>(
+        &mut self,
+        requests: &Requests<C, F>,
+    ) -> Option<(RequestId, PeerId, [u8; 32], u64)> {
+        while let Some(slot) = next_set(&self.woken, 0) {
+            let at = slot as usize;
+            self.woken[at / 64] &= !(1 << (at % 64));
+            let id = requests.table().live_id(slot);
+            if let Some((id, serve)) = id.and_then(|id| Some((id, requests.serve(id)?)))
+                && !serve.ended
+            {
+                return Some((id, serve.peer, serve.fingerprint.key, serve.deadline_us));
+            }
+        }
+        None
     }
 
     fn duplicate<C: Chunk, F>(
@@ -1862,6 +2013,7 @@ impl ServeCore {
             Route::Same { active, .. } => active,
             Route::Fresh => {
                 requests.settle(session.peer, id, None);
+                self.leave(session.peer, id, true);
                 return;
             }
             Route::Outside | Route::Older | Route::WrongOperation => return,
@@ -1886,6 +2038,7 @@ impl ServeCore {
         wire: RequestId,
         now_us: u64,
     ) -> bool {
+        self.leave(peer, wire, false);
         let Some(id) = requests.supersede(peer, wire) else {
             return false;
         };
@@ -2085,6 +2238,7 @@ impl ServeCore {
     pub fn release_drained<C: Chunk, F>(
         &mut self,
         requests: &mut Requests<C, F>,
+        now_us: u64,
         mut drained: impl FnMut(RequestId) -> bool,
     ) -> u32 {
         if requests.census().draining == 0 {
@@ -2115,6 +2269,9 @@ impl ServeCore {
                 self.ended[at / 64] &= !(1 << (at % 64));
                 self.long[at / 64] &= !(1 << (at % 64));
                 released += 1;
+                if self.waiters != 0 {
+                    self.admit_waiting(requests, peer, now_us);
+                }
             }
         }
         released
@@ -2139,6 +2296,11 @@ impl ServeCore {
                     now_us,
                 );
                 unbind_sent(requests, id);
+            }
+        }
+        if let Some(row) = self.cell(peer, 0) {
+            for cell in &mut self.waiting[row..row + self.config.slots as usize] {
+                self.waiters -= u32::from(cell.take().is_some());
             }
         }
         if let Some(ring) = Self::of_peer(&mut self.replies, peer, self.config.replies) {
@@ -2742,6 +2904,9 @@ impl Clone for ServeCore {
             read_backed,
             peer_gets,
             get_places,
+            waiting,
+            waiters,
+            woken,
             crc,
             rows,
             window_crcs,
@@ -2790,6 +2955,9 @@ impl Clone for ServeCore {
             read_backed: *read_backed,
             peer_gets: peer_gets.clone(),
             get_places: *get_places,
+            waiting: waiting.clone(),
+            waiters: *waiters,
+            woken: woken.clone(),
             crc: *crc,
             rows: *rows,
             window_crcs: window_crcs.clone(),
@@ -2838,6 +3006,9 @@ impl std::fmt::Debug for ServeCore {
             read_backed,
             peer_gets,
             get_places,
+            waiting,
+            waiters,
+            woken,
             crc,
             rows,
             window_crcs,
@@ -2884,6 +3055,9 @@ impl std::fmt::Debug for ServeCore {
             .field("read_backed", read_backed)
             .field("peer_gets", peer_gets)
             .field("get_places", get_places)
+            .field("waiting", waiting)
+            .field("waiters", waiters)
+            .field("woken", woken)
             .field("crc", crc)
             .field("rows", rows)
             .field("window_crcs", window_crcs)
@@ -3055,6 +3229,11 @@ impl ServeCore {
         assert_eq!(
             &*self.peer_gets, &*peer_gets,
             "each peer's GET count matches its live GET records"
+        );
+        assert_eq!(
+            self.waiters as usize,
+            self.waiting.iter().flatten().count(),
+            "the count of waiting GETs matches the occupied cells"
         );
     }
 }

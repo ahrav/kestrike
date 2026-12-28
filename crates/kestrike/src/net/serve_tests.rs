@@ -84,7 +84,8 @@ impl<C: Retaining> Core<C> {
         let wire = RequestId::from_wire(header.request);
         self.serve
             .supersede(&mut self.requests, session.peer, wire, now_us);
-        self.serve.release_drained(&mut self.requests, |_| true);
+        self.serve
+            .release_drained(&mut self.requests, now_us, |_| true);
         self.serve.get(&mut self.requests, session, header, now_us)
     }
 
@@ -179,7 +180,20 @@ impl<C: Retaining> Core<C> {
     }
 
     pub(super) fn release_drained(&mut self, drained: impl FnMut(RequestId) -> bool) -> u32 {
-        self.serve.release_drained(&mut self.requests, drained)
+        self.release_at(0, drained)
+    }
+
+    pub(super) fn release_at(
+        &mut self,
+        now_us: u64,
+        drained: impl FnMut(RequestId) -> bool,
+    ) -> u32 {
+        self.serve
+            .release_drained(&mut self.requests, now_us, drained)
+    }
+
+    pub(super) fn take_woken(&mut self) -> Option<(RequestId, PeerId, [u8; 32], u64)> {
+        self.serve.take_woken(&self.requests)
     }
 
     pub(super) fn retire_peer(&mut self, peer: PeerId, now_us: u64) {
@@ -1781,6 +1795,7 @@ fn seeded_histories_conserve_requests_and_retention() {
         let mut core = core();
         let mut live: Vec<Live> = Vec::new();
         let mut drained_ok: Vec<RequestId> = Vec::new();
+        let mut waiting: Vec<Header> = Vec::new();
         let mut generation = 0u64;
         let mut now = 0u64;
         for _ in 0..500 {
@@ -1790,7 +1805,13 @@ fn seeded_histories_conserve_requests_and_retention() {
                     let slot = rng.below(8) as u16;
                     generation += 1;
                     let request = get(slot, generation, 1 + rng.below(4) as u32);
-                    if let GetOutcome::Read { id, .. } = core.get(session(4), &request, now) {
+                    let outcome = core.get(session(4), &request, now);
+                    waiting
+                        .retain(|kept: &Header| RequestId::from_wire(kept.request).slot() != slot);
+                    if outcome == GetOutcome::Waiting {
+                        waiting.push(request);
+                    }
+                    if let GetOutcome::Read { id, .. } = outcome {
                         core.read_started(id);
                         let body = rng.below(4 * 8192) as u32;
                         let manifest = Manifest {
@@ -1885,13 +1906,34 @@ fn seeded_histories_conserve_requests_and_retention() {
                         .map(|entry| entry.id)
                         .filter(|_| rng.below(2) == 0)
                         .collect();
-                    core.release_drained(|id| {
+                    core.release_at(now, |id| {
                         let ok = proven.contains(&id);
                         if ok {
                             drained_ok.push(id);
                         }
                         ok
                     });
+                    while let Some((id, ..)) = core.take_woken() {
+                        let bound = |kept: &Header| {
+                            let slot = RequestId::from_wire(kept.request).slot();
+                            core.requests.slot(PeerId(0), slot).unwrap().active == Some(id)
+                        };
+                        let at = waiting.iter().position(bound).expect("a waiting GET");
+                        let request = waiting.swap_remove(at);
+                        core.read_started(id);
+                        live.push(Live {
+                            id,
+                            request,
+                            manifest: Manifest {
+                                allocation: RequestId::from_wire(request.request).generation(),
+                                metadata_len: 0,
+                                body_len: rng.below(4 * 8192) as u32,
+                            },
+                            offered: 0,
+                            commanded: true,
+                            base: 0,
+                        });
+                    }
                 }
                 _ => {
                     core.poll(now, 16, |frames| {
@@ -2915,28 +2957,14 @@ fn retiring_a_session_ends_work_and_forgets_cached_terminals() {
             },
             20
         ),
-        GetOutcome::Refused(Status::RequestPressure)
+        GetOutcome::Waiting,
+        "the peer's share is full, and the retired session's record drains"
     );
-    let refused = core.report().refused_pressure;
-    assert_eq!(
-        (refused.busy, refused.peer),
-        (0, 1),
-        "the freed slot refuses for the peer's share, which the draining record fills"
-    );
-    core.release_drained(|id| id == live);
-    // The refusal settled the new session's generation 0 on the slot, so the
-    // session's next GET on it takes generation 1.
-    assert!(matches!(
-        core.get(
-            next,
-            &Header {
-                epoch: 5,
-                ..get(2, 1, 2)
-            },
-            30
-        ),
-        GetOutcome::Read { .. }
-    ));
+    assert_eq!(core.report().refused_pressure.peer, 0);
+    core.release_at(30, |id| id == live);
+    let woken = core.take_woken().map(|(id, ..)| id);
+    assert!(woken.is_some(), "the release admits the waiting GET");
+    assert_eq!(core.requests.slot(PeerId(0), 2).unwrap().active, woken);
 }
 
 /// A GET refused `InvalidRequest` for a grant above its session's window settles its wire identity, so the owner admits no later GET under the request ID it answered: the same ID with an admissible grant is refused as conflicting within the horizon and dropped after it, no request is admitted, every frame sent is a refusal's ERROR, and the next generation admits.
@@ -5101,4 +5129,139 @@ fn a_superseded_get_counts_as_whole_only_with_every_fragment_sent() {
         (2, 1, 0),
         "slot 1's GET had a fragment unsent"
     );
+}
+
+fn share_with_a_draining_record(core: &mut Core<Chunk>) -> RequestId {
+    let first = get(0, 0, 1);
+    let draining = started(core, &first, 1);
+    started(core, &get(1, 0, 1), 1);
+    let cancel = Header {
+        kind: Kind::Cancel,
+        status: Status::Cancelled as u16,
+        ..first
+    };
+    core.cancel(session(1), &cancel, 1);
+    let share = core.requests().peer_census(PeerId(0));
+    assert_eq!((share.active, share.draining), (1, 1), "premise");
+    draining
+}
+
+/// At a full share, the GET waits in its wire slot's cell while its peer's record drains. The table stays at two records, and the staged-frame count for the GET stays at zero. Releasing the draining record admits the GET and delivers its handle, peer, key and deadline to the caller exactly once. The GET's 100 ms deadline interval starts at arrival (7 µs).
+#[test]
+fn a_get_at_a_full_share_waits_behind_a_draining_record_and_enters_at_its_release() {
+    let mut core = core();
+    let draining = share_with_a_draining_record(&mut core);
+    let third = get(2, 0, 1);
+    assert_eq!(core.get(session(1), &third, 7), GetOutcome::Waiting);
+    assert!(poll(&mut core, 8).is_empty());
+    assert_eq!(core.requests().census().live(), 2);
+    assert_eq!(core.take_woken(), None);
+    assert_eq!(core.release_at(9, |id| id == draining), 1);
+    let (id, peer, key, deadline_us) = core.take_woken().expect("the release admitted the GET");
+    assert_eq!((peer, key, deadline_us), (PeerId(0), third.key, 100_007));
+    assert!(core.requests().get(id).is_some() && !core.is_ended(id));
+    let share = core.requests().peer_census(PeerId(0));
+    assert_eq!((share.active, share.draining), (2, 0));
+    assert_eq!(core.take_woken(), None, "one hand-over");
+    let report = core.report();
+    assert_eq!(
+        (report.waited, report.woken, report.refused_pressure.peer),
+        (1, 1, 0)
+    );
+    core.check_indexes();
+}
+
+/// CANCEL, deadline expiry and session retirement each end the wait. A next-generation GET on the same wire slot replaces the waiting GET; release admits the replacement with a deadline measured from its arrival at 8 µs. A repeat clears the waiting GET's cell, and the owner refuses the repeat with `RequestPressure`.
+#[test]
+fn a_cancel_the_deadline_a_later_generation_a_repeat_and_the_session_s_end_each_end_a_wait() {
+    for end in 0..5 {
+        let mut core = core();
+        let draining = share_with_a_draining_record(&mut core);
+        let third = get(2, 0, 1);
+        assert_eq!(core.get(session(1), &third, 7), GetOutcome::Waiting);
+        let (mut release_us, mut woken) = (9, None);
+        match end {
+            0 => {
+                let cancel = Header {
+                    kind: Kind::Cancel,
+                    status: Status::Cancelled as u16,
+                    ..third
+                };
+                core.cancel(session(1), &cancel, 8);
+            }
+            1 => release_us = 100_007,
+            2 => {
+                let later = core.get(session(1), &get(2, 1, 1), 8);
+                assert_eq!(later, GetOutcome::Waiting);
+                woken = Some(100_008);
+            }
+            3 => {
+                let repeat = core.get(session(1), &third, 8);
+                assert_eq!(repeat, GetOutcome::Refused(Status::RequestPressure));
+                assert_eq!(
+                    kinds_and_statuses(&poll(&mut core, 8)),
+                    [(Kind::Error, Status::RequestPressure as u16)]
+                );
+            }
+            _ => core.retire_peer(PeerId(0), 8),
+        }
+        let waits = u32::from(end == 1 || end == 2);
+        assert_eq!(core.serve.waiting(), waits, "end {end}");
+        assert!(core.release_at(release_us, |id| id == draining) == 1);
+        let handed = core.take_woken().map(|(_, _, _, deadline_us)| deadline_us);
+        assert_eq!(handed, woken, "end {end}");
+        assert_eq!(core.serve.waiting(), 0, "end {end}");
+        assert_eq!(core.report().woken, u64::from(end == 2), "end {end}");
+        core.check_indexes();
+    }
+}
+
+/// At a full share, a fresh GET can wait when its peer has more draining records than waiting GETs.
+#[test]
+fn a_peer_waits_behind_its_own_draining_records_with_one_get_for_each() {
+    let mut core = core();
+    let draining = share_with_a_draining_record(&mut core);
+    let other = Admitted {
+        peer: PeerId(1),
+        ..session(1)
+    };
+    for slot in 0..2 {
+        let outcome = core.get(other, &get(slot, 0, 1), 2);
+        assert!(matches!(outcome, GetOutcome::Read { .. }), "premise");
+    }
+    assert_eq!(core.requests().census().live(), 4, "premise: a full table");
+    let refused = GetOutcome::Refused(Status::RequestPressure);
+    assert_eq!(core.get(session(1), &get(2, 0, 1), 7), GetOutcome::Waiting);
+    assert_eq!(core.get(session(1), &get(3, 0, 1), 7), refused);
+    assert_eq!(core.get(other, &get(2, 0, 1), 7), refused);
+    assert_eq!(core.serve.waiting(), 1);
+    assert_eq!(core.release_at(9, |id| id == draining), 1);
+    let woken = core.take_woken().map(|(_, peer, _, _)| peer);
+    assert_eq!(woken, Some(PeerId(0)));
+    assert_eq!(core.requests().census().live(), 4);
+    core.check_indexes();
+}
+
+#[test]
+fn releases_admit_a_peer_s_waiting_gets_in_wire_slot_order() {
+    let mut core = core();
+    let requests = [get(0, 0, 1), get(1, 0, 1)];
+    let ids = requests.map(|request| started(&mut core, &request, 1));
+    for request in requests {
+        let cancel = Header {
+            kind: Kind::Cancel,
+            status: Status::Cancelled as u16,
+            ..request
+        };
+        core.cancel(session(1), &cancel, 1);
+    }
+    assert_eq!(core.get(session(1), &get(5, 0, 1), 7), GetOutcome::Waiting);
+    assert_eq!(core.get(session(1), &get(3, 0, 1), 8), GetOutcome::Waiting);
+    for (id, deadline_us) in [(ids[0], 100_008), (ids[1], 100_007)] {
+        assert_eq!(core.release_at(9, |ended| ended == id), 1);
+        let handed = core.take_woken().map(|(_, _, _, deadline_us)| deadline_us);
+        assert_eq!(handed, Some(deadline_us));
+        assert_eq!(core.take_woken(), None);
+    }
+    core.check_indexes();
 }

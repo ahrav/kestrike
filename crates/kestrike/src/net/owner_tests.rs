@@ -1843,7 +1843,7 @@ fn observed_turn<'m>(
 ///
 /// Geometry: one peer whose owner paces at 1 frame per second with a burst of 2 and a reply ring of 2, two GETs per peer and a PUT grant list that excludes the peer; a 1,000-byte object in one fragment; GET deadlines 20 ms after each GET and a PUT deadline 4 ms after its BEGIN; lossless links and 100 µs per turn, every frame a poll sends receivable at its receiver's next poll.
 ///
-/// Schedule: The client's PUT BEGIN and its resend 3 ms later are refused, both PUT ERRORs fill the ring, and the PUT ends at its 4 ms deadline. GET 2 and GET 3 then arrive in one turn: GET 2 takes the peer's second request share and its read is held by the device, and GET 3 is refused under request pressure into the full ring. Once every deadline has passed, the clock moves 2 s so the pacer refills and the ring drains, and 2 s more show it empty; the client then replaces its session, the link returns its references, and the device completes the held read.
+/// Schedule: The client's PUT BEGIN and its resend 3 ms later are refused, both PUT ERRORs fill the ring, and the PUT ends at its 4 ms deadline. GET 2 and GET 3 then arrive in one turn: GET 2 takes the peer's second request share and its read is held by the device, and GET 3 waits behind the draining GET 1 until its repeat 3 ms later is refused under request pressure into the full ring. Once every deadline has passed, the clock moves 2 s so the pacer refills and the ring drains, and 2 s more show it empty; the client then replaces its session, the link returns its references, and the device completes the held read.
 #[test]
 fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices() {
     use super::frame::Kind;
@@ -2012,9 +2012,12 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
         "GET 2 and the draining GET 1 hold the peer's shares"
     );
     assert_eq!(
-        owner.serve_report().dropped_replies,
-        dropped + 1,
-        "GET 3's refusal is the one reply the full ring dropped"
+        (
+            owner.serve_report().dropped_replies,
+            owner.serve_report().waited
+        ),
+        (dropped, 1),
+        "GET 3 waits behind the draining GET 1, and the ring is offered nothing for it"
     );
     // Each request keeps the one outcome it reaches, and GET 2 and GET 3 reach theirs at the poll of their deadline.
     let ids = [first, second, third];
@@ -2052,7 +2055,7 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
     );
     assert!(
         owner.serve_report().dropped_replies > dropped + 1,
-        "GET 3's resends met the full ring too"
+        "the refusal of GET 3's repeat and the replay at its next repeat met the full ring"
     );
     assert_eq!(owner.census().active, 0);
     assert_eq!(
@@ -10262,4 +10265,195 @@ fn a_turn_that_starts_with_more_open_runs_than_its_write_allowance_submits_one_a
             fill.abort();
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Behind {
+    Returned,
+    Kept,
+    Invalidated,
+    ReadsWithheld,
+    Withdrawn,
+    Cancelled,
+}
+
+struct ThirdHit {
+    ends: Vec<(Option<Outcome>, bool)>,
+    waited: u64,
+    woken: u64,
+    refused: u64,
+    live: u32,
+}
+
+fn three_hits_one_behind_another(release: super::link::TxRelease, behind: Behind) -> ThirdHit {
+    use crate::failover::serving::{Cause, Event};
+    use crate::failover::withhold::{M_US, W_US};
+    let object = payload(1_000, 33);
+    let storage = storage(8);
+    let buffers = arena(8);
+    let receive = pool();
+    let client_pool = pool();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let (client_end, owner_end, net) = network(64, 8384, 33, [Faults::default(); 2]);
+    net.borrow_mut().set_tx_release(release);
+    let (mut owner, control) = start(
+        &storage,
+        &buffers,
+        &receive,
+        &[(key(1), 10, &object)],
+        vec![owner_end],
+    );
+    let time = Rc::new(std::cell::Cell::new(0));
+    if behind == Behind::ReadsWithheld {
+        owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+    }
+    let mut client = client(0, &client_pool, &releases, client_end);
+    let nets = [net];
+    let mut turn = open(&mut client, &mut owner, &control, &nets, 0);
+    if behind == Behind::ReadsWithheld {
+        owner.authority_event(Event::Refresh { at: 0 }, turn * 100);
+        owner.authority_event(Event::ReadFailed { sent_at: 1 }, turn * 100);
+    }
+    let mut ends = Vec::new();
+    for hit in 0..3 {
+        let id = client
+            .get(key(1), 64, 1 << 20, turn * 100, 30_000_000)
+            .unwrap();
+        let waits = hit == 2 && release == super::link::TxRelease::Withheld;
+        if waits {
+            let idle = |_: &mut [&mut Client<'_, LinkEnd<'_>>]| false;
+            turn = drive(
+                &mut [&mut client],
+                &mut owner,
+                &control,
+                &nets,
+                turn,
+                10,
+                idle,
+            );
+            assert_eq!(owner.serve_report().waited, 1, "premise: the GET waits");
+            assert_eq!(client.outcome(id), None, "premise: the hit is undecided");
+            match behind {
+                Behind::Returned | Behind::Kept => {}
+                Behind::Invalidated => {
+                    let mut work = crate::storage::WorkBudget::new(1024);
+                    assert!(owner.invalidate(&key(1), 2, &mut work).is_ok());
+                }
+                Behind::ReadsWithheld => {
+                    time.set(W_US + 1);
+                    let read_at = Some(M_US + 2);
+                    owner.authority_event(Event::Peer { read_at }, turn * 100);
+                }
+                Behind::Withdrawn => {
+                    owner.authority_event(Event::Withdraw(Cause::Planned), turn * 100);
+                }
+                Behind::Cancelled => {
+                    client.cancel(id);
+                    turn = drive(
+                        &mut [&mut client],
+                        &mut owner,
+                        &control,
+                        &nets,
+                        turn,
+                        5,
+                        idle,
+                    );
+                }
+            }
+            if behind != Behind::Kept {
+                nets[0].borrow_mut().release_tx();
+            }
+        }
+        let mut bytes = Vec::new();
+        let turns = if waits && behind == Behind::Withdrawn {
+            200
+        } else {
+            2_000
+        };
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            turns,
+            |clients| {
+                collect(clients[0], id, &mut bytes);
+                clients[0].outcome(id).is_some()
+            },
+        );
+        collect(&mut client, id, &mut bytes);
+        ends.push((client.outcome(id), bytes == object));
+        if client.outcome(id).is_some() {
+            assert!(client.retire(id));
+        }
+        turn = drive(
+            &mut [&mut client],
+            &mut owner,
+            &control,
+            &nets,
+            turn,
+            20,
+            |_| false,
+        );
+    }
+    let report = owner.serve_report();
+    ThirdHit {
+        ends,
+        waited: report.waited,
+        woken: report.woken,
+        refused: report.refused_pressure.peer,
+        live: owner.census().live(),
+    }
+}
+
+const WHOLE: (Option<Outcome>, bool) = (Some(Outcome::Complete), true);
+
+#[test]
+fn three_hits_one_behind_another_complete_with_returns_at_delivery() {
+    let seen = three_hits_one_behind_another(super::link::TxRelease::AtDelivery, Behind::Returned);
+    assert_eq!(seen.ends, [WHOLE; 3]);
+    assert_eq!((seen.waited, seen.woken, seen.refused), (0, 0, 0));
+}
+
+#[test]
+fn a_get_behind_ended_hits_waits_for_the_link_s_return_of_their_fragments_and_completes() {
+    let seen = three_hits_one_behind_another(super::link::TxRelease::Withheld, Behind::Returned);
+    assert_eq!(seen.ends, [WHOLE; 3]);
+    assert_eq!((seen.waited, seen.woken, seen.refused), (1, 1, 0));
+}
+
+#[test]
+fn a_get_behind_fragments_the_link_never_returns_is_refused_at_its_client_s_repeat() {
+    let seen = three_hits_one_behind_another(super::link::TxRelease::Withheld, Behind::Kept);
+    let refused = (Some(Outcome::Pressure(Status::RequestPressure)), false);
+    assert_eq!(seen.ends, [WHOLE, WHOLE, refused]);
+    assert_eq!((seen.waited, seen.woken, seen.refused), (1, 0, 1));
+    assert_eq!(seen.live, 2, "the two ended hits drain");
+}
+
+#[test]
+fn a_waiting_get_is_admitted_under_the_state_that_stands_at_its_release() {
+    let withheld = super::link::TxRelease::Withheld;
+    let seen = three_hits_one_behind_another(withheld, Behind::Invalidated);
+    assert_eq!(seen.ends, [WHOLE, WHOLE, (Some(Outcome::Missing), false)]);
+    assert_eq!((seen.waited, seen.woken), (1, 1), "the invalidated key");
+    let seen = three_hits_one_behind_another(withheld, Behind::ReadsWithheld);
+    assert_eq!(seen.ends, [WHOLE, WHOLE, (Some(Outcome::Missing), false)]);
+    assert_eq!((seen.waited, seen.woken), (1, 1), "the withheld reads");
+    let seen = three_hits_one_behind_another(withheld, Behind::Withdrawn);
+    assert_ne!(seen.ends[2], WHOLE);
+    assert_eq!(
+        (seen.waited, seen.woken, seen.live),
+        (1, 0, 0),
+        "the tenure"
+    );
+    let seen = three_hits_one_behind_another(withheld, Behind::Cancelled);
+    let cancelled = (Some(Outcome::Failed(Status::Cancelled)), false);
+    assert_eq!(seen.ends, [WHOLE, WHOLE, cancelled]);
+    assert_eq!(
+        (seen.waited, seen.woken, seen.live),
+        (1, 0, 0),
+        "the CANCEL"
+    );
 }
