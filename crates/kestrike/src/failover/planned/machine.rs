@@ -746,17 +746,22 @@ impl Planned {
         if !own || !self.budgeted() {
             return Some(Resume::Store);
         }
-        let ExitKind::Transfer { target } = self.kind else {
-            return None;
+        let standby = match self.kind {
+            ExitKind::Transfer { target } => record.standby == Some(target),
+            ExitKind::Restart | ExitKind::Roll { .. } => true,
         };
-        let standby = record.standby == Some(target);
         #[cfg(test)]
         let standby = standby || tests::planted(tests::Plant::TransferStandbyIgnored);
         if !standby {
             return Some(Resume::Standby);
         }
-        let holds = (self.limits)
-            .is_some_and(|limits| limits.host == target && limits.stated.holds(&limits.own));
+        let holds = match (self.kind, self.limits) {
+            (ExitKind::Transfer { target }, Some(limits)) => {
+                limits.host == target && limits.stated.holds(&limits.own)
+            }
+            (ExitKind::Transfer { .. }, None) => false,
+            (ExitKind::Restart | ExitKind::Roll { .. }, _) => true,
+        };
         (!holds).then_some(Resume::Target)
     }
 
