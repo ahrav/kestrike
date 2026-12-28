@@ -88,6 +88,7 @@ use crate::bind::{AttachAuthority, Host, Mappings, Metadata, NvmeBinding, OwnerL
 use crate::failover::record::LocalRecord;
 use crate::failover::restart::LocalSource;
 use crate::native::{ArenaRegistration, DeviceStopped, Unregistered};
+use crate::storage::device::disk::Disk;
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, QuiesceProgress, ReservationLimits, SubmitRefusal,
 };
@@ -157,6 +158,14 @@ impl<'l, N: Native> Pending<'l, N> {
     /// The acceptance record the attach formed.
     pub fn acceptance(&self) -> &DeviceAcceptance {
         self.disk.acceptance()
+    }
+
+    /// `short_pairs` returns `Some((requested, granted))` when the granted queue-pair count is below the
+    /// requested count.
+    pub fn short_pairs(&self) -> Option<(u32, u32)> {
+        let queue = Disk::attach_facts(&self.disk).and_then(|facts| facts.identify.queue());
+        let granted = queue.map_or(0, |queue| queue.pairs);
+        (granted < self.config.queue_pairs).then_some((self.config.queue_pairs, granted))
     }
 
     /// The stage's check over the verified registration (CHECK-RECORDS-RANGE).

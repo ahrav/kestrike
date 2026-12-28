@@ -107,6 +107,13 @@ struct Walk {
     last: u64,
 }
 
+/// The bytes a second `io2` provisions for each 1,000 provisioned IOPS:
+/// 0.256 MiB for each of them.
+const IO2_BYTES_PER_1000_IOPS: u64 = 256 << 20;
+
+/// The most bytes a second an `io2` volume provisions, 4,000 MiB.
+const IO2_BYTES_MOST: u64 = 4_000 << 20;
+
 /// The shape of every volume one zone's adapter creates: `io2` with
 /// Multi-Attach enabled, so a shard's owner and its standby attach it
 /// together, encrypted under `kms_key` or, when it is `None`, the account's
@@ -163,6 +170,17 @@ impl VolumeSpec {
     fn check(&self, layout: &Layout) -> Result<(), LayoutRefusal> {
         let units = (u64::from(self.size_gib) << 30) / IO_UNIT as u64;
         layout.check_created_on(units)
+    }
+
+    /// The two rates `io2` provisions for a volume of this spec, as the
+    /// owner's configuration of that volume states them in `volume_iops`
+    /// and `volume_bytes_per_sec`: the provisioned IOPS, and 0.256 MiB a
+    /// second for each of them, at most 4,000 MiB a second, in bytes
+    /// rounded down.
+    pub fn rates(&self) -> (u64, u64) {
+        let iops = u64::from(self.iops);
+        let bytes = iops.saturating_mul(IO2_BYTES_PER_1000_IOPS) / 1000;
+        (iops, bytes.min(IO2_BYTES_MOST))
     }
 
     /// `keyed` tests whether the listed volume's `kmsKeyId` satisfies the

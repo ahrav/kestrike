@@ -230,11 +230,11 @@ fn a_tick_makes_sixteen_second_sends_where_the_store_loses_every_read() {
     assert_eq!(unavailable(&zone), 36);
     let repeated = observed(&mut zone, &mut fixture, START + 5 * S - 1);
     assert!(unread(&repeated));
-    assert_eq!(sends(&script), lost_tick(1..=SHARDS, 0));
+    assert_eq!(sends(&script), lost_tick((2..=SHARDS).chain([1]), 0));
     assert_eq!(zone.resent(), 16);
     let rotated = observed(&mut zone, &mut fixture, START + 10 * S);
     assert!(unread(&rotated));
-    assert_eq!(sends(&script), lost_tick((2..=SHARDS).chain([1]), 16));
+    assert_eq!(sends(&script), lost_tick((3..=SHARDS).chain([1, 2]), 16));
     script.borrow_mut().every = Some((each, Fault::Transport));
     let observation = observed(&mut zone, &mut fixture, START + 20 * S);
     assert_eq!(observation.unobserved(), Some(UNAVAILABLE));

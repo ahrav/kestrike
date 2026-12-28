@@ -316,8 +316,7 @@ fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
     ];
     assert_eq!(envs, wanted);
     let arguments: Vec<_> = command.get_args().collect();
-    let case = "storage::device::spdk::hardware_tests::cell::measure::measure";
-    assert_eq!(arguments, ["--ignored", "--exact", case, "--nocapture"]);
+    assert_eq!(arguments, ["measure"]);
 }
 
 #[test]
@@ -1170,9 +1169,7 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
     let record = format!("commit {COMMIT}\nsource base-commit\n");
     assert_eq!(text(state.join(RECORD)), record);
     assert_eq!(text(state.join("input")), format!("{}\n", gate.display()));
-    let case = "storage::device::spdk::hardware_tests::cell::measure::measure";
-    let arguments = format!("--ignored\n--exact\n{case}\n--nocapture\n");
-    assert_eq!(text(state.join("arguments")), arguments);
+    assert_eq!(text(state.join("arguments")), "measure\n");
     let shown = |path: PathBuf| path.to_str().expect("UTF-8").to_owned();
     let wanted = [
         ("ADMITTED_SERIAL", "vol0123456789abcdef0".to_owned()),

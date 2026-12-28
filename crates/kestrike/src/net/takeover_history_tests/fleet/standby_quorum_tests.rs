@@ -83,7 +83,8 @@ fn a_lost_owner_whose_standby_needs_a_silent_host_s_partition_reads_quorum_unrea
 
 const SILENT_ROOT: u64 = 1;
 const PAUSED: u64 = 31;
-const SILENCE: u64 = crate::failover::zone_loop::config::STANDBY_WAIT_US / super::super::ROUND_US;
+const SILENCE_US: u64 = 1_000_000;
+const SILENCE: u64 = SILENCE_US / super::super::ROUND_US;
 const CONTROL_LOSS: u64 = PAUSED + SILENCE + 200;
 
 fn silent_then_lost(owner_lost: Trigger) -> Report {
@@ -96,7 +97,9 @@ fn silent_then_lost(owner_lost: Trigger) -> Report {
     let script = vec![at(5, PAUSED, Action::Pause), lost];
     let horizon = SILENCE + 10_000;
     let config = Config::impaired_reread(SILENT_ROOT);
+    crate::failover::zone_loop::WAITS_US.set(Some(SILENCE_US));
     let played = super::host_tests::played_over(&config, script, |fleet| fleet.horizon = horizon);
+    crate::failover::zone_loop::WAITS_US.set(None);
     played.expect("a run inside the limits")
 }
 
