@@ -105,8 +105,8 @@ pub enum ShapeRefusal {
     HeaderFit { granted: u32, chunk: u32 },
     /// [`CommandTable::check_driver`] refused a table of the attach's depth over the device.
     Table(TableError),
-    /// The rate stated of the volume holds the table to `bound` commands inside half the Report deadline, under
-    /// the `today` commands of the kind's shape of [`AttachShape::granted`].
+    /// The rate stated of the volume holds the table to `bound` commands inside half the Report deadline less
+    /// [`REPORT_SERVICE_US`], under the `today` commands of the kind's shape of [`AttachShape::granted`].
     ReportBound { bound: u32, today: u32 },
     /// The grants give `member` the value `derived`, under the `today` of the kind's shape of
     /// [`AttachShape::granted`] and the counts beside it.
@@ -350,18 +350,25 @@ fn lent_to(shape: &AttachShape, write_commands: u32, read_share: ReadShare) -> u
         .saturating_add(lent)
 }
 
+/// The microseconds of half a Report's deadline that [`report_bound`] leaves for the Report's own service. An
+/// idle `io2` volume served a Report in 4.8 ms at the most, in the 1,711 readings of one night on one volume.
+/// The figure is that measurement, and the provider guarantees no such time.
+pub const REPORT_SERVICE_US: u64 = 5_000;
+
 /// The most commands a table holds on a device whose Report returns inside `deadline_us` microseconds, where the
-/// volume completes `rate` commands a second: the commands of half the deadline.
+/// volume completes `rate` commands a second: the commands of half the deadline less [`REPORT_SERVICE_US`].
 ///
 /// The argument is about availability. A Report takes a slot of its own, and the device ends it behind the
 /// commands it accepted earlier, at most the table's other slots. A volume that completes `rate` commands a
-/// second ends that many in half the deadline, so the Report returns with the other half left for its own
-/// service. A Report past its deadline renews no serving window, so an owner whose Reports stay late serves to
-/// its window's end and nothing behind it, and writes nothing: the bound keeps a full table from causing that,
-/// and no safety property rests on it. The stated rate is taken as
+/// second ends the table's commands in half the deadline less the Report's own service, so the Report returns
+/// inside that half. A Report past its deadline renews no serving window, so an owner whose Reports stay late
+/// serves to its window's end and nothing behind it, and writes nothing: the bound keeps a full table from
+/// causing that, and no safety property rests on it. The stated rate is taken as
 /// a lower bound on what the volume completes, which holds where the provider provisions it.
 fn report_bound(deadline_us: u64, rate: u64) -> u32 {
-    let commands = u128::from(deadline_us) * u128::from(rate) / 2_000_000;
+    // A deadline of twice the service or less leaves the table no time, and the bound is 0.
+    let table_us = deadline_us.saturating_sub(2 * REPORT_SERVICE_US);
+    let commands = u128::from(table_us) * u128::from(rate) / 2_000_000;
     u32::try_from(commands).unwrap_or(u32::MAX)
 }
 

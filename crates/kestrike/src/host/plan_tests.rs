@@ -85,8 +85,9 @@ use crate::storage::warm_sim::{carrying, object_key};
 use crate::storage::{
     AttachError, AttachFacts, AttachShape, BufferArena, BufferConfig, CacheVersion, CaptureEntry,
     CapturePolicy, CpuSet, Crc32c, Disk, EngineBudget, ExtentLocator, IO_UNIT, LoadLimits,
-    LoadRefusal, MetadataOutcome, PoolKind, Readiness, ReservationLimits, ServingAuthority,
-    ShapeMember, ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks, WarmSource,
+    LoadRefusal, MetadataOutcome, PoolKind, REPORT_SERVICE_US, Readiness, ReservationLimits,
+    ServingAuthority, ShapeMember, ShapeRefusal, Storage, Volume as Attached, VolumeWatermarks,
+    WarmSource,
 };
 
 /// The lab configuration of the plan's cases, built by the constructors the owner binary's loader calls, with the
@@ -333,7 +334,7 @@ fn a_rated_plan_takes_its_slots_shares_fill_records_rights_leases_marks_and_pool
 }
 
 /// A volume's layout is one at every grant: the plan of a configuration with no rate, of the same keys under
-/// four stated rates whose tables are 192, 185, 25 and 16, each hold the layout of the first, and each admits
+/// four stated rates whose tables are 192, 166, 22 and 16, each hold the layout of the first, and each admits
 /// the volume record that the first one's volume was created with. No plan reads the driver's queue, so the
 /// layout is the same over every driver too. So a volume that an owner of the `ebs` shape formatted starts
 /// under every one of them, and none is formatted again. A plan whose entries followed its PUTs or its
@@ -349,9 +350,9 @@ fn the_layout_of_a_volume_is_one_at_every_grant_and_its_record_is_admitted_under
     };
     let plans = [
         (rated(16_000, None), 192),
-        (rated(3_700, None), 185),
-        (rated(3_000, Some(125 << 20)), 25),
-        (rated(320, None), 16),
+        (rated(3_700, None), 166),
+        (rated(3_000, Some(125 << 20)), 22),
+        (rated(356, None), 16),
     ];
     let record = VolumeRecord {
         layout: first.layout(),
@@ -373,8 +374,10 @@ fn the_layout_of_a_volume_is_one_at_every_grant_and_its_record_is_admitted_under
 }
 
 /// A rate the volume states under the kind's table is refused with the keys of the rate and of the Report
-/// deadline, in the plan's words with both numbers: 100 operations a second end 5 commands in half of 100 ms,
-/// under the 16 of the `ebs` table. The plan plans no table below the kind's and raises no bound to it.
+/// deadline, in the plan's words with both numbers: 100 operations a second end 4 commands in the 45 ms that
+/// half of 100 ms leaves beside a Report's own service, under the 16 of the `ebs` table. The plan plans no
+/// table below the kind's and raises no bound to it: 356 operations a second are the least that plan, and 355
+/// end 15 commands.
 #[test]
 fn a_rate_whose_bound_is_under_the_kind_s_table_is_refused_with_the_rate_s_keys_and_both_numbers() {
     let slow = Config {
@@ -388,16 +391,21 @@ fn a_rate_whose_bound_is_under_the_kind_s_table_is_refused_with_the_rate_s_keys_
     );
     assert_eq!(
         words,
-        "the rate stated of the volume ends 5 commands in half the Report deadline of 100000 microseconds, \
-         under the 16 commands of the kind's table: a Report behind a full table would pass its deadline, so \
-         the plan raises the table to no such rate; state the rate the volume is provisioned for, or state \
-         none and plan the kind's table"
+        "the rate stated of the volume ends 4 commands in half the Report deadline of 100000 microseconds \
+         less the 5000 of a Report's own service, under the 16 commands of the kind's table: a Report behind \
+         a full table would pass its deadline, so the plan raises the table to no such rate; state the rate \
+         the volume is provisioned for, or state none and plan the kind's table"
     );
-    let least = Config {
-        volume_iops: Some(320),
+    let stating = |operations| Config {
+        volume_iops: Some(operations),
         ..configured()
     };
-    assert_eq!(planned(&least).map(|plan| plan.depth()), Ok(16));
+    assert_eq!(planned(&stating(356)).map(|plan| plan.depth()), Ok(16));
+    let (_, under) = refusal(&stating(355));
+    assert!(
+        under.starts_with("the rate stated of the volume ends 15 commands in half"),
+        "{under}"
+    );
 }
 
 /// A plan of 1,984 keys reserves one visible index entry for each of the storage volume's 2,048 object slots.
@@ -773,8 +781,8 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rat
             "{entry:?}"
         );
     }
-    // 16,000 operations and 4,194,304,000 bytes a second end 800 commands of 262,144 bytes in half the Report
-    // deadline of 100 ms, so the queue of 192 bounds the table. 189 slots stand beside the metadata command and
+    // 16,000 operations and 4,194,304,000 bytes a second end 720 commands of 262,144 bytes in the 45 ms that
+    // half the Report deadline of 100 ms leaves the table, so the queue of 192 bounds the table. 189 slots stand beside the metadata command and
     // the two reservation commands; the 256 read buffers back 128 gets, the writes keep 61, and a put takes
     // one of the 96 write buffers up to 32.
     let rated = Config {
@@ -6053,25 +6061,26 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
     }
 }
 
-/// The configuration of the PUT cases over a volume that states `operations` a second, under the reservation
-/// limits the cases' driver states: a Report deadline of 100 microseconds, the length of one round.
+/// The configuration of the PUT cases over a volume that states `operations` a second, under a Report deadline
+/// of 10,100 microseconds: half of it less the 5,000 of a Report's own service is 50 microseconds, half a
+/// round. The cases' driver states the same limits ([`LIMITS`]).
 fn rated(operations: u64) -> Config {
+    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 10_100, 100).unwrap();
+    LIMITS.set(Some(limits));
     Config {
         volume_iops: Some(operations),
-        limits: crate::storage::gate_fixture::limits(),
+        limits,
         ..six_keys()
     }
 }
 
 /// Under a stated rate the plan takes its GETs from the shape and gives each of two clients half of them. In
-/// half the Report deadline of 100 microseconds a volume of 640,000 operations a second ends 32 commands: a
-/// table of 32 with 22 reads, a GET for each, 11 a client. Each client sends 11 GETs while the device answers
+/// the 50 microseconds that half the Report deadline leaves a volume of 640,000 operations a second ends 32
+/// commands: a table of 32 with 22 reads, a GET for each, 11 a client. Each client sends 11 GETs while the device answers
 /// nothing. 300 rounds on, no GET has ended, so none was refused, and the device holds 22 read commands at
 /// once. Behind the hold each GET reads its object: one poll takes the terminals of all 22 reads. A plan that
 /// kept 8 GETs beside the raised table would refuse 14 of them, and a shape that kept 8 read commands beside
-/// the raised plan would be refused by the gate. A poll that took 8 terminals would apply a Report behind the
-/// 22 reads two polls late, past the Report deadline of one round: the serving window closes, and the GETs
-/// behind the sixteenth end `Closed`.
+/// the raised plan would be refused by the gate.
 #[test]
 fn two_clients_with_half_the_gets_of_a_rated_plan_each_are_refused_none_and_the_device_holds_as_many_reads()
  {
@@ -6221,8 +6230,9 @@ fn reports_behind_a_load(config: &Config, each: usize, pace: u64) -> Behind {
 /// A Report behind every read the table holds returns inside half its deadline on a volume that ends commands
 /// at its stated rates, counted from the poll that submits it to the poll that applies it.
 ///
-/// The driver states a Report deadline of 1,600 microseconds, 16 rounds. A volume of 80,000 operations a second
-/// ends 64 commands in half of it, so the table is 64: 61 beside the metadata command and the two reservation
+/// The driver states a Report deadline of 11,600 microseconds. Half of it less the 5,000 of a Report's own
+/// service is 800 microseconds, 8 rounds, in which a volume of 80,000 operations a second ends 64 commands, so
+/// the table is 64: 61 beside the metadata command and the two reservation
 /// commands, of which the writes keep 61 / 4 = 15 and the reads take 46, a GET for each, 23 a client. The second
 /// plan states ten times the operations and 80,000 commands of 262,144 bytes a second, 20,971,520,000 bytes, so
 /// the bytes bind it to the same table. The device ends 64 commands every 8 rounds, which is 80,000 a second,
@@ -6230,14 +6240,14 @@ fn reports_behind_a_load(config: &Config, each: usize, pace: u64) -> Behind {
 ///
 /// Under each plan the device holds 46 reads at once, each Report is applied 8 rounds behind its submit at the
 /// most, and every GET reads its object. On a device that ends 64 commands every 16 rounds, half the stated
-/// rate, a Report takes 16. A table of the whole deadline's commands in place of half would be 128. A poll
+/// rate, a Report takes 16. A table of twice those commands would be 128. A poll
 /// that took 8 terminals would leave the Report's terminal behind the reads' and apply it polls later, past the
 /// eighth round. The load holds no write, so the case tells a poll of the table's depth from one of a terminal
 /// for each GET in no figure.
 #[test]
 fn each_report_behind_a_full_read_share_returns_inside_half_its_deadline_at_the_stated_rates() {
-    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 1_600, 100).unwrap();
-    let half = limits.report_timeout() / 2 / ROUND_US;
+    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 11_600, 100).unwrap();
+    let half = (limits.report_timeout() / 2 - REPORT_SERVICE_US) / ROUND_US;
     assert_eq!(half, 8);
     let stating = |operations: u64, bytes: Option<u64>| Config {
         limits,
