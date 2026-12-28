@@ -1712,13 +1712,14 @@ fn a_publication_above_the_tenure_of_the_capture_is_not_the_cuts_member() {
     const PLAIN: Rows = |s| attempt(s, 1, None);
     const WITNESSED: Rows = |s| witnessed_attempt(s, None);
     let covered = twice(PLAIN, |s| invalidate_version(s, 1, ACK), OMITS);
-    judges("covered in T0", &covered, Due::Lost);
+    judges("covered in T0", &covered, Due::Passes);
     let uncovered = twice(PLAIN, OMITS, OMITS);
     judges("not covered", &uncovered, Due::Lost);
     let omitted = twice(WITNESSED, OMITS, OMITS);
-    judges("live-only, omitted", &omitted, Due::Lost);
+    judges("live-only, omitted", &omitted, Due::Passes);
     let restored = twice(WITNESSED, OMITS, RESTORES);
-    judges("live-only, restored", &restored, Due::Passes);
+    let due = Due::LiveOnly(ActionKind::Restore);
+    judges("live-only, restored", &restored, due);
 }
 
 /// A key search that stops at its bound decides no origin. The entry is

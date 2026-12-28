@@ -55,10 +55,10 @@
 //!
 //! A captured entry is live-only at an activation when a publication of its
 //! key and label that carries the script's provider witness
-//! ([`UntrustedReading`](super::ids::UntrustedReading)) may take hold below
-//! the activated tenure, by the filter below and its own clock sample
-//! ([`sampled_in`]), and none without the witness there explains the key's
-//! history. The
+//! ([`UntrustedReading`](super::ids::UntrustedReading)) may take hold in the
+//! tenure of the capture or below it, by the filter below and its own clock
+//! sample ([`sampled_in`]), and none without the witness there explains the
+//! key's history. The
 //! witness says that the provider the script gave the publishing tenure read
 //! untrusted there, so the publication stored no portable expiry and no load
 //! can honor its deadline. Such an entry is outside that activation's
@@ -66,10 +66,12 @@
 //! activated tenure from the activated cut fails.
 //!
 //! The key search decides which publication without the witness explains it:
-//! one below the activated tenure that some legal order of the key's live
+//! one in the tenure of the capture or below it that some legal order of the
+//! key's live
 //! operations lands with every other publication of the label refused
 //! ([`lands_alone`]). The search orders the key's operations of every tenure
-//! and no capture, so one invoked behind the capture counts as well. That
+//! and no capture, so one invoked behind the capture in its tenure counts as
+//! well. That
 //! publication must explain each use of the label that the history
 //! records: a restore, a hit, an expired lookup, an expiry or an eviction. A
 //! use it cannot explain shows that another publication landed, since a
@@ -104,14 +106,16 @@
 //! that restores nothing from the cut, is a refusal at recovery, as it is for
 //! a required entry, and records the omission the class asks for.
 //!
-//! A publication that takes hold in the activated tenure or above it is not
-//! the one that cut captured, so it counts on neither side: its witness
+//! A publication that takes hold above the tenure of the capture is not
+//! the one that cut captured, whether the activated tenure published it or a
+//! tenure that activated from the same cut before it did. So it counts on
+//! neither side: its witness
 //! makes no entry live-only, it keeps no entry required, and it lets no
 //! restore of a live-only one stand. Three shapes follow. An entry with no
 //! witness that an acknowledged invalidation removes below the activated
-//! tenure is owed nothing, though that tenure publishes its key and label
-//! again, timed out or acknowledged. A witnessed publication that takes hold
-//! in the
+//! tenure is owed nothing, though a tenure above the capture's publishes its
+//! key and label again, timed out or acknowledged. A witnessed publication
+//! that takes hold in the
 //! activated tenure excuses no entry the cut captured from an unwitnessed
 //! publication below it; the retained-set table registers this shape as
 //! `Retained::WitnessOnALaterPublication`. A cancelled or timed-out
@@ -122,8 +126,9 @@
 //! entry that is live-only beside a covered publication without the
 //! witness (`Retained::WitnessOnTheUncoveredLandingBelowALaterLanding`).
 //! The class reads every publication of the key and label that may take
-//! hold below the activated tenure, one invoked behind the capture among
-//! them, as the rules above read each removing effect below that tenure, so
+//! hold in the tenure of the capture or below it, one invoked behind the
+//! capture among them. The rules above read each removing effect below the
+//! activated tenure, so
 //! one cut can read differently at two activations.
 //!
 //! [`segments`] is the filter ahead of the search, which refuses each
@@ -135,12 +140,12 @@
 //! decide. An
 //! acknowledged publication of the label refuses every cancelled or
 //! timed-out publication of it, in whichever tenure. Beside
-//! one in the activated tenure or above it, a cancelled or timed-out
-//! publication below it may not take hold, so the entry is judged by the
-//! rules above alone, whether or not the publication below carries the
-//! witness. An entry with no witnessed publication of the class below the
-//! activated tenure is judged by the rules above alone, over its
-//! publications below that tenure with the later ones refused
+//! one above the tenure of the capture, a cancelled or timed-out
+//! publication in that tenure or below it may not take hold, so the entry is
+//! judged by the rules above alone, whether or not that publication carries
+//! the witness. An entry with no witnessed publication of the class is
+//! judged by the rules above alone, over its publications in the tenure of
+//! the capture and below it with the later ones refused
 //! ([`without_later`]), and by its own row where none is left.
 //!
 //! What the check leaves:
@@ -154,9 +159,6 @@
 //!   that proves another landing still keeps the entry required, and two
 //!   attempts can each explain the hit that rules out a timed-out
 //!   invalidation of the other.
-//! - A cut can be activated twice. A publication of the first activated
-//!   tenure then lies below the second one and counts there as one the cut
-//!   can have captured.
 //! - Each live-only label of a key is explained by a search of its own,
 //!   which no one legal order need join.
 //! - A visibility end by collision collateral or by the end of a grace is
@@ -470,8 +472,9 @@ fn records_expiry(row: &Row) -> bool {
 
 /// Whether some legal order removes captured `entry` from the retained set
 /// of `activation` when `published` is the publication its cut captured, or
-/// `entry` itself where no publication of its label may take hold below the
-/// activated tenure. A timed-out invalidation is read with the label's later
+/// `entry` itself where no publication of its label may take hold in the
+/// tenure of its capture or below it. A timed-out invalidation is read with
+/// the label's later
 /// publications refused ([`without_later`]): `published` landed, so a use of
 /// the label read it and none of those.
 fn removed(
@@ -517,7 +520,7 @@ fn removed(
             }
         }
     }
-    without_later(live, log, tenure, entry, |refused| {
+    without_later(live, log, entry, |refused| {
         live.iter().copied().any(|row| {
             let certain = row.outcome == Some(Outcome::Acknowledged);
             let rows = if certain { live } else { refused };
@@ -530,13 +533,13 @@ fn removed(
 
 /// What the activated tenure owes captured `entry`. `live` holds the
 /// history's live rows and the visibility ends its slot releases imply. The
-/// publications of the entry's label that may take hold below the activated
-/// tenure are the ones the cut can have captured. One that takes hold in
-/// that tenure or above it is not, and counts on neither side.
+/// publications of the entry's label that may take hold in the tenure of its
+/// capture or below it are the ones the cut can have captured. One that takes
+/// hold above that tenure is not, and counts on neither side.
 ///
 /// The entry's class turns on the ones with the provider witness whose own
 /// clock sample fits their tenure. Where there is none, the tenure must
-/// restore the entry while one of the publications below it keeps it, read
+/// restore the entry while one of those publications keeps it, read
 /// with the later ones refused ([`without_later`]), or the entry itself
 /// where none is left. The key search is not asked.
 ///
@@ -564,18 +567,18 @@ fn owed(
     search: KeySearch<'_>,
     bound: &std::cell::Cell<Option<Inconclusive>>,
 ) -> Owed {
-    let tenure = activation.tenure;
-    let below = |&(_, segment): &(&Row, Tenure)| segment < tenure;
+    let capturing = log.tag(entry);
+    let by_capture = |&(_, segment): &(&Row, Tenure)| segment <= capturing;
     let mut candidates = publications(live, log, entry);
-    candidates.retain(below);
+    candidates.retain(by_capture);
     let witnessed = (candidates.iter()).any(|&(published, segment)| {
         published.provider.is_some() && sampled_in(live, log, published, segment)
     });
     if !witnessed {
         let keeps = |published: &Row| !removed(live, log, activation, entry, published);
-        let kept = without_later(live, log, tenure, entry, |rows| {
+        let kept = without_later(live, log, entry, |rows| {
             let mut candidates = publications(rows, log, entry);
-            candidates.retain(below);
+            candidates.retain(by_capture);
             if candidates.is_empty() {
                 keeps(entry)
             } else {
@@ -1922,19 +1925,18 @@ fn landing<T>(
     Some(read(&rows, &landed))
 }
 
-/// `read` over `live` with each publication of `entry`'s key and label that
-/// takes hold in `tenure` or above it refused ([`decided`]). Such a
-/// publication is not the one a cut below `tenure` captured, and no row
+/// `read` over `live` with each publication of captured `entry`'s key and
+/// label that takes hold above the tenure of its capture refused
+/// ([`decided`]). The cut holds no such publication, and no row
 /// loses its clock sample or its place in real time.
 fn without_later<T>(
     live: &[&Row],
     log: &ActivationLog,
-    tenure: Tenure,
     entry: &Row,
     read: impl FnOnce(&[&Row]) -> T,
 ) -> T {
     let refused: Vec<(&Row, Row)> = (publications(live, log, entry).into_iter())
-        .filter(|&(_, segment)| segment >= tenure)
+        .filter(|&(_, segment)| segment > log.tag(entry))
         .map(|(row, segment)| {
             let refused = Outcome::NoInformation(NoInformation::Refused);
             (row, decided(row, segment, refused))
