@@ -23,15 +23,16 @@
 //! order, as it holds any row it refuses. Each request is filtered by the
 //! zone's name, so such a row is the one sign a reply gives that it is not
 //! the zone's listing. The zone loop counts a host's instance absent from
-//! a whole listing that omits it (`zone_loop::evidence`), and a reply that
-//! holds another zone's rows where the zone's own should stand would read
-//! as such a listing; as `Unlisted` it is no answer, and the loop counts
-//! no absence from it. A row with no `availabilityZone` field lists: an
-//! omitted field shows nothing against the filter. For as long as a reply
-//! holds a row that names another zone the zone has no instance listing,
-//! as when the control plane is unavailable. The check reads the rows a
-//! reply holds: a reply that omits an instance and holds no row of another
-//! zone lists whole.
+//! a whole listing that omits it, once a numbered tick
+//! (`zone_loop::evidence`), and a reply that holds another zone's rows
+//! where the zone's own should stand would read as such a listing; as
+//! `Unlisted` it is no answer, and the loop counts no absence from it. A
+//! row with no `availabilityZone` field passes the check: an omitted field
+//! shows nothing against the filter. For as long as a reply holds a row
+//! that names another zone the zone has no instance listing, as when the
+//! control plane is unavailable. The check reads the rows a reply holds: a
+//! reply that omits an instance and holds no row of another zone passes
+//! it.
 //!
 use std::collections::BTreeMap;
 

@@ -509,16 +509,17 @@ fn a_row_with_no_zone_field_lists() {
 
 /// Another zone's rows where the zone's own should stand give no listing,
 /// so the zone loop counts no absence from them: it counts a host's
-/// instance absent from each whole listing that holds no row of it
-/// (`zone_loop::evidence`). The authored pages without the row of one
-/// running instance, which stands for the instance of a configured host,
-/// one the directory lists, list a whole view without that instance under
-/// the zone's own name. Once every row names another zone the read is
-/// unlisted at the first row: it sends one request, and the adapter holds
-/// the first row as the refused one. The case rejects a read that takes no
-/// zone from a row, which lists the whole view of eight; one that leaves
-/// out the rows of another zone, which lists a whole view of none; and one
-/// that checks behind the last page, which sends three requests.
+/// instance absent, once a numbered tick, from a whole listing that holds
+/// no row of it (`zone_loop::evidence`). The authored pages without the
+/// row of one running instance, which stands for the instance of a
+/// configured host, one the directory lists, list a whole view without
+/// that instance under the zone's own name. Once every row names another
+/// zone the read is unlisted at the first row: it sends one request, and
+/// the adapter holds the first row as the refused one. The case rejects a
+/// read that takes no zone from a row, which lists the whole view of
+/// eight; one that leaves out the rows of another zone, which lists a
+/// whole view of none; and one that checks behind the last page, which
+/// sends three requests.
 #[test]
 fn another_zone_s_rows_without_a_configured_host_s_instance_are_no_listing() {
     let configured = "i-0000000000000a003";

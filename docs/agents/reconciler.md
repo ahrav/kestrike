@@ -3821,7 +3821,7 @@ read every shard can print a `store:` line.
   zone's name ends the instance listing as a row it cannot read: the
   listing reads `Unlisted`, and the line names the row by its place,
   `item <n> of DescribeInstanceStatus is a row the listing cannot read, or one that differs from an earlier row of its volume or instance`.
-  A row with no zone field lists. A
+  A row with no zone field passes this check. A
   source that returned `Unlisted` and kept no failure reads
   `the listing failed and names no cause`. A listing that returned its
   rows and that the loop's read then refused prints no line.
