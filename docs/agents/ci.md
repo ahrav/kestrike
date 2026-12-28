@@ -2143,10 +2143,23 @@ when the step's test selection or the nightly pin changes.
   covers, for each member, its `deadline_seconds` and the inventory's
   `member_drain_seconds`, the longest the member's two output pipes hold the
   guest case after the member ends. The guest needs a Linux 5.14 or later
-  kernel, `ip`
-  with JSON output, `unshare`, `mount`, `umount`, the dummy and veth link
+  kernel, an `ip` of iproute2 6.2.0 or newer as the first `ip` of
+  `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, searched in that order, with
+  the `ip` on `PATH` printing the same version line, `unshare`, `mount`,
+  `umount`, the dummy and veth link
   types, IPv6 with policy routing, and user, network and mount
-  namespaces; a guest without them fails the lane. A measured run over 360
+  namespaces; a guest without them fails the lane. The binder refuses an
+  older `ip`, a bind of an ENI with `Eni(Unverifiable("version"))` ahead of
+  its first capture and a release that restores an ENI at its `network` step
+  ahead of its first driver write. The guest campaign of
+  `bind::network_tests` reads `ip -V` through the binder's runner ahead of
+  its first namespace case, fails where the binder would refuse the line,
+  prints `guest-binder: ip version <line>`, and fails where the `ip` on its
+  `PATH` prints another line, so the lane's console shows the version of the
+  tool a capture starts. The cases of the workspace lane are scripted and
+  run no `ip`; the read of the tool below 6.10.0 rests on the upstream
+  source at the tags `v6.1.0`, `v6.2.0` and `v6.10.0` and on the reader's
+  refusals, and no distribution's package was read. A measured run over 360
   seconds needs a separately reviewed
   harness-bound change. The lane step holds two 15-minute listings, the
   15-minute build, and the guest deadline plus one minute; the job adds the
@@ -7758,7 +7771,9 @@ pull request that cites a mutation report, follow
   and environment ahead of the command:
   `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
-  to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults
+  to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, and for a lane of the jobs
+  `isa-aarch64`, `barriers` and `tag-compare-aarch64` set to
+  `/opt/spdk-v25.05.1-aarch64/lib/pkgconfig`, since `build.rs` defaults
   to `/usr/local/lib/pkgconfig`; for the workspace lane,
   `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and
