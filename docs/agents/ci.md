@@ -1487,7 +1487,7 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  236 harnesses, the deploy gate's `room` harness among them, which verifies
+  269 harnesses, the deploy gate's `room` harness among them, which verifies
   in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
@@ -1519,9 +1519,9 @@ when the step's test selection or the nightly pin changes.
   CPU-seconds of verification. The scheduled total rests on no figure of that
   host: it holds twice the longest scheduled run on the runner class. A
   `scheduled` run that reaches the total is judged a timeout and credits no
-  record. The declared cut is 41 batches now, since the four harnesses over
-  the standby credit of the pending count and the sealed unit's spread and
-  gather proof each run alone; no `scheduled` run has measured it. That proof,
+  record. The declared cut is 53 batches now, since each of the 29 harnesses
+  that weigh the whole budget runs alone; no `scheduled` run has measured it.
+  The sealed unit's spread and gather proof,
   `storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail`,
   stands in `scheduled` alone at weight 14: on 2026-12-05, measured alone
   under the lane's CBMC argument on a 32-vCPU Graviton4 share, its CBMC
@@ -1531,9 +1531,9 @@ when the step's test selection or the nightly pin changes.
   the proof and its control in `failover::serving::record_window_kani`,
   are declared for `scheduled` alone, the profile their record names for
   its credit: under the `pr` budget of 39 the first batch would take both
-  with no other harness moved. At weight 1 they join the third `scheduled` batch, which then
-  holds eight harnesses, and the cut stays 41 batches with every other
-  harness in its batch. Measured alone on 2026-12-06 on a 16-vCPU Graviton4
+  with no other harness moved. At weight 1 they joined the third `scheduled` batch, which then
+  held eight harnesses, and the cut of that day stayed 41 batches with every
+  other harness in its batch. Measured alone on 2026-12-06 on a 16-vCPU Graviton4
   share, three runs each, their CBMC processes took a median of 286 and 7
   seconds at peaks of 1.40 and 0.38 GiB, with results of 530 and 27 MB.
   A revision is fit for

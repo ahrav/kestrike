@@ -3413,6 +3413,44 @@
       "reference": "each part's own budget accounting and the per-thread allocation counters"
     },
     {
+      "id": "activation-header-decodes-to-its-own-activation-verified",
+      "property": "activation-own-comparison-agrees-with-decode",
+      "transition": "one call of storage::volume::activation::fields, from which decode takes the activation of a unit whose checksum matches and whose tail is zero, on a unit of 52 symbolic header bytes and a zero tail, beside one symbolic activation: every volume name, every generation from 1 to 2^32 - 1 and every even epoch from 0 to its maximum; unwind 64",
+      "invariant": "fields returns the activation exactly when the unit's first 48 bytes are the ones the record's format gives for it and it is one a session can hold, with a generation below 2^32 - 1 and an epoch above zero. So a unit that differs from the step's own record in any byte ahead of the checksum never decodes as the step's own activation. Outside the row: the four checksum bytes, which encode and decode compute by one function, the tail, which the record activation-tail-scans-agree-verified holds, encode itself and the step's stages",
+      "job": "kani",
+      "module": "scheduled",
+      "tests": [
+        "storage::volume::activation::header_kani::verification::the_header_decodes_to_an_activation_exactly_where_it_is_the_one_written_for_it"
+      ],
+      "controls": [
+        {
+          "test": "storage::volume::activation::header_kani::verification::a_planted_decoder_that_skips_the_session_word_takes_a_header_the_comparison_refuses",
+          "violation": "fields(&skipped) == Some(own) && record[..CRC_AT] != own_header"
+        }
+      ],
+      "reference": "the harness writes the expected header itself from the magic, the version, the volume's field and the little-endian words at literal offsets, and calls no encoder; the test activation_step_writes_once_and_reads_back compares encode's bytes with the same offsets. The control hands the decoder a unit whose session word is replaced by the step's own and reaches a unit that then decodes as the step's own while its header differs. Four faults planted by hand in the production code, each restored, are evidence at the commit they ran on alone: a decoder that skips the session word, one that skips the version, one that takes the exhausted generation and one that takes epoch zero, each fail the proof. the result holds on one thread for the host's 64-bit target under Kani's default checks, with Kani 0.68.0 and CBMC 6.11.0, on the source under the cfg(kani) build; eligible for credit through an accepted receipt of a complete scheduled profile run"
+    },
+    {
+      "id": "activation-tail-scans-agree-verified",
+      "property": "activation-own-comparison-agrees-with-decode",
+      "transition": "one activation unit given to a tail scan of storage::volume::activation: clear, which the step's byte comparison with the unit it wrote uses, or dirty, from which decode takes the tail as zero and the start of its fold; once each over 4,096 symbolic bytes of which one, at a symbolic tail offset, is nonzero, and both over a symbolic header with a zero tail behind it; unwind 64",
+      "invariant": "clear is false for every unit with a nonzero tail byte, and dirty then returns an offset at or ahead of each such byte and never inside the header: the tail's first byte or a chunk's first byte; both scans pass a zero tail behind any header. So clear holds exactly when dirty returns the unit's length, and a read-back that starts with the bytes the step wrote passes the step's comparison exactly when decode finds its tail zero. Outside the row: the crc32c, whose fold the test the_folded_checksum_is_the_whole_unit_s_at_every_offset_its_fold_can_start_from holds, the header's fields, which the record activation-header-decodes-to-its-own-activation-verified holds, and the step's stages",
+      "job": "kani",
+      "module": "scheduled",
+      "tests": [
+        "storage::volume::activation::tail_kani::verification::the_comparison_sees_a_nonzero_tail_byte_at_every_offset",
+        "storage::volume::activation::tail_kani::verification::the_fold_starts_at_or_ahead_of_every_nonzero_tail_byte",
+        "storage::volume::activation::tail_kani::verification::both_tail_scans_pass_a_zero_tail_behind_any_header"
+      ],
+      "controls": [
+        {
+          "test": "storage::volume::activation::tail_kani::verification::a_planted_scan_that_starts_one_byte_late_passes_a_tail_the_fold_finds_dirty",
+          "violation": "late && dirty(&record) == TAIL_AT"
+        }
+      ],
+      "reference": "the harness reads the one byte at the symbolic offset and calls neither scan for its expected answer; that the scans agree follows from the three proofs together. The control scans the first chunk from one byte late and reaches a unit that this scan passes and dirty reports; no control covers clear. Three faults planted by hand in the production code, each restored, are evidence at the commit they ran on alone: a clear that leaves the first of its eight word lanes out of its answer, a dirty that skips each chunk's first byte, and a dirty that returns the start of the chunk ahead of the dirty one, each fail their proof; the directed cases put a nonzero byte at nine tail offsets. the result holds on one thread for the host's 64-bit target under Kani's default checks, with Kani 0.68.0 and CBMC 6.11.0, on the source under the cfg(kani) build; eligible for credit through an accepted receipt of a complete scheduled profile run"
+    },
+    {
       "id": "adjacent-port-ranges-of-one-address-are-not-an-overlap",
       "property": "adjacent-port-ranges-of-one-address-are-not-an-overlap",
       "transition": "Wire::new over two peers of one address in both configured orders, with port ranges that touch, end at port 65535, lie apart, share one port, nest or coincide",
@@ -11394,6 +11432,28 @@
       "reference": "The liveness cases in crates/kestrike-tools/src/tla_check/lifecycle.rs, checked with -lncheck final, no symmetry or constraints, and deadlock checking on with the named Finished and Held stutters; live-drain's Decides and Drains rest on the always-enabled owner deadline under Clock, and live-publish is the deadline-free check"
     },
     {
+      "id": "fallback-decision-equals-its-reference-predicate-verified",
+      "property": "fallback-decide-drops-exactly-when-every-condition-holds",
+      "transition": "one call of host::fallback::decide on a symbolic Account: every outcome variant and load refusal, each cause or none, every u32 and u64 unread count, every authority state and each of the four flags; an outcome that names a slot names either one with any version, and Unfenced carries one gate refusal; unwind 9",
+      "invariant": "decide returns the reference predicate's verdict, the first failed condition included, and Drop exactly when the outcome is Unloadable, the cause is Saved or Limit, both unread counts are zero, the authority is neither Withdrawn nor Closed, the identity holds, the load is covered, the root is cold and the suffix is not spent. A drop under an authority that has not crossed its fencing boundary is among the verdicts the covers reach. Outside the row: how the caller builds the account, and the store write behind a drop",
+      "job": "kani",
+      "module": "scheduled",
+      "tests": [
+        "host::fallback_kani::verification::the_decision_answers_as_the_reference_predicate"
+      ],
+      "controls": [
+        {
+          "test": "host::fallback_kani::verification::each_planted_account_differs_from_the_reference",
+          "violation": "decide(&unread) == Verdict::Drop && failed(&account) == Some(Held::Unread)"
+        },
+        {
+          "test": "host::fallback_kani::verification::each_planted_account_differs_from_the_reference",
+          "violation": "decide(&unspent) == Verdict::Drop && failed(&account) == Some(Held::Spent)"
+        }
+      ],
+      "reference": "the predicate tests the eight conditions one by one in the order the decision documents by its Held variants; it is written by one author with the proof, so the proof checks the code against that author's reading. The test the_decision_drops_exactly_when_every_condition_holds covers the same table with unread counts of zero and one and three outcome kinds; the proof adds every other count and outcome. The control narrows an unread count to 32 bits and clears the spent flag in the decision's input. Two faults planted by hand in the production code, each restored, are evidence at the commit they ran on alone: a decision that leaves out the spent condition and one that reads the unread blocks as 32 bits each fail the proof. the result holds on one thread for the host's 64-bit target under Kani's default checks, with Kani 0.68.0 and CBMC 6.11.0, on the source under the cfg(kani) build; eligible for credit through an accepted receipt of a complete scheduled profile run"
+    },
+    {
       "id": "fault-scenarios-have-correlated-witnesses-os-entropy-writer",
       "property": "fault-scenarios-have-correlated-witnesses",
       "transition": "frozen startup syscall and receipt case inventories",
@@ -11771,6 +11831,28 @@
         }
       ],
       "reference": "the outcome each upload reached, read through UploadCore::outcome before the late frames"
+    },
+    {
+      "id": "first-failure-mark-names-an-open-failed-read-verified",
+      "property": "withhold-first-failure-mark",
+      "transition": "a fresh failover::withhold::Withhold with any peer read time or none, and four calls in any order, each a failed read or a refresh at any u64 time, with one observation of the withhold at any u64 time after each call; unwind 5",
+      "invariant": "a failed read is open while its send time follows every refresh called so far. The mark is present exactly when a failed read is open and is then the send time of an open one; over at most two failed reads it is the earliest open one's; a refresh between two failed reads moves the mark to the latest, so over three failed reads it can be later than the earliest, which a cover reaches; and the withhold holds only where the earliest open read's send time in the mark's place holds it, so the difference errs toward serving. The freshness clock is the latest refresh",
+      "job": "kani",
+      "module": "scheduled",
+      "tests": [
+        "failover::withhold::mark_kani::verification::the_mark_is_an_open_failed_read_and_withholds_no_more_than_the_earliest_would"
+      ],
+      "controls": [
+        {
+          "test": "failover::withhold::mark_kani::verification::each_planted_mark_differs_from_the_reference",
+          "violation": "early.failed_at == Some(at) && !open.holds(&calls, at)"
+        },
+        {
+          "test": "failover::withhold::mark_kani::verification::each_planted_mark_differs_from_the_reference",
+          "violation": "single.failed_at.is_none() && open.earliest.is_some()"
+        }
+      ],
+      "reference": "the reference reads the list of calls alone, takes the latest refresh and the earliest and latest open failed reads from it, and states the withhold's three comparisons in u128, which no sum of these times leaves. The control refreshes one microsecond early and refreshes a value whose latest failure time equals its mark. Two faults planted by hand in the production code, each restored, are evidence at the commit they ran on alone: a refresh that keeps a failure sent at its own time, and one that keeps a mark sent at its own time, each fail the proof. Four calls bound the traces: a longer trace is outside the row. the result holds on one thread for the host's 64-bit target under Kani's default checks, with Kani 0.68.0 and CBMC 6.11.0, on the source under the cfg(kani) build; eligible for credit through an accepted receipt of a complete scheduled profile run"
     },
     {
       "id": "first-fit-descends-wide-summary-levels-to-the-lowest-free-run",
@@ -24112,6 +24194,28 @@
       "reference": "the Sealer and Reader of failover::zone_loop::tests::evidence over the production report codec; the loop's verdict there is tick_evidence over the memory's silence and answered time, as ZoneLoop::verdicts computes it, and the two failover::zone_loop::tests::retention tests run the alternating and the five-boot histories through ZoneLoop::observe, whose intake passes each report to the memory with the admission Reader::accept_boot returned for it; a delayed report of a boot the reader admits as new, and two delayed rises of one kept boot, still stamp, since a report's sequence is the memory's one evidence of progress, and each first rise of a kept boot holds a loss off for one silent window through answered_us"
     },
     {
+      "id": "report-window-closes-and-renews-verified",
+      "property": "report-window-close-and-renewal",
+      "transition": "four window events over a symbolic report-basis machine after the crossing: a struct literal of Machine's fields in Recovering or Serving with basis Report, both window bounds absent, any earlier close, any fill latch, no withdrawal and the default withhold, under Bounds::new(1, 1, delta, deadline, 1, 0) for every delta and deadline it admits, and one fixed token; four events, each an own-holder Report of the token's pair with any lineage, submission and certification time, an Expire, a Refresh or a ReadFailed at any u64 time, in any order through Machine::step, with a ResetRoot metadata observation at any u64 time after each; the control steps two such events before its plants; unwind 17",
+      "invariant": "a Report of the token's lineage certified within the deadline after its submission renews the window when it was submitted after the latest close: the start and the end each take the later of the held value and the Report's, the end at submission plus delta saturating at u64::MAX; submitted at or before that close it renews nothing. A Report of another lineage, a late one, one certified before its submission, a refresh and a failed read each leave the window, the last close, the state and the fill latch as they were. A refresh and a failed read update the withhold on every basis, which can turn a later GET into a miss; the harness compares the withhold with no reference and asserts nothing about it. An expiry records the later close and cuts the end. After a close at t no observation at or after t admits until such a renewal; from a renewal to the next close every observation from the window's start to before the renewal's submission plus delta admits; and the state and the fill latch stay. A close stamped ahead of the clock keeps its stamp, so Reports submitted up to that stamp renew nothing: storage::volume::authority caps an expiry at its own sample on the record basis alone, and a reading of the production callers found none that stamps ahead on this basis",
+      "job": "kani",
+      "module": "scheduled",
+      "tests": [
+        "failover::serving::report_window_kani::verification::the_report_window_closes_and_renews_by_its_rule_over_four_events"
+      ],
+      "controls": [
+        {
+          "test": "failover::serving::report_window_kani::verification::each_planted_report_window_differs_from_the_reference",
+          "violation": "reference.closed == Some(submitted_at)"
+        },
+        {
+          "test": "failover::serving::report_window_kani::verification::each_planted_report_window_differs_from_the_reference",
+          "violation": "matches!(punctual, Outcome::Moved { .. }) && refused == Some(Reason::ReportLate)"
+        }
+      ],
+      "reference": "the harness shares the reference window, the close tracker and the setup of the record single-reach-record-window-closes-and-renews-verified, since both bases renew by one rule, and maps a Report that the reference accepts to that window's refresh; the lineage and deadline tests of a Report are the harness's own. The control moves the machine's last close and the Report's certification one microsecond earlier. Three faults planted by hand in the production code, each restored, are evidence at the commit they ran on alone: a renewal by a Report submitted at the close, a refusal of a Report certified at its deadline, and a late Report that clears the fill latch, each fail the proof. A Report of another pair, the crossing, a withdrawal and the other states are outside the row. the result holds on one thread for the host's 64-bit target under Kani's default checks, with Kani 0.68.0 and CBMC 6.11.0, on the source under the cfg(kani) build; eligible for credit through an accepted receipt of a complete scheduled profile run"
+    },
+    {
       "id": "request-release-bytes-under-partial-tx",
       "property": "P-N-153",
       "transition": "a source-backed PUT and a GET over the composed endpoint under partial acceptance, withheld NIC returns and held writes",
@@ -24974,8 +25078,8 @@
     {
       "id": "sealed-sector-stamp-predicate-verified",
       "property": "b1-p4-p5-sealed-sector-stamp-predicate; SectorIdentity",
-      "transition": "one call of sector::stamped in the source under the cfg(kani) build; the predicate runs for device kinds nvme and hdd, whose metadata areas take the Sealed verdict, and once on an Atomic area, ebs included, in the replay's check of the other encoding. Three symbolic inputs: a unit of 4,096 symbolic bytes with a symbolic identity; a slice of a 4,608-byte symbolic array at a symbolic length in 0..=4608 other than 4,096, with a symbolic identity; and the landing that a symbolic 8-bit mask takes sector by sector from two units of 4,096 symbolic bytes, each passed through sector::stamp with its own symbolic identity, read under the identity of sector 0's donor. Unwind 17 for the unit and the landing, the 16-byte tag compare in full; unwind 1 for the other lengths, where the predicate reaches no loop",
-      "invariant": "for every slice of length 0 through 4,608 and every byte content, stamped(b, id) holds exactly when the length is 4,096 and each of sectors 1 to 7 begins with id's session word and then its sequence word, both little-endian; of the 256 landings that take each of a unit's eight sectors from one of two stamped units, a pure landing is admitted whatever the identities, and where the identities differ in either word exactly the masks 0x00 and 0xff are admitted. Level: bounded proof of the source under the cfg(kani) build, exhaustive within the stated inputs; it claims nothing of the release binary, of the cfg(test) plant in stamped or of any caller. Outside the row: the enforcement at the predicate's four callers (open_sectored, delta::open, the checkpoint unit and delta::verifies), which the proof does not discharge; the bytes sector::stamp leaves unwritten; that the identity the caller supplies is the one sector 0's header carries; that one identity names one content at a location; tears inside a sector, bit rot and a tag that matches by chance",
+      "transition": "a call of sector::stamped in the source under the cfg(kani) build; the predicate runs for device kinds nvme and hdd, whose metadata areas take the Sealed verdict, and on an Atomic area, ebs included, where a reader tests bytes for the other encoding. Three symbolic inputs: an array of 4,608 symbolic bytes with a symbolic identity, read as its first 4,096 bytes, its first 4,097 and whole; a slice of a 4,608-byte symbolic array at a symbolic length in 0..=4608 other than 4,096, with a symbolic identity; and the landing that a symbolic 8-bit mask takes sector by sector from two units of 4,096 symbolic bytes, each passed through sector::stamp with its own symbolic identity, read under the identity of sector 0's donor. Unwind 17 for the unit, the two longer slices beside it and the landing, the 16-byte tag compare in full; unwind 1 for the other lengths, where the predicate reaches no loop",
+      "invariant": "for every slice of length 0 through 4,608 and every byte content, stamped(b, id) holds exactly when the length is 4,096 and each of sectors 1 to 7 begins with id's session word and then its sequence word, both little-endian; of the 256 landings that take each of a unit's eight sectors from one of two stamped units, a pure landing is admitted whatever the identities, and where the identities differ in either word exactly the masks 0x00 and 0xff are admitted. Level: bounded proof of the source under the cfg(kani) build, exhaustive within the stated inputs; it claims nothing of the release binary, of the cfg(test) plant in stamped or of any caller. Outside the row: the enforcement at the predicate's five callers (block::open_sectored, block::judged, the checkpoint unit, delta::open and delta::verifies), which the proof does not discharge; the bytes sector::stamp leaves as they were, which the record sealed-sector-stamp-writes-only-its-tags-verified holds; that the identity the caller supplies is the one sector 0's header carries; that one identity names one content at a location; tears inside a sector, bit rot and a tag that matches by chance",
       "job": "kani",
       "module": "pr",
       "tests": [
@@ -24989,13 +25093,31 @@
           "violation": "plant == 0 && admitted && !expected && landing.foreign() == 0x02"
         }
       ],
-      "reference": "the harness decodes the first 16 bytes of each of sectors 1 to 7 as two little-endian u64 words and compares them with the identity's session and sequence fields, and tests the mask for 0x00 and 0xff; it never calls stamped for its expected answer, and the landing's identity comes from bit 0 of the mask, since stamp writes the later tags alone and neither encodes nor validates a sector 0 header. The reference and the predicate have one author's reading of the SECTOR-IDENTITY rule in common. The control harness is cover-only: it writes the identity's words over the tags a reading would skip (sector 1's tag, sector 7's tag, every later sequence word, every later session word) and reaches, for each, a landing the unchanged predicate then admits and the reference refuses, so the reference tells each of those readings from the predicate; the plants change the predicate's input and leave the predicate as it is. Both arms of the comparison for the lane's CBMC argument agree for all four harnesses"
+      "reference": "the harness decodes the first 16 bytes of each of sectors 1 to 7 as two little-endian u64 words and compares them with the identity's session and sequence fields, and tests the mask for 0x00 and 0xff; it never calls stamped for its expected answer, and the landing's identity comes from bit 0 of the mask, since stamp writes the later tags alone (the record sealed-sector-stamp-writes-only-its-tags-verified) and neither encodes nor validates a sector 0 header. The reference and the predicate have one author's reading of the SECTOR-IDENTITY rule in common. The control harness is cover-only: it writes the identity's words over the tags a reading would skip (sector 1's tag, sector 7's tag, every later sequence word, every later session word) and reaches, for each, a landing the unchanged predicate then admits and the reference refuses, so the reference tells each of those readings from the predicate; the plants change the predicate's input and leave the predicate as it is. Both arms of the comparison for the lane's CBMC argument agree for all four harnesses. A predicate whose length test passes every slice of 4,096 bytes or more, and one whose test passes 4,096 to 4,607 bytes, each planted by hand and restored, fail the unit's harness at its assertion on the two longer slices; the harness of the other lengths stops the first of them at its unwinding bound alone. That run is evidence at the commit it ran on alone"
+    },
+    {
+      "id": "sealed-sector-stamp-writes-only-its-tags-verified",
+      "property": "sealed-sector-stamp-writes-only-its-tags; SectorIdentity",
+      "transition": "one call of sector::stamp in the source under the cfg(kani) build, over a unit of 4,096 symbolic bytes with a symbolic identity; the unit is compared with its copy from ahead of the call at one symbolic index in 0..4096. The three sealed encoders, of a root slot, a checkpoint unit and a delta block, make that call on device kinds nvme and hdd, whose metadata areas take the Sealed verdict where an accepted S2 derives a unit below 4,096 bytes. Unwind 9: the loop over the seven later sectors ends inside it, and so does one over all eight",
+      "invariant": "each byte outside the seven 16-byte ranges at 512 * s for s in 1 to 7 stands as it stood ahead of the call, the whole of sector 0 among them, and each of the seven ranges holds the identity's session word and then its sequence word, both little-endian. Level: bounded proof of the source under the cfg(kani) build, exhaustive within the unit; it claims nothing of the release binary or of any caller. Outside the row: a block of another length than 4,096, where stamp asserts; that the identity a caller supplies is the one sector 0's header carries; the block crc, which the encoder computes behind the call",
+      "job": "kani",
+      "module": "scheduled",
+      "tests": [
+        "storage::recovery::sector_kani::verification::the_stamp_writes_the_identity_into_the_seven_tags_and_keeps_every_other_byte"
+      ],
+      "controls": [
+        {
+          "test": "storage::recovery::sector_kani::verification::a_planted_stamp_over_sector_0_changes_a_byte_outside_the_tags",
+          "violation": "!in_tag(at) && unit[at] != before[at] && tagged(&unit, id)"
+        }
+      ],
+      "reference": "the harness reads each tag as two little-endian u64 words and compares them with the identity's fields, as the predicate's proof does, and finds a byte's place by its own tag-range test, which the spread and gather proof holds to 512 <= i and i % 512 < 16; it calls neither stamped nor spread. The control writes the identity's words over sector 0's first 16 bytes behind the call and reaches a changed byte outside the tags of a unit whose every tag names the identity. Four faults planted by hand in the production code, each restored, are evidence at the commit they ran on alone: a stamp that writes the tag over sector 0 as well fails the assertion on the bytes outside the tags, and one that leaves out sector 1, one that leaves out sector 7 and one that writes the sequence word in both places each fail the assertion on the tags. The test spread_and_gather_move_the_payload_around_the_sector_identities takes one payload through spread, stamp and gather. The result holds on one thread for the host's 64-bit target under Kani's default checks, with Kani 0.68.0 and CBMC 6.11.0; eligible for credit through an accepted receipt of a complete scheduled profile run"
     },
     {
       "id": "sealed-unit-spread-gather-verified",
       "property": "b2-p6-p7-sealed-unit-spread-gather",
       "transition": "one call each of sector::spread and sector::gather and one of sector::room in the source under the cfg(kani) build; the layout is the one that recovery's sealed writers and readers of checkpoint units and delta blocks share, on device kinds nvme and hdd, whose metadata areas take the Sealed verdict where an accepted S2 derives a unit below 4,096 bytes; ebs never takes it. Symbolic inputs: a unit of 4,096 symbolic bytes, a header length in 0..512, a logical index in 0..3984 read after spread and a unit index in 0..4096 read after gather; between the two calls the harness writes 16 symbolic bytes at each offset 512 * s for s in 1 to 7 in place of sector::stamp and consumes no write identity. Unwind 8: CBMC unwinds each of the four loops, those of spread and of gather, the harness's tag writes and its tag-range test, seven times and stops none at the bound; with constant trip counts no unwinding assertion arises, and none is turned off",
-      "invariant": "spread puts each logical byte q of header and payload, q below 3,984, at q where q is below 512 and otherwise at q + 16 * ((q - 512) / 496 + 1), and no such destination lies in one of the seven 16-byte tag ranges at 512 * s for s in 1 to 7; once those ranges are overwritten with any bytes, gather restores bytes 0 to 3,983 and zeroes bytes 3,984 to 4,095, so a header of any length below 512 is kept; room(h) is 3984 - h for every header length h below 512. Level: bounded proof of the source under the cfg(kani) build, exhaustive within the unit; it claims nothing of the release binary or of any caller. Outside the row: that sector::stamp writes those seven ranges and no other byte, which the harness's own writes stand in for and neither this row nor sealed-sector-stamp-predicate-verified checks, and for which the case storage::recovery::sector_tests::spread_and_gather_move_the_payload_around_the_sector_identities, which takes one payload through spread, stamp and gather, is example evidence alone; what a tag range holds between spread and the stamp; the header encoding that follows the stamp; header lengths of 512 and above, where room asserts",
+      "invariant": "spread puts each logical byte q of header and payload, q below 3,984, at q where q is below 512 and otherwise at q + 16 * ((q - 512) / 496 + 1), and no such destination lies in one of the seven 16-byte tag ranges at 512 * s for s in 1 to 7; once those ranges are overwritten with any bytes, gather restores bytes 0 to 3,983 and zeroes bytes 3,984 to 4,095, so a header of any length below 512 is kept; room(h) is 3984 - h for every header length h below 512. Level: bounded proof of the source under the cfg(kani) build, exhaustive within the unit; it claims nothing of the release binary or of any caller. Outside the row: that sector::stamp writes those seven ranges and no other byte, which the harness's own writes stand in for and the record sealed-sector-stamp-writes-only-its-tags-verified holds; what a tag range holds between spread and the stamp; the header encoding that follows the stamp; header lengths of 512 and above, where room asserts",
       "job": "kani",
       "module": "scheduled",
       "tests": [
@@ -26375,6 +26497,24 @@
       ],
       "controls": [],
       "reference": "the contracts in crates/kestrike/src/storage/extent/partition.rs and the model::raw_sum reading; allocator mutation correctness stays with the workspace ledgers"
+    },
+    {
+      "id": "slot-decode-chunk-charge-covers-every-window-verified",
+      "property": "slot-decode-estimate-covers-every-window",
+      "transition": "one evaluation of storage::recovery::checkpoint::chunk_bytes for one destination over every unit count from 1 to 4,096, every slot length from that count to 4,096, each read window of 1, 2, 4, 8, 16, 32 or 64 units, the lengths the slot reader admits, and every start of the slot inside its first window; no loop",
+      "invariant": "the chunk state the slot decode charges is at least one window's charge for each window from the one that holds the slot's first unit to the one that holds its last, wherever the slot starts inside a window. A slot of more than 4,096 units, which the plan admits, is outside the row. The claim is of this one term of the estimate: that the whole estimate bounds a decode's peak rests on the peak tests",
+      "job": "kani",
+      "module": "scheduled",
+      "tests": [
+        "storage::recovery::checkpoint::verification::the_chunk_state_charge_covers_every_window_a_slot_touches"
+      ],
+      "controls": [
+        {
+          "test": "storage::recovery::checkpoint::verification::a_planted_charge_of_the_quotient_alone_misses_a_window",
+          "violation": "quotient < touched && per == 64 && units == 56"
+        }
+      ],
+      "reference": "the harness counts the touched windows from the first and the last unit's window indexes and scales them by the charge of a one-unit slot in one-unit windows, so one window's charge is the code's own. The control charges the quotient of the units and the window, which misses the second window of 56 units that start inside a window of 64. The test the_chunk_state_charge_covers_every_window_a_slot_touches_from_any_start holds the same rule for every window length from 1 to 64. Two faults planted by hand in the production code, each restored, are evidence at the commit they ran on alone: a charge of that quotient fails the proof, and a charge that leaves out the split reads leaves the proof's third cover unreached, which the judge refuses. the result holds on one thread for the host's 64-bit target under Kani's default checks, with Kani 0.68.0 and CBMC 6.11.0, on the source under the cfg(kani) build; eligible for credit through an accepted receipt of a complete scheduled profile run"
     },
     {
       "id": "slot-reuse-cycles-pass-on-seeds-1-to-16-as-unpowered-discovery",

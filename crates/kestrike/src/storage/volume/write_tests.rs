@@ -702,6 +702,8 @@ enum Mode {
     Reuse,
     /// Steps 1 to 8: the recorded attempt also lands again on the reused extent.
     Landing,
+    /// In steps 1 to 8, the repeated attempt writes only the payload.
+    PayloadLanding,
     /// A control: the slot's count is set to zero while the held command is outstanding.
     ZeroCount,
     /// A control: steps 1 to 8, where the read after the landing expects the stale image's identity, as an index
@@ -925,8 +927,9 @@ impl Ended {
     }
 }
 
-/// What the scenario read after the held command's recorded attempt landed again on the reused extent.
 struct Landing {
+    /// `landed_at` pairs the attempt's offset within the extent with the number of payload bytes preceding that offset.
+    landed_at: (usize, usize),
     /// How the read of fill B's object ended, and the count of payload bytes it delivered: the read through a
     /// duplicate of the lease fill B's publication returned, or the stale-identity control's raw read.
     read: (ReadStatus, usize),
@@ -1602,20 +1605,33 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         "behind the refill and its reads",
     );
 
-    // Step 8 runs under the two modes that land, where the held command recorded an attempt.
-    let lands = matches!(mode, Mode::Landing | Mode::StaleIdentity);
-    let Some(attempt) = (ended.late.attempt.as_ref()).filter(|_| lands) else {
+    let recorded = match mode {
+        Mode::Landing | Mode::StaleIdentity => ended.late.attempt.as_ref(),
+        Mode::PayloadLanding => {
+            (ended.siblings.iter()).find_map(|sibling| sibling.attempt.as_ref())
+        }
+        _ => None,
+    };
+    let Some(attempt) = recorded else {
         return Run {
             hold,
             ended: Some(ended),
             landing: None,
         };
     };
-    let unit = dev.control.device(extent.start, IO_UNIT);
+    let first = attempt.start as usize;
+    let ahead = (0..len)
+        .find(|&at| {
+            let rest = attempt.bytes.strip_prefix(&stale_payload[at..]);
+            rest.is_some_and(|padding| padding.iter().all(|byte| *byte == 0))
+        })
+        .unwrap_or(0);
+    let landed_at = (first - extent.start, ahead);
+    let unit = dev.control.device(first, IO_UNIT);
     dev.control.land_attempt(attempt);
     assert!(
-        dev.control.device(extent.start, IO_UNIT) != unit,
-        "premise: the landing changes the bytes of the extent's first unit"
+        dev.control.device(first, IO_UNIT) != unit,
+        "premise: the landing changes the bytes of the first unit it covers"
     );
     let mut keyed = None;
     let read = if mode == Mode::StaleIdentity {
@@ -1634,8 +1650,15 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     } else {
         let op = (dev.volume).read_key(&mut reader, &refill, RETRIES, &mut budget(), u64::MAX);
         let found = op.map(|op| drive(&mut dev.volume, &dev.control, op));
+        let leased = read_back(&mut dev.volume, &dev.control, &lease);
+        for read in found.iter().chain([&leased]) {
+            assert!(
+                payload.starts_with(&read.bytes),
+                "behind the landing a read of fill B's object delivered a byte that is not fill B's"
+            );
+        }
         keyed = Some(found.map(|read| (read.status, read.bytes.len())));
-        read_back(&mut dev.volume, &dev.control, &lease)
+        leased
     };
     let near_read = read_back(&mut dev.volume, &dev.control, &neighbour);
     let mut held = Vec::new();
@@ -1646,6 +1669,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     );
     held.retain(|held| shares(held.bytes.start as usize..held.bytes.end as usize));
     let landing = Landing {
+        landed_at,
         read: (read.status, read.bytes.len()),
         keyed,
         neighbour: (near_read.status, near_read.bytes == near_payload),
@@ -2222,6 +2246,34 @@ fn a_stale_attempt_on_an_extent_reused_under_its_key_is_refused_by_allocation_an
             found: landing.stale,
         };
         refused_by_identity(landing, refusal);
+        gains_no_owner(landing);
+    });
+}
+
+#[test]
+fn a_stale_payload_attempt_on_an_extent_reused_under_its_key_ends_the_read_at_the_first_chunk_it_landed_on()
+ {
+    const CHUNK: usize = 8192;
+    under_each_layout(|layout| {
+        let run = held_write(
+            layout,
+            Late::Written,
+            key(A_KEY),
+            Sibling::AfterEnd,
+            Mode::PayloadLanding,
+        );
+        let landing = landed(&run);
+        let (offset, ahead) = landing.landed_at;
+        assert!(
+            offset.is_multiple_of(CHUNK) && ahead > CHUNK,
+            "premise: the landing starts at a chunk's first byte behind {ahead} payload bytes"
+        );
+        let refusal = ReadStatus::ChunkMismatch {
+            index: (offset / CHUNK) as u32,
+        };
+        let ended = (refusal, ahead);
+        assert_eq!(landing.read, ended, "the read through the lease");
+        assert_eq!(landing.keyed, Some(Ok(ended)), "the keyed read");
         gains_no_owner(landing);
     });
 }
