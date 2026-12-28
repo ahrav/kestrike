@@ -6,13 +6,16 @@ use super::cell::binding::{Records, attach};
 use super::cell::device::{Spdk, io_shape};
 use super::cell::owner::{CellRig, Cut, Refused, Shape, variant};
 use super::cell::shape::Planner;
+#[cfg(test)]
 use super::cell::sim::Sim;
 use super::input::Member;
 use super::plan::watermarked;
 use crate::native::ArenaRegistration;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume, warmed};
+#[cfg(test)]
+use crate::storage::warm_cycle::Captured;
+use crate::storage::warm_cycle::{Patience, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, Disk, EngineBudget, PlacementConfig, ReadEvent, ServingAuthority, Storage, Volume,
 };
@@ -26,6 +29,7 @@ pub(super) trait Budgeted<'a>: CellRig<'a> {
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused>;
 }
 
+#[cfg(test)]
 impl<'a> Budgeted<'a> for Sim<'a> {
     fn attach_under<'s>(
         &mut self,
@@ -50,7 +54,14 @@ impl<'a, 'l> Budgeted<'a> for Spdk<'a, 'l> {
         authority: ServingAuthority,
         budget: usize,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
-        let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
+        let disk = self.start_under(
+            &authority,
+            ArenaRegistration::register,
+            |host, lock, registration, config, own, limits| {
+                attach(host, lock, registration, config, own, limits)
+                    .inspect(|disk| super::full_run::read_through(disk.statistics()))
+            },
+        )?;
         let Planner {
             table_depth, tick, ..
         } = self.planner();
@@ -152,6 +163,7 @@ pub(super) trait Opening {
     fn opening(&mut self, _warm: bool) {}
 }
 
+#[cfg(test)]
 impl Opening for Sim<'_> {}
 
 impl Opening for Spdk<'_, '_> {}
@@ -168,6 +180,7 @@ impl<'a, R: Budgeted<'a>> Rig<'a> for Composed<'_, R> {
 
     const PATIENCE: Patience = R::PATIENCE;
 
+    #[cfg(test)]
     fn attach<'s>(
         &mut self,
         storage: &'s Storage<TestPlatform>,
@@ -184,10 +197,12 @@ impl<'a, R: Budgeted<'a>> Rig<'a> for Composed<'_, R> {
         self.rig.read_failure()
     }
 
+    #[cfg(test)]
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
         self.rig.fault(volume, captured);
     }
 
+    #[cfg(test)]
     fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
         self.rig.close(volume);
     }

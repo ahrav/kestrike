@@ -139,6 +139,8 @@ pub(super) struct Counted<'c, 's, O> {
     versions: Vec<(u64, u64)>,
     replaced: BTreeMap<u64, u64>,
     pub(super) tally: Tally,
+    /// The longest maintenance call, in the clock's unit.
+    pub(super) longest_us: u64,
 }
 
 impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
@@ -170,6 +172,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             cut_us,
             stopped: false,
             tally: Tally::default(),
+            longest_us: 0,
         })
     }
 
@@ -343,14 +346,31 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         let (calls, us) = self.tally.maintained.entry(label).or_default();
         *calls = calls.saturating_add(1);
         *us = us.saturating_add(spent.unwrap_or(0));
+        self.longest_us = self.longest_us.max(spent.unwrap_or(0));
         if self.late(spent.and(to)) {
             return;
         }
+        // A refused fill asks again only where a free run holds it and a slot is free, so the fills that wait cost the loop's turns next to nothing.
+        let longest = match self.again.is_empty() {
+            true => u64::MAX,
+            false => {
+                (self.storage.domain_report()).map_or(u64::MAX, |domain| match domain.free_slots {
+                    0 => 0,
+                    _ => domain.longest_run,
+                })
+            }
+        };
         let again = std::mem::take(&mut self.again);
         for (at, &id) in again.iter().enumerate() {
             let Some(held) = self.flights.iter().position(|flight| flight.id == id) else {
                 continue;
             };
+            let class = self.classes.get(self.flights[held].request.class);
+            let units = class.map_or(0, |class| class.staged().div_ceil(4096) as u64);
+            if units > longest {
+                self.again.push(id);
+                continue;
+            }
             self.ops.prepare(self.flights[held].request);
             let prepared = (self.clock)();
             if self.late(prepared) {

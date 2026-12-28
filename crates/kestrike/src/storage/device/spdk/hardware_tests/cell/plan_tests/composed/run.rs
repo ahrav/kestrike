@@ -2,22 +2,25 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use super::cell::ops::{Drained, Local, Op, STAGED_LIMIT, Written, overstaged};
+use super::cell::ops::{Drained, Local, Op, Request, STAGED_LIMIT, Written, overstaged};
 use super::cell::owner::{
     Attach, CellRig, Cut, OpenRecord, Storages, Tenure, Turn, clean_stop, open, stop,
     warm_reads_peak, zero, zero_held,
 };
 use super::cell::phases::{self, Busy, Plan, REFILL_OPENS, SERVE_OPENS, Stretch, spent};
 use super::cell::samples::{Samples, unwritten};
+#[cfg(test)]
 use super::cell::sim::Sim;
 use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, forward};
 use super::file::{Figures, Lines, Phased};
+use super::full_run::{Kind, Phase, Seconds, asked, domain_line, volume_line, volume_read, wanted};
 use super::input::Member;
 use super::ops::{Counted, Ended, Tally, Word, taken};
 use super::plan::watermarked;
 use super::rig::{Budgeted, Composed, Opening};
 use super::tape::Taped;
 use crate::storage::Storage;
+use crate::storage::seeded::SplitMix64;
 use crate::storage::test_platform::TestPlatform;
 
 const SECOND_US: u64 = 1_000_000;
@@ -52,6 +55,7 @@ pub(super) trait Bench<'a> {
     fn draw(&mut self, opens: usize) -> Result<(), Cut>;
 }
 
+#[cfg(test)]
 impl<'a> Bench<'a> for Sim<'a> {
     fn over<C: FnMut() -> Option<u64>>(
         &mut self,
@@ -82,6 +86,12 @@ pub(super) struct Runner<'r, C> {
     drained: Vec<(&'static str, Drained)>,
     written: Vec<(&'static str, Written)>,
     busy: Vec<(&'static str, Busy)>,
+    /// The keys whose fills the phases of a full volume had acknowledged, in that order.
+    newest: Vec<u64>,
+    /// The keys that those phases read: the newest half at the first of them that reads.
+    hot: Vec<u64>,
+    /// The next key that no phase has filled.
+    fresh: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -442,6 +452,166 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
 }
 
 impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
+    /// One phase of a full volume. A refused fill starts again behind the next maintenance call, as a fill of the load does, and its latency spans every attempt.
+    fn phase<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        mut tenure: Tenure<'s, 'a, R::Disk>,
+        phase: Phase,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        /// More requests a second than an `st1` volume serves, so no phase names a new key twice.
+        const FILLS: u64 = 20_000;
+        const GETS: u64 = 5_000;
+        /// How long behind its end a phase waits for the fills that stand.
+        const GRACE_S: u64 = 30;
+        let (plan, tape) = (self.plan, self.tape);
+        let (classes, load) = (plan.shape.classes.as_slice(), tape.load());
+        let row = |op: Op, key: u64| Row {
+            offset_us: None,
+            request: Request {
+                op,
+                key,
+                version: 1,
+                class: load[(key % load.len() as u64) as usize].request.class,
+            },
+        };
+        if matches!(phase.kind, Kind::Hits | Kind::Mixed) && self.hot.is_empty() {
+            let held = self.newest.len();
+            let half = held.min(load.len()) / 2;
+            self.hot = self.newest[held - half..].to_vec();
+        }
+        let (hot, fresh) = (self.hot.as_slice(), self.fresh);
+        let mut draw = SplitMix64::new(tape.header().seed ^ fresh);
+        let mut get = || row(Op::Get, hot[draw.below(hot.len() as u64) as usize]);
+        let rows: Vec<Row> = match phase.kind {
+            Kind::Load => load.to_vec(),
+            Kind::Fills => (0..phase.seconds * FILLS)
+                .map(|at| row(Op::Fill, fresh + at))
+                .collect(),
+            Kind::Hits => (0..phase.seconds * GETS).map(|_| get()).collect(),
+            Kind::Mixed => (0..phase.seconds * GETS)
+                .map(|at| match at % 20 {
+                    0 => row(Op::Fill, fresh + at / 20),
+                    _ => get(),
+                })
+                .collect(),
+        };
+        let storage = tenure.volume().storage();
+        let bounds = Bounds {
+            concurrency: self.slots,
+            cut_us: plan.limit_us,
+            cut: "limit",
+            phase: phase.name,
+            filling: false,
+            ends: Ends::AtPoll,
+        };
+        let Some(local) = Local::new(rig, &mut tenure, tape.header().seed, classes) else {
+            return Err(halt(rig, tenure, Cut::new("reader")));
+        };
+        let clock = RefCell::new(&mut self.clock);
+        let mut turn_clock = || (*clock.borrow_mut())();
+        let mut call_clock = || (*clock.borrow_mut())();
+        let ended = Ended::default();
+        let of = (storage, classes, bounds.cut_us);
+        let Some(mut ops) = Counted::over(local, of, &mut call_clock, &ended, true) else {
+            return Err(halt(rig, tenure, Cut::new("reader")));
+        };
+        eprintln!("BEGIN phase={} {}", phase.name, domain_line(storage));
+        let ahead = volume_read(&mut ops);
+        let began = reading(&mut turn_clock, plan.limit_us)
+            .and_then(|begin_us| Ok((begin_us, after(begin_us, phase.seconds)?)));
+        let ran = began.and_then(|(begin_us, until_us)| {
+            let mode = match phase.kind {
+                Kind::Load => Mode::Closed,
+                _ => Mode::Cycle { until_us },
+            };
+            let mut seconds = Seconds::new(phase.name, storage, begin_us, ahead, &mut self.newest);
+            let mut take = |sample: Sample| {
+                ended.borrow_mut().pop();
+                seconds.take(&sample)
+            };
+            let bounds = match phase.kind {
+                Kind::Load => bounds,
+                _ => Bounds {
+                    cut_us: bounds.cut_us.min(after(until_us, GRACE_S)?),
+                    cut: "a phase's fills did not end",
+                    ..bounds
+                },
+            };
+            let from = processor();
+            let of = (rows.as_slice(), classes);
+            let ran = counted(&mut ops, &mut turn_clock, of, mode, bounds, &mut take);
+            let [cpu_ns, owner_cpu_ns] = spent(from, processor());
+            self.fresh = self.fresh.max(seconds.fresh);
+            let end_us = ran.as_ref().map_or(until_us, |(end_us, _)| *end_us);
+            eprintln!("{}", seconds.ended(end_us));
+            eprintln!(
+                "OWNER phase={} cpu_ns={} owner_cpu_ns={} maintain_most_us={} {:?}",
+                phase.name,
+                cpu_ns.unwrap_or(0),
+                owner_cpu_ns.unwrap_or(0),
+                ops.longest_us,
+                ran.as_ref().ok().map(|(_, turns)| *turns),
+            );
+            ran.map(drop)
+        });
+        let behind = match ran.is_ok() {
+            true => volume_read(&mut ops),
+            false => None,
+        };
+        let written = ops.ops.written();
+        eprintln!(
+            "VOLUME phase={} commands={} members={} {}",
+            phase.name,
+            written.commands,
+            written.members,
+            volume_line(ahead.as_ref(), behind.as_ref())
+        );
+        eprintln!("TALLY phase={} {:?}", phase.name, ops.tally);
+        drop(ops);
+        live(rig, tenure, ran).map(|(tenure, ())| tenure)
+    }
+
+    /// The stretches of phases that `O9F_PHASES` asks for: a cold open ahead of the first, a clean stop and a warm open ahead of each other one.
+    fn full<'a, R: CellRig<'a> + Opening>(
+        &mut self,
+        rig: &mut R,
+        stretches: &[Vec<Phase>],
+    ) -> Result<(), Cut> {
+        let last = stretches.len().saturating_sub(1);
+        for (at, phases) in stretches.iter().enumerate() {
+            let from = self.now()?;
+            let storages = Storages::default();
+            let warm_s = (at > 0).then_some(self.plan.restart_span_s);
+            let (tenure, _) = self.open(rig, &storages, None, warm_s)?;
+            let opened = self.now();
+            let (mut tenure, opened) = live(rig, tenure, opened)?;
+            let word = self.opens.last().map_or("none", |open| open.open.word());
+            eprintln!("OPENED at={at} open={word} us={}", opened - from);
+            if at > 0 {
+                // A warm open requires the suffix log, which this measure never opens, so each fill behind it would end refused with `History`. A new log puts the tenure where the cold one stood: its fills and evictions are recorded nowhere.
+                let storage = tenure.volume().storage();
+                let renewed =
+                    (0..1000).any(|_| storage.with_suffix(|log| *log = Default::default()).is_ok());
+                eprintln!("SUFFIX at={at} renewed={renewed}");
+            }
+            for &phase in phases {
+                tenure = self.phase(rig, tenure, phase)?;
+            }
+            let from = self.now();
+            let (tenure, from) = live(rig, tenure, from)?;
+            match at == last {
+                true => stop(rig, tenure)?,
+                false => {
+                    let mut admit = admitting(&mut self.clock, self.plan.limit_us);
+                    clean_stop(rig, tenure, &mut admit).map(drop)?;
+                }
+            }
+            eprintln!("STOPPED at={at} us={}", self.now()? - from);
+        }
+        Ok(())
+    }
+
     fn fitted(&mut self) -> Result<(), Cut> {
         let (plan, tape) = (self.plan, self.tape);
         let slots = self.slots.get();
@@ -505,6 +675,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     }
 
     fn served<'a, R: CellRig<'a> + Opening>(&mut self, rig: &mut R) -> Result<(), Cut> {
+        if wanted() {
+            return self.full(rig, &asked()?);
+        }
         let (tape, plan) = (self.tape, self.plan);
         let steady = (plan.rate * plan.steady_s) as usize;
         let whole = Span {
@@ -608,6 +781,10 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
     bench.over(run, Stretch::Serve)?;
+    if wanted() {
+        eprintln!("FULL ENDED");
+        return Ok(());
+    }
     bench.over(run, Stretch::Zero)?;
     bench.draw(REFILL_OPENS)?;
     bench.over(run, Stretch::Refill)
@@ -637,6 +814,9 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         drained: Vec::new(),
         written: Vec::new(),
         busy: Vec::new(),
+        newest: Vec::new(),
+        hot: Vec::new(),
+        fresh: plan.population,
     };
     let cut = match slots {
         None => Some(Cut::new("concurrency")),
