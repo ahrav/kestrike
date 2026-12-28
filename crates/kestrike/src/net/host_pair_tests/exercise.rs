@@ -616,7 +616,7 @@ fn fill_the_keys<'e>(dataplane: Dataplane<'_, 'e, TestPlatform>, load: &Load) ->
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS, its open file named by KESTRIKE_OPEN_LINE and the KESTRIKE_EXERCISE_* values of the module's text"]
 fn check() {
     let started = Instant::now();
-    let load = read_load();
+    let load = read_load(&word).unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let (mappings, lock) = mappings();
     eprintln!("check: {load:?}");
     let owner = [(peer(), OWNER_PORT)];
@@ -625,12 +625,15 @@ fn check() {
     });
 }
 
-/// The load `check` reads: the keys from 0 at the stated generation. The two words that only `fill`
-/// takes are not read.
-fn read_load() -> Load {
+/// The load `check` reads, from the words `word` gives: the keys from 0 at the stated generation, in one
+/// pass. The two words that only `fill` takes are not read, whatever they hold.
+///
+/// # Errors
+///
+/// As [`Load::of`], for the words `check` reads.
+fn read_load(word: &dyn Fn(&str) -> Option<String>) -> Result<Load, String> {
     let fills = ["KESTRIKE_EXERCISE_FIRST_KEY", "KESTRIKE_EXERCISE_PASSES"];
-    let word = |name: &str| word(name).filter(|_| !fills.contains(&name));
-    Load::of(&word).unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
+    Load::of(&|name| word(name).filter(|_| !fills.contains(&name)))
 }
 
 /// The body of `check` over the bound port. Its clock counts from `started`, the case's start, so the
@@ -940,7 +943,10 @@ fn a_load_ends_at_its_first_put_that_is_not_published_with_that_put_on_one_line(
 }
 
 /// The words of a load: the defaults of the two words that only `fill` takes, each word's range, and the
-/// one bound of a key's number, which a first key and a count of keys pass together.
+/// one bound of a key's number, which a first key and a count of keys pass together. `check` reads
+/// neither of the two words of `fill`: given both, with values that move a fill's load, its load is the
+/// keys from 0 in one pass, where a check that honoured the first key would read the keys a load beside
+/// it is writing.
 #[test]
 fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number() {
     let of = |words: &[(&str, &str)]| {
@@ -984,6 +990,24 @@ fn the_words_of_a_load_are_held_to_their_ranges_and_to_the_greatest_key_number()
         ..load
     };
     assert_eq!(with(passes, "4294967295"), Ok(most));
+    let moved = [
+        (keys, "3"),
+        (bytes, "100"),
+        (generation, "18446744073709551615"),
+        (first, "7"),
+        (passes, "3"),
+    ];
+    let filling = Load {
+        first: 7,
+        passes: 3,
+        ..load
+    };
+    assert_eq!(of(&moved), Ok(filling));
+    let given = |name: &str| {
+        let word = moved.iter().find(|(word, _)| *word == name);
+        word.map(|(_, value)| (*value).to_owned())
+    };
+    assert_eq!(read_load(&given), Ok(load));
     let refused: [(&str, &str, &str); 9] = [
         (
             first,
