@@ -1614,6 +1614,16 @@ impl<'a, D: Disk> CommandTable<'a, D> {
     /// One call makes at most one bounded pick and one driver quiesce before the device stops, and no driver call after.
     /// Only `Quiesced` ends the table's obligations. `Draining` and `Unproven` deliver nothing from the table's records, though the call's pick may deliver finished commands; every outstanding buffer stays owned.
     pub fn quiesce(&mut self, out: &mut Vec<Terminal<'a>>) -> QuiesceProgress {
+        self.quiesce_behind(out, false)
+    }
+
+    /// [`quiesce`](Self::quiesce) for a caller that `waits` for the terminals of its open commands: where the call's pick leaves a command outstanding on a device that shows no loss, the call returns `Draining` and asks no stop of the driver, which keeps running and ends its commands.
+    /// A call that does not wait, one whose pick leaves no command and one on a lost device act as `quiesce` does.
+    pub(crate) fn quiesce_behind(
+        &mut self,
+        out: &mut Vec<Terminal<'a>>,
+        waits: bool,
+    ) -> QuiesceProgress {
         self.close();
         if custody::reaches_driver(self.admission) {
             self.poll(out);
@@ -1622,6 +1632,11 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             }
             if !self.recorded_loss() {
                 self.gone = self.reported_loss();
+            }
+            if waits && !self.gone && !self.recorded_loss() {
+                return QuiesceProgress::Draining {
+                    outstanding: self.pending() + self.abandoned,
+                };
             }
             match self.disk.quiesce() {
                 QuiesceStatus::Pending => {

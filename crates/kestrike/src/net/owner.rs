@@ -2472,7 +2472,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.put.flush_acks(&mut self.requests, &mut self.serve);
         if self.admission == Admission::Closed {
             if !self.quiesced() {
-                self.quiesce = Some(self.volume.close());
+                self.quiesce = Some(self.volume.close_at(now_us));
             }
         } else {
             self.send_batch(now_us);
@@ -5856,7 +5856,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         // Retiring every peer ended every request, so this cancels every running read.
         self.cancel_ended();
-        let progress = self.volume.close();
+        let progress = self.volume.close_at(now_us);
         self.quiesce = Some(progress);
         progress
     }

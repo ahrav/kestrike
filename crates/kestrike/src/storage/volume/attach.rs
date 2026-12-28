@@ -411,6 +411,12 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) armed: Cell<bool>,
     /// Set once the table proved a stop and delivered every record, or `close` reported `Quiesced`: no command can touch host memory again.
     pub(super) quiesced: bool,
+    /// The microseconds a [`close_at`](Self::close_at) leaves the driver running for the terminals of its open commands (CLOSE-TAKES-TERMINALS), zero on a volume no caller armed.
+    pub(super) close_wait_us: u64,
+    /// The caller's clock reading, in microseconds, at the first [`close_at`](Self::close_at) that waited for the terminals of its open commands.
+    pub(super) closing_us: Option<u64>,
+    /// Set by a close that goes on to the table's quiesce; every later close goes on to it as well.
+    pub(super) stop_asked: bool,
     /// Write submits whose driver call unwound, each still counted in its set's `outstanding` until the first tick after the proven stop with every taken terminal applied, or `release`.
     pub(super) unwound_writes: u32,
     /// Payload commands the owner's turn may still submit, set by `begin_write_turn`; a flush submits a run only while one is left. `None` on a volume that no owner turn drives, whose flushes submit every run.
@@ -720,6 +726,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             lost: false,
             armed: Cell::new(false),
             quiesced: false,
+            close_wait_us: 0,
+            closing_us: None,
+            stop_asked: false,
             unwound_writes: 0,
             turn_writes: None,
             opening_claim: None,
@@ -1874,6 +1883,35 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// A driver call of the quiesce that unwinds loses the volume, as one in a tick does.
     /// When only following reads remain outstanding, `close` returns `Draining` during the FOLLOW-CLOSE wait. When the wait ends, `close` quiesces the table.
     pub fn close(&mut self) -> QuiesceProgress {
+        self.close_behind(None)
+    }
+
+    /// Arms CLOSE-TAKES-TERMINALS: each [`close_at`](Self::close_at) of this volume leaves the driver running for the terminals of its open commands, for `wait_us` microseconds from the first such close. A volume no caller armed asks the driver's stop at its first close, as [`close`](Self::close) does.
+    pub fn take_terminals_at_close(&mut self, wait_us: u64) {
+        self.close_wait_us = wait_us;
+    }
+
+    /// [`close`](Self::close) for a caller that states `now_us`, its clock's reading in microseconds, which reads no lower at a later call (CLOSE-TAKES-TERMINALS).
+    ///
+    /// On a volume armed by [`take_terminals_at_close`](Self::take_terminals_at_close) the close shuts the table's admission, takes the terminals the driver holds and returns `Draining`, with no stop asked of the driver, while four conditions hold: the table still holds a pending or an abandoned command behind that pick, the volume is live and its device shows no loss, no earlier close asked the driver's stop, and `now_us` reads less than the armed bound past the reading of the first `close_at`. The bound is counted once, from that first call, whoever calls again. The controller keeps running through the wait and ends its open commands, the journal's and a checkpoint's among them.
+    /// A close whose pick leaves the table empty answers `AllReturned` with no call of the driver, so the caller's own stop of the driver disables a controller that holds no command. A close past the bound asks the driver's stop with its commands open, as `close` does at its first call. A lost volume, whose device ends no command, asks it at once.
+    ///
+    /// The first call closes the volume as `close` does, ahead of the wait: the volume admits no operation, its metadata is halted and its open runs have failed. A terminal taken in the wait applies at a later [`poll_storage`](Self::poll_storage) as every other terminal does: it ends its operation, and a write that succeeded there starts no metadata command, so nothing is published behind it.
+    pub fn close_at(&mut self, now_us: u64) -> QuiesceProgress {
+        self.close_behind(Some(now_us))
+    }
+
+    /// Whether a close at the caller's reading `now_us` waits under CLOSE-TAKES-TERMINALS: the volume is armed and live, no earlier close asked the driver's stop, and the reading stands inside the bound, which is counted from the first reading a close stated.
+    fn waits_for_terminals(&mut self, now_us: u64) -> bool {
+        if self.close_wait_us == 0 || self.stop_asked || self.lost {
+            return false;
+        }
+        let since = *self.closing_us.get_or_insert(now_us);
+        now_us.saturating_sub(since) < self.close_wait_us
+    }
+
+    /// The body of [`close`](Self::close), and of [`close_at`](Self::close_at) with the caller's reading.
+    fn close_behind(&mut self, now_us: Option<u64>) -> QuiesceProgress {
         self.lost =
             self.lost || self.armed.get() || Self::with_arm(&*self, |volume| volume.table.lost());
         let _ = self
@@ -1900,8 +1938,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         self.close_reaches_quiesce();
+        // The table's one pick takes the terminals that came; where a command is still out and this close waits,
+        // the table returns `Draining` with no stop asked of the driver.
+        let waits = now_us.is_some_and(|now_us| self.waits_for_terminals(now_us));
+        self.stop_asked |= !waits;
         let progress = Self::with_arm(&mut *self, |volume| {
-            volume.table.quiesce(&mut volume.scratch)
+            volume.table.quiesce_behind(&mut volume.scratch, waits)
         });
         self.observe_recorded_loss();
         self.quiesced |= matches!(progress, QuiesceProgress::Quiesced(_));

@@ -1746,3 +1746,140 @@ fn a_following_read_the_device_refuses_is_dropped_and_a_gone_device_loses_the_vo
         assert_eq!(scene.sent(), 1, "the next lone short read is followed");
     }
 }
+
+/// A scene over an `ebs` volume, which sends no following read, with `writes` write commands of one set at the
+/// device, and the set's reservation. The volume is armed to take its terminals at its close for 500 ms.
+fn writes_out<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    writes: u32,
+) -> (Scene<'s, 'a>, impl Sized + use<'s, 'a>) {
+    let mut scene = Scene::new(storage, arena, Row::Ebs, FLAT, FOLLOWING);
+    scene.volume.take_terminals_at_close(500_000);
+    let (reservation, set) = write_set(storage, &mut scene.volume, writes);
+    for index in 0..writes {
+        let buffer = arena
+            .acquire(PoolKind::ReceiveWrite)
+            .expect("a free buffer");
+        let written = scene.volume.write_at(set, buffer, index);
+        assert_eq!(written.map_err(|(_, refusal)| refusal), Ok(()));
+    }
+    assert_eq!(
+        scene.control.outstanding(),
+        writes as usize,
+        "premise: the writes are the commands outstanding"
+    );
+    (scene, reservation)
+}
+
+/// CLOSE-TAKES-TERMINALS: a close that states its clock's reading leaves the driver running for the terminal of
+/// a write the device still holds. The device ends the write behind the first close; the second close takes its
+/// terminal, finds the table empty and answers `AllReturned`, and the driver was asked no stop. A close that
+/// asked the driver's stop at once would stop the device with the write open and answer `DeviceStopped`.
+#[test]
+fn a_close_at_a_reading_takes_the_terminal_of_an_open_write_and_asks_no_driver_stop() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, reservation) = writes_out(&storage, &arena, 1);
+    scene.control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(
+        scene.volume.close_at(1_000),
+        QuiesceProgress::Draining { outstanding: 1 }
+    );
+    assert!(!scene.control.stopped(), "the first close asks no stop");
+    scene.control.tick(64);
+    assert_eq!(
+        scene.volume.close_at(2_000),
+        QuiesceProgress::Quiesced(Quiesced::AllReturned),
+        "the write's terminal is taken 1 ms behind the first close"
+    );
+    assert!(
+        !scene.control.stopped(),
+        "the table emptied with no stop asked"
+    );
+    scene.volume.poll_storage(2_000, &mut scene.events);
+    assert_eq!(scene.volume.release().ok(), Some(Quiesced::AllReturned));
+    drop(reservation);
+}
+
+/// The wait of CLOSE-TAKES-TERMINALS is counted once, from the first close, whoever asks again. Of two writes
+/// one ends 200 ms behind the first close and one never ends. Each close up to 499,999 microseconds behind the
+/// first waits, the one at 200 ms taking the first write's terminal, and the close at 500,000 asks the
+/// driver's stop with the second write open. A wait counted anew from the terminal taken at 200 ms would still
+/// wait there.
+#[test]
+fn a_write_that_never_ends_meets_the_driver_s_stop_500_ms_behind_the_first_close_at() {
+    const FIRST: u64 = 9_000_000;
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, reservation) = writes_out(&storage, &arena, 2);
+    let held = scene.control.held();
+    scene.control.hold(held[1].token);
+    scene.control.set_quiesce(QuiesceMode::Reset);
+    for (behind, outstanding) in [(0, 2), (100_000, 2), (200_000, 1), (499_999, 1)] {
+        if behind == 200_000 {
+            scene.control.tick(64);
+        }
+        assert_eq!(
+            scene.volume.close_at(FIRST + behind),
+            QuiesceProgress::Draining { outstanding },
+            "{behind} microseconds behind the first close"
+        );
+        assert!(!scene.control.stopped(), "{behind}");
+        scene.volume.poll_storage(FIRST + behind, &mut scene.events);
+    }
+    assert_eq!(
+        scene.volume.close_at(FIRST + 500_000),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+        "500,000 microseconds behind the first close"
+    );
+    assert!(scene.control.stopped());
+    scene
+        .volume
+        .poll_storage(FIRST + 500_000, &mut scene.events);
+    assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
+    drop(reservation);
+}
+
+/// A lost volume skips the wait of CLOSE-TAKES-TERMINALS: its device ends no command, so the first close asks
+/// the driver's stop at once.
+#[test]
+fn a_close_at_a_reading_of_a_lost_volume_asks_the_driver_s_stop_at_once() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, reservation) = writes_out(&storage, &arena, 1);
+    let held = scene.control.held();
+    scene.control.hold(held[0].token);
+    scene.control.set_gone();
+    scene.now = 100;
+    scene.poll();
+    assert!(scene.volume.is_lost(), "premise: the volume read its loss");
+    assert_eq!(scene.control.outstanding(), 1, "premise: the write is out");
+    scene.control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(
+        scene.volume.close_at(1_000),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+    );
+    scene.volume.poll_storage(1_000, &mut scene.events);
+    assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
+    drop(reservation);
+}
+
+/// A volume that no caller armed asks the driver's stop at its first close, with a reading as with none: the
+/// stop of a harness's own driver keeps its act.
+#[test]
+fn a_close_at_a_reading_of_a_volume_no_caller_armed_asks_the_driver_s_stop_at_once() {
+    let storage = storage(4, 4);
+    let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+    let (mut scene, reservation) = writes_out(&storage, &arena, 1);
+    scene.volume.take_terminals_at_close(0);
+    scene.control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(
+        scene.volume.close_at(1_000),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+    );
+    assert!(scene.control.stopped());
+    scene.volume.poll_storage(1_000, &mut scene.events);
+    assert_eq!(scene.volume.release().ok(), Some(Quiesced::DeviceStopped));
+    drop(reservation);
+}
