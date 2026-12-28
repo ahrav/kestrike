@@ -101,8 +101,8 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
     assert_eq!(
         declared,
         BTreeSet::from([
-            "answer", "apply", "cleared", "command", "digest", "outputs", "prefix", "register",
-            "scratch", "sums"
+            "answer", "apply", "cleared", "command", "digest", "outputs", "prefix", "reader",
+            "register", "scratch", "sums"
         ])
     );
     for module in declared {
@@ -282,7 +282,8 @@ fn answered(bin: &Path, query: &[&str]) -> (Option<i32>, String, String) {
 /// its start.
 #[test]
 fn answer_prints_the_words_of_an_answer_one_a_line_and_one_refusal_line_for_every_other() {
-    const TABLE: &str = "of the table of an answer in crates/spdk-sys/native/answer.rs)";
+    const TABLE: &str =
+        "of the table of an answer in crates/kestrike-tools/src/tools/native_install/reader.rs)";
     let case = Case::new();
     let started = case.0.join("started");
     let stand_in = format!(

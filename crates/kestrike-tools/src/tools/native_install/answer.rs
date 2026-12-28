@@ -6,19 +6,19 @@
 //! the query and the row of the form, at exit 1. A query that answers by its exit status alone
 //! prints no line at exit 0.
 //!
-//! The reader is `crates/spdk-sys/native/answer.rs`, which this module includes by its path: the
+//! The reader is the module `reader` beside this one: the
 //! list of the queries, the table of an answer's closed form, the check and the start of
-//! `pkg-config` stand in that one file. The build script of `spdk-sys` includes the same file,
-//! so `crates/spdk-sys/native/install.sh record` and `scripts/rust-lane.sh`, which start this
+//! `pkg-config` stand in that one file. The build script of `spdk-sys` includes the same file
+//! by its path,
+//! so `crates/spdk-sys/native/install.sh record`, `crates/spdk-sys/regenerate.sh` and
+//! `scripts/rust-lane.sh`, which start this
 //! word, take an answer's words by the rule the build takes them by, and a script splits no
 //! answer itself: a word holds no white space, so each line of the word's output is one word.
 
 use std::ffi::{OsStr, OsString};
 
+use super::reader;
 use crate::tools::json_field::document::Stop;
-
-#[path = "../../../../spdk-sys/native/answer.rs"]
-mod reader;
 
 /// `words` returns the lines of the word: each word of the answer that `pkg-config` gives the
 /// query `query` over `metadata`, ended by a line feed.
@@ -33,3 +33,7 @@ pub fn words(metadata: &OsStr, query: &[OsString]) -> Result<String, Stop> {
     let words = answer.map_err(Stop::refused)?;
     Ok(words.iter().map(|word| format!("{word}\n")).collect())
 }
+
+#[cfg(test)]
+#[path = "answer_tests.rs"]
+mod tests;

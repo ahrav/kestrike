@@ -95,7 +95,8 @@
 //! flags do not open with its include root, and with that flag forced in,
 //! the C library's headers under the root would enter the digest, which no
 //! record holds. The other is a prefix outside the closed form in which the
-//! build reads `pkg-config`'s answers, which `native/answer.rs` states as a
+//! build reads `pkg-config`'s answers, which the reader, the tools crate's
+//! `src/tools/native_install/reader.rs`, states as a
 //! table: an answer is at most 65,536 bytes, words of the bytes 0x21 to 0x7E
 //! without the backslash, parted by spaces and ended by its one line feed,
 //! a variable's answer is one word, and the answer of a directory variable,
@@ -418,7 +419,7 @@ mod doorbell_tests;
 mod kept_tests;
 
 #[cfg(test)]
-#[path = "../native/answer.rs"]
+#[path = "../../kestrike-tools/src/tools/native_install/reader.rs"]
 mod answer;
 
 #[cfg(test)]

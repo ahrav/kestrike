@@ -31,7 +31,7 @@ pub const SPDK_VERSION: [&str; 3] = ["25", "5", "1"];
 pub const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
 
 /// What the build uses of the answers to the eight queries of `answer::BUILD`, each as the words
-/// the reader of `native/answer.rs` gave: a word holds the bytes 0x21 to 0x7E without the
+/// the reader of `pkg-config`'s answers gave: a word holds the bytes 0x21 to 0x7E without the
 /// backslash, so no field holds white space, an escape or a byte above ASCII.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Answers {

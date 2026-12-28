@@ -73,7 +73,7 @@ fn pin_discovery_failure_writes_evidence() {
         };
         let reason = format!(
             "{reason}: native-install: pkg-config --print-errors --exists libdpdk ended with \
-             status 1 (row A1 of the table of an answer in crates/spdk-sys/native/answer.rs){said}"
+             status 1 (row A1 of the table of an answer in crates/kestrike-tools/src/tools/native_install/reader.rs){said}"
         );
         assert_eq!(failure, format!("{reason}\n"));
         let summary = lane.read("summary.md");

@@ -1,8 +1,10 @@
 //! The one reader of `pkg-config`'s answers: the list of the queries, the closed form of an answer as a
-//! table, the one check that refuses every answer outside that form, and the start of a query. The build
-//! script, the library's cases and the word `answer` of the tool `native-install` include this file, so
-//! the build, the selector, the link plan, `native/install.sh record` and the lane script take an answer's
-//! words from one rule and split no answer themselves.
+//! table, the one check that refuses every answer outside that form, and the start of a query. The word
+//! `answer` of the tool `native-install` reads through this module, and the build script and the
+//! library's cases of `spdk-sys` include this file by its path, so
+//! the build, the selector, the link plan, `native/install.sh record`, `regenerate.sh` and the lane script
+//! take an answer's words from one rule and split no answer themselves. The file stands among the
+//! tools crate's sources, so each list of that crate's build inputs holds it.
 //!
 //! `pkg-config` writes an answer from an install's metadata files, which this crate does not write. The
 //! reader therefore states one closed form and refuses every answer outside it by the query's name, ahead
@@ -129,7 +131,7 @@ fn refusal<S: AsRef<OsStr>>(words: &[S], row: &str, what: &str) -> String {
     let words: Vec<String> = words.iter().map(shown).collect();
     std::format!(
         "pkg-config {} {what} (row {row} of the table of an answer in \
-         crates/spdk-sys/native/answer.rs)",
+         crates/kestrike-tools/src/tools/native_install/reader.rs)",
         words.join(" ")
     )
 }

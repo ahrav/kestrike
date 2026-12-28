@@ -48,7 +48,7 @@
 # the pinned SPDK's python/Makefile runs `$(setup_cmd)`. The install's
 # metadata names the tree it was built in, a directory `mktemp -d` makes
 # under TMPDIR, among SPDK's libraries, and the crate's build reads that
-# answer in the form of native/answer.rs: build under a TMPDIR of plain ASCII
+# answer in the reader's form (crates/kestrike-tools/src/tools/native_install/reader.rs): build under a TMPDIR of plain ASCII
 # that holds no space and none of the characters crates/spdk-sys/src/lib.rs
 # lists for a prefix. `build` itself ends ahead of its clone where that
 # directory's path, as spelled or as resolved, holds a byte outside LISTED,
@@ -98,7 +98,7 @@
 # measurement must equal the one build.txt holds. `record` asks `pkg-config`
 # nothing itself: the word `answer` of the tool `native-install` starts each
 # query over the install's metadata and prints the words of its answer one a
-# line, as the crate's build takes them (native/answer.rs), and `record`
+# line, as the crate's build takes them (the reader of that word), and `record`
 # stops with the word's exit code at a query that failed and at an answer
 # outside that file's table. The install's prefix is the `prefix` variable
 # of its libdpdk metadata, and the record's is its include root without the

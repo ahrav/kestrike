@@ -2379,7 +2379,8 @@ Prepare the host once, as root unless a step says otherwise:
    another prefix therefore has the record's digest and passes that
    check. An install stands under a path of plain ASCII that holds no
    space: the build reads each answer of `pkg-config` in the one closed
-   form that `crates/spdk-sys/native/answer.rs` states as a table, words
+   form that `crates/kestrike-tools/src/tools/native_install/reader.rs`
+   states as a table, words
    of the bytes `0x21` to `0x7E` without the backslash, and refuses an
    install whose metadata prints another byte by a line that names the
    query and the row. SPDK's libraries name the tree the install was

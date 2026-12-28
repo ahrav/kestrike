@@ -740,7 +740,7 @@ commit_check() {
 
 # The words of pkg-config's answer to a query over the selected install's metadata alone, one a line. The word
 # `answer` of the tool `native-install` starts pkg-config and holds the answer to the table of
-# crates/spdk-sys/native/answer.rs, by which the crate's build takes the same words; it prints one line that
+# crates/kestrike-tools/src/tools/native_install/reader.rs, by which the crate's build takes the same words; it prints one line that
 # names the query and exits 1 for a query outside that file's lists, for one that fails and for an answer
 # outside the table.
 native_pc() {

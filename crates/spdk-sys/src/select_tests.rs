@@ -9507,10 +9507,12 @@ fn answering(tree: &Tree, query: &str, body: &str) -> PathBuf {
     stub
 }
 
-/// The row of the table of an answer, in `native/answer.rs`, that a refusal names behind its
+/// The row of the table of an answer, in the reader, that a refusal names behind its
 /// query and what the answer held.
 fn row(name: &str) -> String {
-    std::format!("(row {name} of the table of an answer in crates/spdk-sys/native/answer.rs)")
+    std::format!(
+        "(row {name} of the table of an answer in crates/kestrike-tools/src/tools/native_install/reader.rs)"
+    )
 }
 
 /// libdpdk's libraries that join `-lasan` to the word ahead of it by a no-break space are one

@@ -1,4 +1,5 @@
-//! Cases of the reader of `pkg-config`'s answers, `native/answer.rs`: each row of the table of an
+//! Cases of the reader of `pkg-config`'s answers, the tools crate's
+//! `src/tools/native_install/reader.rs`: each row of the table of an
 //! answer over written answers, the list of the queries, and the start of the queries over the
 //! install the crate was built against and over an empty metadata directory.
 //!
@@ -17,7 +18,7 @@ use crate::answer::{ANSWER_BYTES_MAX, BUILD, Holds, LANE, Query, asked, checked,
 fn refusal(query: &Query, what: &str, row: &str) -> String {
     std::format!(
         "pkg-config {} {what} (row {row} of the table of an answer in \
-         crates/spdk-sys/native/answer.rs)",
+         crates/kestrike-tools/src/tools/native_install/reader.rs)",
         query.words.join(" ")
     )
 }
@@ -74,7 +75,7 @@ fn the_reader_lists_the_build_s_eight_queries_and_the_lane_s_two() {
     ] {
         let unlisted = std::format!(
             "pkg-config {} is no query of the reader (row A1 of the table of an answer in \
-             crates/spdk-sys/native/answer.rs)",
+             crates/kestrike-tools/src/tools/native_install/reader.rs)",
             other.join(" ")
         );
         assert_eq!(listed(other), Err(unlisted));

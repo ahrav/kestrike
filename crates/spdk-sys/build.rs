@@ -9,7 +9,9 @@
 //!
 //! Discovery reads only the install's static pkg-config metadata, from
 //! `SPDK_PKG_CONFIG_PATH` (default `/usr/local/lib/pkgconfig`), through the
-//! reader of `native/answer.rs`: it starts each query, holds the answer to
+//! reader of `pkg-config`'s answers, the tools crate's
+//! `src/tools/native_install/reader.rs`, which this script includes by its path:
+//! it starts each query, holds the answer to
 //! the closed form that file states as a table, and fails the build by the
 //! query's name for every other answer, so each step below takes an answer's
 //! words and splits none. The variable is unset only where it is absent: a
@@ -149,7 +151,7 @@ use std::process::{Child, Command, Stdio};
 // bytes. `LANE` and `listed` are dead code here: they serve the word `answer` of the tool
 // `native-install`, which looks up the query a script asks.
 #[expect(dead_code)]
-#[path = "native/answer.rs"]
+#[path = "../kestrike-tools/src/tools/native_install/reader.rs"]
 mod answer;
 #[path = "native/metadata.rs"]
 mod metadata;
@@ -226,7 +228,7 @@ fn main() {
         println!("cargo::rerun-if-changed={}", directory.display());
     }
 
-    // `native/answer.rs` starts the queries and holds each answer to its closed form, and
+    // The reader starts the queries and holds each answer to its closed form, and
     // `metadata::answers` names the words the build keeps of each.
     let asked = answer::asked(OsStr::new(&pc_path), &answer::BUILD);
     let metadata::Answers {

@@ -21,7 +21,8 @@
 //! build, patch and record cases
 //! [`stand_in_pkg_config`] panics unless the install path is a shell word of ASCII letters, ASCII
 //! digits and `_@%+=:,./-`, because the stand-in `pkg-config` prints that path bare, and the reader
-//! of `crates/spdk-sys/native/answer.rs`, through which both scripts ask, ends a word at a space
+//! of `crates/kestrike-tools/src/tools/native_install/reader.rs`, through which both
+//! scripts ask, ends a word at a space
 //! and refuses any other white space. A start of the digest script takes the lane's
 //! environment as well. The cases over relocatable installs hold each install's path to the same
 //! rule in [`shown`], and their flags name the core `-march=native`, which the digest script
@@ -4618,7 +4619,7 @@ fn a_record_root_that_ends_in_another_case_of_include_gives_no_prefix_under_noca
 }
 
 /// `install.sh record` takes the install's flags as the words the tool's word `answer` prints,
-/// and the word holds an answer to the table of `crates/spdk-sys/native/answer.rs`, as the
+/// and the word holds an answer to the table of its reader, as the
 /// build does. The stand-in `pkg-config` prints, behind the pair's flags, a define whose value
 /// holds a no-break space, or a further define on a second line. `record` stops at the word's
 /// line for each: it names the flags query and the byte outside a word, the first of the
