@@ -1196,6 +1196,76 @@ fn a_refused_rebuild_closes_the_gate_and_a_logged_row_needs_its_admission_report
 }
 
 #[test]
+fn a_rebuild_refuses_a_logged_row_and_a_record_s_row_whose_baseline_no_accepted_report_gives() {
+    use crate::failover::report::tests::writer_for;
+    use crate::failover::report::{Reader, ReportKey};
+    const KEY: [u8; 32] = [0xA5; 32];
+    let mut world = solo();
+    let mut first = gate();
+    let admitted = tick(&mut first, &mut world, vec![start(A, release(1, NEW))]);
+    let action = admitted.admitted[0];
+    let own = action.seen.expect("the admission read its host's report");
+    let mut least = [0; 16];
+    least[15] = 1;
+    let period = core::num::NonZeroU64::new(1_000).unwrap();
+    let state = world.report(action.host).host;
+    let sealed = writer_for(action.host, &KEY, least, period)
+        .seal(&state, &[], world.now_us, 0)
+        .expect("the writer seals its first report");
+    let key = |_| Some(ReportKey::derive(&KEY));
+    let read = Reader::default()
+        .accept(&sealed, key)
+        .expect("an accepted report");
+    let least = (read.writer.boot, read.sequence);
+    assert_eq!(least, ([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], 1));
+    let rows = [
+        ("a zero boot", ([0; 16], own.1), false),
+        ("sequence 0", (own.0, 0), false),
+        ("a zero boot and sequence 0", ([0; 16], 0), false),
+        ("the smallest accepted pair", least, true),
+    ];
+    let mut failed = Vec::new();
+    for (name, seen, accepted) in rows {
+        let row = Action {
+            seen: Some(seen),
+            ..action
+        };
+        let expected = match accepted {
+            true => Ok(()),
+            false => Err(RebuildError::Malformed(action.id)),
+        };
+        let mut restarted = Gate::new(bounds());
+        let logged = restarted.rebuild([row], [], None, world.now_us);
+        if (logged, restarted.rebuilt()) != (expected, accepted) {
+            failed.push(format!("the logged row, {name}: {logged:?}"));
+        }
+        // A fixture report's boot repeats one byte, so the record takes the smallest pair from a logged row.
+        let mut earlier = Gate::new(bounds());
+        if accepted {
+            earlier.rebuild([row], [], None, world.now_us).unwrap();
+        } else {
+            earlier.rebuild([], [], None, 0).unwrap();
+            let mut reporting = world.clone();
+            let hosted = reporting.hosts.get_mut(&action.host).unwrap();
+            (hosted.boot, hosted.sequence) = (seen.0[0], seen.1);
+            let held = tick(
+                &mut earlier,
+                &mut reporting,
+                vec![start(A, release(1, NEW))],
+            );
+            assert_eq!(held.admitted, [row], "premise: {name}");
+        }
+        let mut heir = Gate::new(bounds());
+        let handed = heir.rebuild([], [], earlier.handover(), world.now_us);
+        if (handed, heir.rebuilt()) != (expected, accepted) {
+            failed.push(format!("the record's row, {name}: {handed:?}"));
+        }
+    }
+    let (rows, lines) = (failed.len(), failed.join("\n"));
+    assert!(failed.is_empty(), "{rows} rows failed:\n{lines}");
+}
+
+#[test]
 fn a_retry_waits_while_the_record_moved_off_the_action_s_tenure() {
     let mut world = solo();
     let mut gate = gate();

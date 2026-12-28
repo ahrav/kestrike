@@ -2511,7 +2511,9 @@ fn resealed_pinned(
     )
 }
 
-fn acquired_once_free(held: &Path) -> std::io::Result<OwnerLock> {
+pub(in crate::storage::device::spdk::hardware_tests) fn acquired_once_free(
+    held: &Path,
+) -> std::io::Result<OwnerLock> {
     acquired_attempting(held, || ())
 }
 
@@ -2556,7 +2558,9 @@ fn pinned_now(admitted: &AdmittedDir) -> Option<super::measure::Outputs> {
     super::measure::Outputs::under(&lock).ok()
 }
 
-fn lifecycle_once_free(dir: &Path) -> std::io::Result<std::fs::File> {
+pub(in crate::storage::device::spdk::hardware_tests) fn lifecycle_once_free(
+    dir: &Path,
+) -> std::io::Result<std::fs::File> {
     use super::super::cell::commands::lifecycle;
     once_free(|| lifecycle(dir), would_block)
 }
