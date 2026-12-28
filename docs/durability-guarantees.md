@@ -456,17 +456,19 @@ Three notes on the grid, each from a cited place.
   `docs/storage-assumptions.md` names those open items. The suffix model, which the cells of an acknowledged
   mutation cite, states its own premises and does not establish them (`quint/README.md`:
   "The model states and does not establish END, DURABLE and NEW-EXCLUSION, as" the preservation model does).
-- The model and the code differ on a damaged suffix. `quint/README.md`: the suffix model's `Retained` loses to a
-  damaged certified block only the entries that depend on it, and the Rust warm load refuses the whole
-  "slot on any damaged suffix history". The section on losses states what the code does. A hole that the replay
+- The suffix model states more of a damaged suffix than a load installs. `quint/README.md`: the suffix model's
+  `Retained` loses to a damaged certified block only the entries that depend on it, and the Rust warm load refuses the
+  whole "slot on any damaged suffix history". In the tree that holds this sentence the model refuses such a load too,
+  and `Retained` speaks of the entries that it computes. The section on losses states what the code does. A hole that the replay
   classes as the tail is no damaged history in that sense: by itself it refuses no load, as the loss of the
   unflushed tail states.
-- The model and the code differ on a followed suffix. The suffix model's recovery replays every suffix of the
-  chain from the cut, and the code reads a suffix that a later session's suffix follows below its certified end
-  and no further (row `suffix-closed`). The two apply the same records where a tenure's blocks land in LSN order,
-  no block lands behind a recovery, the load that raised the end installed over no damage, and no block that load
-  took for a hole reads whole later. No comparison of traces links the model to the replay, and this record cites
-  no property of the model for a history outside those four conditions.
+- The suffix model reads a followed suffix as the code does. In the tree that holds this sentence its load reads a
+  suffix that a later tenure's suffix follows below its certified end and no further (row `suffix-closed`), and its
+  property `ClosedEndExact` says that each later load applies from that suffix exactly the records that the load which
+  established the end applied. At the commit that this record cites the model read every suffix whole. The property is
+  a `bounded check` over chains of up to four tenures (record `suffix-closed-end-model`), and 21 committed traces of
+  the model agree with the code through every restart of their chain, a `simulation result` (record
+  `suffix-chain-trace-correspondence`).
 - A recovered entry is served under the read's checks (`crates/kestrike/src/storage/mod.rs`, the module's index
   of invariants:
   "IDENTITY-BEFORE-BYTES: a volume read exposes payload bytes only as chunks whose crc32c matched the header's table").

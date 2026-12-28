@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-model-reads-a-followed-suffix-below-its-end",
+  "kind": "contract-change",
+  "changed": "quint/suffix.qnt: a load reads a suffix that a later one follows below its certified end alone, where it read every suffix whole. The recovery gains the steps load, raiseEnd and openSuffix, so the host can be lost ahead of each store write and one block can land behind the load; recover is the load with both writes and no stop between. A load that reports damage is refused and ends the run, where recover installed it and served on, and a valid block behind a hole counts as damage. NoResurrection and Retained read no tombstone that a closed end hides, the ghost tombAt keeps the newest open tombstone of an id, and ClosedEndExact is new. The runs removedAgain and damagedTombReused, which installed a damaged load, take other recipes, and the mutant forgets-damaged-tombstone another replacement. The invariants of three records change with it: suffix-dependency-safe-replay-model in the three properties and the three cases named here, suffix-trace-correspondence in its count of driven steps, 143 for 130, and a-replay-reads-a-followed-suffix-only-below-its-certified-end in its sentence on the model, which said that the model replays every suffix whole.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-closed-end-model",
+    "reason": "The record states what a later load reads of an earlier suffix, over chains of up to four tenures, with a stop ahead of each store write and a block that lands behind the load, and names the control that breaks each part."
+  }
+}

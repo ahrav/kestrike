@@ -1,8 +1,7 @@
 //! Replays the suffix model's committed traces against a live [`SuffixLog`] and the delta region its blocks land in.
 //!
-//! Each trace under `suffix_replay_fixtures` is one run of the suffix family, its recipe as the unchanged
-//! `quint/suffix.qnt` takes it: thirty traces of 369 steps. The replay drives each trace from its initial state up
-//! to its first step of a kind the table below leaves out, 130 steps in twenty-nine traces, and compares the log and
+//! Each trace under `suffix_replay_fixtures` is one run of the suffix family. The replay drives a trace while its steps
+//! are of the kinds in the table, and compares the log and
 //! the region with the trace's state at the initial state and after each of those steps. [`RUNS`] names, for each
 //! trace, the steps driven and the action it stops at. `handoffResumeAdmitsFill` opens with an action of the planned
 //! exit, so its initial state alone is compared.
@@ -110,9 +109,9 @@ use super::store_tests::shard;
 use crate::failover::records::{Layout, Suffix};
 
 /// One run of the model, its committed trace and how far the replay drives it.
-struct Run {
-    name: &'static str,
-    json: &'static str,
+pub(super) struct Run {
+    pub(super) name: &'static str,
+    pub(super) json: &'static str,
     /// The steps the trace records.
     steps: usize,
     /// The leading steps the replay drives.
@@ -133,7 +132,7 @@ macro_rules! runs {
     };
 }
 
-static RUNS: [Run; 30] = runs![
+static RUNS: [Run; 33] = runs![
     "tombLost": 3 of 8, "publish";
     "replaceOther": 3 of 9, "publish";
     "replaceWhole": 3 of 10, "publish";
@@ -151,15 +150,18 @@ static RUNS: [Run; 30] = runs![
     "staleUnit": 3 of 13, "publish";
     "publishAfterRecordedRemoval": 3 of 13, "startPass";
     "uncertifiedCap": 7 of 9, "certify";
-    "damagedTombReused": 2 of 20, "publish";
+    "damagedTombReused": 5 of 22, "lose";
     "splitTombFirstDamaged": 7 of 13, "certify";
     "splitTombLastDamaged": 7 of 13, "certify";
-    "removedAgain": 6 of 15, "certify";
+    "removedAgain": 5 of 14, "lose";
     "coldFallback": 6 of 11, "certify";
     "coldFallbackRemovedKey": 3 of 15, "publish";
     "coldThenWarm": 6 of 17, "certify";
     "coldAgain": 6 of 16, "certify";
     "fallBackUnnames": 6 of 10, "certify";
+    "stopBetweenWrites": 5 of 11, "lose";
+    "splitAtClosedEnd": 3 of 10, "lose";
+    "damageBelowClosedEnd": 3 of 8, "lose";
     "handoffCutExact": 5 of 15, "stopFills";
     "handoffCutDamageReported": 5 of 16, "stopFills";
     "handoffLostDuringDrain": 3 of 9, "stopFills";
@@ -167,12 +169,12 @@ static RUNS: [Run; 30] = runs![
 ];
 /// The steps the replay drives, by the action they take. Later steps of these actions stand behind a trace's stop.
 const TAKEN: [(&str, usize); 6] = [
-    ("complete", 41),
-    ("evict", 4),
-    ("fill", 39),
-    ("land", 1),
+    ("complete", 43),
+    ("evict", 6),
+    ("fill", 42),
+    ("land", 2),
     ("replace", 2),
-    ("seal", 43),
+    ("seal", 48),
 ];
 /// The model's `J`.
 const BLOCKS: u64 = 4;
@@ -190,7 +192,7 @@ const FIRST_HEADER: usize = 10;
 /// The body bytes of the first part of a record that spans blocks.
 const FIRST_PART: usize = room() - FIRST_HEADER - PART_HEADER;
 
-fn first_module() -> &'static [u8] {
+pub(super) fn first_module() -> &'static [u8] {
     let file = include_str!("../../../../quint/suffix.qnt");
     let close = file
         .find("\n}\n")
@@ -228,7 +230,7 @@ enum Driver {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Kind {
+pub(super) enum Kind {
     Ins,
     Rem,
     Rep,
@@ -237,22 +239,23 @@ enum Kind {
 /// The model's `Mutation`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Mutation {
-    kind: Kind,
-    key: u8,
-    unit: u64,
-    id: u64,
-    old: u64,
+pub(super) struct Mutation {
+    pub(super) kind: Kind,
+    pub(super) key: u8,
+    pub(super) unit: u64,
+    pub(super) id: u64,
+    pub(super) old: u64,
     old_unit: u64,
-    split: bool,
+    pub(super) split: bool,
 }
 
 /// The model's `Block`, whose LSN is -1 where no block landed.
 #[derive(Debug, Clone, serde::Deserialize)]
-struct Block {
-    lsn: i64,
+pub(super) struct Block {
+    pub(super) lsn: i64,
     session: u64,
     recs: Vec<Mutation>,
+    pub(super) damaged: bool,
 }
 
 /// The variables of a model state that the replay reads.
@@ -274,16 +277,20 @@ struct State {
     ev: String,
 }
 
+/// State `i` of `trace`, or the variable that is missing or outside its type.
+pub(super) fn state<T: serde::de::DeserializeOwned>(trace: &Value, i: usize) -> Result<T, String> {
+    let state = trace["states"][i].as_object().ok_or("model state")?;
+    let own = |(name, value): (&String, &Value)| {
+        let name = name.strip_prefix("suffixCase::suffix::")?;
+        Some((name.to_owned(), value.clone()))
+    };
+    let variables: serde_json::Map<_, _> = state.iter().filter_map(own).collect();
+    serde_json::from_value(variables.into()).map_err(|error| format!("model state: {error}"))
+}
+
 impl State {
-    /// State `i` of `trace`, or the variable that is missing or outside its type.
     fn read(trace: &Value, i: usize) -> Result<Self, String> {
-        let state = trace["states"][i].as_object().ok_or("model state")?;
-        let own = |(name, value): (&String, &Value)| {
-            let name = name.strip_prefix("suffixCase::suffix::")?;
-            Some((name.to_owned(), value.clone()))
-        };
-        let variables: serde_json::Map<_, _> = state.iter().filter_map(own).collect();
-        serde_json::from_value(variables.into()).map_err(|error| format!("model state: {error}"))
+        state(trace, i)
     }
 
     /// Whether the model refused the append this state follows.
@@ -367,7 +374,7 @@ impl Step {
 
 /// The action recipe entry `i - 1` calls behind its picks, with its arguments. Its name is the action Quint recorded
 /// for state `i`.
-fn declared(trace: &Value, i: usize) -> Result<(&str, &str), String> {
+pub(super) fn declared(trace: &Value, i: usize) -> Result<(&str, &str), String> {
     let entry = trace["#meta"]["suffix"]["recipe"][i - 1].as_str();
     let call = entry.map(|entry| match entry.rsplit_once(".oneOf() ") {
         Some((_, call)) => call,
@@ -973,7 +980,7 @@ fn committed_suffix_traces_replay() {
     assert_eq!(counts, TAKEN);
 }
 
-fn run(name: &str) -> &'static Run {
+pub(super) fn run(name: &str) -> &'static Run {
     RUNS.iter().find(|run| run.name == name).unwrap()
 }
 

@@ -1,0 +1,690 @@
+//! The tests replay suffix-model traces against the simulated device and the shard's stored record.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use serde_json::Value;
+
+use crate::failover::records::{ShardRecord, Suffix};
+use crate::failover::restart::tests as restart_tests;
+use crate::failover::retire::Target;
+use crate::failover::takeover::tests::{Card, Reservation, a_holds_c_registered};
+use crate::host::renewal::Renewal;
+use crate::storage::capture_replay_tests::{int, parsed};
+use crate::storage::checkpoint::tests::{open_loaded_under_refused_bounds, tenure_of};
+use crate::storage::checkpoint::{
+    Checkpoint, PossiblyNamed, StagedCheckpoint, SuffixBounds, WriteRefused, certify, publish,
+    reserve_unbound,
+};
+use crate::storage::device::BlockWrite;
+use crate::storage::device::sim::Media;
+use crate::storage::extent::ExtentLocator;
+use crate::storage::keyops_replay_tests::altered;
+use crate::storage::lookup::LookupError;
+use crate::storage::lookup_tests::lookup;
+use crate::storage::record::Crc32c;
+use crate::storage::recovery::delta::{self, Cause, Record, identity_of};
+use crate::storage::recovery::delta_tests::packed_at;
+use crate::storage::recovery::{Capture, CaptureEntry, CaptureEpoch, SideCap};
+use crate::storage::store::sim::{Arm, Shared};
+use crate::storage::store::{Key, Read, Refusal, StoreError};
+use crate::storage::store_tests::{client, shard};
+use crate::storage::suffix_replay_tests::{
+    Block, Kind, Mutation, declared, first_module, run, state,
+};
+use crate::storage::test_platform::TestPlatform;
+use crate::storage::{
+    EngineBudget, IO_UNIT, LoadedEnds, MetadataOutcome, Readiness, ServingAuthority, Storage,
+};
+
+use super::gate_fixture::{ZeroClock, arena_with, bounds_of, limits};
+use super::helpers::PARK;
+use super::warm_sim::{
+    REPLAY_PLANT, ReplayPlant, SUFFIX_LIMITS, attach_successor, block_unit, layout, object_key,
+    predecessor_session, prefix, regioned, shard_store, storage, tenure_a_with, tick,
+};
+
+const RUNS: [(&str, usize); 21] = [
+    ("tombLost", 1),
+    ("replaceOther", 1),
+    ("replaceWhole", 1),
+    ("removeLostInsertRetained", 1),
+    ("splitCut", 1),
+    ("midRegion", 1),
+    ("chainABC", 2),
+    ("ringReuse", 2),
+    ("wrapRefused", 1),
+    ("sameLevelDamage", 1),
+    ("frontierBehindHole", 1),
+    ("crossLevelDamage", 2),
+    ("exhaustedSuccessor", 1),
+    ("staleUnit", 2),
+    ("damagedTombReused", 3),
+    ("splitTombFirstDamaged", 1),
+    ("splitTombLastDamaged", 1),
+    ("removedAgain", 2),
+    ("stopBetweenWrites", 2),
+    ("splitAtClosedEnd", 2),
+    ("damageBelowClosedEnd", 2),
+];
+const BLOCKS: u64 = 4;
+const RESERVE: u64 = 3;
+const KEYS: [u8; 2] = [1, 2];
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct Recorded {
+    session: u64,
+    start: u64,
+    certified: u64,
+    end: u64,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct State {
+    session: u64,
+    live: Vec<Mutation>,
+    ever: Vec<Mutation>,
+    lsn_head: u64,
+    open: Vec<Mutation>,
+    reserved: u64,
+    capacity: u64,
+    start: u64,
+    region: BTreeMap<String, Block>,
+    pending: Vec<Block>,
+    certified: u64,
+    chain: Vec<Recorded>,
+    owed: u64,
+    cut: u64,
+    phase: String,
+    recovered: Vec<Mutation>,
+    damage: bool,
+    ev: String,
+}
+
+impl State {
+    fn history(&self) -> Vec<Recorded> {
+        let own = (self.start < self.reserved).then_some(Recorded {
+            session: self.session,
+            start: self.start,
+            certified: self.certified,
+            end: self.reserved,
+        });
+        self.chain.iter().cloned().chain(own).collect()
+    }
+
+    fn reserve(&self) -> u64 {
+        RESERVE.min(self.capacity - self.start).max(1)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Driver {
+    Faithful,
+    NoEnds,
+    EndPastHole,
+    LateBlockLost,
+}
+
+struct World {
+    driver: Driver,
+    media: Media,
+    records: Shared,
+    reservation: Rc<RefCell<Reservation>>,
+    template: CaptureEntry,
+    entries: BTreeMap<u64, CaptureEntry>,
+    sessions: BTreeMap<u64, u64>,
+    sealed: BTreeMap<i64, Vec<u8>>,
+    sequence: u64,
+    captures: u32,
+}
+
+type Opened = Result<(Read<ShardRecord>, bool), WriteRefused>;
+
+impl World {
+    fn new(driver: Driver) -> Self {
+        let a = tenure_a_with(1, |n| vec![n; 44]);
+        let mut possible = PossiblyNamed::new((shard(), a.named.session), layout(), None);
+        let mut world = Self {
+            driver,
+            media: a.media,
+            records: Shared::new(),
+            reservation: a_holds_c_registered(),
+            template: a.entries[0].clone(),
+            entries: BTreeMap::new(),
+            sessions: BTreeMap::new(),
+            sealed: BTreeMap::new(),
+            sequence: 0,
+            captures: 9,
+        };
+        let staged = world.staged(&mut possible, predecessor_session().get(), &[]);
+        world.records = shard_store(staged.named(), false);
+        world
+    }
+
+    fn staged(
+        &mut self,
+        possible: &mut PossiblyNamed,
+        session: u64,
+        entries: &[CaptureEntry],
+    ) -> StagedCheckpoint {
+        self.captures += 1;
+        let checkpoint = Checkpoint {
+            shard: shard(),
+            session,
+            capture: self.captures,
+        };
+        let mut staged = StagedCheckpoint::new(
+            (Crc32c::detect(), BlockWrite::Atomic),
+            possible,
+            (checkpoint, entries),
+            &EngineBudget::unlimited(),
+        )
+        .expect("premise: the checkpoint encodes");
+        let units = staged.units().to_vec();
+        for (at, bytes) in (0..).zip(&units) {
+            let unit = layout().prefix_unit(staged.slot(), at).unwrap();
+            self.unit(unit).copy_from_slice(&bytes[..]);
+            staged.wrote(at);
+            staged.read_back((staged.slot(), at), bytes);
+        }
+        staged
+    }
+
+    fn unit(&self, unit: u64) -> std::cell::RefMut<'_, [u8]> {
+        let start = unit as usize * IO_UNIT;
+        std::cell::RefMut::map(self.media.borrow_mut(), |media| {
+            &mut media[start..start + IO_UNIT]
+        })
+    }
+
+    fn block(&self, lsn: i64) -> std::cell::RefMut<'_, [u8]> {
+        self.unit(u64::from(block_unit(lsn as u64)))
+    }
+
+    fn held(&self) -> (Read<ShardRecord>, Target, PossiblyNamed) {
+        let read = client(&self.records)
+            .read::<ShardRecord>(Key::Shard(shard()))
+            .expect("premise: the record reads");
+        let record = *read.value();
+        let session =
+            crate::net::ownership::session_of(record.generation.get() as u32, record.attempts * 2);
+        let possible = PossiblyNamed::new((shard(), session), layout(), record.checkpoint);
+        (read, Target::of(&record), possible)
+    }
+
+    fn agree(&self, st: &State) -> Result<(), String> {
+        let record = *self.held().0.value();
+        if record.cut != st.cut {
+            return Err("cut".into());
+        }
+        let session = |session: &u64| self.sessions.get(session).copied();
+        let model: Vec<_> = (st.history().iter())
+            .map(|s| (session(&s.session), s.start, s.certified, s.end))
+            .collect();
+        let stored: Vec<_> = (record.ancestry.as_slice().iter())
+            .map(|s| (Some(s.session), s.start, s.certified, s.end))
+            .collect();
+        match stored == model {
+            true => Ok(()),
+            false => Err("ancestry".into()),
+        }
+    }
+
+    fn entered(&mut self, st: &State) {
+        for m in &st.ever {
+            let session = self.sessions[&st.session];
+            let unit = ExtentLocator::new(m.unit, 1).unwrap().bits();
+            self.entries.entry(m.id).or_insert_with(|| CaptureEntry {
+                key: object_key(m.key),
+                allocation: m.id << 32 | 1,
+                session,
+                version: m.id,
+                extents: vec![unit],
+                ..self.template.clone()
+            });
+        }
+    }
+
+    fn record(&self, m: &Mutation) -> Record {
+        let new = || self.entries[&m.id].clone();
+        let old = || identity_of(&self.entries[&m.old]);
+        let cause = Cause::Evict;
+        match m.kind {
+            Kind::Ins => Record::Insert(new()),
+            Kind::Rem => Record::Remove {
+                identity: old(),
+                cause,
+            },
+            Kind::Rep => Record::Replace {
+                old: old(),
+                cause,
+                new: new(),
+            },
+        }
+    }
+
+    fn sealed(&mut self, before: &State, after: &State) {
+        let m = &before.open[0];
+        let mut records = vec![self.record(m)];
+        let first = delta::Block {
+            shard: shard(),
+            session: self.sessions[&before.session],
+            lsn: before.lsn_head,
+        };
+        let wanted = (after.lsn_head - before.lsn_head) as usize;
+        let mut blocks = packed_at(first, (self.sequence..).zip(&records));
+        while blocks.len() < wanted {
+            let mut stranger = identity_of(&self.template);
+            stranger.version = 1000 + records.len() as u64;
+            let cause = Cause::Evict;
+            let identity = stranger;
+            records.insert(0, Record::Remove { identity, cause });
+            blocks = packed_at(first, (self.sequence..).zip(&records));
+        }
+        self.sequence += records.len() as u64;
+        for (lsn, bytes) in (before.lsn_head as i64..).zip(blocks) {
+            self.sealed.insert(lsn, bytes.to_vec());
+        }
+    }
+
+    fn landed(&self, before: &State, after: &State) {
+        let lands = |b: &&Block| after.pending.iter().all(|kept| kept.lsn != b.lsn);
+        for b in before.pending.iter().filter(lands) {
+            self.block(b.lsn).copy_from_slice(&self.sealed[&b.lsn]);
+        }
+    }
+
+    fn damaged(&self, before: &State, after: &State) {
+        for (at, b) in &after.region {
+            if b.damaged && !before.region[at].damaged {
+                self.block(b.lsn)[IO_UNIT / 2] ^= 1;
+            }
+        }
+    }
+
+    fn publishes(&mut self, after: &State) -> Result<(), String> {
+        let (read, own, mut possible) = self.held();
+        let entries: Vec<_> = after
+            .live
+            .iter()
+            .map(|m| self.entries[&m.id].clone())
+            .collect();
+        let session = self.sessions[&after.session];
+        let mut staged = self.staged(&mut possible, session, &entries);
+        let mut pass = Capture::at_counter(u64::from(self.captures) - 1);
+        assert!(pass.suffix.place(after.lsn_head));
+        let epoch = CaptureEpoch::default();
+        let cap = SideCap {
+            entries: 1,
+            words: 1,
+        };
+        pass.start((1, epoch), 1, 0, 1, true, cap).unwrap();
+        pass.advance(1).unwrap();
+        let proof = pass.intact((shard(), session), epoch).unwrap();
+        let known = read.value().checkpoint;
+        let published = publish(
+            &mut client(&self.records),
+            &mut possible,
+            &read,
+            (own, known),
+            (&proof, epoch),
+            &mut staged,
+        );
+        published.map(drop).map_err(|e| format!("publish {e:?}"))
+    }
+
+    fn opens(&self, storage: &Storage<TestPlatform>, ends: &LoadedEnds, step: u64) -> Opened {
+        let (read, own, mut possible) = self.held();
+        let bounds = SuffixBounds {
+            limits: SUFFIX_LIMITS,
+            step,
+            margin: 1,
+        };
+        let mut client = client(&self.records);
+        let held = (read, own);
+        open_loaded_under_refused_bounds(&mut client, &mut possible, held, (storage, ends), bounds)
+            .0
+    }
+
+    fn recorded(
+        &self,
+        storage: &Storage<TestPlatform>,
+        opened: Opened,
+        st: &State,
+    ) -> Result<(), String> {
+        if st.start == st.reserved {
+            return match opened {
+                Err(WriteRefused::Chain) => Ok(()),
+                other => Err(format!("open of an exhausted region {other:?}")),
+            };
+        }
+        if !matches!(opened, Ok((_, true))) {
+            return Err(format!("open {opened:?}"));
+        }
+        let log = storage.with_suffix(|log| (log.recorded(), log.head(), log.capacity()));
+        let own = Suffix {
+            session: self.sessions[&st.session],
+            start: st.start,
+            certified: st.certified,
+            end: st.reserved,
+        };
+        match log == Ok((own, st.lsn_head, st.capacity)) {
+            true => Ok(()),
+            false => Err("open log".into()),
+        }
+    }
+
+    fn installed(&self, storage: &Storage<TestPlatform>, st: &State) -> Result<(), String> {
+        let mut facts = Vec::new();
+        storage.slot_facts_into(&mut facts).expect("a live pool");
+        let held: BTreeSet<_> = (facts.iter().enumerate())
+            .filter(|(_, fact)| fact.resident)
+            .map(|(slot, fact)| (slot, fact.session, fact.version, fact.device_unit))
+            .collect();
+        let entry = |m: &Mutation| {
+            let entry = &self.entries[&m.id];
+            (entry.slot(), entry.session, m.id, prefix() + m.unit)
+        };
+        let model: BTreeSet<_> = st.recovered.iter().map(entry).collect();
+        if held != model {
+            return Err("installed entries".into());
+        }
+        let mut reader = storage.register().expect("a registration");
+        for key in KEYS {
+            let found = match lookup(&mut reader, &object_key(key), 4) {
+                Ok(_) => true,
+                Err(LookupError::Missing) => false,
+                Err(other) => return Err(format!("lookup {other:?}")),
+            };
+            if found != st.recovered.iter().any(|m| m.key == key) {
+                return Err("hit".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn ends_of(&self, before: Option<&State>, st: &State) -> Vec<(u64, u64)> {
+        let earlier = before.map_or(Vec::new(), State::history);
+        let certified = |session: u64| {
+            let suffix = earlier.iter().find(|suffix| suffix.session == session);
+            suffix.map_or(0, |suffix| suffix.certified)
+        };
+        let last = st.chain.last().filter(|_| !st.damage);
+        let end = |suffix: &Recorded| suffix.certified.max(st.owed);
+        last.filter(|suffix| end(suffix) > certified(suffix.session))
+            .map(|suffix| (self.sessions[&suffix.session], end(suffix)))
+            .into_iter()
+            .collect()
+    }
+
+    fn tenure(
+        &mut self,
+        trace: &Value,
+        at: usize,
+        before: Option<&State>,
+    ) -> Result<(usize, State), String> {
+        let st: State = state(trace, at)?;
+        let named = |error: String| format!("state {at}: {error}");
+        let storage = storage(1);
+        let buffers = arena_with(4, 9);
+        let mut card = Card::new(restart_tests::own(), &self.reservation);
+        let taken = restart_tests::restart()
+            .run(
+                &mut client(&self.records),
+                &restart_tests::sample(),
+                &mut card,
+            )
+            .unwrap_or_else(|refused| panic!("premise: the restart: {refused:?}"));
+        let own = taken.fenced().own();
+        let clock = Box::new(ZeroClock);
+        let (authority, _) = ServingAuthority::restarted(bounds_of(limits()), clock, taken);
+        let (mut volume, control, _) =
+            attach_successor(&storage, &buffers, &self.media, authority, own);
+        let pair = tenure_of(&self.held().2);
+        self.sessions.insert(st.session, pair.1);
+        self.sequence = 0;
+        let mut records = client(&self.records);
+        let mut naming = Renewal::new(&mut records);
+        PARK.with(|park| park.set(true));
+        for _ in 0..256 {
+            if !volume.readiness().initializing() {
+                break;
+            }
+            if naming.due(&mut volume, 0) {
+                naming
+                    .read(&mut volume, 0)
+                    .expect("premise: the record names the tenure");
+            }
+            tick(&mut volume, &control);
+        }
+        PARK.with(|park| park.set(false));
+        let outcome = volume.metadata_outcome();
+        let warm = volume.recovery_report().warm;
+        if st.damage {
+            let refused = matches!(outcome, MetadataOutcome::Unloadable(_));
+            if !refused || warm.suffix_damage == 0 || volume.certified().is_some() {
+                return Err(named(format!("a damaged load ended {outcome:?}")));
+            }
+            let kept: State = before.cloned().ok_or("a first load is whole")?;
+            self.agree(&kept).map_err(named)?;
+            return Ok((at, st));
+        }
+        if outcome != MetadataOutcome::Open || warm.suffix_damage != 0 {
+            return Err(named(format!("load {outcome:?}")));
+        }
+        let live = match volume.begin_replay(storage.feed_contract(), 0) {
+            Ok(Readiness::Replaying) => volume.complete_replay(),
+            began => began,
+        };
+        assert_eq!(live, Ok(Readiness::Live), "premise: an open load goes live");
+        self.installed(&storage, &st).map_err(named)?;
+        let ends = volume.certified().expect("an open volume holds its ends");
+        let wanted = self.ends_of(before, &st);
+        if ends.as_slice() != wanted {
+            return Err(named("ends of the load".into()));
+        }
+        let followed = st
+            .chain
+            .split_last()
+            .map_or(&[][..], |(_, followed)| followed);
+        let closed = followed
+            .iter()
+            .filter(|suffix| suffix.certified < suffix.end);
+        if warm.suffix_closed as usize != closed.count() {
+            return Err(named("closed suffixes".into()));
+        }
+        let active = self.held().0.value().active;
+        let ends = match self.driver {
+            Driver::NoEnds => LoadedEnds::assumed(pair, active, &[]),
+            Driver::EndPastHole => {
+                let past: Vec<_> = wanted.iter().map(|&(s, end)| (s, end + 1)).collect();
+                LoadedEnds::assumed(pair, active, &past)
+            }
+            _ => ends,
+        };
+        if st.ev != "load" {
+            let opened = self.opens(&storage, &ends, st.reserve());
+            self.recorded(&storage, opened, &st).map_err(named)?;
+        }
+        self.agree(&st).map_err(named)?;
+        let mut before = st;
+        let steps = trace["states"].as_array().unwrap().len();
+        for i in at + 1..steps {
+            let named = |error: String| format!("state {i}: {error}");
+            let after: State = state(trace, i)?;
+            let (action, _) = declared(trace, i).map_err(named)?;
+            self.entered(&after);
+            match action {
+                "raiseEnd" => {
+                    self.records.schedule(Arm::Pass);
+                    self.records.schedule(Arm::Pass);
+                    self.records.schedule(Arm::Unsent);
+                    let opened = self.opens(&storage, &ends, after.reserve());
+                    let unsent = WriteRefused::Store(StoreError::Refused(Refusal::Unsent));
+                    let stopped = opened.as_ref().is_err_and(|error| *error == unsent);
+                    if !stopped {
+                        return Err(named(format!("raise {opened:?}")));
+                    }
+                }
+                "openSuffix" => {
+                    let opened = self.opens(&storage, &ends, after.reserve());
+                    self.recorded(&storage, opened, &after).map_err(named)?;
+                }
+                "extend" if before.start == before.reserved => {
+                    let opened = self.opens(&storage, &ends, 1);
+                    self.recorded(&storage, opened, &after).map_err(named)?;
+                }
+                "lose" => {
+                    self.agree(&after).map_err(named)?;
+                    return Ok((i, after));
+                }
+                _ => self.steps(action, &before, &after).map_err(named)?,
+            }
+            self.agree(&after).map_err(named)?;
+            before = after;
+        }
+        Ok((steps - 1, before))
+    }
+
+    fn steps(&mut self, action: &str, before: &State, after: &State) -> Result<(), String> {
+        let store = |result: Result<_, WriteRefused>| {
+            result
+                .map(|_: Read<ShardRecord>| ())
+                .map_err(|error| format!("{action} {error:?}"))
+        };
+        match action {
+            "fill" | "evict" | "replace" => {}
+            "seal" => self.sealed(before, after),
+            "land" if self.driver == Driver::LateBlockLost && before.phase != "serving" => {}
+            "land" | "complete" => self.landed(before, after),
+            "corrupt" => self.damaged(before, after),
+            "publish" => return self.publishes(after),
+            "certify" => {
+                let (read, own, mut possible) = self.held();
+                let host = &mut client(&self.records);
+                return store(certify(host, &mut possible, (&read, own), after.certified));
+            }
+            "extend" => {
+                let (read, own, mut possible) = self.held();
+                let suffix = Suffix {
+                    session: self.sessions[&after.session],
+                    start: after.start,
+                    certified: before.certified,
+                    end: after.reserved,
+                };
+                let host = &mut client(&self.records);
+                return store(reserve_unbound(host, &mut possible, (&read, own), suffix));
+            }
+            other => return Err(format!("no call for {other}")),
+        }
+        Ok(())
+    }
+}
+
+fn replay(json: &str, driver: Driver) -> Result<usize, String> {
+    let _region = regioned(BLOCKS);
+    let trace = parsed(json, "suffix", first_module())?;
+    let steps = trace["states"].as_array().unwrap().len();
+    let mut world = World::new(driver);
+    let (mut at, mut before) = world.tenure(&trace, 0, None)?;
+    let mut loads = 0;
+    while at + 1 < steps {
+        at += 1;
+        let after: State = state(&trace, at)?;
+        let (action, _) = declared(&trace, at)?;
+        match action {
+            "recover" | "load" => {
+                (at, before) = world.tenure(&trace, at, Some(&before))?;
+                loads += 1;
+            }
+            _ => {
+                let named = |error: String| format!("state {at}: {error}");
+                world.steps(action, &before, &after).map_err(named)?;
+                world.agree(&after).map_err(named)?;
+                before = after;
+            }
+        }
+    }
+    Ok(loads)
+}
+
+#[test]
+fn committed_traces_replay_through_each_restart_of_their_chain() {
+    let replayed = RUNS.map(|(name, _)| (name, replay(run(name).json, Driver::Faithful)));
+    assert_eq!(replayed, RUNS.map(|(name, loads)| (name, Ok(loads))));
+}
+
+#[test]
+fn a_replay_past_a_closed_end_and_a_driver_that_departs_fail_at_their_states() {
+    let open_tail = |name: &str| {
+        REPLAY_PLANT.with(|plant| plant.set(Some(ReplayPlant::OpenTail)));
+        let replayed = replay(run(name).json, Driver::Faithful);
+        REPLAY_PLANT.with(|plant| plant.set(None));
+        replayed.unwrap_err()
+    };
+    assert_eq!(open_tail("removedAgain"), "state 14: installed entries");
+    assert_eq!(open_tail("splitAtClosedEnd"), "state 10: installed entries");
+    for (name, driver, error) in [
+        ("chainABC", Driver::NoEnds, "state 5: ancestry"),
+        ("chainABC", Driver::EndPastHole, "state 5: ancestry"),
+        (
+            "stopBetweenWrites",
+            Driver::LateBlockLost,
+            "state 11: installed entries",
+        ),
+    ] {
+        assert_eq!(replay(run(name).json, driver).unwrap_err(), error, "{name}");
+    }
+}
+
+fn var<'v>(trace: &'v mut Value, i: usize, name: &str) -> &'v mut Value {
+    &mut trace["states"][i][format!("suffixCase::suffix::{name}")]
+}
+
+#[test]
+fn an_altered_chain_trace_fails_at_the_state_it_changes() {
+    type Edit = fn(&mut Value);
+    let rows: [(&str, &str, Edit); 9] = [
+        ("removedAgain", "state 7: ends of the load", |trace| {
+            *var(trace, 7, "owed") = int(2);
+        }),
+        ("removedAgain", "state 7: installed entries", |trace| {
+            *var(trace, 7, "recovered") = serde_json::json!({ "#set": [] });
+        }),
+        (
+            "removedAgain",
+            "state 7: a damaged load ended Open",
+            |trace| {
+                *var(trace, 7, "damage") = true.into();
+            },
+        ),
+        ("removedAgain", "state 8: ancestry", |trace| {
+            var(trace, 8, "chain")[0]["certified"] = int(2);
+        }),
+        ("removedAgain", "state 9: open log", |trace| {
+            *var(trace, 9, "reserved") = int(5);
+        }),
+        ("removedAgain", "state 9: ancestry", |trace| {
+            var(trace, 9, "chain")[0]["end"] = int(2);
+        }),
+        ("removedAgain", "state 14: closed suffixes", |trace| {
+            var(trace, 14, "chain")[0]["certified"] = int(3);
+        }),
+        ("midRegion", "state 7: cut", |trace| {
+            *var(trace, 7, "cut") = int(1);
+        }),
+        (
+            "damageBelowClosedEnd",
+            "state 8: load Unloadable(StaleWrite)",
+            |trace| {
+                *var(trace, 8, "damage") = false.into();
+            },
+        ),
+    ];
+    for (name, error, edit) in rows {
+        let edited = altered(run(name).json, edit);
+        assert_eq!(replay(&edited, Driver::Faithful).unwrap_err(), error);
+    }
+}

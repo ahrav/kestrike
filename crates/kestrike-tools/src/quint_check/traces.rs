@@ -235,7 +235,8 @@ impl Dispatch {
 /// each trace's `#meta[key]` object. An empty `directory` lists the current directory. A trace binds when
 /// each declared member other than `model_sha256` equals, by Python's `==`, the recorded member of that
 /// name, an absent recorded member reading as null; when the recorded `model_sha256` equals the SHA-256
-/// of its model's bytes, whatever the declaration holds under that name; and when the length of
+/// of the model byte prefix ending at the exclusive offset returned by `forms::opening_end`; and when the
+/// length of
 /// `states` is the declared steps plus one. `verify_fixtures` accepts additional recorded members.
 ///
 /// # Errors

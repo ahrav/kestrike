@@ -43,7 +43,8 @@ const SEARCH_BOUND: usize = 9;
 #[rustfmt::skip]
 const INVARIANTS: &[&str] = &["OneOwner", "ReplayReflectsCut", "NoResurrection", "RecoveredIntact", "Retained",
                               "NoConflict", "HistoryNotReused", "InTenureCapacity", "RefusalChangesNothing",
-                              "UncertifiedBounded", "DroppedNeverReturns", "UnnamedHoldsNothing", "ColdOpenIsEmpty"];
+                              "UncertifiedBounded", "DroppedNeverReturns", "UnnamedHoldsNothing", "ColdOpenIsEmpty",
+                              "ClosedEndExact"];
 
 /// A cap that binds inside one tenure.
 const TIGHT: &[(&str, &str)] = &[("UNCERTIFIED", "2")];
@@ -66,6 +67,8 @@ const FILL_Y: &str = "fill(2, 2, false)";
 const COMPLETE: &str = "nondet b = pending.oneOf() complete(b)";
 const EVICT_X: &str = "nondet r = live.filter(x => x.key == 1).oneOf() evict(r)";
 const REPLACE_X: &str = "nondet r = live.oneOf() replace(r, 2, true)";
+const LOAD_LATE: &str = "nondet b = pending.oneOf() load(Set(b))";
+const LAND: &str = "nondet b = pending.oneOf() land(b)";
 const PUBLISHED_X: &[&str] = &[FILL_X, "seal", COMPLETE, "publish"];
 const EVICT_SEALED: &[&str] = &[EVICT_X, "seal"];
 
@@ -81,6 +84,11 @@ const WRAP_REFUSED: &[&str] = &[FILL_X, "seal", COMPLETE, "lose", "recover", FIL
 const CAP_HEAD: &[&str] = &[FILL_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, EVICT_X];
 #[rustfmt::skip]
 const COLD_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "certify", "corrupt(1)", "lose"];
+const LATE_REMOVE: &[&str] = &[FILL_X, "seal", COMPLETE, EVICT_X, "seal", "lose"];
+const CLOSED_ON_LATE: Recipe = &[LATE_REMOVE, &[LOAD_LATE, "raiseEnd", "openSuffix"]];
+#[rustfmt::skip]
+const SPLIT_LATE: &[&str] = &["fill(1, 1, true)", "seal", "nondet b = pending.filter(b => b.lsn == 0).oneOf() land(b)",
+                              "lose", LOAD_LATE, "raiseEnd", "openSuffix", LAND];
 const COLD: Recipe = &[COLD_ROOT, &["fallBack", "recover"]];
 #[rustfmt::skip]
 const COLD_REMOVED: Recipe = &[PUBLISHED_X, &[EVICT_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "certify",
@@ -137,15 +145,14 @@ const RUNS: &[(&str, Recipe, &str)] = &[
       and recovered.forall(r => r.key == 2 and r.unit == 1) and excludedIds == Set(1)"),
     ("uncertifiedCap", &[CAP_HEAD, &["certify", EVICT_X]],
      r#"ev == "evict" and certified == 2 and lsnHead == 2 and open.length() == 1"#),
-    ("damagedTombReused", &[&[FILL_X, "seal", "publish", EVICT_X, "seal", COMPLETE, COMPLETE, "certify", "fill(2, 1, false)",
-                             "corrupt(1)", "lose", "recover", "publish", "lose", "recover", FILL_Y, "seal",
-                             "nondet b = pending.oneOf() land(b)", "lose", "recover"]],
-     "replaced == 1 and not(damage) and recovered.exists(r => r.key == 1 and payload.get(r.unit) != r.id)"),
+    ("damagedTombReused", &[CLOSED_ON_LATE[0], CLOSED_ON_LATE[1],
+                            &[LAND, "corrupt(1)", "publish", "lose", "recover", FILL_Y, "seal", COMPLETE,
+                              "nondet r = live.filter(x => x.key == 2).oneOf() evict(r)", "seal", LAND, "lose", "recover"]],
+     "replaced == 1 and not(damage) and recovered.size() == 1 and recovered.exists(r => r.key == 1 and payload.get(r.unit) == r.id)"),
     ("splitTombFirstDamaged", &[SPLIT_TOMB, &["corrupt(1)", "lose", "recover"]], SPLIT_TOMB_OUTCOME),
     ("splitTombLastDamaged", &[SPLIT_TOMB, &["corrupt(2)", "lose", "recover"]], SPLIT_TOMB_OUTCOME),
-    ("removedAgain", &[&[FILL_X, "seal", COMPLETE, EVICT_X, "seal", COMPLETE, "certify", "fill(2, 1, false)", "lose",
-                        "corrupt(1)", "recover", EVICT_X, "seal", "lose", "recover"]],
-     "damage and tombAt.get(1).size() == 2 and recovered.exists(r => r.id == 1 and payload.get(r.unit) != r.id)"),
+    ("removedAgain", &[CLOSED_ON_LATE[0], CLOSED_ON_LATE[1], &[LAND, EVICT_X, "seal", "lose", "recover"]],
+     "witnessClosedBlock and not(damage) and recovered.size() == 1 and recovered.exists(r => r.id == 1 and payload.get(r.unit) == r.id)"),
     ("coldFallback", COLD,
      concat!(r#"ev == "coldOpen" and recovered.size() == 0 and live.size() == 0 and not(damage) "#,
              "and base.size() == 0 and chain.length() == 0 and not(named) and cut == 3 and dropFloor == 3 ",
@@ -161,6 +168,13 @@ const RUNS: &[(&str, Recipe, &str)] = &[
     ("fallBackUnnames", &[COLD_ROOT, &["fallBack"]],
      concat!(r#"ev == "fallBack" and phase == "dropped" and not(named) and base.size() == 0 "#,
              "and chain.length() == 0 and cut == 3 and session == 4")),
+    ("stopBetweenWrites", &[LATE_REMOVE, &[LOAD_LATE, "raiseEnd", "lose", LAND, "recover"]],
+     concat!("recovered.size() == 0 and excludedIds == Set(1) and not(damage) and session == 6 ",
+             "and chain.length() == 1 and chain[0].certified == 2")),
+    ("splitAtClosedEnd", &[SPLIT_LATE, &["lose", "recover"]],
+     "witnessClosedBlock and not(damage) and recovered.size() == 0 and chain[0].certified == 1"),
+    ("damageBelowClosedEnd", &[&[FILL_X, "seal", COMPLETE, "lose", "recover", "corrupt(0)", "lose", "recover"]],
+     r#"damage and phase == "refused" and recovered.size() == 0 and chain.length() == 2"#),
 ];
 
 const RUN_SETTINGS: &[(&str, Pairs)] = &[("uncertifiedCap", TIGHT)];
@@ -227,8 +241,16 @@ const MUTANTS: &[(&str, &str, &str, Pairs)] = &[
     ("tomb-last-block-unread", "splitTombLastDamaged", "RecoveredIntact",
      &[(TOMB_BLOCKS, "damagedLsns.contains(t._1)")]),
     ("forgets-damaged-tombstone", "removedAgain", "RecoveredIntact",
-     &[("tombAt.setBy(open[0].old, ts => ts.union(Set((lsnHead, lsnHead + blocks - 1))))",
-        "tombAt.put(open[0].old, Set((lsnHead, lsnHead + blocks - 1)))")]),
+     &[("tombAt.get(id)._2 < end", "tombAt.get(id)._2 < 0")]),
+    ("open-tail", "removedAgain", "ClosedEndExact",
+     &[("sfx.end else sfx.certified", "sfx.end else sfx.end")]),
+    ("record-read-past-the-closed-end", "splitAtClosedEnd", "ClosedEndExact",
+     &[("(lsns(sfx).contains(l + 1) and valid(sfx, l + 1))", "valid(sfx, l + 1)")]),
+    ("own-suffix-with-no-raised-end", "removedAgain", "ClosedEndExact", &[("val paid = owed == 0", "val paid = true")]),
+    ("end-past-hole", "chainABC", "ClosedEndExact",
+     &[("else firstInvalid(last(suffixes))\n", "else firstInvalid(last(suffixes)) + 1\n")]),
+    ("end-read-again-at-the-write", "removedAgain", "ClosedEndExact",
+     &[("chain' = raised(chain, owed)", "chain' = raised(chain, firstInvalid(last(chain)))")]),
 ];
 
 /// A mutant listed here follows this recipe in place of its run's.
@@ -242,6 +264,13 @@ const MUTANT_RECIPES: &[(&str, Recipe)] = &[
                                                               "lose", "recover"]]),
     ("release-beside-damage", &[&[FILL_X, "seal", COMPLETE, "certify", "publish", EVICT_X, "seal", "fill(1, 1, false)",
                                   "corrupt(0)", "lose", "recover"]]),
+    ("forgets-damaged-tombstone", &[&[FILL_X, "seal", COMPLETE, EVICT_X, "seal", COMPLETE, "certify",
+                                      "fill(2, 1, false)", "lose", "recover", "corrupt(1)", "lose", "recover"]]),
+    ("open-tail", &[CLOSED_ON_LATE[0], CLOSED_ON_LATE[1], &[LAND]]),
+    ("record-read-past-the-closed-end", &[SPLIT_LATE]),
+    ("own-suffix-with-no-raised-end", &[&[FILL_X, "seal", COMPLETE, "lose", "load(Set())", "openSuffix"]]),
+    ("end-past-hole", &[&[FILL_X, "seal", COMPLETE, "lose", "recover"]]),
+    ("end-read-again-at-the-write", &[LATE_REMOVE, &[LOAD_LATE, LAND, "raiseEnd", "openSuffix"]]),
 ];
 
 #[rustfmt::skip]
@@ -299,6 +328,33 @@ const HANDOFF_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      &[SKIPS_CERTIFY, (RECOVERED_DAMAGE, "recovered' = loaded.map(p => p._2), damage' = true,")]),
     ("handoff-damage-unreported", "HandoffCutIsExact", &[DRAINED, &["transfer", "corrupt(2)", "recover"]],
      &[(RECOVERED_DAMAGE, "recovered' = loaded.map(p => p._2), damage' = false,")]),
+];
+
+const CHAIN: &str = "suffix-chain-";
+const CHAIN_TURNS: usize = 12;
+const ONE_BLOCK_RESERVES: (&str, &str) = ("pure val RESERVE = 3", "pure val RESERVE = 1");
+
+struct Chain {
+    name: &'static str,
+    root: &'static [&'static str],
+    one_block_reserves: bool,
+    witness: &'static str,
+}
+
+#[rustfmt::skip]
+const CHAINS: &[Chain] = &[
+    Chain {
+        name: "one",
+        root: &[FILL_X, "seal", COMPLETE, EVICT_X, "seal", FILL_Y, "seal", "lose"],
+        one_block_reserves: false,
+        witness: "witnessClosedBlock",
+    },
+    Chain {
+        name: "two",
+        root: &[FILL_X, "seal", COMPLETE, "lose", "recover", EVICT_X, "seal", "lose"],
+        one_block_reserves: true,
+        witness: "witnessFourSuffixes",
+    },
 ];
 
 const FALLBACK_TURNS: usize = 7;
@@ -493,6 +549,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     handoff_cases(&mut cases)?;
     fallback_cases(&mut cases)?;
+    chain_cases(&mut cases)?;
     closed_cases(&mut cases)?;
     let replay = CaseFields {
         command: Command::Replay,
@@ -501,6 +558,39 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     };
     cases.push(Case::try_from(replay)?);
     Ok(cases)
+}
+
+fn chain_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    for Chain {
+        name,
+        root,
+        witness,
+        ..
+    } in CHAINS
+    {
+        let root: Vec<_> = root.iter().copied().map(String::from).collect();
+        let bound = root.len() + CHAIN_TURNS;
+        let common = CaseFields {
+            step: Some("prefixed".into()),
+            settings: settings(bound, &[]),
+            extra: prefixed(&root, Some("step")),
+            ..forms::declaration(FAMILY, format!("{CHAIN}{name}-safety"))
+        };
+        cases.push(Case::try_from(CaseFields {
+            invariant: Some("safety".into()),
+            depth: Some(Depth::after(&Integer::from(bound))),
+            ..common.clone()
+        })?);
+        cases.push(Case::try_from(CaseFields {
+            name: format!("{CHAIN}{name}-reach-{witness}"),
+            invariant: Some("unreached".into()),
+            expected: Expected::Violation,
+            after: Some(Integer::from(root.len() + 1)),
+            extra: format!("{}  val unreached = not({witness})\n", common.extra),
+            ..common
+        })?);
+    }
+    Ok(())
 }
 
 fn fallback_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
@@ -673,6 +763,15 @@ pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> 
         closed_text(&f.extra, &recipe)
     } else {
         model.truncate(forms::opening_end(model.as_bytes()));
+        let reads = |chain: &&Chain| f.name.starts_with(&format!("{CHAIN}{}-", chain.name));
+        if CHAINS
+            .iter()
+            .find(reads)
+            .is_some_and(|chain| chain.one_block_reserves)
+        {
+            let (old, new) = ONE_BLOCK_RESERVES;
+            model = forms::mutated(&f.name, model, [&(old.into(), new.into())])?;
+        }
         case_text(&f.settings, &f.extra, &recipe)
     };
     let model = forms::mutate(case, model)?;

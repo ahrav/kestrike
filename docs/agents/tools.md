@@ -836,6 +836,13 @@ copy's byte length as well, and each keeps every other part of its first record.
 The file `quint/joins.qnt` with its fourth module, `suffixPreserve`, was laid this way under two
 recordings: the file's pin and the typecheck row of `join_recorded.json`, and the three rows of
 `join_cli_recorded.json` that start the typecheck.
+The suffix model whose load reads a suffix that a later one follows below its certified end alone was
+laid this way under four recordings, with the `quint/joins.qnt` that carries its two further
+variables: the 120 input rows of `suffix_recorded.json`, its refusal rows that render the model and the
+fields of five of its case rows, whose two runs, their reach twins and one mutant take other recipes;
+each digest of the model's copy in `suffix_run_recorded.json`, with the probes and results of those five
+cases in its roster; and the two pins, the typecheck rows and the rows of the join of capture with
+suffix in `join_recorded.json` and `join_cli_recorded.json`.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in
