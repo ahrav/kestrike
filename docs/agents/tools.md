@@ -4831,7 +4831,11 @@ bash scripts/tool.sh measure-pair lines --workload FILE --samples FILE [--sample
 ```
 
 The tool reads one samples file of the host pair into the `MEASURE` lines of the workload file's kind,
-lines on standard output and notes on standard error. It is the judge of the end-to-end measure of a
+lines on standard output and notes on standard error. Behind the notes of a measuring driver's file
+whose header states no debug build,
+standard error also holds an observation of the steady phase, whose lines open with
+`measure-pair: observed:` and are no notes: no line, note, exit status or member of the record reads
+it. The tool is the judge of the end-to-end measure of a
 device kind on the host pair, which the entry of 2026-12-15 on the tool under "What is committed" in
 `docs/DECISIONS.md` records, and it takes no word for the class of a run. The tool's usage text states
 the two forms of a samples file, the flags, each row with the notes that stand in a line's place, the
@@ -4852,12 +4856,14 @@ are held to the tape last, so a file that differs in a row and in one of the poi
 row is refused by the point. For the file of the open-loop hit gate's client cell, `read` of `gate.rs`
 reads it through the hit gate judge's own items, as the two rows of that file under
 [Rules held twice](#rules-held-twice) state. `rows.rs` computes the lines, `cap.rs` the cap of the two
-throughput rows, and `record.rs` writes the record and states each of its members.
+throughput rows, `arrivals.rs` reads the observation, and `record.rs` writes the record and states
+each of its members.
 
 The cases stand beside the tool's files and run in the library's test executable
 (`cargo test -p kestrike-tools --lib -- tools::measure_pair::`). They make a driver's file from the tape
 of a small workload of the kind `io2-served` and a file in the hit gate's form for the same workload, in
-a scratch directory. `schedule_tests.rs` and `gate_tests.rs` change one point of a file for each refusal,
+a scratch directory; the cases of `driver_file_tests.rs` and `held_slot_tests.rs` read a file that the
+measuring driver itself wrote on its stand-in. `schedule_tests.rs` and `gate_tests.rs` change one point of a file for each refusal,
 `rows_tests.rs` holds each figure to the samples of the file, and `schedule_tests.rs` and
 `rows_tests.rs` each hold one control, a case that plants a fault and must fail by its named assertion.
 The cases of `measure_pair::` of the crate's integration target
