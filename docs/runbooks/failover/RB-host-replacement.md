@@ -3,9 +3,9 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 85 |
+| Revision | 89 |
 | Status | DRAFT |
-| Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
+| Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
 | Entry conditions | The host is reachable and serves. |
 | Global abort | A step would remove a host from the directory, reuse a host number or an instance, or retire the host while a shard record names it owner, or while its owner or standby processes still run. |
@@ -141,12 +141,26 @@
   in step C1; wait for the moved
   shard's new standby (its row `Protected`) and for the release of the moved shard's action, which needs every
   condition of [RB-handoff](RB-handoff.md) step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild (`Gate::check`).
+  Until no shard record names the old host owner, and each shard that a handoff took from it has a record that
+  names another host owner whose entry in a fresh report reads `entries.recovery.outcome` `completed` and
+  `entries.serving` `serving` at the record's tenure, an `Abandon` of its action or no `Abandon`, do not stop, start
+  or reboot the old host's instance: the target
+  of a handoff completes its recovery by preempting the old host's registration, and its restart refuses `unheld`
+  and parks where a boot has ended that registration ([RB-handoff](RB-handoff.md) step 3).
 - **Expected invariant:** each moved shard keeps its volume and generation.
 - **Timeout:** as that runbook.
 - **Deviation:** a shard has no standby: it cannot be handed off until the loop's enrollment names one (behind
   `StandbyGate` on this tree); do not retire the host. A shard the old host owns whose record states single
   reach (`Reach::Instance` or `Reach::Attached`) cannot be handed off at all: the loop names no standby for it,
   and neither a standby's takeover nor a fresh host recovers it (What the code does); do not retire the host.
+  A handoff from the old host stays unreleased past `{wave_progress_us}` while the old host still owns a shard: the
+  gate refuses the next handoff from it, `busy` and then `halted`, and step 4 does not open while a record names the
+  old host owner. Keep the instance running, since it serves each shard it still owns, and read proof 3 of
+  [RB-wave](RB-wave.md) step 7 for the action, which needs no stop: the shard's record names another host owner at a
+  tenure later than the action's, and that owner's entry in a fresh report reads `entries.recovery.outcome`
+  `completed` and `entries.serving` `serving` at the record's tenure. Where it holds, the action ends by that step's
+  `Abandon`, and a halt that stands takes RB-wave steps 5 and 6. Where it does not hold, escalate to
+  `{escalation_owner}` with the action's id, the shard records and the list of the shards the host still owns.
 - **Retry or reconcile:** as that runbook.
 - **Rollback or roll-forward:** a second handoff, which moves the shard to the standby its record then names
   and never to the drained host.
@@ -323,7 +337,22 @@
   with no ended entry and no mark, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks.
 - **Action:** stop the old host's owner and standby processes and keep them stopped, by stopping its instance or
-  disabling their supervisor, which otherwise reruns them. The stop ends new nominations of the old host. The loop
+  disabling their supervisor, which otherwise reruns them. The stop waits on one read for each shard that a handoff
+  took from the old host, by step 2, by the drain of [RB-handoff](RB-handoff.md) step 5 or by an earlier handoff,
+  whatever ended its action: the shard's record names another host owner, and that owner's entry in a
+  fresh report reads `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure.
+  `entries.served` is no part of this read. That owner has then preempted the old
+  host's registration. A shard that lacks this read holds the stop: escalate it to `{escalation_owner}` once
+  `{wave_progress_us}` has passed behind its handoff. Then read `gate.unreleased` beside `gate.rebuilt` in
+  `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)): zero beside true shows
+  that the gate holds no unreleased action. On another reading wait `{wave_progress_us}` for the release. Behind
+  that wait the stop goes ahead only where the gate's action list, or the controller's action log where `gate` reads
+  `null`, shows no unreleased handoff whose target is the old host, as the Precondition asks: a count above zero
+  does not show that. Where a handoff's action stays unreleased, proof 3 of [RB-wave](RB-wave.md) step 7 holds for
+  it on the first read above with no stop, and proof 1 only behind a stop of the instance, not of its supervisor
+  alone. Right ahead of the stop, make the Target proof's reads again, since a standby role of the old host can have
+  become an owner role in the wait: where a record names the old host owner, make no stop and go back to step 2.
+  The stop ends new nominations of the old host. The loop
   can still start a fence of an owner from the last report it holds for the host, or from a survey it already
   admitted: the host agent keeps sealing the process's last status for `STALE_US` (3 s) after it arrives
   (`Agent::seal` in `host/agent.rs`), and actuation takes an admitted survey for up to one tick. So once the exit is
@@ -406,9 +435,20 @@
   takeover or, where the record names no standby or one the loop reads lost, a fresh host the loop has to enroll
   (`need-fresh`). For a shard whose record states single reach neither comes: the loop reads no need for it,
   the flip refuses it, and the retired row is no evidence of a lost disk, so that shard would have no owner that can act
-  for as long as the instance stands; do not retire the host. Undo the stop so that the host's processes start again, hand the shard off by step 2 and repeat
+  for as long as the instance stands; do not retire the host. Where the stop was the supervisor's, undo it so that
+  the host's processes start again, hand the shard off by step 2 and repeat
   this step; a shard that names the host standby over an ended entry or a mark of its owner lets the started
-  host's takeover commit there as well, so hand that shard off by step 2 too. A host whose instance reads terminated cannot start again: its shard has a lost owner, which its
+  host's takeover commit there as well, so hand that shard off by step 2 too. Where the stop was the instance's and
+  the record states shared reach, leave the instance stopped: on the kernel's driver a stopped holder's registration
+  was gone at that host's next start, and the owner's restart then refuses `unheld` and parks, with no code that
+  opens the shard ([RB-handoff](RB-handoff.md) step 3). The loop reads the stopped host lost once its stop has stood
+  for the dwell and its reports are silent, and the shard's recovery is the takeover of the standby its record
+  names or, where it names none, of a fresh host (`need-fresh`, behind `StandbyGate` on this tree). Escalate to
+  `{escalation_owner}` with the shard record and the volume record, and with the old host's last accepted report:
+  only an entry for the shard that read `completed` and `serving` at the record's tenure shows that this host held
+  the reservation. Repeat this step once no record names the
+  old host owner. A shard of single reach on the stopped instance goes by
+  [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance). A host whose instance reads terminated cannot start again: its shard has a lost owner, which its
   standby's takeover or a fresh host recovers; follow [RB-blocker](RB-blocker.md) for that shard and retire the
   host only once no record names it owner. A shard of single reach on such a host has neither: take it by
   [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance).
@@ -584,7 +624,7 @@ For the shard of each role, the named host:
    case unless it matches an exception above or the restart diagnostic with `entries.recovery.store` `refused`
    instead of `unknown`;
 6. has role room, counting the roles this list has already given it: fewer standby roles than
-   `standbys_per_host_max` (read from `{config}`; 6 when the file leaves the default), where a standby role is a
+   `standbys_per_host_max` (read from `{config}`; 10 when the file leaves the default), where a standby role is a
    census entry that names it, or a record that names it standby while the shard's census entry names another host
    and it holds a live attach of that shard's active volume (read the volume record as
    [RB-attach-slots](RB-attach-slots.md) step 1 does). A record that names it standby over an ended, detached,

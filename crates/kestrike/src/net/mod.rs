@@ -71,7 +71,7 @@ pub(crate) mod ena_hardware_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
-mod host_pair_tests;
+pub(crate) mod host_pair_tests;
 #[cfg(test)]
 mod q1_replay_tests;
 #[cfg(test)]
@@ -217,6 +217,8 @@ mod geometry;
 mod geometry_tests;
 #[cfg(test)]
 mod get_bound_tests;
+#[cfg(test)]
+mod get_deadline_tests;
 #[cfg(test)]
 mod get_retry_wait_tests;
 #[cfg(test)]
@@ -577,7 +579,8 @@ pub use geometry::{
     GeometryRefusal,
 };
 pub use memory::{
-    EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig, sources,
+    EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig,
+    sources, sources_charge,
 };
 pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,

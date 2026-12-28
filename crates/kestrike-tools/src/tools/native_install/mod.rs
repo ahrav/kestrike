@@ -1,6 +1,8 @@
 pub const NAME: &str = "native-install";
 
 #[cfg(target_os = "linux")]
+mod answer;
+#[cfg(target_os = "linux")]
 mod apply;
 #[cfg(target_os = "linux")]
 pub mod cleared;

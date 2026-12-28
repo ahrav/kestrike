@@ -68,6 +68,7 @@ fn world(own_last: bool, registered: bool, fenced: bool) -> (Shared, Item, Table
         host: later.0,
         pair: later.1,
         attach,
+        limits: None,
     });
     let store = restart_tests::store(shard_record(), first);
     let key = Key::Volume(volume_id());
