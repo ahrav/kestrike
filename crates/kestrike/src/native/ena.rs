@@ -549,18 +549,30 @@ pub(crate) fn counted<const N: usize>(
 
 /// The line a start writes, once it has attached a port, over a linked ENA driver that lacks the statistics mark `mark`, and `None` over one that defines it (`marked`). The line is a notice that the install lacks the patch and changes no read: the port reads its allowance counters over every driver the build links. The attach itself writes nothing: the start's stage puts the line where it puts the environment's native log.
 pub(crate) fn unmarked(marked: bool, mark: &str) -> Option<String> {
-    (!marked).then(|| {
-        format!(
-            "the linked ENA driver lacks {mark}: it predates the repair of its statistics reads; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
-        )
-    })
+    lacking(marked, mark, "its statistics reads")
 }
 
 /// The line a start writes beside that of [`unmarked`] over a linked ENA driver that lacks the probe's mark `mark`, and `None` over one that defines it (`marked`). The driver's probe of the port's device has run by then, inside the environment's initialization, so the line says what the driver is and stops nothing.
 pub(crate) fn unreset(marked: bool, mark: &str) -> Option<String> {
+    lacking(
+        marked,
+        mark,
+        "its probe, which on a failure may free memory the device still holds",
+    )
+}
+
+pub(crate) fn unkept(marked: bool, mark: &str) -> Option<String> {
+    lacking(
+        marked,
+        mark,
+        "its start, which on a failure may free queue memory the device still holds",
+    )
+}
+
+fn lacking(marked: bool, mark: &str, repair: &str) -> Option<String> {
     (!marked).then(|| {
         format!(
-            "the linked ENA driver lacks {mark}: it predates the repair of its probe, which on a failure may free memory the device still holds; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+            "the linked ENA driver lacks {mark}: it predates the repair of {repair}; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
         )
     })
 }
@@ -1047,9 +1059,14 @@ fn info(id: u16) -> Result<sys::rte_eth_dev_info, PortError> {
 // only when the preparation error counter rose or cannot be read, which
 // covers the driver recording the packet before its post failed; a proven
 // stop cleared bus mastering before the driver stopped and freed its queues,
-// returning every held packet. A start that fails inside the driver frees
-// the receive buffers it posted itself, with bus mastering on, relying on
-// the driver's queue-destroy command. The port's lease comes from `attach`,
+// returning every held packet. A start that fails inside a driver that
+// defines `spdk_sys::ENA_START_MARK` returns the receive buffers it posted
+// and frees a queue's rings only where the device answered both deletes of
+// that queue with success; every other queue stays allocated. The driver
+// marks the port as started so the port's stop can clear bus mastering
+// before the driver frees the retained queues. A driver without that mark
+// frees them inside the failed start, with bus mastering on, whatever the
+// deletes returned. The port's lease comes from `attach`,
 // which leases this port's own function, and leaves only through
 // `stop_proof`. The port holds the claim of its PCI address for its
 // lifetime, so only its own methods start, stop or reconfigure the driver's
@@ -1156,7 +1173,7 @@ unsafe impl Port for EnaPort<'_> {
             self.lost();
             return Err(Unproven);
         }
-        // A failed start can leave the driver started under the Configured or Reinitialized state, and a failed restart step leaves the port Restarting; the driver's stop returns zero for a port it never started.
+        // After a failed start, the port can be `Configured` or `Reinitialized` while the driver still counts it as started and retains queues until stop. A failed restart step leaves the port `Restarting`. The driver's stop returns zero for an unstarted port.
         // SAFETY: `set_bus_master(false)` succeeded, so bus mastering is off and read back clear, and the function showed no request pending behind that.
         if self.state != State::Stopped && unsafe { self.stop_driver() } != 0 {
             // The driver kept its queues and the packets on them; bus mastering stays off.

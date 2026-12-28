@@ -184,7 +184,9 @@ use super::dataplane::{
     start_port, stations, stop_allowed, stop_port,
 };
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, NativeDma};
-use super::ena::{EnaPort, PortError, PortReading, Unclosed, identified, unmarked, unreset};
+use super::ena::{
+    EnaPort, PortError, PortReading, Unclosed, identified, unkept, unmarked, unreset,
+};
 use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished, echo};
 use super::handoff::Handoff;
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
@@ -1204,6 +1206,7 @@ impl<P: Platform> Stages<P> for Native {
         let lacks = [
             unmarked(sys::ENA_STATISTICS_MARKED, sys::ENA_STATISTICS_MARK),
             unreset(sys::ENA_PROBE_MARKED, sys::ENA_PROBE_MARK),
+            unkept(sys::ENA_START_MARKED, sys::ENA_START_MARK),
         ];
         for line in lacks.iter().flatten() {
             self.note(line, echo);

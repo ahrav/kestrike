@@ -15,10 +15,11 @@ use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
     RESET_CAUSES, Unclosed, Written, all_found, counted, each_found, errno_of, holds_frame, llq,
-    on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain, unmarked, unreset,
+    on_reset, qualify, received, reset_due, resolved, rx_ring_for, uncertain, unkept, unmarked,
+    unreset,
 };
 use super::env::Environment;
-use super::mempool::{PacketMempool, Role};
+use super::mempool::{PacketMempool, Role, entries};
 use super::mock;
 use super::pci::Function;
 use super::pci_tests::Dir;
@@ -716,6 +717,18 @@ fn a_start_s_line_names_the_probe_s_mark_only_over_a_driver_without_it() {
     assert_eq!(unreset(true, "the_mark"), None);
 }
 
+/// `unkept` returns a rebuild-and-relink notice only for linked ENA drivers that predate the failed-start repair.
+#[test]
+fn a_start_s_line_names_the_start_s_mark_only_over_a_driver_without_it() {
+    assert_eq!(
+        unkept(false, "the_mark").as_deref(),
+        Some(
+            "the linked ENA driver lacks the_mark: it predates the repair of its start, which on a failure may free queue memory the device still holds; build the native install again with crates/spdk-sys/native/install.sh build and link it\n"
+        )
+    );
+    assert_eq!(unkept(true, "the_mark"), None);
+}
+
 /// Transmit queue 0 exists from start to stop. `tx_cleanup` returns zero locally for configured and stopped ports; `rte_eth_tx_done_cleanup` returns `-ENODEV` for the detached port ID.
 #[test]
 fn a_configured_or_stopped_port_answers_a_transmit_cleanup_with_zero() {
@@ -1155,6 +1168,12 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
             let device = lease.device();
             let dir = Dir::new(0x0406, Some(false));
             let supervisor = Arc::new(Recorder::new());
+            assert!(arena.pools().pool(PoolKind::PacketReceive).claim_served());
+            let mocked = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
+            let (enqueue, dequeue) = entries(Role::Receive);
+            let kept = Rc::new(RefCell::new(Vec::new()));
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let (returns, calls, armed) = (Rc::clone(&kept), Rc::clone(&seen), mocked.mp);
             let mut port = EnaPort::detached(
                 Function::file_backed(&dir.0).unwrap(),
                 None,
@@ -1162,11 +1181,19 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
                 false,
                 supervisor.clone(),
             )
-            .leased(lease);
+            .leased(lease)
+            .driver_stop(move |pci| {
+                let mut returns = returns.borrow_mut();
+                calls
+                    .borrow_mut()
+                    .push((pci.command().unwrap(), returns.len()));
+                // SAFETY: each object came from the armed mock pool's dequeue and is returned once.
+                let rc = unsafe { enqueue(armed, returns.as_ptr(), returns.len() as u32) };
+                returns.clear();
+                rc
+            });
 
             // The leased device's receive pool: the mock pool's state under a native structure whose private header is real memory.
-            assert!(arena.pools().pool(PoolKind::PacketReceive).claim_served());
-            let mocked = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
             // SAFETY: all zeroes is a valid empty pool and private header.
             let native: &'static mut NativePool =
                 Box::leak(Box::new(unsafe { std::mem::zeroed() }));
@@ -1218,7 +1245,24 @@ fn start_refuses_not_ready_until_the_registration_verified_and_after_a_failed_re
                 "{restarted:?}"
             );
 
+            // The driver can retain posted receive buffers after a failed start until its stop returns them.
+            let mut posted = [ptr::null_mut(); 2];
+            // SAFETY: `posted` holds two slots and `mocked.mp` is the armed mock pool of the receive ops.
+            assert_eq!(unsafe { dequeue(mocked.mp, posted.as_mut_ptr(), 2) }, 0);
+            kept.borrow_mut().extend(posted);
+            assert_eq!(arena.report(PoolKind::PacketReceive).posted, 2);
+
             assert!(Port::stop(&mut port).is_ok());
+            assert_eq!(
+                *seen.borrow(),
+                [(0x0402, 2)],
+                "the driver's stop ran once, with bus mastering clear and both buffers still posted"
+            );
+            assert_eq!(
+                arena.report(PoolKind::PacketReceive).posted,
+                0,
+                "the driver's stop returned both ahead of the proof"
+            );
             let stopped = port.stop_proof().expect("a proven stop returns the lease");
             registration.device_stopped(stopped).unwrap();
             assert_eq!(supervisor.requests(), 0, "no containment was asked");
