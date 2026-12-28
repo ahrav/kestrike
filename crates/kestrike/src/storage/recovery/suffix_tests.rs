@@ -2407,45 +2407,103 @@ fn a_log_that_turns_takes_the_region_s_blocks_above_each_settled_floor_and_one_t
     }
 }
 
+fn ended_behind_a_floor_of_9(failed: bool) -> SuffixLog {
+    let mut log = opened((LIMITS, 8), (2, 10), 2);
+    log.turns();
+    for lsn in 2..10 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    log.covered(9);
+    log.extend(20);
+    assert_eq!(log.capacity(), 17);
+    for lsn in [10, 11] {
+        let record = insert(lsn as usize, 8 * lsn);
+        assert_eq!(log.append(0, &record), Ok(position(lsn, 0)));
+        log.seal();
+    }
+    let (lsn, first) = take(&mut log).unwrap();
+    assert_eq!(lsn, 10);
+    match failed {
+        true => {
+            log.failed(lsn);
+            assert_eq!(take(&mut log), Some((lsn, first)), "the retry's bytes");
+            log.written(lsn);
+        }
+        false => {
+            log.written(lsn);
+            log.strayed();
+        }
+    }
+    let (queued, _) = take(&mut log).expect("the block sealed ahead of the bad end");
+    assert_eq!(queued, 11);
+    log.written(queued);
+    log
+}
+
 #[test]
-fn a_block_s_failed_write_and_a_stray_of_the_metadata_area_each_end_the_ring_at_the_tenure_s_first_region()
- {
+fn one_bad_end_stops_every_later_grant_and_leaves_the_room_granted_ahead_of_it_usable() {
     for failed in [true, false] {
-        let mut log = opened((LIMITS, 8), (2, 10), 2);
-        log.turns();
-        for lsn in 2..10 {
-            assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+        let mut log = ended_behind_a_floor_of_9(failed);
+        assert_eq!(log.turning(), None, "{failed}");
+        assert_eq!(
+            (log.bound(), log.headroom()),
+            (17, Some((5, 0))),
+            "{failed}: the bound is the capacity the floor of 9 gave, 5 blocks ahead of the head at 12"
+        );
+        for lsn in 12..17 {
+            assert_eq!(log.unit(lsn), log.unit(lsn - 8), "block {lsn}");
+            assert!(
+                lsn - 8 < 9,
+                "the block that held the unit lies below the floor"
+            );
+            assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)), "{failed}");
         }
-        log.covered(9);
-        log.extend(20);
-        assert_eq!(log.capacity(), 17);
-        for lsn in [10, 11] {
-            let record = insert(lsn as usize, 8 * lsn);
-            assert_eq!(log.append(0, &record), Ok(position(lsn, 0)));
-            log.seal();
-        }
-        let (lsn, first) = take(&mut log).unwrap();
-        assert_eq!(lsn, 10);
-        match failed {
-            true => {
-                log.failed(lsn);
-                assert_eq!(take(&mut log), Some((lsn, first)), "the retry's bytes");
-                log.written(lsn);
-            }
-            false => {
-                log.written(lsn);
-                log.strayed();
-            }
-        }
-        let (queued, _) = take(&mut log).expect("the block sealed ahead of the stray");
-        assert_eq!(queued, 11);
-        log.written(queued);
-        refused(&mut log, 0, &insert(12, 96), SuffixRefusal::Exhausted);
+        refused(&mut log, 0, &insert(17, 136), SuffixRefusal::Exhausted);
         assert!(log.handoff_due(1) && !log.publication_due(1));
-        assert_eq!(log.turning(), None);
         log.turns();
-        log.covered(11);
-        refused(&mut log, 0, &insert(12, 96), SuffixRefusal::Exhausted);
+        log.covered(16);
+        log.extend(40);
+        assert_eq!(
+            (log.capacity(), log.reserved(), log.turning()),
+            (17, 17, None),
+            "{failed}: a later floor of 16 grants nothing"
+        );
+        refused(&mut log, 0, &insert(17, 136), SuffixRefusal::Exhausted);
+    }
+}
+
+#[test]
+fn a_block_whose_write_ended_badly_takes_no_other_bytes_in_its_tenure() {
+    for failed in [true, false] {
+        let mut log = ended_behind_a_floor_of_9(failed);
+        let unit = log.unit(10);
+        assert_eq!(
+            unit,
+            log.unit(18),
+            "premise: block 18 lies on block 10's unit"
+        );
+        let mut taken = Vec::new();
+        for floor in [11, 16, 17, 40, u64::MAX] {
+            log.turns();
+            log.covered(floor);
+            log.extend(u64::MAX);
+            loop {
+                let head = log.head();
+                let Ok(position) = one_block(&mut log, head) else {
+                    break;
+                };
+                taken.push(position);
+            }
+        }
+        assert_eq!(
+            taken,
+            (12..17).map(|lsn| position(lsn, 0)).collect::<Vec<_>>(),
+            "{failed}: the blocks the log takes behind the bad end, under every later floor"
+        );
+        assert!(
+            (12..17).all(|lsn| log.unit(lsn) != unit),
+            "{failed}: none of them lies on block 10's unit"
+        );
     }
 }
 
@@ -2463,13 +2521,13 @@ fn behind_a_stray_in_its_first_region_the_headroom_counts_the_blocks_the_log_sti
     log.strayed();
     assert_eq!(
         log.headroom(),
-        Some((5, 0)),
-        "the bound is the start's 2 and the region's 8, below the capacity of 12, and the head stands at 5"
+        Some((7, 0)),
+        "the bound is the capacity of 12 that the floor of 4 gave, and the head stands at 5"
     );
-    for lsn in 5..10 {
+    for lsn in 5..12 {
         assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
     }
-    refused(&mut log, 0, &insert(10, 80), SuffixRefusal::Exhausted);
+    refused(&mut log, 0, &insert(12, 96), SuffixRefusal::Exhausted);
     assert_eq!(log.headroom(), Some((0, 0)));
 }
 

@@ -929,14 +929,16 @@ behind such a write:
   owner's own writes on a drive of its host and on an `io2` volume that a
   second host can attach, and it ends for a
   tenure with the first write of its metadata area that ends without a
-  completion the device posted: that tenure holds each block and each slot
-  once from there on, and its last block is the last of the region's blocks
-  from its first. Where that write finds the tenure inside those blocks, its
-  roll is due those 32 or 128 blocks ahead of its last block, 50 seconds or
-  more behind its open. Where it finds the tenure past them, the tenure has
-  no block left: each PUT ends failed and each removal that needs a record
-  is refused until a new tenure serves, and its roll is due at once, 50
-  seconds or more behind its open. Such a
+  completion the device posted: that tenure takes no block and no slot a
+  second time from there on. Its last block is the last one that its settled
+  checkpoints had given it by that write: the last of the region's blocks
+  from its first or, where it had taken blocks again, the block one region
+  above the cut of its last settled checkpoint, so the blocks it was given
+  ahead of that write stay its own. A block whose write ended so is written
+  again at its own place, with the same bytes, where the device posted an
+  error status for it, and its place takes no other block in that tenure.
+  The tenure's roll is due those 32 or 128 blocks ahead of its last block,
+  50 seconds or more behind its open. Such a
   tenure acknowledges changes at the pace of the entry above.
   On the plan's simulated device a tenure of 64 keys, one of 256
   and one of 1,024 took 200 changes a second, a block each, through 2,072,
@@ -1197,8 +1199,8 @@ slots and its delta blocks again ([How a tenure ends](#how-a-tenure-ends)),
 so an owner whose device posts a success for each write of its metadata area
 starts where a restart is asked of it or its process ends, and its changes
 set no count of starts a day. A write of that area that ends otherwise ends
-the second use for its tenure, which rolls once: at once where it has passed
-its first region's blocks, and by its slots or its blocks where it has not.
+the second use for its tenure, which rolls once: by its slots, or by the
+blocks that its settled checkpoints had given it.
 The tenure behind that roll takes them again. The figures below are of an
 owner whose every tenure meets such a write, and they bound what such
 writes can cost. A tenure behind such a write ends by its delta

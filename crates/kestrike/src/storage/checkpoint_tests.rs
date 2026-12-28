@@ -3174,6 +3174,38 @@ fn a_stage_that_ends_with_a_unit_write_out_leaves_each_slot_one_stage_and_one_th
 }
 
 #[test]
+fn a_checkpoint_slot_gets_no_second_use_behind_one_bad_end_though_each_write_of_it_returned() {
+    let mut possible = set(None).drained(true);
+    let slot = possible.free_slot().expect("a fresh set has a free slot");
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: 1,
+    };
+    let units = vec![Box::new([0; UNIT_LEN])];
+    let mut stage = StagedCheckpoint::reserved_at(&mut possible, checkpoint, slot, units);
+    stage.wrote(0);
+    stage.returned();
+    stage.abandon(&mut possible);
+    assert_eq!(
+        (possible.quarantined(), possible.free_slot()),
+        (&[slot][..], Some(slot)),
+        "premise: the slot's one write returned, and the set takes the slot again"
+    );
+    possible.stray();
+    assert!(!possible.reuses());
+    let left = possible.free_slot();
+    assert!(
+        left.is_some() && left != Some(slot),
+        "behind the stray the set takes a slot it never wrote and leaves the written one: {left:?}"
+    );
+    assert_eq!(
+        possible.unresolved(),
+        (1, u64::from(possible.layout().slots))
+    );
+}
+
+#[test]
 fn a_step_behind_a_stage_that_ended_with_a_unit_write_out_ends_the_log_s_ring_at_its_first_region()
 {
     use crate::storage::LSN_LIMIT;

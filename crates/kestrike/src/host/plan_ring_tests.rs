@@ -258,19 +258,23 @@ fn turned_shared(
 }
 
 fn a_tenure_of_shared_reach_turns(standby: bool) {
-    let shared = shared_reach(64, standby);
+    a_tenure_of_shared_reach_takes(standby, 64, (259, 8 * 259));
+}
+
+fn a_tenure_of_shared_reach_takes(standby: bool, keys: u64, (region, changes): (u64, u64)) {
+    let shared = shared_reach(keys, standby);
     let slots = shared.1.layout().slots;
-    let left = turned_shared(&shared, Role::Fresh, (8 * 259, None));
-    assert_eq!(left.region, 259, "premise: 256 blocks and three");
+    let left = turned_shared(&shared, Role::Fresh, (changes, None));
+    assert_eq!(left.region, region, "premise: the region of {keys} keys");
     assert_eq!(
         (left.taken, &left.refused, left.rolls, &left.exit),
-        (8 * 259, &None, 0, &Exit::Stopped),
+        (changes, &None, 0, &Exit::Stopped),
         "{left:?}"
     );
     assert!(
-        8 * 259 - left.cut <= 259 && left.capture > slots,
-        "the last cut stands within one region of the head, behind more publications than the {slots} slots: \
-         {left:?}"
+        changes - left.cut <= region && (changes < 4 * region || left.capture > slots),
+        "the last cut stands within one region of the head, and four regions take more publications than the \
+         {slots} slots: {left:?}"
     );
     assert_eq!(shared.2.shard().standby.is_some(), standby);
     let again = turned_shared(&shared, Role::Restart, (100, None));
@@ -279,6 +283,18 @@ fn a_tenure_of_shared_reach_turns(standby: bool) {
         (100, &None, &Exit::Stopped),
         "the restart opens over the turned region and takes changes: {again:?}"
     );
+}
+
+#[test]
+fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_through_three_regions_of_256_keys()
+ {
+    a_tenure_of_shared_reach_takes(false, 256, (1_027, 3 * 1_027));
+}
+
+#[test]
+fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_past_one_region_of_1_024_keys()
+ {
+    a_tenure_of_shared_reach_takes(false, 1_024, (4_099, 4_099 + 2_000));
 }
 
 #[test]
@@ -294,7 +310,8 @@ fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_thr
 }
 
 #[test]
-fn a_stray_in_the_third_region_of_a_tenure_of_shared_reach_ends_its_turns_and_the_tenure_rolls() {
+fn a_stray_in_the_third_region_of_a_tenure_of_shared_reach_stops_its_grants_and_it_rolls_a_margin_ahead_of_its_room()
+ {
     let shared = shared_reach(64, true);
     let left = turned_shared(&shared, Role::Fresh, (8 * 259, Some(2 * 259 + 100)));
     assert_eq!(
@@ -303,8 +320,9 @@ fn a_stray_in_the_third_region_of_a_tenure_of_shared_reach_ends_its_turns_and_th
         "{left:?}"
     );
     assert!(
-        (2 * 259 + 100..=2 * 259 + 101).contains(&left.taken) && left.cut == left.taken,
-        "the log takes the change of the stray's own round at the most, and the roll's cut holds each: {left:?}"
+        left.taken == 2 * (259 - 33) + 259 - 32 && (2 * 259 + 100..=left.taken).contains(&left.cut),
+        "the second pass cut at 452, so the stray finds the tenure with room to block 711: it takes changes to \
+         32 blocks ahead of that and rolls, and the roll's cut lies behind the stray: {left:?}"
     );
     let again = turned_shared(&shared, Role::Restart, (100, None));
     assert_eq!(

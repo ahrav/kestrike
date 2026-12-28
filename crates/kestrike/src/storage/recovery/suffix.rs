@@ -541,11 +541,12 @@ impl SuffixLog {
         false
     }
 
-    /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.
     fn exhausted(&self, j: u64) -> u64 {
+        let once = self.start.saturating_add(j);
         match self.ring {
             Ring::Turns => LSN_LIMIT + 1,
-            Ring::Once | Ring::Ended => self.start.saturating_add(j).min(LSN_LIMIT + 1),
+            Ring::Once => once.min(LSN_LIMIT + 1),
+            Ring::Ended => once.max(self.capacity).min(LSN_LIMIT + 1),
         }
     }
 
