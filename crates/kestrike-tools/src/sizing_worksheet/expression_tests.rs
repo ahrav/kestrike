@@ -503,8 +503,8 @@ fn on_a_small_stack(case: impl FnOnce() + Send + 'static) {
         .expect("the case passes on a 2 MiB stack");
 }
 
-/// Expressions nested 200 levels deep parse, evaluate and drop on a 2 MiB stack in an unoptimized
-/// build.
+/// Expressions nested 200 levels deep parse, evaluate and drop on a 2 MiB stack in the dev profile's
+/// build of this crate, at `opt-level = 2`.
 #[test]
 fn the_deepest_nesting_reads_evaluates_and_drops() {
     on_a_small_stack(|| {
