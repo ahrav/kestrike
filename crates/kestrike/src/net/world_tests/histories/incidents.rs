@@ -12234,7 +12234,7 @@ mod tests {
     fn a_lost_fragment_freed_before_its_first_custody_turn_ends_unsuccessful_under_the_premise() {
         use super::super::tests::ends_as_declared_at;
         let unseen = unseen_hole();
-        for root in [193, 316, 464] {
+        for root in [193, 344, 464] {
             ends_as_declared_at(&unseen, root);
         }
     }
