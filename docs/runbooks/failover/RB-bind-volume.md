@@ -2434,7 +2434,14 @@ What the read does not see:
     [A hold that RB-hold-device routed here](#a-hold-that-rb-hold-device-routed-here). That section adds no
     release to this step and lifts none of its vetoes: a kernel binding ends there in three reads and an
     escalation, and a record of another boot alone leads to an act, the clear that step 3's item on
-    `AlreadyBound` makes under the Rollback's conditions.
+    `AlreadyBound` makes under the Rollback's conditions. That section opens on the read of the record and
+    its devices that RB-hold-device step D2 made for the refusal. Where this step was entered with no such
+    read, as behind a single refused attach that no held restart stands behind, that read is made now, as
+    that section states it, with `{volume_id}` and the address of the kept `bound` line, and no earlier
+    read stands in its place: step 3's read of the record and its devices showed the controller ahead of
+    the refusal. Where one of the two inputs is not in hand, or the read does not count there, run no
+    release and no bind, and escalate to `{escalation_owner}` with the owner's lines and what the read
+    printed.
   - No custody notice and no owner process, a refusal this step makes a release for, and step 3's verified
     result does not stand for this binding: its read of the record and its devices was not made on the present
     boot, printed other lines than the Expected invariant's or a line of no answer in a value's place, an item
@@ -3510,25 +3517,45 @@ of the running boot whose controller is off `vfio-pci`, which the attach refuses
 (`SpdkAttachError::KernelBinding`). Each is a refusal of an owner's attach, so
 [step 4](#step-4-route-an-owners-refused-attach) holds for it as for every other: its reads of the owner's
 custody and its vetoes stand ahead of every act below, and this section adds no release to that step. Keep
-the whole output of the read that RB-hold-device made. The supervisor and the owner rebind nothing: each act
-below is `{oncall}`'s.
+the whole output of the read that RB-hold-device made. Where step 4 referred here a refusal that no read of
+RB-hold-device step D2 stands behind, as a single refused attach behind a bind and no held restart is, make
+that read now, ahead of the parts below: `kestrike-inspect bind-record` as step 3's Expected invariant gives
+it, with `{volume_id}` and the address of the kept `bound` line of the bind that wrote the record, counted
+only where it returned at exit 0 inside three minutes of its start and its whole output is kept. No earlier
+read stands in its place: step 3's read of the record and its devices showed the controller ahead of the
+refusal. A read that does not count, and one that was not made because the volume's ID or that address is
+not in hand, shows neither part below. The supervisor and the owner rebind nothing: each act below is
+`{oncall}`'s.
 
-**A record of another boot.** The read ended `record: of another boot: no read of a device`: a reboot returned
-the devices to their kernel drivers and kept the record. Where the unit `kestrike-bind.service` is installed
+**A record of another boot.** The read ended `record: of another boot: no read of a device`: the record
+names another boot than the running one, and the read looked at no device. A reboot that kept the record
+leaves such a one, and so does a run of the bind at boot on this boot that refused behind its own record
+and put a record of the earlier boot's ID in its place, as the item on `AlreadyBound` states, so the line
+shows neither when the file was written nor where a device it names stands. Where the unit
+`kestrike-bind.service` is installed
 and enabled, [The bind at boot](#the-bind-at-boot) comes first: What each end means reads the unit's runs of
 this boot and routes each end. For a bind by hand, the one act is the release that the item on `AlreadyBound`
 of [step 3](#step-3-bind)'s Deviation makes over a record of another boot. That item states the read, the
-two prerequisites, the conditions that the Rollback sets ahead of every release and the command, and this
-section restates none of them. The release clears a record of an earlier boot alone, and it refuses and
-keeps the record in these cases among others: a process holds the lock of `{bind_state_dir}`
-(`Lock(Kind(WouldBlock))`); the record is of another instance (`Mappings(Instance)`); a device the record
-names does not stand on its kernel driver at its recorded address (`Mappings(Boot)`). A record of the
+two prerequisites, the conditions that the Rollback sets ahead of every release, the command and what
+follows its cleared line, and this section restates none of them. The release clears a record of an earlier
+boot alone, and it refuses and keeps the record in these cases among others: a process holds the lock of
+`{bind_state_dir}` (`Lock(Kind(WouldBlock))`); the record is of another instance (`Mappings(Instance)`); the
+function at a recorded address shows no PCI pair that the record admits, or stands on another driver than
+the kernel driver of its kind (`Mappings(Boot)`). The release reads that pair and that driver at each
+recorded address and no serial: another controller of the recorded pair that stands at the volume's
+recorded address on `nvme` passes that check as the volume's own would, so the cleared line does not show
+which volume's controller stands there. A record of the
 running boot is no such record: the release restores its devices, removes it and prints `released`, which
 that item escalates. Only the line
 `cleared the record of the earlier boot <boot>`, with the `boot=` value of the read's `record:` line, at exit
-0 leads on: run steps 1 to 3 then, with a fresh read of step 2 right before the bind. A read that ended
+0 leads on, and it leads on as that item states: the release can print a kept line of a staging entry beside
+that line at that status, and the item takes each such entry through the item on a kept staging entry ahead
+of any bind. Where the item on a kept staging entry ends in an escalation for one of them, start no bind.
+Where it ends in none, or the release printed no kept line,
+run steps 1 to 3 then, with a fresh read of step 2 right before the bind. A read that ended
 `record: of another instance: no read of a device` licenses no release, as that item states, and a release
-that refused with `Mappings(Boot)`, as where a recorded device has left its recorded address, kept the
+that refused with `Mappings(Boot)`, as where no function of an admitted pair stands at a recorded address on
+its kernel driver, kept the
 record: in both, stop, leave the record in place, remove nothing by hand, and escalate to
 `{escalation_owner}` with the read and, where a release ran, its output.
 
@@ -3539,8 +3566,11 @@ itself, for the record's lines; the volume's address now, by its serial, which t
 [step 1](#step-1-read-the-volumes-type-and-name-the-controller-and-the-namespace) prints in its controller's
 line, or that block's `stop:` line; and what can be read at the recorded address, the read's `driver:` and
 `override:` lines. A `driver:` or an `override:` line alone proves neither an empty slot nor which device
-stands at the address: a line that holds `unread:` shows no driver link at its read, the device on no driver
-or no device there, and a line that names a driver shows a function there and not its volume. Whatever the
+stands at the address: the controller's `driver:` line that holds `unread:` and ends in
+`No such file or directory` shows no driver link at its read, the device on no driver or no device there; a
+`driver:` line that holds `unread:` behind any other error is a read that was not made, and leaves the
+driver unknown; an `override:` line shows nothing of the driver, whatever it holds; and a line that names a
+driver shows a function there and not its volume. Whatever the
 three reads show, the record stays as it is: run no release and no new bind, remove nothing by hand, and
 escalate to `{escalation_owner}` with the three reads and the state they show, and with the unit's state
 and its journal of this boot where the unit `kestrike-bind.service` is installed. No service counts as
@@ -3561,8 +3591,9 @@ restored. Three states, and what the escalation rules on in each:
 - The read's `driver:` line names a driver while the block names another address for the serial, or prints
   `stop: no controller carries the serial`: a function that is not shown to be the volume's controller stands
   at the recorded address. A release would restore a controller of the recorded PCI pair there as the record's
-  own, whichever volume it serves, and refuse a function of another pair with `NotRecorded(...)`
-  (step 3's Rollback): none is run.
+  own, whichever volume it serves, only where the function also passes the release's check of its driver,
+  which admits `nvme`, `vfio-pci` and no driver, and would refuse a function of that pair on another driver,
+  as one of another pair, with `NotRecorded(...)` (step 3's Rollback): none is run.
 
 A read that shows neither part, a `host:` line among them, a veto of step 4, and a word of step 4 that did not
 come each end the same way: run no release and no bind, and escalate to `{escalation_owner}` with the owner's

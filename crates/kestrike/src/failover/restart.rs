@@ -305,9 +305,9 @@ pub enum Driver {
     LiveQueues,
     /// The attach found the function bound to a driver other than `vfio-pci`.
     KernelBinding,
-    /// The attach refused the mappings record as stale (`SpdkAttachError::Stale`): the record was written on
-    /// another instance or during another boot, or the host showed no instance and boot to hold it to. The
-    /// condition is that error whole, so this value does not tell the three states apart.
+    /// The attach refused the mappings record as stale (`SpdkAttachError::Stale`): the record names another
+    /// instance or another boot, or the host showed no instance and boot to hold it to. The condition is that
+    /// error whole, so this value does not tell the three states apart.
     StaleRecord,
 }
 

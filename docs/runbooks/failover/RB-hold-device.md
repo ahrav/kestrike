@@ -284,26 +284,51 @@ the device acceptance record, so no hold stands on that record's refusal.
   [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) gives the read: the entry's volume, and the address
   of the kept `bound` line of the bind that wrote the record. The first read holds the record's `instance=`
   and `boot=` to the host's instance and to its `boot now:` line. The second is the controller's driver link
-  at the address the record names, the read's `driver:` line. A line `record: of another boot` or
-  `record: of another instance` confirms a stale record (`Driver::StaleRecord` in `failover/restart.rs`) and
-  no ready failure of the device: an owner whose restart's attach refuses the record reports `driver`, and
-  an owner that refuses it at the install on a withheld attach (`Pending::install_restart`, which a lab build
-  of `kestrike-owner` alone calls), or an owner of an earlier build, reports `ready`. A `driver:` line that
-  names another driver than `vfio-pci`, as the line of a controller on `nvme`
-  does, or that holds `unread:` and ends in `No such file or directory`, the line of an address with no
-  driver link, confirms a kernel binding (`Driver::KernelBinding`) and no live queue. Each cause that the
-  read confirms goes to
-  [RB-bind-volume](RB-bind-volume.md#a-hold-that-rb-hold-device-routed-here) with the read's whole output, as
-  acts of `{oncall}` under that runbook's own decision authority: the supervisor and the owner rebind
-  nothing, and this runbook runs no bind and no release and opens no provider case for either cause. A
-  `host:` line in the place of `boot now:` says that the instance ID or the boot ID could not be read as the
-  kernel's own, which the owner's attach refuses as it refuses a stale record: escalate to
-  `{escalation_owner}` with the entry and the read. A read that was not made, that has not returned three
-  minutes behind its start, or that answers in a way that no other sentence of this passage names, a
-  `driver:` line that holds `no answer inside the read's bound` among them, confirms no cause and opens no
-  provider case: escalate to `{escalation_owner}` with the entry and what the read printed. Where the read
-  shows a record of this instance and boot and a `driver:` line that ends in `/vfio-pci`, neither cause
-  holds, and the hold goes on as another check's does, by the sentence that follows.
+  at the address the record names, the read's `driver:` line. Judge the read's end ahead of its lines: a
+  read counts only where it returned at exit 0 inside three minutes of its start and its whole output is
+  kept. The word writes each line as it makes that line's read, the `driver:` line ahead of its read of the
+  override, so a read that failed or stood still behind a line had printed that line: a read that does not
+  count takes the sentence below on a read that confirms no cause, whatever it printed. Each line of a read
+  that counts is what this reader saw at its read, by the mount table of the shell that ran it, and is not
+  the attach's own view: the attach holds the record to the instance and the boot that its own thread's
+  mount table shows (`Host::shown_instance_and_boot`) and judges the record's entry ahead of its look at the
+  driver link, and the read makes none of the attach's checks and reads no queue and no custody. So hold the
+  read to the owner's own refusal wherever one is in hand: the cause of the held restart as the owner's
+  lines name it, where the owner's operator holds those lines, the owner's error stream or its unit's
+  journal. A refusal that names the cause the read shows stands with the read. A refusal that names another
+  cause than the read shows, or that names a stale record or a kernel binding where the read shows neither,
+  disagrees with it.
+  A line `record: of another boot` or `record: of another instance` shows a record that names another boot
+  or another instance than the host's, which an attach over it refuses as stale ahead of its connect
+  (`Driver::StaleRecord` in `failover/restart.rs`): an owner whose restart's attach refuses the record
+  reports `driver`, and an owner that refuses it at the install on a withheld attach
+  (`Pending::install_restart`, which a lab build of `kestrike-owner` alone calls), or an owner of an earlier
+  build, reports `ready`. A `driver:` line of the address given that names another driver than `vfio-pci`,
+  as the line of a controller on `nvme` does, or that holds `unread:` and ends in
+  `No such file or directory`, the line of an address with no driver link, shows the controller off
+  `vfio-pci` at the read, which an attach refuses as a kernel binding (`Driver::KernelBinding`). Neither
+  line shows which check of the attach refused first, since the attach makes other checks ahead of each of
+  the two, and neither shows that no queue lives or that no custody stands. Each of the two is a cause on
+  the holding host that the read confirms, without showing that no other cause stands beside it, and where
+  no refusal in hand disagrees it goes to
+  [RB-bind-volume](RB-bind-volume.md#a-hold-that-rb-hold-device-routed-here) with the
+  read's whole output, and with the refusal where one is in hand, as acts of `{oncall}` under that runbook's
+  own decision authority: the supervisor and the owner rebind nothing, and this runbook runs no bind and no
+  release and opens no provider case for either cause. A `host:` line in the place of `boot now:` says that
+  this reader could not read the instance ID or the boot ID as the kernel's own, a state that the owner's
+  attach, where its own thread meets it, refuses as it refuses a stale record: escalate to
+  `{escalation_owner}` with the entry and the read. A read that was not made, that does not count, or that
+  answers in a way that no other sentence of this passage names, a `driver:` line that holds
+  `no answer inside the read's bound` among them, confirms no cause and opens no provider case: escalate to
+  `{escalation_owner}` with the entry and what the read printed. A read that a refusal in hand disagrees
+  with ends the same way, and its escalation carries both, the read and the refusal. Where the read shows a
+  record of this instance and boot and a `driver:` line that ends in `/vfio-pci`, this reader saw neither
+  cause, and the attach can still have met one: a mount over an ID's file in the owner's mount namespace
+  alone leaves the read as it is and the attach refusing the record as stale. Where no refusal is in hand,
+  the two views cannot be held to each other: the read confirms no cause and opens no provider case, and its
+  escalation to `{escalation_owner}` carries the entry and the read and says that no refusal was in hand.
+  Only beside a refusal in hand that names neither a stale record nor a kernel binding does the hold go on
+  as another check's does, by the sentence that follows.
   Another check recurs on every rerun, or a
   hold with no check recurs with no check, and no standby takes over: suspect the device; read the
   volume's EC2 status as in [step V1](#step-v1-confirm-the-impairment-and-the-hold), and open a provider case
@@ -313,7 +338,8 @@ the device acceptance record, so no hold stands on that record's refusal.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the record reads; for a `driver` or `ready` that recurs beside a record of shared reach, the
   read of the mappings record and its devices as run, with its time, its whole output and its exit status, or
-  that it was not made and why.
+  that it was not made and why, and the owner's refusal as the owner's lines hold it, with who gave it and
+  when, or that none was in hand.
 
 ## The lineage arm refused
 

@@ -403,8 +403,8 @@ pub(super) fn held_by(
 
 impl OwnerLock {
     /// A restart pairs `record` with the matching device entry from the locked mappings file. The outer error is the
-    /// file's: its read error, or `MappingsError::Instance` or `MappingsError::Boot` for a file that another
-    /// instance or another boot wrote (`Mappings::check_current`).
+    /// file's: its read error, or `MappingsError::Instance` or `MappingsError::Boot` for a file that names
+    /// another instance or another boot (`Mappings::check_current`).
     ///
     /// # Errors
     ///
