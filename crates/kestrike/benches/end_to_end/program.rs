@@ -17,6 +17,33 @@
 //! stopped at a read-back that was no hit; 1 for every other stop of the driver and for a line
 //! that is not written whole; and 2 for a fault of the words, of an input or of the start.
 //!
+//! The program stops the client it started, in ordinary code and inside one guard. Behind the
+//! run it writes the run's lines and its sentence, then calls the runtime's stop and reads no
+//! member of the stop's report: the exit status is the run's. The stop does not return where
+//! the runtime contains, as where the port's stop stays unproven, and the process then stays
+//! with every line of the run written. The guard is one catch of an unwinding panic around the
+//! whole of the program, from the read of its words to the stop. A panic that unwinds to it,
+//! the polling thread's own among them, which the stop hands on, has dropped the runtime on its
+//! way where one was started, and the drop takes the stop's path. The program then parks for
+//! good and gives no exit status: the process stays, with its memory, until it is ended from
+//! outside. The guard takes a panic of a build whose panics unwind, as the workspace's profiles
+//! build; a build whose panics abort unwinds no frame and runs no stop.
+//!
+//! Three limits of the program:
+//!
+//! - NO SIGNAL HANDLER: the program installs none, and the runtime installs none of its own. A
+//!   signal whose action ends the process ends it with no stop: the release does not run, the
+//!   port's stop is not proven and the host is left as a death by signal leaves it. A thread
+//!   of the runtime that parks sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole
+//!   process.
+//! - THE THREE FILES ARE READ WHOLE: the settings file, the plan and the tape are each read
+//!   into memory to their end, with no check of the file's owner, mode or kind and no bound on
+//!   its size.
+//! - NO TURN AT A BOUND: at a phase's bound the adapter takes snapshots of the handle's
+//!   counters with no turn between them, until one holds a read of the port at or behind the
+//!   bound or `port_wait_us` has passed. For that span it takes no open ticket and submits no
+//!   held request again.
+//!
 //! Invariant owned by this module:
 //!
 //! - ACTIVATION FIRST: the driver is called, and with it the first key of the tape is offered,
@@ -213,21 +240,33 @@ fn closed((status, said): Ended) -> ExitCode {
     ExitCode::from(status)
 }
 
-/// The program: reads its words, starts the hosted client and runs the order over its handle.
+/// The program: reads its words, starts the hosted client, runs the order over its handle and
+/// stops the client, inside the one guard the module's text states.
 pub(crate) fn main() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let client = Pair::new(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
-    let ended = match client.and_then(|client| order(&args, client)) {
-        Err(reason) => (2, Some(reason)),
-        Ok(order) => match start(order.settings.config.clone()) {
-            Err(refused) => (
-                2,
-                Some(format!("the hosted client did not start: {refused:?}")),
-            ),
-            // The run's sentence is written ahead of the runtime's stop, which begins where
-            // the runtime drops and which a containment does not return from.
-            Ok(runtime) => return closed(ran(runtime.handle(), &order, &mut io::stdout())),
-        },
+    let program = || {
+        let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+        let client = Pair::new(spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES);
+        let order = match client.and_then(|client| order(&args, client)) {
+            Ok(order) => order,
+            Err(reason) => return closed((2, Some(reason))),
+        };
+        let runtime = match start(order.settings.config.clone()) {
+            Ok(runtime) => runtime,
+            Err(refused) => {
+                let reason = format!("the hosted client did not start: {refused:?}");
+                return closed((2, Some(reason)));
+            }
+        };
+        // The run's sentence is written ahead of the stop, which a containment does not
+        // return from.
+        let status = closed(ran(runtime.handle(), &order, &mut io::stdout()));
+        drop(runtime.stop());
+        status
     };
-    closed(ended)
+    match std::panic::catch_unwind(program) {
+        Ok(status) => status,
+        Err(_) => loop {
+            std::thread::park();
+        },
+    }
 }
