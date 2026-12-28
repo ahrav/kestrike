@@ -224,17 +224,40 @@ fn the_rows_of_nvme_and_hdd_enter_the_rule_as_data_and_keep_their_shape_until_th
     assert_eq!(nvme(896).shape.buffer_bytes, 131_072);
     let hdd = by(DeviceKind::Hdd, 192).expect("a rotating disk that follows");
     assert_eq!(row(&hdd), [192, 128, 63, 0, 128, 32]);
-    for (kind, shape) in [(DeviceKind::Nvme, NVME), (DeviceKind::Hdd, EBS)] {
-        for queue in [192, 896] {
-            let kept =
-                AttachShape::derive(Some(kind), &driver(queue, 262_144, None), CHUNK, &unstated);
-            assert_eq!(
-                kept.map(|shaped| shaped.shape),
-                Ok(shape),
-                "{kind} at {queue}"
-            );
-        }
+    let own = |kind, queue: u32, host: &HostGrant| {
+        AttachShape::derive(Some(kind), &driver(queue, 262_144, None), CHUNK, host)
+    };
+    for queue in [192, 896] {
+        let followed = own(DeviceKind::Nvme, queue, &unstated).map(|shaped| row(&shaped));
+        assert_eq!(
+            followed,
+            Ok(row(&nvme(queue))),
+            "the row of nvme follows a grant of bytes at {queue}"
+        );
+        let kept = own(DeviceKind::Nvme, queue, &HostGrant::UNSTATED);
+        assert_eq!(
+            kept.map(|shaped| shaped.shape),
+            Ok(NVME),
+            "a start that grants no bytes keeps the nvme shape at {queue}"
+        );
+        let kept = own(DeviceKind::Hdd, queue, &unstated);
+        assert_eq!(kept.map(|shaped| shaped.shape), Ok(EBS), "hdd at {queue}");
     }
+    let asked = AttachShape::facts(DeviceKind::Nvme).queue;
+    assert_eq!(asked, 96, "the commands of one queue pair of 128 entries");
+    let asked = own(DeviceKind::Nvme, asked, &unstated).expect("the row's own queue");
+    assert_eq!(
+        row(&asked),
+        [96, 72, 23, 1, 72, 23],
+        "95 slots beside the metadata command: 95 / 4 = 23 for the writes, 72 for the reads with a GET \
+         for each, and a PUT for each of the 23 writes"
+    );
+    assert_eq!(
+        (asked.open_writes, asked.maintain),
+        (24, 1),
+        "the 23 write slots and the metadata slot, under the 46 commands of 23 PUTs; the storage's least \
+         work a turn"
+    );
 }
 
 /// Three queues give three tables under one rate that binds none of them: 64 commands leave 61 slots, 15 for
@@ -304,14 +327,11 @@ fn a_bound_and_a_grant_under_the_ebs_shape_are_each_refused_by_name_with_both_nu
     assert_eq!(ebs(192, &crowded), below(ShapeMember::ReadOps, 2, 8));
 }
 
-/// With no rate stated the rule returns, at every queue and every byte grant, the shape each kind is granted
-/// today and the counts that stand beside it: 64 read buffers, 8 write buffers, a GET for each read operation
-/// and 4 PUTs, with the write share the table leaves. The `ebs` shape is compared member for member with the
-/// literal of this file.
 #[test]
-fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_at_every_grant() {
+fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_does_not_follow() {
     let grants = [262_144, 258_048, 131_072, 126_976, 32_768, 16_384];
     let hosts = [HostGrant::UNSTATED, host(None, None)];
+    let mut followed = 0;
     for kind in [
         Some(DeviceKind::Ebs),
         Some(DeviceKind::Hdd),
@@ -328,6 +348,11 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_at_every_grant()
                 .into_iter()
                 .flat_map(|queue| hosts.map(|host| (queue, host)))
             {
+                if kind == Some(DeviceKind::Nvme) && report.is_none() && host != HostGrant::UNSTATED
+                {
+                    followed += 1;
+                    continue;
+                }
                 let derived =
                     AttachShape::derive(kind, &driver(queue, transfer, report), CHUNK, &host);
                 let write_commands =
@@ -351,6 +376,11 @@ fn with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_at_every_grant()
             }
         }
     }
+    assert_eq!(
+        followed,
+        6 * 4,
+        "the row of nvme follows a grant of bytes on a device with no Reports: six transfers at four queues"
+    );
     let unstated = ebs(192, &HostGrant::UNSTATED).expect("the ebs shape");
     assert_eq!((unstated.shape, unstated.write_commands), (EBS, 5));
     assert_eq!(unstated.shape, AttachShape::EBS);

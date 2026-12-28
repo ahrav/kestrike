@@ -22,12 +22,6 @@
 //! write share, the buffer counts, the GETs and the PUTs that go with it. The kinds enter it as rows of data
 //! ([`KindFacts`]), and its body names no kind.
 //!
-//! TODAY-IS-THE-FLOOR: `derive` returns the kind's shape of [`AttachShape::granted`] and the counts beside it,
-//! member for member, for a kind whose row does not follow its grants and for a volume of which no rate is
-//! stated. Every other result holds each member at or above that shape's, and a grant that
-//! would lower one is refused by name with both numbers ([`ShapeRefusal::ReportBound`],
-//! [`ShapeRefusal::BelowToday`]): the rule rounds no bound up.
-//!
 //! SHARES-FIT: in every result the read, metadata, reservation and write shares sum to the table's depth, the
 //! depth is at most the driver's queue, the read buffers hold [`BUFFERS_PER_READ`] and one for each command read
 //! ahead for every GET, each PUT has a write command and a write buffer beside the commands' own, and the PUTs
@@ -145,8 +139,6 @@ const TODAY: (u32, u32, u32) = (64, 8, 4);
 pub(crate) struct KindFacts {
     /// The largest transfer the kind's driver is expected to grant, in bytes.
     pub(crate) transfer: u32,
-    /// The commands the kind's driver is expected to keep accepted at once: a queue of 256 entries less the 64 it
-    /// keeps as completion headroom.
     pub(crate) queue: u32,
     pub(crate) follows: Follows,
     /// Whether the kind's fill writes may hold the read share's idle slots: the answer of
@@ -165,13 +157,6 @@ pub(crate) enum Follows {
     /// Where a rate is stated of the volume.
     Stated,
     /// Where a rate is stated of the volume, and at every grant of a device with no Reports.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no row holds it until a local kind follows its grants"
-        )
-    )]
     Always,
 }
 
@@ -528,8 +513,6 @@ impl AttachShape {
         }
     }
 
-    /// The row of `kind`. `nvme` and `hdd` keep the shape of [`granted`](Self::granted) at every grant; their rows
-    /// take another [`Follows`] once the measurements of their own queues and writes stand.
     pub(crate) const fn facts(kind: DeviceKind) -> KindFacts {
         match kind {
             DeviceKind::Ebs => KindFacts {
@@ -541,8 +524,8 @@ impl AttachShape {
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
-                queue: 192,
-                follows: Follows::Never,
+                queue: 96,
+                follows: Follows::Always,
                 read_share: ReadShare::Kept,
                 maintain: 1,
             },
@@ -678,10 +661,11 @@ impl AttachShape {
     ) -> Result<Shaped, ShapeRefusal> {
         let shape = today.shape;
         let rate = host.commands_a_second(shape.buffer_bytes);
+        let granted = host.read_bytes != 0 || host.write_bytes != 0;
         let follows = match facts.follows {
             Follows::Never => false,
             Follows::Stated => rate.is_some(),
-            Follows::Always => rate.is_some() || driver.report.is_none(),
+            Follows::Always => rate.is_some() || (granted && driver.report.is_none()),
         };
         if !follows {
             return Ok(today);

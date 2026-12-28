@@ -186,7 +186,7 @@ use super::config::Config;
 use super::duties::Periods;
 use super::incarnation::Serving;
 use super::lane::Plane;
-use crate::bind::{NvmeBinding, identity_reach};
+use crate::bind::{DeviceKind, NvmeBinding, identity_reach};
 use crate::failover::planned::Deadline;
 use crate::failover::records::{
     Layout, MAX_ROOT_UNIT, Reach, ShardRecord, UNIT_ENTRIES, VolumeRecord, prefix_floor, slot_units,
@@ -264,11 +264,15 @@ const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; 
 const BUFFER_BYTES: u32 = 16_384;
 const WARM_READS: u64 = 2;
 const CHUNK: u32 = 8192;
-/// The bytes of read-response buffers and of receive-write buffers the plan's host grants an owner. The rule
-/// takes them for a volume that states a rate; with none stated it keeps the 64 and the 8 buffers of the
-/// kind's shape.
 const READ_GRANT: u64 = 64 << 20;
 const WRITE_GRANT: u64 = 24 << 20;
+
+const fn granted(kind: DeviceKind) -> (u64, u64) {
+    match kind {
+        DeviceKind::Nvme => (32 << 20, 8 << 20),
+        DeviceKind::Ebs | DeviceKind::Hdd => (READ_GRANT, WRITE_GRANT),
+    }
+}
 /// The plan's own bound on the writes that stand open at once, which it hands the rule: none, so the rule's
 /// count stands.
 const OPEN_WRITES: Option<u32> = None;
@@ -605,7 +609,14 @@ impl Requests {
     }
 }
 
-fn owner(endpoint: u32, requests: &Requests) -> OwnerConfig {
+const fn batch(kind: DeviceKind) -> u32 {
+    match kind {
+        DeviceKind::Nvme => 32,
+        DeviceKind::Ebs | DeviceKind::Hdd => 16,
+    }
+}
+
+fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
     requests.counted(OwnerConfig {
         endpoint,
         caps: Caps {
@@ -622,7 +633,7 @@ fn owner(endpoint: u32, requests: &Requests) -> OwnerConfig {
             replies: 0,
             max_wait_us: 30_000_000,
         },
-        batch: 16,
+        batch,
         lookup_retries: 3,
         lookup_work: 1024,
         request_slots: 0,
@@ -836,9 +847,10 @@ impl Plan {
             Reach::Shared => Some(ReportShare::of(config.limits)),
             Reach::Instance | Reach::Attached => None,
         };
+        let (read_bytes, write_bytes) = granted(kind);
         let grant = HostGrant {
-            read_bytes: READ_GRANT,
-            write_bytes: WRITE_GRANT,
+            read_bytes,
+            write_bytes,
             operations: config.volume_iops,
             bytes: config.volume_bytes_per_sec,
             clients: u16::try_from(config.clients.len()).unwrap_or(u16::MAX),
@@ -865,7 +877,7 @@ impl Plan {
                 config.object_bytes
             ))
         })?;
-        let caps = owner(config.endpoint, &requests);
+        let caps = owner(config.endpoint, &requests, batch(kind));
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;

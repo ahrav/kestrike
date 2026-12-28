@@ -601,15 +601,119 @@ fn the_sizing_page_states_the_plan_s_figures() {
         .maintenance
         .map(|marks| marks.low_units);
     assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), shared));
-    assert_eq!((nvme.0, nvme.1, nvme.2), (ebs.0, ebs.1, ebs.2));
+    assert_eq!((nvme.0, nvme.1, nvme.2), ((23, 11), (16, 16, 32), 4_349));
     assert_eq!((hdd.0, hdd.1, hdd.2), (ebs.0, ebs.1, ebs.2));
     page.states(&format!(
-        "The counts are those of an owner on each device kind, `ebs`, `nvme` and `hdd`, which holds {} puts \
-         in all.",
+        "The counts are those of an owner on the device kinds `ebs` and `hdd`, which holds {} puts in all.",
         hdd.0.0
     ));
+    let entry = crate::host::recover_reach_tests::mapped(DeviceKind::Nvme);
+    let two = Config {
+        clients: (2..4).map(client).collect(),
+        ..configured(GIB, 1024, 253_888).unwrap()
+    };
+    let local = Plan::of(&two, CpuSet::empty(), Some(&entry)).expect("two clients plan on nvme");
+    let shaped = local.shaped();
+    let shape = shaped.shape;
     page.states(&format!(
-        "The caps are the same on each device kind. On a device of the kind `hdd`, whose reads and writes \
+        "The plan asks the driver for {} queue pairs and a table of {} commands: {} for reads, {} for writes \
+         and {} for the metadata command.",
+        local.spdk().queue_pairs,
+        shape.table_depth,
+        shape.read_commands,
+        shaped.write_commands,
+        shape.metadata_commands
+    ));
+    let caps = &local.owner;
+    page.states(&format!(
+        "It holds {} gets and {} puts, {} request slots, and gives each of two clients a share of {} and a \
+         session {} slots, {} of them for a client's puts.",
+        shaped.gets,
+        shaped.puts,
+        caps.request_slots,
+        caps.peer_requests,
+        caps.caps.slots,
+        caps.put.peer_puts
+    ));
+    page.states(&format!(
+        "At most {} writes stand open at the device at once: the {} write slots and the metadata slot.",
+        shaped.open_writes, shaped.write_commands
+    ));
+    let pools = local
+        .dataplane()
+        .arena
+        .validate()
+        .expect("the arena of the nvme plan validates");
+    let backed = pools.backing_len() as u64;
+    assert_eq!(backed % huge, 0);
+    let count = |kind| pools.pool(kind).count;
+    page.states(&format!(
+        "Its arena holds {} read buffers and {} write buffers of {} bytes, {} maintenance buffers and {} \
+         receive buffers: {} bytes, {} pages of 2 MiB.",
+        count(crate::storage::PoolKind::ReadResponse),
+        count(crate::storage::PoolKind::ReceiveWrite),
+        grouped(u64::from(shape.buffer_bytes)),
+        count(crate::storage::PoolKind::Maintenance),
+        grouped(u64::from(count(crate::storage::PoolKind::PacketReceive))),
+        grouped(backed),
+        backed / huge
+    ));
+    page.states(&format!(
+        "On `nvme` the owner takes {} datagrams in a poll and sends as many.",
+        caps.batch
+    ));
+    assert_eq!(
+        shaped.maintain, 1,
+        "a turn's maintenance call is funded with the storage's least work, as on the other kinds"
+    );
+    page.states(&format!(
+        "Its low-unit mark is {} units where the mark of an owner of {} puts is {}",
+        grouped(nvme.2),
+        ebs.0.0,
+        ebs.2
+    ));
+    let lowered = |queue: u32| {
+        let driver = crate::storage::DriverGrant {
+            queue,
+            transfer: shape.buffer_bytes,
+            report: None,
+        };
+        crate::storage::AttachShape::derive(Some(DeviceKind::Nvme), &driver, 8192, &local.grant())
+    };
+    let (half, least) = (
+        lowered(48).expect("a driver of 48 commands"),
+        lowered(24).expect("a driver of 24 commands"),
+    );
+    for kept in [&half, &least] {
+        assert_eq!(
+            (kept.read_buffers, kept.write_buffers),
+            (shaped.read_buffers, shaped.write_buffers),
+            "the same arena"
+        );
+    }
+    page.states(&format!(
+        "Where the driver keeps {} commands, the same owner attaches once and serves over the same arena \
+         with a table of {}: {} reads and {} writes, {} gets and {} puts. Where it keeps {}, the table is \
+         {}: {} reads and {} writes, {} gets and {} puts.",
+        half.shape.table_depth,
+        half.shape.table_depth,
+        half.shape.read_commands,
+        half.write_commands,
+        half.gets,
+        half.puts,
+        least.shape.table_depth,
+        least.shape.table_depth,
+        least.shape.read_commands,
+        least.write_commands,
+        least.gets,
+        least.puts
+    ));
+    assert!(
+        lowered(23).is_err(),
+        "a driver under the 24 commands of the kind's least shape"
+    );
+    page.states(&format!(
+        "The caps are the same on `ebs` and `hdd`. On a device of the kind `hdd`, whose reads and writes \
          share one queue, the storage holds a fill's write back while a get's read command stands at the \
          device: one held write goes for each {} such commands that end, and every held write goes once {} \
          ms have passed since the first was held.",

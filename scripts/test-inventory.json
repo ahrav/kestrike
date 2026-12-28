@@ -7844,7 +7844,7 @@
             "storage::device::shape_tests::the_rows_of_nvme_and_hdd_enter_the_rule_as_data_and_keep_their_shape_until_they_follow",
             "storage::device::shape_tests::driver_queues_of_64_192_and_896_commands_give_three_tables",
             "storage::device::shape_tests::a_bound_and_a_grant_under_the_ebs_shape_are_each_refused_by_name_with_both_numbers",
-            "storage::device::shape_tests::with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_at_every_grant",
+            "storage::device::shape_tests::with_no_rate_stated_each_kind_keeps_its_shape_and_its_counts_where_its_row_does_not_follow",
             "storage::device::shape_tests::the_open_writes_are_the_puts_commands_under_what_the_lending_gives_and_the_caller_s_bound",
             "storage::device::shape_tests::a_shape_s_maintenance_buffers_are_the_warm_reads_its_table_holds_and_its_metadata_commands",
             "storage::device::shape_tests::the_read_ahead_follows_the_extents_of_the_largest_object_up_to_seven_commands",
