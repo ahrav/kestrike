@@ -822,7 +822,12 @@ fn the_recorded_document_names_its_three_scripts_by_digest_and_its_judge_is_the_
 /// `stdout` of the row `judge over the committed manifest in place`, which runs over the committed
 /// file. The change that adds a profile here also writes that file's SHA-256 there, and so does the
 /// change that adds [`INPUT_ADDED_SINCE_THE_RECORDING`] to a case.
-const ADDED_SINCE_THE_RECORDING: [&str; 2] = ["ena-failed-start", "spdk-grant-shape"];
+const ADDED_SINCE_THE_RECORDING: [&str; 4] = [
+    "ena-failed-start",
+    "spdk-grant-shape",
+    "owner-supervised",
+    "owner-supervised-sigkill",
+];
 
 /// The input that cases of the committed manifest gained since the rows were recorded: the name
 /// under which the fault controller hands a fault case its volume. The recorded rows replay none of

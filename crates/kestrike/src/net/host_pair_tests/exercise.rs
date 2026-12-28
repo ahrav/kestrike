@@ -68,6 +68,30 @@
 //! The session's READY carries caps, a shard and a tenure and names no volume, and no input names one, so
 //! the case holds the carried line to the session by its tenure alone. `check` passes where it printed
 //! its line, whatever `ok` reads.
+//!
+//! # The owner side
+//!
+//! Two further ignored cases run on the owner host, as root: the cases of the hardware lane's profiles
+//! `owner-supervised` and `owner-supervised-sigkill`. Each drives the lab build of the owner program by
+//! its words and binds the volume inside itself, so it is given no mappings file.
+//!
+//! - `KESTRIKE_OWNER_BINARY` is the path of the lab build of the owner program, which the workspace
+//!   lane's step `lab-owner` makes on the host.
+//! - `KESTRIKE_OWNER_CONFIG` is the owner's configuration, the file its supervisor's unit reads.
+//! - `KESTRIKE_OWNER_BIND` is the bind command: its program by an absolute path and its words, one space
+//!   between two.
+//! - `KESTRIKE_OWNER_STATE` is the owner's state directory, where the bind writes its mappings file.
+//! - `KESTRIKE_OWNER_DEFAULT_BINARY`, for the first case alone, is a default build of the owner program.
+//! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset.
+//!
+//! The first case runs the default build's `start`, which ends at status 2 with nothing printed and
+//! nothing bound (`observe: default-build status 2 ...`). It then runs the lab build's `start` with the
+//! bind command, prints that word's report of a bind at status 0 as `observe: bind status=0 line=...` and
+//! its readiness line, `owner supervised and serving`, serves its time, runs `stop`, and releases the
+//! binding with the bind program's `--release --state-dir`; once the mappings file is gone it prints
+//! `observe: release status 0 ...`. A refused bind and a release that left its record print no such
+//! line. The second case runs no default build; half its time behind its readiness line it runs `kill`
+//! and `supervised-restart` and prints the kill's note and the restart's line as `observe:` lines.
 
 use std::io::Write as _;
 
@@ -1245,4 +1269,115 @@ fn a_load_that_no_run_ends_is_ended_by_sigterm_at_once() {
     };
     assert_eq!(ended_by, Some(libc::SIGTERM), "{outcome:?}");
     assert!(sent.elapsed() < bound, "the process ended inside the bound");
+}
+
+/// One run of the program at `program` with `words`, to its end: its exit status and its standard
+/// output. What it wrote to standard error goes to the case's own.
+fn ran(program: &str, words: &[&str]) -> (Option<i32>, String) {
+    let mut command = std::process::Command::new(program);
+    let output = crate::bind::fixture::output_quiet(command.args(words));
+    let output = output.unwrap_or_else(|error| panic!("{program} starts: {error}"));
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    let out = String::from_utf8_lossy(&output.stdout).into_owned();
+    (output.status.code(), out)
+}
+
+/// The report of `start` on a bind command that ended at status 0, the first line of `out`, the word's
+/// standard output; `None` where the bind's status reads otherwise or the line is not the first.
+fn bound(out: &str) -> Option<&str> {
+    (out.lines().next()).filter(|line| line.starts_with("bind status=0 line="))
+}
+
+/// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
+/// the default build's refusal where `refusing` names one, the lab build's `start`, the kill and the
+/// restart's line where `kill` is set, the serve time, the unit's stop and the release of the binding.
+fn supervised(refusing: Option<&str>, kill: bool) {
+    let word = |name: &str| {
+        std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
+    };
+    let (binary, config) = (word("KESTRIKE_OWNER_BINARY"), word("KESTRIKE_OWNER_CONFIG"));
+    let (bind, state) = (word("KESTRIKE_OWNER_BIND"), word("KESTRIKE_OWNER_STATE"));
+    let seconds = std::env::var("KESTRIKE_SERVE_SECONDS").map_or(600, |text| text.parse().unwrap());
+    let serve = Duration::from_secs(seconds);
+    let bind: Vec<&str> = bind.split(' ').collect();
+    let mappings = std::path::Path::new(&state).join("mappings");
+    let absent = || matches!(mappings.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    if let Some(refusing) = refusing {
+        let refusing = word(refusing);
+        let (status, out) = ran(&refusing, &["start", "--config", &config, "--", bind[0]]);
+        assert_eq!(
+            (status, out.as_str()),
+            (Some(2), ""),
+            "the default build refuses"
+        );
+        assert!(absent(), "the default build bound nothing");
+        eprintln!("observe: default-build status 2 and nothing bound");
+    }
+    let start = [&["start", "--config", &config, "--"][..], &bind[..]].concat();
+    let (status, out) = ran(&binary, &start);
+    assert_eq!(status, Some(0), "start: {out}");
+    eprintln!(
+        "observe: {}",
+        bound(&out).expect("start printed the bind's status 0")
+    );
+    let serving = out.lines().find(|line| line.starts_with("start volume="));
+    let serving = serving.expect("start printed the child that serves");
+    eprintln!("owner supervised and serving: {serving}");
+    let since = Instant::now();
+    if kill {
+        std::thread::sleep(serve / 2);
+        let (status, out) = ran(&binary, &["kill", "--config", &config]);
+        assert_eq!(status, Some(0), "kill: {out}");
+        eprintln!("observe: {}", out.trim_end());
+        let (status, out) = ran(&binary, &["supervised-restart", "--config", &config]);
+        assert_eq!(status, Some(0), "supervised-restart: {out}");
+        assert!(
+            out.contains(" killed="),
+            "the restart's line names the killed child: {out}"
+        );
+        eprintln!("observe: {}", out.trim_end());
+    }
+    std::thread::sleep(serve.saturating_sub(since.elapsed()));
+    let (status, out) = ran(&binary, &["stop", "--config", &config]);
+    assert_eq!(status, Some(0), "stop: {out}");
+    let (status, out) = ran(bind[0], &["--release", "--state-dir", &state]);
+    assert_eq!(status, Some(0), "the release: {out}");
+    assert!(absent(), "the release left the mappings file");
+    eprintln!("observe: release status 0 and no mappings file");
+}
+
+/// The owner side of the profile `owner-supervised` (the module's text states the inputs and the lines).
+#[test]
+#[ignore = "needs the owner host of a lab pair: root, the supervisor's unit installed, the owner's volume and ENI unbound, and the KESTRIKE_OWNER_* values of the module's text"]
+fn the_supervised_owner_serves_its_time_and_releases_its_volume() {
+    supervised(Some("KESTRIKE_OWNER_DEFAULT_BINARY"), false);
+}
+
+/// The owner side of the profile `owner-supervised-sigkill` (the module's text states the inputs and the
+/// lines).
+#[test]
+#[ignore = "needs the owner host of a lab pair: root, the supervisor's unit installed, the owner's volume and ENI unbound, the KESTRIKE_OWNER_* values of the module's text and the deployment owner's abrupt-death evidence"]
+fn the_supervised_owner_restarts_behind_a_kill_and_releases_its_volume() {
+    supervised(None, true);
+}
+
+/// The owner-side cases take the bind's witness from the first line of `start`'s standard output alone,
+/// and only where the bind ended at status 0: a bind that ended otherwise, a line of the bind behind
+/// another line and an empty output give no witness, so a refused bind leaves its profile uncredited.
+#[test]
+fn the_bind_s_witness_is_the_first_line_of_start_for_a_bind_that_ended_at_0() {
+    let served = "bind status=0 line=bound Mappings { boot: 7 }\nstart volume=vol-0a incarnation=2 serving_us=1150\n";
+    assert_eq!(
+        bound(served),
+        Some("bind status=0 line=bound Mappings { boot: 7 }")
+    );
+    for out in [
+        "bind status=75 line=kestrike-bind: Lock(Kind(WouldBlock))\n",
+        "bind status=signal:9 line=\n",
+        "start volume=vol-0a incarnation=2 serving_us=1150\nbind status=0 line=bound\n",
+        " bind status=0 line=bound\n",
+        "",
+    ] {
+        assert_eq!(bound(out), None, "{out:?}");
+    }
 }
