@@ -22397,6 +22397,20 @@
       "reference": "the declared outcome matrix in verification/rc11/expected.json"
     },
     {
+      "id": "rc11-record-scan-shapes-match-the-declared-matrix",
+      "property": "rc11-record-scan-shapes-match-the-declared-matrix",
+      "transition": "two readers on two reader records, each holding one: each reader's SeqCst store that returns its record, then one reader's scan, its SeqCst loads of the two records' claimed words in index order, against the other reader's SeqCst exchange that claims the first record, at the production orderings and with the scan's two loads at relaxed",
+      "invariant": "under RC11 the two-reader refusal with a record free, a scan that reads both records as claimed while the other reader's exchange found the first record free behind that reader's return of the second, is Never at the production orderings of the claimed word and Sometimes with the scan's two loads at relaxed, as declared per test",
+      "job": "rc11",
+      "tests": [
+        "R0-record-scan-production",
+        "R1-record-scan-loads-relaxed"
+      ],
+      "controls": [],
+      "no_control": "Among its own tests, its negative case is the weakened litmus shape `R1-record-scan-loads-relaxed`: verification/rc11/expected.json declares it at tests.<name>.outcome as Sometimes, with its program in verification/rc11/litmus/<name>.litmus, beside the Never shape `R0-record-scan-production`. herd7 runs every declared shape under RC11, and bash scripts/tool.sh judge-rc11 judge refuses the run (exit 1, outcome mismatch) when a Sometimes shape reports No or a Never shape reports Ok, so a Sometimes shape that stops reaching its condition fails the lane, as a Never shape that reaches its condition does. Job rc11 is bash scripts/rust-lane.sh rc11. admit reads a control of job rc11 as the Rust fn its :: path reaches under crates/*/src/ and requires the control's violation text in that fn; a litmus shape reaches no such fn, so admit would refuse it as missing-violation, and this reason names the case and its check instead.",
+      "reference": "the declared outcome matrix in verification/rc11/expected.json; the case the_record_scan_pair_runs_the_orderings_register_gives_the_claimed_word of crates/kestrike-tools/tests/rc11_declaration/mod.rs holds the production program's orderings to the four accesses of the claimed word in crates/kestrike/src/storage/register.rs and the control to that program with the two loads at relaxed; the programs hold the two-reader order alone, in which the exchange at AcqRel and the stores at Release stay Never, so no test of this record refuses a weakening of those three accesses"
+    },
+    {
       "id": "rc11-sequence-bracket-shapes-match-the-declared-matrix",
       "property": "mc-sequence-correspondence",
       "transition": "a writer's SeqCst sequence store, release fence and Relaxed field store, with and without the SeqCst commit after it, against a reader's SeqCst sequence load, field copy and recheck, with the writer's fence present and dropped",
