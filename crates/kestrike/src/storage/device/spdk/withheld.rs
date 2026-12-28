@@ -25,7 +25,7 @@
 //!   entry with no mark, and a function that shows another mark or none, are refused ahead of every probe,
 //!   reset and connect. The caller's stage takes that claim, with the look at the PCI pair, ahead of the
 //!   environment's initialization, which is given the recorded address, and the attach connects under the same
-//!   device lock: a refused claim keeps the environment's stage from the device as well. The mappings file's format holds no mark and no host reads one, so an entry read from the
+//!   device lock: a refused claim keeps the environment's stage from the device as well. The mappings file's format 4, which this build writes, holds no mark, and format 5 holds one for each recorded function. So an entry read from a format 4
 //!   file is refused on every host: the withheld attach connects once a bind records the mark, and what a mark
 //!   is and what proves it across a hot replacement is that bind's to settle. In order: the function is reset where the library opens
 //!   it through VFIO, ahead of the library's initialization; a controller the library finds enabled is disabled

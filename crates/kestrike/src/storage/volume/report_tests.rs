@@ -397,6 +397,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
         cause: BlockHole::Closed,
     };
     load.suffix.tails = [vec![hole; 4], vec![closed; 18]].concat();
+    load.suffix.behind = vec![(0, 12), (1, 7)];
     load.suffix.dropped = vec![identity; 5];
     load.suffix.unread = vec![0; 6];
     (load.suffix.missed, load.suffix.overlong) = (7, 8);
@@ -406,6 +407,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     load.disputed_units = 17;
     load.second_reads = 18;
     let mut recorder = Recorder::default();
+    recorder.warm_failed_reads(true, &[64, 0]);
     recorder.warm_load(&load);
     recorder.warm_converted(11, 18);
     recorder.warm_installed(12);
@@ -436,10 +438,15 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
             warm: WarmReport {
                 failed_units: 1,
                 unread_units: 2,
+                failed_reads: super::report::FailedReads {
+                    any: true,
+                    first_units: [Some(64), Some(0), None, None],
+                },
                 first_damage: Some(first),
                 suffix_damage: 3,
                 suffix_tails: 4,
                 suffix_closed: 18,
+                suffix_behind: 19,
                 suffix_dropped: 5,
                 suffix_unread: 6,
                 suffix_missed: 7,

@@ -83,6 +83,8 @@ mod config_tests;
 mod coverage_tests;
 mod cpus;
 #[cfg(test)]
+mod cpus_tests;
+#[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
 mod deadline_tests;
@@ -237,9 +239,13 @@ mod sealed_probe_states_tests;
 #[cfg(test)]
 mod sealed_sim_tests;
 #[cfg(test)]
+pub(crate) use sealed_older_root_tests::older_root;
+#[cfg(test)]
 pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
 mod single_reach_gate_tests;
+#[cfg(test)]
+mod suffix_chain_replay_tests;
 #[cfg(test)]
 mod suffix_closed_end_tests;
 #[cfg(test)]
@@ -307,6 +313,7 @@ mod write_tests;
 
 #[cfg(test)]
 pub(crate) use attach::Bound;
+pub(crate) use attach::ByteBound;
 pub(crate) use attach::ReadShape;
 pub use attach::{TickReport, Volume, VolumeReport};
 pub use config::{

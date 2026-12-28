@@ -284,6 +284,10 @@ impl Action {
         }
     }
 
+    fn reported(&self) -> bool {
+        (self.seen).is_none_or(|(boot, sequence)| boot != [0; 16] && sequence >= 1)
+    }
+
     fn compared(&self, shard: Shard, running: Option<[u8; 32]>) -> [Option<End>; 2] {
         let own = (Some(self.host), running);
         match self.kind {
@@ -1919,6 +1923,13 @@ impl Gate {
             self.rebuilt = false;
             return Err(RebuildError::Unfit(reason));
         }
+        let unreported = (earlier.as_deref())
+            .and_then(|gate| gate.actions.iter().find(|row| !row.action.reported()))
+            .map(|row| row.action.id);
+        if let Some(id) = unreported {
+            self.rebuilt = false;
+            return Err(RebuildError::Malformed(id));
+        }
         let taken = earlier.map(|earlier| self.succeed(*earlier, now_us));
         let handed = taken.is_some();
         let staged = (taken.as_ref().unwrap_or(&*self)).stage(log, moves, now_us, handed);
@@ -2266,6 +2277,9 @@ impl Gate {
             }
             let (_, _, attempts) = action.shard;
             if !action.well_formed() || action.seen.is_none() || attempts > ATTEMPTS_MAX {
+                return Err(RebuildError::Malformed(action.id));
+            }
+            if !action.reported() {
                 return Err(RebuildError::Malformed(action.id));
             }
             let logged_us = action.admitted_us;
@@ -5646,6 +5660,8 @@ fn listed(volumes: Option<&[ListedVolume]>, names: &BTreeSet<(Shard, VolumeId)>)
 /// For each family, the first flag requires the running build to read every version the target writes, and the
 /// second requires the target to read every version the running build writes. A new family compiles only with
 /// its two flags. The gate checks [`Family::WaveGrade`] only when `rollback` is false.
+///
+/// The zone loop both writes and reads [`Family::Census`].
 pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
     match family {
         Family::ShardRecord | Family::VolumeRecord => (true, true),
@@ -5667,6 +5683,8 @@ pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
         | Family::Link
         | Family::Heartbeat
         | Family::Probe
+        | Family::SuffixRun
+        | Family::SuffixBound
         | Family::GenerationWait => (false, false),
     }
 }

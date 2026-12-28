@@ -3,7 +3,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::path::Path;
 
 use super::binding;
 use super::inputs::Reader;
@@ -66,6 +65,8 @@ pub(crate) struct Clocks {
     said: RefCell<Option<Result<(), String>>>,
     selected: Cell<Option<bool>>,
     compared: RefCell<Option<Compared>>,
+    /// The plan's grant for the rates stated of the run's volume, under which each attach is bounded and judged.
+    rated: Option<binding::Rated>,
 }
 
 impl Clocks {
@@ -88,6 +89,7 @@ impl Clocks {
             said: RefCell::new(None),
             selected: Cell::new(None),
             compared: RefCell::new(None),
+            rated: None,
         }
     }
 
@@ -102,6 +104,10 @@ impl Clocks {
 
     pub(crate) fn until(self, late: Late) -> Self {
         Self { late, ..self }
+    }
+
+    pub(crate) fn rated(self, rated: Option<binding::Rated>) -> Self {
+        Self { rated, ..self }
     }
 
     pub(crate) fn shipped(&self) -> bool {
@@ -294,13 +300,17 @@ impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
             }
         };
         let depth = self.rig.planner().table_depth;
+        let (rated, arena) = (self.clocks.rated.as_ref(), self.rig.arena());
+        if let Some(rated) = rated {
+            binding::rebounded(&mut volume, rated);
+        }
         let mut compared = self.clocks.compared.borrow_mut();
         if (compared.as_ref()).is_none_or(|(ran, product)| ran == product) {
-            *compared = binding::compared(&mut volume, self.rig.arena());
+            *compared = binding::compared(&mut volume, arena, rated);
         }
         drop(compared);
         let attached = Dry::attached(&mut volume);
-        let admitted = binding::shape_admitted(storage, self.rig.arena(), &attached, depth);
+        let admitted = binding::shape_admitted(storage, arena, &attached, depth, rated);
         let earlier = self.clocks.selected.get().unwrap_or(true);
         self.clocks
             .selected
@@ -308,7 +318,7 @@ impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
         Ok(volume)
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::owner::AdmittedDevice<'_>, Refused> {
         self.rig.device_dir()
     }
 

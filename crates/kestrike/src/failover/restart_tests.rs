@@ -121,6 +121,7 @@ pub(crate) fn volume_record_of(volume: VolumeId, host: Host, pair: Pair) -> Volu
             host,
             pair,
             attach: 0,
+            limits: None,
         }],
         ..volume_of(VolumeState::Active, host)
     }
@@ -700,6 +701,7 @@ fn step_one_rows() -> Vec<Case> {
                             },
                         },
                         attach: at,
+                        limits: None,
                     })
                     .collect(),
                 ..volume_record()
@@ -1499,6 +1501,7 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::Unfenced,
         Check::Driver(Driver::LiveQueues),
         Check::Driver(Driver::KernelBinding),
+        Check::Driver(Driver::StaleRecord),
         Check::Bump(StoreError::Unavailable),
         Check::Bump(StoreError::Unknown),
         Check::Bump(StoreError::Refused(Refusal::Condition)),
@@ -3971,6 +3974,7 @@ fn with_ended_twin() -> (VolumeRecord, [Pair; 2]) {
         host: Host::new(host().get() + 7).unwrap(),
         pair: late,
         attach: 2,
+        limits: None,
     });
     let twin = Pair {
         exhid: Exhid::new([0x78; 16]).unwrap(),
@@ -4058,6 +4062,7 @@ fn the_restart_holds_admit_a_late_register_under_an_ended_key() {
         host: third_host,
         pair: third,
         attach: at,
+        limits: None,
     });
     ended.events.last_mut().unwrap().instance =
         Some(InstanceId::new("i-0333333333333333a").unwrap());
@@ -4231,6 +4236,7 @@ fn an_ended_key_holder_and_a_recorded_ended_holder_part_at_the_restart() {
         host: Host::new(host().get() + 7).unwrap(),
         pair: late,
         attach: 2,
+        limits: None,
     });
     let flip = Some(Target::of(&shard_record(4)));
     for (record, class, expected) in [
@@ -4283,6 +4289,7 @@ fn a_restart_refused_unfenced_preempts_its_holder_once_the_fence_has_marked_it()
         host: holding,
         pair: late,
         attach: 2,
+        limits: None,
     });
     let store = store(shard_record(4), kept);
     let entries = vec![
@@ -4327,6 +4334,7 @@ fn a_recorded_ended_holder_that_report_2_shows_refuses_recorded_holder_at_the_bu
         host: holding,
         pair: late,
         attach: 2,
+        limits: None,
     });
     let store = store(shard_record(4), kept);
     let mut card = Card::new();
@@ -5066,6 +5074,7 @@ fn a_served_poll_withdraws_an_underived_own_pair_beside_a_later_attach() {
             key: crate::failover::records::attachment_key(at).unwrap(),
         },
         attach: at,
+        limits: None,
     }];
     let named = shard_record(3);
     for shard in [Some(&named), None] {
@@ -5145,6 +5154,7 @@ fn a_served_poll_reads_no_own_entry_from_a_key_after_a_legacy_prefix_left() {
         host: host(),
         pair: own(),
         attach: live,
+        limits: None,
     }];
     assert_eq!(crate::failover::records::attachment_seq(own().key), Some(1));
     let mut later = admitted.clone();

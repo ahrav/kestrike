@@ -23,6 +23,7 @@ pub struct Inputs {
     bounds: Bounds,
     limits: ReservationLimits,
     intervals: usize,
+    stated: Option<crate::failover::records::StatedLimits>,
 }
 
 impl Inputs {
@@ -40,7 +41,19 @@ impl Inputs {
             bounds,
             limits,
             intervals,
+            stated: None,
         })
+    }
+
+    pub fn stating(self, limits: crate::failover::records::StatedLimits) -> Self {
+        Self {
+            stated: Some(limits),
+            ..self
+        }
+    }
+
+    pub fn stated(&self) -> Option<crate::failover::records::StatedLimits> {
+        self.stated
     }
 
     pub fn shard(&self) -> Shard {

@@ -4914,6 +4914,7 @@ fn a_stop_or_a_device_loss_with_a_cold_root_read_in_flight_ends_the_refused_load
                 outcome,
                 cause: Some(super::super::super::LoadCause::Saved),
                 unread_units: 0,
+                failed_read: false,
                 unread_blocks: 0,
                 authority: Serving::Serving,
                 identity: true,
@@ -8659,12 +8660,11 @@ const CASES: [Case; 27] = [
             },
         }),
     },
-    // Unit 0 holds a nonzero byte behind its three counts.
     Case {
         row: "unit-0-counts",
         mark: Mark::Planted(Walk {
             touched: Touched::Units(&[0]),
-            apply: |written, _| written.plant(0, |payload, _, _| payload[20] = 2),
+            apply: |written, _| written.plant(0, |payload, _, _| payload[9] = 1),
             shows: (STALE, [0, 0, 52, 52], Form::Drop),
             class: |shown| shown.warm.first_damage == Some(UnitDamage::Content { unit: 0 }),
         }),

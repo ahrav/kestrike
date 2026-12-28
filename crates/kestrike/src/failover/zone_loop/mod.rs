@@ -38,7 +38,7 @@ use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
 };
 use crate::net::ownership::Shard;
-use crate::storage::store::{Store, Tally, WatermarkLog};
+use crate::storage::store::{Relost, Store, Tally, WatermarkLog};
 
 pub mod actuate;
 pub mod config;
@@ -99,8 +99,12 @@ pub struct ZoneLoop<S, L> {
     /// whose admission fails included.
     ticks: u64,
     counted_us: Option<u64>,
+    /// The shard the next call's shard reads start at while the directory lists it (READ-ROTATION in `observe`).
+    /// `None` in a new loop and behind a call whose store reads read each shard behind its start.
+    read_from: Option<Shard>,
     resends: u32,
     resent_us: u64,
+    relost: Relost,
     observed_us: Option<u64>,
     /// `ended_us` holds the first end timestamp that `ZoneLoop::ended` accepts for the tick of the last `observe`
     /// call. The next `observe` call consumes the timestamp.
@@ -197,8 +201,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             instances,
             ticks: 0,
             counted_us: None,
+            read_from: None,
             resends: observe::RESENDS_A_TICK,
             resent_us: 0,
+            relost: Relost::default(),
             observed_us: None,
             ended_us: None,
             latest: None,

@@ -6,7 +6,7 @@
 //!
 //! # Pacing and the boost
 //!
-//! Side-list pressure switches submissions from the paced interval to the fast interval. A capacity covering `n_max` keeps the paced interval because the whole snapshot fits the side list.
+//! Side-list pressure switches submissions from the paced interval to the fast interval. A capacity covering `n_max` keeps the paced interval because a whole snapshot of one-extent members fits the side list.
 //!
 //! # Sizing
 //!
@@ -58,6 +58,7 @@ pub struct CapturePolicy {
     boosted: bool,
     run_units: u32,
     walk_slots: u32,
+    defer_blocks: u64,
 }
 impl CaptureConfig {
     /// Whether the side list has an entry for every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`. Members of several extents can exhaust `extent_words` first.
@@ -138,6 +139,7 @@ impl CapturePolicy {
             boosted: false,
             run_units: 1,
             walk_slots: UNIT_ENTRIES as u32,
+            defer_blocks: 0,
         })
     }
     /// `in_runs` sets `run_units`, the most units one checkpoint-unit command of a pass carries. A policy from `new` holds 1.
@@ -155,6 +157,10 @@ impl CapturePolicy {
         }
         self.walk_slots = walk_slots;
         Ok(self)
+    }
+    pub fn deferring(mut self, defer_blocks: u64) -> Self {
+        self.defer_blocks = defer_blocks;
+        self
     }
     /// Adds `bytes` toward `byte_trigger`, saturating. Bytes changed during a pass count toward the next one.
     pub fn changed_bytes(&mut self, bytes: u64) {
@@ -192,15 +198,23 @@ impl CapturePolicy {
     }
     /// During a pass whose `q_cap` is below `n_max`, the first call that sees `side_entries >= q_cap - reserve` latches the boost and makes a unit due at once; `started` clears the latch. With no pass in flight the result is false and the state is unchanged.
     pub fn unit_due(&mut self, now: u64, side_entries: usize) -> bool {
-        if self.in_flight
-            && !self.boosted
-            && self.config.q_cap < self.config.n_max
+        if self.config.q_cap < self.config.n_max
             && side_entries >= self.config.q_cap.saturating_sub(self.reserve)
         {
+            self.press(now);
+        }
+        self.in_flight && now >= self.next_unit
+    }
+    /// During a pass, the first `press` latches the boost and makes a unit due immediately.
+    pub fn press(&mut self, now: u64) {
+        if self.in_flight && !self.boosted {
             self.boosted = true;
             self.next_unit = self.next_unit.min(now);
         }
-        self.in_flight && now >= self.next_unit
+    }
+    pub fn unit_price(&self) -> Option<(u64, u64)> {
+        (self.in_flight && self.boosted)
+            .then_some((self.config.fast_unit_ns, self.config.paced_unit_ns))
     }
     /// `submitted` schedules the next unit one interval after the actual submission time `now`, using the fast interval once boosted and the paced interval otherwise.
     ///
@@ -255,6 +269,9 @@ impl CapturePolicy {
     }
     pub fn walk_slots(&self) -> u32 {
         self.walk_slots
+    }
+    pub fn defer_blocks(&self) -> u64 {
+        self.defer_blocks
     }
     pub fn covers_snapshot(&self) -> bool {
         self.config.covers_snapshot()

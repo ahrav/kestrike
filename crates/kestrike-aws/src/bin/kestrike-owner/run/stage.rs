@@ -2,9 +2,7 @@
 //! registration.
 //!
 //! Up, ahead of every acquisition, the stage takes the bound claim of the mapped device entry and keeps it for
-//! its attach; the mappings file's format holds no mark of the instance a bind bound, so the claim of an entry
-//! read from it is refused, and a `run` that reaches the claim, behind the bring-up's own check of its
-//! inventory, ends there on every host with `StartError::CallerClaim` and nothing acquired.
+//! its attach.
 //!
 //! Up, behind the registration and ahead of the port's attach, a stage whose claim held runs the withheld attach
 //! under it: it resets and connects this host's own controller with no authority and the medium withheld,
@@ -117,8 +115,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
         let Some(entry) = self.inventory.nvme.as_ref() else {
             return Err("the bound claim: the mappings record no device entry".to_owned());
         };
-        // An entry read from the mappings file carries no mark of the instance its bind bound.
-        let claimed = BoundClaim::acquire(self.host, entry, None);
+        let claimed = BoundClaim::acquire(self.host, entry, self.inventory.marks.nvme);
         self.claim = Some(claimed.map_err(|error| format!("the bound claim: {error:?}"))?);
         Ok(())
     }
@@ -149,12 +146,6 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
         let Some(pending) = self.pending.get_mut() else {
             return Err("the withheld attach left no handle to check".to_owned());
         };
-        if let Some((requested, granted)) = pending.short_pairs() {
-            return Err(format!(
-                "queue-pairs: the attach requested {requested} queue pairs and the controller granted \
-                 {granted}"
-            ));
-        }
         let checked = pending.check(registration);
         checked.map_err(|error| format!("the verified registration: {error:?}"))
     }
