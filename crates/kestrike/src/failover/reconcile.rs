@@ -1,6 +1,6 @@
 //! The reconciler's store writes: the volume record before its attach, the attach event before the attach request,
 //! the shard record with its coverage pages, the spare, and the retired state after the flip or the spare's
-//! removal; the gated generation flips: the flip to a replacement after actual volume loss (`Reconciler::flip`)
+//! removal; the gated generation flips: the flip to a replacement after actual volume loss ([`Reconciler::flip_to`])
 //! and the flip that serves a host's retirement request under an operator's release ([`Reconciler::flip_for`]);
 //! and the gated standby writes on the active volume: a standby's attach event before its attach
 //! request ([`Reconciler::record_standby`]), its pair's enrollment before its Register ([`enroll_standby`]), the

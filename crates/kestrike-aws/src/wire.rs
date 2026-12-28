@@ -3,7 +3,9 @@
 //! redirect statuses as replies, and keeps at most `IDLE_CONNECTIONS` idle
 //! connections, each reused by a later send while it is younger than `IDLE_AGE`. A send
 //! on a reused connection reads the reply to its own request: ureq 3.5.2
-//! pools a connection only after consuming all input. `Https`
+//! pools or reuses a connection only while its `is_open` holds, which the
+//! transports of `dial` deny while unread bytes stand in the socket or the
+//! TLS layer. `Https`
 //! accepts a reply body only when the reply frames it with `Content-Length`
 //! or chunked transfer coding, and only up to the request's `body_cap`.
 //! `Https::new` restricts requests to `https`; the test-only `Https::plain`
