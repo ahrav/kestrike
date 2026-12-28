@@ -920,7 +920,7 @@
         "text": "fn warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings() {"
       },
       "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i6-ebs-standby-opens-the-same-volume-warm --job workspace --package kestrike --target storage_unit --test storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings",
-      "bounds": "One exact test, storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record warm-takeover-retains-s-across-host-loss are no part of its credit. The clause stands word for word at the baseline commit too. The text is the warm half of I6 alone; the entry that the INVALIDATE excludes is I2's, and the row i2-ebs-acknowledged-invalidation-misses-after-takeover states it. The cold half of I6 on ebs stands in no row. One takeover by the named standby on another host, over the simulated media that both tenures share and the store double: a checkpoint of 50 entries on three units, and one coverage page write of the first tenure that names one of the 50 entries. The rest of the test, five further takeovers over a slot with a delayed landing, is no part of this row. Under the mutant the test fails at the assertion that prints `the standby lost {} other entries of S`; the mutant's expected text is that message with 49, every entry but the invalidated one. The mutant plants the fault in the product, through the coverage's test-build switch EXCLUDES, which it fixes at true: under it the load excludes every entry of the checkpoint it reads. The volume still opens and writes nothing, so the mutant shows that a lost entry is read, and nothing of the device write or of the record's manifest.",
+      "bounds": "One exact test, storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record warm-takeover-retains-s-across-host-loss are no part of its credit. The clause stands word for word at the baseline commit too. The text is the warm half of I6 alone; the entry that the INVALIDATE excludes is I2's, and the row i2-ebs-acknowledged-invalidation-misses-after-takeover states it. The cold half of I6 on ebs stands in the row i6-ebs-cold-behind-a-damaged-suffix, and the kind reads credited only with both halves. One takeover by the named standby on another host, over the simulated media that both tenures share and the store double: a checkpoint of 50 entries on three units, and one coverage page write of the first tenure that names one of the 50 entries. The rest of the test, five further takeovers over a slot with a delayed landing, is no part of this row. Under the mutant the test fails at the assertion that prints `the standby lost {} other entries of S`; the mutant's expected text is that message with 49, every entry but the invalidated one. The mutant plants the fault in the product, through the coverage's test-build switch EXCLUDES, which it fixes at true: under it the load excludes every entry of the checkpoint it reads. The volume still opens and writes nothing, so the mutant shows that a lost entry is read, and nothing of the device write or of the record's manifest.",
       "assumptions": [
         "The first tenure ends by the drop of its volume with nothing quiesced; no host and no process is stopped. The takeover runs over a scripted card and the fixture's authority.",
         "The shard record is of Reach::Shared, the reach of ebs, and the disk is simulated: no EBS volume, no real reservation and no processor architecture is qualified by this row. The test selects no assumed supplies."
@@ -937,6 +937,45 @@
         "expect": "the standby lost 49 other entries of S"
       },
       "oracle": "The entries and their bytes come from the first tenure's own capture and the fixture's content by object number. The manifest and the metadata prefix are copied ahead of the takeover and compared behind it.",
+      "status": "open"
+    },
+    {
+      "id": "i6-ebs-cold-behind-a-damaged-suffix",
+      "property": {
+        "text": "a restart over a damaged certified suffix block ends held with the reason LoadRefusal::StaleWrite cause=Saved, drops once, and the next incarnation fences every page, reads a record that names no checkpoint at the same generation with E two higher, and reaches cold Live with an empty index, on Shared reach",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "refused-warm-load-reopens-cold",
+          "path": "verification/obligations.json",
+          "commit": "cc22a22a4b1fb8cc8d0e10330e661483d4353487",
+          "quote": "a restart over a damaged certified suffix block ends held with the reason LoadRefusal::StaleWrite cause=Saved, drops once, and the next incarnation fences every page, reads a record that names no checkpoint at the same generation with E two higher, and reaches cold Live with an empty index, on Shared reach"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/host/fallback_tests.rs",
+        "text": "fn a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i6-ebs-cold-behind-a-damaged-suffix --job workspace --package kestrike --target failover_unit --test host::fallback::tests::a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold",
+      "bounds": "One exact test, host::fallback::tests::a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold, in the target failover_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record refused-warm-load-reopens-cold are no part of its credit. The quote ends ahead of the words \"and on Instance reach under the committed label\", which another test of the record holds; it stands word for word at the baseline commit too. One volume on a shared record that names a checkpoint and one certified suffix, over the simulated disk and the store double, with the bytes of the suffix's one block flipped. The first incarnation's restart ends held for the damaged block, and the fallback writes the shard record once. The second incarnation runs over what the first one left. It reaches Live with no saved entry installed and no resident, holds a fence of its own on every coverage page, and reads a record with no checkpoint at an attempt count two above the first. Under the mutant the test fails at the assertion that prints `the incarnation behind the drop opens cold, with no saved entry installed`; the mutant's expected text is that message. The mutant plants the fault in the product, through the shard record's test-build switch KeepsCheckpoint: under it the fallback's clear drops the suffix and leaves the checkpoint named, so the second incarnation installs its entries. This row holds the cold half of I6 on ebs, and the rows i6-ebs-warm-after-simulated-process-death and i6-ebs-standby-opens-the-same-volume-warm the warm half: the kind reads credited only with both halves.",
+      "assumptions": [
+        "The shard record is of Reach::Shared, the reach of ebs, the reservation table is the fixture's and the disk is simulated: no EBS volume runs.",
+        "The damage is planted in the media ahead of the first incarnation, and no process is killed and no power cut. The test calls the bring-up and the fallback itself and starts the second incarnation; that a held start ends its process and is started again is the supervisor core's rule."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "The first incarnation is held with the reason LoadRefusal::StaleWrite cause=Saved, and the fallback answers Dropped with one more commit on the shard record. The second reaches Live.",
+        "expect": "host::fallback::tests::a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/host/fallback_tests.rs",
+        "old": "    let (refused, dropped) = incarnation((&store, &registry, &media), |brought, read, _, given| {",
+        "new": "    crate::failover::flip::plant::BREAK.set(Some(crate::failover::flip::plant::Break::KeepsCheckpoint)); let (refused, dropped) = incarnation((&store, &registry, &media), |brought, read, _, given| {",
+        "expect": "the incarnation behind the drop opens cold, with no saved entry installed"
+      },
+      "oracle": "The test fixes the damaged volume and copies the shard record ahead of the first incarnation. The cleared record is stated member by member from the read the first incarnation returned.",
       "status": "open"
     },
     {
@@ -1299,11 +1338,6 @@
       "property": "a release whose stop is unproven, with one read outstanding, returns the volume closed and not lost, whose reads refuse Closed while the serving authority's read admission still passes at the reading, its window unexpired, also behind a further naming read, with the storage's readiness Closed and the device lock held",
       "reason": "hypothesis",
       "detail": "I3 nvme workspace, record no-admission-behind-detach. The record and its test were rewritten after H: at H the record names a_released_single_reach_volume_admits_no_read_and_its_detach_frees_the_device_lock_for_the_next_execution, which the tree no longer holds at the enrollment, and its text there no longer states the clause the row quotes; the judged test checks authority admission only before the further naming read. By the freeze rule a row whose record's text differs from its citation leaves rows, so the cell waits for a citation and a test that agree."
-    },
-    {
-      "property": "It opens cold when its saved state does not verify.",
-      "reason": "hypothesis",
-      "detail": "I6 ebs, the cold half; no row holds it. The rows i6-ebs-warm-after-simulated-process-death and i6-ebs-standby-opens-the-same-volume-warm state the warm half on this kind, and the rows i6-nvme-cold-behind-a-failed-check and i6-hdd-cold-behind-a-failed-check state the cold half on the two others. The record that will bring the row is refused-warm-load-reopens-cold, whose clause on Shared reach reads: \"a restart over a damaged certified suffix block ends held with the reason LoadRefusal::StaleWrite cause=Saved, drops once, and the next incarnation fences every page, reads a record that names no checkpoint at the same generation with E two higher, and reaches cold Live with an empty index\", with its case host::fallback::tests::a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold. At the baseline commit the cold half was held for the owner on each kind; docs/DECISIONS.md, dated 2026-12-13, has a warm load refused with the recorded cause Saved or Limit clear its checkpoint and the next incarnation open cold, on every kind."
     },
     {
       "property": "On AArch64, a healthy device opens warm when its saved state verifies after a crash or power cut.",
