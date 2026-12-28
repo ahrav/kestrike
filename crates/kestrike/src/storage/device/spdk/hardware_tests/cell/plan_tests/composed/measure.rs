@@ -49,9 +49,12 @@ that the product selects for the file's kind, and with no clock word it attaches
 states shape_selected, shape_run, shape_product, clock, clock_cause and concurrency as that command's RECORD
 does. It ignores KESTRIKE_CELL_JOURNAL and KESTRIKE_CELL_FILLS_IN_FLIGHT: it keeps the journal closed and fills
 at rates.concurrency. It refuses a set KESTRIKE_CELL_STEP. It reads KESTRIKE_CELL_VOLUME_IOPS and
-KESTRIKE_CELL_VOLUME_BYTES_PER_SEC as that command does and asks an owner's start for the pair, under the
-reservation limits of the bounded tenancy: a pair the start refuses is refused in the plan's words behind both
-names, and a pair it plans gives the run the plan of those rates. With no shape named each tenure then attaches
+KESTRIKE_CELL_VOLUME_BYTES_PER_SEC as that command does and asks the host's plan for the pair, under the
+reservation limits of the bounded tenancy: a pair the plan refuses is refused in the plan's words behind both
+names, and a pair it plans gives the run the plan of those rates. For the kind ebs the constructor Plan::of
+answers, which plans the table of a stated rate where an owner's start in this tree refuses every stated rate;
+for nvme and hdd an owner's start answers. RECORD names the constructor under volume_rates_by beside
+volume_rates, and a run that states no rate holds neither a grant nor that member. With no shape named each tenure then attaches
 that plan's shape, poll and buffers, each attach is bound to that plan's open writes, and shape_product and
 shape_selected are read under it. A run at stated rates serves under the bounded tenancy as the measure command's
 owner does: its sessions are drawn bounded, each turn looks at the serving window, and RECORD states serving. A
@@ -301,8 +304,24 @@ fn free_pages(count: &Path) -> Option<u64> {
     free_pages_of(Path::new("/sys"), count)
 }
 
+/// The function that answers a stated rate of a volume of `kind` for the composed command, and its name as RECORD states it under `volume_rates_by`. `Plan::of`, which plans the table of a stated rate, answers for `ebs`, whose start in this tree takes no stated rate; an owner's start answers for every other kind.
+pub(super) fn granting(kind: &str) -> (Granted, &'static str) {
+    match kind {
+        "ebs" => (binding::granted_of, "Plan::of"),
+        _ => (binding::granted, "Plan::starting"),
+    }
+}
+
+fn granted(
+    kind: &str,
+    rates: Option<(u64, u64)>,
+    limits: crate::storage::ReservationLimits,
+) -> Result<Option<binding::Rated>, String> {
+    granting(kind).0(kind, rates, limits)
+}
+
 pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
-    checked_over(var, binding::granted)
+    checked_over(var, granted)
 }
 
 /// The input check with `granted` as the function that answers a stated rate of the volume.
@@ -940,6 +959,9 @@ fn measured(var: Var<'_>) -> i32 {
         attached,
     );
     ended.record["turn"] = turn::stated(turn.as_ref(), clocks.selected());
+    if rated.is_some() {
+        ended.record["volume_rates_by"] = granting(kind_word).1.into();
+    }
     ended.record["full"] = full(&device, inputs.bytes, stated);
     if turn.is_some() {
         ended.record["full"]["marks"] = turn::MARKS.into();

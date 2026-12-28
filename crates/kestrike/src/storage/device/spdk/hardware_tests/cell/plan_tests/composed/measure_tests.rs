@@ -300,15 +300,6 @@ struct Planned {
     write_room: u32,
 }
 
-/// The plan's answer to a stated rate, by the constructor that plans the table of a rate.
-fn granted_of(
-    kind: &str,
-    rates: Option<(u64, u64)>,
-    limits: crate::storage::ReservationLimits,
-) -> Result<Option<binding::Rated>, String> {
-    binding::granted_by(kind, rates, limits, crate::host::plan::Plan::of)
-}
-
 /// The input check of a workload of the kind `word` with `gets` requests in flight under `KESTRIKE_CELL_TURN=plan`, with no shape named and the two `rates` where given, and the attach of the checked shape over a simulated device whose driver grants 192 commands.
 fn planned(
     scratch: &Scratch,
@@ -352,7 +343,7 @@ fn planned(
     }
     let stated = rates.map(|rates| rates.map(|rate| rate.parse::<u64>().unwrap()));
     let limits = binding::bounded_limits();
-    let rated = granted_of(
+    let rated = binding::granted_of(
         word,
         stated.map(|[operations, bytes]| (operations, bytes)),
         limits,
@@ -370,7 +361,7 @@ fn planned(
     changes.push(("WORKLOAD", workload.to_str().unwrap()));
     let changed = given(&whole, &changes);
     let var = |name: &str| changed.get(name).cloned().map(Into::into);
-    let read = on_low_cpus(|| checked_over(&var, granted_of))?;
+    let read = on_low_cpus(|| checked_over(&var, binding::granted_of))?;
     assert_eq!(read.rated, rated, "{word}: the checked grant");
     let (turned, stated_turn) = read.turn.expect("the planned turn");
     assert_eq!(turned, turn, "{word}: the checked turn");
@@ -464,33 +455,52 @@ fn at_stated_rates_the_composed_input_check_and_attach_run_the_rated_plan_s_tabl
     }
 }
 
-/// The command's own input check hands a stated rate to `granted` of the binding file, which asks an owner's start for the workload's kind, and gives the start's answer: its refusal behind the two variables' names, or the run where the start plans the rate. A check that dropped the pair would take a rate the start refuses. The pair is judged behind the state path, at the shape's selection.
+/// The command's own input check gives a stated rate of `ebs` to `Plan::of`, which plans the table of a rate, and names that constructor for the record; for `nvme` and `hdd` it gives the pair to an owner's start and hands on the start's answer, its refusal behind the two variables' names or the grant. A check that asked a start for `ebs` refuses the pair in this tree, and one that dropped the pair holds no grant. The pair is judged behind the state path, at the shape's selection.
 #[test]
-fn the_input_check_gives_a_stated_rate_the_answer_of_an_owner_s_start_for_the_workload_s_kind() {
+fn the_input_check_gives_a_rate_of_ebs_to_the_plan_s_constructor_and_of_another_kind_to_an_owner_s_start()
+ {
+    use super::measure::granting;
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);
     let kind = "\"kind\": \"made-composed\"";
     assert_eq!(WORKLOAD.matches(kind).count(), 1);
-    let workload = scratch.path().join("ebs-rated.json");
-    std::fs::write(&workload, WORKLOAD.replace(kind, "\"kind\": \"ebs\"")).unwrap();
-    let rated = [
-        ("WORKLOAD", workload.to_str().unwrap()),
-        ("VOLUME_IOPS", "256000"),
-        ("VOLUME_BYTES_PER_SEC", "4194304000"),
-    ];
-    let changed = given(&whole, &rated);
-    let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)));
-    let started = crate::host::plan::start_refusal("ebs", (256_000, 4_194_304_000));
-    let answered = read.map(|read| read.rated.is_some());
-    let expected = match started {
-        Some(refusal) => Err(format!("{}: {refusal}", binding::RATES)),
-        None => Ok(true),
+    let rates = (256_000, 4_194_304_000);
+    let limits = binding::bounded_limits();
+    let rated = |word: &str| {
+        let workload = scratch.path().join(format!("{word}-rated.json"));
+        let text = WORKLOAD.replace(kind, &format!("\"kind\": \"{word}\""));
+        std::fs::write(&workload, text).unwrap();
+        vec![
+            ("WORKLOAD", workload.to_str().unwrap().to_owned()),
+            ("VOLUME_IOPS", rates.0.to_string()),
+            ("VOLUME_BYTES_PER_SEC", rates.1.to_string()),
+        ]
     };
-    assert_eq!(answered, expected);
+    let read = |changes: &[(&str, String)]| {
+        let changes: Vec<(&str, &str)> = (changes.iter())
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let changed = given(&whole, &changes);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let of_plan = binding::granted_of("ebs", Some(rates), limits).unwrap();
+    assert!(of_plan.is_some(), "the plan takes the rates of ebs");
+    assert_eq!(read(&rated("ebs")).map(|read| read.rated), Ok(of_plan));
+    assert_eq!(granting("ebs").1, "Plan::of");
+    for word in ["nvme", "hdd"] {
+        let started = crate::host::plan::start_refusal(word, rates);
+        let expected = match started {
+            Some(refusal) => Err(format!("{}: {refusal}", binding::RATES)),
+            None => Ok(true),
+        };
+        let answered = read(&rated(word)).map(|read| read.rated.is_some());
+        assert_eq!(answered, expected, "{word}");
+        assert_eq!(granting(word).1, "Plan::starting", "{word}");
+    }
     let upward = scratch.path().join("state/../state");
-    let upward = ("STATE", upward.to_str().unwrap());
-    let both = [rated[0], rated[1], rated[2], upward];
-    assert_eq!(refusal(&whole, &both), "KESTRIKE_CELL_STATE");
+    let mut both = rated("ebs");
+    both.push(("STATE", upward.to_str().unwrap().to_owned()));
+    assert_eq!(read(&both).map(drop), Err("KESTRIKE_CELL_STATE".to_owned()));
 }
 }
 

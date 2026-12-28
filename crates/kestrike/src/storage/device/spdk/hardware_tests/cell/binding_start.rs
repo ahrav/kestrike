@@ -2228,6 +2228,14 @@ pub(crate) fn granted(
     }
 }
 
+pub(crate) fn granted_of(
+    kind: &str,
+    rates: Option<(u64, u64)>,
+    limits: ReservationLimits,
+) -> Result<Option<Rated>, String> {
+    granted(kind, rates, limits)
+}
+
 pub(crate) fn selected(
     _kind: &str,
     _rated: Option<&Rated>,

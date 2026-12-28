@@ -2204,6 +2204,19 @@ pub(crate) fn granted(
     granted_by(kind, rates, limits, crate::host::plan::Plan::starting)
 }
 
+/// [`granted`] by [`Plan::of`](crate::host::plan::Plan::of), the constructor that plans the table of a stated rate. The composed measure asks it for the kind `ebs` and names it in its record.
+///
+/// # Errors
+///
+/// Those of [`granted`].
+pub(crate) fn granted_of(
+    kind: &str,
+    rates: Option<(u64, u64)>,
+    limits: ReservationLimits,
+) -> Result<Option<Rated>, String> {
+    granted_by(kind, rates, limits, crate::host::plan::Plan::of)
+}
+
 /// [`granted`] with `start` as the constructor that decides on the rates.
 ///
 /// # Errors
