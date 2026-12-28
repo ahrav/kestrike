@@ -392,6 +392,13 @@ const WRAP: &[&str] = &[EVICT_Y, "seal", COMPLETE, FILL_X, "seal", COMPLETE];
 const ASKED: &[&str] = &["turnOn", FILL_X, "seal", COMPLETE, "startPass", "sendPass"];
 const STRAYED: &[&str] = &["turnOn", FILL_X, "seal", ABANDON, COMPLETE, "publish"];
 const HIDDEN: &[&str] = &["turnOn", FILL_X, "seal", HIDE, COMPLETE, "publish"];
+/// A tenure whose ring turns publishes at cut 1 while block 0 is pending, which raises its start to 1 and its capacity
+/// to 5. The write of block 0 then ends with a made-up completion, blocks 0 to 3 complete, and the tenure publishes
+/// at cut 4.
+#[rustfmt::skip]
+const ENDED_BEHIND_A_RAISE: &[&str] = &["turnOn", FILL_X, "seal", "publish", ABANDON, COMPLETE, EVICT_X, "seal",
+                                        COMPLETE, FILL_Y, "seal", COMPLETE, "extend", EVICT_Y, "seal", COMPLETE,
+                                        "publish"];
 
 #[rustfmt::skip]
 const RING_RUNS: &[(&str, Recipe, &str)] = &[
@@ -410,6 +417,8 @@ const RING_RUNS: &[(&str, Recipe, &str)] = &[
      r#"ev == "recover" and cut == 1 and recovered.size() == 1 and not(damage) and session == 4"#),
     ("takeoverAheadOfThePublish", &[ASKED, &["lose", "recover"]],
      r#"ev == "recover" and cut == 0 and recovered.size() == 1 and not(damage) and session == 4"#),
+    ("endedRingRaisesNothing", &[ENDED_BEHIND_A_RAISE],
+     r#"ev == "publish" and ring == "ended" and stray.size() == 1 and cut == 4 and start == 1 and capacity == 4"#),
 ];
 
 /// Each mutant removes one gate of a second use, or the premise under it, and a late landing replaces a block at
@@ -426,6 +435,10 @@ const RING_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
      &[HIDDEN, NEAR_WRAP, WRAP, &["nondet b = hidden.oneOf() landHidden(b)"]],
      &[("    sameAsked, sameReach, stray' = stray,\n    hidden' = hidden.exclude(Set(b)),\n",
         "    sameAsked, sameReach, stray' = stray,\n    hidden' = hidden,\n")]),
+    ("ended-ring-raises-at-a-publication", "HistoryNotReused",
+     &[ENDED_BEHIND_A_RAISE,
+       &["certify", "extend", FILL_X, "seal", COMPLETE, "nondet b = stray.oneOf() landStray(b)"]],
+     &[("lsnHead + J else allowed(raised)) },\n", "lsnHead + J else raised) },\n")]),
 ];
 
 const RING_TURNS: usize = 7;

@@ -417,7 +417,7 @@ module suffix {
     phase' = if (phase == "fillsStopped") "published" else phase, closing(not(recorded)),
     lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = raisedStart(lsnHead, ring == "turns"),
     capacity' = { val raised = (if (lsnHead < start) lsnHead else start) + J
-      settled(if (ring == "turns" and lsnHead > start) lsnHead + J else raised) },
+      settled(if (ring == "turns" and lsnHead > start) lsnHead + J else allowed(raised)) },
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = certified,
     liveAt' = liveAt.keys().filter(l => l >= lsnHead).mapBy(l => liveAt.get(l)), durableLive' = live, before' = before,
     cut' = lsnHead, base' = live, named' = true, passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage,
@@ -444,7 +444,7 @@ module suffix {
     askedCut < 0, sameRing,
     lsnHead' = lsnHead, open' = open, reserved' = reserved, start' = raisedStart(passCut, ring == "turns"),
     capacity' = { val raised = (if (passCut < start) passCut else start) + J
-      settled(if (ring == "turns" and passCut > start) passCut + J else raised) },
+      settled(if (ring == "turns" and passCut > start) passCut + J else allowed(raised)) },
     region' = region, pending' = pending, replaced' = replaced, durable' = durable, certified' = certified,
     liveAt' = liveAt.keys().filter(l => l >= passCut).mapBy(l => liveAt.get(l)),
     durableLive' = if (durable > passCut) durableLive else passBase, before' = before,
