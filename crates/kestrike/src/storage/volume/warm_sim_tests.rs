@@ -2252,7 +2252,7 @@ pub(crate) fn wall(truth: u64, (below, above): (u64, u64)) -> Box<dyn PhysicalCl
 /// checkpoint unit, and the unit is the simulated device's, where a unit never written reads as zero bytes. A warm
 /// load from the record therefore reports one failed unit, which fails its header's magic, and restores from the
 /// suffix alone.
-fn named() -> NamedCheckpoint {
+pub(in crate::storage::volume) fn named() -> NamedCheckpoint {
     NamedCheckpoint {
         slot: 0,
         session: predecessor_session().get(),
@@ -2444,6 +2444,16 @@ pub(crate) fn cold_tenure() -> (Shared, Media, u64) {
 fn restarted<R>(
     records: &Shared,
     store: &Media,
+    clocks: (Box<dyn PhysicalClock>, u64),
+    body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
+) -> Result<R, MetadataOutcome> {
+    restarted_on(storage(1), records, store, clocks, body)
+}
+
+pub(in crate::storage::volume) fn restarted_on<R>(
+    storage: Storage<TestPlatform>,
+    records: &Shared,
+    store: &Media,
     (clock, mono): (Box<dyn PhysicalClock>, u64),
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut Successor<'s, '_>, &SimControl) -> R,
 ) -> Result<R, MetadataOutcome> {
@@ -2457,7 +2467,6 @@ fn restarted<R>(
     let (authority, fencing) =
         crate::storage::ServingAuthority::restarted(bounds, Box::new(ZeroClock), taken);
     assert!(fencing.coverage().is_some(), "every page is fenced");
-    let storage = storage(1);
     storage.platform.ticks(&[Some(mono)]);
     let buffers = gate_fixture::arena_with(4, 9);
     let (mut volume, control, _) =

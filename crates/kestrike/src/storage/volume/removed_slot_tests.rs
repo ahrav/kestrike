@@ -28,18 +28,27 @@ use crate::index::ShardIndex;
 
 use super::super::Storage;
 use super::super::budget::WorkBudget;
-use super::super::device::{BufferArena, PoolKind};
+use super::super::device::sim::{Captured, Media, SimControl};
+use super::super::device::{Buffer, BufferArena, Operation, PoolKind};
+use super::super::lookup::LookupError;
+use super::super::lookup_tests::lookup;
 use super::super::publication_tests::{drain as serve, publish as fill};
-use super::super::publish_tests::key;
+use super::super::publish_tests::{TRIES, budget, key};
 use super::super::record::Crc32c;
 use super::super::recovery::LSN_SHIFT;
+use super::super::seeded::SplitMix64;
 use super::super::store_tests::shard;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{BUFFER, Device, ample_io, arena_with, writes};
-use super::super::writable_tests::reserve;
-use super::super::{IO_UNIT, ReceiveError};
+use super::super::volume_fixture::{
+    BUFFER, Device, ample_io, arena_with, device_byte, matching, read_back, receive_all, writes,
+};
+use super::super::writable_tests::{admit, bytes, reserve};
+use super::super::{IO_UNIT, MetadataOutcome, ReadStatus, ReceiveError, WritableFill};
 use super::bootstrap_tests::tick;
-use super::warm_sim::{SUFFIX_LIMITS, cold, layout, predecessor_session, storage, storage_bodied};
+use super::warm_sim::{
+    SECOND, SUFFIX_LIMITS, Successor, block_unit, cold, layout, named, predecessor_session,
+    regioned, restarted_on, shard_store_with, storage, storage_bodied, storage_sized, wall,
+};
 
 /// Each fixture record chunk holds `CHUNK` payload bytes.
 const CHUNK: usize = 8192;
@@ -843,5 +852,983 @@ fn a_storage_takes_the_rest_its_watermarks_hold_and_refuses_one_they_do_not_with
     assert!(
         shown.iter().all(|&(_, answered, held)| answered && held),
         "each rest with whether its answer and the rest the storage then held are the row's: {shown:?}"
+    );
+}
+
+const BODIES: [usize; 2] = [20_000, 2 * BUFFER as usize + 6000];
+
+const NAMES: u8 = 6;
+
+const POOL: usize = 84;
+
+const BLOCKS: u64 = 48;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Check {
+    AtOnce,
+    AtEnd,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Between {
+    Nothing,
+    Tick,
+    Service,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Parting {
+    Publish,
+    Abort,
+    Drop,
+}
+
+#[derive(Debug, Clone)]
+enum Act {
+    Put {
+        name: u8,
+        body: usize,
+    },
+    Lend {
+        name: u8,
+        body: usize,
+        checks: [Check; 5],
+        wrong: Option<usize>,
+        between: [Between; 5],
+        parting: Parting,
+    },
+    Invalidate(u8),
+    Tick(u8),
+    Service,
+    Ask {
+        lag: u64,
+        taken: bool,
+        at_once: bool,
+    },
+    Answer(u64),
+}
+
+#[derive(Debug)]
+struct Plan {
+    seed: u64,
+    rests: bool,
+    acts: Vec<Act>,
+}
+
+impl Plan {
+    fn of(seed: u64) -> Self {
+        let mut rng = SplitMix64::new(seed ^ 0x5E57_ED00_0695_0001);
+        let rests = rng.below(2) == 1;
+        let count = 8 + rng.below(7) as usize;
+        let mut acts = vec![
+            Act::Put {
+                name: 1,
+                body: BODIES[rng.below(2) as usize],
+            },
+            Act::Put {
+                name: 2,
+                body: BODIES[rng.below(2) as usize],
+            },
+            Act::Tick(8),
+        ];
+        for _ in 0..count {
+            let name = 1 + rng.below(u64::from(NAMES)) as u8;
+            let body = BODIES[rng.below(2) as usize];
+            let act = match rng.below(20) {
+                0..=2 => Act::Put { name, body },
+                3..=8 => Act::Lend {
+                    name,
+                    body,
+                    checks: std::array::from_fn(|_| match rng.below(8) {
+                        0..=2 => Check::AtOnce,
+                        3..=6 => Check::AtEnd,
+                        _ => Check::Never,
+                    }),
+                    wrong: (rng.below(3) == 0).then(|| rng.below(5) as usize),
+                    between: std::array::from_fn(|_| match rng.below(6) {
+                        0 => Between::Tick,
+                        1 => Between::Service,
+                        _ => Between::Nothing,
+                    }),
+                    parting: [
+                        Parting::Publish,
+                        Parting::Publish,
+                        Parting::Abort,
+                        Parting::Drop,
+                    ][rng.below(4) as usize],
+                },
+                9..=12 => Act::Invalidate(1 + rng.below(3) as u8),
+                13..=17 => Act::Ask {
+                    lag: [0, 0, 1, 3][rng.below(4) as usize],
+                    taken: rng.below(4) != 0,
+                    at_once: rng.below(2) == 1,
+                },
+                _ => Act::Answer(rng.next_u64()),
+            };
+            acts.push(act);
+            if rng.below(2) == 1 {
+                acts.push(Act::Tick([1, 2, 4, 8][rng.below(4) as usize]));
+            }
+            if rng.below(2) == 1 {
+                acts.push(Act::Service);
+            }
+        }
+        Self { seed, rests, acts }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Version {
+    name: u8,
+    bytes: Vec<u8>,
+    place: (u64, u32),
+    inserted: u64,
+    removed: Option<(u64, usize)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Ahead {
+    place: (u64, u32),
+    step: usize,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Marks {
+    owed_above: bool,
+    checked_first: bool,
+    ahead_over_freed: bool,
+    evicted: u64,
+    replaced: u64,
+    invalidated: u64,
+    unplaced: u64,
+    unpublished: u64,
+}
+
+fn overlap(a: (u64, u32), b: (u64, u32)) -> bool {
+    a.0 < b.0 + u64::from(b.1) && b.0 < a.0 + u64::from(a.1)
+}
+
+fn pieces_of(len: usize, first: usize) -> Vec<std::ops::Range<usize>> {
+    let mut pieces = Vec::new();
+    let mut at = 0;
+    while at < len {
+        let end = (at + if at == 0 { first } else { CHUNK }).min(len);
+        pieces.push(at..end);
+        at = end;
+    }
+    pieces
+}
+
+fn history_storage() -> (Storage<TestPlatform>, crate::storage::Rest) {
+    let mut rest = crate::storage::Rest::NONE;
+    let storage = storage_sized(POOL, |config| {
+        config.body_cap = BODIES[1];
+        rest = crate::storage::Rest {
+            units: 2 * super::super::owner_fixture::largest_charge(config),
+            slots: 2,
+        };
+        config.volume.maintenance = Some(rested_marks(config, rest));
+    });
+    (storage, rest)
+}
+
+struct Live<'s, 'a> {
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a BufferArena<TestPlatform>,
+    dev: Device<'s, 'a>,
+    held: Vec<Buffer<'a>>,
+    seed: u64,
+    clock: usize,
+    cut_at: usize,
+    at_cut: Option<(u64, u64)>,
+    versions: Vec<Version>,
+    live: [Option<usize>; NAMES as usize + 1],
+    filled: u32,
+    ahead: Vec<Ahead>,
+    stored: u64,
+    answers: Vec<u64>,
+    marks: Marks,
+}
+
+struct Lent<'h> {
+    extent: std::ops::Range<u64>,
+    place: (u64, u32),
+    header: usize,
+    pieces: &'h [std::ops::Range<usize>],
+}
+
+impl<'s, 'a> Live<'s, 'a> {
+    fn step(&mut self) -> bool {
+        self.clock += 1;
+        if self.clock == self.cut_at {
+            self.cut();
+        }
+        self.at_cut.is_some()
+    }
+
+    fn cut(&mut self) {
+        self.at_cut = Some((prefix(&self.dev), head(self.storage)));
+        let seed = self.seed ^ (self.cut_at as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let _ = self.dev.control.cut(seed);
+    }
+
+    fn ticks(&mut self, count: usize) {
+        for _ in 0..count {
+            tick(&mut self.dev.volume, &self.dev.control);
+        }
+        if self.dev.control.outstanding() == 0 {
+            self.held.clear();
+        }
+    }
+
+    fn quiet(&mut self) {
+        for _ in 0..64 {
+            if self.dev.control.outstanding() == 0 {
+                break;
+            }
+            tick(&mut self.dev.volume, &self.dev.control);
+        }
+        assert_eq!(
+            self.dev.control.outstanding(),
+            0,
+            "premise: every command ends within 64 ticks"
+        );
+        self.held.clear();
+    }
+
+    fn service_fills(&self) {
+        for shard in 0..2 {
+            let _ = self
+                .storage
+                .service_fills(ShardIndex(shard), 8, &mut WorkBudget::new(1 << 20));
+        }
+    }
+
+    fn evictions(&mut self, lsn: u64, before: u64) {
+        let evicted = self.storage.maintain_totals().evicted - before;
+        if evicted == 0 {
+            return;
+        }
+        let mut reader = self.storage.register().expect("a reader registers");
+        let mut gone = 0;
+        for name in 1..=NAMES {
+            let Some(at) = self.live[name as usize] else {
+                continue;
+            };
+            if matches!(
+                lookup(&mut reader, &key(name), 4),
+                Err(LookupError::Missing)
+            ) {
+                self.versions[at].removed = Some((lsn, self.clock));
+                self.live[name as usize] = None;
+                gone += 1;
+            }
+        }
+        assert_eq!(
+            gone, evicted,
+            "premise: each eviction removed one key the history holds live"
+        );
+        self.marks.evicted += evicted;
+    }
+
+    fn service(&mut self) {
+        let (lsn, before) = (head(self.storage), self.storage.maintain_totals().evicted);
+        let _ = self.storage.maintain(&mut WorkBudget::new(1 << 20));
+        self.evictions(lsn, before);
+        serve(self.storage);
+    }
+
+    fn reserved(
+        &mut self,
+        name: u8,
+        body: usize,
+    ) -> Option<(WritableFill<'s, 'a, TestPlatform>, Vec<u8>)> {
+        self.service_fills();
+        self.filled += 1;
+        let payload = bytes(body, self.seed ^ (u64::from(self.filled) << 16));
+        let version = crate::storage::CacheVersion(self.filled.into());
+        let (lsn, before) = (head(self.storage), self.storage.maintain_totals().evicted);
+        let reserved = (self.storage)
+            .begin_fill(&key(name), version, TRIES, &mut budget())
+            .ok()
+            .and_then(|attempt| {
+                let admitted = admit(self.storage, 0, body);
+                attempt
+                    .reserve_storage(admitted, Some(0), Some(body), TRIES, &mut budget())
+                    .ok()
+            });
+        self.evictions(lsn, before);
+        self.marks.unplaced += u64::from(reserved.is_none());
+        reserved.map(|fill| (fill, payload))
+    }
+
+    fn inserted(&mut self, name: u8, bytes: Vec<u8>, place: (u64, u32), lsn: u64) {
+        if let Some(old) = self.live[name as usize] {
+            self.versions[old].removed = Some((lsn, self.clock));
+            self.marks.replaced += 1;
+        }
+        self.live[name as usize] = Some(self.versions.len());
+        self.versions.push(Version {
+            name,
+            bytes,
+            place,
+            inserted: lsn,
+            removed: None,
+        });
+    }
+
+    fn place_of(&self, fill: &WritableFill<'s, 'a, TestPlatform>) -> ((u64, u32), u64) {
+        let records = self.storage.live_pool().unwrap().records();
+        let locator = records[fill.id().slot_index()].locator();
+        let start = device_byte(self.storage, locator) as u64;
+        ((locator.start_unit(), locator.len_units()), start)
+    }
+
+    fn note(&mut self, lent: &Lent<'_>, counted: usize, seen: &mut usize) {
+        let capture = self.dev.control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every submit");
+        let within = capture.events.iter().filter_map(|event| match *event {
+            Captured::Submitted {
+                operation: Operation::Write,
+                device,
+                ..
+            } if lent.extent.contains(&device.start()) => Some((
+                (device.start() - lent.extent.start) as usize,
+                device.byte_len() as usize,
+            )),
+            _ => None,
+        });
+        let known = *seen;
+        for (at, len) in within.skip(known) {
+            *seen += 1;
+            let owed = (lent.pieces.iter().skip(counted))
+                .any(|piece| lent.header + piece.start < at + len && at < lent.header + piece.end);
+            if !owed {
+                continue;
+            }
+            let place = (
+                lent.place.0 + (at / IO_UNIT) as u64,
+                len.div_ceil(IO_UNIT) as u32,
+            );
+            let freed = (self.versions.iter())
+                .any(|version| version.removed.is_some() && overlap(version.place, place));
+            self.marks.ahead_over_freed |= freed;
+            self.ahead.push(Ahead {
+                place,
+                step: self.clock,
+            });
+        }
+    }
+
+    fn owed(&mut self, lent: usize, counted: usize) {
+        let words = self.dev.volume.journal_words;
+        let above = words.freed.load(Ordering::Acquire) > words.certain.load(Ordering::Acquire);
+        self.marks.owed_above |= lent > counted && above;
+    }
+
+    fn put(&mut self, name: u8, body: usize) -> bool {
+        let Some((mut fill, payload)) = self.reserved(name, body) else {
+            return self.step();
+        };
+        let (place, _) = self.place_of(&fill);
+        receive_all(
+            &mut fill,
+            &mut self.dev.volume,
+            &self.dev.control,
+            &payload,
+            4096,
+        );
+        if self.step() {
+            return true;
+        }
+        for _ in 0..64 {
+            if fill.is_ready(&self.dev.volume) {
+                break;
+            }
+            tick(&mut self.dev.volume, &self.dev.control);
+        }
+        let lsn = head(self.storage);
+        match fill.publish(&mut self.dev.volume, u64::MAX, TRIES, &mut budget()) {
+            Ok(lease) => {
+                drop(lease);
+                self.inserted(name, payload, place, lsn);
+            }
+            Err(_) => self.marks.unpublished += 1,
+        }
+        self.service_fills();
+        self.step()
+    }
+
+    fn remove(&mut self, name: u8) -> bool {
+        let Some(at) = self.live[name as usize] else {
+            return false;
+        };
+        let lsn = head(self.storage);
+        assert!(
+            invalidate(self.storage, name),
+            "premise: the invalidation removes the key the history holds live"
+        );
+        self.versions[at].removed = Some((lsn, self.clock));
+        self.live[name as usize] = None;
+        self.marks.invalidated += 1;
+        self.step()
+    }
+
+    fn ask(&mut self, lag: u64, taken: bool, at_once: bool) -> bool {
+        let end = prefix(&self.dev).saturating_sub(lag);
+        if taken {
+            self.stored = self.stored.max(end);
+            self.answers.push(end);
+        }
+        if taken && at_once {
+            return self.answer(self.answers.len() as u64 - 1);
+        }
+        self.step()
+    }
+
+    fn answer(&mut self, pick: u64) -> bool {
+        if self.answers.is_empty() {
+            return false;
+        }
+        let at = (pick % self.answers.len() as u64) as usize;
+        let end = self.answers.swap_remove(at);
+        let _ = self.storage.with_suffix(|log| log.certified(end));
+        self.dev.volume.certify_to(end);
+        self.step()
+    }
+
+    fn lend(
+        &mut self,
+        (name, body): (u8, usize),
+        checks: &[Check; 5],
+        wrong: Option<usize>,
+        between: &[Between; 5],
+        parting: Parting,
+    ) -> bool {
+        self.quiet();
+        let crc = Crc32c::detect();
+        let Some((mut fill, payload)) = self.reserved(name, body) else {
+            return self.step();
+        };
+        let (place, start) = self.place_of(&fill);
+        let first = (fill.lends(&self.dev.volume)).expect("premise: the fill lends");
+        let pieces = pieces_of(body, first);
+        let lent = Lent {
+            extent: start..start + u64::from(place.1) * IO_UNIT as u64,
+            place,
+            header: CHUNK - first,
+            pieces: &pieces,
+        };
+        let under = (self.versions.iter().rev())
+            .find(|old| old.removed.is_some() && old.place == place && old.bytes.len() == body)
+            .map(|old| old.bytes.clone());
+        let checked = self.dev.volume.report().lends_checked;
+        self.dev.control.clear_capture();
+        let mut bodies: Vec<Vec<u8>> = Vec::new();
+        let (mut counted, mut refuted, mut seen) = (0, false, 0);
+        let give =
+            |fill: &mut WritableFill<'s, 'a, TestPlatform>, bodies: &[Vec<u8>], at: usize| {
+                fill.verified(pieces[at].start as u64, crc.checksum(&bodies[at]))
+            };
+        'pieces: for (piece, range) in pieces.iter().enumerate() {
+            let truth = &payload[range.clone()];
+            let mut bytes = truth.to_vec();
+            if wrong == Some(piece) {
+                match &under {
+                    Some(old) if truth.len() >= 8 => bytes = matching(&old[range.clone()], 0),
+                    _ => bytes[0] ^= 0x40,
+                }
+            }
+            let mut packet = (self.buffers.acquire(PoolKind::ReadResponse))
+                .expect("premise: a packet for the piece");
+            packet.bytes_mut()[IO_UNIT..IO_UNIT + bytes.len()].copy_from_slice(&bytes);
+            let mut rounds = 0;
+            let refusal = loop {
+                let source = packet.source(IO_UNIT..IO_UNIT + bytes.len());
+                let held = source.unwrap().hold().unwrap();
+                let stated = crc.checksum(truth);
+                let offered = fill.lend(&mut self.dev.volume, held, stated, &mut ample_io());
+                let refusal = offered.err().map(|(_, refusal)| refusal);
+                self.note(&lent, counted, &mut seen);
+                rounds += 1;
+                match refusal {
+                    Some(ReceiveError::TableFull | ReceiveError::PoolExhausted) if rounds < 32 => {
+                        tick(&mut self.dev.volume, &self.dev.control);
+                    }
+                    Some(ReceiveError::Owed)
+                        if rounds < 32
+                            && counted < bodies.len()
+                            && checks[counted] != Check::Never =>
+                    {
+                        match give(&mut fill, &bodies, counted) {
+                            true => counted += 1,
+                            false => break Some(ReceiveError::Refuted),
+                        }
+                    }
+                    other => break other,
+                }
+            };
+            self.held.push(packet);
+            match refusal {
+                None => bodies.push(bytes),
+                Some(ReceiveError::Refuted) => {
+                    refuted = true;
+                    break 'pieces;
+                }
+                Some(ReceiveError::Owed) => break 'pieces,
+                Some(other) => panic!("the fill refused piece {piece}: {other:?}"),
+            }
+            while counted < bodies.len() && !refuted && checks[counted] == Check::AtOnce {
+                match give(&mut fill, &bodies, counted) {
+                    true => counted += 1,
+                    false => refuted = true,
+                }
+            }
+            self.owed(bodies.len(), counted);
+            if self.step() {
+                return true;
+            }
+            if between[piece] != Between::Nothing {
+                if between[piece] == Between::Service {
+                    self.service();
+                }
+                tick(&mut self.dev.volume, &self.dev.control);
+                self.owed(bodies.len(), counted);
+                if self.step() {
+                    return true;
+                }
+            }
+        }
+        while counted < bodies.len() && !refuted && checks[counted] != Check::Never {
+            match give(&mut fill, &bodies, counted) {
+                true => counted += 1,
+                false => refuted = true,
+            }
+        }
+        let complete = !refuted && counted == pieces.len();
+        for _ in 0..64 {
+            if !complete {
+                break;
+            }
+            match fill.receive(&mut self.dev.volume, &[], &mut ample_io()) {
+                Ok(_) => break,
+                Err(ReceiveError::TableFull | ReceiveError::PoolExhausted) => {
+                    tick(&mut self.dev.volume, &self.dev.control);
+                }
+                Err(other) => panic!("the offer behind the last check gave {other:?}"),
+            }
+        }
+        self.note(&lent, counted, &mut seen);
+        self.marks.checked_first |= self.dev.volume.report().lends_checked > checked;
+        if self.step() {
+            return true;
+        }
+        match parting {
+            Parting::Publish if complete => {
+                for _ in 0..64 {
+                    if fill.is_ready(&self.dev.volume) {
+                        break;
+                    }
+                    tick(&mut self.dev.volume, &self.dev.control);
+                }
+                let lsn = head(self.storage);
+                match fill.publish(&mut self.dev.volume, u64::MAX, TRIES, &mut budget()) {
+                    Ok(lease) => {
+                        drop(lease);
+                        self.inserted(name, payload, place, lsn);
+                    }
+                    Err(_) => self.marks.unpublished += 1,
+                }
+                self.service_fills();
+            }
+            Parting::Drop => drop(fill),
+            _ => fill.abort(),
+        }
+        self.step()
+    }
+}
+
+#[derive(Debug)]
+struct Ran {
+    steps: usize,
+    media: Media,
+    versions: Vec<Version>,
+    ahead: Vec<Ahead>,
+    stored: u64,
+    reserved: u64,
+    prefix: u64,
+    head: u64,
+    marks: Marks,
+}
+
+fn ran(plan: &Plan, cut_at: usize) -> Ran {
+    let (storage, rest) = history_storage();
+    let buffers = arena_with(8, 9);
+    let dev = cold(&storage, &buffers);
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: BLOCKS,
+    };
+    let mut limits = SUFFIX_LIMITS;
+    limits.uncertified = BLOCKS;
+    let opened = storage
+        .with_suffix(|log| log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
+    assert!(matches!(opened, Ok(true)), "premise: the suffix log opens");
+    let rested = storage.rest_until_certified(match plan.rests {
+        true => rest,
+        false => crate::storage::Rest::NONE,
+    });
+    assert_eq!(rested, Ok(()), "premise: the storage takes its rest");
+    let reserved = storage.with_suffix(|log| log.recorded().end);
+    let mut live = Live {
+        storage: &storage,
+        buffers: &buffers,
+        dev,
+        held: Vec::new(),
+        seed: plan.seed,
+        clock: 0,
+        cut_at,
+        at_cut: None,
+        versions: Vec::new(),
+        live: [None; NAMES as usize + 1],
+        filled: 0,
+        ahead: Vec::new(),
+        stored: 0,
+        answers: Vec::new(),
+        marks: Marks::default(),
+    };
+    live.dev.volume.lend_ahead(true);
+    if cut_at == 0 {
+        live.cut();
+    }
+    for act in &plan.acts {
+        if live.at_cut.is_some() {
+            break;
+        }
+        let _ = match act {
+            Act::Put { name, body } => live.put(*name, *body),
+            Act::Lend {
+                name,
+                body,
+                checks,
+                wrong,
+                between,
+                parting,
+            } => live.lend((*name, *body), checks, *wrong, between, *parting),
+            Act::Invalidate(name) => live.remove(*name),
+            Act::Tick(count) => {
+                live.ticks(usize::from(*count));
+                live.step()
+            }
+            Act::Service => {
+                live.service();
+                live.step()
+            }
+            Act::Ask {
+                lag,
+                taken,
+                at_once,
+            } => live.ask(*lag, *taken, *at_once),
+            Act::Answer(pick) => live.answer(*pick),
+        };
+    }
+    let (prefix, head) = (live.at_cut).unwrap_or_else(|| (prefix(&live.dev), head(&storage)));
+    let media = live.dev.control.shared_media();
+    let Live {
+        dev,
+        held,
+        clock,
+        versions,
+        ahead,
+        stored,
+        marks,
+        ..
+    } = live;
+    std::mem::forget(dev);
+    drop(held);
+    Ran {
+        steps: clock,
+        media,
+        versions,
+        ahead,
+        stored,
+        reserved: reserved.expect("premise: the suffix log answers"),
+        prefix,
+        head,
+        marks,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Found {
+    Missing,
+    Read {
+        place: (u64, u32),
+        status: ReadStatus,
+        bytes: Vec<u8>,
+    },
+}
+
+fn looked<'s>(
+    storage: &'s Storage<TestPlatform>,
+    volume: &mut Successor<'s, '_>,
+    control: &SimControl,
+) -> Vec<Found> {
+    let mut reader = storage.register().expect("a reader registers");
+    let mut found = Vec::new();
+    for name in 1..=NAMES {
+        found.push(match lookup(&mut reader, &key(name), 4) {
+            Ok(lease) => {
+                let records = storage.live_pool().unwrap().records();
+                let locator = records[lease.id().slot_index()].locator();
+                let delivered = read_back(volume, control, &lease);
+                Found::Read {
+                    place: (locator.start_unit(), locator.len_units()),
+                    status: delivered.status,
+                    bytes: delivered.bytes,
+                }
+            }
+            Err(LookupError::Missing) => Found::Missing,
+            Err(other) => panic!("the restart's lookup of key {name} ended {other:?}"),
+        });
+    }
+    found
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lost {
+    Nothing,
+    TailFrom(u64),
+    BlockBelowTheEnd(u64),
+}
+
+fn lost_from(plan: &Plan, cut_at: usize, ran: &Ran) -> Lost {
+    let stream = (cut_at as u64 + 1).wrapping_mul(0xA24B_AED4_963E_E407);
+    let mut rng = SplitMix64::new(plan.seed ^ stream);
+    match rng.below(7) {
+        0 | 1 => Lost::Nothing,
+        2 | 3 => Lost::TailFrom(ran.stored),
+        4 | 5 => Lost::TailFrom(ran.stored + rng.below(ran.head.saturating_sub(ran.stored) + 1)),
+        _ if ran.stored == 0 => Lost::Nothing,
+        _ => Lost::BlockBelowTheEnd(rng.below(ran.stored)),
+    }
+}
+
+fn restarted_behind(ran: &Ran, lost: Lost) -> Result<Vec<Found>, MetadataOutcome> {
+    let blocks = match lost {
+        Lost::Nothing => 0..0,
+        Lost::TailFrom(lsn) => lsn..BLOCKS,
+        Lost::BlockBelowTheEnd(lsn) => lsn..lsn + 1,
+    };
+    for lsn in blocks {
+        let at = block_unit(lsn) as usize * IO_UNIT;
+        ran.media.borrow_mut()[at..at + IO_UNIT].fill(0);
+    }
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: ran.stored,
+        end: ran.reserved,
+    };
+    let records = shard_store_with(named(), true, 4, (0, &[own]));
+    let clocks = (wall(3000 * SECOND, (0, 0)), 300 * SECOND);
+    restarted_on(history_storage().0, &records, &ran.media, clocks, looked)
+}
+
+#[derive(Debug, Default)]
+struct Told {
+    histories: usize,
+    cuts: usize,
+    owed_above: usize,
+    checked_first: usize,
+    ahead_over_freed: usize,
+    evicted: u64,
+    replaced: u64,
+    invalidated: u64,
+    unplaced: u64,
+    unpublished: u64,
+    lost_tails: usize,
+    lost_below: usize,
+    refused_loads: usize,
+    returned: usize,
+    reused: usize,
+}
+
+fn judge(plan: &Plan, cut_at: usize, ran: &Ran, lost: Lost, found: &[Found]) -> [usize; 2] {
+    let limit = match lost {
+        Lost::TailFrom(lsn) => lsn,
+        _ => u64::MAX,
+    };
+    let (floor, ceiling) = (ran.prefix.min(limit), (ran.head + 1).min(limit));
+    let standing = |hole: u64, name: u8| {
+        (ran.versions.iter().rev()).find(|version| {
+            version.name == name
+                && version.inserted < hole
+                && version.removed.is_none_or(|(lsn, _)| lsn >= hole)
+        })
+    };
+    let fits = |hole: &u64| {
+        (1..=NAMES).all(
+            |name| match (standing(*hole, name), &found[name as usize - 1]) {
+                (None, Found::Missing) => true,
+                (
+                    Some(version),
+                    Found::Read {
+                        place,
+                        status,
+                        bytes,
+                    },
+                ) => {
+                    *place == version.place
+                        && match status {
+                            ReadStatus::Complete => *bytes == version.bytes,
+                            _ => version.removed.is_some() && version.bytes.starts_with(bytes),
+                        }
+                }
+                _ => false,
+            },
+        )
+    };
+    let Some(hole) = (floor..=ceiling).find(fits) else {
+        let shown: Vec<_> = (found.iter())
+            .map(|found| match found {
+                Found::Missing => None,
+                Found::Read {
+                    place,
+                    status,
+                    bytes,
+                } => Some((*place, *status, bytes.len())),
+            })
+            .collect();
+        let held: Vec<_> = (ran.versions.iter())
+            .map(|version| {
+                (
+                    version.name,
+                    version.place,
+                    version.inserted,
+                    version.removed,
+                )
+            })
+            .collect();
+        panic!(
+            "seed {}, cut behind step {cut_at}, suffix lost from {lost:?}: the restart answers a key with bytes that \
+             are not its own, or brings back a removal recorded below its first hole, or loses a recorded fill: \
+             no first hole from {floor} to {ceiling} gives what it found: {shown:?}; the history's versions by \
+             key, place, block and removal: {held:?}; the store's end {}; {plan:?}",
+            plan.seed, ran.stored
+        );
+    };
+    let (mut returned, mut reused) = (0, 0);
+    for name in 1..=NAMES {
+        let Some(version) = standing(hole, name) else {
+            continue;
+        };
+        let Some((block, at)) = version.removed else {
+            continue;
+        };
+        returned += 1;
+        reused += usize::from(!matches!(
+            found[name as usize - 1],
+            Found::Read {
+                status: ReadStatus::Complete,
+                ..
+            }
+        ));
+        let wrote =
+            (ran.ahead.iter()).find(|ahead| ahead.step > at && overlap(ahead.place, version.place));
+        assert!(
+            wrote.is_none(),
+            "seed {}, cut behind step {cut_at}, suffix lost from {lost:?}: the restart brings back key {name}'s \
+             object of units {:?}, removed in block {block} at step {at}, over units that a lent fill's command \
+             wrote while a piece of that command was owed: {wrote:?}; first hole {hole}, the store's end {}; \
+             {plan:?}",
+            plan.seed,
+            version.place,
+            ran.stored
+        );
+    }
+    [returned, reused]
+}
+
+fn drawn(seeds: std::ops::Range<u64>) -> Told {
+    let _region = regioned(BLOCKS);
+    let mut told = Told::default();
+    for seed in seeds {
+        let plan = Plan::of(seed);
+        let whole = ran(&plan, usize::MAX);
+        told.histories += 1;
+        told.owed_above += usize::from(whole.marks.owed_above);
+        told.checked_first += usize::from(whole.marks.checked_first);
+        told.ahead_over_freed += usize::from(whole.marks.ahead_over_freed);
+        told.evicted += whole.marks.evicted;
+        told.replaced += whole.marks.replaced;
+        told.invalidated += whole.marks.invalidated;
+        told.unplaced += whole.marks.unplaced;
+        told.unpublished += whole.marks.unpublished;
+        for cut_at in 0..=whole.steps {
+            let cut = ran(&plan, cut_at);
+            let lost = lost_from(&plan, cut_at, &cut);
+            told.cuts += 1;
+            told.lost_tails += usize::from(matches!(lost, Lost::TailFrom(_)));
+            told.lost_below += usize::from(matches!(lost, Lost::BlockBelowTheEnd(_)));
+            match restarted_behind(&cut, lost) {
+                Ok(found) => {
+                    assert!(
+                        !matches!(lost, Lost::BlockBelowTheEnd(_)),
+                        "seed {seed}, cut behind step {cut_at}: the restart loaded over {lost:?}, a damaged block \
+                         below the store's end {}, and found {found:?}; {plan:?}",
+                        cut.stored
+                    );
+                    let [returned, reused] = judge(&plan, cut_at, &cut, lost, &found);
+                    told.returned += returned;
+                    told.reused += reused;
+                }
+                Err(outcome) => {
+                    assert!(
+                        matches!(lost, Lost::BlockBelowTheEnd(_)),
+                        "seed {seed}, cut behind step {cut_at}: the restart refused its load {outcome:?} over \
+                         {lost:?}, with no damaged block below the store's end {}; {plan:?}",
+                        cut.stored
+                    );
+                    told.refused_loads += 1;
+                }
+            }
+        }
+    }
+    told
+}
+
+#[test]
+fn drawn_histories_over_an_open_suffix_bring_back_no_object_over_units_written_ahead_of_a_check() {
+    let told = drawn(0..64);
+    let kinds = [
+        (told.owed_above, 20),
+        (told.checked_first, 16),
+        (told.ahead_over_freed, 6),
+        (told.evicted as usize, 20),
+        (told.replaced as usize, 30),
+        (told.invalidated as usize, 50),
+        (told.lost_tails, 1500),
+        (told.refused_loads, 120),
+        (told.returned, 600),
+        (told.reused, 60),
+    ];
+    assert!(
+        kinds.iter().all(|(ran, floor)| ran >= floor),
+        "of {} histories and {} cuts too few ran one kind: {told:?}, with the floors {kinds:?} for histories in \
+         which a returned removal stood above the certified end while a piece was owed, histories with a fill \
+         checked first, histories with a command sent ahead over a freed place, evictions, replacements, \
+         invalidations, cuts with a lost tail, loads refused over a damaged block below the store's end, \
+         removed objects a restart brought back, and those of them whose read ended at a mismatch",
+        told.histories,
+        told.cuts
+    );
+    assert_eq!(
+        (told.refused_loads, told.unplaced + told.unpublished <= 8),
+        (told.lost_below, true),
+        "premise: {told:?}"
     );
 }
