@@ -51,7 +51,9 @@
 //!   `supervised-restart` reads no unit. Behind a kill it ends short where the record shows the noted
 //!   child's end otherwise than by signal 9, and where it shows no end of that child and a child started
 //!   behind it: a child takes no line behind a later start, so no line of the record could end that wait.
-//!   The caller's deadline bounds both.
+//!   The caller's deadline bounds both. The one step of the words with a bound of its own is a request of
+//!   the unit, or a look at it, which the tool runner ends behind 30 s: a `start` that ends at status 1
+//!   there can leave the unit's start queued with the service manager.
 //! - REPORTS-OR-NO-ZERO: each word's report is one line on standard output, and a word whose report that
 //!   stream refused does not end at 0.
 //! - RECORD-BY-ITS-END: the words read the supervisor's record through the kernel crate's reader, which
@@ -157,7 +159,8 @@ stop prints `stop unit=U state=inactive`.
 The words read the last 16 MiB of the supervisor's record: a child whose start line stands ahead of \
 them is not seen.
 Every time is a reading of this host's boot clock in microseconds. start and supervised-restart wait \
-with no bound of their own, and their caller's deadline ends them.
+with no bound of their own, and their caller's deadline ends them. The one step with a bound is a \
+request of the unit, 30 s: a start that ends at status 1 there can leave the unit's start queued.
 statuses:";
 
 /// The usage text: the four forms, what each word prints, and each status of [`STATUSES`].
