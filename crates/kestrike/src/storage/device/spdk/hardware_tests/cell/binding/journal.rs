@@ -329,25 +329,14 @@ impl Journal {
         self.drained(rig, volume, admit)?;
         let mut now = || crate::storage::Platform::now_ticks(&storage.platform);
         let ended = self.stopped(rig, volume, (&mut now, admit))?;
+        if !matches!(ended, Some(Ended::Published { .. })) {
+            return Err(Cut::new(format!(
+                "journal-stop: the last pass ended {ended:?}"
+            )));
+        }
         self.drained(rig, volume, admit)?;
-        let record = *self.record();
-        let named = record.checkpoint;
+        let named = self.record().checkpoint;
         let named = named.ok_or_else(|| Cut::new("journal: the store names no checkpoint"))?;
-        let unpublished = |rule: &str| {
-            Cut::new(format!(
-                "journal-stop: {rule}: the last pass ended {ended:?}"
-            ))
-        };
-        if named.session != volume.session() {
-            return Err(unpublished(
-                "the store names an earlier tenure's checkpoint",
-            ));
-        }
-        let (required, region) =
-            crate::storage::checkpoint::required_history(&record, self.store.possible.layout());
-        if required.saturating_add(self.bounds.step) > region {
-            return Err(unpublished("the record leaves the next tenure no suffix"));
-        }
         Ok(crate::storage::warm_cycle::Captured {
             named,
             entries: Self::members(storage),
