@@ -56,8 +56,11 @@ fn sitting(pair: &Field<'_>) -> Result<Sitting, String> {
         return Err(raw.refuse("is not raw's figure before and behind"));
     };
     let mut owners = [None; MOST];
-    let arms = arms.items()?;
-    for arm in &arms {
+    let read = arms.items()?;
+    if read.is_empty() {
+        return Err(arms.refuse("holds no count of owners"));
+    }
+    for arm in &read {
         let [count, read] = &arm.items()?[..] else {
             return Err(arm.refuse("is not a count of owners and its figure"));
         };

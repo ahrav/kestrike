@@ -110,7 +110,7 @@ fn a_table_outside_its_form_is_refused_by_its_member() {
         read(&table).unwrap_err()
     };
     let figure = "is not an integer from 1 to 9007199254740992";
-    let cases: [(Change<'_>, String); 11] = [
+    let cases: [(Change<'_>, String); 12] = [
         (
             &|table| table["first"] = json!(0),
             "first: is not an integer from 1 to 4".to_owned(),
@@ -154,6 +154,10 @@ fn a_table_outside_its_form_is_refused_by_its_member() {
         (
             &|table| first(table)["owners"][0] = json!([1]),
             "pairs[0].owners[0]: is not a count of owners and its figure".to_owned(),
+        ),
+        (
+            &|table| first(table)["owners"] = json!([]),
+            "pairs[0].owners: holds no count of owners".to_owned(),
         ),
     ];
     for (change, why) in cases {
