@@ -511,12 +511,12 @@ The run leaves out the network card, the ring of a PUT's packets, the answers, a
 parse, its tag and its session.
 fragments is refused at the input check beside the whole compare, whose bodies no pool holds, beside a class
 other than characterization, and beside a workload of a kind the host plans no turn for.
-KESTRIKE_CELL_JOURNAL, KESTRIKE_CELL_FILLS_IN_FLIGHT and KESTRIKE_CELL_BODIES are the measure command's own: the
-composed measure and the measure of io2 keep the journal closed and fill at rates.concurrency with whole bodies.
-The composed measure reads KESTRIKE_CELL_SHAPE, KESTRIKE_CELL_CLOCK, KESTRIKE_CELL_COMPARE and
-KESTRIKE_CELL_ENDS as this text states them. The measure of io2 reads none of the last three: it compares whole,
-draws each body ahead of its fill, runs five phases, attaches the cases' clock and keeps the harness's bounds
-where KESTRIKE_CELL_SHAPE is unset.
+KESTRIKE_CELL_FILLS_IN_FLIGHT and KESTRIKE_CELL_BODIES are the measure command's own: the composed measure and
+the measure of io2 fill at rates.concurrency with whole bodies. The composed measure reads KESTRIKE_CELL_SHAPE,
+KESTRIKE_CELL_CLOCK, KESTRIKE_CELL_JOURNAL, KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS as this text states
+them. The measure of io2 reads none of the last four: it keeps the journal closed, compares whole, draws each
+body ahead of its fill, runs five phases, attaches the cases' clock and keeps the harness's bounds where
+KESTRIKE_CELL_SHAPE is unset.
 RECORD states under serving what the owner's serving authority did on a volume of shared reach, the kind ebs.
 The measure command's owner serves there under the soak's bounded tenancy: 2 registrants, 2 reservation commands,
 a deadline of 1000000 us for a Report and for a Register or an Acquire, a window of 10000000 us, a Report period

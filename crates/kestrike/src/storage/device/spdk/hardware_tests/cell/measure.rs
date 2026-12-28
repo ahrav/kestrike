@@ -228,6 +228,31 @@ pub(crate) fn shaped(named: Option<&Path>, kind: &str) -> Result<Option<Record>,
     }
 }
 
+/// Lays the journal of `word` into the shape of `plan`, and holds the restart's span to twice the checkpoint that the plan's recovery share writes.
+pub(crate) fn journal_laid(
+    word: Word,
+    plan: &mut Plan,
+    (kind, end): (&str, End),
+) -> Result<(), String> {
+    if word == Word::Closed {
+        return Ok(());
+    }
+    let record = plan.shape.record.take();
+    plan.shape.record = Some(Record::journaled(record, plan.shape.concurrency, kind));
+    let refused = |rule: &str| Reader::refused(Word::VARIABLE, "plan", rule);
+    let (_, config, _) = plan.shape.plan(false).map_err(|error| refused(&error))?;
+    let share = config.volume().recovery.io;
+    let floor = super::journal::restart_floor_s(plan.population, (share.bytes, share.interval));
+    let floor = floor.ok_or_else(|| refused("a recovery share of some bytes"))?;
+    if end == End::Refill && plan.restart_span_s < floor {
+        return Err(refused(&format!(
+            "a workload whose durations.restart_span_s is {floor} or more: twice the checkpoint of {} objects over the plan's recovery share",
+            plan.population
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) fn attribute_within(path: &Path, limit: usize) -> Option<String> {
     let bytes = bounded(path, limit)?;
@@ -3067,25 +3092,7 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => inputs.shape.as_deref().map(recorded).transpose()?,
     };
-    if journal == Word::Plan {
-        let record = plan.shape.record.take();
-        plan.shape.record = Some(Record::journaled(
-            record,
-            plan.shape.concurrency,
-            &workload.kind,
-        ));
-        let refused = |rule: &str| Reader::refused(Word::VARIABLE, "plan", rule);
-        let (_, config, _) = plan.shape.plan(false).map_err(|error| refused(&error))?;
-        let share = config.volume().recovery.io;
-        let floor = super::journal::restart_floor_s(plan.population, (share.bytes, share.interval));
-        let floor = floor.ok_or_else(|| refused("a recovery share of some bytes"))?;
-        if end == End::Refill && plan.restart_span_s < floor {
-            return Err(refused(&format!(
-                "a workload whose durations.restart_span_s is {floor} or more: twice the checkpoint of {} objects over the plan's recovery share",
-                plan.population
-            )));
-        }
-    }
+    journal_laid(journal, &mut plan, (&workload.kind, end))?;
     let puts = match (inputs.shape.as_deref(), arena) {
         (None, Arena::Cell) => binding::puts(&workload.kind),
         _ => None,

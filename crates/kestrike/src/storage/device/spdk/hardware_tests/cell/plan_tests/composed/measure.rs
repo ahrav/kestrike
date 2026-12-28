@@ -16,9 +16,9 @@ use super::cell::measure::{
     Admitted, Claim, Concluded, Device, MARK_PAUSE, SEALED_FIVE, SEALED_WHOLE, Standing, Tenures,
     Untenured, admitted_alone, approved, begun, bind, clock_held, clock_us, collides, concluded,
     device_of, finished_held, free_pages_of, generator, generator_timed, guarded, hugepaged,
-    inside, kind_gate, load_of, mark_written, parted, pooled, published_pinned, queued, regular,
-    release, runnable, sealing_inputs, settled, shaped, shed, short_held, stopped_in, tenures,
-    timely, unwound,
+    inside, journal_laid, kind_gate, load_of, mark_written, parted, pooled, published_pinned,
+    queued, regular, release, runnable, sealing_inputs, settled, shaped, shed, short_held,
+    stopped_in, tenures, timely, unwound,
 };
 use super::cell::ops::{Compare, Pool, RUN_BYTES};
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
@@ -45,12 +45,16 @@ composed measure: a workload file that ends with a composition member, against a
 kind in five phases, or in three, each with or without a phase of fills.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
 volume. It reads the variables of the cell's measure command as that command's usage text states them, less
-KESTRIKE_CELL_JOURNAL and KESTRIKE_CELL_FILLS_IN_FLIGHT, which it ignores: it keeps the journal closed and fills at
-rates.concurrency. KESTRIKE_CELL_SHAPE and KESTRIKE_CELL_CLOCK are among those it reads: with no shape named each
-tenure attaches with the shape
-that the product selects for the file's kind, and with no clock word it attaches the shipped provider. RECORD
-states shape_selected, shape_run, shape_product, clock, clock_cause and concurrency as that command's RECORD
-does. It refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds
+KESTRIKE_CELL_FILLS_IN_FLIGHT and KESTRIKE_CELL_BODIES, which it ignores: it fills at rates.concurrency with
+whole bodies. KESTRIKE_CELL_SHAPE, KESTRIKE_CELL_CLOCK and KESTRIKE_CELL_JOURNAL are among those it reads: with
+no shape named each tenure attaches with the shape that the product selects for the file's kind, with no clock
+word it attaches the shipped provider, and with no journal word it keeps the journal closed. Under plan each
+tenure holds the journal that the other command's text states, with its passes beside the requests, and a phase
+of fills runs under it as the load does. A fill, a replace or an invalidation that the journal declines counts
+under journal queue, journal certificate, journal capacity or journal unread, and a declined fill of the load
+or of a phase of fills starts again as each refused fill there does. RECORD states shape_selected, shape_run,
+shape_product, clock, clock_cause, concurrency, journal, store, journal_opening and journal_phases as that
+command's RECORD does. It refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds
 an EBS volume as the cell's measure command does, and nvme and hdd bind a local NVMe disk, an st1 volume or a
 directly attached HDD through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL
 and KESTRIKE_CELL_KIND as that entry's note states them. The case selects that entry's label at open for the
@@ -227,6 +231,7 @@ pub(super) struct Checked {
     pub(super) end: End,
     pub(super) fills: Fills,
     pub(super) clock: Provider,
+    pub(super) journal: Word,
     executable_sha256: String,
     tools: Result<Tools, String>,
     shape: Option<serde_json::Value>,
@@ -270,6 +275,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     }
     let (compare, end, fills) = (Compare::named(var)?, End::named(var)?, Fills::named(var)?);
     let clock = Provider::named(var)?;
+    let journal = Word::named(var)?.beside(clock == Provider::Segment)?;
     if inputs.class != "characterization" {
         if compare == Compare::Edges {
             return Err(Reader::refused(
@@ -330,6 +336,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     plan.shape.record = shaped(inputs.shape.as_deref(), &composed.workload.kind)?;
+    journal_laid(journal, &mut plan, (&composed.workload.kind, end))?;
     composed.spared(fills, plan.shape.concurrency)?;
     composed.held(&plan)?;
     composed.planned(&plan)?;
@@ -365,6 +372,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         end,
         fills,
         clock,
+        journal,
         executable_sha256,
         tools,
         shape,
@@ -656,6 +664,7 @@ fn measured(var: Var<'_>) -> i32 {
         end,
         fills,
         clock,
+        journal,
         executable_sha256,
         tools,
         shape,
@@ -873,7 +882,7 @@ fn measured(var: Var<'_>) -> i32 {
         concurrency: Some(concurrency),
         serving: None,
         fills_in_flight: Some(concurrency),
-        journal: Word::Closed,
+        journal,
         bodies: (super::cell::arrival::Word::Whole, None),
     };
     let mut ended = cell_ended(

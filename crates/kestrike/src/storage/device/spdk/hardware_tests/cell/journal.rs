@@ -62,6 +62,21 @@ pub(crate) enum Refused {
     Unread,
 }
 
+#[cfg(test)]
+impl Refused {
+    /// The cause under which the composed measure counts a refused operation.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::By(Cause::Queue) => "journal queue",
+            Self::By(Cause::Certificate) => "journal certificate",
+            Self::By(Cause::Capacity | Cause::Awaited) => "journal capacity",
+            Self::By(Cause::Region | Cause::Room) => "journal full",
+            Self::Closed => "journal closed",
+            Self::Unread => "journal unread",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Refusals {
     pub(crate) queue: u64,

@@ -8,10 +8,12 @@ use super::cell::ops::{
     Compared, Drained, Local, Op, Outcome, Pool, STAGED_LIMIT, Written, overstaged,
 };
 use super::cell::owner::{
-    Attach, CellRig, Cut, OpenRecord, Storages, Tenure, Turn, clean_stop, open, stop,
-    warm_reads_peak, zero, zero_held,
+    Attach, CellRig, Cut, OpenRecord, Opened, Storages, Tenure, Turn, open, stop, warm_reads_peak,
+    zero, zero_held,
 };
-use super::cell::phases::{self, Busy, End, Plan, REFILL_OPENS, SERVE_OPENS, Stretch, spent};
+use super::cell::phases::{
+    self, Busy, End, Journals, Plan, REFILL_OPENS, SERVE_OPENS, Stretch, spent,
+};
 use super::cell::samples::{Samples, unwritten};
 use super::cell::sim::Sim;
 use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, forward};
@@ -102,6 +104,7 @@ pub(super) struct Runner<'r, C> {
     settings: Option<serde_json::Value>,
     commands: Vec<(&'static str, [u64; 2])>,
     clocks: Option<&'r Clocks>,
+    journals: Journals,
 }
 
 #[derive(Clone, Copy)]
@@ -454,8 +457,13 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             return Err(halt(rig, tenure, Cut::new("reader")));
         };
         local.pool = self.pool;
+        let mut journals = std::mem::take(&mut self.journals);
+        local.journal = journals.open.as_mut();
+        local.again = self.lines.is_none() && mode == Mode::Closed;
         local.timed = span.phase == "saturation";
         let looped = self.looped(local, storage, (rows, mode), (bounds, span.fresh));
+        journals.read(span.phase, storage);
+        self.journals = journals;
         let Looped {
             ran,
             cpu: [cpu_ns, owner_cpu_ns],
@@ -613,12 +621,15 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.now()?;
         let storages = Storages::default();
         let (tenure, _) = self.open(rig, &storages, None, None)?;
+        let tenure = (self.journals).begun(rig, tenure, (plan, &mut self.clock), None)?;
         let (tenure, _) = self.begin(rig, tenure, "load")?;
         let tenure = self.timed(rig, tenure, (tape.load(), Mode::Closed), whole)?;
+        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
         let tenure = match self.fills.load {
             true => self.filled(rig, tenure, "fills-load")?,
             false => tenure,
         };
+        let tenure = (self.journals).drained(rig, tenure, (plan, &mut self.clock))?;
 
         let (tenure, begin_us) = self.begin(rig, tenure, "steady")?;
         let rows = &tape.open()[..steady];
@@ -637,7 +648,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             true => self.filled(rig, tenure, "fills-reads")?,
             false => tenure,
         };
-        clean_stop(rig, tenure, &mut admitting(&mut self.clock, plan.limit_us))?;
+        let stored = (self.journals).stopped(rig, tenure, (plan, &mut self.clock))?;
         drop(storages);
         if self.end == End::Saturation {
             return Ok(());
@@ -645,16 +656,20 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
 
         let begin_us = self.now()?;
         after(begin_us, plan.restart_span_s)?;
-        let storages = Storages::default();
+        let storages = Storages::behind(stored.clone());
         let restart = Some(("restart", begin_us));
         let span_s = Some(plan.restart_span_s);
         let (tenure, command_us) = self.open(rig, &storages, restart, span_s)?;
+        let warm = (self.opens.last()).is_some_and(|open| open.open == Opened::Warm);
+        let resumed = stored.as_ref().filter(|_| warm);
+        let tenure = (self.journals).begun(rig, tenure, (plan, &mut self.clock), resumed)?;
         let (tenure, until) = live(rig, tenure, after(command_us, plan.restart_span_s))?;
         let replay = Mode::Open {
             begin_us: command_us,
             until_us: Some(until),
         };
         let tenure = self.timed(rig, tenure, (tape.open(), replay), Span::of("restart"))?;
+        self.journals.open = None;
         stop(rig, tenure)
     }
 
@@ -686,12 +701,14 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let storages = Storages::default();
         let refill = Some(("refill", begin_us));
         let (tenure, command_us) = self.open(rig, &storages, refill, None)?;
+        let tenure = (self.journals).begun(rig, tenure, (plan, &mut self.clock), None)?;
         let (tenure, cap) = live(rig, tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
             ..Span::of("refill")
         };
         let tenure = self.timed(rig, tenure, (tape.load(), Mode::Closed), span)?;
+        self.journals.open = None;
         stop(rig, tenure)?;
         self.now().map(|_| ())
     }
@@ -802,6 +819,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         settings: None,
         commands: Vec::new(),
         clocks,
+        journals: Journals::default(),
     };
     let cut = match slots {
         None => Some(Cut::new("concurrency")),
@@ -820,7 +838,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
             busy: runner.busy,
             concurrency: plan.shape.concurrency,
             fills: plan.shape.concurrency,
-            journal: Default::default(),
+            journal: runner.journals.stated,
             cut,
         },
         composed: runner.lines.map(Lines::into_text),

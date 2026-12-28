@@ -666,6 +666,9 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) journal: Option<&'t mut Journal>,
     pub(crate) again: bool,
     offered: Vec<(u64, Request)>,
+    /// Where set, each fill by its id, and an invalidation by none, that the journal declined since the last take, with the cause.
+    #[cfg(test)]
+    pub(crate) declines: Option<Vec<(Option<u64>, Refused)>>,
     ended: Option<String>,
     settling_bytes: u64,
     settling_records: u64,
@@ -745,6 +748,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             journal: None,
             again: false,
             offered: Vec::new(),
+            #[cfg(test)]
+            declines: None,
             ended: None,
             settling_bytes: 0,
             settling_records: 0,
@@ -1053,6 +1058,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         if let Some(word) = ends {
             self.ended.get_or_insert_with(|| word.to_owned());
             return None;
+        }
+        #[cfg(test)]
+        if let Some(declines) = &mut self.declines {
+            declines.push((fill.map(|(id, _)| id), refused));
         }
         match fill {
             Some(offer) if self.again => {

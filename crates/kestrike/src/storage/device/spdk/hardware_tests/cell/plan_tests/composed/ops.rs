@@ -95,6 +95,11 @@ pub(super) trait Reporting: Ops {
         Vec::new()
     }
 
+    /// `declined` takes the cause for which the journal declined the fill `id`, or the invalidation that started last where `id` is `None`. The first call turns the notes on.
+    fn declined(&mut self, _id: Option<u64>) -> Option<&'static str> {
+        None
+    }
+
     /// `planned` puts the operations under the planned turn: the loop's maintenance call makes their services, and a claim that finds no free run keeps its attempt.
     fn planned(&mut self) {}
 
@@ -121,6 +126,12 @@ impl<'a, R: Rig<'a>> Reporting for Local<'_, '_, 'a, R> {
 
     fn hit_versions(&mut self) -> Vec<(u64, u64)> {
         std::mem::take(self.versions.get_or_insert_with(Vec::new))
+    }
+
+    fn declined(&mut self, id: Option<u64>) -> Option<&'static str> {
+        let declines = self.declines.get_or_insert_with(Vec::new);
+        let at = declines.iter().position(|&(declined, _)| declined == id)?;
+        Some(declines.swap_remove(at).1.word())
     }
 
     fn planned(&mut self) {
@@ -208,6 +219,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         ended: &'c Ended,
         retry: bool,
     ) -> Option<Self> {
+        ops.declined(None);
         Some(Self {
             failed: ops.writes_failed(),
             reads: ops.reads_submitted(),
@@ -538,10 +550,12 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             _ => {}
         }
         if outcome == Outcome::Refused {
-            let cause = match (revoked, started) {
-                (true, _) => "revoked".to_owned(),
-                (false, true) => self.unstarted(&request, word),
-                (false, false) => self.unrecorded(true, "publication"),
+            let declined = (self.ops).declined((word != Word::Invalidate).then_some(flight.id));
+            let cause = match (revoked, declined, started) {
+                (true, ..) => "revoked".to_owned(),
+                (false, Some(cause), _) => cause.to_owned(),
+                (false, None, true) => self.unstarted(&request, word),
+                (false, None, false) => self.unrecorded(true, "publication"),
             };
             match cause == HISTORY {
                 true => self.tally.history = self.tally.history.saturating_add(1),
@@ -712,6 +726,10 @@ impl<O: Reporting> Ops for Counted<'_, '_, O> {
             true => Some("clock".to_owned()),
             false => self.ops.failed(),
         }
+    }
+
+    fn ended(&self) -> Option<String> {
+        self.ops.ended()
     }
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
