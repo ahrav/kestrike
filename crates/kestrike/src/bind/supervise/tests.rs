@@ -3427,6 +3427,67 @@ fn a_report_that_is_not_installed_is_said_once_and_changes_no_start() {
     );
 }
 
+/// A wait's error that is no interruption ends the supervision behind the agent's turn, which takes what the
+/// turn's frames published. The child writes one frame the shell refuses and waits. Inside the shell's line
+/// for that frame, on the shell's thread, the case lets the child go on and waits for its end through a
+/// descriptor of its own, which reaps it: the child's three `Starting` statuses and its final status stand
+/// in the pipe then. The turn that said the line has three reads left, so the final status is read by the
+/// next turn, whose `poll` reads the child's descriptor ended and whose wait answers that no child stands.
+/// The supervision ends on that error with the cell empty. A shell that returned the wait's error ahead of
+/// its agent's turn would leave the final status in the cell, and a seal due in that turn unmade.
+#[test]
+fn a_wait_s_error_ends_the_supervision_behind_the_agent_s_turn() {
+    exact_child::run(
+        "bind::supervise::tests::a_wait_s_error_ends_the_supervision_behind_the_agent_s_turn",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-wait-error");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![
+                    ("starting", starting(&stage, incarnation, ended)),
+                    ("final", setup_fault(&stage, incarnation)),
+                ]
+            };
+            let reaped = AtomicBool::new(false);
+            let blocked = |line: &[u8]| {
+                if line.ends_with(b"is refused and dropped: Length\n") {
+                    let began = until("the start", || stage.starts().first().cloned());
+                    let process = kept_threads::descriptor::of_process(began.pid).unwrap();
+                    stage.make("go");
+                    let ended = descriptor::wait(&process, true).expect("the case's wait");
+                    assert!(ended.is_some(), "the child's end, which the case reaps");
+                    reaped.store(true, Ordering::Release);
+                }
+            };
+            let staging = Staging {
+                ahead: &|_| (),
+                cell: &cell,
+                exited: &exited,
+                laid: &laid,
+                policy: policy(),
+                said: &blocked,
+            };
+            let act = "b,f=short,w=go,f=starting,f=starting,f=starting,f=final,x=6";
+            let (ended, said) = ran(&stage, &[act], &staging, |_| {
+                until("the case's reap of the child", || {
+                    reaped.load(Ordering::Acquire).then_some(())
+                });
+            });
+            assert!(matches!(ended, Err(Failed::Wait(_))), "{ended:?}");
+            let one_line =
+                said.lines().count() == 1 && said.ends_with("is refused and dropped: Length\n");
+            assert!(one_line, "{said}");
+            assert_eq!(stage.starts().len(), 1);
+            assert_eq!(
+                cell.take(),
+                None,
+                "the final status the last turn published"
+            );
+        },
+    );
+}
+
 /// A setup fault's final status of the run `incarnation` on a keyed stage's volume whose entry says one
 /// recovery attempt, as an owner counts the attempts of its own incarnation.
 fn attempted(stage: &Stage, incarnation: Incarnation) -> Status {

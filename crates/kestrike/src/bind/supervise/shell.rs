@@ -74,7 +74,8 @@
 //!   start, as the first act of the start's carrying-out. In the turn that reaps a child the agent's turn
 //!   stands behind the wait and the reading of the end's time and ahead of the end's handing to the core:
 //!   at the wait the cell holds what that turn's frames published, and the time a report's install takes
-//!   is no part of the child's run and moves no backoff. A turn is the two takes of the cell and, where
+//!   is no part of the child's run and moves no backoff. A wait's error that ends the supervision is
+//!   returned behind the agent's turn as well. A turn is the two takes of the cell and, where
 //!   they gave a status or the agent's work is due, the agent's own turn over what they gave and the
 //!   install of a report it sealed (`Sealer::turn`, DUE-TURN of `agent`). So a status the cell
 //!   holds when a start is carried out, a final status the keeper handed over among them, reaches the
@@ -639,7 +640,8 @@ impl Shell<'_> {
             true => match descriptor::wait(&child.descriptor, false) {
                 // An interrupted wait that does not block read nothing: the turn pauses and waits again.
                 Err(interrupted) if interrupted.kind() == io::ErrorKind::Interrupted => None,
-                waited => waited.map_err(Failed::Wait)?,
+                // Any other error ends the supervision, behind the agent's turn over this turn's frames.
+                waited => waited.inspect_err(|_| self.turn()).map_err(Failed::Wait)?,
             },
             false => None,
         };
