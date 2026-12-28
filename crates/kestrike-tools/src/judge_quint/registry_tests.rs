@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 106] = [
+const CITED: [(&str, &str, &str); 112] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1060,6 +1060,36 @@ const CITED: [(&str, &str, &str); 106] = [
         "suffix-closed-end-model",
         "suffix-mutant-load-ignores-its-damage",
         "violation ClosedEndExact",
+    ),
+    (
+        "suffix-journal-command-model",
+        "suffix-mutant-reader-by-distance",
+        "violation LostBlockReported",
+    ),
+    (
+        "suffix-journal-command-model",
+        "suffix-mutant-reader-takes-own-command",
+        "violation DamageFromFault",
+    ),
+    (
+        "suffix-journal-command-model",
+        "suffix-mutant-removals-behind-tail",
+        "violation NoLateReturn",
+    ),
+    (
+        "suffix-journal-command-model",
+        "suffix-mutant-command-past-run",
+        "violation LandingsWithinRun",
+    ),
+    (
+        "suffix-journal-command-model",
+        "suffix-mutant-block-names-itself",
+        "violation DamageFromFault",
+    ),
+    (
+        "suffix-journal-command-model",
+        "suffix-mutant-lap-block-is-damage",
+        "violation DamageFromFault",
     ),
     (
         "suffix-ring-model",

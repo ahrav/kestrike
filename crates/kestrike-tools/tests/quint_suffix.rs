@@ -47,13 +47,13 @@ const PROVENANCE: &str = r#"{
         "quint/check.py":"8747df080ea10438b2836b802fe1524cc37038d0",
         "quint/suffix_check.py":"470c4c1ec6b82bcc86154e779538364ed708b53b",
         "quint/tenure_check.py":"58142041de519358e8daf0b15e22077888bfc561",
-        "quint/suffix.qnt":"6aed0c80bb5f02c16512cf460752eb007c915e70"
+        "quint/suffix.qnt":"37eebc2dad59350e7ace6820c8b84f76444f0186"
     },
     "again":{
-        "commit":"b6b915af8f7808a1fce40eea26d7e78536db16e4",
+        "commit":"4e21e3c9de5dd5b7d8afe4da5ef2eaab73a47899",
         "paths":["quint/suffix.qnt"],
-        "rows":"the digest of the suffix.qnt copy in each row's results and files; and in the roster row the probe, the bound, the depth or the trace length and the digests of case.qnt and of quint.log of suffix-run-damagedTombReused, suffix-run-removedAgain, the reach twin of each and suffix-mutant-forgets-damaged-tombstone",
-        "command":"the digests of the input texts that the tool's `quint-check cases` lists for each case at commit, where the model also holds the steps of a tenure whose ring turns, and blobs names the blob of the model's first module there; the probes of the five cases print the depth or the count of states that the case's recipe there gives, one more than its actions, and every other part of each row stands as recorded"
+        "rows":"the digest of the suffix.qnt copy in each row's results and files; and in the roster row the probe, the bound, the depth or the trace length and the digests of case.qnt and of quint.log of suffix-run-damagedTombReused, suffix-run-removedAgain, the reach twin of each, suffix-mutant-forgets-damaged-tombstone and suffix-mutant-frontier-before-hole; and the digest of case.qnt of suffix-run-frontierBehindHole and of its reach twin",
+        "command":"the digests of the input texts that the tool's `quint-check cases` lists for each case at commit, where the model also holds the steps of a tenure whose ring turns and a journal command of up to two blocks whose blocks name it, and blobs names the blob of the model's first module there; the probes of the six cases whose probe is named print the depth or the count of states that the case's recipe there gives, one more than its actions, and every other part of each row stands as recorded"
     }
 }"#;
 const ROSTER_LEN: usize = 120;
