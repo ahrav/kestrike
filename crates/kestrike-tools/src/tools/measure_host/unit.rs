@@ -184,7 +184,7 @@ impl Members {
         Ok(())
     }
 
-    fn generator(&self, bound: u64) -> Result<(u128, [u128; 2]), Refusal> {
+    fn generator(&self, bound: u64) -> Result<(u128, [u128; 3]), Refusal> {
         let refused = |why: String| refusal("generator", format!("{} {why}", self.0));
         self.member("generator")?;
         let generator = self.object("generator");
@@ -207,7 +207,7 @@ impl Members {
             let why = format!("states that the harness took {ppm} ppm of the owner's time");
             return Err(refused(format!("{why}, at or above the bound of {bound}")));
         }
-        Ok((ppm, [span_us, hit_bytes]))
+        Ok((ppm, [span_us, hit_bytes, compared]))
     }
 }
 
@@ -246,7 +246,7 @@ pub(super) struct Unit {
     serial: String,
     pub(super) cpu: u64,
     pub(super) generator_ppm: u128,
-    pub(super) saturation: [u128; 2],
+    pub(super) saturation: [u128; 3],
     pub(super) short: bool,
 }
 

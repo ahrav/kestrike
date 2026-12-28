@@ -514,7 +514,9 @@ fn a_third_owner_bounds_the_window_joins_the_sums_and_is_held_to_each_other() {
 
 #[test]
 fn a_row_that_ended_at_a_window_s_first_instant_counts_and_one_microsecond_ahead_does_not() {
-    for (end, bytes, hits) in [("6000357", 3_153_920, 8), ("6000356", 3_149_824, 7)] {
+    for (end, bytes, hits, delivered) in
+        [("6000357", 3_153_920, 8, 10), ("6000356", 3_149_824, 7, 9)]
+    {
         let mut case = Case::new();
         let to = format!("6000004,{end}");
         case.units[0].samples = changed(&case.units[0].samples, "6000004,6000284", &to);
@@ -527,6 +529,7 @@ fn a_row_that_ended_at_a_window_s_first_instant_counts_and_one_microsecond_ahead
                 ("phases.1.begin_us", 6_000_357),
                 ("phases.1.owners.0.bytes", bytes),
                 ("phases.1.latency.hits.count", hits),
+                ("delivered.requests", delivered),
             ],
         );
     }
@@ -1009,14 +1012,50 @@ fn a_compare_of_fewer_bytes_than_the_hits_is_taken_under_edges_alone() {
 fn compared_bytes_beside_no_hit_pass_the_generator_s_check_under_edges_alone() {
     let whole = samples("ebs");
     let (ahead, behind) = whole.split_once("[8100000,").expect("the first get");
-    let (_, behind) = behind.split_once("{\"phase\"").expect("the end");
-    let unhit = format!("{ahead}{{\"phase\"{behind}");
+    let (rows, behind) = behind.split_once("{\"phase\"").expect("the end");
+    let failed = rows.replace("\"hit\"", "\"error\"");
+    let failed = format!("{ahead}[8100000,{failed}{{\"phase\"{behind}");
+    let empty = format!("{ahead}{{\"phase\"{behind}");
     let (gives, ended) = ("that its members do not give", "it ended 0 of all");
-    for (compare, hits, compared, share, word, reason) in [
-        (Some("\"edges\""), "0", "128", "5", "idle", ended),
-        (Some("\"whole\""), "0", "128", "5", "generator", gives),
-        (None, "0", "128", "5", "generator", gives),
-        (Some("\"edges\""), "6303744", "0", "0", "generator", gives),
+    let read = "that the gets of its saturation cannot have read";
+    for (compare, unhit, hits, compared, share, word, reason) in [
+        (
+            Some("\"edges\""),
+            Some(&failed),
+            "0",
+            "128",
+            "5",
+            "idle",
+            ended,
+        ),
+        (
+            Some("\"edges\""),
+            Some(&empty),
+            "0",
+            "128",
+            "5",
+            "generator",
+            read,
+        ),
+        (
+            Some("\"whole\""),
+            Some(&failed),
+            "0",
+            "128",
+            "5",
+            "generator",
+            gives,
+        ),
+        (None, Some(&failed), "0", "128", "5", "generator", gives),
+        (
+            Some("\"edges\""),
+            None,
+            "6303744",
+            "0",
+            "0",
+            "generator",
+            gives,
+        ),
     ] {
         refused(word, SECOND, reason, |case| {
             for unit in &mut case.units {
@@ -1025,12 +1064,40 @@ fn compared_bytes_beside_no_hit_pass_the_generator_s_check_under_edges_alone() {
                 let stated = compare.map(|word| ("compare", word.to_owned()));
                 unit.record.extend(stated);
             }
-            if hits == "0" {
-                case.units[1].samples = unhit.clone();
+            if let Some(samples) = unhit {
+                case.units[1].samples = samples.clone();
             }
             let held = generator(hits, compared, "1000000", share);
             set(&mut case.units[1].record, "generator", &held);
         });
+    }
+}
+
+#[test]
+fn nine_hits_under_edges_compare_from_1152_bytes_to_9_gib() {
+    let fewest = |compared| generator("6303744", compared, "1000000", "45");
+    let most = |compared| {
+        let held = generator("6303744", compared, "1000000", "144");
+        changed(&held, "\"pattern_us\":2660739", "\"pattern_us\":1")
+    };
+    for (within, beyond) in [
+        (fewest("1152"), fewest("1151")),
+        (most("9663676416"), most("9663676417")),
+    ] {
+        let edged = |case: &mut Case, held: &str| {
+            for unit in &mut case.units {
+                set(&mut unit.record, "class", "\"characterization\"");
+                set(&mut unit.record, "compare", "\"edges\"");
+            }
+            set(&mut case.units[1].record, "generator", held);
+        };
+        let mut case = Case::new();
+        edged(&mut case, &within);
+        case.write();
+        let (code, _, err, _) = case.run();
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{within}");
+        let reason = "that the gets of its saturation cannot have read";
+        refused("generator", SECOND, reason, |case| edged(case, &beyond));
     }
 }
 

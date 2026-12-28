@@ -46,7 +46,7 @@ A refusal prints one word, the unit's serial and the reason:
                  clock stood still, and it sent no Report behind its attach gate
   generator      a null generator, one whose share its members do not give or is at or above PPM, or one of
                  another saturation than the samples'; compared bytes below the hit bytes or beside none, or
-                 under edges none beside hit bytes
+                 under edges under 128 bytes a hit or over 1 GiB a get that ended hit or error
   judge          a samples file of another digest, run or seed than its record's, or of a short run and of
                  another kind or other phases; one of five phases that measure-judge samples refuses; one
                  of three with a get mismatched or off its tape; or one that no run of the cell writes
