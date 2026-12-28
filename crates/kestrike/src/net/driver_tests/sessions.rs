@@ -4367,7 +4367,7 @@ fn a_row_names_the_other_version_of_an_owner_datagram_until_a_poll_accepts_one()
         scene.round();
         let other = Some(OtherVersion {
             found: 3,
-            spoken: 4,
+            spoken: 5,
         });
         assert_eq!(named(&scene), other, "the poll dropped the frame");
         scene.round();

@@ -3706,7 +3706,7 @@ fn a_changed_frame_among_three_is_dropped_alone() {
     });
 }
 
-/// Dropping an authentic version 3 PUT DATA frame at parse time leaves its replay position available for the version 4 copy at the same sequence number.
+/// Dropping an authentic version 3 PUT DATA frame at parse time leaves its replay position available for the version 5 copy at the same sequence number.
 #[test]
 fn a_put_data_of_another_version_is_dropped_alone_and_within_a_data_group() {
     let version = super::DropReason::Version as usize;
@@ -3759,7 +3759,7 @@ fn a_put_data_of_another_version_is_dropped_alone_and_within_a_data_group() {
         assert_eq!(
             super::owner::TRIPLED_DATA.with(std::cell::Cell::get),
             3,
-            "the group's three version 4 fragments share one pass"
+            "the group's three version 5 fragments share one pass"
         );
         let group = scene.owner.report();
         assert_eq!(

@@ -641,7 +641,7 @@ fn a_status_counts_the_frames_of_another_version_and_no_other_drop() {
             |rounds, _, stop| {
                 if !sent.replace(true) {
                     rounds.inject_toward_owner(&versioned(3));
-                    rounds.inject_toward_owner(&versioned(5));
+                    rounds.inject_toward_owner(&versioned(6));
                     rounds.inject_toward_owner(&[0; 192]);
                 }
                 if counted.get().is_some() {

@@ -591,6 +591,10 @@ fn final_ack_lost(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     lost(world, Kind::Ack, "the final ACK was lost")
 }
 
+fn final_ack_dropped_or_late(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    captured(world, Kind::Ack, true) > 0 || now > world.history.since + BOUND_US
+}
+
 fn publish_long(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     allow(world, long_b());
     publish_fill(world, now)
@@ -617,7 +621,7 @@ const I3_GET_COMPLETE: [Step; 11] = replaced(
         step("arm-drop", always, drop_final_ack),
     ),
     "lost",
-    step("lost", always, final_ack_lost),
+    step("lost", final_ack_dropped_or_late, final_ack_lost),
 );
 
 const I3_GET_DATA_NEVER_RESENT: [Step; 11] = replaced(
