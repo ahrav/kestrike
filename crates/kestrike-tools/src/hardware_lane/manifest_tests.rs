@@ -10,10 +10,12 @@ use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-use super::read_manifest_closing;
+use super::{read_manifest_closing, shaped_field};
 use crate::fixtures::close;
 use crate::hardware_lane::shape::Fault;
-use crate::hardware_lane::{Error, check_manifest, manifest_path, read_manifest};
+use crate::hardware_lane::{
+    ENVELOPE_FIELDS, Error, check_manifest, identity_lines, manifest_path, read_manifest,
+};
 use crate::heap;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
@@ -276,6 +278,76 @@ fn the_committed_manifest_gives_its_platform_rows_in_document_order() {
     assert_eq!(
         json::text(&Value::Object(platforms)),
         COMMITTED_ROWS.trim_end()
+    );
+}
+
+/// Whether `value`, which is not null, holds the form of the envelope field `field` on a row whose
+/// machine has the identity lines `lines`. A host-read field's form is the type in which the lane
+/// writes the host fact that the judge compares with it by equality: a text, and an integer for
+/// `page_size`. A declared field's form is the one the platform owner declares it in: a text, an
+/// object for `volume`, `eni` and `limits`, and an array of texts for `disposable_resources`.
+/// `cpu_features`, `cpu_family` and `devices` take the reader's own shape.
+///
+/// # Panics
+///
+/// Where `field` is no field of [`ENVELOPE_FIELDS`].
+fn formed(field: &str, value: &Value, lines: &[&str]) -> bool {
+    match field {
+        "instance_type"
+        | "kernel"
+        | "firmware"
+        | "vfio"
+        | "numa_nodes"
+        | "hugepage_size"
+        | "address_mode"
+        | "coherence"
+        | "reset_blast_radius"
+        | "fis_blast_radius"
+        | "restoration_authority"
+        | "containment_authority" => matches!(value, Value::String(_)),
+        "page_size" => matches!(value, Value::Integer(_)),
+        "volume" | "eni" | "limits" => matches!(value, Value::Object(_)),
+        "disposable_resources" => matches!(value, Value::Array(resources)
+            if resources.iter().all(|resource| matches!(resource, Value::String(_)))),
+        "cpu_features" | "cpu_family" | "devices" => shaped_field(field, Some(value), lines),
+        other => panic!("the envelope field {other} has no stated form"),
+    }
+}
+
+/// Each platform row of the committed manifest holds each envelope field as `null` or in its form.
+/// The reader holds three fields to a shape and passes any type in the other seventeen, on a
+/// supported row as well. A host-read field of another type than the host fact's never equals
+/// the fact, which shows at a run alone, and nothing compares a declared field, so a `page_size`
+/// of `"4096"`, a `numa_nodes` of `0`, a `volume` that is a text and a `disposable_resources`
+/// that holds a number each pass the reader and fail here. The case reads the committed manifest:
+/// a manifest that `--manifest` names is held by the reader alone.
+#[test]
+fn each_envelope_field_of_a_committed_row_is_null_or_holds_its_form() {
+    let platforms = read_manifest(&manifest_path(&top())).expect("the committed manifest passes");
+    let mut unformed = Vec::new();
+    for (name, row) in platforms.iter() {
+        let Value::Object(row) = row else {
+            panic!("the row {name} is an object")
+        };
+        let Some(Value::String(machine)) = row.get("machine") else {
+            panic!("the row {name} names its machine")
+        };
+        let Some(Value::Object(envelope)) = row.get("envelope") else {
+            continue;
+        };
+        for field in ENVELOPE_FIELDS {
+            match envelope.get(field) {
+                None | Some(Value::Null) => {}
+                Some(value) if formed(field, value, identity_lines(machine)) => {}
+                Some(value) => {
+                    unformed.push(format!("{name}: {field} holds {}", json::text(value)))
+                }
+            }
+        }
+    }
+    assert!(
+        unformed.is_empty(),
+        "an envelope field of the committed manifest is neither null nor in its form: {unformed:#?}"
     );
 }
 

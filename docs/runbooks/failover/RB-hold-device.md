@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 76 |
+| Revision | 77 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -299,8 +299,12 @@ What was measured, on one `io2` volume on 2026-12-28 and on no other kind: the w
 doubles behind each disable of the volume's controller that found 16 or more writes open, and 8 open writes
 showed no doubling in ten rounds. An owner's own stop makes such a disable, since it disables its controller
 at once with its writes open (`CommandTable::quiesce`): a clean stop, a withdrawal
-and a serving window that ended. A killed owner, a crash and a panic make none, and the start behind a kill
-with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. The wait read 103 ms behind the first such stop
+and a serving window that ended. A killed owner, a crash and a panic make none at their own end, and the start behind a kill
+with 188 writes open waited 106 to 127 ms in 17 of 17 rounds. The next start's connect makes one where the dead
+owner's commands are still open at the volume by then. In rounds of a small program on two `io2` volumes of one
+host such a connect took its usual time, and the first read behind it then waited above 1 s in 43 kills, up to
+279 s: on one volume 3, 9, 23, 48, 96 and 197 s in six rounds one behind another. No owner was started in that
+state. The wait read 103 ms behind the first such stop
 and passed 30 s behind the tenth. Four readings say what follows a refusal. The owner's starts were refused
 for some five minutes and then came through with no act: in six runs, the supervisor starting again behind
 each refusal, the start passed 179 to 288 s behind the first refusal, and no bound is known. A detach and an
