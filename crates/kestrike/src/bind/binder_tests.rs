@@ -1540,7 +1540,7 @@ fn two_owner_directories_bind_and_release_independently() {
     fixture.controller("nvme2", "0000:00:1e.0", "vol0bbbbbbbbbbbbbbbbb", 4096);
     let first = new_binder(&fixture);
     bind_eni(&first, Some(VOLUME), &metadata).unwrap();
-    let running = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let running = super::fixture::acquired_once_free(&fixture.state_dir()).unwrap();
     let vfio = |bdf| {
         fixture
             .host
@@ -1891,8 +1891,9 @@ fn a_release_refuses_a_link_a_directory_a_fifo_and_a_non_utf8_file_at_another_ow
         let kept = bounded_record(&own).as_deref() == Some(record.as_slice());
         let logs = kernel_logs(&binder);
         let driver = observed(&fixture, ENI_BDF).0;
-        let device_lock_free = DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok();
-        let owner_lock_free = OwnerLock::acquire(&fixture.state_dir()).is_ok();
+        let device_lock_free =
+            super::fixture::device_acquired_once_free(&fixture.device_locks(), ENI_BDF).is_ok();
+        let owner_lock_free = super::fixture::acquired_once_free(&fixture.state_dir()).is_ok();
         let meta = fs::symlink_metadata(&entry);
         let as_planted = match &planted {
             Planted::Link(target, live) => {
@@ -2046,8 +2047,8 @@ fn an_entry_standing_where_the_reader_found_no_record_refuses_the_bind() {
         refusal_of(&released),
         bounded_record(&own).as_deref() == Some(record.as_slice()),
         kernel_logs(&binder) == before,
-        DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).is_ok(),
-        OwnerLock::acquire(&fixture.state_dir()).is_ok(),
+        super::fixture::device_acquired_once_free(&fixture.device_locks(), ENI_BDF).is_ok(),
+        super::fixture::acquired_once_free(&fixture.state_dir()).is_ok(),
     );
     fs::remove_file(mappings_path(&other)).unwrap();
     let rerun = binder.release(&listed);
