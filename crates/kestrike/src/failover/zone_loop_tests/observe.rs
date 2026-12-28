@@ -1,6 +1,6 @@
 use core::num::NonZeroU64;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::failover::assignment::hmac;
@@ -8,7 +8,7 @@ use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::loss::Health;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::reconcile_tests::Provisioner;
-use crate::failover::records::{ERA, Host, Layout, ShardRecord, VolumeId};
+use crate::failover::records::{ERA, Host, Layout, Namespace, ShardRecord, VolumeId};
 use crate::failover::report::status::Events;
 use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
 use crate::failover::report::{
@@ -32,7 +32,7 @@ use crate::failover::zone_loop::observe::{
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable, VolumeSource};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Shared};
-use crate::storage::store::{Client, Key, StoreError};
+use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
 use crate::storage::store_tests::record;
 
 use super::config::{REPORT_PERIOD_US, bounds};
@@ -2184,5 +2184,86 @@ fn each_tick_starts_its_shard_reads_one_shard_on_and_a_short_store_leaves_anothe
             .collect();
         unread.push(failed);
     }
-    assert_eq!(unread, [[1], [2], [3], [1]]);
+    assert_eq!(unread, [[1], [3], [2], [1]]);
+}
+
+/// A store that answers the first `left` reads and none behind them, and no read of `silent`: each read past the
+/// count takes its own failure, as under a store that refuses requests past a rate.
+struct Short {
+    inner: AsReconciler<Shared>,
+    left: Rc<RefCell<usize>>,
+    silent: Option<Key>,
+}
+
+impl Store for Short {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        if self.silent == Some(*key) {
+            return Err(Unavailable);
+        }
+        let mut left = self.left.borrow_mut();
+        *left = left.checked_sub(1).ok_or(Unavailable)?;
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+}
+
+/// The shards whose records each of ten ticks read, over a zone of five shards and a store that answers seven
+/// reads a tick, the census and the three reads of each of two shards, and no read of `silent`.
+fn read_by_a_short_store(silent: Option<Key>) -> Vec<Vec<u32>> {
+    let mut fixture = Fixture::new(4, 5);
+    let left = Rc::new(RefCell::new(0));
+    let short = Short {
+        inner: AsReconciler(fixture.store.clone()),
+        left: left.clone(),
+        silent,
+    };
+    let client = Client::open(short, MemLog::default()).unwrap();
+    let mut zone_loop = ZoneLoop::new(Reconciler::new(client), bounds());
+    let mut read = Vec::new();
+    for tick in 0..10 {
+        *left.borrow_mut() = 7;
+        let directory = Ok(fixture.directory());
+        let observation = zone_loop.observe(directory, &mut fixture.world, START + tick * 10 * S);
+        let shards = zone(&observation).shards.iter();
+        let answered = shards.filter(|view| view.records.is_ok());
+        read.push(answered.map(|view| view.shard.get()).collect());
+    }
+    read
+}
+
+/// Five shards at two a tick take three ticks. A start that moves one shard a tick reads shards 1 to 4 in the
+/// first three ticks and shard 5 in the fourth.
+#[test]
+fn a_store_that_answers_two_of_five_shards_a_tick_reads_every_shard_in_each_three_ticks() {
+    let read = read_by_a_short_store(None);
+    assert_eq!(read[..3], [[1, 2], [3, 4], [1, 5]]);
+    for (at, ticks) in read.windows(3).enumerate() {
+        let seen: BTreeSet<u32> = ticks.iter().flatten().copied().collect();
+        assert_eq!(
+            seen,
+            BTreeSet::from([1, 2, 3, 4, 5]),
+            "from tick {}",
+            at + 1
+        );
+    }
+}
+
+/// Shard 3 answers no tick. A start that stood on the first unread shard would stand on shard 3 from the second
+/// tick and read shards 4 and 5 alone from then on, and a start that moves one shard a tick leaves shard 1 unread
+/// on the second, third and fourth tick.
+#[test]
+fn a_shard_that_never_answers_starts_no_two_ticks_and_the_others_read_in_each_two_ticks() {
+    let read = read_by_a_short_store(Some(Key::Shard(id(3))));
+    assert_eq!(read[..4], [[1, 2], [4, 5], [1, 2], [4, 5]]);
+    for (at, ticks) in read.windows(2).enumerate() {
+        let seen: BTreeSet<u32> = ticks.iter().flatten().copied().collect();
+        assert_eq!(seen, BTreeSet::from([1, 2, 4, 5]), "from tick {}", at + 1);
+    }
 }

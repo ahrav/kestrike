@@ -409,8 +409,10 @@ Each of the 23 puts has a waiting place for a free run of units, as each of
 the 4 puts has on `ebs` and `hdd`.
 
 Its low-unit mark is 4,349 units where the mark of an owner of 4 puts is 2,268,
-so fewer objects rest on its volume than the table above gives, and a volume
-that places fewer units than the mark is refused at the plan.
+both under an `object_bytes` of 253,888. The mark falls with `object_bytes`,
+since the plan builds it from the units of the largest object. So fewer
+objects rest on the volume than the table above gives, and the plan refuses a
+volume whose units do not hold the mark and one largest object beside it.
 
 Where the driver keeps 48 commands, the same owner attaches once and serves
 over the same arena with a table of 48: 36 reads and 11 writes, 36 gets and
@@ -722,8 +724,9 @@ first request behind its load, so the read takes the device's time. The
 share goes on pacing the serving owner's capture pass and journal blocks. A
 slot holds 41 entries in each unit of 4 KiB behind its first unit, so a
 checkpoint of 131,072 objects is 13,099,008 bytes in 51 commands, and one of
-1,835,008 objects, the most a plan admits, is 183,328,768 bytes in 700
-commands.
+1,835,008 objects, about the most under the absent `engine_bytes`, is
+183,328,768 bytes in 700 commands. A larger `engine_bytes` admits more, and
+the read grows with them.
 
 On a device that serves two commands side by side the read takes the count
 of commands times the answer time, over two: for the 700 commands 0.35 s

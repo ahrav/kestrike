@@ -217,3 +217,21 @@ fn an_owner_s_name_is_escaped_into_one_line_and_an_empty_or_overlong_one_is_refu
         ),
     );
 }
+
+#[test]
+fn a_processor_stands_on_the_one_node_that_its_sysfs_directory_lists() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    let listed = |processor: u32, entries: &[&str]| {
+        let directory = format!("devices/system/cpu/cpu{processor}");
+        for entry in entries {
+            fs::create_dir_all(host.sys.join(&directory).join(entry)).unwrap();
+        }
+        super::node_of(host, processor)
+    };
+    assert_eq!(listed(5, &["node1", "topology"]), Some(1));
+    assert_eq!(listed(6, &["node0"]), Some(0));
+    assert_eq!(listed(7, &["node0", "node1"]), None);
+    assert_eq!(listed(8, &["topology", "node01"]), None);
+    assert_eq!(listed(9, &[]), None);
+}

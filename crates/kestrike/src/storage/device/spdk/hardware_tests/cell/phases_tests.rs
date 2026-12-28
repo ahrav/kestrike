@@ -84,6 +84,7 @@ pub(crate) fn planned(large: usize) -> Plan {
         refill_cap_s: 60,
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
+        fills: None,
     }
 }
 
@@ -2209,6 +2210,114 @@ fn load_and_refill_fill_the_population_at_a_concurrency_above_four() {
             "six fills in flight ahead of the first end: {text}"
         );
     }
+}
+
+fn together(phase: &Phase) -> usize {
+    let beside = |row: &Row| {
+        let live = |other: &&Row| other.start_us <= row.start_us && row.start_us < other.end_us;
+        phase.rows.iter().filter(live).count()
+    };
+    phase.rows.iter().map(beside).max().unwrap_or(0)
+}
+
+#[test]
+fn a_workload_of_72_in_flight_under_the_plan_s_shape_of_nvme_starts_and_loads_at_the_plan_s_puts() {
+    let puts = super::binding::puts("nvme").expect("the host's plan of nvme");
+    assert!((1..32).contains(&puts), "{puts}");
+    let mut plan = plan();
+    (plan.population, plan.shape.keys, plan.shape.concurrency) = (32, 32 + 9, 72);
+    plan.shape.record = super::shape::Record::selected("nvme").unwrap();
+    let load: String = (0..32)
+        .map(|key| format!("[null,\"fill\",{key},1,1]\n"))
+        .collect();
+    let (head, rest) = TAPE
+        .split_once("{\"section\":\"load\",\"rows\":8}\n")
+        .unwrap();
+    let (_, open) = rest.split_once("{\"section\":\"open\"").unwrap();
+    let (open, _) = open.split_once("{\"section\":\"saturation\"").unwrap();
+    let open = open
+        .replace("\"get\",8,", "\"get\",32,")
+        .replace("\"get\",9,", "\"get\",33,");
+    let gets: String = (0..32)
+        .map(|key| format!("[null,\"get\",{key},1,1]\n"))
+        .collect();
+    let sections = [
+        "{\"section\":\"load\",\"rows\":32}\n",
+        "{\"section\":\"open\"",
+    ];
+    let saturation = "{\"section\":\"saturation\",\"rows\":32}\n";
+    let [loading, opening] = sections;
+    let tape = format!("{head}{loading}{load}{opening}{open}{saturation}{gets}");
+
+    let asked = watched(&plan, &tape, &Scratch::new(), Faults::default());
+    let refused = cut_of(&asked.ran).expect("73 write buffers of the plan's");
+    assert!(refused.contains("ReceiveBuffersBelowFills"), "{refused}");
+
+    plan.fills = Some(puts);
+    let watch = watched(&plan, &tape, &Scratch::new(), Faults::default());
+    assert_eq!(watch.ran.cut, None);
+    let text = watch.ran.samples.text();
+    let (_, _, phases) = form(text);
+    for phase in [&phases[0], &phases[4]] {
+        assert_eq!(acked(phase).len(), 32, "{}", phase.name);
+        assert_eq!(together(phase), puts as usize, "{}", phase.name);
+    }
+    assert_eq!(together(&phases[2]), 72, "the saturation's gets in flight");
+}
+
+#[test]
+fn load_and_refill_hold_the_plan_s_fills_in_flight_and_the_other_phases_the_shape_s_count() {
+    let record = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let mut plan = plan();
+    plan.shape.record = Some(super::shape::Record::parse(record.as_bytes()).unwrap());
+    assert_eq!(
+        (plan.shape.concurrency, plan.storing()),
+        (2, plan.shape.clone())
+    );
+    let records = |plan: &Plan| {
+        let (_, _, index) = plan.storing().plan(false).unwrap();
+        index.fills().iter().sum::<usize>()
+    };
+    assert_eq!(records(&plan), 2);
+    let counts = |plan: &Plan| {
+        let watch = watched(plan, TAPE, &Scratch::new(), Faults::default());
+        assert_eq!(watch.ran.cut, None);
+        let text = watch.ran.samples.text();
+        let (_, _, phases) = form(text);
+        for phase in [&phases[0], &phases[4]] {
+            assert_eq!(times_each(acked(phase).into_iter()), [1; 8], "{text}");
+        }
+        let counts: Vec<usize> = phases.iter().map(together).collect();
+        <[usize; 5]>::try_from(counts).unwrap()
+    };
+    let [load, steady, saturation, restart, refill] = counts(&plan);
+    assert_eq!((load, saturation, refill), (2, 2, 2));
+    assert!(steady <= 2 && restart <= 2, "{steady} {restart}");
+
+    plan.fills = Some(6);
+    let sized = plan.storing();
+    assert_eq!((sized.concurrency, sized.values().fills), (2, Some(6)));
+    assert_eq!(records(&plan), 6);
+    assert_eq!(counts(&plan), [6, steady, saturation, restart, 6]);
+
+    plan.fills = Some(1);
+    assert_eq!(records(&plan), 1, "a fill record for each fill in flight");
+    let [load, steady, saturation, restart, refill] = counts(&plan);
+    assert_eq!((load, saturation, refill), (1, 2, 1));
+    assert!(steady <= 2 && restart <= 2, "{steady} {restart}");
+
+    let unrecorded = Plan {
+        shape: Shape {
+            record: None,
+            ..plan.shape.clone()
+        },
+        ..plan.clone()
+    };
+    assert_eq!(
+        unrecorded.storing(),
+        unrecorded.shape,
+        "no record states the count"
+    );
 }
 
 #[test]
