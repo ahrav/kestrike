@@ -6582,6 +6582,133 @@ fn a_forged_fragment_in_a_pair_drops_alone_and_the_upload_completes_exact() {
     });
 }
 
+/// The owner reports `DropReason::Body` for a sealed one-bit body CRC mismatch in any of four batch positions or in a lone frame. Retransmitting the fragment with the correct CRC completes the upload byte-for-byte. On little-endian AArch64 with NEON, AES, SHA3, and CRC, the folded digest uses the retained data key and checks the lone frame's CRC in the same pass (`Kernel::CrcPmull` runs zero times).
+#[test]
+fn a_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_a_group() {
+    use crate::isa_witness::{Kernel, detected, runs};
+    let crc = Crc32c::detect();
+    let full = FRAGMENT_LEN as usize;
+    for wrong in 1..=5 {
+        let alone = wrong == 5;
+        scene(&PRINCIPALS, |mut scene| {
+            let body_refusals = |scene: &Scene<'_, '_>| {
+                scene.owner.report().dropped_by[super::DropReason::Body as usize]
+            };
+            let object = payload(5 * full, 24);
+            let (at, serial) = ready_upload(&mut scene, &object);
+            let (header, body) = scene.fragment(at, serial, &object, 0);
+            scene.inject_edited(1, &header, &body, |_| {});
+            scene.polls(4);
+            assert_eq!(
+                acks(&scene.replies(1)).last().copied(),
+                Some((1, 0, 5)),
+                "premise: fragment 0 is consumed and its frame left the session's data key kept"
+            );
+            let refused = body_refusals(&scene);
+            let sealed_wrong = |scene: &mut Scene<'_, '_>, index: u32| {
+                let (header, body) = scene.fragment(at, serial, &object, index);
+                let wrong_crc = crc.checksum(&body) ^ 1;
+                scene.sealed(1, &header, &body, |encoded| {
+                    let encoded: &mut [u8; HEADER_LEN] = encoded.try_into().unwrap();
+                    super::frame::encode_with_body_crc(
+                        crc,
+                        &header,
+                        [&body, &[]],
+                        wrong_crc,
+                        encoded,
+                    )
+                    .unwrap();
+                })
+            };
+            let group = if alone { 1..4 } else { 1..5 };
+            for index in group {
+                if index == wrong {
+                    let datagram = sealed_wrong(&mut scene, index);
+                    scene.nets[1].borrow_mut().inject(1, &datagram);
+                } else {
+                    let (header, body) = scene.fragment(at, serial, &object, index);
+                    scene.inject_edited(1, &header, &body, |_| {});
+                }
+            }
+            scene.polls(4);
+            if alone {
+                assert_eq!(
+                    body_refusals(&scene),
+                    refused,
+                    "premise: three whole fragments"
+                );
+                let datagram = sealed_wrong(&mut scene, 4);
+                scene.nets[1].borrow_mut().inject(1, &datagram);
+                let scans = runs(Kernel::CrcPmull);
+                scene.polls(1);
+                let scans = runs(Kernel::CrcPmull) - scans;
+                if cfg!(target_endian = "little")
+                    && detected!(aarch64: "neon", "aes", "sha3", "crc").present
+                {
+                    assert_eq!(scans, 0, "the folded checksum refused the lone frame");
+                }
+            }
+            assert_eq!(body_refusals(&scene), refused + 1, "position {wrong}");
+            let missing = if alone { 4 } else { wrong };
+            let last = acks(&scene.replies(1)).last().copied();
+            assert_eq!(
+                last.map(|ack| ack.0),
+                Some(missing),
+                "position {wrong}: {last:?}"
+            );
+            let (header, body) = scene.fragment(at, serial, &object, missing);
+            scene.put_data(&header, &body);
+            scene.turns(10);
+            assert_eq!(scene.live(), 0, "position {wrong}");
+            assert_eq!(scene.fetch(5), object, "position {wrong}");
+        });
+    }
+}
+
+/// The 3,000-byte PUT DATA body leaves a remainder modulo `FOLD_STEP`, so the checksum kernel computes its CRC32C in a separate pass.
+#[test]
+fn a_short_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_by_the_checksum_kernel() {
+    use crate::isa_witness::{Kernel, detected, runs};
+    let crc = Crc32c::detect();
+    scene(&PRINCIPALS, |mut scene| {
+        let object = payload(FRAGMENT_LEN as usize + 3_000, 25);
+        let (at, serial) = ready_upload(&mut scene, &object);
+        let (header, body) = scene.fragment(at, serial, &object, 0);
+        scene.inject_edited(1, &header, &body, |_| {});
+        scene.polls(4);
+        assert_eq!(
+            acks(&scene.replies(1)).last().copied(),
+            Some((1, 0, 2)),
+            "premise: fragment 0 is consumed and its frame left the session's data key kept"
+        );
+        let refused = scene.owner.report().dropped_by[super::DropReason::Body as usize];
+        let (header, body) = scene.fragment(at, serial, &object, 1);
+        let wrong_crc = crc.checksum(&body) ^ 1;
+        let datagram = scene.sealed(1, &header, &body, |encoded| {
+            let encoded: &mut [u8; HEADER_LEN] = encoded.try_into().unwrap();
+            super::frame::encode_with_body_crc(crc, &header, [&body, &[]], wrong_crc, encoded)
+                .unwrap();
+        });
+        scene.nets[1].borrow_mut().inject(1, &datagram);
+        let scans = runs(Kernel::CrcPmull);
+        scene.polls(1);
+        let scans = runs(Kernel::CrcPmull) - scans;
+        if detected!(aarch64: "crc", "aes").present {
+            assert_eq!(scans, 1, "the checksum kernel read the short body once");
+        }
+        assert_eq!(
+            scene.owner.report().dropped_by[super::DropReason::Body as usize],
+            refused + 1
+        );
+        assert_eq!(acks(&scene.replies(1)), [], "the frame is not acknowledged");
+        let (header, body) = scene.fragment(at, serial, &object, 1);
+        scene.put_data(&header, &body);
+        scene.turns(10);
+        assert_eq!(scene.live(), 0);
+        assert_eq!(scene.fetch(5), object);
+    });
+}
+
 /// The later frame of a receive batch that opens with fragment 0 of a ready upload.
 #[derive(Debug, Clone, Copy)]
 enum Later {
