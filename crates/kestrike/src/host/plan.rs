@@ -779,8 +779,14 @@ pub(crate) fn watermarked(
     let largest = bare.largest_geometry().total_units();
     let payload = bare.geometry().payload_units();
     let charges = |objects: u64| objects.checked_mul(2)?.checked_mul(largest)?.checked_add(1);
+    // The device that joins writes gathers a run of log blocks ahead of each command, so the removals of a whole
+    // run wait for one command and hold their units until it ends.
+    let gathered = match config.volume.write_join {
+        0 => 1,
+        _ => AttachShape::suffix_run(crate::storage::DeviceKind::Hdd),
+    };
     let retired = charges(u64::from(puts))
-        .zip(charges(removes_a_block()))
+        .zip(charges(removes_a_block() * gathered))
         .map(|(puts, blocks)| puts.max(blocks.min(payload / ALLOWANCE_SHARE)));
     let apart = (u64::from(requests) + 1).checked_mul(largest);
     let slots = config.volume.slot_count;
