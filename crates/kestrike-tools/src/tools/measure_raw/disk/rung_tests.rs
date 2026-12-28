@@ -43,9 +43,10 @@ fn made(job: &Job) -> String {
     format!(
         "{{\"fio version\": \"fio-3.32\", \"jobs\": [{{\"groupid\": 0, \"error\": 0, \
          \"job options\": {{{}}}, {}, \"job_runtime\": 2000, \"usr_cpu\": 1.5, \"sys_cpu\": 2.25, \
-         \"iodepth_level\": {{\"1\": 100.0}}}}]}}",
+         \"sync\": {{\"total_ios\": 0}}, \"iodepth_level\": {{{}}}}}]}}",
         stated.join(", "),
-        sides.collect::<Vec<_>>().join(", ")
+        sides.collect::<Vec<_>>().join(", "),
+        LEVELS.map(|level| format!("{level:?}: 14.0")).join(", ")
     )
 }
 
@@ -126,7 +127,7 @@ fn an_output_that_is_not_the_job_s_is_refused_by_name() {
         ),
         (
             writes("\"io_bytes\": 4096000", "\"io_bytes\": 4059136"),
-            "moved 4059136 bytes in 1000",
+            "differ by 9, above its 8 in flight",
         ),
         (
             writes("\"io_bytes\": 4096000", "\"io_bytes\": 4096001"),
@@ -149,8 +150,28 @@ fn an_output_that_is_not_the_job_s_is_refused_by_name() {
             "\"usr_cpu\" reads 1e999",
         ),
         (
-            whole("\"1\": 100.0", "\"1\": -0.5"),
+            whole("\"1\": 14.0", "\"1\": -0.5"),
             "\"1\" reads -0.5, which is no share",
+        ),
+        (whole("\"2\": 14.0, ", ""), "its depth levels are not"),
+        (
+            whole("\"sync\": {\"total_ios\": 0", "\"sync\": {\"total_ios\": 1"),
+            "it synced",
+        ),
+        (
+            whole(
+                "\"job_runtime\": 2000",
+                "\"job_runtime\": 18446744073709551615",
+            ),
+            "ms together, above 2002",
+        ),
+        (
+            writes("\"io_bytes\": 4096000", "\"io_bytes\": 0"),
+            "its write side completed no request",
+        ),
+        (
+            text.replace("\"io_bytes\": 4096000", "\"io_bytes\": 4075520"),
+            "differ by 10, above its 8 in flight",
         ),
         (format!("{text} trailing"), "bytes behind the value"),
         (format!("another notice\n{text}"), "the output: "),
@@ -207,6 +228,9 @@ fn a_pass_moves_each_whole_block_of_its_region() {
         refusal.contains("moved 4096000 bytes in 999 requests"),
         "{refusal}"
     );
+    let issued = text.replace("\"total_ios\": 1000", "\"total_ios\": 999");
+    let refusal = taken(&issued, &pass).expect_err("a pass has no warm-up");
+    assert!(refusal.contains("differ by 1, above its 0"), "{refusal}");
     let short = text.replace(&(4096 * 1000).to_string(), &(4096 * 999).to_string());
     let refusal = taken(&short, &pass).expect_err("a pass short of a block");
     assert!(refusal.contains("and not its whole region"), "{refusal}");
@@ -220,6 +244,21 @@ fn threads_that_need_not_have_run_half_the_span_together_are_refused() {
         groups(output.as_bytes(), std::slice::from_ref(job), elapsed).map(drop)
     };
     assert_eq!(within(&job(Load::Read), 2_500), Ok(()));
+    let refusal = within(&job(Load::Read), 999).expect_err("a run longer than its command");
+    assert_eq!(
+        refusal,
+        "fio states a run of 1000 ms, and the command saw 999"
+    );
+    let uneven = made(&job(Load::Read))
+        .replace("\"runtime\": 1000,", "\"runtime\": 1500,")
+        .replace("\"job_runtime\": 2000", "\"job_runtime\": 2500");
+    let read = |elapsed_ms| {
+        let elapsed = Duration::from_millis(elapsed_ms);
+        groups(uneven.as_bytes(), &[job(Load::Read)], elapsed).map(drop)
+    };
+    assert_eq!(read(2_500), Ok(()));
+    let refusal = read(2_501).expect_err("the shorter queue decides");
+    assert!(refusal.contains("need not have run half"), "{refusal}");
     let refusal = within(&job(Load::Read), 2_501).expect_err("a stagger of more than half");
     assert!(
         refusal.contains("need not have run half of the 1 s together"),

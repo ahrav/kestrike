@@ -10,6 +10,7 @@ use crate::measure::reader::{self, Value};
 const ROUNDING_MS: u64 = 1;
 const PERCENT_MAX: f64 = 105.0;
 const SIDES: [&str; 3] = ["read", "write", "trim"];
+const LEVELS: [&str; 7] = ["1", "2", "4", "8", "16", "32", ">=64"];
 /// `randrepeat=0` makes fio choose a fresh random seed for each run.
 const COMMON: [(&str, &str); 15] = [
     ("direct", "1"),
@@ -193,6 +194,7 @@ pub(super) struct Group {
     pub(super) sides: [Side; 3],
     pub(super) processor_percent: f64,
     pub(super) depth_levels: Vec<(String, String)>,
+    shortest_ms: u64,
 }
 
 fn child<'v>(value: &'v Value, key: &str) -> Result<&'v Value, String> {
@@ -275,6 +277,9 @@ fn group(at: u64, job: &Job, entry: &Value) -> Result<Group, String> {
             "fio states the option {stated:?} where {asked:?} was asked"
         ));
     }
+    if whole(child(entry, "sync")?, "total_ios")? != 0 {
+        return Err("it synced, and no sync was asked".to_owned());
+    }
     let ran_ms = whole(entry, "job_runtime")?;
     let (mut sides, mut beyond) = (<[Side; 3]>::default(), 0);
     for ((name, share), kept) in SIDES.into_iter().zip(job.load.percents()).zip(&mut sides) {
@@ -297,16 +302,19 @@ fn group(at: u64, job: &Job, entry: &Value) -> Result<Group, String> {
             .map(|(side, over)| (side, over.saturating_add(beyond)))
             .map_err(|why| format!("its {name} side {why}"))?;
     }
-    if beyond > job.depth * job.queues {
+    let slack = job.timed.map_or(0, |_| job.depth * job.queues);
+    if beyond > slack {
         return Err(format!(
-            "its counts at issue and at completion differ by {beyond}, above its {} in flight",
-            job.depth * job.queues
+            "its counts at issue and at completion differ by {beyond}, above its {slack} in flight"
         ));
     }
     let shares = members(entry, "iodepth_level")?;
-    let levels = shares.iter().map(|(level, _)| {
+    if !shares.iter().map(|(level, _)| level.as_str()).eq(LEVELS) {
+        return Err(format!("its depth levels are not {LEVELS:?}"));
+    }
+    let levels = LEVELS.map(|level| {
         let share = percent(child(entry, "iodepth_level")?, level)?;
-        Ok::<_, String>((level.clone(), share.1))
+        Ok::<_, String>((level.to_owned(), share.1))
     });
     let processor_percent = percent(entry, "usr_cpu")?.0 + percent(entry, "sys_cpu")?.0;
     if processor_percent > PERCENT_MAX {
@@ -314,14 +322,31 @@ fn group(at: u64, job: &Job, entry: &Value) -> Result<Group, String> {
             "a thread took {processor_percent} percent of its processor"
         ));
     }
+    let longest = sides.iter().map(|side| side.ran_ms).max().unwrap_or(0);
+    let most = longest
+        .saturating_add(ROUNDING_MS)
+        .saturating_mul(job.queues);
+    if job.timed.is_some() && ran_ms > most {
+        return Err(format!("its queues ran {ran_ms} ms together, above {most}"));
+    }
+    let others = longest.saturating_mul(job.queues - 1);
     Ok(Group {
         sides,
         processor_percent,
-        depth_levels: levels.collect::<Result<_, _>>()?,
+        depth_levels: levels.into_iter().collect::<Result<_, _>>()?,
+        shortest_ms: ran_ms.saturating_sub(others).min(longest),
     })
 }
 
 fn shared(jobs: &[Job], groups: &[Group], elapsed: Duration) -> Result<(), String> {
+    let sides = groups.iter().flat_map(|group| &group.sides);
+    let longest = sides.map(|side| side.ran_ms).max().unwrap_or(0);
+    if u128::from(longest) > elapsed.as_millis() {
+        return Err(format!(
+            "fio states a run of {longest} ms, and the command saw {}",
+            elapsed.as_millis()
+        ));
+    }
     let threads: u64 = jobs.iter().map(|job| job.queues).sum();
     let Some((warm, seconds)) = jobs
         .iter()
@@ -330,8 +355,7 @@ fn shared(jobs: &[Job], groups: &[Group], elapsed: Duration) -> Result<(), Strin
     else {
         return Ok(());
     };
-    let sides = groups.iter().flat_map(|group| &group.sides);
-    let shortest = sides.map(|side| side.ran_ms).filter(|ran| *ran > 0).min();
+    let shortest = groups.iter().map(|group| group.shortest_ms).min();
     let around = elapsed
         .saturating_sub(Duration::from_secs(warm))
         .as_millis();
@@ -353,7 +377,7 @@ fn side(
 ) -> Result<(Side, u64), String> {
     let latency = child(read, "lat_ns")?;
     let completed = whole(latency, "N")?;
-    if issued == 0 || completed == 0 {
+    if issued == 0 || completed == 0 || bytes == 0 {
         return Err("completed no request".to_owned());
     }
     if whole(read, "short_ios")? != 0 || whole(read, "drop_ios")? != 0 {
@@ -365,7 +389,7 @@ fn side(
         if side_ms < least || ran_ms < least * job.queues {
             return Err(format!("ran {spent} ms of the {seconds} s asked"));
         }
-        let longest = ran_ms - (job.queues - 1) * least + ROUNDING_MS;
+        let longest = (ran_ms - (job.queues - 1) * least).saturating_add(ROUNDING_MS);
         if side_ms > longest {
             return Err(format!(
                 "states {side_ms} ms, above the {longest} one queue can have run"
@@ -379,9 +403,10 @@ fn side(
     {
         return Err(format!("moved {bytes} bytes and not its whole region"));
     }
-    let slack = job.timed.map_or(0, |_| job.depth * job.queues);
-    if let Some(block) = job.block.one()
-        && (bytes % block != 0 || (bytes / block).abs_diff(completed) > slack)
+    let block = job.block.one();
+    let moved = block.map_or(0, |block| (bytes / block).abs_diff(completed));
+    if let Some(block) = block
+        && (bytes % block != 0 || (job.timed.is_none() && moved != 0))
     {
         return Err(format!(
             "moved {bytes} bytes in {completed} requests of {block}"
@@ -410,7 +435,7 @@ fn side(
             .ok_or("holds a bin that is no count")?,
     };
     match side.held() == u128::from(completed) {
-        true => Ok((side, completed.abs_diff(issued))),
+        true => Ok((side, completed.abs_diff(issued).max(moved))),
         false => Err(format!(
             "holds {} of {completed} requests in its bins",
             side.held()

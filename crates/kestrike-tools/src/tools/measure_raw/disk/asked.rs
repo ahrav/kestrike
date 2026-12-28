@@ -234,7 +234,8 @@ macro_rules! usage {
 --drive names a whole NVMe block device and the serial that the kernel reports for it. ITS DATA IS
 LOST. Ahead of its first write the command refuses another serial or none, a serial that two
 controllers report or whose controller holds several namespaces, a partition, a path that is no
-block device, a drive that does not open for writing and one whose queue/iostats is not 1.
+block device, a drive that is read-only or takes no blocks of 4 KiB, and one whose queue/iostats is
+not 1.
 The command opens the drive once, holds it with O_EXCL and a flock until it ends, and hands fio that
 open drive, so a path that moves meanwhile leads fio to no other. O_EXCL refuses a drive that is
 mounted or that another program opened with O_EXCL. It does not refuse a program that opens the
@@ -267,8 +268,8 @@ Conditions, made by the command:
             "Each run of fio has its own seconds and 30 more, then a kill and no second try. A run that writes
 the drive or the span once is bounded by --limit-s alone. SIGINT, SIGTERM, SIGHUP, the limit and a
 refused run end fio, and the command writes its record with exit 1 and the cause as refusal. The
-steps of the condition hold no refused or cut step, which changed the drive all the same; a step of
-overwrites that was cut holds its finished runs. A stop ahead of the record's making leaves none. A
+steps of the condition hold no refused or cut step, which can have changed the drive all the
+same; a step of overwrites that was cut holds its finished runs. A stop ahead of the record's making leaves none. A
 SIGKILL of the command leaves fio to its own end. An empty record is that of a command that was
 killed or could not write it.
 The command refuses a shape for which fio's data buffers would take more than half of the memory

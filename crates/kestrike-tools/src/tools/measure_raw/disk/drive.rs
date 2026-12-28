@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::ErrorKind::{NotADirectory, NotFound};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
+use super::asked::SIZE_LEAST;
 use super::settle::{Limits, OVERWRITE_S};
 use crate::measure::input;
 use crate::process::INTERRUPT;
@@ -30,6 +32,7 @@ pub(super) struct Host {
     pub(super) program: fn(&Path) -> Result<(), String>,
     pub(super) read: fn(&Path, u64) -> Result<Vec<u8>, String>,
     pub(super) overwrites: Limits,
+    pub(super) clock: fn(Instant, Duration) -> Duration,
 }
 
 impl Host {
@@ -45,6 +48,7 @@ impl Host {
                 runs_least: (1_800 / OVERWRITE_S) as usize,
                 most: Duration::from_secs(5_400),
             },
+            clock: |begun, _| begun.elapsed(),
         }
     }
 
@@ -156,20 +160,33 @@ impl Facts {
         let serial = stated("device/serial")?;
         let (all, own) = (host.root.join("sys/class/nvme"), node.join("device"));
         let controllers = entries(&all, &|entry| Ok(line(&entry.join("serial"))? == serial))?;
-        let namespaces = entries(&own, &|entry| Ok(entry.join("nsid").is_file()))?;
+        let namespaces = entries(&own, &|entry| {
+            let nsid = entry.join("nsid");
+            match nsid.metadata() {
+                Ok(_) => Ok(true),
+                Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(false),
+                Err(error) => Err(format!("{nsid:?} does not read: {error}")),
+            }
+        })?;
         if (controllers, namespaces) != (1, 1) {
             return Err(format!(
                 "{path:?}: {controllers} NVMe controllers report the serial {serial:?} and this one \
                  holds {namespaces} namespaces, so the serial names no one drive"
             ));
         }
-        match counted("queue/iostats")? {
-            1 => {}
-            other => {
+        for (name, held) in [("queue/iostats", 1), ("ro", 0)] {
+            let stated = counted(name)?;
+            if stated != held {
                 return Err(format!(
-                    "{path:?}: its queue/iostats reads {other} and not 1"
+                    "{path:?}: its {name} reads {stated} and not {held}"
                 ));
             }
+        }
+        let block = counted("queue/logical_block_size")?;
+        if block > SIZE_LEAST {
+            return Err(format!(
+                "{path:?} takes blocks of {block} bytes, above the least request of {SIZE_LEAST}"
+            ));
         }
         Ok(Facts {
             serial,

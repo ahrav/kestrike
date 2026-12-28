@@ -4806,14 +4806,14 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 - The record is one JSON object of `form` 1, and its member `word` tells it from the standing mode's
   `cell-record`. It names the drive, the machine, the boot, the tools binary's digest and the
   condition asked. `steps` holds each step of the condition that was taken; one that was refused or
-  cut changed the drive too and is not there, but for a step of overwrites, which holds its finished
-  runs. A rung or a point holds its rates, the count of requests and the milliseconds behind them,
-  the p50, p90 and p99 of the reads and of the writes from ahead of the submit, and a queue's share
-  of its processor; `parts` holds the same for each size with fio's own depth levels. A rung of N
-  queues ran on the first N of its drive's `processor_queues`, which pairs each processor with its
-  device queue, each over `region_bytes`. `device_in_flight` is a bound worked out from the queue's
-  entries and no reading. `exit` is 1 and `refusal` holds the cause where the command ended early or
-  a climb is unsettled.
+  cut can have changed the drive too and is not there, but for a step of overwrites, which holds its
+  finished runs. A rung or a point holds its rates, the count of requests and the milliseconds
+  behind them, the p50, p90 and p99 of the reads and of the writes from ahead of the submit, and a
+  queue's share of its processor; `parts` holds the same for each size with fio's own depth levels.
+  A rung of N queues ran on the first N of its drive's `processor_queues`, which pairs each
+  processor with its device queue, each over `region_bytes`. `device_in_flight` is a bound worked
+  out from the queue's entries and no reading. `exit` is 1 and `refusal` holds the cause where the
+  command ended early or a climb is unsettled.
 
 ## The tool lane-supervise
 
