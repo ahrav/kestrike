@@ -196,7 +196,7 @@ use super::registration::{
 };
 use super::watchdog::{Supervisor, Watchdog};
 use super::wire::{Station, Wire, WireError, stations_charge};
-use crate::bind::{BootMark, Host, Mappings, OwnerLock};
+use crate::bind::{BootMark, HeldStart, Host, Mappings, OwnerLock};
 use crate::net::{PacketPool, PacketPoolError};
 use crate::storage::{
     ArenaFailure, BufferArena, BufferConfig, BufferConfigError, EngineBudget, Platform, PoolKind,
@@ -1085,6 +1085,8 @@ pub(crate) struct Native {
     log: Option<KeptLog>,
     /// What the start's caller claimed ahead of the bring-up, as a hosted start does, and what shows the start to control that function; empty for a start whose caller claimed nothing.
     custody: Custody,
+    /// When `held` is `Some`, the arena uses `held` and the native environment uses `held.path()` as its hugepage directory.
+    held: Option<Arc<HeldStart>>,
 }
 
 impl Native {
@@ -1154,7 +1156,10 @@ impl<P: Platform> Stages<P> for Native {
         platform: P,
         budget: &mut EngineBudget,
     ) -> Result<BufferArena<P>, ArenaFailure> {
-        BufferArena::initialize(config, platform, budget)
+        match &self.held {
+            Some(held) => BufferArena::initialize_held(config, held, platform, budget),
+            None => BufferArena::initialize(config, platform, budget),
+        }
     }
 
     fn environment(
@@ -1164,7 +1169,17 @@ impl<P: Platform> Stages<P> for Native {
     ) -> Result<Environment, EnvError> {
         // The log is kept whatever the initialization returned.
         let mut kept = self.log.is_some().then(String::new);
-        let env = Environment::initialize_reserved(config, reservation, kept.as_mut());
+        let env = match self.held.as_deref().map(HeldStart::directory) {
+            Some(Ok(held)) => {
+                let named = EnvConfig {
+                    hugepage_dir: held.path(),
+                    ..config.clone()
+                };
+                Environment::initialize_named(&named, reservation, kept.as_mut())
+            }
+            Some(Err(_)) => Err(EnvError::Config),
+            None => Environment::initialize_reserved(config, reservation, kept.as_mut()),
+        };
         if let (Some(slot), Some(log)) = (&self.log, kept) {
             slot.keep(log);
         }
@@ -1521,6 +1536,7 @@ pub fn bring_up<P, C, B, R>(
     config: &DataplaneConfig<'_>,
     mappings: &Mappings,
     mark: MarkKeeper<'_>,
+    held: Option<Arc<HeldStart>>,
     supervisor: Arc<dyn Supervisor>,
     lines: &Handoff,
     platform: P,
@@ -1534,7 +1550,10 @@ where
     B: for<'b, 'e> FnOnce(Dataplane<'b, 'e, P>, &mut C) -> (Returned<'b, 'e>, R),
 {
     run(
-        &mut Native::default(),
+        &mut Native {
+            held,
+            ..Native::default()
+        },
         config,
         mappings,
         match mark {

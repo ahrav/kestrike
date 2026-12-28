@@ -674,7 +674,8 @@ impl Start<'_> {
         let shown = identity
             .as_ref()
             .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
-        if let Err(ended) = quiet_boot(host, &lock, shown, None, ahead) {
+        let pool = dataplane.hugepage_dir;
+        if let Err(ended) = quiet_boot(host, &lock, shown, None, ahead, pool) {
             return (End::Marked, ended);
         }
         // The steps under the mark and the bring-up with its release, to the custody they left.
@@ -752,6 +753,15 @@ impl Start<'_> {
             let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
             let mut budget = EngineBudget::new(plan.allowance());
             let ahead = NodePages::read(host);
+            let files = match listed.then(|| lock.held_start(pool)).transpose() {
+                Ok(files) => files.map(Arc::new),
+                Err(error) => {
+                    return short(format!(
+                        "the state directory's name under the hugepage pool {}: {error}",
+                        pool.display()
+                    ));
+                }
+            };
             let custody = left(|| {
                 keys.with_view(|keys| {
                     let parts = Parts {
@@ -781,6 +791,7 @@ impl Start<'_> {
                         &dataplane,
                         &mappings,
                         MarkKeeper::Caller(lock),
+                        files.clone(),
                         Arc::new(Parked),
                         &lines.err,
                         LinuxPlatform,
@@ -798,7 +809,18 @@ impl Start<'_> {
                 // controller no stop was proven for.
                 std::mem::forget(stage);
             }
-            custody
+            match (custody, files.as_deref().and_then(|start| start.made())) {
+                (Custody::Released(((end, mut line), held)), Some(files)) => {
+                    if let Err(error) = files.clear_released() {
+                        line.push_str(&format!(
+                            "; the start's files in {} stay: {error}",
+                            files.path().display()
+                        ));
+                    }
+                    Custody::Released(((end, line), held))
+                }
+                (custody, _) => custody,
+            }
         };
         match guarded(&mut lock, boot, listed, up) {
             Ok((Custody::Released(((end, mut line), held)), unlifted)) => {
