@@ -57,7 +57,8 @@ use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics};
 use super::start::{
-    Custody, Seated, Start, Words, closed, finished, guarded, left, mapped, on, permits_format,
+    Custody, Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on,
+    permits_format,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -2814,4 +2815,31 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
 fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2() {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, UNANSWERED_CASE, deadline, unanswered);
+}
+
+#[test]
+fn a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_where_none_ran_failed()
+ {
+    let failed = || Err::<(), _>(io::Error::other("an entry stays"));
+    for end in [End::Stopped, End::Failed, End::Held, End::Fault, End::Cycle] {
+        for ran in [false, true] {
+            assert_eq!(
+                cleaned(end, ran, &Ok(())),
+                end,
+                "a clean-up that removed its files"
+            );
+        }
+        assert_eq!(
+            cleaned(end, true, &failed()),
+            end,
+            "an incarnation that ran keeps its end"
+        );
+    }
+    assert_eq!(cleaned(End::Held, false, &failed()), End::Failed);
+    assert_eq!(cleaned(End::Failed, false, &failed()), End::Failed);
+    assert_eq!(
+        cleaned(End::Cycle, false, &failed()),
+        End::Cycle,
+        "the reset is still owed"
+    );
 }
