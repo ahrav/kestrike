@@ -11,8 +11,8 @@ use crate::index::ShardIndex;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::Rig;
 use crate::storage::{
-    CacheVersion, Decision, FillReserveError, LookupError, MaintainError, Maintained, Registration,
-    Storage,
+    BeginError, CacheVersion, Decision, FillReserveError, LookupError, MaintainError, Maintained,
+    Registration, Storage,
 };
 
 /// A `replace` tape row reaches the wrapped operations as `Op::Fill` at version 2 or more.
@@ -82,6 +82,8 @@ pub(super) struct Tally {
     pub(super) writes_failed: u64,
     /// Under the planned turn, `waits` counts the claims that found no free run: one when a wait begins and one for each later turn's claim that leaves the fill waiting, a contended claim excepted. It is `None` under the cell's turn.
     pub(super) waits: Option<u64>,
+    /// Under the planned turn, `record_waits` counts the starts that found every fill record held and left their fill in flight for the next turn (RECORD). It is `None` under the cell's turn.
+    pub(super) record_waits: Option<u64>,
 }
 
 pub(super) trait Reporting: Ops {
@@ -200,6 +202,8 @@ pub(super) struct Counted<'c, 's, O> {
     owed: bool,
     flights: Vec<Flight>,
     again: Vec<u64>,
+    /// The fills in flight whose last start found every fill record held, in the order of those starts (RECORD).
+    recordless: Vec<u64>,
     early: Vec<(u64, Outcome, Word, u64)>,
     probed: Option<(Request, Option<bool>)>,
     evicted: u64,
@@ -249,6 +253,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             owed: false,
             flights: Vec::new(),
             again: Vec::new(),
+            recordless: Vec::new(),
             early: Vec::new(),
             probed: None,
             evicted: storage.maintain_totals().evicted,
@@ -268,7 +273,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         if let (false, Some(now_us)) = (self.late(from), from) {
             self.ops.planned();
             self.turn = Some(Shipped::over(plan, self.storage, now_us));
-            self.tally.waits = Some(0);
+            (self.tally.waits, self.tally.record_waits) = (Some(0), Some(0));
         }
         self
     }
@@ -291,7 +296,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         fill(word) && puts.is_some_and(|puts| self.flights.iter().filter(held).count() >= puts)
     }
 
-    /// `begun` starts `request` on the wrapped operations. Under the planned turn a capped fill ends refused unstarted, a claim that kept its attempt stays in flight and waits, and every other refused fill records the cause its start met.
+    /// `begun` starts `request` on the wrapped operations. Under the planned turn a capped fill ends refused unstarted, a claim that kept its attempt stays in flight and waits, a start that found every fill record held stays in flight for [`resumed`](Self::resumed), and every other refused fill records the cause its start met.
     fn begun(&mut self, id: u64, request: Request, word: Word) -> Option<Outcome> {
         if self.capped(word) {
             self.met = Some(turn::PUTS.to_owned());
@@ -306,6 +311,12 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             Some(Unbegun::Kept(_)) => {
                 turn.waits(id);
                 self.waited();
+                return None;
+            }
+            Some(Unbegun::Begin(BeginError::FillSlotsFull)) => {
+                self.recordless.push(id);
+                let waits = self.tally.record_waits;
+                self.tally.record_waits = waits.map(|waits| waits.saturating_add(1));
                 return None;
             }
             Some(cause) => {
@@ -352,11 +363,12 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         spent.and(to)
     }
 
-    /// `claimed` gives each waiting fill its turn at `now_us`, in wait order (WAIT): a fill whose deadline has come ends refused under `run wait`, and every other fill claims again.
-    fn claimed(&mut self, now_us: Option<u64>) {
-        let (Some(now_us), Some(turn)) = (now_us, self.turn.as_mut()) else {
+    /// `claimed` gives each waiting fill its turn, in wait order (WAIT): a fill whose deadline the turn's own reading has reached ends refused under `run wait`, and every other fill claims again.
+    fn claimed(&mut self) {
+        let Some(turn) = self.turn.as_mut() else {
             return;
         };
+        let now_us = turn.now_us();
         for (id, until_us) in turn.waited() {
             let (outcome, cause) = match (now_us >= until_us).then(|| self.ops.unclaim(id)) {
                 Some(()) => (Outcome::Refused, Some(turn::RUN_WAIT.to_owned())),
@@ -389,6 +401,27 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             let handed = self.handed(flight, outcome, true);
             self.early
                 .extend(handed.map(|outcome| (id, outcome, word, key)));
+        }
+    }
+
+    /// `resumed` starts again each fill whose last start found every fill record held, in the order of those starts (RECORD).
+    fn resumed(&mut self) {
+        for id in std::mem::take(&mut self.recordless) {
+            let Some(held) = self.flights.iter().position(|flight| flight.id == id) else {
+                continue;
+            };
+            let mut flight = self.flights.swap_remove(held);
+            let (word, key) = (flight.word, flight.request.key);
+            flight.invalidated = false;
+            self.ops.prepare(flight.request);
+            match self.begun(id, flight.request, word) {
+                None => self.flights.push(flight),
+                Some(outcome) => {
+                    let handed = self.handed(flight, outcome, true);
+                    self.early
+                        .extend(handed.map(|outcome| (id, outcome, word, key)));
+                }
+            }
         }
     }
 
@@ -603,7 +636,8 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         if self.late(to) {
             return;
         }
-        self.claimed(to);
+        self.claimed();
+        self.resumed();
         let again = std::mem::take(&mut self.again);
         let mut waiting = match again.is_empty() {
             true => None,
