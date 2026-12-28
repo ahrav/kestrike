@@ -44,7 +44,8 @@ pub(crate) const WORDS: &str = "\
 The gated start and its owner also read:
   KESTRIKE_CELL_CLOCK        unset, or scripted: the owner's volume reads the cases' clock, which reports each
                              reading trusted, under the sizing's clock contract. segment: the owner opens the
-                             shipped clock provider over /var/run/clockbound/shm0 and /dev/vmclock0 with the
+                             shipped clock provider over the clock segment (/run/kestrike-clock/shm0 on
+                             AArch64, /var/run/clockbound/shm0 elsewhere) and /dev/vmclock0 with the
                              soak's arguments (smeared UTC, 4 read attempts, a bracket of 1 ms), and its volume
                              takes the soak's clock contract (10 ms, 200 ppm). Another word, an empty one
                              included, exits 2 ahead of every write. start hands its owner's unit the word
