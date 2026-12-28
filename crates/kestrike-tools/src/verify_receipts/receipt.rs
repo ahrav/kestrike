@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use super::completion::{Completion, interrupted};
 use super::controls::control_runs;
 use super::envelope::ARCHIVE_ROWS;
-use super::evidence::{bytes_of, named, read_committed};
+use super::evidence::{bytes_of, named, read_committed, recorded};
 use super::fault::Fault;
 use super::fuzz::{Logs, count, fuzz_completion_through};
 use super::lane_evidence::lane_evidence;
@@ -218,6 +218,24 @@ pub(super) fn other_commit(record: &[u8], revision: &[u8]) -> Option<String> {
     }
     let head = &record[..record.len().min(80)];
     Some(format!("\"{}\"", head.escape_ascii()))
+}
+
+pub(super) fn recorded_commit(
+    evidence: &Path,
+    commit: &[u8],
+) -> Result<Result<String, String>, Fault> {
+    let Some(record) = recorded(evidence, COMMIT_RECORD)? else {
+        return Ok(Err(format!(
+            "its evidence holds no {COMMIT_RECORD}, which the lane writes ahead of its first build in a checkout at one commit"
+        )));
+    };
+    Ok(match other_commit(&record, commit) {
+        None => Ok(python::hexdigest(&record)),
+        Some(stated) => Err(format!(
+            "its {COMMIT_RECORD} holds {stated}, and the judged commit is {}",
+            commit.escape_ascii()
+        )),
+    })
 }
 
 /// `Selected` holds the text the selector derives from a file's bytes or the error it returns

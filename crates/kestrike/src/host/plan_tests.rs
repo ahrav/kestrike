@@ -1161,6 +1161,51 @@ fn two_sizings_of_an_equal_layout_hold_an_equal_slot_count_and_index_limit() {
 }
 
 #[test]
+fn a_plan_s_pass_of_one_extent_members_fits_its_side_list_and_a_checkpoint_slot() {
+    use crate::storage::checkpoint::units;
+    let repair = "a plan with a sequence arena makes members of several extents, and four rules then need their \
+         repair: a pass is admitted by its member count alone (Capture::start), a walk turn reserves one chunk \
+         (Cut::turn_reserve), the encode takes more extents than the load guard (EncodeRefusal::Extents), and a \
+         side list of one word a member overflows (CaptureConfig::extent_words)";
+    let two_extents = Config {
+        object_bytes: 253_889,
+        ..configured()
+    };
+    assert!(
+        planned(&two_extents).is_err_and(|refused| refused.keys == ["object_bytes"]),
+        "an object of 253889 bytes is not refused by its size: {repair}"
+    );
+    for (keys_max, object_bytes) in [(6, 1 << 10), (600, 253_888), (1024, 253_888), (1984, 1)] {
+        let config = Config {
+            keys_max,
+            object_bytes,
+            ..configured()
+        };
+        let plan = planned(&config).expect("the sizing plans");
+        let layout = plan.layout();
+        assert_eq!(
+            plan.storage.volume().block_roots,
+            0,
+            "{keys_max} keys: {repair}"
+        );
+        let policy = CapturePolicy::new(plan.capture, 0, &mut EngineBudget::new(BUDGET));
+        let policy = policy.expect("the plan judged its capture policy");
+        let members = policy.n_max();
+        assert_eq!(members, plan.storage.volume().slot_count);
+        assert!(
+            units(members as u64) <= u64::from(layout.slot_units),
+            "{keys_max} keys: {members} rows and a slot of {} units",
+            layout.slot_units
+        );
+        let side = policy.side_cap();
+        assert!(
+            side.entries >= members && side.words >= members,
+            "{keys_max} keys: {members} members and {side:?}"
+        );
+    }
+}
+
+#[test]
 fn the_delta_region_holds_four_blocks_a_key_between_its_floor_and_its_ceiling() {
     let blocks = |keys_max| {
         let config = Config {
@@ -7073,8 +7118,18 @@ struct WarmOpen {
 fn warm_open(
     plan: &Plan,
     arena: &BufferArena<TestPlatform>,
-    (bytes, members): (u64, u32),
+    sized: (u64, u32),
     (hold_us, unreadable): (u64, std::ops::Range<u32>),
+) -> WarmOpen {
+    warm_open_failing(plan, arena, sized, (hold_us, unreadable, 1), u64::MAX)
+}
+
+fn warm_open_failing(
+    plan: &Plan,
+    arena: &BufferArena<TestPlatform>,
+    (bytes, members): (u64, u32),
+    (hold_us, unreadable, least): (u64, std::ops::Range<u32>, u32),
+    until: u64,
 ) -> WarmOpen {
     const STEP_US: u64 = 50;
     let platform = TestPlatform::heap(4096);
@@ -7166,7 +7221,7 @@ fn warm_open(
     };
     let source = WarmSource::new(&record, layout, session, &fenced(&[])).unwrap();
     let mut authority = carrying(authority, source);
-    authority.capturing(true);
+    authority.capturing(Some(until));
     let byte = |unit: u32| layout.prefix_unit(0, unit).expect("a unit of slot 0") * IO_UNIT as u64;
     let unreadable = byte(unreadable.start)..byte(unreadable.end);
     let (disk, control) = device();
@@ -7213,7 +7268,8 @@ fn warm_open(
                     continue;
                 };
                 reads += 1;
-                if device.start() < unreadable.end && unreadable.start < device.end() {
+                let several = device.byte_len() >= least * IO_UNIT as u32;
+                if several && device.start() < unreadable.end && unreadable.start < device.end() {
                     control.fault(token, Fault::Status(UNRECOVERED_READ));
                 }
                 if hold_us > 0 {
@@ -7348,6 +7404,48 @@ fn a_unit_the_device_cannot_read_costs_its_rows_alone_in_a_command_of_64_units()
             "units {above:?}: {held:?}"
         );
     }
+}
+
+#[test]
+fn a_slot_whose_every_command_of_64_units_fails_reads_at_most_four_windows_unit_by_unit() {
+    let config = Config {
+        keys_max: 131_072,
+        object_bytes: 1 << 10,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    let every = |members: u32, units: u32, until: u64| {
+        let sized = (config.volume_bytes, members);
+        let failing = (1_000, 0..units, 2);
+        warm_open_failing(&plan, &arena_of(&plan), sized, failing, until)
+    };
+    let four = every(8_200, 201, u64::MAX);
+    assert_eq!(
+        (four.outcome, four.installed, four.unread),
+        (MetadataOutcome::Open, 8_200, (0, None)),
+        "{four:?}"
+    );
+    assert_eq!(four.reads, 2 + 4 + 201, "{four:?}");
+    const UNTIL: u64 = 50_000;
+    assert!(four.micros > UNTIL + 2_000, "premise: {four:?}");
+    let slow = every(8_200, 201, UNTIL);
+    assert_eq!(
+        (slow.outcome, slow.installed),
+        (MetadataOutcome::Unloadable(LoadRefusal::Unreadable), 0),
+        "{slow:?}"
+    );
+    assert!(slow.unread.0 > 0 && slow.reads < four.reads, "{slow:?}");
+    assert!(
+        (UNTIL..=UNTIL + 2_000).contains(&slow.micros),
+        "the reads under way at the deadline are the last the load waits for: {slow:?}"
+    );
+    let above = every(131_072, 3_198, u64::MAX);
+    assert_eq!(
+        (above.outcome, above.installed),
+        (MetadataOutcome::Unloadable(LoadRefusal::Unreadable), 0),
+        "{above:?}"
+    );
+    assert!(above.reads <= 2 + 51 + 4 * 64, "{above:?}");
 }
 
 fn of_keys(keys: u64) -> (Config, Plan) {
@@ -7858,7 +7956,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 3_055_340_027);
+    assert_eq!(most.budgets(), 3_055_340_489);
     let plan = keyed(1_835_008, 303_971_624).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_624);
     let start = plan.allowance() as u64;
@@ -7900,7 +7998,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     // share beside the entries' terms.
     assert_eq!(
         found,
-        [1_713_057_147, 1_713_508_304, 1_709_019_624, 1_709_019_624]
+        [1_713_057_609, 1_713_508_766, 1_709_020_086, 1_709_020_086]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());
