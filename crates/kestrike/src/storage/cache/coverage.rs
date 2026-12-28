@@ -2495,8 +2495,9 @@ impl Fencing {
             .map(|&page| Key::Page(self.shard, page))
             .collect();
         let mut refusal = None;
+        let bytes = self.coverage.limits.page_bytes;
         let mut shown = unfenced.iter();
-        let reads = client.read_until(&keys, |read| {
+        let reads = client.read_until(&keys, bytes, |read| {
             let page = *shown
                 .next()
                 .expect("the client shows one read for each key");
@@ -2528,13 +2529,16 @@ impl Fencing {
             return self.latched(Err(withdraw));
         }
         let own = self.own;
-        let written = client.replace_all(basis.iter().map(|(_, read)| {
-            let next = CoveragePage {
-                fence: own,
-                ..read.value().clone()
-            };
-            (read, next)
-        }));
+        let written = client.replace_within(
+            bytes,
+            basis.iter().map(|(_, read)| {
+                let next = CoveragePage {
+                    fence: own,
+                    ..read.value().clone()
+                };
+                (read, next)
+            }),
+        );
         Arc::make_mut(&mut self.coverage).reserve_for(written.iter().flatten().map(Read::value));
         let mut passed = Passed {
             written: basis.len(),

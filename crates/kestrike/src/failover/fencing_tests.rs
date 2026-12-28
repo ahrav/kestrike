@@ -22,7 +22,7 @@
 //! Each test computes what the step left into plain values, lets the store
 //! and the fixtures go, and asserts last.
 
-use core::num::NonZeroU16;
+use core::num::{NonZeroU16, NonZeroU32};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -889,6 +889,7 @@ struct Wide {
     waits: Sizes,
     release: Rc<Cell<bool>>,
     read_rate: u64,
+    call_bytes: usize,
     reserve: Rc<Cell<(u64, u64)>>,
 }
 
@@ -904,6 +905,7 @@ impl Wide {
             waits: Sizes::default(),
             release: Rc::default(),
             read_rate: 0,
+            call_bytes: usize::MAX,
             reserve: Rc::default(),
         }
     }
@@ -961,6 +963,10 @@ impl Store for Wide {
 
     fn at_once(&self) -> usize {
         self.width
+    }
+
+    fn call_bytes(&self) -> usize {
+        self.call_bytes
     }
 
     fn namespace(&self) -> Namespace {
@@ -1305,5 +1311,33 @@ fn a_fence_whose_store_answers_no_read_and_then_every_read_doubles_its_passes_fr
         assert_eq!(run.waits, vec![FENCE_WAIT_US as usize; 1 + dark]);
         assert_eq!(run.elapsed_us, elapsed_us, "{dark} passes");
         assert_eq!(commits(&store, 128), vec![2; 128], "{dark} passes");
+    }
+}
+
+#[test]
+fn a_fence_reaches_a_store_class_that_states_the_bytes_of_a_call_in_calls_of_the_pages_those_bytes_hold_at_the_shard_s_page_cap()
+ {
+    let rows: [(u32, usize, Vec<usize>); 5] = [
+        (409_554, 6_553_600, vec![16; 4]),
+        (409_600, 6_553_600, vec![16; 4]),
+        (172_003, 6_553_600, vec![38, 26]),
+        (102_400, 6_553_600, vec![64]),
+        (409_554, 409_554, vec![16; 4]),
+    ];
+    for (page_cap, call_bytes, calls) in rows {
+        let record = ShardRecord {
+            page_cap: NonZeroU32::new(page_cap).unwrap(),
+            ..record_of(64)
+        };
+        let store = seeded_with(record);
+        let wide = Wide {
+            call_bytes,
+            ..Wide::over(&store, 64, 13)
+        };
+        let run = started_over(wide, &record, 0);
+        let row = format!("a cap of {page_cap} at {call_bytes} bytes a call");
+        assert_eq!(run.held(), Ok(all_fenced(run.session, 64)), "{row}");
+        assert_eq!((&run.reads, &run.writes), (&calls, &calls), "{row}");
+        assert_eq!(commits(&store, 64), vec![2; 64], "{row}");
     }
 }

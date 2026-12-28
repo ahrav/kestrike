@@ -60,7 +60,7 @@ use base64::engine::general_purpose::STANDARD;
 use kestrike::failover::records::Namespace;
 use kestrike::net::{EntropyError, boot_nonce};
 use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{ITEM_LIMIT, Item, Version, Write};
+use kestrike::storage::store::{AT_ONCE, ITEM_LIMIT, Item, Version, Write};
 use serde_json::{Map, Value, json};
 
 use crate::client::{Call, Client, Fault as CallFault, Stage};
@@ -87,6 +87,8 @@ const CAPACITY: (&str, &str) = ("ReturnConsumedCapacity", "TOTAL");
 /// (11 bytes), `ver` at its largest (a 20-digit number, 11 bytes), and the
 /// 16-byte `wid`.
 const FIXED_BYTES: usize = 11 + 11 + 16;
+
+const CALL_BYTES: usize = AT_ONCE * ITEM_LIMIT;
 
 /// The code of a write `Table` rejects before sending.
 const REFUSED: &str = "ValidationException";
@@ -342,6 +344,10 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
 
     fn at_once(&self) -> usize {
         IDLE_CONNECTIONS
+    }
+
+    fn call_bytes(&self) -> usize {
+        CALL_BYTES
     }
 }
 
