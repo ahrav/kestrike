@@ -17,8 +17,9 @@ pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
 /// boot clock that fails to read at the end of the withdrawing tick exits [`EXIT_WITHDRAWN`].
-/// The program sets the file size signal's action at its start: where that fails, every command, `format-set`
-/// among them, first writes its line to standard error and ends here once that write returns, with no set.
+/// The program sets the core limit and the file size signal's action at its start: where either fails, every
+/// command, `format-set` among them, first writes that step's line to standard error and ends here once that
+/// write returns, with no set.
 /// On report write failure, [`reported`] maps [`EXIT_OK`] to [`EXIT_OPEN`].
 pub const EXIT_OPEN: u8 = 1;
 /// The command line, the configuration or a file it names failed a check. For `format-set`, the executable could

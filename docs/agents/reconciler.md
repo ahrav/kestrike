@@ -529,8 +529,9 @@ configuration, and no command ends by that signal.
   status stands whether or not that line went out, and the line is a best
   effort: a process that cannot prepare the writer of its line, or whose
   standard error does not take it, prints none. Where the startup cannot
-  set the file size signal's action, the program first writes the
-  line `kestrike-reconciler: signal handlers: <error>` to standard error
+  set the core limit or the file size signal's action, the program first
+  writes that step's line, `kestrike-reconciler: core limit: <error>` or
+  `kestrike-reconciler: signal handlers: <error>`, to standard error
   and exits 1 once that write returns,
   with no set, for this word as for every command. A word
   behind `format-set` is a refused command line: exit 2 with the usage and
