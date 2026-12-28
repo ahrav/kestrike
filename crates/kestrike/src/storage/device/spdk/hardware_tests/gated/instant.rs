@@ -25,7 +25,7 @@
 
 use std::ffi::OsString;
 
-use super::super::cell::commands::Var;
+use super::super::cell::commands::{Var, once_each};
 use super::super::cell::inputs::Reader;
 use super::super::cell::rules::Arm;
 
@@ -282,19 +282,6 @@ pub(crate) fn observed(var: Var<'_>) -> impl Fn(&str) -> Option<OsString> + '_ {
 /// gives it.
 pub(crate) fn once(var: Var<'_>, name: String) -> impl Fn(&str) -> Option<OsString> + '_ {
     once_each(var, vec![name])
-}
-
-/// `once_each` calls `var` once for each of `names`, in order. For one of those names the returned closure gives
-/// that first result, including `None`; it hands every other name to `var`.
-pub(crate) fn once_each(
-    var: Var<'_>,
-    names: Vec<String>,
-) -> impl Fn(&str) -> Option<OsString> + '_ {
-    let words: Vec<_> = names.iter().map(|name| var(name)).collect();
-    move |asked| match names.iter().position(|name| name == asked) {
-        Some(at) => words[at].clone(),
-        None => var(asked),
-    }
 }
 
 /// `beside` is the one refusal of a gated start and of a gated owner for what the crash's reader refused,

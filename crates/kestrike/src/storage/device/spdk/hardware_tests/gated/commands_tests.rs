@@ -2719,6 +2719,7 @@ fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
             cycle.vars.extend([
                 named("INSTANT", "streaming"),
                 named("STREAM_ROUNDS", "1000"),
+                named("STREAM_PACE_MS", "3"),
             ]);
             assert_eq!(
                 ran(&cycle),
@@ -2741,8 +2742,8 @@ fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
             let armed = super::instants::Armed::read(&cycle.state, &cycle.base(), 1).unwrap();
             let armed = armed.expect("the owner's armed record");
             assert_eq!(
-                (armed.instant, armed.rounds),
-                (super::instants::Instant::Streaming, Some(2)),
+                (armed.instant, armed.rounds, armed.pace_ms),
+                (super::instants::Instant::Streaming, Some(2), Some(3)),
                 "the owner records the stream its unit names"
             );
         },
@@ -3972,7 +3973,10 @@ fn each_gated_start_reads_its_common_variables_and_its_takeover_s_words_once_on_
     };
     let exit = super::commands::hosted_over(
         &changing,
-        |_, _, launch| launch(&exercise, &held, &manifest, &mut (), &owner, "digest"),
+        |var, _, launch| {
+            assert_eq!(unit_env(var, 1, "digest"), unit_env(&given, 1, "digest"));
+            launch(&exercise, &held, &manifest, &mut (), &owner, "digest")
+        },
         &|var, _, _, _, (), _, _| {
             assert_eq!(unit_env(var, 1, "digest"), unit_env(&given, 1, "digest"));
             7
@@ -4003,7 +4007,17 @@ fn each_gated_start_reads_its_common_variables_and_its_takeover_s_words_once_on_
             &event,
         ),
     ];
+    let instant = named("INSTANT");
+    let unnamed = |name: &str| {
+        let read = changing(name);
+        match name == instant {
+            true => Some("no such instant".into()),
+            false => read,
+        }
+    };
     for (row, start, takes, last) in starts {
+        assert_eq!(start(&unnamed), 2, "{row}: the instant's word is refused");
+        counts(row, takes, Some(&instant));
         assert_eq!(start(&changing), 2, "{row}: its last word is refused");
         counts(row, takes, Some(last));
     }
@@ -4053,13 +4067,19 @@ fn an_admitted_network_disk_start_and_both_successor_starts_launch_on_the_one_re
             _ => Some("a later reading".into()),
         }
     };
-    type Handed = (Vec<(String, String)>, Vec<(String, String)>);
+    type Handed = (
+        Vec<(String, String)>,
+        Vec<(String, String)>,
+        &'static str,
+        Vec<String>,
+    );
     let handed = RefCell::new(Vec::<Handed>::new());
     let recording: super::commands::Launched<'_, Lingering> =
         &|var, _, owner, (_, _, digest), _, _, _| {
             let unit: Vec<_> = unit_env(var, 1, digest);
             let unit = unit.into_iter().filter(|(name, _)| counted(name)).collect();
-            handed.borrow_mut().push((unit, owner.passed()));
+            let own = (owner.passed(), owner.case(), owner.read_names());
+            handed.borrow_mut().push((unit, own.0, own.1, own.2));
             7
         };
     let caller = (own_euid(), (0, &host));
@@ -4079,14 +4099,25 @@ fn an_admitted_network_disk_start_and_both_successor_starts_launch_on_the_one_re
         )
     };
     let rows = [
-        ("the network-disk start", None),
-        ("the successor's start", Some(true)),
-        ("the successor's restart", Some(false)),
+        ("the network-disk start", None, super::commands::OWNER_CASE),
+        (
+            "the successor's start",
+            Some(true),
+            super::successor::OWNER_CASE,
+        ),
+        (
+            "the successor's restart",
+            Some(false),
+            super::successor::RESTART_CASE,
+        ),
     ];
-    for (row, succeeds) in rows {
+    for (row, succeeds, runs) in rows {
         assert_eq!(started(succeeds), 7, "{row}: the start reached its launch");
-        let [(unit, kind)] = handed.take().try_into().expect("one launch");
+        let [(unit, kind, case, read)] = handed.take().try_into().expect("one launch");
         assert_eq!(unit, common, "{row}: the unit's ten common values");
+        assert_eq!(case, runs, "{row}: the owner's case that the unit runs");
+        let listed = takeover.each_ref().map(|(name, _)| read.contains(name));
+        assert_eq!(listed, [succeeds.is_some(); 5], "{row}: {read:?}");
         let words: Vec<_> = (kind.into_iter())
             .filter(|(name, _)| counted(name))
             .collect();

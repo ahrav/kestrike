@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{
     Host as CellHost, Manifest, OwnerLock, Recorded, Resolved, Unbound,
 };
-use super::super::cell::commands::{Owner, Var, own_euid, pinned, ruled, told};
+use super::super::cell::commands::{Owner, Var, once_each, own_euid, pinned, ruled, told};
 use super::super::cell::exercise::last_start;
 use super::super::cell::inputs::{Base, Placed, Reader, placed};
 use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured};
@@ -1435,7 +1435,7 @@ pub(super) fn start_over<U: Units>(
 ) -> i32 {
     let read = match takes {
         true => {
-            let words: Var<'_> = &super::instant::once_each(var, Words::names());
+            let words: Var<'_> = &once_each(var, Words::names());
             Words::read(words).and_then(|_| Words::passed(words))
         }
         false => Ok(Vec::new()),
