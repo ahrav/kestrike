@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-put-at-a-required-log-that-never-opened-ends-contended",
+  "kind": "contract-change",
+  "changed": "The invariant of the record mutations-at-a-required-closed-log-are-declined-or-refused-on-the-wire in the status of the put submitted under the hold, with the name of its driver case. That put ended Failed with the status ObjectPressure, and its PUT ERROR carried ObjectPressure on the wire. It ends Failed with the status Contended, and its PUT ERROR carries Contended. The storage's answer to a put's ask for journal room (Storage::suffix_admits) names a log that its tenure requires and that has never opened apart from every other refusal, and the owner's PUT core ends a put with Contended where its latest ask read that state: a put of one extent at the end of its run wait, 60 ms for an owner started from the plan, and a put of several extents at its PREPARE. The owner still grants such a put no byte and still counts it among the puts it ended for want of journal room. A log that is open and short of room, and a log whose admission closed behind its open, keep ObjectPressure, and so does a publication that the log refuses. The driver's case a_put_begun_while_the_log_is_required_and_closed_ends_ahead_of_its_grant_as_a_full_index carries the name a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_grant and reads Contended in the put's terminal and in its PUT ERROR. Every other clause of the record stands as it stood.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "mutations-at-a-required-closed-log-are-declined-or-refused-on-the-wire",
+    "reason": "The client's page gives status 3, Contended, for a volume that is starting up, and tells a service to retry the same bytes under the same version with a pause. A tenure whose log is required and has not opened is in that state: its open ends it, and a retry behind the open is published. ObjectPressure told the same service that the journal or the index was full. In the plan harness over a simulated device and store, one run a row, a put of 8,192 bytes offered behind a fresh tenure's first unit write at a store call of 10 ms ended Contended at the end of its wait with no byte sent, and the put offered behind the open was published."
+  }
+}

@@ -30,9 +30,6 @@
 //!   in the write's error: a swap back that fails, and a swap back that moves a file other than the written
 //!   file from the record's name to the displaced name.
 //!
-//! The file's `format` field names its format, and a reader refuses a file
-//! with no `format` line naming [`FORMAT`] before it reads any other key.
-//!
 //! Each read of [`Mappings`] that opens the record's file decodes the file's bytes in one call that also takes
 //! their SHA-256 (`Mappings::decoded`), so the digest such a read returns is that of the bytes its record came
 //! from. `Mappings::parsed` parses a text that its caller read and takes no digest. THE RELEASE'S RECORD,
@@ -959,7 +956,9 @@ fn unflagged(error: io::Error) -> io::Error {
 }
 
 /// The format this build writes.
-const FORMAT: &str = "4";
+const FORMAT: &str = "5";
+
+const UNMARKED: &str = "4";
 
 /// The lowest and the highest format this build reads. Format 5 is format 4 plus one mark for each recorded
 /// function, in the fields [`NVME_MARK`] and [`ENI_MARK`].
@@ -1317,10 +1316,14 @@ impl Mappings {
             }
         };
         let modules: Vec<String> = w.modules.iter().map(WcModule::format).collect();
+        let format = match self.marks == Marks::default() {
+            true => UNMARKED,
+            false => FORMAT,
+        };
         let mut fields: Vec<(&str, String)> = HEAD
             .into_iter()
             .zip([
-                FORMAT.to_owned(),
+                format.to_owned(),
                 self.instance.clone(),
                 self.boot.clone(),
                 w.kernel.clone(),
@@ -1342,6 +1345,11 @@ impl Mappings {
                 n.serial.clone(),
                 format_pci(n.pci),
             ]));
+            fields.extend(
+                self.marks
+                    .nvme
+                    .map(|mark| (NVME_MARK, mark.number().to_string())),
+            );
         }
         if let Some(binding) = &self.eni {
             let e = &binding.eni;
@@ -1368,6 +1376,11 @@ impl Mappings {
                 list(&binding.net.routes)?,
                 list(&hops)?,
             ]));
+            fields.extend(
+                self.marks
+                    .eni
+                    .map(|mark| (ENI_MARK, mark.number().to_string())),
+            );
         }
         Ok(fields)
     }

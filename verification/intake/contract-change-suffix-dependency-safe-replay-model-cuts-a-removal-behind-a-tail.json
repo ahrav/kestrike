@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-dependency-safe-replay-model-cuts-a-removal-behind-a-tail",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-dependency-safe-replay-model excuses, in its sentences on NoResurrection and RecoveredIntact, a tombstone that stands behind the first hole of the record's last suffix where the load took that hole for the tail, the second only behind a fault. It says of frontierBehindHole that the load takes the hole for the tail, cuts the REMOVE that landed behind it and loads the entry, where it said that the tombstone behind the hole excludes the entry. The run keeps its recipe: block 2 lands while block 1 is pending, which is one command of two blocks that the host loss tears.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-journal-command-model",
+    "reason": "The record holds the cases of the journal command: the four properties that say when a first hole is damage and when an entry may return, the run of a lost block with blocks of its own command alone behind it, and six mutants, of which removals-behind-tail keeps the tombstones behind a tail and breaks NoLateReturn."
+  }
+}

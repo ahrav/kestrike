@@ -27,6 +27,44 @@ fn witnesses_keep_order_and_duplicates_and_require_a_word_suffix() {
     );
 }
 
+pub fn opening_end(model: &[u8]) -> usize {
+    const CLOSE: &[u8] = b"\n}\n";
+    let close = model.windows(CLOSE.len()).position(|at| at == CLOSE);
+    let further = |end: &usize| {
+        let mut lines = model[*end..].split(|&byte| byte == b'\n');
+        lines.any(|line| line.starts_with(b"module "))
+    };
+    close
+        .map(|at| at + CLOSE.len())
+        .filter(further)
+        .unwrap_or(model.len())
+}
+
+pub(crate) fn is_copy(input: &str, file: &str) -> bool {
+    input == file || input == &file[..opening_end(file.as_bytes())]
+}
+
+#[test]
+fn a_model_s_first_module_ends_behind_its_closing_line_only_where_a_further_module_follows() {
+    let one = "/// The head.\nmodule one {\n  val a = {\n  }\n}\n";
+    let ends = |text: &str| opening_end(text.as_bytes());
+    for alone in [one, "", "module one {}\n", "module one {\n}"] {
+        assert_eq!(ends(alone), alone.len(), "{alone:?}");
+    }
+    for behind in ["// a module line\n", "\n  module two {\n}\n"] {
+        let text = format!("{one}{behind}");
+        assert_eq!(ends(&text), text.len(), "{behind:?} opens no module");
+    }
+    let further = "\n/// The next.\nmodule two {\n}\n";
+    let both = format!("{one}{further}");
+    assert_eq!(ends(&both), one.len());
+    assert_eq!(ends(&format!("{both}{further}")), one.len());
+    assert!(is_copy(&both, &both) && is_copy(one, &both));
+    for other in [further, "", one.trim_end()] {
+        assert!(!is_copy(other, &both), "{other:?}");
+    }
+}
+
 /// The committed traces under `directory`, recorded under `key` of their `#meta`: one trace of `model` for each name and
 /// recipe, which binds by the recipe, its count of steps and the model's digest.
 pub(super) fn recipe_traces<'n, R: AsRef<str>>(
