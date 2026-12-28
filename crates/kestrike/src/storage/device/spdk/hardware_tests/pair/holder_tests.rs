@@ -1319,3 +1319,58 @@ fn a_holder_whose_stop_stays_unproven_behind_a_quiesced_table_parks_with_its_cus
         },
     );
 }
+
+#[test]
+fn a_holder_over_an_entry_whose_kind_takes_no_reservation_refuses_ahead_of_the_native_connect() {
+    use super::super::super::attach_tests::{Live, recorded_attach};
+    let rows = [
+        (1, crate::bind::DeviceKind::Nvme, "0000:d2:0c.0"),
+        (3, crate::bind::DeviceKind::Hdd, "0000:d2:0d.0"),
+    ];
+    for (row, kind, bdf) in rows {
+        let setup = recorded_attach(row, Live::Recorded, bdf);
+        let entry = setup.lock.mappings().unwrap().nvme.unwrap();
+        assert_eq!(entry.kind, kind, "premise: the locked entry's kind");
+        assert!(
+            setup.lock.local().is_ok(),
+            "premise: the state directory holds the host's local record"
+        );
+        let (env, arena) = (Environment::detached(), arena());
+        let station = Station {
+            host: setup.host(),
+            lock: &setup.lock,
+            arena: &arena,
+            registration: registration_tests::registered(&env, &arena),
+            config: CONFIG,
+            limits: limits(),
+        };
+        let run = std::panic::AssertUnwindSafe(|| {
+            scripted(
+                |_| {},
+                |console| hold::<Scripted>(station, &Placement, Duration::from_secs(1), console),
+            )
+        });
+        let refused = std::panic::catch_unwind(run).map(|(lines, _)| lines);
+        let refusal = refused.expect_err("the holder refuses the entry");
+        let words = refusal.downcast_ref::<String>().map(String::as_str);
+        assert_eq!(
+            words,
+            Some(
+                format!(
+                    "the holder's gate needs a volume that NVMe reservations guard, and the locked entry is of kind {} on {:04x}:{:04x}",
+                    kind.name(),
+                    entry.pci.0,
+                    entry.pci.1
+                )
+                .as_str()
+            ),
+            "{kind:?}"
+        );
+        let made = calls();
+        assert!(
+            !made.contains(&Call::Connect) && !made.contains(&Call::ConnectOptions),
+            "{kind:?}: the native layer saw no connect: {made:?}"
+        );
+        assert!(!attached().contains(bdf), "{kind:?}");
+    }
+}

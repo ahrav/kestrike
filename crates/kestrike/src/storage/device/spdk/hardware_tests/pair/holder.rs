@@ -35,9 +35,10 @@ use super::super::{PATIENCE, stop, teardown};
 use super::command::{Untabled, awaited, tabled};
 use super::lines::{Recorded, ending, event_field, register_fields, status_field};
 use super::station::{Console, Station};
-use crate::bind::{Mappings, Metadata};
+use crate::bind::{Mappings, Metadata, NvmeBinding};
 use crate::failover::evidence::Pair;
 use crate::native::ArenaRegistration;
+use crate::storage::device::{Exclusion, exclusion};
 use crate::storage::gate_fixture::bounds_of;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::writable_tests::bytes;
@@ -672,6 +673,16 @@ fn identity<N: Native>(
     )
 }
 
+fn reserved_entry(mappings: &Mappings) -> &NvmeBinding {
+    let entry = (mappings.nvme.as_ref()).expect("the mappings record a volume");
+    let (kind, (vendor, device)) = (entry.kind.name(), entry.pci);
+    assert!(
+        exclusion(kind, entry.pci) == Some(Exclusion::Reservations),
+        "the holder's gate needs a volume that NVMe reservations guard, and the locked entry is of kind {kind} on {vendor:04x}:{device:04x}"
+    );
+    entry
+}
+
 /// The holder's run over `station`: the production attach under the state directory's records, which `metadata`
 /// confirms, with the device entry of the lock's mappings as the binding it expects (`SpdkDisk::attach_mapped`),
 /// so it admits that entry and no other; then the gate, `bound` of checked reads and writes with the lines of
@@ -706,7 +717,7 @@ pub(super) fn hold<N: Native>(
     let mappings = lock
         .mappings()
         .expect("the owner lock's mappings file reads");
-    let entry = (mappings.nvme.as_ref()).expect("the mappings record a volume");
+    let entry = reserved_entry(&mappings);
     let admitted = (Some(limits), entry, None);
     let mut disk =
         super::super::super::connect::attach_or_hold(&mut registration, |registration| {
@@ -832,7 +843,7 @@ fn ended<N: Native>(
 fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservation_each_second() {
     use super::super::super::native::Spdk;
     use super::super::{
-        AbortOnUnwind, CONFIG, Unreachable, arena_on, bound, held_to_entry, recorded,
+        AbortOnUnwind, CONFIG, Unreachable, arena_on, held_to_entry, locked, recorded,
     };
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
@@ -843,7 +854,9 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
         .unwrap_or_else(|refusal| panic!("{refusal}"));
     // Read ahead of the environment's initialization, so the lines' times count from ahead of it.
     let started = Started::now();
-    let (mut lock, env) = bound();
+    let (mut lock, mappings) = locked();
+    reserved_entry(&mappings);
+    let env = super::super::started(&mappings);
     let host = Host::system();
     let metadata = Imds::connect(60).unwrap();
     recorded(&mut lock, &host, &metadata, 0);
