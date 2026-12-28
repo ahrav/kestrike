@@ -26,7 +26,9 @@ use super::saved::{open_evidence, receipt_report, save_receipt};
 use super::shapes::{ID_CHARS, receipt_shape_gap};
 use super::shared::{Crash, READ_LIMIT, cut, dict_of, line_cut, read_json, same_json, spelled};
 use super::starts::{REJUDGE, Starts};
-use super::unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated};
+use super::unheld::{
+    LAB_CASES, LANE_SCRIPT, MOUNT_CASE, case_lines, listed_cases, passed_once, repeated,
+};
 use super::values::said;
 use super::workspace::bound_bytes;
 use crate::args::Values;
@@ -36,7 +38,34 @@ use crate::json::{self, Integer, Object, Text, Value};
 use crate::text::text;
 use crate::{hit_gate, python};
 
-const UNHELD: &str = "unheld.txt";
+/// A list of cases of the lane script with the evidence file that holds the output of the
+/// cases' run, and the words by which a gap names the two.
+struct Listed {
+    /// The script's variable that lists the cases.
+    list: &'static str,
+    /// The evidence file that holds the output of the cases' run.
+    log: &'static str,
+    /// What a script with no declaration of the list lacks, in the gap of such a script.
+    undeclared: &'static str,
+    /// Where the lane runs the cases, in a gap of the log.
+    place: &'static str,
+}
+
+/// The cases that mount, which the lane runs outside the hold.
+const MOUNTED: Listed = Listed {
+    list: MOUNT_CASE,
+    log: "unheld.txt",
+    undeclared: "the case",
+    place: "outside the hold",
+};
+
+/// The owner binary's lab cases, which the lane runs in its lab step.
+const LAB: Listed = Listed {
+    list: LAB_CASES,
+    log: "lab-test.txt",
+    undeclared: "the cases",
+    place: "in the lab step",
+};
 
 const MALFORMED_LISTED: usize = 100;
 
@@ -49,8 +78,9 @@ static PROCESSES: LazyLock<Regex> =
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"'([^']+)'"));
 static LISTED: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^[ \t\n]*(?:'[^'\r]+'(?:[ \t\n]+'[^'\r]+')*[ \t\n]*)?$"));
-const SETTINGS: [&str; 5] = [
+const SETTINGS: [&str; 6] = [
     "CONTRACT_CASE",
+    "LAB_CASES",
     "LIBRARY_PEAK_MIB",
     "LIBRARY_TREE_PEAK_MIB",
     "MOUNT_CASE",
@@ -150,32 +180,51 @@ fn bounds(top: &Path) -> Result<Bounds, Fault> {
     })
 }
 
-/// `unheld_gap` returns `None` when `inputs` binds `unheld.txt` in `evidence` and the file's
-/// lines that match the selection judge's `STARTED` are, in any order, one `test <case> ... ok`
-/// for each case of `MOUNT_CASE` in `script` and no other line. A gap identifies why the
-/// evidence fails to establish those passes outside the hold: a case's line that is absent, that
-/// stands twice or that states another outcome, and a line of a case the declaration does not
-/// list.
-fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Text>, Fault> {
-    let Some(cases) = mount_cases(script) else {
-        return Ok(Some(Text::from(
-            "scripts/rust-lane.sh names no MOUNT_CASE, the case unheld.txt holds the run of",
+/// `listed_gap` returns `None` when `inputs` binds the log of `listed` in `evidence` and the
+/// file's lines that match the selection judge's `STARTED` are, in any order, one
+/// `test <case> ... ok` for each case of the list of `listed` in `script` and no other line. A gap
+/// identifies why the evidence fails to establish those passes where the lane runs the cases: a
+/// script that declares no such list or lists a case twice, a log that the receipt does not bind
+/// or that is no UTF-8, a case's line that is absent, that stands twice or that states another
+/// outcome, and a line of a case the declaration does not list.
+fn listed_gap(
+    listed: &Listed,
+    script: &str,
+    evidence: &Path,
+    inputs: &Value,
+) -> Result<Option<Text>, Fault> {
+    let (list, log, place) = (listed.list, listed.log, listed.place);
+    let Some(cases) = listed_cases(script, list) else {
+        return Ok(Some(text!(
+            "scripts/rust-lane.sh names no ",
+            list,
+            ", ",
+            listed.undeclared,
+            " ",
+            log,
+            " holds the run of"
         )));
     };
     if let Some(case) = repeated(&cases) {
         return Ok(Some(text!(
             "scripts/rust-lane.sh lists ",
             case,
-            " twice in MOUNT_CASE, the cases unheld.txt holds the run of"
+            " twice in ",
+            list,
+            ", the cases ",
+            log,
+            " holds the run of"
         )));
     }
     let named = cases.join(" and of ");
-    let Some(data) = bound_bytes(evidence, inputs, UNHELD)? else {
+    let Some(data) = bound_bytes(evidence, inputs, log)? else {
         return Ok(Some(text!(
-            UNHELD,
+            log,
             " cannot be read for the run of ",
             named.as_str(),
-            " outside the hold: the evidence holds no bytes of a digest the receipt names for it"
+            " ",
+            place,
+            ": the evidence holds no bytes of a digest the receipt names for it"
         )));
     };
     let text = match String::from_utf8(data) {
@@ -183,10 +232,12 @@ fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Te
         Err(error) => {
             let reason = decoded(error.as_bytes(), error.utf8_error());
             return Ok(Some(text!(
-                UNHELD,
+                log,
                 " cannot be read for the run of ",
                 named.as_str(),
-                " outside the hold: ",
+                " ",
+                place,
+                ": ",
                 reason
             )));
         }
@@ -200,12 +251,13 @@ fn unheld_gap(script: &str, evidence: &Path, inputs: &Value) -> Result<Option<Te
         .map(|line| Value::String(Text::from(line)))
         .collect();
     Ok(Some(text!(
-        UNHELD,
+        log,
         " holds the case lines ",
         python::repr_3_9(&Value::Array(lines)),
         ", not the one passing run of ",
         named.as_str(),
-        " outside the hold"
+        " ",
+        place
     )))
 }
 
@@ -578,17 +630,23 @@ fn credited(
     }
     let evidence_files = lane_evidence(raw, run.job, &profile_files)?;
     let bounds = (word == "workspace").then(|| bounds(top)).transpose()?;
-    let (processes, gap): (Vec<&OsStr>, _);
+    let (processes, unheld, lab): (Vec<&OsStr>, _, _);
     let workspace = match &bounds {
         Some(bounds) => {
             processes = bounds.processes.iter().map(OsString::as_os_str).collect();
-            gap = |evidence: &Path, inputs: &Value| unheld_gap(&bounds.script, evidence, inputs);
+            unheld = |evidence: &Path, inputs: &Value| {
+                listed_gap(&MOUNTED, &bounds.script, evidence, inputs)
+            };
+            lab = |evidence: &Path, inputs: &Value| {
+                listed_gap(&LAB, &bounds.script, evidence, inputs)
+            };
             Some(Workspace {
                 contract_case: &bounds.contract_case,
                 processes: &processes,
                 peak_mib: &bounds.peak_mib,
                 tree_mib: bounds.tree_mib.as_ref(),
-                unheld_gap: &gap,
+                unheld_gap: &unheld,
+                lab_gap: &lab,
             })
         }
         None => None,

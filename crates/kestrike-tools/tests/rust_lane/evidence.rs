@@ -16,7 +16,7 @@ use super::tool::evidenced;
 
 const KEPT: &str = "toolchains.txt";
 
-const SUITE: [&str; 14] = [
+const SUITE: [&str; 15] = [
     "report.json",
     "receipt.json",
     "selection.json",
@@ -31,6 +31,7 @@ const SUITE: [&str; 14] = [
     "contract.txt",
     "unheld.txt",
     "peak-rss.txt",
+    "lab-test.txt",
 ];
 
 const CHECKER: [&str; 5] = [
