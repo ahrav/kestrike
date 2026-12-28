@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 133 |
+| Revision | 134 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -2242,6 +2242,21 @@ What the read does not see:
       `--earlier-boot`, the record of the earlier boot stands again. Run step 1 again from its first block in
       this shell, take no name or address of its earlier run, and follow its Deviation; then run step 2 and
       this step again.
+    - `kestrike-bind: Marked: cell-unstopped holds this boot's id: a process may have taken this state directory's device in this boot, and no stop of it was proven; reboot the host before the next start`,
+      or the same line with `cell-unstopped.<pid>.aside` in the place of `cell-unstopped`: the mark of the boot
+      stands in `{bind_state_dir}` and holds the running boot's ID. The owner of that directory ended in this
+      boot with no stop of its devices proven, as a killed owner does, and its devices can still write its
+      memory. The tool read the mark under the directory's lock, ahead of the record and of every device: it
+      took no device lock and wrote no driver file, no network state and no record. A release answers the
+      same line, with `--detached` or without. Run no bind and no release of `{bind_state_dir}` in this boot,
+      and remove no entry `cell-unstopped` and none at a name `cell-unstopped.<pid>.aside`. The way on is a
+      reboot of `{bind_host}` and, behind it, the bind with `--earlier-boot`
+      ([The bind at boot](#the-bind-at-boot)): stop, and escalate to `{escalation_owner}` with the output for
+      the reboot, which
+      [RB-hold-device](RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses) asks for by its step M1.
+      Every other line that opens `kestrike-bind: Marked:` names an entry that does not read as the mark of
+      another boot and carries the line that an owner's start prints for it: the table of that step M1 gives
+      what the line asks, and the tool wrote nothing.
     - `kestrike-bind: identity: not-found`: no controller carries the serial of `--volume`. Where `--volume` named
       another ID than `{volume_id}`, give `{volume_id}`, the ID step 1's block named a controller for. Where it
       named `{volume_id}`, the controller step 1 named no longer carries that serial: run step 1 again from its

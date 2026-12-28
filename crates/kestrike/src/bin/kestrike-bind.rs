@@ -28,13 +28,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use kestrike::bind::{
-    BindError, BindRequest, Binder, CROSSING, DEVICE_LOCKS, DeviceKind, DeviceRequest, ESCALATE,
-    EarlierBoot, EarlierRecord, EniClass, EniClasses, EniError, EniRequest, Host, IdentityError,
-    Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left, MANIFEST_BYTES, ManifestStep,
-    Mappings, MappingsError, ModuleLine, OtherRecord, PathFault, Rebound, Released, SESSION_SPAN,
-    StateDirFault, StateDirRefusal, SysfsKernel, Unmoved, VFIO_MODULES, VfioPosture, WcError,
-    WcManifest, admit_state_dir, escaped_path, identities, is_cache_volume, is_eni_id, is_serial,
-    is_volume_id, make_state_dir, mappings_path, move_kept, one_station, serial_of, shell_word,
+    BindError, BindRequest, Binder, BootMarkRefusal, CROSSING, DEVICE_LOCKS, DeviceKind,
+    DeviceRequest, ESCALATE, EarlierBoot, EarlierRecord, EniClass, EniClasses, EniError,
+    EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left,
+    MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, OtherRecord, PathFault,
+    Rebound, Released, SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel, Unmoved,
+    VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir, escaped_path, identities,
+    is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir, mappings_path, move_kept,
+    one_station, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -1287,6 +1288,7 @@ fn bind_slip(
             )
         }
         BindError::EarlierRecord(unmet) => earlier_record_slip(*unmet, arguments),
+        BindError::Marked(refusal) => marked_slip(refusal, arguments),
         BindError::OtherVolume { expected, recorded } => {
             let names = match recorded {
                 Some(volume) => format!("the volume {volume}"),
@@ -1359,6 +1361,40 @@ fn contended(held: &io::Error) -> bool {
     held.kind() == io::ErrorKind::WouldBlock
         && held.raw_os_error().is_none()
         && held.get_ref().is_none()
+}
+
+fn marked_slip(refusal: &BootMarkRefusal, arguments: &Arguments) -> Option<Slip> {
+    let dir = escaped_path(&arguments.state_dir);
+    let judged = match refusal {
+        BootMarkRefusal::Aside(_, judged) => judged,
+        judged => judged,
+    };
+    let kept = "this command took no device lock, read no record and wrote no driver file, no network \
+                state and no record";
+    match judged {
+        BootMarkRefusal::Current => Slip::of(
+            format!(
+                "the owner of the state directory \"{dir}\" ended in this boot with no stop of its \
+                 devices proven, as a killed owner does, and its devices can still write its memory; \
+                 {kept}"
+            ),
+            "reboot the host, then bind with --earlier-boot; inside this boot release no device of \
+             this directory, bind none and remove no entry of the mark's name",
+        ),
+        _ => Slip::of(
+            format!(
+                "an entry of the state directory \"{dir}\" at the name of the mark of the boot, or at \
+                 a name a removal set that mark aside to, does not read as the mark of another boot, \
+                 so the command cannot tell that no killed owner's devices still write its memory; \
+                 {kept}"
+            ),
+            format!(
+                "where the line above asks for a reboot of the host, reboot it, remove the entry \
+                 behind the reboot where the line asks for that, then bind with --earlier-boot; where \
+                 the line names a step that failed, {ESCALATE}"
+            ),
+        ),
+    }
 }
 
 fn left_in_place(record: &str) -> String {
@@ -6904,7 +6940,58 @@ mod tests {
         }
     }
 
-    const NAMED: [(&str, &str); 54] = [
+    #[test]
+    fn a_marked_directory_names_the_ended_owner_the_reboot_and_the_bind_behind_it() {
+        let held = "holds this boot's id: a process may have taken this state directory's device in \
+                    this boot, and no stop of it was proven; reboot the host before the next start";
+        let cause = [
+            "the owner of the state directory \"/run/kb\" ended in this boot with no stop of its \
+             devices proven, as a killed owner does",
+            "its devices can still write its memory",
+            "took no device lock, read no record and wrote no driver file, no network state and \
+             no record",
+        ];
+        let remedy = ["reboot the host, then bind with --earlier-boot"];
+        let aside = || {
+            let current = Box::new(BootMarkRefusal::Current);
+            BootMarkRefusal::Aside("cell-unstopped.7.aside".into(), current)
+        };
+        for request in [
+            bind_request(&[]),
+            bind_request(&["--earlier-boot"]),
+            release_request(&[]),
+        ] {
+            let marked = BindError::Marked(BootMarkRefusal::Current);
+            let first = format!("kestrike-bind: Marked: cell-unstopped {held}");
+            assert_slip(
+                &bind_lines(&marked, &request, None),
+                &first,
+                &cause,
+                &remedy,
+            );
+            let first = format!("kestrike-bind: Marked: cell-unstopped.7.aside {held}");
+            let set_aside = BindError::Marked(aside());
+            assert_slip(
+                &bind_lines(&set_aside, &request, None),
+                &first,
+                &cause,
+                &remedy,
+            );
+        }
+        let malformed = BindError::Marked(BootMarkRefusal::Malformed);
+        let lines = bind_lines(&malformed, &release_request(&[]), None);
+        let first = "kestrike-bind: Marked: cell-unstopped holds no boot's id; reboot the host before \
+                     the next start and remove the file";
+        let unread = ["does not read as the mark of another boot", cause[2]];
+        let asked = [
+            "remove the entry behind the reboot where the line asks for that",
+            "then bind with --earlier-boot",
+        ];
+        assert_slip(&lines, first, &unread, &asked);
+        assert!(!lines[1].contains("ended in this boot"), "{lines:#?}");
+    }
+
+    const NAMED: [(&str, &str); 55] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -6980,6 +7067,7 @@ mod tests {
         ("`Names(<refusal>)`", "Eni(Names(NamesRefusal { file: "),
         ("`Unmarked {", "Unmarked { bdf: "),
         ("`Exchanged {", "Exchanged { bdf: "),
+        ("`Marked: <refusal>`", "Marked: "),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -7051,6 +7139,7 @@ mod tests {
             BindError::OtherVolume { .. } => Ok(50),
             BindError::Unmarked { .. } => Ok(52),
             BindError::Exchanged { .. } => Ok(53),
+            BindError::Marked(_) => Ok(54),
         }
     }
 
@@ -7201,6 +7290,7 @@ mod tests {
             BindError::Exchanged {
                 bdf: "0000:00:1f.0".into(),
             },
+            BindError::Marked(BootMarkRefusal::Current),
         ]);
         let mut covered = std::collections::BTreeSet::new();
         let mut elsewhere = 0;

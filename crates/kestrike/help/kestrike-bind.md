@@ -1610,6 +1610,22 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   while the bind ran. The bind restored each device it moved, and no
   record of this boot stands; for a bind with `--earlier-boot` a record
   of the earlier boot stands in its place.
+- `Marked: <refusal>`: at a bind, with `--earlier-boot` or without, and
+  at a release, with `--detached` or without, the state directory holds
+  the mark of the boot, the entry `cell-unstopped`, or an entry that a
+  removal set aside at `cell-unstopped.<pid>.aside`, and that entry
+  holds this boot's ID or does not read as the mark of another boot.
+  `<refusal>` is the line that an owner's start prints for the entry.
+  The command reads the mark under the state directory's lock, ahead of
+  the record and of every device: it took no device lock and wrote no
+  driver file, no network state and no record, and the entry stands as
+  it stood. An entry that holds this boot's ID says that the owner of
+  this directory ended in this boot with no stop of its devices proven,
+  as a killed owner does, and its devices can still write its memory:
+  reboot the host, then bind with `--earlier-boot`. Inside that boot
+  release no device of the directory, bind none and remove no such
+  entry. The mark of another boot bars neither command, and neither
+  removes it. `--move-kept` reads no mark: it moves no device.
 - `Network(<device>)`: at a release, no single network device with the
   recorded MAC was found on the recorded ENI. The release answers it at
   one of two places, and the line does not say which. Ahead of every
