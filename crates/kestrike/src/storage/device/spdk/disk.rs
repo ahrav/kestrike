@@ -2427,7 +2427,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     /// The stop proof for the registration, once a quiesce returned `Stopped`.
     pub fn stop_proof(&mut self) -> Option<DeviceStopped> {
         (self.state == State::Stopped)
-            .then(|| self.lease.take().map(DeviceLease::stopped))
+            .then(|| self.lease.take().map(|lease| self.holder.proof(lease)))
             .flatten()
     }
 

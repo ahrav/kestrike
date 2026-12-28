@@ -32,7 +32,7 @@ use super::{SpdkAttachError, SpdkConfig, SpdkDisk, State, off_grain};
 use crate::bind::{BootMark, DeviceLock, Host, NvmeBinding, OwnerLock};
 use crate::failover::admission::AdmissionError;
 use crate::failover::record::LocalRecord;
-use crate::native::ArenaRegistration;
+use crate::native::{ArenaRegistration, DeviceLease, DeviceStopped, RangeTenure};
 use crate::storage::HeadSlots;
 use crate::storage::device::DeviceAcceptance;
 
@@ -136,6 +136,19 @@ impl Holder for Lent {
 
     fn word(&self, own: LossWord) -> LossWord {
         own.beside(Arc::clone(&self.shared.lost))
+    }
+
+    fn proof(&self, lease: DeviceLease) -> DeviceStopped {
+        lease.drained(self.tenure())
+    }
+}
+
+impl Lent {
+    fn tenure(&self) -> RangeTenure {
+        RangeTenure {
+            range: self.range,
+            tenure: self.tenure,
+        }
     }
 }
 
@@ -581,7 +594,7 @@ impl<'l, N: Native> Drive<'l, N> {
 
     /// The stop proof for the registration that leased the holder's driver, once a turn returned
     /// [`Turn::Stopped`].
-    pub fn stop_proof(&mut self) -> Option<crate::native::DeviceStopped> {
+    pub fn stop_proof(&mut self) -> Option<DeviceStopped> {
         self.disk.stop_proof()
     }
 
@@ -632,7 +645,7 @@ impl<'l, N: Native> SpdkDisk<'l, N, Lent> {
         registration: &mut ArenaRegistration<'_>,
         record: LocalRecord,
     ) -> Self {
-        let lease = registration.device_attached();
+        let lease = registration.range_attached(seat.holder.tenure());
         let mut disk = Self {
             authority: None,
             ctrlr: seat.ctrlr,

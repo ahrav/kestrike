@@ -111,10 +111,14 @@ struct Owner {
 }
 
 fn owner(drive: &mut Lender, range: usize) -> Owner {
-    let seat = drive.lend(range).unwrap();
     let env = Box::leak(Box::new(Environment::detached()));
     let arena = Box::leak(Box::new(registration_tests::new_arena()));
     let registration = Box::leak(Box::new(registration_tests::ready(env, arena)));
+    owner_on(drive, range, registration)
+}
+
+fn owner_on(drive: &mut Lender, range: usize, registration: &mut ArenaRegistration<'_>) -> Owner {
+    let seat = drive.lend(range).unwrap();
     let binding = Binding {
         instance: "i-0123456789abcdef0".to_owned(),
         volume: NAMES[range].to_owned(),
@@ -1059,4 +1063,39 @@ fn a_stopped_driver_that_outlives_its_range_s_next_lend_moves_neither_the_cell_n
     picked.extend(next.pick(4));
     picked.sort_unstable();
     assert_eq!(picked, [(0, 0), (1, 0)]);
+}
+
+#[test]
+fn an_owner_s_end_returns_its_arena_on_the_proof_of_its_own_tenure_beside_a_serving_sibling() {
+    let mut drive = lender("own-proof");
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut sibling = owner(&mut drive, 1);
+    for tenure in 1..=2 {
+        let mut ending = owner_on(&mut drive, 0, &mut registration);
+        stall();
+        assert_eq!(ending.submit(true, 0, 0), Ok(()));
+        assert_eq!(sibling.submit(true, tenure, tenure), Ok(()));
+        assert_eq!(ending.disk.quiesce(), QuiesceStatus::Pending);
+        assert!(
+            ending.disk.stop_proof().is_none(),
+            "tenure {tenure}: no proof with a write open"
+        );
+        finish();
+        assert_eq!(ending.disk.quiesce(), QuiesceStatus::Stopped);
+        let proof = ending.disk.stop_proof().unwrap();
+        let own = RangeTenure { range: 0, tenure };
+        assert_eq!(proof.tenure(), Some(own));
+        registration.device_stopped(proof).unwrap();
+        assert_eq!(drive.turn(tenure), Turn::Lending);
+        assert_eq!(sibling.pick(4), [(tenure, 0)], "the sibling serves on");
+    }
+    registration_tests::undone(registration);
+    assert!(matches!(
+        arena.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+    assert_eq!(controller_calls(), 0, "the drive stays attached");
+    assert_eq!(sibling.submit(false, 3, 3), Ok(()));
+    assert_eq!(drive.turn(3), Turn::Lending);
 }
