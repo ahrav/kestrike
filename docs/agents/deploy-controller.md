@@ -9,7 +9,7 @@ This document is for whoever writes that contract and builds the controller. It 
 - [What a controller has to show](#what-a-controller-has-to-show): the premises that no built part of this tree refuses, each with what breaks without it and the case that shows it.
 - [The controller's rules by step](#the-controllers-rules-by-step): the rules that the rollout runbooks state for the controller's own record, reads, waits and sends.
 
-The runbooks [RB-wave](../runbooks/failover/RB-wave.md), [RB-rollback](../runbooks/failover/RB-rollback.md) and [RB-emergency-stop](../runbooks/failover/RB-emergency-stop.md) keep what a person reads, waits for, decides, records, sends and escalates, with the condition of each act. A rule that guards a person's act stands with that act in the runbook. What the code does at a step stands in the runbook's section "What the code does", under the heading "The code at step" with the step's number. So read a step's rules here beside the step and beside that heading.
+The runbooks [RB-wave](../runbooks/failover/RB-wave.md), [RB-rollback](../runbooks/failover/RB-rollback.md) and [RB-emergency-stop](../runbooks/failover/RB-emergency-stop.md) keep what a person reads, waits for, decides, records, sends and escalates, with the condition of each act. A sentence whose actor is the controller, its record, its log or its queue stands here under its step, except where a person of that step reads, waits, decides, records or escalates by it: such a sentence stays in the step, and [the passages that stay in step 3](#the-passages-that-stay-in-step-3) names each one of step 3 with its reason. What the code does at a step stands in the runbook's section "What the code does", under the heading "The code at step" with the step's number. So read a step's rules here beside the step and beside that heading.
 
 ## What a controller has to show
 
@@ -74,6 +74,8 @@ The loop refuses a reopen at or below its open phase's `started_s` and a command
 
 An authorization's expiry orders nothing. `a_late_copy_of_a_start_a_rollback_or_a_resume_installs_nothing_and_clears_no_halt` in `crates/kestrike/src/failover/rollout_tests/order.rs` and `a_successor_whose_clock_stands_three_days_below_takes_a_new_rollback_at_once` in `crates/kestrike/src/failover/rollout_tests/release.rs` show a late copy refused and a new command taken under two clocks.
 
+From the decision to return, the controller sends no `Start` of the release that the return leaves. A `Start` of that release under a higher order installs over the accepted `Rollback` while no action of the rollback stands unreleased (`Gate::start`), which under the operator's zone hold of [RB-rollback](../runbooks/failover/RB-rollback.md) step 2 is the whole time between the rollback's install and the hold's clear. The rule is read from the code, and no case of this tree holds it.
+
 ### 9. A successor takes the record, and a log that goes alone holds one tenure a shard
 
 A gate rebuilt from the log alone records the admitted owner and tenure of each row it restores as that shard's owner (`Gate::rebuild`). A logged restart whose shard a released handoff has since moved then reads as an owner change that no transfer of the gate explains: the first tick latches `takeover`, and a `Start` that would renew the wave reads `halted`. That reading is of the code; no case drives exactly this history from a log alone.
@@ -124,7 +126,7 @@ Behind an open that passed `Predecessor::Read` the controller gives the log alon
 
 ## The controller's rules by step
 
-Each heading below names a step of a runbook, and each item under it names a field of that step. The sentences of an item stood in that field of that step and stand here word for word, in the runbook's order. A paragraph of an item holds the sentences of one paragraph or one list item of the field. In a sentence, "this step", a bare step number, "the Action" and "above" name the runbook's step, its fields and its order, and a link leads where it led from the runbook. A sentence that opens with a lower-case letter opened its field.
+Each heading below names a step of a runbook, and each item under it names a field of that step. The sentences of an item stood in that field of that step and stand here word for word, in the runbook's order. A paragraph of an item holds the sentences of one paragraph or one list item of the field. In a sentence, "this step", a bare step number, "the Action", "above" and "below" name the runbook's step, its fields and its order, and a link leads where it led from the runbook. A sentence that opens with a lower-case letter opened its field.
 
 The actor of each sentence is the controller, its record, its log or its queue. No program of this tree follows one of these rules: each is a statement of the runbook that the controller's contract has to take up or replace.
 
@@ -134,14 +136,30 @@ The actor of each sentence is the controller, its record, its log or its queue. 
 
 ### Step 3 of RB-wave: Watch the wave
 
-- **Action:** That record and that log are one reading, which the controller writes in one write ahead of the next `ZoneLoop::actuate`.
+- **Action:** It sends the first `HostMove` of a host behind the tick that reads `Done` for the host's own color and ahead of the `Start` of the release's next color, where the flight holds no host of the wave: a wave at its host cap keeps the flight full from its canary's admission until the last host of the color is finished, a host holding its place between its shards (`Gate::slotted`), so a first `HostMove` ahead of that `Done` reads `host-cap` for as long as the color takes, which on a wave that goes well can pass `{wave_progress_us}`.
+  The bound below stays for a refusal of a `HostMove` sent there.
+  The controller sends `Command::HostMoved` under the same identity once the move has ended.
+  Where the flag clears or a refusal appears after the host's restart began, the reading stops no restart in progress: the restart goes on to its end, the controller records the host and the reading, and the `HostMoved` follows the restart's end.
+  The controller takes a rebuild's status from the result of its `ZoneLoop::rebuild_deploy` call and from no reading of the gate: one whose result the record does not hold can have succeeded, and its gate then reads and ticks as a rebuilt gate does, as the rule on a reopen states below.
+  The record writes ahead each `Resume` and each `Rollback` and no `Start`, so a record that holds no entry written ahead of a `Start`'s `ZoneLoop::command` call cannot rule one out, and the replay stands under this limit.
+  That record and that log are one reading, which the controller writes in one write ahead of the next `ZoneLoop::actuate`.
   The controller keeps a wave's restart in its log until the release's last color reads `Done`; the restart leaves earlier at the admission of a later action of its shard, at the install of another release, unless unreleased or inside `{wave_spacing_us}`, and with its host or its shard.
   A handoff leaves at its release, and an abandoned action once a record that holds it abandoned is written.
+  The controller makes that choice from its own record of the open it sent to this process of the loop, and from no published status: a status published ahead of an open still reads no `gate`, and one an earlier process published still reads that process's gate.
+  The controller writes each `Resume` and each `Rollback` into that record ahead of passing it to `ZoneLoop::command`, so the record holds every such command that can reach the gate: a command that reached the gate with no entry in the record, as a send that a crash cut between the call and its entry, would let a halt that the command cleared read as the lost gate's cause.
+  Behind that rebuild the controller takes the gate's handover (`ZoneLoop::handover`), as behind an accepted `Abandon` (step 7), so its record names each action that the rebuild ended.
+  The controller's record shows which gate a reopen left.
+  The last outcome ahead of the reopen and the `ZoneLoop::handover` reading taken with it decide, both at the place the reading rule gives for the live gate: behind `Halted` beside a reading that gave a record, the controller records the gate as kept, with its recorded owners, its names and its wave; behind `Halted` beside a reading that gave none, the presumed halt of a gate whose first rebuild never succeeded, it records a new gate that holds that halt alone, with no row, no recorded owner, no name and no wave, and keeps its last record for that gate's rebuild; behind `Held` with `rebuilding`, which shows neither that a halt stands nor that it is gone, it records the gate as unknown; and it records a new gate, and the record that gate took, only behind another state.
+  A reading that gave no record shows that this gate never rebuilt and nothing of a gate before it.
+  Where its record reads unknown, the controller treats its log and its record as untaken, sends no command and rebuilds, and it reads the gate's state behind that rebuild before it relies on what the reopen left.
   The entry is one write with the `ZoneLoop::handover` reading taken at the same place, as the start order above states for a record and its log.
   A read taken behind a later `ZoneLoop::actuate` can lack an action of the displaced phase, since the deploy phase of that actuation grades the gate's actions and an action it verifies leaves the set; such an action is released, and the log owes it no row.
   The read gives each action under its logged admission time, so the entry repeats the row as the gate holds it (`Gate::logged`).
+  The same read retires rows of the log: where the controller's record shows that this gate took a row of the log, and the read holds neither that row nor a retry of it, the action is released, and the controller marks the row so and leaves it out of the log it gives a later rebuild; a row that the record cannot show this gate took stays in the log.
   Where a survey displaced the outcome, the controller makes the entry ahead of the loop's next `ZoneLoop::actuate`, whose deploy phase is the first that can send the action.
   Where the deploy phase of the next `ZoneLoop::actuate` displaced it, that phase can already have sent the first copy of an action that the displaced phase admitted: the controller makes the entry at once, and a loop lost between that phase and the entry can leave a request in transit that neither the log nor the last `ZoneLoop::handover` reading shows, which the controller records at the successor's open.
+  The controller replays the log once, and that replay's own result ends it, whatever the rebuild ahead of it gave.
+  Where the controller's record holds no successful rebuild of the open phase, or holds a refused rebuild behind its last successful one, the controller rebuilds it from its action log, its standing moves and the whole last `ZoneLoop::handover` reading, passed unfiltered, under the replay rule above; it opens no second phase, the two branches above excepted, and sends no command and moves no host outside the gate until a rebuild succeeds.
 
 ### Step 6 of RB-wave: Resume
 
@@ -152,6 +170,69 @@ The actor of each sentence is the controller, its record, its log or its queue. 
 
 - **Action:** The hold's two parts on formats 5 to 7 read the earlier artifact's declared shard record write range alone: the part on runs stands only where that range ends below 7, and the part on writes stops no write of a format inside that range.
 
+### Step 3 of RB-rollback: Run it as a wave
+
+- **Action:** It sends the first `HostMove` of a host behind the tick that reads `Done` for the host's own color and ahead of the `Rollback` of the release's next color, where the flight holds no host of the wave: a wave at its host cap keeps the flight full from its canary's admission until the last host of the color is finished, a host holding its place between its shards (`Gate::slotted`), so a first `HostMove` ahead of that `Done` reads `host-cap` for as long as the color takes, which on a wave that goes well can pass `{wave_progress_us}`.
+  The bound below stays for a refusal of a `HostMove` sent there.
+  The controller sends `Command::HostMoved` under the same identity once the move has ended.
+  Where the flag clears or a refusal appears after the host's restart began, the reading stops no restart in progress: the restart goes on to its end, the controller records the host and the reading, and the `HostMoved` follows the restart's end.
+  The controller records why its reading does not count and takes one that counts ahead of any reopen.
+  It replays that log once, and the replay's own result ends it, whatever the rebuild ahead of it gave.
+
 ### Step 1 of RB-emergency-stop: Stop the wave's dispatch at the controller
 
 - **Action:** The controller is outside this repository, and the path its commands take into the gate, `ZoneLoop::command`, has no production caller on this tree (`failover/zone_loop/deploy.rs`).
+
+## The passages that stay in step 3
+
+Step 3 of RB-wave and step 3 of RB-rollback keep each sentence below, though its actor is the controller, its record, its log or its queue: a person of the step reads, waits, decides, records or escalates by it. A row names a passage by the words that open its first sentence and, where the passage is longer, the words that open further sentences of it; the passage runs in the step's order from the first to the last of them. A sentence that carries the mark `TBD - BLOCKS EXECUTION` stays in its step in every case, since the mark is a stop for the person.
+
+### Step 3 of RB-wave
+
+| Item | The passage, by the words that open its sentences | Why it stays |
+| --- | --- | --- |
+| Action | "A host of the color that owns no shard takes no restart of the wave" | Reads: the person reads step 1's two lists again ahead of each such move. |
+| Action | "The controller mints an identity for the move"; "It moves the host only on an `Accepted` decision" | Records and reads: the person records the move's identity with a partial rollout, and the waits below end on the reading that the second sentence names. |
+| Action | "The controller reads the list behind the gate's latest tick"; "Where the list shows a refusal, whatever its reason"; "That reading narrows the window and closes none" | Waits: the wait on a listed refusal, whose bound the person's record and escalation count from, and the reading of which the blocked evidence on a roll speaks. |
+| Action | "Where the list shows the move with a time and the flag clear"; "That wait and the wait on a listed refusal share one bound"; "Where the controller's own record shows that the host's restart never began"; "Where the restart began, or its status cannot be established" | Waits and records: the person records a withheld or an unresolved move and the partial rollout and escalates at the shared bound, and the hold of step 2's action counts the hosts that are left. |
+| Action | "The controller reads a move that `Gate::host_moves` lists with no time"; "The controller writes each rebuild of the phase into that record"; "Where that record holds no successful rebuild of the phase"; "Where the controller's record tells the two apart"; "The controller reconciles against a reading of those actions" | Escalates: a rebuild whose result the record lacks, and a replay over a gate that can have forgotten rows, end at `{escalation_owner}`. |
+| Action | "Where the record's last rebuild of the phase succeeded"; "A tick that the gate refuses at its kept-baseline bound"; "The controller records the host and escalates"; "Where the controller cannot establish whether the host's restart began" | Records and escalates: a lapsed move ends in the person's record of the host and an escalation, and the way on at the kept-baseline bound is a removal that a person records by step 8. |
+| Action | "A count does not carry across a controller restart or a rebuilt gate" | Waits: the bound that the person's record of a withheld move counts from. |
+| Action | "The order at the controller's start"; "The way on is one of two"; "Where the record shows neither"; "The controller passes that open a `started_s` strictly above"; "Where the controller cannot establish such a value" | Escalates: each branch ends at `{escalation_owner}`, who has the start number taken from the record and the open sent. |
+| Action | "It sends no command and no rebuild as a probe" | Decides: the one ban on a probe, ahead of the blocked read that tells a closed phase from an open one. |
+| Action | "So the controller tells the open what it holds of the gate before it"; "It passes `Unread` behind every other end of the earlier loop"; "The controller opens that phase at once" | Reads and escalates: an open that names the gate before it unread halts the successor, `wave-halted` pages, and step 5 reads that halt. |
+| Action | "A reading shows the gate behind a decision"; "The controller shows which of these a reading is"; "A `Resume` or a `Rollback` that `ZoneLoop::command` refused" | Reads: step 5 takes a lost gate's halt as its cause only on such a reading, and the person records the lost gate's last state as evidence. |
+| Action | "The rebuild restores each unreleased action of the record it takes" | Decides: the `Abandon` of each restored action goes out under step 7's proofs and approval. |
+| Action | "A controller that restarts and finds the loop's phase still open"; "A controller that keeps running holds a reopen to that halt" | Decides and escalates: no reopen replaces a live gate, and a latched halt stays for step 5 and step 6. |
+| Action | "Where the controller's record holds a volume of a shard the directory omits"; "Ahead of every `open_deploy` on an open phase" | Escalates, and a blocked read: the open waits on step 4's condition. |
+| Action | "The first rebuild behind the reopen that succeeds ends each unreleased action"; "The log holds a retry by the retry's own row" | Decides: the cost of a reopen over a latched halt, which ends an action as an `Abandon` ends it and which the step's Effect names. |
+| Action | "The reopened phase takes the open phase's queued commands"; "Each `Handoff`, `Start` and `Rollback` that the controller passed"; "From the reading that counts to the `open_deploy`"; "Where the record can show neither an empty queue nor that phase's outcome" | Decides, waits and escalates: the precondition on the loop's queue on which `{approver}` approves a reopen over a gate with no halt, its drain and its escalation. |
+| Action | "A reading of the live gate's state counts for a reopen only where"; "The controller therefore records each phase's outcome"; "Behind such an outcome the controller reads the gate's unreleased actions"; "The proof reads the loop's calls from that actuation on" | Decides and reads, and a blocked proof: which reading counts for the reopen that `{approver}` agrees to. |
+| Action | "On such a gate, where the controller's record holds no successful rebuild"; "So the controller sends the replay on its record"; "In either case the controller sends no third rebuild of that log"; "A later rebuild of that phase goes out only on that escalation's answer"; "Two branches lead on from that escalation" | Escalates and records: the replay ends at an escalation, a later rebuild goes out only on its answer with `{approver}` recorded, and two branches lead on from it. |
+| Action | "A new gate reads as many rows"; "The controller takes such a row out of the log it gives this gate only where"; "Where the record cannot show the cause" | Escalates and decides: the refusals `Length` and `Unfit` end at an escalation, and a row leaves the log only behind an action's evidence or an approved `Abandon`. |
+| Action | "The controller sends that gate no further rebuild"; "A reading that counts and shows `Halted` takes step 5's path"; "Before that reopen it takes each action that the halt withheld" | Reads and decides: a reading that shows `Halted` takes step 5's path, and an action leaves the log under step 7's proofs and approval. |
+| Action | "A loop whose configuration names no controller refuses the open `Unserved`"; "The refusal guards nothing ahead of the open it answers" | Decides: a zone leaves the configuration that names the controller only while no move stands. |
+| Timeout | "The drain ahead of a reopen over a gate with no halt has a bound"; "An actuation that runs no deploy phase is no drain" | A blocked value, and an escalation at the bound. |
+| Deviation | "The reason names the flight's cap and this count alike" | A blocked read: the controller's log tells the two causes of `host-cap` apart. |
+| Retry or reconcile | "the controller may send a refused `HostMove` again under the same identity" | Waits: the field's one sentence, by which the person reads a repeated `HostMove` as no new count of the bound. |
+| Evidence | "For a lost gate whose recorded halt step 5 reads"; "For each rebuild of the phase" | Records: what the person keeps of the controller's record as evidence. |
+
+### Step 3 of RB-rollback
+
+Step 3 of RB-rollback restates the rules of RB-wave step 3 for a rollback wave, and its sentences stay for the reasons of their twins.
+
+| Item | The passage, by the words that open its sentences | Why it stays |
+| --- | --- | --- |
+| Action | "A host of the color that owns no shard takes no restart of the wave" | Reads, and a blocked proof: the person reads step 1's two lists again ahead of each such move. |
+| Action | "The controller mints an identity for the move"; "It moves the host only on an `Accepted` decision" | Records and reads: as in RB-wave step 3. |
+| Action | "The controller reads the list behind the gate's latest tick"; "Where the list shows a refusal, whatever its reason" | Waits: the wait whose bound the person's record and escalation count from. |
+| Action | "Where the list shows the move with a time and the flag clear"; "Where the restart began, or its status cannot be established" | Waits and records: the person records a withheld or an unresolved move and escalates at the bound. |
+| Action | "The controller reads a move that `Gate::host_moves` lists with no time"; "The controller reconciles against a reading of those actions" | Escalates: a rebuild whose result the record lacks, and a replay over a gate that can have forgotten rows, end at `{escalation_owner}`. |
+| Action | "Where the record's last rebuild of the phase succeeded"; "A tick that the gate refuses at its kept-baseline bound"; "Where the controller cannot establish whether the host's restart began" | Records and escalates: a lapsed move ends in the person's record of the host and an escalation. |
+| Action | "A count does not carry across a controller restart or a rebuilt gate" | Waits: the bound that the person's record counts from. |
+| Action | "The order at the controller's start is that of"; "The controller reads whether the phase is open from its own record" | Escalates and decides: each branch ends in an escalation, and the second sentence holds the ban on a probe and a blocked read. |
+| Action | "The controller writes each `Resume` and `Rollback` into its record" | Reads: where the record cannot show every such command, the lost gate's cause reads unknown. |
+| Action | "A controller that keeps running holds a reopen to the reopen rule"; "Behind an outcome that a survey or the deploy phase" | Decides: which reading counts for the reopen that `{approver}` agrees to, and no command ahead of the entry behind a displaced outcome. |
+| Action | "It writes each rebuild into its record ahead of its `ZoneLoop::rebuild_deploy` call"; "In either case it sends no third rebuild of that log"; "A later rebuild of that phase goes out only on that escalation's answer" | Escalates and records: the replay ends at an escalation, and a later rebuild goes out only on its answer with `{approver}` recorded. |
+| Action | "It sends no rebuild to a gate whose last rebuild succeeded"; "Where a reading that counts shows `Halted`"; "The first rebuild behind that reopen that succeeds" | Reads and decides: a reading that shows `Halted` takes RB-wave step 5's path, `{approver}` agrees to a reopen, and the reopen's cost is an action ended as an `Abandon` ends it. |
+| Action | "A loop whose configuration names the controller gives no host a new role" | Decides: the escalation behind an `Unserved` refusal follows from it. |
