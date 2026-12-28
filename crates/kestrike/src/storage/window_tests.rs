@@ -8,6 +8,7 @@ use super::budget::WorkBudget;
 use super::config::StorageConfig;
 use super::evict::{Admit, Commit};
 use super::extent::HeldPhase;
+use super::layout::record_len;
 use super::lookup_tests::{key, lookup, publish};
 use super::maintain::MaintainReport;
 use super::maintain_tests::{
@@ -18,13 +19,15 @@ use super::owner_fixture::{
     floor_marks, held_units, largest_charge, poison_shard, storage_from_configs,
 };
 use super::place::{PlaceLists, REFUSED};
+use super::portable::PortableExpiry;
 use super::publish_tests::{RETRIES, TRIES, index_config, storage_config};
-use super::reserve::ReserveError;
+use super::reserve::{ReserveError, Restored};
 use super::seeded::SplitMix64;
-use super::tables::release_extent;
+use super::tables::{SlotIndex, release_extent};
 use super::test_platform::TestPlatform;
 use super::window::{PASS, REST_CALLS, ROUND, Stepped};
-use super::{Maintained, VolumeWatermarks};
+use super::word;
+use super::{AllocationId, Maintained, VolumeWatermarks};
 use crate::index::{IndexConfig, ShardIndex};
 
 const UNITS: usize = 32;
@@ -1395,22 +1398,81 @@ fn a_victim_of_the_low_unit_mark_that_overshoots_it_stands_for_no_unit_of_the_ke
     assert_eq!(runs(&storage), (9, 5, 0), "units 10 to 14 are one run");
 }
 
+/// Restores the one resident of `from` at its place into `into`, by the restore and the fold of a warm load.
+fn loaded(from: &Storage<TestPlatform>, into: &Storage<TestPlatform>, n: usize) {
+    let (source, live) = (from.live_pool().unwrap(), into.live_pool().unwrap());
+    let route = into.route(&numbered(n)).unwrap();
+    let mut access = source.lock().unwrap();
+    let slot = access.tables().queue().members()[0];
+    let locator = access.tables().held_locator(slot);
+    let tail = access.tables().tails[slot];
+    let word = source.records()[slot].ident.load(Ordering::Relaxed);
+    access.release();
+    let (start, units) = (locator.start_unit(), locator.len_units());
+    let payload = (source.image.record)
+        .payload_of(record_len(units, tail))
+        .unwrap();
+    let restored = Restored {
+        id: AllocationId::new(SlotIndex(slot), word::incarnation(word)),
+        session: 1 << 32 | 2,
+        version: 1,
+        key: numbered(n),
+        fingerprint: route.fingerprint(),
+        expiry: PortableExpiry {
+            deadline_ns: 1 << 40,
+            lifetime_ms: 1000,
+        },
+        expires_at_s: 1 << 30,
+        locator,
+        tail,
+    };
+    let mut access = live.lock().unwrap();
+    let mut tables = access.tables();
+    let runs = [(start, start + u64::from(units))];
+    assert!(tables.restore_runs(runs.into_iter(), (units as usize, payload as usize)));
+    let capture = live.capture_lock().unwrap();
+    let writer = 1 << 32 | 4;
+    let slots = live.records().len();
+    let mut lane = tables.lanes(live, &capture, slots, &[1]).next().unwrap();
+    lane.install(&restored, writer).unwrap();
+    let folds = vec![lane.done()];
+    tables.fold_lanes(live, &capture, folds, Some(writer));
+}
+
 #[test]
-fn an_object_of_the_largest_size_rests_off_a_multiple_of_its_charge_on_the_least_volume() {
-    for write_join in [0, 64] {
-        let storage = joining_volume(63 + 758, 4_096, write_join);
-        place(&storage, 0, 31);
-        place(&storage, 1, 63);
-        invalidate(&storage, &numbered(0)).unwrap();
-        let mut work = WorkBudget::new(1 << 20);
-        let _ = storage.certify(&mut work).unwrap();
-        storage.service(&mut work).unwrap();
-        let rest = storage.domain_report().unwrap();
+fn an_object_of_the_largest_size_outlasts_a_warm_load_and_an_idle_owner_on_the_least_volume() {
+    let volume = |write_join| joining_volume(63 + 758, 4_096, write_join);
+    for (write_join, at) in [(0, 0), (0, 31), (64, 0), (64, 31)] {
+        let (first, second) = (volume(write_join), volume(write_join));
+        if at > 0 {
+            place(&first, 0, at);
+        }
+        place(&first, 1, 63);
+        if at > 0 {
+            invalidate(&first, &numbered(0)).unwrap();
+            let mut work = WorkBudget::new(1 << 20);
+            let _ = first.certify(&mut work).unwrap();
+            first.service(&mut work).unwrap();
+        }
         assert_eq!(
-            (rest.free_units, rest.low_units, rest.placeable_units),
-            (758, 758, 11 * 63),
-            "premise: runs of 31 and 727 units stand beside the object"
+            evicted_by(&first, 200),
+            0,
+            "ahead of the load, at unit {at}"
         );
-        assert_eq!(evicted_by(&storage, 200), 0, "{rest:?}");
+        loaded(&first, &second, 1);
+        let rest = second.domain_report().unwrap();
+        let whole = if at == 0 { 12 * 63 } else { 11 * 63 };
+        assert_eq!(
+            (
+                rest.free_units,
+                rest.low_units,
+                rest.placeable_units,
+                rest.kept_run
+            ),
+            (758, 758, whole, 63),
+            "premise: the object at unit {at} leaves the mark's units free and {whole} of them in whole charges"
+        );
+        assert_eq!(evicted_by(&second, 10_000), 0, "at unit {at}: {rest:?}");
+        assert_eq!(second.domain_report().unwrap().members, 1);
     }
 }
