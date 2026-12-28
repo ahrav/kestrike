@@ -3340,10 +3340,12 @@ fn slow_policy() -> Policy {
 
 /// The agent has its turns while the shell rests with no child: under a backoff of two and a half report
 /// periods, the report that stands when the shell asks for the successor's words is at least two sequences
-/// above the seal behind which the first child ended. The script ends that child right behind a seal it
-/// saw, so the start's own turn makes one seal at the most, and the other was made in the backoff. A shell
+/// above the report that stood at the first child's end. Both are read on the shell's thread: the one at
+/// the end in the exit table, behind the turn that reaped the child and ahead of the backoff, and the one
+/// at the start behind the start's own turn. So no turn of the running child adds a sequence between the
+/// two, the start's own turn makes one seal at the most, and the other was made in the backoff. A shell
 /// that gave its agent no turn in its rest would seal nothing for a backoff's length, and the report at the
-/// start would stand one sequence above that seal.
+/// start would stand one sequence above the one at the end.
 #[test]
 fn the_agent_seals_through_a_backoff_with_no_child() {
     exact_child::run(
@@ -3351,7 +3353,13 @@ fn the_agent_seals_through_a_backoff_with_no_child() {
         CHILD_DEADLINE,
         || {
             let stage = Stage::keyed("supervise-sealed-backoff");
-            let at_start = Cell::new(None);
+            let (at_end, at_start) = (Cell::new(None), Cell::new(None));
+            let table = |code: i32, carried: Option<Ended>| {
+                if code == 6 {
+                    at_end.set(sealed(&stage));
+                }
+                exited(code, carried)
+            };
             let ahead = |starts: usize| {
                 if starts == 1 {
                     at_start.set(sealed(&stage));
@@ -3360,29 +3368,23 @@ fn the_agent_seals_through_a_backoff_with_no_child() {
             let staging = Staging {
                 ahead: &ahead,
                 cell: &StatusCell::default(),
-                exited: &exited,
+                exited: &table,
                 laid: &|_, _| Vec::new(),
                 policy: slow_policy(),
                 said: &|_| (),
             };
-            let last = OnceLock::new();
-            let (ended, said) = ran(&stage, &["b,w=go,x=6", "serve"], &staging, |stage| {
-                until("the first start", || stage.starts().first().cloned());
-                let seen = until("a seal", || sealed(stage)).sequence;
-                let next = |report: &HostReport| report.sequence > seen;
-                let seen = until("the next seal", || sealed(stage).filter(next)).sequence;
-                last.set(seen).unwrap();
-                stage.make("go");
+            let (ended, said) = ran(&stage, &["b,x=6", "serve"], &staging, |stage| {
                 until("the second start", || stage.starts().get(1).cloned());
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
-            let seen = last.into_inner().expect("the seal the script saw");
+            let at_end = at_end.take().expect("a report at the first child's end");
             let at_start = at_start.take().expect("a report at the successor's start");
             assert!(
-                at_start.sequence >= seen + 2,
-                "sequence {} at the start behind sequence {seen}",
-                at_start.sequence
+                at_start.sequence >= at_end.sequence + 2,
+                "sequence {} at the start behind sequence {} at the end",
+                at_start.sequence,
+                at_end.sequence
             );
             let told = [
                 "start 1",
