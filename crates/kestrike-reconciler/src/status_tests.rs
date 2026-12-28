@@ -1425,8 +1425,12 @@ fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
             }
             let text = fs::read_to_string(&path).unwrap();
             for call in ["actuate", "open_deploy", "rebuild_deploy", "command"] {
-                for form in [format!(".{call}("), format!("::{call}(")] {
-                    if text.contains(&form) {
+                for form in [format!(".{call}"), format!("::{call}")] {
+                    let names = text.match_indices(&form).any(|(at, found)| {
+                        let rest = &text[at + found.len()..];
+                        !rest.starts_with(|next: char| next.is_alphanumeric() || next == '_')
+                    });
+                    if names {
                         calls.push((path.clone(), form));
                     }
                 }
