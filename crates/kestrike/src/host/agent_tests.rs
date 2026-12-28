@@ -8,7 +8,9 @@ use super::{
 use crate::failover::arbiter::{Clock, Partition};
 use crate::failover::attachments::InstanceId;
 use crate::failover::detect::beat::{self, BeatError, Header};
-use crate::failover::detect::host::{ProbeRequest, Reading, WatchBounds, WatchRefusal};
+use crate::failover::detect::host::{
+    MAX_PROBERS, ProbeRequest, Reading, WatchBounds, WatchRefusal,
+};
 use crate::failover::detect::probe::{self, Message, ProbeError, ProbeKey};
 use crate::failover::detect::tests::{DECLARED, SILENT, bounds, clock, header, key, sealed};
 use crate::failover::detect::{Failure, Liveness};
@@ -4190,6 +4192,65 @@ fn requests_beside_two_kept_probers_still_ask_every_other_host() {
 }
 
 #[test]
+fn requests_at_a_quorum_of_max_probers_keep_seven_places_and_rotate_the_eighth() {
+    let mut placement = vec![(host(OWN), Partition(9)), (host(11), Partition(1))];
+    placement.extend((20..36).map(|h| (host(h), Partition(h as u32))));
+    let records = [record(1, 11, Some(OWN))];
+    let mut watch = bounds();
+    watch.detect.hosts = 64;
+    watch.arbiter.k = MAX_PROBERS;
+    let mut agent = probing_agent_bounded(OWN, &placement, &records, &[], watch);
+    let mut eighth = std::collections::BTreeSet::new();
+    let mut replies = Vec::new();
+    for now in (10..=180).step_by(10) {
+        let out = at(&mut agent, now, &replies);
+        let asked = asked_by(&out);
+        let answering = asked.iter().filter(|prober| (20..28).contains(*prober));
+        replies = answering
+            .map(|&prober| answer(sent_request(&out, prober), prober, host(OWN), SILENT))
+            .collect();
+        if now > 30 && !asked.is_empty() {
+            assert_eq!(
+                asked[..7],
+                [20, 21, 22, 23, 24, 25, 26],
+                "the kept places at {now}"
+            );
+            eighth.extend(asked[7..].iter().copied());
+        }
+    }
+    assert_eq!(
+        eighth.into_iter().collect::<Vec<u64>>(),
+        (27..36).collect::<Vec<_>>(),
+        "sixteen partitions of one host under a quorum of MAX_PROBERS, hosts 20 to 27 answering each request \
+         they receive DEAD, so a request leaves every window from 30 on: hosts 20 to 26 keep a place and the \
+         eighth place's window moves by one group a request, so the request with count n asks the first host \
+         from group n % 16 on that keeps no place, host 27 for the counts 1 to 7 and hosts 28 to 35 for the \
+         counts 8 to 15, which are the requests of 110 to 180"
+    );
+}
+
+#[test]
+fn a_quorum_of_max_probers_is_gathered_behind_eight_declared_answers_to_a_silent_suspicion() {
+    let mut placement = vec![(host(OWN), Partition(9)), (host(11), Partition(1))];
+    placement.extend((20..36).map(|h| (host(h), Partition(h as u32))));
+    let records = [record(1, 11, Some(OWN))];
+    let mut watch = bounds();
+    watch.detect.hosts = 64;
+    watch.arbiter.k = MAX_PROBERS;
+    let standby = [status(1, Phase::Standby)];
+    let mut agent = probing_agent_bounded(OWN, &placement, &records, &standby, watch);
+    let reading = |prober| Some(if prober < 28 { DECLARED } else { SILENT });
+    assert_eq!(
+        nominated_by(&mut agent, reading, 90),
+        Some(50),
+        "sixteen partitions of one host under a quorum of MAX_PROBERS, hosts 20 to 27 answering declared and \
+         hosts 28 to 35 silent: the request of 30 asks hosts 20 to 27, whose eight declared votes fill the \
+         suspect's vote places and keep no place; the request of 40 asks hosts 28 to 35, whose eight silent \
+         answers take those places one for one, and the tick of 50 counts them"
+    );
+}
+
+#[test]
 fn two_suspects_probed_in_the_same_windows_each_ask_every_partition() {
     // A request covers at most eight partitions, so each silent suspect needs at least two requests to reach all
     // nine.
@@ -4269,13 +4330,17 @@ fn asked_by(out: &Outputs) -> Vec<u64> {
     to
 }
 
-fn nominated_by(agent: &mut Agent, answering: [u64; 2], until: u64) -> Option<u64> {
-    nominated_beside(agent, &answering.map(|prober| (prober, SILENT)), &[], until)
+fn nominated_by(
+    agent: &mut Agent,
+    reading: impl Fn(u64) -> Option<Reading>,
+    until: u64,
+) -> Option<u64> {
+    nominated_beside(agent, reading, &[], until)
 }
 
 fn nominated_beside(
     agent: &mut Agent,
-    answering: &[(u64, Reading)],
+    reading: impl Fn(u64) -> Option<Reading>,
     beating: &[u64],
     until: u64,
 ) -> Option<u64> {
@@ -4296,12 +4361,9 @@ fn nominated_beside(
         if !nominations(&out).is_empty() {
             return Some(now);
         }
-        let asked = asked_by(&out);
-        let answering = answering.iter();
-        replies = (answering.filter(|(prober, _)| asked.contains(prober)))
-            .map(|&(prober, reading)| {
-                answer(sent_request(&out, prober), prober, host(OWN), reading)
-            })
+        let read = |prober: u64| Some((prober, reading(prober)?));
+        replies = (asked_by(&out).into_iter().filter_map(read))
+            .map(|(prober, reading)| answer(sent_request(&out, prober), prober, host(OWN), reading))
             .collect();
     }
     None
@@ -4318,21 +4380,23 @@ fn a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_
     // places among the 30 silent hosts.
     let nominated_at = |a: u64, b: u64| {
         let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
-        nominated_by(&mut agent, [40 + a, 60 + b], 290)
+        let silent = |prober| [40 + a, 60 + b].contains(&prober).then_some(SILENT);
+        nominated_by(&mut agent, silent, 290)
     };
     for (a, b) in (0..16).flat_map(|a| (0..16).map(move |b| (a, b))) {
         assert!(nominated_at(a, b).is_some(), "places {a} and {b}");
         let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
         let probers = [40 + a, 60 + b];
+        let silent = |prober| probers.contains(&prober).then_some(SILENT);
         assert_eq!(
-            nominated_beside(&mut agent, &probers.map(|p| (p, SILENT)), &probers, 40),
+            nominated_beside(&mut agent, silent, &probers, 40),
             Some(40),
             "places {a} and {b}: the two probers' heartbeats of each window rank them ahead of the 30 silent \
              hosts, so the request of 30 asks both"
         );
     }
     let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
-    assert_eq!(nominated_beside(&mut agent, &[], &[50, 70], 20), None);
+    assert_eq!(nominated_beside(&mut agent, |_| None, &[50, 70], 20), None);
     let beats = [50, 70].map(|sender| sealed(&header(sender, 7, 30), &[], OWN));
     let first = agent.turn(
         30,
@@ -4361,8 +4425,9 @@ fn a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_
     let apart: Vec<(Host, Partition)> = (1..=11).map(|h| (host(h), Partition(h as u32))).collect();
     for (a, b) in (3..=11).flat_map(|a| (a + 1..=11).map(move |b| (a, b))) {
         let mut agent = standby_over(&apart, &[], (2, wide(1)));
+        let silent = |prober| [a, b].contains(&prober).then_some(SILENT);
         assert!(
-            nominated_by(&mut agent, [a, b], 70).is_some(),
+            nominated_by(&mut agent, silent, 70).is_some(),
             "hosts {a} and {b}: nine prober partitions of one host and eight places, so the request of 30 asks \
              hosts 3 to 10 and the next, of 60 under one round, asks host 11 beside a prober kept from the first"
         );
@@ -4371,17 +4436,25 @@ fn a_lost_owner_is_nominated_once_the_rotation_has_asked_an_answering_prober_in_
 
 #[test]
 fn an_owner_that_one_prober_hears_is_nominated_by_no_cycle_that_passes_that_prober() {
-    let answers = [(42, SILENT), (62, SILENT), (41, Reading::Alive)];
+    let answers = |prober| match prober {
+        41 => Some(Reading::Alive),
+        42 | 62 => Some(SILENT),
+        _ => None,
+    };
     let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
     assert_eq!(
-        nominated_beside(&mut agent, &answers, &[], 400),
+        nominated_by(&mut agent, answers, 400),
         None,
         "host 41 answers ALIVE to the request of 30 and leads each later request, so each cycle is vetoed, \
          though hosts 42 and 62 answer DEAD and the rotation's own places pass host 41 from the second request on"
     );
     let mut agent = standby_over(&sparse_placement(2), &[], (11, wide(3)));
     assert_eq!(
-        nominated_beside(&mut agent, &answers[..2], &[], 400),
+        nominated_by(
+            &mut agent,
+            |prober| answers(prober).filter(|_| prober != 41),
+            400
+        ),
         Some(40),
         "the control: with host 41 silent the two DEAD votes nominate"
     );
@@ -4403,16 +4476,14 @@ fn a_silent_vote_takes_the_place_of_a_declared_vote_under_a_silent_suspicion() {
         ),
     ];
     for (name, declared, beating, at) in rows {
-        let answers: Vec<(u64, Reading)> = (20..36)
-            .map(|prober| match declared.contains(&prober) {
-                true => (prober, DECLARED),
-                false => (prober, SILENT),
-            })
-            .collect();
+        let answers = |prober: u64| match declared.contains(&prober) {
+            true => Some(DECLARED),
+            false => Some(SILENT),
+        };
         let beats: Vec<u64> = (20..36).filter(|_| beating).collect();
         let mut agent = standby_over(&apart, &[], (11, wide(3)));
         assert_eq!(
-            nominated_beside(&mut agent, &answers, &beats, 200),
+            nominated_beside(&mut agent, answers, &beats, 200),
             Some(at),
             "{name}: sixteen partitions of one host, eight places a request and eight votes a suspect. A declared \
              vote confirms no silent suspicion, so the silent votes of the second request take the declared \
@@ -4431,7 +4502,7 @@ fn a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_ho
         [u64; 8],
     );
     let rotation = [42, 43, 44, 45, 62, 63, 64, 65];
-    let rows: [Row; 9] = [
+    let rows: [Row; 10] = [
         ("no answer", 2, &[&[]], rotation),
         ("an UNKNOWN answer", 2, &[&[(41, Unknown)]], rotation),
         (
@@ -4445,6 +4516,12 @@ fn a_prober_keeps_a_place_for_its_dead_answer_to_the_last_request_and_retired_ho
             2,
             &[&[(41, Alive)], &[]],
             [43, 44, 45, 46, 63, 64, 65, 66],
+        ),
+        (
+            "a DEAD answer that reads declared beside the silent suspicion",
+            2,
+            &[&[(41, DECLARED)]],
+            rotation,
         ),
         (
             "a DEAD answer",

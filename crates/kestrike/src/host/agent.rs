@@ -720,7 +720,14 @@ impl Agent {
                 let sent =
                     last.and_then(|asked| asked.sent.iter_mut().find(|sent| sent.0 == prober));
                 if let Some(sent) = sent {
-                    sent.1 = reading;
+                    sent.1 = match reading {
+                        Reading::Dead(failure)
+                            if !self.watch.confirms(request.suspect, failure) =>
+                        {
+                            Reading::Unknown
+                        }
+                        reading => reading,
+                    };
                 }
             }
             Err(refusal) => out.refused.push(refusal),
@@ -756,14 +763,15 @@ impl Agent {
     }
 
     /// PROBE-OUTSIDE-PARTITION selects at most [`MAX_PROBERS`] recipients for `request`. `sent` holds the
-    /// recipients of the last request about the suspect, in that request's order, each with whether the detector
-    /// took its DEAD answer. The first such answerers of distinct partitions, at most [`Watch::quorum`], keep a
-    /// place and lead this request's order. The remaining places rotate over groups of the other candidates: one
-    /// group per partition, and a second one for a partition's hosts that the directory lists retired, behind
-    /// every group of other hosts. Each candidate ranks by its place in its group, then by its group's place in
-    /// that order. `count` is the number of requests sent about the suspect so far. The group window starts at
-    /// the first group and moves by the count of remaining places each request. The host place within each group
-    /// starts at this host's number and moves by one once the window has covered every group.
+    /// recipients of the last request about the suspect, in that request's order, each with the reading the
+    /// detector took from it, a DEAD reading only where it confirms the observer's suspicion. The first DEAD
+    /// answerers of distinct partitions, at most [`Watch::quorum`] and at most `MAX_PROBERS - 1`, keep a place
+    /// and lead this request's order. The remaining places, one or more, rotate over groups of the other
+    /// candidates: one group per partition, and a second one for a partition's hosts that the directory lists
+    /// retired, behind every group of other hosts. Each candidate ranks by its place in its group, then by its
+    /// group's place in that order. `count` is the number of requests sent about the suspect so far. The group
+    /// window starts at the first group and moves by the count of remaining places each request. The host place
+    /// within each group starts at this host's number and moves by one once the window has covered every group.
     fn probers(&self, request: &ProbeRequest, count: u64, sent: &[(Host, Reading)]) -> Vec<Host> {
         let candidates: Vec<(Host, Partition)> = (self.watch.placement().iter())
             .filter(|&&(host, partition)| {
