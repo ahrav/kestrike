@@ -33,6 +33,11 @@ const WRITE_FAULT: u16 = (2 << 9) | (0x80 << 1);
 const ABORTED: u16 = 0x07 << 1;
 const SQ_DELETED: u16 = 0x08 << 1;
 
+thread_local! {
+    /// The directory of the device lock that the last [`held`] of this thread took.
+    static LOCKS: std::cell::RefCell<std::path::PathBuf> = std::cell::RefCell::default();
+}
+
 type Lender = Drive<'static, Scripted>;
 type Driver = SpdkDisk<'static, Scripted, Lent>;
 
@@ -62,6 +67,7 @@ fn held(case: &str, pairs: u32) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
     let mut disk = SpdkDisk::<Scripted>::scripted_pairs(&address, limits, pairs).without_pair();
     let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "drive", 0o700);
     disk.hold(DeviceLock::acquire(&dir, BDF).unwrap());
+    LOCKS.set(dir);
     disk.set_facts(crate::storage::volume_fixture::facts_for(
         limits.capacity,
         limits.transfer,
@@ -84,7 +90,7 @@ fn held(case: &str, pairs: u32) -> (SpdkDisk<'static, Scripted>, NvmeBinding) {
 
 fn lender(case: &str) -> Lender {
     let (disk, entry) = held(case, 4);
-    let drive = Drive::over(disk, CONFIG, &entry, &ranges(), Roots::Zeros);
+    let drive = Drive::over(disk, CONFIG, &entry, &ranges(), HeadSlots::Zeros);
     let drive = drive.map_err(|(refusal, _)| refusal).unwrap();
     for range in &drive.ranges {
         let contexts = [0, drive.limits.depth - 1].map(|index| range.slots.context(index).addr());
@@ -196,7 +202,7 @@ fn a_drive_gives_each_range_the_same_count_of_pairs_a_cell_its_slice_and_the_ent
     for (granted, per) in [(4, 2), (3, 1), (2, 1)] {
         let (disk, entry) = held(&format!("start-{granted}"), granted);
         let before = count(Call::RegisterTimeout);
-        let drive = Drive::over(disk, CONFIG, &entry, &ranges(), Roots::of(Some(&[0, 9])));
+        let drive = Drive::over(disk, CONFIG, &entry, &ranges(), HeadSlots::Other);
         let mut drive = drive.map_err(|(refusal, _)| refusal).unwrap();
         assert_eq!(
             count(Call::RegisterTimeout),
@@ -220,7 +226,7 @@ fn a_drive_gives_each_range_the_same_count_of_pairs_a_cell_its_slice_and_the_ent
             );
             let base = range as u64 * SLICE;
             assert_eq!((seat.slice().base, seat.slice().length), (base, SLICE));
-            assert_eq!(seat.roots(), &Roots::Bytes([0, 9].into()));
+            assert_eq!(seat.head(), HeadSlots::Other);
             let grant = seat.facts.identify.queue().unwrap();
             assert_eq!(grant.pairs as usize, per, "granted {granted}");
             assert_eq!(seat.limits.depth, DEPTH.min(grant.commands * grant.pairs));
@@ -242,7 +248,7 @@ fn a_drive_refuses_a_grant_below_one_pair_a_range_a_slice_off_the_namespace_and_
         let (disk, mut entry) = held(case, granted);
         edit(&mut entry);
         let before = calls().len();
-        let refusal = Drive::over(disk, CONFIG, &entry, ranges, Roots::Unread).err();
+        let refusal = Drive::over(disk, CONFIG, &entry, ranges, HeadSlots::Other).err();
         assert_eq!(
             calls().len(),
             before,
@@ -273,7 +279,18 @@ fn a_drive_refuses_a_grant_below_one_pair_a_range_a_slice_off_the_namespace_and_
 
 #[test]
 fn a_planned_stop_drains_its_own_pairs_beside_a_serving_sibling_and_the_next_tenure_gets_them() {
-    let mut drive = lender("planned");
+    planned_stop(false);
+}
+
+#[test]
+#[should_panic(expected = "a range's stop sends no reset and no admin command")]
+fn negative_control_a_range_stopped_by_the_controller_s_disable_is_read() {
+    planned_stop(true);
+}
+
+/// `disable` stops the range as an owner of a whole drive stops: by the controller's disable.
+fn planned_stop(disable: bool) {
+    let mut drive = lender(&format!("planned-{disable}"));
     let (mut stopping, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
     stall();
     for token in 0..3 {
@@ -309,6 +326,9 @@ fn a_planned_stop_drains_its_own_pairs_beside_a_serving_sibling_and_the_next_ten
         polled.contains(&0),
         "the stop polled its own pair: {polled:?}"
     );
+    if disable {
+        let _ = drive.disk.quiesce();
+    }
     assert_eq!(
         controller_calls(),
         0,
@@ -339,9 +359,20 @@ enum Cut {
 
 #[test]
 fn a_thread_that_ends_at_each_cut_is_drained_by_the_holder_ahead_of_its_range_s_next_lend() {
+    cut_sweep(false);
+}
+
+#[test]
+#[should_panic(expected = "no pair is lent with a command open")]
+fn negative_control_a_range_freed_with_no_drain_lends_a_pair_with_a_command_open() {
+    cut_sweep(true);
+}
+
+/// `undrained` frees an ended range with no poll of its pairs.
+fn cut_sweep(undrained: bool) {
     use Cut::{HeldAndOut, HeldRead, Idle, Posted, ReadOut, WriteOut};
     for cut in [Idle, HeldRead, ReadOut, WriteOut, Posted, HeldAndOut] {
-        let mut drive = lender(&format!("cut-{cut:?}"));
+        let mut drive = lender(&format!("cut-{cut:?}-{undrained}"));
         let (mut ending, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
         stall();
         let out = match cut {
@@ -393,6 +424,9 @@ fn a_thread_that_ends_at_each_cut_is_drained_by_the_holder_ahead_of_its_range_s_
                 SeatPhase::Ended,
                 "{cut:?}: a command is open"
             );
+            if undrained {
+                drive.shared.turn(0, &[SeatPhase::Ended], SeatPhase::Free);
+            }
             assert_eq!(
                 drive.lend(0).err(),
                 Some(LendRefusal::Taken),
@@ -547,7 +581,18 @@ fn a_range_open_at_its_bound_is_closed_and_the_disable_follows_each_seat_s_last_
 #[test]
 fn a_range_with_a_failed_write_serves_on_and_its_stop_ends_every_range_behind_the_sibling_s_drain()
 {
-    let mut drive = lender("failed-write");
+    failed_write(false);
+}
+
+#[test]
+#[should_panic(expected = "no disable ahead of the last seat")]
+fn negative_control_a_holder_that_disables_beside_a_serving_seat_is_read() {
+    failed_write(true);
+}
+
+/// `early` starts the controller's disable while the sibling still serves.
+fn failed_write(early: bool) {
+    let mut drive = lender(&format!("failed-write-{early}"));
     let (mut failing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
     SCRIPT.with_borrow_mut(|script| script.status.push_back(WRITE_FAULT));
     assert_eq!(failing.submit(true, 0, 0), Ok(()));
@@ -573,7 +618,15 @@ fn a_range_with_a_failed_write_serves_on_and_its_stop_ends_every_range_behind_th
         Ok(()),
         "the sibling serves until it is asked to stop"
     );
-    assert_eq!(controller_calls(), 0, "{:?}", calls());
+    if early {
+        let _ = drive.disk.quiesce();
+    }
+    assert_eq!(
+        controller_calls(),
+        0,
+        "no disable ahead of the last seat: {:?}",
+        calls()
+    );
     assert_eq!(sibling.disk.quiesce(), QuiesceStatus::Stopped);
     stopped_within(&mut drive, 1);
     assert_eq!(failing.disk.quiesce(), QuiesceStatus::Stopped);
@@ -662,9 +715,20 @@ enum Cause {
 
 #[test]
 fn each_cause_of_a_controller_s_loss_reaches_a_sibling_with_no_command_open_and_no_room() {
+    loss_reaches(false);
+}
+
+#[test]
+#[should_panic(expected = "the sibling reads the flag with no pick")]
+fn negative_control_a_loss_that_one_range_keeps_to_itself_is_read() {
+    loss_reaches(true);
+}
+
+/// `private` withdraws the controller's flag behind the cause, as a loss latched by one range alone.
+fn loss_reaches(private: bool) {
     use Cause::{Abort, FailureFlag, QueueDeleted, Removal, SubmitGone};
     for cause in [FailureFlag, Removal, SubmitGone, Abort, QueueDeleted] {
-        let mut drive = lender(&format!("loss-{cause:?}"));
+        let mut drive = lender(&format!("loss-{cause:?}-{private}"));
         let (mut seeing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
         let word = sibling.disk.loss_word().unwrap();
         assert!(
@@ -698,6 +762,9 @@ fn each_cause_of_a_controller_s_loss_reaches_a_sibling_with_no_command_open_and_
             }
         }
         assert!(seeing.disk.lost(), "{cause:?}");
+        if private {
+            drive.shared.lost.store(false, Ordering::Release);
+        }
         assert!(
             sibling.disk.lost(),
             "{cause:?}: the sibling reads the flag with no pick"
@@ -875,7 +942,7 @@ fn a_lent_driver_takes_a_record_of_its_range_s_name_on_this_instance_alone() {
     let (disk, entry) = held("lent", 4);
     let slices = ranges().map(|(_, slice)| slice);
     let over = [(named.as_str(), slices[0]), (NAMES[1], slices[1])];
-    let drive = Drive::over(disk, CONFIG, &entry, &over, Roots::Zeros);
+    let drive = Drive::over(disk, CONFIG, &entry, &over, HeadSlots::Zeros);
     let mut drive = drive.map_err(|(refusal, _)| refusal).unwrap();
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
@@ -912,4 +979,32 @@ fn a_lent_driver_takes_a_record_of_its_range_s_name_on_this_instance_alone() {
     registration
         .device_stopped(disk.stop_proof().unwrap())
         .unwrap();
+}
+
+#[test]
+fn the_device_lock_stays_with_the_holder_past_a_lent_driver_s_drop_and_goes_back_at_the_detach() {
+    let mut drive = lender("lock");
+    let dir = LOCKS.take();
+    let again = || {
+        let taken = DeviceLock::acquire(&dir, BDF);
+        taken.map(drop).map_err(|error| error.kind())
+    };
+    let held = Err(std::io::ErrorKind::WouldBlock);
+    assert_eq!(again(), held, "premise: the holder's driver holds the lock");
+    for tenure in 0..2 {
+        let lent = owner(&mut drive, 0);
+        assert_eq!(again(), held, "tenure {tenure}: lent");
+        drop(lent);
+        assert_eq!(again(), held, "tenure {tenure}: the holder keeps the lock");
+        assert_eq!(drive.turn(tenure), Turn::Lending);
+    }
+    drive.shared.lost.store(true, Ordering::Release);
+    stopped_within(&mut drive, 2);
+    assert_eq!(again(), held, "a stopped drive is still attached");
+    assert!(drive.detach(&Unregistered::scripted()).is_ok());
+    assert_eq!(
+        again(),
+        Ok(()),
+        "no lent share outlives the holder's detach"
+    );
 }

@@ -245,7 +245,7 @@ pub(crate) use spdk::{
 };
 pub use spdk::{
     DRAIN_BOUND_US, DeviceClaim, Drive, EbsStatistics, HostIdFailure, IdentityPart, LatencyBin,
-    LatencyHistogram, LendRefusal, Lent, LimitsError, Reading, Roots, Seat, SeatPhase, Slice,
+    LatencyHistogram, LendRefusal, Lent, LimitsError, Reading, Seat, SeatPhase, Slice,
     SpdkAttachError, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle,
     StatisticsReceipt, Turn,
 };

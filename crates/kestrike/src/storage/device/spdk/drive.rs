@@ -30,6 +30,7 @@ use crate::bind::{BootMark, DeviceLock, Host, NvmeBinding, OwnerLock};
 use crate::failover::admission::AdmissionError;
 use crate::failover::record::LocalRecord;
 use crate::native::ArenaRegistration;
+use crate::storage::HeadSlots;
 use crate::storage::device::DeviceAcceptance;
 
 /// The bound of a range's stop, in microseconds of the clock that [`Drive::turn`] receives.
@@ -191,25 +192,6 @@ unsafe extern "C" fn timed_out(
     }
 }
 
-/// The bytes of the drive's first two root slots as the holder read them once, ahead of its first lend.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Roots {
-    Zeros,
-    Bytes(Box<[u8]>),
-    /// The read failed.
-    Unread,
-}
-
-impl Roots {
-    pub fn of(read: Option<&[u8]>) -> Self {
-        match read {
-            None => Self::Unread,
-            Some(bytes) if bytes.iter().all(|byte| *byte == 0) => Self::Zeros,
-            Some(bytes) => Self::Bytes(bytes.into()),
-        }
-    }
-}
-
 /// Why a [`Drive`] lends nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LendRefusal {
@@ -271,7 +253,8 @@ pub struct Seat<N: Native = Spdk> {
     acceptance: DeviceAcceptance,
     device: DeviceLock,
     entry: NvmeBinding,
-    roots: Roots,
+    /// The holder's one reading of the drive's first two root slots, made ahead of its first lend.
+    head: HeadSlots,
     _native: std::marker::PhantomData<N>,
 }
 
@@ -290,8 +273,8 @@ impl<N: Native> Seat<N> {
         self.slice
     }
 
-    pub fn roots(&self) -> &Roots {
-        &self.roots
+    pub fn head(&self) -> HeadSlots {
+        self.head
     }
 }
 
@@ -304,7 +287,8 @@ pub struct Drive<'l, N: Native = Spdk> {
     per: usize,
     limits: Limits,
     entry: NvmeBinding,
-    roots: Roots,
+    /// The holder's one reading of the drive's first two root slots, made ahead of its first lend.
+    head: HeadSlots,
     closing: Option<u64>,
     disabling: Option<u64>,
     mark: Option<BootMark>,
@@ -324,7 +308,7 @@ impl<'l, N: Native> Drive<'l, N> {
         config: SpdkConfig,
         entry: &NvmeBinding,
         ranges: &[(&str, Slice)],
-        roots: Roots,
+        head: HeadSlots,
     ) -> Result<Self, (LendRefusal, Box<SpdkDisk<'l, N>>)> {
         let split = |disk: &mut SpdkDisk<'l, N>| {
             let idle = disk.state == State::Running && disk.staging().accepted() == 0;
@@ -405,7 +389,7 @@ impl<'l, N: Native> Drive<'l, N> {
             per,
             limits,
             entry: entry.clone(),
-            roots,
+            head,
             closing: None,
             disabling: None,
             mark: None,
@@ -462,7 +446,7 @@ impl<'l, N: Native> Drive<'l, N> {
                 volume: held.name.clone(),
                 ..self.entry.clone()
             },
-            roots: self.roots.clone(),
+            head: self.head,
             _native: std::marker::PhantomData,
         })
     }
@@ -580,10 +564,13 @@ impl<'l, N: Native> Drive<'l, N> {
     /// # Errors
     ///
     /// The drive, as [`SpdkDisk::detach`] refuses its driver.
-    pub fn detach(self, undone: &crate::native::Unregistered) -> Result<Option<BootMark>, Self> {
+    pub fn detach(
+        self,
+        undone: &crate::native::Unregistered,
+    ) -> Result<Option<BootMark>, Box<Self>> {
         match self.disk.detach(undone) {
             Ok(()) => Ok(self.mark),
-            Err(disk) => Err(Self { disk, ..self }),
+            Err(disk) => Err(Box::new(Self { disk, ..self })),
         }
     }
 }
