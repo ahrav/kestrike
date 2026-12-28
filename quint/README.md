@@ -11899,6 +11899,15 @@ states) and `U` (175,153), and those two cases also fail an oracle that reads
 F's remaining reads in place of its window, which the `lapsed` cases pass. A
 reach that a reach case or a mutant case expects is no defect.
 
+The `anyRecord` cases on H2 and H3 are analogues that show how F takes a read's
+answer. The order of an outside write ahead of the store's decision on N's bump
+is not modeled: `nConnect` folds the bump into one step, in `W` with the
+successor write ahead of it, and the model's record holds no version by which
+the store could refuse the bump. The controls of that order are
+`mint-mutant-fresh-bumps-commit-behind-the-write` and
+`mint-mutant-restart-bumps-commit-behind-the-write` of
+[the tenure model](#single-reach-tenure-model).
+
 Three mutants weaken the hold of `W`, and each reaches H3 there. `noHold`
 crosses with no close, and it reaches H4 as well. `shortHold` holds for
 `DELTA - 2` ticks, the longest hold that is too short: N's read then opens its
@@ -12188,7 +12197,7 @@ states nothing for 28.
 | `mint-mutant-crossing-ahead-of-the-mint` | the crossing from the acknowledged phase | `CrossBehindMint` | none |
 | `mint-mutant-crossing-under-the-record` | a minted slot crosses under the session of the record's last commit | `CrossBehindMint`: the slot minted another session | `NoEpochReuse` |
 | `mint-mutant-sender-adopts-the-committed-value` | a commit raises its sender's pre-bump value to the committed one, so the acknowledgment and the mint name `n + 1` | `MintAfterBump`: the slot's commit is of another value than its mint, and its acknowledgment is of the mint's | `InDomain` |
-| `mint-mutant-acknowledgment-names-the-next-value` | the acknowledgment a slot accepts names `n + 1` | `MintAfterBump`: the slot's acknowledgment is of another value than its mint, and its commit is of the mint's | none |
+| `mint-mutant-acknowledgment-names-the-next-value` | `acks` records the acknowledgment a slot accepts under `n + 1` | `MintAfterBump`: the slot's acknowledgment is of another value than its mint, and its commit is of the mint's | none |
 | `mint-mutant-write-replaces-the-initial-value` | the outside write sets the record's `E` and the run's initial `E` to 2, in a directed run of that one action from `E = 1` | `InDomain`: the initial `E` is 0 or 1 | none |
 | `mint-mutant-issue-skips-a-value` | a bump leaves its sender with the pre-bump value raised by one, in a directed run of 3 actions from `E = 0` that ends at its commit | `InDomain`: `E` above the initial value plus the commits | none |
 | `mint-mutant-write-keeps-the-version` | the outside write keeps the version | `InDomain`: the version below the number of commits and outside writes | none |
@@ -12202,11 +12211,16 @@ states nothing for 28.
 
 In the last two rows the outside write lands ahead of the store's
 decisions, and the exact-version comparison alone refuses the bumps read
-ahead of it. With the write moved behind both decisions, the changed store
-refuses the second bump as the model does and the run breaks no invariant.
-One bump that the changed store commits behind the write breaks none of the
-five either, since the write keeps `E`: a directed run of 8 actions from
-each record, whose one slot crosses, holds `safety`.
+ahead of it. Of the five invariants `InDomain` fails first in each run, at the
+second decision; `NoEpochReuse`, which each case checks alone, fails at the
+second crossing. With the write moved behind both decisions, the changed store
+refuses the second bump as the model does, and the recipe stops ahead of
+`ready(2)` from `E = 0` and ahead of `mint(2)` from `E = 1`. The prefix it
+reaches, of 10 and of 12 actions, holds `safety`. A run with one commit in
+total, behind the write, breaks none of the five either, since the write keeps
+`E`: a directed run of 8 actions from each record, whose one slot crosses,
+holds `safety`. One commit ahead of the write and one stale commit behind it
+reuse the epoch, and `NoEpochReuse` fails from each record.
 
 ### Trusted base
 
