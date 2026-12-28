@@ -4254,7 +4254,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         .pool(PoolKind::Maintenance);
     assert_eq!((window.count, window.buffer_len), (2, 262_144));
     // The plan budgets two 256 KiB input windows at 24 output bytes per input byte.
-    let funds = super::recovery(cpus(), 12, 0, 262_144).expect("the smallest guard");
+    let funds = super::recovery(cpus(), 12, (0, 0), 262_144).expect("the smallest guard");
     assert_eq!(
         (funds.input_bytes, funds.output_bytes),
         (524_296, 12_582_912)
@@ -5194,10 +5194,16 @@ fn two_clients_puts_of_each_cap_s_size_through_a_warm_tenure_s_journal_are_refus
 fn the_recovery_s_input_holds_the_guard_beside_two_read_windows_of_the_attach_shape_s_length() {
     let plan = planned(&configured()).expect("the lab configuration plans");
     let limits = plan.storage.volume().recovery;
-    assert_eq!(limits.input_bytes, 32_384 + 2 * 262_144);
+    // The lab volume's 1,088 entries take 17 words of slot bits, and its checkpoint slot of 28 units holds 27 units
+    // of 41 rows, which are fewer than the 4,031 words of its payload's bits: the guard holds a word for each row.
+    assert_eq!((17 + 27 * 41) * 8, 8_992);
+    assert_eq!(limits.input_bytes, 8_992 + 2 * 262_144);
     assert_eq!(limits.output_bytes, 2 * 262_144 * 24);
-    let small = super::recovery(cpus(), 12, 640, 262_144).expect("a small guard");
+    let small = super::recovery(cpus(), 12, (640, 10), 262_144).expect("a small guard");
     assert_eq!(small.input_bytes, 88 + 2 * 262_144);
+    // Nine rows are fewer than the ten words of 640 bits, so the guard holds a word for each row's span.
+    let sparse = super::recovery(cpus(), 12, (640, 9), 262_144).expect("a guard of spans");
+    assert_eq!(sparse.input_bytes, 80 + 2 * 262_144);
     let pools = plan
         .dataplane()
         .arena
@@ -5860,8 +5866,9 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_a_payload_past_two_ti
             assert!(!plans, "{object}: {keys} keys and {more} more plan");
         }
     }
-    let guard =
-        |payload| super::recovery(cpus(), 1, payload, 262_144).map(|limits| limits.input_bytes);
+    let guard = |payload| {
+        super::recovery(cpus(), 1, (payload, u64::MAX), 262_144).map(|limits| limits.input_bytes)
+    };
     assert_eq!(guard(GUARD_PAYLOAD_UNITS), Ok((1 << 26) + 2 * 262_144));
     assert_eq!(
         guard(GUARD_PAYLOAD_UNITS + 1),
@@ -5928,18 +5935,24 @@ fn a_volume_of_a_whole_drive_plans_and_the_start_s_allowance_holds_its_guard_thr
         (125_001, 249_693)
     );
     assert_eq!(1_372_494_119_u64.div_ceil(64), 21_445_221);
-    let bits = [(125_001 + 249_693) * 8, (125_001 + 21_445_221) * 8];
-    assert_eq!(bits, [2_997_552, 172_561_776]);
+    // The checkpoint slot of 8,000,064 entries holds 195,124 units of 41 rows behind its unit 0. Those rows
+    // outnumber the 249,693 words of the narrow volume's bits, which stay, and are fewer than the 21,445,221 words
+    // of the drive's, where the guard holds a word for each row.
+    assert_eq!(layout.slot_units, 195_125);
+    assert_eq!(195_124 * 41, 8_000_084);
+    let bits = [(125_001 + 249_693) * 8, (125_001 + 8_000_084) * 8];
+    assert_eq!(bits, [2_997_552, 65_000_680]);
     let input = |plan: &Plan| plan.storage.volume().recovery.input_bytes;
     assert_eq!(
         [input(&narrow), input(&wide)],
         bits.map(|bits| bits + 2 * 262_144)
     );
     let grown = bits[1] - bits[0];
-    assert_eq!(
-        wide.allowance() - narrow.allowance(),
-        3 * grown + 3 * grown / 32
-    );
+    // The allowance adds a thirty-second of each plan's own sum, whose two floors can stand one byte further apart
+    // than the floor of the difference's thirty-second.
+    let lifted = wide.allowance() - narrow.allowance();
+    let thrice = 3 * grown + 3 * grown / 32;
+    assert!((thrice..=thrice + 1).contains(&lifted), "{lifted}");
     assert_eq!(wide.headroom(), narrow.headroom());
 
     let short = keyed(DRIVE, 82_000_000, 8 << 30).expect_err("an engine budget of 8 GiB");
@@ -6271,7 +6284,13 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
         let chained =
             SlotReader::estimate(&layout, (named, 0, &chain[..]), (&limits, 1), (262_144, 2));
         let chained = chained.expect("an estimate inside its type");
-        let guard = super::recovery(cpus(), entries, limits.payload_end as usize, 262_144);
+        let rows = (u64::from(layout.slot_units) - 1) * 41;
+        let guard = super::recovery(
+            cpus(),
+            entries,
+            (limits.payload_end as usize, rows),
+            262_144,
+        );
         let guard = guard.expect("the plan's own guard").input_bytes;
         let mut side = EngineBudget::new(BUDGET);
         CapturePolicy::new(plan.capture, 0, &mut side).expect("the plan's side list alone");

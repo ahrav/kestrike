@@ -175,7 +175,7 @@ use crate::net::{
 };
 
 use crate::storage::checkpoint::{
-    PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS,
+    PER_UNIT, READ_LEN, SlotReader, SuffixBounds, SuffixLimits, WINDOWS, slot_rows, unit_words,
 };
 use crate::storage::device::MAX_COMMAND;
 use crate::storage::page_coverage::loaded_within;
@@ -422,16 +422,19 @@ fn warm_windows(buffer_bytes: u32) -> usize {
     (READ_LEN / u64::from(buffer_bytes)).max(WARM_READS) as usize
 }
 
-/// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
-/// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
-/// each payload unit in words of 64.
+/// The recovery limits of a volume of `slots` slots and `payload` payload units whose checkpoint slot holds `rows`
+/// rows, on `cpus`: room for the charges of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its
+/// guard, which holds a bit for each slot in words of 64 and the words the storage's [`unit_words`] gives the
+/// payload units: a bit for each unit, or a word for each row where the rows are fewer than those words.
 fn recovery(
     cpus: CpuSet,
     slots: usize,
-    payload: usize,
+    (payload, rows): (usize, u64),
     buffer_bytes: u32,
 ) -> Result<RecoveryLimits, String> {
-    let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
+    let units = usize::try_from(unit_words(payload as u64, rows).0).ok();
+    let guard = units
+        .and_then(|units| slots.div_ceil(64).checked_add(units))
         .and_then(|words| words.checked_mul(8));
     let guard = guard.ok_or_else(|| {
         format!(
@@ -775,6 +778,7 @@ impl Plan {
         created.map_err(|refusal| sizing(format!("layout: {refusal:?}")))?;
         let payload = bytes / IO_UNIT - layout.units as usize;
         let record_units = (largest / IO_UNIT) as u64 + 2;
+        let rows = slot_rows(layout.slot_units);
         let volume = VolumeConfig {
             raw_bytes: bytes,
             metadata_units: layout.units,
@@ -800,7 +804,7 @@ impl Plan {
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,
-            recovery: self::recovery(recovery, slots, payload, shape.buffer_bytes)
+            recovery: self::recovery(recovery, slots, (payload, rows), shape.buffer_bytes)
                 .map_err(&sizing)?,
         };
         let storage = StorageConfig {

@@ -186,7 +186,7 @@ pub fn load_guard(
             let len = end - start;
             units = units.saturating_add(len);
             // The start sits above the length, so numeric order is start order.
-            ranges[count] = start << LEN_BITS | len;
+            ranges[count] = span(start, len);
             count += 1;
         }
         bounds |= !last_fits(&record, entry.extents[entry.extents.len() - 1], entry.tail);
@@ -202,10 +202,7 @@ pub fn load_guard(
         .fold((u64::MAX, 0), |(low, top), &v| (low.min(v), top.max(v)));
     let spread = u64::BITS - top.saturating_sub(low).leading_zeros();
     let sorted = sort_high(ranges, &mut aux[..extent_count], low, spread);
-    if sorted
-        .windows(2)
-        .any(|pair| (pair[0] >> LEN_BITS) + (pair[0] & LEN_MASK) > pair[1] >> LEN_BITS)
-    {
+    if overlapping(sorted) {
         return Err(LoadRefusal::Overlap);
     }
     Ok(())
@@ -306,6 +303,21 @@ pub(super) fn last_fits(record: &RecordPricer, last: u64, tail: u16) -> bool {
 }
 const LEN_BITS: u32 = LOCATOR_LEN_LIMIT.trailing_zeros();
 const LEN_MASK: u64 = (1 << LEN_BITS) - 1;
+
+/// The word of the `len` units from `start`, for a length below `LOCATOR_LEN_LIMIT` and a start that a locator
+/// holds: the start sits above the length, so the words of spans order by their starts.
+pub(super) const fn span(start: u64, len: u64) -> u64 {
+    start << LEN_BITS | len
+}
+
+/// Whether two of the [`span`] words of `sorted`, which ascend, cover a common unit. Two spans that share a unit
+/// leave a neighbour pair that shares one: the word behind the earlier of the two starts no later than the other,
+/// which starts inside the earlier.
+pub(super) fn overlapping(sorted: &[u64]) -> bool {
+    sorted
+        .windows(2)
+        .any(|pair| (pair[0] >> LEN_BITS) + (pair[0] & LEN_MASK) > pair[1] >> LEN_BITS)
+}
 const SORT_BITS: u32 = 24;
 // Equal keys have equal fingerprints; every key byte reaches the result.
 pub(super) fn fingerprint(key: &[u8; 32]) -> u64 {

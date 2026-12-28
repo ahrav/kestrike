@@ -70,6 +70,7 @@ pub use super::recovery::checkpoint::{
     SlotLoad, UNIT_LEN, UnitDamage, Units, Work, encode, key, rows, run, units,
 };
 use super::recovery::checkpoint::{Counted, Members, encode_counted};
+pub(crate) use super::recovery::checkpoint::{slot_rows, unit_words};
 use super::recovery::delta::blocks as delta_blocks;
 use super::recovery::delta_replay::{bytes as replay_bytes, region_end, replayed};
 pub use super::recovery::suffix::SuffixLimits;

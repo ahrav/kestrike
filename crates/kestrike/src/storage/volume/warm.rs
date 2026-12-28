@@ -251,6 +251,8 @@ pub(super) struct Planned {
     read_len: u64,
     windows: usize,
     destinations: usize,
+    /// The rows the decode of the source's slot charges, which size a guard that holds spans.
+    rows: u64,
     pub(super) envelope: usize,
     shared: usize,
 }
@@ -307,6 +309,7 @@ impl Planned {
             read_len,
             windows: held,
             destinations,
+            rows: super::super::recovery::checkpoint::rows_bound(units.0, units.1) as u64,
             envelope: reader.checked_add(warm)?,
             shared: charged.min(counted),
         })
@@ -334,8 +337,11 @@ impl Planned {
 
     /// The read window's helper charge and one destination guard's bytes, which the recovery limits must hold.
     pub(super) fn charges(&self) -> (Charge, usize) {
-        let guard =
-            super::super::recovery::checkpoint::guard_bytes(&self.limits, self.destinations);
+        let guard = super::super::recovery::checkpoint::guard_bytes(
+            &self.limits,
+            self.destinations,
+            self.rows,
+        );
         (Charge::decode(self.read_len as usize), guard)
     }
 

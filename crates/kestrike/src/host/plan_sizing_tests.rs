@@ -374,7 +374,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let drive = 5_625_000_000_000 / unit * unit;
     let whole = sized(drive, 1024, 253_888);
     let payload = drive / unit - whole.layout.units;
-    let bits = (u64::from(whole.layout.entries).div_ceil(64) + payload.div_ceil(64)) * 8;
+    // The rows of the checkpoint slot, 41 in each unit behind unit 0, are fewer than the words of the payload's
+    // bits, so the guard holds a word for each row beside the slots' bits.
+    let rows = (u64::from(whole.layout.slot_units) - 1) * 41;
+    assert!(rows < payload.div_ceil(64), "{rows} rows");
+    let bits = (u64::from(whole.layout.entries).div_ceil(64) + rows) * 8;
     let recovery = planned(&configured(drive, 1024, 253_888, ENGINE_BYTES).unwrap());
     let input = recovery.storage.volume().recovery.input_bytes as u64;
     assert_eq!(input, bits + 2 * 262_144, "the guard and two windows");
@@ -397,9 +401,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let most = most_keys(drive, 1024);
     let crowded = sized(drive, most, 1024);
-    assert!(crowded.allowance > BUDGET, "the guard lifts the allowance");
+    assert_eq!(
+        crowded.allowance, BUDGET,
+        "the guard of spans leaves the allowance"
+    );
     page.states(&format!(
-        "On that drive the absent key admits {} keys of 1,024 bytes, and the start's allowance there passes {} \
+        "On that drive the absent key admits {} keys of 1,024 bytes, and the start's allowance there is {} \
          bytes.",
         grouped(most),
         grouped(BUDGET as u64)

@@ -87,7 +87,7 @@ use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{Checked, Fate, Patch, Seek, SuffixReport, patch, replayed};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, direct, entry_in_bounds, extent_range,
-    fingerprint, key_high, last_fits, shared_key,
+    fingerprint, key_high, last_fits, overlapping, shared_key, span,
 };
 use super::sector::{self, WriteId};
 
@@ -322,7 +322,7 @@ const fn most(write: BlockWrite) -> usize {
 const _: () = assert!(most(BlockWrite::Atomic) <= 2 * ROWS && most(BlockWrite::Sealed) <= 2 * ROWS);
 
 /// Unit 0 stores checkpoint counts; row capacity starts at unit 1.
-const fn slot_rows(slot_units: u32) -> u64 {
+pub(crate) const fn slot_rows(slot_units: u32) -> u64 {
     (slot_units.saturating_sub(1) as u64) * UNIT_ENTRIES
 }
 
@@ -842,6 +842,13 @@ fn zeros<T: Clone + Default>(len: usize) -> Option<Vec<T>> {
     zeros.try_reserve_exact(len).ok()?;
     zeros.resize(len, T::default());
     Some(zeros)
+}
+
+/// An empty vector with room for `len` values, or `None` when the allocator refuses it.
+fn reserved<T>(len: usize) -> Option<Vec<T>> {
+    let mut reserved = Vec::new();
+    reserved.try_reserve_exact(len).ok()?;
+    Some(reserved)
 }
 
 /// Writes the row of extent `extent`, the `index`th of `member`, whose extent count a row's 16 bits hold.
@@ -1387,14 +1394,18 @@ impl SlotLoad {
     }
 }
 
-/// One destination's share of the load guard: its slots and payload units through one bit each, and the whole entries
-/// routed to it, whose keys its seal compares. One job at a time holds it (ONE-OWNER-PER-RANGE), and its flags are
-/// unions over the facts it applied, whatever their order.
+/// One destination's share of the load guard: its slots through one bit each, its payload units through one bit each
+/// or through one word for each span its rows cover ([`unit_words`]), and the whole entries routed to it, whose keys
+/// its seal compares. One job at a time holds it (ONE-OWNER-PER-RANGE), and its flags are unions over the facts it
+/// applied, whatever their order.
 #[derive(Debug, Default)]
 struct DestGuard {
-    /// Set for every slot of the range an entry names, and every unit of the range an in-bounds extent covers.
+    /// Set for every slot of the range an entry names.
     slots: Vec<u64>,
+    /// The range's payload units. Under `spans` it holds the [`span`] word of each in-bounds extent's part of the
+    /// range, which the seal sorts and judges; otherwise a bit, set for every unit an in-bounds extent covers.
     marked: Vec<u64>,
+    spans: bool,
     /// The whole entries routed here, in unit order, and the chunks among them no window job classified under the
     /// patch, by their place.
     chunks: Vec<Chunk>,
@@ -1443,6 +1454,8 @@ thread_local! {
     pub(crate) static SEAL_REFUSED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// Destination jobs on this thread find the room for a window refused.
     pub(crate) static ROOM_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Destination jobs on this thread find their guard's allocation refused.
+    pub(crate) static GUARD_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Window jobs on this thread find their chunk reservations refused.
     pub(crate) static CHUNKS_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// While `HELD` holds a list, it records each window decoded on this thread as
@@ -1475,7 +1488,7 @@ impl DestGuard {
         self.gone.add(facts.gone);
         #[cfg(test)]
         if PER_WINDOW.with(std::cell::Cell::get) {
-            self.marked.fill(0);
+            self.forget();
         }
         let (slots, spans) = facts.marks.of(dest);
         // Each loop gathers its flag in a local and the guard takes it once: a flag updated in the guard for every
@@ -1485,17 +1498,30 @@ impl DestGuard {
             shared |= mark(&mut self.slots, slot, slot + 1);
         }
         self.slot |= shared;
-        // A window's spans land on bitmap words far apart, so the guard requests each span's first word while it
-        // marks the spans before it.
-        let words = self.marked.as_ptr();
-        let mut overlap = false;
-        for (at, &(start, end)) in spans.iter().enumerate() {
-            if let Some(&(ahead, _)) = spans.get(at + AHEAD) {
-                hint(words.wrapping_add((ahead / 64) as usize).cast());
+        if self.spans {
+            // The guard allocated a word for each row its decode charges, and a row leaves it at most one span.
+            // Spans that find no room there are those of a slot whose rows pass that charge, which the decode
+            // loads cold whatever its guards hold: the guard takes them as an overlap, so it passes no set of
+            // spans it did not hold whole.
+            if spans.len() <= self.marked.capacity() - self.marked.len() {
+                let words = spans.iter().map(|&(start, end)| span(start, end - start));
+                self.marked.extend(words);
+            } else {
+                self.overlap = true;
             }
-            overlap |= mark(&mut self.marked, start, end);
+        } else {
+            // A window's spans land on bitmap words far apart, so the guard requests each span's first word while it
+            // marks the spans before it.
+            let words = self.marked.as_ptr();
+            let mut overlap = false;
+            for (at, &(start, end)) in spans.iter().enumerate() {
+                if let Some(&(ahead, _)) = spans.get(at + AHEAD) {
+                    hint(words.wrapping_add((ahead / 64) as usize).cast());
+                }
+                overlap |= mark(&mut self.marked, start, end);
+            }
+            self.overlap |= overlap;
         }
-        self.overlap |= overlap;
         // A chunk the patch classified holds its drops; any other waits for the seal.
         let chunks = [(stitched, false), (Some(facts.entries), facts.classified)];
         for (chunk, classified) in chunks {
@@ -1514,24 +1540,48 @@ impl DestGuard {
         true
     }
 
-    /// Allocates the bits of `context`'s ranges once; false when the allocator refuses either. The key words start
-    /// empty and [`apply`](Self::apply) grows them by doubling, so every guard holds fewer than twice its entries, or
-    /// four words, whatever the routing.
+    /// Allocates the guard of `context`'s ranges once: the slot bits and, as [`unit_words`] chooses for the rows the
+    /// decode charges, the unit bits or the room of a word for each of those rows; false when the allocator refuses
+    /// either. The key words start empty and [`apply`](Self::apply) grows them by doubling, so every guard holds
+    /// fewer than twice its entries, or four words, whatever the routing.
     fn allocate(&mut self, context: &Context) -> bool {
+        #[cfg(test)]
+        if GUARD_REFUSED.with(std::cell::Cell::get) {
+            return false;
+        }
         if self.slots.is_empty() {
-            let (slots, units) = (context.slots.div_ceil(64), context.units.div_ceil(64));
-            match (zeros(slots as usize), zeros(units as usize)) {
-                (Some(slots), Some(marked)) => (self.slots, self.marked) = (slots, marked),
+            let (words, spans) = unit_words(context.units, context.charged_rows);
+            let marked = match spans {
+                true => reserved(words as usize),
+                false => zeros(words as usize),
+            };
+            match (zeros(context.slots.div_ceil(64) as usize), marked) {
+                (Some(slots), Some(marked)) => {
+                    (self.slots, self.marked, self.spans) = (slots, marked, spans);
+                }
                 _ => return false,
             }
         }
         true
     }
 
+    /// The negative control's step: the guard forgets the units of the windows before this one. A guard that holds
+    /// spans judges them first, so its flag covers each window alone, as the bits' does.
+    #[cfg(test)]
+    fn forget(&mut self) {
+        if self.spans {
+            self.marked.sort_unstable();
+            self.overlap |= overlapping(&self.marked);
+            self.marked.clear();
+        } else {
+            self.marked.fill(0);
+        }
+    }
+
     /// Whether two entries here share a key: the batch guard's sort of their fingerprints and comparison of the keys of
     /// every run of equal fingerprint bits. Equal keys route to one destination, so the destinations' checks together
-    /// cover every pair. The unit bitmap, whose flags are final, becomes the sort's scratch as it stands, grown to the
-    /// entries when they outnumber its words. `Memory` when the allocator refuses that growth.
+    /// cover every pair. The unit bitmap or the judged spans, whose flags are final, become the sort's scratch as they
+    /// stand, grown to the entries when they outnumber the words. `Memory` when the allocator refuses that growth.
     fn shared_key(&mut self) -> Option<LoadRefusal> {
         let mut words = std::mem::take(&mut self.words);
         let mut aux = std::mem::take(&mut self.marked);
@@ -1562,12 +1612,17 @@ impl DestGuard {
         shared.then_some(LoadRefusal::Key)
     }
 
-    /// Sets the slot bitmap, whose flags are final, aside as spent, compares the keys of every entry here, which
-    /// spends the unit bitmap and the key words, then classifies each chunk no window job classified under `patch`:
-    /// its drops, like those the window jobs made, leave the kept units. A dropped entry stays in its window's
-    /// storage, and its chunk leaves it out.
+    /// Sets the slot bitmap, whose flags are final, aside as spent, judges the spans of a guard that holds them by
+    /// the batch guard's rule, a sort by start and a look at each neighbour pair, compares the keys of every entry
+    /// here, which spends the unit words and the key words, then classifies each chunk no window job classified
+    /// under `patch`: its drops, like those the window jobs made, leave the kept units. A dropped entry stays in its
+    /// window's storage, and its chunk leaves it out.
     fn seal(&mut self, patch: &Patch, context: &Context) {
         self.spent.push(std::mem::take(&mut self.slots));
+        if self.spans {
+            self.marked.sort_unstable();
+            self.overlap |= overlapping(&self.marked);
+        }
         self.key = self.shared_key();
         self.sealed = true;
         if self.key == Some(LoadRefusal::Memory) {
@@ -1756,9 +1811,9 @@ pub(crate) fn chunk_bytes(
 }
 
 /// The bytes the guards of a decode of `units` units under `limits` over `destinations` destinations hold at most in
-/// their buffers, whatever the routing of the rows: each guard's slot and unit bitmaps and the four key words of a
-/// vector's least capacity, and per row of a full slot its key fingerprint word, which may double while its guard's
-/// words grow, beside the seal's sort scratch.
+/// their buffers, whatever the routing of the rows: each guard's slot bitmap, its unit words ([`unit_words`]) and
+/// the four key words of a vector's least capacity, and per row of a full slot its key fingerprint word, which may
+/// double while its guard's words grow, beside the seal's sort scratch.
 pub(crate) fn guard_buffers(
     (units, slot_units): (u32, u32),
     limits: &LoadLimits,
@@ -1766,18 +1821,35 @@ pub(crate) fn guard_buffers(
 ) -> u128 {
     let count = destinations.max(1);
     let rows = rows_bound(units, slot_units);
-    let guard = guard_len(shares(limits, count)) + 4 * size_of::<u64>() as u128;
+    let guard = guard_len(shares(limits, count), charged_rows(units, slot_units));
+    let guard = guard + 4 * size_of::<u64>() as u128;
     count as u128 * guard + rows * 3 * size_of::<u64>() as u128
 }
 
-fn guard_len((slots, payload): (u64, u64)) -> u128 {
-    u128::from(slots.div_ceil(64) + payload.div_ceil(64)) * 8
+/// The words a destination's guard holds for the `units` payload units of its range under a decode that charges
+/// `rows` rows, and whether they hold spans: a bit for each unit, or, where the rows are fewer than that bitmap's
+/// words, a word for each row. A row names one extent, and a destination's range is one run of units, so a row
+/// leaves a destination at most one span, and the rows' words hold every span the guard is given, whatever the
+/// routing. The choice is that of a compressed bitmap's containers, which hold a sparse set as its sorted members
+/// and a dense one as its bits, whichever is shorter (Chambi, Lemire, Kaser and Godin, *Better bitmap performance
+/// with Roaring bitmaps*, 2016, section 2).
+pub(crate) fn unit_words(units: u64, rows: u64) -> (u64, bool) {
+    let bits = units.div_ceil(64);
+    match rows < bits {
+        true => (rows, true),
+        false => (bits, false),
+    }
 }
 
-/// The bytes of one destination's slot and unit bitmaps under `limits` over `destinations` destinations, which a
-/// destination job holds under its input charge; a pool whose `input_bytes` is below it admits no destination job.
-pub fn guard_bytes(limits: &LoadLimits, destinations: usize) -> usize {
-    guard_len(shares(limits, destinations)) as usize
+fn guard_len((slots, payload): (u64, u64), rows: u64) -> u128 {
+    u128::from(slots.div_ceil(64) + unit_words(payload, rows).0) * 8
+}
+
+/// The bytes of one destination's slot bitmap and unit words under `limits` over `destinations` destinations, for a
+/// decode that charges `rows` rows, which a destination job holds under its input charge; a pool whose `input_bytes`
+/// is below it admits no destination job.
+pub fn guard_bytes(limits: &LoadLimits, destinations: usize, rows: u64) -> usize {
+    guard_len(shares(limits, destinations), rows) as usize
 }
 
 /// The slots a slot bitmap covers: the slot count, at most `2^32`, since a slot index is the high 32 bits of an
@@ -2639,9 +2711,10 @@ impl SlotDecode {
     /// also count [`ROWS`] rows per unit. Per row of [`rows_bound`]: its entry with its routing
     /// fingerprint, its one extent's word in its window's run, its drop bit in a mask of up to two bits a row, and
     /// three words of its guard's buffers, its key fingerprint word, that word's doubling slack and its sort scratch;
-    /// per destination, its guard's slot and unit bitmaps and four key words; and per window of the slot and
+    /// per destination, its guard's slot bitmap, unit words and four key words; and per window of the slot and
     /// destination, four chunk handles, four pending places and two masks of the least capacity, four words.
-    /// `guard_buffers` sums the guards' buffers: the three words a row and each guard's bitmaps and four key words. A
+    /// `guard_buffers` sums the guards' buffers: the three words a row and each guard's slot bitmap, unit words and
+    /// four key words. A
     /// held window also counts each row's slot and span pieces twice, in its destination's list and in the window's
     /// marks, each list holding up to its reservation or twice its length. Each unit of a held window counts the
     /// comparison's state: the first read's `Seen` record, the `opened` pair and the `undecoded` number. Each held
@@ -2744,7 +2817,7 @@ impl SlotDecode {
         self.damage
     }
 
-    /// The bytes of the bitmaps a destination's first job allocates.
+    /// The bytes of the slot bitmap and the unit words a destination's first job allocates.
     #[cfg(test)]
     pub(super) fn guard_capacity(&self) -> usize {
         let mut guard = DestGuard::default();
@@ -3188,10 +3261,12 @@ impl SlotDecode {
         self.rereads.front().copied()
     }
 
-    /// The bytes of one destination's slot and unit bitmaps, which a destination job holds under its input charge.
+    /// The bytes of one destination's slot bitmap and unit words, which a destination job holds under its input
+    /// charge.
     /// [`bytes`](Self::bytes) counts the entries, fingerprints and seal scratch a guard holds beside them.
     pub fn guard_bytes(&self) -> usize {
-        guard_len((self.context.slots, self.context.units)) as usize
+        let ranges = (self.context.slots, self.context.units);
+        guard_len(ranges, self.context.charged_rows) as usize
     }
 
     /// An emptied buffer of a landed window, for the caller's copy of its next read: a fresh one when none is spare.

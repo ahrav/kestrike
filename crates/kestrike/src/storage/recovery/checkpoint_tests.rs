@@ -1154,7 +1154,7 @@ fn a_full_slot_with_an_entry_across_every_read_boundary_peaks_within_its_estimat
 /// charge for the guards' buffers to this bound.
 pub(crate) fn guard_bound(units: usize, limits: &super::LoadLimits, destinations: usize) -> u128 {
     let rows = (units as u128 - 1) * ROWS as u128;
-    let guard = guard_bytes(limits, destinations) as u128 + 4 * 8;
+    let guard = guard_bytes(limits, destinations, rows as u64) as u128 + 4 * 8;
     destinations as u128 * guard + rows * 3 * 8
 }
 
@@ -1233,9 +1233,17 @@ fn a_slot_routed_to_one_destination_holds_its_guard_buffers_within_the_charge() 
 }
 
 /// Extents that cross a 64-unit word of the guard's bitmap overlap exactly when the batch guard finds them
-/// overlapping: a shared unit in either word is refused, and extents that only touch load.
+/// overlapping: a shared unit in either word is refused, and extents that only touch load. The guard holds the
+/// units' bits over a payload of 192 units, whose three words the one data unit's 41 rows outnumber, and the rows'
+/// spans over the tests' payload of 2^20 units, and decides alike in both.
 #[test]
 fn extents_across_a_bitmap_word_overlap_as_the_batch_guard_decides() {
+    assert_eq!(unit_words(192, 41), (3, false));
+    assert_eq!(unit_words(1 << 20, 41), (41, true));
+    let narrow = super::LoadLimits {
+        payload_end: 192,
+        ..limits()
+    };
     for ((first, first_len), (second, second_len), overlaps) in [
         ((60, 10), (69, 2), true),
         ((60, 10), (70, 2), false),
@@ -1247,17 +1255,128 @@ fn extents_across_a_bitmap_word_overlap_as_the_batch_guard_decides() {
         let mut entries = entries(2);
         entries[0].extents = vec![ExtentLocator::new(first, first_len).unwrap().bits()];
         entries[1].extents = vec![ExtentLocator::new(second, second_len).unwrap().bits()];
-        let (streamed, batch) = both(&entries);
-        assert_eq!(
-            streamed, batch,
-            "{first}+{first_len} and {second}+{second_len}"
-        );
-        assert_eq!(
-            batch != super::GuardedLoad::Warm(entries.clone()),
-            overlaps,
-            "{first}+{first_len} and {second}+{second_len}: {batch:?}"
-        );
+        for limits in [narrow, limits()] {
+            let (streamed, batch) = both_under(&entries, limits, 1);
+            let units = limits.payload_end;
+            assert_eq!(
+                streamed, batch,
+                "{first}+{first_len} and {second}+{second_len} of {units}"
+            );
+            assert_eq!(
+                batch != super::GuardedLoad::Warm(entries.clone()),
+                overlaps,
+                "{first}+{first_len} and {second}+{second_len} of {units}: {batch:?}"
+            );
+        }
     }
+}
+
+/// The guard's unit words are the fewer of a bit for each unit, in words of 64, and a word for each row: ten rows
+/// stand beside the ten words of 640 units and take the bits, nine rows and the eleven words of 641 units take the
+/// spans, and a payload of 2^63 units takes a word for each of its 60 rows.
+#[test]
+fn the_unit_words_are_the_fewer_of_a_bit_for_each_unit_and_a_word_for_each_row() {
+    for ((units, rows), words) in [
+        ((640, 10), (10, false)),
+        ((640, 9), (9, true)),
+        ((641, 10), (10, true)),
+        ((641, 11), (11, false)),
+        ((0, 0), (0, false)),
+        ((1, 0), (0, true)),
+        ((1 << 63, 60), (60, true)),
+        ((u64::MAX, u64::MAX), (1 << 58, false)),
+    ] {
+        assert_eq!(unit_words(units, rows), words, "{units} units, {rows} rows");
+    }
+}
+
+/// Whether two of `spans`, each a first unit and a length, share a unit, by the definition: each pair is compared.
+fn pairwise(spans: &[(u64, u32)]) -> bool {
+    spans.iter().enumerate().any(|(at, &(start, len))| {
+        spans[..at].iter().any(|&(other, other_len)| {
+            start < other + u64::from(other_len) && other < start + u64::from(len)
+        })
+    })
+}
+
+/// Over 300 generated sets of up to 120 one-extent entries, whose rows fill up to three one-unit windows, the decode
+/// refuses a set as `Overlap` exactly where two of its extents share a unit, by a comparison of every pair, and loads
+/// every other set, under a guard that holds the units' bits and under one that holds the rows' spans: the sets lie
+/// in 2,048 units, whose 32 words the 41 rows of one data unit outnumber, and the spans stand under the tests' payload
+/// of 2^20 units. A third of the sets are packed end to end and share no unit, a third are packed but for their
+/// last extent, which starts on the first's unit, and a third are drawn over the units. A guard of spans that
+/// judged each window alone, or neighbours in arrival order, passes a set whose overlap lies across two windows.
+#[test]
+fn spans_overlap_exactly_where_two_extents_share_a_unit_as_the_bits_decide() {
+    assert_eq!(unit_words(2048, 41), (32, false));
+    assert_eq!(unit_words(1 << 20, 3 * 41), (3 * 41, true));
+    let narrow = super::LoadLimits {
+        payload_end: 2048,
+        ..limits()
+    };
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut draw = |below: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % below
+    };
+    let (mut refused, mut across) = (0, 0);
+    for case in 0..300 {
+        let count = 2 + draw(119) as usize;
+        let mut next = 0;
+        let mut spans: Vec<(u64, u32)> = (0..count)
+            .map(|_| {
+                let len = 1 + draw(8) as u32;
+                let start = match case % 3 {
+                    2 => draw(2040),
+                    _ => next,
+                };
+                next += u64::from(len);
+                (start, len)
+            })
+            .collect();
+        if case % 3 == 1 {
+            spans[count - 1].0 = 0;
+        }
+        let mut entries = entries(count);
+        for (entry, &(start, len)) in entries.iter_mut().zip(&spans) {
+            entry.extents = vec![ExtentLocator::new(start, len).unwrap().bits()];
+        }
+        let overlaps = pairwise(&spans);
+        refused += usize::from(overlaps);
+        // The encode holds 41 rows a unit in entry order, so two extents share a window where they share a row unit.
+        let within = (0..count).any(|at| {
+            (0..at).any(|other| at / 41 == other / 41 && pairwise(&[spans[at], spans[other]]))
+        });
+        across += usize::from(overlaps && !within);
+        for limits in [narrow, limits()] {
+            let (streamed, batch) = both_under(&entries, limits, 1);
+            let units = limits.payload_end;
+            assert_eq!(streamed, batch, "case {case} of {units}");
+            match overlaps {
+                true => assert!(
+                    matches!(
+                        streamed,
+                        super::GuardedLoad::Cold {
+                            refusal: super::LoadRefusal::Overlap,
+                            ..
+                        }
+                    ),
+                    "case {case} of {units}: {spans:?}"
+                ),
+                false => assert_eq!(
+                    streamed,
+                    super::GuardedLoad::Warm(canonical(entries.clone())),
+                    "case {case} of {units}"
+                ),
+            }
+        }
+    }
+    assert!(
+        refused >= 150 && 300 - refused >= 100 && across >= 50,
+        "{refused} sets overlap, {across} of them only across windows"
+    );
 }
 
 #[test]
@@ -2403,21 +2522,44 @@ fn stale_write_outranks_a_base_refusal_which_outranks_a_union_refusal() {
     );
 }
 
-/// A destination's first job allocates its guard; when the allocator refuses the bits of its ranges, here a payload area
-/// of 2^63 units, the job applies nothing and the decode ends with no load, so a caller keeps the record.
+/// A destination's first job allocates its guard; when the allocator refuses it, which the thread's plant stands
+/// for, the job applies nothing and the decode ends with no load, so a caller keeps the record.
 #[test]
 fn a_guard_the_allocator_refuses_fails_the_decode() {
     let units = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
+    let mut fed = Fed::with_suffix(units.len(), &[], limits());
+    GUARD_REFUSED.with(|cell| cell.set(true));
+    for (at, unit) in units.iter().enumerate() {
+        fed.land(at, &unit[..]);
+    }
+    GUARD_REFUSED.with(|cell| cell.set(false));
+    assert!(fed.decode.done(), "the refused guards end the decode");
+    assert_eq!(fed.decode.finish(), None);
+}
+
+/// A guard over a payload area of 2^63 units, whose bits no allocator gives, holds a word for each of the slot's
+/// rows beside its slot bits and loads the slot's entries: 60 entries of one to three extents take 120 rows on
+/// three data units, the decode charges the 123 rows of those units, and the guard is the 16 words of 1,024 slot
+/// bits and those 123 words.
+#[test]
+fn a_guard_over_a_payload_of_2_63_units_holds_a_word_for_each_row_and_loads() {
+    let entries = entries(60);
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries, u32::MAX).unwrap();
+    assert_eq!(units.len(), 4);
     let huge = super::LoadLimits {
         payload_end: 1 << 63,
         ..limits()
     };
-    let mut fed = Fed::with_suffix(units.len(), &[], huge);
+    let mut fed = Fed::under(units.len(), huge, 1);
+    assert_eq!(fed.decode.guard_bytes(), (16 + 123) * 8);
+    assert_eq!(fed.decode.guard_capacity(), (16 + 123) * 8);
     for (at, unit) in units.iter().enumerate() {
         fed.land(at, &unit[..]);
     }
-    assert!(fed.decode.done(), "the refused guards end the decode");
-    assert_eq!(fed.decode.finish(), None);
+    assert_eq!(
+        whole(fed.finish()),
+        super::GuardedLoad::Warm(canonical(entries))
+    );
 }
 
 /// A seal whose key comparison scratch the allocator refuses fails the decode whatever another destination's seal

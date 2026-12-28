@@ -105,15 +105,17 @@ percent of the units or more at every publication behind the fill.
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
   64 GiB on the count is `keys_max`, and the rest of the volume stays empty.
 - **A volume as large as a drive plans.** The warm load's guard holds one
-  bit for each object slot and each unit of 4 KiB, and the start's
-  allowance counts it in the recovery's input bytes and in the slot's
-  decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
-  plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
-  charge of 196,402,464 bytes. Under the absent `engine_bytes` a volume of
-  7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
-  is refused at the engine budget. On that drive the absent key admits
-  458,688 keys of 1,024 bytes, and the start's allowance there passes
-  1,073,741,824 bytes. The storage places at most 137,438,953,472 units in a volume.
+  bit for each object slot and, for the units of 4 KiB, one bit each or
+  one word of 8 bytes for each row of the checkpoint slot, whichever is
+  fewer bytes, and the start's allowance counts it in the recovery's input
+  bytes and in the slot's decode. A drive of 5,624,999,997,440 bytes, the
+  whole units of 5,625 GB, plans at 1,024 keys with a guard of 8,992 bytes
+  and an engine charge of 196,402,464 bytes. Under the absent
+  `engine_bytes` a volume of 7,690,390,585,344 bytes plans at 1,024 keys,
+  and one of 4,096 bytes more is refused at the engine budget. On that
+  drive the absent key admits 458,688 keys of 1,024 bytes, and the start's
+  allowance there is 1,073,741,824 bytes. The storage places at most
+  137,438,953,472 units in a volume.
 - **The largest object an owner stores is 253,952 bytes, metadata and body
   together,** which is one extent's payload. An `object_bytes` of 253,888
   leaves room for the 64 bytes of the metadata cap. The plan refuses a
@@ -146,7 +148,8 @@ from the layout's entries, `keys_max` and 64 more:
   entry for the warm attach, the recovery's input bytes twice, the capture
   policy's side list, the arena's backing, and a thirty-second of that sum.
   The recovery's input bytes hold the warm load's guard, so this budget
-  follows the volume's units as well.
+  follows the volume's units as well, up to a word for each row of the
+  checkpoint slot.
 - **The capture's headroom** is the larger of 1,073,741,824 bytes and a
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
