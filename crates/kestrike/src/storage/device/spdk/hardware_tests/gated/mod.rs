@@ -18,6 +18,8 @@ mod covered;
 mod covered_tests;
 pub(super) mod crash;
 mod crash_tests;
+pub(super) mod damage;
+mod damage_tests;
 mod endings;
 mod endings_tests;
 pub(super) mod hold;
