@@ -159,6 +159,45 @@
       "status": "open"
     },
     {
+      "id": "i1-ebs-model-hit-is-live",
+      "property": {
+        "text": "  /// A hit returns a label a publication published whose visibility no invalidation, replacement, expiry, eviction or\n  /// close sweep ended.\n  val HitIsLive = (ev.act == \"lookup\" and ev.res == \"Hit\") implies\n    (st.pubs.exists(p => p.label == ev.label) and not(st.ended.contains(ev.label)))",
+        "agreed": "panel",
+        "source": {
+          "kind": "quint-invariant",
+          "ref": "HitIsLive",
+          "path": "quint/keyops.qnt",
+          "commit": "cc22a22a4b1fb8cc8d0e10330e661483d4353487",
+          "quote": "  /// A hit returns a label a publication published whose visibility no invalidation, replacement, expiry, eviction or\n  /// close sweep ended.\n  val HitIsLive = (ev.act == \"lookup\" and ev.res == \"Hit\") implies\n    (st.pubs.exists(p => p.label == ev.label) and not(st.ended.contains(ev.label)))"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "quint/keyops.qnt",
+        "text": "val HitIsLive = (ev.act == \"lookup\" and ev.res == \"Hit\") implies\n    (st.pubs.exists(p => p.label == ev.label) and not(st.ended.contains(ev.label)))"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i1-ebs-model-hit-is-live --job quint --record key-operations-model",
+      "bounds": "One record of the Quint lane, key-operations-model, whose cases and controls the lane's judge credits together. The case keyops-HitIsLive checks the statement: TLC explores quint/keyops.qnt over the model's own step at three units and BOUND = 12, with 252,453 distinct states to a depth of 13. The definition stands word for word at the baseline commit too. The model holds labels and no bytes: the row states the part of I1 by which a hit's version was published and is still visible, over every order of a fill, a replacement, an expiry, an eviction, an invalidation and a close that the bounds hold. Under the mutant the lane's control breaks the invariant `HitIsLive`: the control keyops-mutant-invalidate-keeps-mapping makes the row's replacement on a copy of the model and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. What the model stands for in the code is what its record and quint/README.md state, and that rests on review.",
+        "The model names no device kind; the row stands under ebs, the kind of the cell."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The search ends over the whole space, and the record's witnesses reach a hit, a replacement, an expiry and an eviction.",
+        "expect": "keyops-HitIsLive: ok HitIsLive"
+      },
+      "mutant": {
+        "path": "quint/keyops.qnt",
+        "old": "val unmapped = found.fold(st, (acc, i) => unmap(acc, i))",
+        "new": "val unmapped = { ...st, ended: st.ended.union(found.map(i => st.slots.get(i).label)) }",
+        "expect": "control keyops-mutant-invalidate-keeps-mapping: violation HitIsLive"
+      },
+      "oracle": "The model records each publication and each end of visibility as it makes them, in two sets that the lookup does not read.",
+      "status": "open"
+    },
+    {
       "id": "i1-nvme-hit-is-the-last-published-version",
       "property": {
         "text": "every GET that hits answers exactly the bytes of the version last published for its key, in the tenure that published it and behind a warm restart, and a GET answers no byte for a key whose INVALIDATE the owner acknowledged on its coverage page, for a key whose stored record another key's record replaced and for a key whose stored payload bytes changed",
@@ -358,6 +397,45 @@
       "status": "open"
     },
     {
+      "id": "i2-ebs-model-invalidation-not-reinstated",
+      "property": {
+        "text": "  /// P5: no key of an acknowledged INVALIDATE has a live preservation entry again, through recovery or a later FILL.\n  val InvalidationNotReinstated = C::acks.forall(a => P::st.live.get(a.k - 1) == 0)",
+        "agreed": "panel",
+        "source": {
+          "kind": "quint-invariant",
+          "ref": "InvalidationNotReinstated",
+          "path": "quint/joins.qnt",
+          "commit": "cc22a22a4b1fb8cc8d0e10330e661483d4353487",
+          "quote": "  /// P5: no key of an acknowledged INVALIDATE has a live preservation entry again, through recovery or a later FILL.\n  val InvalidationNotReinstated = C::acks.forall(a => P::st.live.get(a.k - 1) == 0)"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "quint/joins.qnt",
+        "text": "val InvalidationNotReinstated = C::acks.forall(a => P::st.live.get(a.k - 1) == 0)"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i2-ebs-model-invalidation-not-reinstated --job quint --record join-coverage-ack-recovered-membership-model",
+      "bounds": "One record of the Quint lane, join-coverage-ack-recovered-membership-model, whose cases and controls the lane's judge credits together. The case join-coverage-preserve-safety checks the statement: TLC explores the module coveragePreserve of quint/joins.qnt under its step component at BOUND = 19 with the invariant safety, a conjunction that names the statement, over 5,851,736 distinct states to a depth of 20. The definition stands word for word at the baseline commit too. The fault of the control stands in the acknowledgment and not in the recovery: the acknowledged entry stays live. Under the mutant the lane's control breaks the invariant `InvalidationNotReinstated`: the control join-coverage-preserve-mutant-acknowledged-entry-stays-live makes the row's replacement on a copy of the model and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. What the model stands for in the code is what its record and quint/README.md state, and that rests on review.",
+        "The model names no device kind; the row stands under ebs, the kind of the cell."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The search ends over the whole space, and the record's five witnesses reach an acknowledged entry across a recovery, a failed write, a lost reply and a fallback.",
+        "expect": "join-coverage-preserve-safety: ok safety"
+      },
+      "mutant": {
+        "path": "quint/joins.qnt",
+        "old": "P::drop(r.k - 1, \"invalidate\")",
+        "new": "P::issuing, P::tick(\"invalidate\"), P::st' = { ...P::st, acked: P::st.acked.union(Set(P::st.live.get(r.k - 1))) }",
+        "expect": "control join-coverage-preserve-mutant-acknowledged-entry-stays-live: violation InvalidationNotReinstated"
+      },
+      "oracle": "The coverage model's own record of each acknowledged INVALIDATE, compared with the preservation model's live entries.",
+      "status": "open"
+    },
+    {
       "id": "i2-nvme-invalidation-across-generation",
       "property": {
         "text": "after the successor fenced every page its coverage refuses the fill of every version an invalidation acknowledged at g covers, the one written between the successor write and the fence included, and admits a version no invalidation covers; the old tenure's write behind the fence returns NewerFence, is never acknowledged, and the old tenure then admits nothing",
@@ -474,6 +552,84 @@
       "status": "open"
     },
     {
+      "id": "i3-ebs-no-predecessor-effect-behind-the-boundary",
+      "property": {
+        "text": "  /// No write of an ended incarnation lands after the FB of a restart or fresh attempt that holds the record's\n  /// current tenure: its host, generation and `E` are the record's. A takeover's FB drains no predecessor, so the\n  /// property excludes it, and it excludes an attempt whose tenure the record no longer holds, which may serve until\n  /// it observes its deposition. `held` and `queued` count every ended incarnation's writes, so a restart's ready wait\n  /// drains them all, including a deposed predecessor's; the Rust ready wait drains the restarting host's own.\n  /// The property reads an active attempt alone: it judges no attempt that drains past its FB, though\n  /// `servingPastFb` counts one as serving.\n  val NoPredecessorEffectAfterFB = fb.keys().forall(p => procs.get(p).takeover or procs.get(p).phase != \"active\"\n    or procs.get(p).host != rec.owner or procs.get(p).g != rec.g or procs.get(p).n + 1 != rec.e\n    or landed.forall(t => t <= fb.get(p)))",
+        "agreed": "panel",
+        "source": {
+          "kind": "quint-invariant",
+          "ref": "NoPredecessorEffectAfterFB",
+          "path": "quint/tenure.qnt",
+          "commit": "cc22a22a4b1fb8cc8d0e10330e661483d4353487",
+          "quote": "  /// No write of an ended incarnation lands after the FB of a restart or fresh attempt that holds the record's\n  /// current tenure: its host, generation and `E` are the record's. A takeover's FB drains no predecessor, so the\n  /// property excludes it, and it excludes an attempt whose tenure the record no longer holds, which may serve until\n  /// it observes its deposition. `held` and `queued` count every ended incarnation's writes, so a restart's ready wait\n  /// drains them all, including a deposed predecessor's; the Rust ready wait drains the restarting host's own.\n  /// The property reads an active attempt alone: it judges no attempt that drains past its FB, though\n  /// `servingPastFb` counts one as serving.\n  val NoPredecessorEffectAfterFB = fb.keys().forall(p => procs.get(p).takeover or procs.get(p).phase != \"active\"\n    or procs.get(p).host != rec.owner or procs.get(p).g != rec.g or procs.get(p).n + 1 != rec.e\n    or landed.forall(t => t <= fb.get(p)))"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "quint/tenure.qnt",
+        "text": "val NoPredecessorEffectAfterFB = fb.keys().forall(p => procs.get(p).takeover or procs.get(p).phase != \"active\"\n    or procs.get(p).host != rec.owner or procs.get(p).g != rec.g or procs.get(p).n + 1 != rec.e\n    or landed.forall(t => t <= fb.get(p)))"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i3-ebs-no-predecessor-effect-behind-the-boundary --job quint --record tenure-no-predecessor-effect-after-fb-model",
+      "bounds": "One record of the Quint lane, tenure-no-predecessor-effect-after-fb-model, whose cases and controls the lane's judge credits together. The case tenure-NoPredecessorEffectAfterFB checks the statement: TLC explores quint/tenure.qnt under restartStep at BOUND = 15, with 6,327,461 distinct states to a depth of 16. The definition stands word for word at the baseline commit too. FB is the point of a start behind which its device takes no write of an ended incarnation. The statement leaves a takeover out, since a takeover drains no predecessor, and an attempt whose tenure the record no longer holds. Under the mutant the lane's control breaks the invariant `NoPredecessorEffectAfterFB`: the control tenure-mutant-restart-ready-ignores-held makes the row's replacement on a copy of the model and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. What the model stands for in the code is what its record and quint/README.md state, and that rests on review.",
+        "The model's volume is reserved by a host and taken over by another, the reach of ebs; the model names no device kind."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The search ends over the whole space, and the run midTenureResetUnregisters of the record reaches its recorded end.",
+        "expect": "tenure-NoPredecessorEffectAfterFB: ok NoPredecessorEffectAfterFB"
+      },
+      "mutant": {
+        "path": "quint/tenure.qnt",
+        "old": "held == 0 or (skipsDrainAfterHold",
+        "new": "true or (skipsDrainAfterHold",
+        "expect": "control tenure-mutant-restart-ready-ignores-held: violation NoPredecessorEffectAfterFB"
+      },
+      "oracle": "The model stamps each landed write of an ended incarnation with a time of its own and each start with the time of its FB, and the statement compares the two times.",
+      "status": "open"
+    },
+    {
+      "id": "i3-nvme-mint-requires-own-ack",
+      "property": {
+        "text": "  /// Each fencing value is minted behind the same incarnation's acknowledged bound bump: the store committed the\n  /// bump of that pre-bump value `n` for that slot, and that slot accepted its acknowledgment. The epoch `2n + 2`\n  /// stands here apart from `epoch`, so an error in that helper fails this property.\n  val MintAfterBump = st.mints.forall(m =>\n    st.commits.exists(c => c._1 == m._1 and 2 * c._2 + 2 == m._2) and\n    st.acks.exists(a => a._1 == m._1 and 2 * a._2 + 2 == m._2))",
+        "agreed": "panel",
+        "source": {
+          "kind": "quint-invariant",
+          "ref": "MintAfterBump",
+          "path": "quint/mint.qnt",
+          "commit": "cc22a22a4b1fb8cc8d0e10330e661483d4353487",
+          "quote": "  /// Each fencing value is minted behind the same incarnation's acknowledged bound bump: the store committed the\n  /// bump of that pre-bump value `n` for that slot, and that slot accepted its acknowledgment. The epoch `2n + 2`\n  /// stands here apart from `epoch`, so an error in that helper fails this property.\n  val MintAfterBump = st.mints.forall(m =>\n    st.commits.exists(c => c._1 == m._1 and 2 * c._2 + 2 == m._2) and\n    st.acks.exists(a => a._1 == m._1 and 2 * a._2 + 2 == m._2))"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "quint/mint.qnt",
+        "text": "val MintAfterBump = st.mints.forall(m =>\n    st.commits.exists(c => c._1 == m._1 and 2 * c._2 + 2 == m._2) and\n    st.acks.exists(a => a._1 == m._1 and 2 * a._2 + 2 == m._2))"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i3-nvme-mint-requires-own-ack --job quint --record mint-single-reach-tenure-model",
+      "bounds": "One record of the Quint lane, mint-single-reach-tenure-model, whose cases and controls the lane's judge credits together. The case mint-holds-MintAfterBump checks the statement: TLC explores quint/mint.qnt over three incarnation slots at BOUND = 28 and STARTS = Set(0, 1), with 1,481,162 distinct states to a depth of 29. The definition stands word for word at the baseline commit too. The model is of a single-reach shard, the kinds nvme and hdd, and holds no constant that tells the two apart. Under the mutant the lane's control breaks the invariant `MintAfterBump`: the control mint-mutant-mint-from-the-read-phase makes the row's replacement on a copy of the model and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. What the model stands for in the code is what its record and quint/README.md state, and that rests on review.",
+        "The device's ready flag stands for the driver's statement of single reach, which the model trusts."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The search ends over the whole space, and the record's witnesses reach three crossings, a refused write, a lost commit and a stop.",
+        "expect": "mint-holds-MintAfterBump: ok MintAfterBump"
+      },
+      "mutant": {
+        "path": "quint/mint.qnt",
+        "old": "pure def canMint(i: Inc): bool = i.phase == \"acknowledged\" and i.ready",
+        "new": "pure def canMint(i: Inc): bool = (i.phase == \"acknowledged\" or i.phase == \"read\") and i.ready",
+        "expect": "control mint-mutant-mint-from-the-read-phase: violation MintAfterBump"
+      },
+      "oracle": "The model records each commit of the store and each acknowledgment a slot accepted, apart from the slot's phase, and states the epoch apart from the helper that mints it.",
+      "status": "open"
+    },
+    {
       "id": "i3-hdd-non-naming-read-withdraws",
       "property": {
         "text": "a record naming another tenure withdraws with Flipped, or Regression below the tenure, and requests no flip, each of the four fields differing alone",
@@ -509,6 +665,45 @@
         "expect": "an owner the record no longer names admits nothing"
       },
       "oracle": "Each case writes a known independent record change and observes the resulting state, admission and flip fields. The expected order is generation before attempt; an admitted read after the owner field changed violates the same oracle.",
+      "status": "open"
+    },
+    {
+      "id": "i3-hdd-ended-incarnation-mints-nothing",
+      "property": {
+        "text": "  /// A slot whose run ended ahead of its mint mints nothing: one stopped before its mint, one whose bump has an\n  /// unknown outcome and one whose bump the store refused, also where a reply lands behind the end.\n  val EndedMintsNothing = st.quit.forall(slot => not(minted(st, slot)))",
+        "agreed": "panel",
+        "source": {
+          "kind": "quint-invariant",
+          "ref": "EndedMintsNothing",
+          "path": "quint/mint.qnt",
+          "commit": "cc22a22a4b1fb8cc8d0e10330e661483d4353487",
+          "quote": "  /// A slot whose run ended ahead of its mint mints nothing: one stopped before its mint, one whose bump has an\n  /// unknown outcome and one whose bump the store refused, also where a reply lands behind the end.\n  val EndedMintsNothing = st.quit.forall(slot => not(minted(st, slot)))"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "quint/mint.qnt",
+        "text": "val EndedMintsNothing = st.quit.forall(slot => not(minted(st, slot)))"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i3-hdd-ended-incarnation-mints-nothing --job quint --record mint-single-reach-tenure-model",
+      "bounds": "One record of the Quint lane, mint-single-reach-tenure-model, whose cases and controls the lane's judge credits together. The case mint-holds-EndedMintsNothing checks the statement: TLC explores quint/mint.qnt over three incarnation slots at BOUND = 28 and STARTS = Set(0, 1), with 1,481,162 distinct states to a depth of 29. The definition stands word for word at the baseline commit too. The model is of a single-reach shard, the kinds nvme and hdd, and holds no constant that tells the two apart. No other record of the lane brings this cell a source: the record overlap-former-owner-window-bounds-admission-model says of itself \"There is no claim about the order of admission and acknowledgment in the implementation, a hit's reply or publication, that a wait ends, liveness, the rates of two hosts' clocks, which the reading of DELTA and HOLD in W takes as a premise, the Report basis, exclusive ownership in the implementation, or I3.\" Under the mutant the lane's control breaks the invariant `EndedMintsNothing`: the control mint-mutant-late-reply-acknowledges makes the row's replacement on a copy of the model and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. What the model stands for in the code is what its record and quint/README.md state, and that rests on review.",
+        "The device's ready flag stands for the driver's statement of single reach, which the model trusts."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The search ends over the whole space, and the record's witnesses reach a stop outside the issue, a refused write and a stale reply refused.",
+        "expect": "mint-holds-EndedMintsNothing: ok EndedMintsNothing"
+      },
+      "mutant": {
+        "path": "quint/mint.qnt",
+        "old": "val accepted = target == slot and i.phase == \"issued\" and i.sent == 0",
+        "new": "val accepted = target == slot and (i.phase == \"issued\" or i.end == \"Unknown\") and i.sent == 0",
+        "expect": "control mint-mutant-late-reply-acknowledges: violation EndedMintsNothing"
+      },
+      "oracle": "The model keeps the set of slots that ended ahead of their mint and the set of mints, each written where the step happens.",
       "status": "open"
     },
     {
@@ -586,6 +781,45 @@
         "expect": "control publish-without-evidence: Error: Invariant AdmissionNeedsEvidence is violated."
       },
       "oracle": "The extents' contents on the modelled media, which Land alone writes. The binding is compared with them, and no action that makes a binding writes them.",
+      "status": "open"
+    },
+    {
+      "id": "i4-ebs-replayed-unit-matches-payload",
+      "property": {
+        "text": "  /// A recovered entry's unit holds its own payload, unless a block of one of its own tombstones was damaged, the\n  /// fault that resurrected it; its checked bytes then fail the hit's identity check. The exception holds per id: a\n  /// payload that a later removal of the same resurrected id released before its tombstone was durable falls under\n  /// it too, a release the hold in `evict` rules out.\n  val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id))",
+        "agreed": "panel",
+        "source": {
+          "kind": "quint-invariant",
+          "ref": "RecoveredIntact",
+          "path": "quint/suffix.qnt",
+          "commit": "cc22a22a4b1fb8cc8d0e10330e661483d4353487",
+          "quote": "  /// A recovered entry's unit holds its own payload, unless a block of one of its own tombstones was damaged, the\n  /// fault that resurrected it; its checked bytes then fail the hit's identity check. The exception holds per id: a\n  /// payload that a later removal of the same resurrected id released before its tombstone was durable falls under\n  /// it too, a release the hold in `evict` rules out.\n  val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id))"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "quint/suffix.qnt",
+        "text": "val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id))"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i4-ebs-replayed-unit-matches-payload --job quint --record suffix-dependency-safe-replay-model",
+      "bounds": "One record of the Quint lane, suffix-dependency-safe-replay-model, whose cases and controls the lane's judge credits together. The case suffix-RecoveredIntact checks the statement: TLC explores quint/suffix.qnt over the model's own step to the end of its reachable space, and the record's directed runs check the conjunction that names the statement over their recipes. The definition stands word for word at the baseline commit too. The control runs over the recipe of 13 actions of the case suffix-run-publishAfterRecordedRemoval, which passes on the unchanged model. The statement excepts an entry that a damaged tombstone of its own brought back, whose bytes then fail the hit's identity check: the rows of I1 on ebs hold that check. Under the mutant the lane's control breaks the invariant `RecoveredIntact`: the control suffix-mutant-cut-at-publish makes the row's replacement on a copy of the model and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. What the model stands for in the code is what its record and quint/README.md state, and that rests on review.",
+        "The model names no device kind; the row stands under ebs, the kind of the cell."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The search ends over the whole space, and the record's witnesses reach a recovery, a damaged block, a refusal and a wrapped log.",
+        "expect": "suffix-RecoveredIntact: ok RecoveredIntact"
+      },
+      "mutant": {
+        "path": "quint/suffix.qnt",
+        "old": "cut' = passCut, base' = passBase,",
+        "new": "cut' = lsnHead, base' = passBase,",
+        "expect": "control suffix-mutant-cut-at-publish: violation RecoveredIntact"
+      },
+      "oracle": "The model keeps the identity each unit's payload was written under, apart from the entries that a replay restores.",
       "status": "open"
     },
     {
@@ -979,6 +1213,46 @@
       "status": "open"
     },
     {
+      "id": "i6-ebs-model-warm-after-successor-crash",
+      "property": {
+        "text": "  /// Recovery loads every eligible entry of the cut that no damaged unit holds.\n  val LossIsFaultLocal = ev == \"recover\" implies st.lossEligible.forall(e =>\n    st.recovered.contains(e._1) or st.corrupted.contains(e._2) or st.corrupted.contains(m(e._1).unit))",
+        "agreed": "panel",
+        "source": {
+          "kind": "quint-invariant",
+          "ref": "LossIsFaultLocal",
+          "path": "quint/preserve.qnt",
+          "commit": "cc22a22a4b1fb8cc8d0e10330e661483d4353487",
+          "quote": "  /// Recovery loads every eligible entry of the cut that no damaged unit holds.\n  val LossIsFaultLocal = ev == \"recover\" implies st.lossEligible.forall(e =>\n    st.recovered.contains(e._1) or st.corrupted.contains(e._2) or st.corrupted.contains(m(e._1).unit))"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "quint/preserve.qnt",
+        "text": "val LossIsFaultLocal = ev == \"recover\" implies st.lossEligible.forall(e =>\n    st.recovered.contains(e._1) or st.corrupted.contains(e._2) or st.corrupted.contains(m(e._1).unit))"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i6-ebs-model-warm-after-successor-crash --job quint --record preserve-takeover-chain-model",
+      "bounds": "One record of the Quint lane, preserve-takeover-chain-model, whose cases and controls the lane's judge credits together. The case preserve-run-fencedCrash checks the statement: TLC runs quint/preserve.qnt over one recipe of 12 actions at BOUND = 12 with the invariant runSafety, a conjunction that names the statement and the recipe's end state, so 13 states in one order. The definition stands word for word at the baseline commit too. The recipe crashes a successor behind its fence and lets the next one recover the entries that no damaged unit holds. One recipe is one history, and the row claims no other order. Under the mutant the lane's control breaks the invariant `LossIsFaultLocal`: the control preserve-mutant-total-eviction-behind-a-fenced-crash makes the row's replacement on a copy of the model and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. What the model stands for in the code is what its record and quint/README.md state, and that rests on review.",
+        "The model names no device kind; the row stands under ebs, the kind of the cell.",
+        "The predecessor's end holds as the model's premise END = true; the record's cases with that premise false run beside it."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The recipe reaches its end state with both entries recovered under the third tenure.",
+        "expect": "preserve-run-fencedCrash: ok runSafety"
+      },
+      "mutant": {
+        "path": "quint/preserve.qnt",
+        "old": "    val kept = cut.ws.filter(r => loadable(r, cut.lsn)).map(r => m(r).ref)",
+        "new": "    val kept: Set[int] = Set()",
+        "expect": "control preserve-mutant-total-eviction-behind-a-fenced-crash: violation LossIsFaultLocal"
+      },
+      "oracle": "The model computes the entries of the named cut that a recovery owes, by a definition of its own beside the one by which the recovery loads.",
+      "status": "open"
+    },
+    {
       "id": "i6-nvme-warm-behind-a-power-cut",
       "property": {
         "text": "with the power cut under the suffix block of an insert, the next start opens warm with no act of an operator, for each landing of that block the kind admits, and serves each object whose insert the device completed with its exact bytes, while a key whose INVALIDATE the owner acknowledged ahead of the cut and a key whose block did not land whole miss",
@@ -1343,41 +1617,6 @@
       "property": "On AArch64, a healthy device opens warm when its saved state verifies after a crash or power cut.",
       "reason": "hypothesis",
       "detail": "I6 on AArch64; the candidate names no kind and no lane. The owner held the native AArch64 warm half at H. The controller-reset and process-kill hardware profiles have pending dispositions, the platform envelopes are unsupported, and the simulated cycles carry fixture authority and harness-built coverage. That evidence cannot close the native hold. Auditors: claude-fable-5-2 accept: A candidate on a held clause is never a row, and this one is offered as the hypothesis the rule asks for. claude-opus-5-5 accept: Both alternatives hold as written (proposers openai and xai). Arbiter: claude-sonnet-5-5 hypothesis: I6's warm half on AArch64 is held for the owner at H, so the candidate is a hypothesis and never a row."
-    },
-    {
-      "property": "  /// No write of an ended incarnation lands after the FB of a restart or fresh attempt that holds the record's\n  /// current tenure: its host, generation and `E` are the record's. A takeover's FB drains no predecessor, so the\n  /// property excludes it, and it excludes an attempt whose tenure the record no longer holds, which may serve until\n  /// it observes its deposition. `held` and `queued` count every ended incarnation's writes, so a restart's ready wait\n  /// drains them all, including a deposed predecessor's; the Rust ready wait drains the restarting host's own.\n  /// The property reads an active attempt alone: it judges no attempt that drains past its FB, though\n  /// `servingPastFb` counts one as serving.\n  val NoPredecessorEffectAfterFB = fb.keys().forall(p => procs.get(p).takeover or procs.get(p).phase != \"active\"\n    or procs.get(p).host != rec.owner or procs.get(p).g != rec.g or procs.get(p).n + 1 != rec.e\n    or landed.forall(t => t <= fb.get(p)))",
-      "reason": "no-lane",
-      "detail": "Both auditors accepted this candidate (alternative 0) on the cell I3-ebs-quint, as a sampled quint run of a case module that exports restartStep as its step. That run reaches no verdict on the unchanged model: it stops under the TypeScript backend with Quint's runtime error QNT507 (get with a key the map lacks) at seed 32256. The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane. Record: tenure-no-predecessor-effect-after-fb-model. The case that checks the invariant in the lane: tenure-NoPredecessorEffectAfterFB, quint verify with the TLC backend on quint/tenure.qnt at BOUND = 15 under restartStep, with the invariant NoPredecessorEffectAfterFB. It waits for a statement restated on that lane case with a mutant that one control of the record declares, an agreement on them, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it."
-    },
-    {
-      "property": "  /// A hit returns a label a publication published whose visibility no invalidation, replacement, expiry, eviction or\n  /// close sweep ended.\n  val HitIsLive = (ev.act == \"lookup\" and ev.res == \"Hit\") implies\n    (st.pubs.exists(p => p.label == ev.label) and not(st.ended.contains(ev.label)))",
-      "reason": "no-lane",
-      "detail": "Row i1-ebs-model-hit-is-live of the cell I1 ebs quint. The panel's gate passed it as a sampled quint run of a case module (one trace of a directed recipe of nine actions at two units, seed 4457). The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane, and takes a row's mutant only as the one control of that record whose case declares the row's replacement. Record: key-operations-model. The case that checks the invariant in the lane: keyops-HitIsLive, quint verify with the TLC backend on quint/keyops.qnt at three units and BOUND = 12 over the model's own step, with the invariant HitIsLive. One control of the record declares the row's edit: keyops-mutant-invalidate-keeps-mapping, at two units and BOUND = 8 over its recipe of eight actions, with the declared outcome violation HitIsLive. It declares the two texts without the four leading blanks of the model's line, and the arm compares a row's two texts with a control's byte for byte. It waits for a statement and a mutant restated on that lane case and that control's two texts, a new agreement on them, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it."
-    },
-    {
-      "property": "  /// P5: no key of an acknowledged INVALIDATE has a live preservation entry again, through recovery or a later FILL.\n  val InvalidationNotReinstated = C::acks.forall(a => P::st.live.get(a.k - 1) == 0)",
-      "reason": "no-lane",
-      "detail": "Row ebs-model-invalidation-not-reinstated of the cell I2 ebs quint. The panel's gate passed it as a sampled quint run of a case module (32768 traces of the prefix-aware scheduler at BOUND = 19, seed 4457). The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane, and takes a row's mutant only as the one control of that record whose case declares the row's replacement. Record: join-coverage-ack-recovered-membership-model. The case that checks the invariant in the lane: join-coverage-preserve-safety, quint verify with the TLC backend on the module coveragePreserve of quint/joins.qnt at BOUND = 19 and depth 20, under the step component (fill(0), fill(1), capture, publish, settle, then the model's step), with the invariant safety, a conjunction that names InvalidationNotReinstated. The row's replacement is a line of quint/preserve.qnt, and a control of this record makes its replacement in quint/joins.qnt, the model file that the join family names, in the module of its projection, so no control of the record can declare that line. One control of the record carries the row's fault there: join-coverage-preserve-mutant-acknowledged-entry-stays-live replaces `P::drop(r.k - 1, \"invalidate\")` by `P::issuing, P::tick(\"invalidate\"), P::st' = { ...P::st, acked: P::st.acked.union(Set(P::st.live.get(r.k - 1))) }`, under which the acknowledgment adds the entry to acked and leaves it live, at BOUND = 19 under the same step component, with the declared outcome violation InvalidationNotReinstated. The record's three other controls declare other replacements, with the declared outcomes violation ExclusionCovered, twice, and violation DropCovered. It waits for a statement and a mutant restated on that lane case and that control's two texts, a new agreement on them, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it."
-    },
-    {
-      "property": "  /// Each fencing value is minted behind the same incarnation's acknowledged bound bump: the store committed the\n  /// bump of that pre-bump value `n` for that slot, and that slot accepted its acknowledgment. The epoch `2n + 2`\n  /// stands here apart from `epoch`, so an error in that helper fails this property.\n  val MintAfterBump = st.mints.forall(m =>\n    st.commits.exists(c => c._1 == m._1 and 2 * c._2 + 2 == m._2) and\n    st.acks.exists(a => a._1 == m._1 and 2 * a._2 + 2 == m._2))",
-      "reason": "no-lane",
-      "detail": "Row i3-nvme-mint-requires-own-ack of the cell I3 nvme quint. The panel's gate passed it as a sampled quint run of a case module (8192 traces of the model's own step at BOUND = 28, seed 32256). The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane, and takes a row's mutant only as the one control of that record whose case declares the row's replacement. Record: mint-single-reach-tenure-model. The case that checks the invariant in the lane: mint-holds-MintAfterBump, quint verify with the TLC backend on quint/mint.qnt at the constants BOUND = 28 and STARTS = Set(0, 1), the two initial records that the record states (E = 0 with no binding, and an already bumped record at E = 1 that an earlier holder bound), over the model's three incarnation slots, to depth 29, under the model's premise that the device's ready flag stands for the driver's single-reach statement, which the model trusts, with the invariant MintAfterBump. One control of the record declares the row's edit: mint-mutant-mint-from-the-read-phase, with the declared outcome violation MintAfterBump. It declares the two texts without the two leading blanks of the model's line, and the arm compares a row's two texts with a control's byte for byte. It waits for a statement and a mutant restated on that lane case and that control's two texts, a new agreement on them, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it."
-    },
-    {
-      "property": "  /// A slot whose run ended ahead of its mint mints nothing: one stopped before its mint, one whose bump has an\n  /// unknown outcome and one whose bump the store refused, also where a reply lands behind the end.\n  val EndedMintsNothing = st.quit.forall(slot => not(minted(st, slot)))",
-      "reason": "no-lane",
-      "detail": "Row i3-hdd-ended-incarnation-mints-nothing of the cell I3 hdd quint. The panel's gate passed it as a sampled quint run of a case module (16384 traces of the model's own step at BOUND = 28, seed 32256). The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane, and takes a row's mutant only as the one control of that record whose case declares the row's replacement. Record: mint-single-reach-tenure-model. The case that checks the invariant in the lane: mint-holds-EndedMintsNothing, quint verify with the TLC backend on quint/mint.qnt at the constants BOUND = 28 and STARTS = Set(0, 1), the two initial records that the record states (E = 0 with no binding, and an already bumped record at E = 1 that an earlier holder bound), over the model's three incarnation slots, to depth 29, under the model's premise that the device's ready flag stands for the driver's single-reach statement, which the model trusts, with the invariant EndedMintsNothing. One control of the record declares the row's edit: mint-mutant-late-reply-acknowledges, with the declared outcome violation EndedMintsNothing. It declares the two texts without the four leading blanks of the model's line, and the arm compares a row's two texts with a control's byte for byte. The control mint-mutant-late-reply-acknowledges-outside-the-flight, with the declared outcome violation MintAfterBump, declares a replacement of its own, an acceptance with no test of the sender's phase. It waits for a statement and a mutant restated on that lane case and that control's two texts, a new agreement on them, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it. No other record of the lane brings the cell a candidate: the record overlap-former-owner-window-bounds-admission-model, whose model holds a former owner's window beside its successor, says of itself \"There is no claim about the order of admission and acknowledgment in the implementation, a hit's reply or publication, that a wait ends, liveness, the rates of two hosts' clocks, which the reading of DELTA and HOLD in W takes as a premise, the Report basis, exclusive ownership in the implementation, or I3.\" That sentence is a disclaimer and no property, so it stands here as the reason and in no entry of its own."
-    },
-    {
-      "property": "  /// A recovered entry's unit holds its own payload, unless a block of one of its own tombstones was damaged, the\n  /// fault that resurrected it; its checked bytes then fail the hit's identity check. The exception holds per id: a\n  /// payload that a later removal of the same resurrected id released before its tombstone was durable falls under\n  /// it too, a release the hold in `evict` rules out.\n  val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id))",
-      "reason": "no-lane",
-      "detail": "Row i4-ebs-replayed-unit-matches-payload of the cell I4 ebs quint. The panel's gate passed it as a sampled quint run of a case module (one trace of a directed recipe of 13 actions, seed 32256). The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane, and takes a row's mutant only as the one control of that record whose case declares the row's replacement. Record: suffix-dependency-safe-replay-model. The case that checks the invariant in the lane: suffix-run-publishAfterRecordedRemoval, quint verify with the TLC backend on quint/suffix.qnt at BOUND = 13 over its recipe of 13 actions, with the invariant runSafety: the model's safety, a conjunction that names RecoveredIntact, and the recipe's end state. The line that the row's mutant replaces stands in quint/suffix.qnt at the baseline and no longer at the enrollment, where the line names one more variable. One control of the record declares the same edit on a shorter text of that line, `cut' = passCut, base' = passBase,` by `cut' = lsnHead, base' = passBase,`: suffix-mutant-cut-at-publish, at BOUND = 13 over its recipe of 13 actions, with the declared outcome violation RecoveredIntact. It waits for a statement and a mutant restated on that lane case and that control's text, a new agreement on them, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it."
-    },
-    {
-      "property": "  /// Recovery loads every eligible entry of the cut that no damaged unit holds.\n  val LossIsFaultLocal = ev == \"recover\" implies st.lossEligible.forall(e =>\n    st.recovered.contains(e._1) or st.corrupted.contains(e._2) or st.corrupted.contains(m(e._1).unit))",
-      "reason": "no-lane",
-      "detail": "Row i6-ebs-model-warm-after-successor-crash of the cell I6 ebs quint. The panel's gate passed it as a sampled quint run of a case module (one trace of a directed recipe of 12 actions, seed 81). The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane, and takes a row's mutant only as the one control of that record whose case declares the row's replacement. Record: preserve-takeover-chain-model. The case that checks the invariant in the lane: preserve-run-fencedCrash, quint verify with the TLC backend on quint/preserve.qnt at BOUND = 12 over its recipe of 12 actions under the model's premise END = true, with the invariant runSafety: the model's safety, a conjunction that names LossIsFaultLocal, and the recipe's end state (recovered == Set(1, 2), named == 0, ten == 3). One control of the record declares the row's replacement, each of its two texts with the four leading blanks of the model's line: preserve-mutant-total-eviction-behind-a-fenced-crash, at BOUND = 12 over the recipe of preserve-run-fencedCrash under the same premise, with the declared outcome violation LossIsFaultLocal. The control preserve-mutant-total-eviction of the record preserve-fault-local-loss-model declares the same edit without those blanks, over another recipe. It waits for a statement restated on that lane case, a new agreement on it, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it."
     },
     {
       "property": "outside the test build's assumed supplies S4 of each of those three single-reach rows reads NoMechanism",

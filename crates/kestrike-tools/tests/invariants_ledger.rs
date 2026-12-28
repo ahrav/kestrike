@@ -34,7 +34,10 @@ fn undefined(bounds: &str, path: &str, model: &str) -> Option<String> {
     let Some(name) = quoted_behind(bounds, BREAKS) else {
         return Some("the bounds name no invariant that the control breaks".to_owned());
     };
-    let opens = format!("{name} ==");
+    let opens = match path.ends_with(".qnt") {
+        true => format!("  val {name} ="),
+        false => format!("{name} =="),
+    };
     let defined = model.lines().filter(|line| line.starts_with(&opens));
     (defined.count() != 1).then(|| format!("{path} does not define the invariant `{name}` once"))
 }
@@ -95,7 +98,9 @@ fn each_row_of_the_invariants_ledger_names_a_message_of_its_test_file_and_cites_
             continue;
         };
         let fault = match fs::read_to_string(top.join(&path)) {
-            Ok(model) if path.ends_with(".tla") => undefined(&bounds, &path, &model),
+            Ok(model) if path.ends_with(".tla") || path.ends_with(".qnt") => {
+                undefined(&bounds, &path, &model)
+            }
             Ok(source) => misplaced(&bounds, &path, &source),
             Err(error) => Some(format!("{path} does not read: {error}")),
         };
@@ -154,6 +159,8 @@ fn a_row_with_other_words_no_named_message_or_a_cited_line_is_reported() {
 #[test]
 fn a_model_row_names_the_invariant_its_control_breaks_as_the_model_defines_it() {
     const MODEL: &str = "Held(r) == TRUE\nFresh == \\A r : Held(r)\n\\* Stale == FALSE\n";
+    const QUINT: &str =
+        "module m {\n  val Fresh = held.forall(r => r)\n  // val Stale = false\n}\n";
     let named = |name: &str| format!("One model. {BREAKS} `{name}`; the rest.");
     let held = |bounds: String| undefined(&bounds, "tla/Case.tla", MODEL).is_none();
     assert_eq!(
@@ -166,5 +173,11 @@ fn a_model_row_names_the_invariant_its_control_breaks_as_the_model_defines_it() 
         ],
         [true, false, false, false, false],
         "[a defined invariant, one in a comment, one the model lacks, a test's opening words, a cited line]"
+    );
+    let held = |name| undefined(&named(name), "quint/case.qnt", QUINT).is_none();
+    assert_eq!(
+        ["Fresh", "Stale", "held"].map(held),
+        [true, false, false],
+        "[a value of a Quint module, one in a comment, a name that no value has]"
     );
 }

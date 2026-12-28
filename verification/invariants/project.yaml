@@ -8,7 +8,6 @@ scope:
 out_of_scope:
   - the cells on the long-running simulation lanes long-run and search-nightly, and every other record of a cell, which stay leads
   - the cells whose candidate's lane the row judge has no arm for (kani, verus, rc11, genmc)
-  - the candidates on the quint lane, which the ledger lists under excluded as no-lane until a row states each on a lane case of its record, with the texts of one control as its mutant
   - the relation between a shipped binary and its source, every row being about source
   - a device of the nvme or hdd kind, since every source runs on a model, a simulated disk or a scripted driver
 fault_model: []
@@ -18,6 +17,7 @@ tools:
 trusted_base:
   - the row judge, scripts/tool.sh verify-receipts row, with its launcher scripts/tool.sh and the verifier's sources under crates/kestrike-tools/src/verify_receipts/ with their tool root, all of which frozen_paths lists, and the other modules of the tools crate that the judge calls, the selector under crates/kestrike-tools/src/selector/, the reproducer under crates/kestrike-tools/src/test_run/ and the reader of a failed test's output under crates/kestrike-tools/src/red_green/ among them, which stay editable, as do the tools crate's build script crates/kestrike-tools/build.rs, which lists the crate's tools for the launcher's binary and takes the digest of each judge's sources, and its manifest crates/kestrike-tools/Cargo.toml; a row receipt's key holds a digest of the sources under crates/kestrike-tools/src/verify_receipts/ alone, and not of the tool root, by which two receipts are compared with one another and no receipt is compared with the freeze
   - the workspace lane that the row judge reads, scripts/rust-lane.sh workspace with its summary and its receipt step, under the toolchains and the native install versions that .github/workflows/agent-checks.yml states, both files being listed in frozen_paths, and the read-only path of credit by which the row judge takes the lane's verdict
+  - the Quint lane that the row judge reads for a row of the job quint, with its runner and its judge under crates/kestrike-tools/src/quint_check/ and crates/kestrike-tools/src/judge_quint/, whose list of cases states each control's replacement of a model's line, verification/quint/expected.json with each case's declared outcome and the pinned tools of that lane, and the models that a row's model imports, among them quint/coverage.qnt behind quint/joins.qnt, all of which stay editable
   - the Loom lane and the TLC lane that the row judge reads for a row of the job loom or tlc, each a function of scripts/rust-lane.sh with its summary and its receipt step; the TLC runner and its judge under crates/kestrike-tools/src/tla_check/ and crates/kestrike-tools/src/judge_tlc/, whose list of cases states each control's replacement of a model's line, and verification/tlc/expected.json with each case's declared outcome, all of which stay editable; the pinned JDK, the pinned TLA+ tools and the pinned Loom; and verification/models/links.json, by which review pairs an action of a model with the code
   - a live receipt of a row can rest on a stored lane run, and a row judgment with no stored run executes the whole workspace lane, whose main step has a limit of 303 minutes; two live receipts with equal keys do not show two lane runs, since a receipt records no identity of its lane run, so the grader supplies two distinct clean lane runs of the judged commit, one for each live judgment of a row
   - production source and the test support outside frozen_paths can change with no stale receipt and no freeze finding, since a receipt's inputs are the row's statement file and mutant target; a credit speaks for the one commit that its receipts name, so before a credit the grader checks that both live receipts and the mutant receipt name the judged commit in run.commit, since a mutant receipt's key holds no commit
@@ -81,6 +81,12 @@ frozen_paths:
   - crates/kestrike/src/storage/volume/warm_sim_tests.rs
   - crates/kestrike/src/storage/volume/warm_tests.rs
   - crates/kestrike/src/storage_unit.rs
+  - quint/joins.qnt
+  - quint/keyops.qnt
+  - quint/mint.qnt
+  - quint/preserve.qnt
+  - quint/suffix.qnt
+  - quint/tenure.qnt
   - tla/Device.cfg
   - tla/Device.tla
   - tla/DeviceMC.tla
