@@ -190,10 +190,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let mut pass = self.swept.take().unwrap_or_default();
         let held = |(shard, active): (&Shard, &VolumeId)| pass.actives.get(shard) == Some(active);
         pass.whole &= actives.iter().all(held);
-        pass.actives.extend(actives);
-        if fresh {
+        let moved = |(shard, active): (&Shard, &VolumeId)| {
+            (pass.actives.get(shard)).is_some_and(|held| held != active)
+        };
+        if fresh || actives.iter().any(moved) {
             pass.kept.clear();
         }
+        pass.actives.extend(actives);
         if fresh || !pass.whole {
             self.read_disks(view.directory.disks(), &mut pass, sources);
             view.disks.clone_from(&pass.kept);
