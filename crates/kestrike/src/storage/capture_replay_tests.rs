@@ -442,7 +442,8 @@ impl<'s> Replay<'s> {
                     return Err("complete submitted a unit of a released pass".into());
                 }
                 let saved = storage.capture_saved(counter);
-                self.saved = saved.map_err(|error| format!("complete {error:?}"))?;
+                let saved = saved.map_err(|error| format!("complete {error:?}"))?;
+                self.saved = saved.into_iter().collect();
                 finish_test_capture(storage, counter)
                     .map_err(|error| format!("finish {error:?}"))?;
                 self.checkpoint = (self.emitted.iter().chain(&self.saved).cloned()).collect();

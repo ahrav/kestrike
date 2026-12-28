@@ -2246,9 +2246,9 @@ fn a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_atte
     });
 }
 
-/// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
+/// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read or for a host posture that its words do not admit, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
 ///
-/// The case rejects a start that asks for the function's stop wherever it ends, behind a proven stop among them, and one that writes the command register of a function its environment never probed.
+/// The case rejects a start that asks for the function's stop wherever it ends, behind a proven stop among them, and one that writes the command register of a function its environment never probed. Its row of the host posture rejects a start that classes the posture's refusal with the starts that entered native initialization: that start asks for the function's stop, finds bus mastering on and does not return.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2270,24 +2270,33 @@ fn a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_
         let rows = [
             // A refusal that belongs to no stage: the core cannot be read.
             (
+                false,
                 (None, Some(Plant::Coreless)),
                 vec![free(10), free(10)],
                 "unstarted",
             ),
+            // Another refusal that belongs to no stage: the host stands in the physical-address posture, and the start's words do not admit it.
+            (true, (None, None), vec![free(10), free(10)], "unstarted"),
             (
+                false,
                 (Some(Stage::Arena), None),
                 vec![free(10), free(10)],
                 "Arena",
             ),
             (
+                false,
                 unconfigured,
                 vec![free(10), free(9), free(9), free(10)],
                 "Environment",
             ),
         ];
-        for (script, counts, failed) in rows {
+        for (physical, script, counts, failed) in rows {
             let state = scratch("unprobed");
-            let shown = run_start("start-fail", &state, UNROUTED, script, &counts, true);
+            let scene = Scene {
+                physical,
+                ..Scene::default()
+            };
+            let shown = run_given(scene, "start-fail", &state, UNROUTED, script, &counts, true);
             assert!(!shown.ok && !shown.reported, "{failed}");
             assert_eq!(failed_and_held(&state), [failed, "none", "false"]);
             assert_eq!(shown.clears, 0, "{failed}: nothing was probed");

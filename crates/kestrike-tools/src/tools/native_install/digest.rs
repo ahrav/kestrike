@@ -2,7 +2,7 @@
 //! `crates/spdk-sys/native/install.sh record` compares with a record: the digest of the install's
 //! raw headers, or the one taken with the install's prefix replaced by the record's. INCLUDEDIR
 //! is the install's include root and PREFIX the `prefix` variable of its libdpdk metadata, each
-//! as `pkg-config` printed it without its final line feeds, and LINE is the record's target line.
+//! the one word that the word `answer` printed for its query, and LINE is the record's target line.
 //!
 //! The record's include root is the first word of LINE, split at single spaces, that starts with
 //! `-I` and is not `-Inative`, without the `-I`. Where that root ends in `/include` and
