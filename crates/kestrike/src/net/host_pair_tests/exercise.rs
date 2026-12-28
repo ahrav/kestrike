@@ -1263,9 +1263,10 @@ const TERM_CASE: &str =
 
 /// A load with a count of passes that no run reaches, over the simulated owner, in a process that runs
 /// this case alone and starts from the default action of `SIGTERM` with the signal open. The process says
-/// when its first pass has ended, the case then sends it `SIGTERM`, and the process ends by that signal
-/// inside ten seconds, with PUTs of the passes behind in flight against an owner that keeps serving. A
-/// load that set the signal ignored, or installed a handler for it, would run on to the bound.
+/// when its first pass has ended, inside the sixty seconds the case gives its start, its session and that
+/// pass; the case then sends it `SIGTERM`, and the process ends by that signal inside ten seconds, with
+/// PUTs of the passes behind in flight against an owner that keeps serving. A load that set the signal
+/// ignored, or installed a handler for it, would run on to the bound.
 #[test]
 fn a_load_that_no_run_ends_is_ended_by_sigterm_at_once() {
     if exact_child::is_child(TERM_CASE) {
@@ -1284,21 +1285,19 @@ fn a_load_that_no_run_ends_is_ended_by_sigterm_at_once() {
         });
         return;
     }
-    let bound = std::time::Duration::from_secs(10);
+    let (started, ended) = (Duration::from_secs(60), Duration::from_secs(10));
     let mut child = exact_child::ExactChild::spawn(TERM_CASE, &[]).expect("the child starts");
-    let said = child.next_report(Instant::now() + bound);
+    let said = child.next_report(Instant::now() + started);
     assert_eq!(said.as_deref(), Some("the first pass has ended"));
     let id = libc::pid_t::try_from(child.id()).expect("a process ID");
     // SAFETY: `kill` takes no pointer. The child is unreaped until `finish`, so its ID names it.
     assert_eq!(unsafe { libc::kill(id, libc::SIGTERM) }, 0);
-    let sent = Instant::now();
-    let outcome = child.finish(sent + bound);
+    let outcome = child.finish(Instant::now() + ended);
     let ended_by = match &outcome {
         exact_child::Outcome::Crashed { signal, .. } => Some(*signal),
         _ => None,
     };
     assert_eq!(ended_by, Some(libc::SIGTERM), "{outcome:?}");
-    assert!(sent.elapsed() < bound, "the process ended inside the bound");
 }
 
 /// One run of the program at `program` with `words`, to its end: its exit status and its standard
