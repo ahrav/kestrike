@@ -15,7 +15,7 @@ use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::{BufferArena, EngineBudget, PoolKind, PoolSpec, Storage};
 
-use super::{SHAPE, heap_arena, home, owners};
+use super::{LIMITS, SHAPE, heap_arena, home, owners};
 
 /// What a caller that builds its own driver gets over one link for each endpoint: the driver's transport, a receive view and one release board an endpoint over an arena of the caller's pools, and the owners' side.
 pub(crate) struct LinkedOwners<'m> {
@@ -96,7 +96,9 @@ pub(crate) fn linked_owners(
     body: impl FnOnce(LinkedOwners<'_>),
 ) {
     let _sessions = crate::storage::restart_sessions();
-    let homes: Vec<_> = (0..endpoints).map(|at| home(seed + at as u64)).collect();
+    let homes: Vec<_> = (0..endpoints)
+        .map(|at| home(seed + at as u64, LIMITS.body_cap as usize))
+        .collect();
     // Declared behind every arena a device of the scene stands over, so each device's pending commands are dropped ahead of its arena.
     let controls = Controls::default();
     let owner_pools: Vec<_> = (0..endpoints).map(|_| pool()).collect();

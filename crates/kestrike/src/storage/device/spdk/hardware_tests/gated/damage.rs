@@ -631,6 +631,7 @@ impl Reads<'_> {
             slot_count: descriptor.slot_count,
             n_max: self.layout.entries as usize,
             record_chunk_len: storage.record.chunk_len(),
+            extents: storage.pool.image.largest.extents() as usize,
         };
         let mut slot = SlotReader::with_read_len(
             (Crc32c::detect(), BlockWrite::Atomic),

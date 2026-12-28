@@ -115,20 +115,24 @@ the cache's own owner.
   open by its owner and mode: a directory that passes both, and that the path came to name between the rule's
   read and their open, takes their records.
 
-  It lays once: beside an `authority` entry that stands when it looks, readable or not, it leaves that entry as
-  it stood and exits 1. The second `start` of a cycle so meets the record the first met, and a record lost
-  between the two starts stays lost: the second open is refused `local`. Both hold for a cycle that runs its
-  steps in the order above, among commands that take the owner lock. The case cannot tell a wiped directory
-  from one whose record the cache removed, and its write replaces an entry that a writer outside the lock
-  places between its look and its write.
+  It lays once. Beside an `authority` entry that stands when it looks, readable or not, it leaves that entry
+  as it stood and exits 1. Beside one that stands at its publish, having taken the name behind the look, it
+  exits 1 as well and neither replaces the entry nor writes its bytes. An entry that takes the name behind
+  the look and leaves it ahead of the publish refuses nothing. Its publish is a rename that replaces no
+  entry, so the rule rests on that rename, whoever else writes the state directory. The second `start` of a
+  cycle so meets the record the first met, where no other writer changed the directory between, and a
+  record lost between the two starts stays lost: the second open is refused `local`. Both hold for a cycle
+  that runs its steps in the order above. The case cannot tell a wiped directory from one whose record the
+  cache removed.
 
   It exits 1 as well where it cannot take the owner lock, where the local record's check refuses the state
   directory, where its look cannot tell whether an entry stands, where the write returns an error, where the
   record does not read back and where its line does not print. A standard output that is closed is no such
   case: a write to it returns no error, so the case exits 0 there with the record laid and no line. Exit 1
-  rolls nothing back. Behind a line that does not print the record is laid; behind a record that does not
-  read back, and behind a write error, the
-  entry may stand. A second `prepare` then exits 1 beside that entry until `wipe` runs. On an exit of 1 the
+  rolls nothing back. A line that does not print undoes no record: behind it the record that was read back
+  is laid; behind a record that does not read back, and behind a write error, the entry may stand. A second
+  `prepare` then exits 1 beside that entry until `wipe` runs, where no other writer changed the directory
+  between. On an exit of 1 the
   cell cuts the cycle. It begins the next at `wipe` only once no command or owner still uses the state
   directory and the device of an earlier cycle is confirmed handed back, by a `stop` of the cell that ended
   with 0 or by a directory that holds no mappings record; a custody mark of this boot is no wipe's to clear,
@@ -1578,7 +1582,7 @@ through its group, at which the kernel clears bus mastering; it reads the comman
 decoding set and bus mastering clear; it reads the controller's capabilities, configuration and status; where
 the enable bit reads set it waits for ready, writes the bit clear and reads the status until ready reads
 clear; it reads the configuration and the status again as a proven disable, unchanged, and then the command
-register with bus mastering still clear; and it closes every descriptor of the function. That proof alone
+register with bus mastering still clear, and behind it the function's Transactions Pending clear; and it closes every descriptor of the function. That proof alone
 removes the mark, by its bytes: no word of this guide, no variable and no option does. Each of the two waits
 is at most 1000 reads 10 ms apart, and fewer where the controller's own timeout is shorter.
 
@@ -1792,12 +1796,24 @@ exercise here ends the instance, so a value of true changes no row and leaves th
 asks nothing.
 
 The three files stand under the record's rule. `prepare` writes them only where the local source reports
-`authority` absent; beside an `authority` entry it exits 1 and leaves all three as they stood. `authority` is
-the last of the three writes, so a run that ends between two writes leaves no `authority`: a `start` is
-refused `local`, and the next `prepare` writes all three, under a key it draws. A run that ends inside a
-write can leave that write's staging entry; the next `prepare` then exits 1 at that file, and `wipe` clears
-the entry, as behind every exit of 1. A key that the entropy source does not give exits 1 with no entry
-written.
+`authority` absent; beside an `authority` entry it exits 1 and leaves all three as they stood. An `authority`
+entry that stands at the record's publish, having taken the name behind that look, is neither replaced nor
+written: the entry and its bytes are held, and `prepare` exits 1 with its writes of `host.key` and
+`assignment` in place. An entry that takes the name behind the look and leaves it ahead of the publish
+refuses nothing. A state directory that the local record's check refuses ahead of the record's write ends
+`prepare` with 1 as well, with no record written and those two writes in place. Those two writes are of
+the replacing form: each attempts to replace the entry under its name. A write that succeeds replaces a
+regular file or a symbolic link there, the link as the link itself. A directory is not replaced: `prepare`
+exits 1 at that file, with an earlier write of the two left standing. The record's rule covers neither
+name. `authority` is the last of the three writes, so a run that ends between two writes leaves no
+`authority`: a `start` is refused `local`, and the next `prepare` writes all three, under a key it draws,
+where no other writer changed the directory between. A run that ends inside a write can leave that write's
+staging entry. The next `prepare`'s acquisition of the owner lock attempts to sweep a complete staging
+entry of the record, `authority.tmp`: a regular file of the command's user under one name that is empty or
+holds a whole record. A staging entry that stands behind that acquisition, one the sweep kept or one of
+`host.key` or `assignment`, which that acquisition's sweep does not take, ends that `prepare` with 1 at
+that file, and `wipe` clears the entry, as behind every exit of 1. A key that the entropy source does not
+give exits 1 with no entry written.
 
 The line `AUTHORITY` carries two members more: `zone`, and `delete_on_termination`, which reads
 `false, stated and not read` for an `st1` volume and `unstated` for a local NVMe disk.
@@ -1903,8 +1919,8 @@ fill of that class takes two commands, and all ten points hold.
 One switch that only a test build sets stands under the attach of these cases. Supply row S4 is selected
 for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's
 tests, on a thread that holds the kind's label (`assume_label`): a shipped build's serving admission
-accepts neither kind, and of the shipped programs the soak run alone attaches one of the two under an
-authority, `nvme`, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
+accepts neither kind, and of the shipped programs the soak run alone attaches the two under an
+authority, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
 switch: the store client's create writes such a record at generation 1 in every build
 (`ShardRecord::creatable`).
 

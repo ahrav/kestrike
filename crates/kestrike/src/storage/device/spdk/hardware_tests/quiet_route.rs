@@ -68,6 +68,10 @@ impl<C: Config> Config for Traced<C> {
         self.said("config: command", self.0.command())
     }
 
+    fn no_request_pending(&self) -> std::io::Result<()> {
+        self.said("config: pending", self.0.no_request_pending())
+    }
+
     fn close(self) -> std::io::Result<()> {
         let Self(config, began) = self;
         Traced((), began).said("config: close", config.close())

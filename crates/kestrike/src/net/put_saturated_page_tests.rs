@@ -47,7 +47,8 @@ fn a_saturated_page_refuses_a_begin_of_each_of_its_keys_at_every_version_with_at
         let before = attempts(&scene);
         let begins = [(1, 5), (1, 9), (5, 0), (7, 0), (7, 9)];
         for (at, (name, version)) in (0..).zip(begins) {
-            let id = request(at % 4, 1 + u64::from(at / 4));
+            // A session holds two wire slots, and a refused BEGIN leaves its slot to the next generation.
+            let id = request(at % 2, 1 + u64::from(at / 2));
             assert_eq!(
                 refusal(&mut scene, id, name, version),
                 Some(Status::AttemptExhausted),
@@ -59,7 +60,7 @@ fn a_saturated_page_refuses_a_begin_of_each_of_its_keys_at_every_version_with_at
             before,
             "no refused BEGIN starts an attempt"
         );
-        let other = named_begin(&mut scene, request(1, 2), 2, 9);
+        let other = named_begin(&mut scene, request(1, 3), 2, 9);
         assert_eq!(
             scene.one(1, &other).kind,
             Kind::PutAuthority,
@@ -85,8 +86,10 @@ fn a_stored_saturated_page_with_no_entry_refuses_a_begin_with_attempt_exhausted(
         let _client = fenced(&mut scene, &store, &record);
         let before = attempts(&scene);
         for (at, (name, version)) in (0..).zip([(1, 0), (1, 9), (3, 9)]) {
+            // A session holds two wire slots, and a refused BEGIN leaves its slot to the next generation.
+            let id = request(at % 2, 1 + u64::from(at / 2));
             assert_eq!(
-                refusal(&mut scene, request(at, 1), name, version),
+                refusal(&mut scene, id, name, version),
                 Some(Status::AttemptExhausted),
                 "key {name} at version {version}"
             );
@@ -107,13 +110,15 @@ fn an_interval_and_a_held_entry_refuse_a_begin_with_contended_beside_a_saturated
         (scene.owner.coverage_mut().unwrap()).hold((key(4), versions(5, 9)));
         let begins = [(2, 6), (2, 0), (4, 6), (4, 0)];
         for (at, (name, version)) in (0..).zip(begins) {
+            // A session holds two wire slots, and a refused BEGIN leaves its slot to the next generation.
+            let id = request(at % 2, 1 + u64::from(at / 2));
             assert_eq!(
-                refusal(&mut scene, request(at, 1), name, version),
+                refusal(&mut scene, id, name, version),
                 Some(Status::Contended),
                 "key {name} at version {version}"
             );
         }
-        let outside = named_begin(&mut scene, request(0, 2), 2, 4);
+        let outside = named_begin(&mut scene, request(0, 3), 2, 4);
         assert_eq!(
             scene.one(1, &outside).kind,
             Kind::PutAuthority,
