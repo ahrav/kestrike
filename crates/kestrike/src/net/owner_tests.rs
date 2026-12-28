@@ -44,6 +44,8 @@ pub(super) const CAPS: Caps = Caps {
     window: 4,
 };
 
+const BATCH: u32 = 8;
+
 pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     endpoint: ENDPOINT,
     caps: CAPS,
@@ -57,7 +59,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         replies: 8,
         max_wait_us: 30_000_000,
     },
-    batch: 8,
+    batch: BATCH,
     lookup_retries: 3,
     lookup_work: 1024,
     request_slots: 4,
@@ -75,7 +77,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         commands: 8,
         command_bytes: 1 << 20,
         window: 4,
-        copy_bytes: 1 << 16,
+        copy_bytes: (BATCH * super::geometry::FRAGMENT_LEN) as usize,
         publish_tries: 4,
         publish_work: 1 << 12,
     },
