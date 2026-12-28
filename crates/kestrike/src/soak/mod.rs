@@ -75,7 +75,7 @@ mod unserving_tests;
 mod writer_tests;
 
 pub use acceptance::{
-    Judged, Selected, Unjudged, core_bounded, device_acceptance, exit_status, helped,
+    CORE_AT_ZERO, Judged, Selected, Unjudged, core_bounded, device_acceptance, exit_status, helped,
     limits_as_errors, selected,
 };
 #[cfg(test)]
@@ -101,7 +101,9 @@ pub(crate) use store::{
 };
 
 #[cfg(any(test, feature = "measure"))]
-pub(crate) use store::{Draw, Records, RecordsRefused, Tenancy, draw};
+pub(crate) use store::{
+    Draw, Records, RecordsRefused, Tenancy, bounded_limits, draw, draw_bounded,
+};
 pub use store::{Locked, STORE_DIR};
 
 use std::io::Write;

@@ -174,16 +174,15 @@ impl Drive {
         }
     }
 
-    fn capture(self) -> Option<(CaptureConfig, EngineBudget, u32)> {
+    fn capture(self) -> Option<(CaptureConfig, EngineBudget, (u32, u32))> {
         let names = self.steps().contains(&Step::Names);
         names.then(|| {
-            let (config, headroom, run_units) =
-                super::capturing().capture.expect("a capture policy");
+            let (config, headroom, pass) = super::capturing().capture.expect("a capture policy");
             let config = CaptureConfig {
                 time_ceiling_ns: 1_000_000,
                 ..config
             };
-            (config, headroom, run_units)
+            (config, headroom, pass)
         })
     }
 
@@ -840,7 +839,10 @@ fn alarms(kind: RecoveryKind, check: RecoveryCheck) -> BTreeMap<String, (&'stati
     let row = |name: &str, severity, at| (name.to_owned(), (severity, at));
     let fresh = (kind == RecoveryKind::Fresh).then(|| row("fresh-refused", "ticket", 3));
     let suffix = (check == RecoveryCheck::SuffixOnly).then(|| row("suffix-only", "page", 1));
-    fresh.into_iter().chain(suffix).collect()
+    let parked = matches!(check, RecoveryCheck::Named | RecoveryCheck::Coverage);
+    let record =
+        (kind == RecoveryKind::Restart && parked).then(|| row("record-uncompletable", "page", 1));
+    fresh.into_iter().chain(suffix).chain(record).collect()
 }
 
 fn reads_its_entry(
