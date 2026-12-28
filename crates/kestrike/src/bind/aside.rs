@@ -229,20 +229,25 @@ fn log_sweeps(
         .and_then(|bytes| {
             FileLog::in_dir(store.as_fd(), WATERMARK)?.judged(store.as_fd(), bytes, false)
         });
+    let absent = |record: &str| match store.link_metadata(OsStr::new(record)) {
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(unread(error)),
+        Ok(_) => Ok(false),
+    };
+    let last = "the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark";
     match judged {
         Ok(judged) => Ok(judged.is_some()),
         Err(error) if Misplaced::of(&error).is_some() => Err(unread(error)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            match store.link_metadata(OsStr::new(&shard_record())) {
-                Err(absent) if absent.kind() == io::ErrorKind::NotFound => Err(
-                    "it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark"
-                        .to_owned(),
-                ),
-                Err(error) => Err(unread(error)),
-                Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match absent(&shard_record())? {
+            true => Err(format!("it holds marks, and {last}")),
+            false => Ok(false),
+        },
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            match absent(WATERMARK)? && absent(&shard_record())? {
+                true => Err(format!("its read failed: {error}, and {last}")),
+                false => Ok(false),
             }
         }
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(false),
         Err(error) => Err(unread(error)),
     }
 }
