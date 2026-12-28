@@ -742,7 +742,7 @@ blocked for a host that lacks one of the three conditions of its Pass.
   `silent_periods` reads 6, the zone loop's default, and whose `report_period_us` is longer than the host
   agent's bound on a status's freshness (`STALE_US`, 3 s): at a period at or below that bound
   one owner status can stand in more than one report, and its count reads flat between them. Read both values
-  from each zone's `{config}`. The report holds no count of reads offered, so the row
+  from each zone's `{config}`. From this revision's build on, the zone's reconciler refuses a `{config}` whose report period is at or below that bound (`zone configuration refused: ReportPeriod`, [RB-control-plane](RB-control-plane.md) step 3); a reconciler of an earlier build loads one, so the read stays. The report holds no count of reads offered, so the row
   also fires on an idle owner, and step T1 of the stall procedure tells the two apart from the client's side.
   The row fires once on a flat run and raises nothing more until the count rises or the run ends another way,
   so step T1 keeps an idle owner's ticket open and repeats its reads meanwhile. The count is of completed reads alone,

@@ -1358,18 +1358,23 @@ Failures with one cause cluster, so the same rate can give another share,
 and a second send that follows its first within a read's time meets the
 same cause more often than an independent chance gives.
 
-A lone loss is decided on a tick that reads every shard and follows such a
-tick, so it waits for two of them in a row. Where `q` is the share of a
-zone's ticks that read every shard, the wait is `(1 + q) / q^2` ticks on
-average: 3 ticks at `q` 0.74, and 420 ticks, 70 minutes at the default
-`tick_us`, at `q` 0.05, the zone of 1,000 shards above. A tick's status line
+At the default `loss_ticks` of 2 a lone loss is decided on a tick that reads
+every shard and follows such a tick, so it waits for two of them in a row.
+Where `q` is the share of a zone's ticks that read every shard, and a tick
+reads them with that chance whatever the tick before it read, the wait is
+`(1 + q) / q^2` ticks on average, counted from the first tick whose listing
+shows the volume in `error`, that tick included: 2 ticks at `q` 0.997, the
+zone of 1,000 shards above, a wait that ends on the tick behind that first
+one, and 2.5 ticks at `q` 0.87, the zone of 4,096. The wait is 420 ticks,
+70 minutes at the default `tick_us`, at `q` 0.05, which the zone of 1,000
+shards meets where one send in 125 is lost. A tick's status line
 prints `store` in `complete=` where the tick read every shard, so a zone's
 journal gives its `q`. This service writes no receipt, so the decision lasts
 for its tick alone: the shard's row reads `Replacing` at `Open` on each tick
 that is the second or a later one of such a run, and `LossUnconfirmed` on
 every other tick that reads the shard, for as long as the volume stays lost.
-In the example the row reads `Replacing` on five documents in nine at 100
-shards and on one in 400 at 1,000. `volume-lost` and `shard-blocked`
+In the example the row reads `Replacing` on 994 documents in 1,000 at 1,000
+shards and on three in four at 4,096. `volume-lost` and `shard-blocked`
 keep one firing each through those changes.
 
 The store table has to give a tick's reads inside each tick period: for
@@ -1648,7 +1653,7 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | `status_key` | The absolute path of the status key file, which holds no control character, such as a line feed. A line on the status key file prints this path. |
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. The service holds `name` to its form alone: 1 to 63 lowercase letters, digits and hyphens that extend `region` in the shape of a zone name. No check reads whether the account holds a zone of that name, or whether it is the zone of the directory file's instances. Under the name of another zone the zone listings return that zone's volumes and instances, and under a name the account lacks they return none; both read as complete listings. What a person then sees: `init`'s line of the times and the first line of each run print the configured name as `name=<name>`, between the zone's number and the `writer`; the ticks print `complete=instances,volumes,store` as under the zone's own name; and each `status.json` reads `part.volumes.available` 0 and `part.volumes.unknown` at the count of the shards the tick read, one for each shard's active volume. A volume that fails in the zone the file was written for stays under `unknown` and never reaches `part.volumes.lost`, the signal of the page `volume-lost`, and no row of the alarm catalog reads `part.volumes.unknown`. So read the printed name against the zone in which the directory file's instances run, at `init` and at each start. |
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
-| `report_period_us` | The host report producers' sealing period. |
+| `report_period_us` | The host report producers' sealing period. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. |
 | `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. |
 
 A whole file follows, this guide's one example of it, with the paths of
@@ -1779,8 +1784,9 @@ A field whose name ends in `_us` is a time in microseconds:
 `"tick_us": 10000000` is 10 s. The four times of `owner` (`window`,
 `report_deadline`, `report_period`, `clock_error`) share the owners'
 serving-clock unit, and the service checks them among themselves. The
-checks hold the times to each other and hold two of them to a bound:
-`detach_settle_us` above 120 s plus `tick_us`, and `tick_us` at 1000, one
+checks hold the times to each other and hold three of them to a bound:
+`detach_settle_us` above 120 s plus `tick_us`, `report_period_us` above
+3000000, three seconds, and `tick_us` at 1000, one
 millisecond, or more. A `tick_us` of 10, ten seconds written as a count of seconds, is
 refused with `zone configuration refused: TickFloor`. A time written in
 milliseconds can pass every check: a `tick_us` of 10000 is admitted as
@@ -3270,8 +3276,9 @@ The files:
   a lower format by its `format`. A plan under the warm-up hold admits no
   start and gives no slot a step, so its rows name no limit and its
   `unit_holders` are the slots that `inflight` counts. This service's
-  loop stays under that hold while its admitted directory lists a host
-  in the zone, as the paragraph on the report source below states.
+  loop stays under that hold in a run whose every admitted directory
+  listed a host in the zone, as the paragraph on the report source below
+  states.
 
   Two states keep a limit's starts or units with one shard, and the
   rows show each. In the first a shard's record names a lost standby and
@@ -3387,7 +3394,23 @@ time has passed and each source has read complete on some tick of the run
 (the store: answered, as below), so it stays on for a run whose every
 admitted directory listed a host in the zone. An admitted directory with no host in the zone counts as a
 complete report read, and a later directory that adds hosts does not
-restore the hold. A directory refused before the run admits one yields a
+restore the hold.
+Behind an ended hold this service still hears no host.
+A shard of single reach then reads `LossUnconfirmed` with the class
+`Blocked` for the rest of the run, over a sound host and a sound device
+as well, wherever its volume's health and its replacement give it no
+other state. `shard-blocked` fires at the third such status and stands for
+the rest of the run, so a shard that blocks later, as one whose volume's
+status turns `impaired`, raises no firing of its own. `host-silent`,
+`shard-silent` and `no-standby-past-target` fire where the hold kept them
+quiet, and a firing of one of those three that stands when the service
+starts again stays standing under the next run's hold, since a status
+under the hold ends nothing. A start over a directory that lists a host
+in the zone puts the hold back for that run. So the zone's first
+directory lists the zone's hosts, and where the service started ahead of
+them, a stop and a start of the unit behind the first install that lists
+one put the run under the hold.
+A directory refused before the run admits one yields a
 document with no shard rows; once a directory is admitted, a refused
 reread marks its shards `Unobserved`.
 
