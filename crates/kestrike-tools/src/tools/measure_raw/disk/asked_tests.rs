@@ -191,6 +191,7 @@ fn the_road_through_spdk_reads_its_options_and_gives_each_wait_a_minute() {
         allow_no_iommu: true,
         settle: Duration::from_secs(180),
         grace: Duration::from_secs(60),
+        answer: Duration::from_secs(600),
     };
     assert_eq!(both.spdk, Some(expected));
     let alone = sweep(&format!("--road spdk {ROAD}")).expect("one road");
@@ -199,6 +200,11 @@ fn the_road_through_spdk_reads_its_options_and_gives_each_wait_a_minute() {
             .spdk
             .is_some_and(|spdk| spdk.alone && !spdk.allow_no_iommu)
     );
+    for kind in ["ebs", "hdd"] {
+        let road = format!("--road spdk {}", ROAD.replace("nvme", kind));
+        let read = sweep(&road).expect(kind).spdk.expect("one road");
+        assert_eq!(read.kind, kind);
+    }
 }
 
 #[test]
@@ -258,7 +264,20 @@ fn a_road_with_an_option_missing_or_misplaced_is_refused_by_its_cause() {
         (
             Word::Sweep,
             format!("{sweep} --road spdk {}", ROAD.replace("/p.so", "/p:q.so")),
-            "holds a colon or white space",
+            "holds a colon, a dollar sign or white space",
+        ),
+        (
+            Word::Sweep,
+            format!(
+                "{sweep} --road spdk {}",
+                ROAD.replace("/p.so", "/${LIB}/p.so")
+            ),
+            "holds a colon, a dollar sign or white space",
+        ),
+        (
+            Word::Sweep,
+            format!("{sweep} --road spdk {ROAD}").replace("--record", "--record --allow-no-iommu"),
+            "\"--record\" takes a value",
         ),
         (
             Word::Sweep,

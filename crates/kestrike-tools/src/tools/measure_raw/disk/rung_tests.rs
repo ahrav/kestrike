@@ -259,4 +259,13 @@ fn a_recorded_output_of_spdk_s_engine_reads_to_its_queues_and_fio_s_own_percenti
     let other = Engine::Spdk { memory_mib: 1025 };
     assert!(refused(other, SPDK_RECORDED).contains("\"mem_size_mb\""));
     assert!(refused(Engine::Libaio, SPDK_RECORDED).starts_with("the output: "));
+    for id in [0, 1] {
+        let other = SPDK_RECORDED.replacen(" qid 2\n", &format!(" qid {id}\n"), 1);
+        let expected = format!("read: the engine names the queues [1, {id}] for its 2");
+        assert_eq!(refused(engine, &other), expected);
+    }
+    let noted = |text: &str| format!("fio: a notice\n{text}");
+    assert!(refused(engine, &noted(SPDK_RECORDED)).starts_with("the output: "));
+    let kernel = groups(noted(RECORDED).as_bytes(), &[job(Load::Mixed)], ran);
+    assert!(kernel.expect_err("a notice").starts_with("the output: "));
 }

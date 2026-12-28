@@ -1,7 +1,7 @@
 //! `Job` derives the options of one fio job group. `groups` validates fio's `json+` output against
 //! the jobs asked: the release, the options, and that each asked side ran its whole span.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use super::super::run::RELEASE;
@@ -285,7 +285,9 @@ pub(super) fn groups_on(
     };
     let read = jobs.iter().zip(entries).zip(queue_ids).enumerate();
     let read = read.map(|(at, ((job, entry), queue_ids))| {
-        if engine != Engine::Libaio && queue_ids.len() as u64 != job.queues {
+        let distinct: BTreeSet<_> = queue_ids.iter().filter(|id| **id > 0).collect();
+        let counts = [queue_ids.len(), distinct.len()].map(|count| count as u64);
+        if engine != Engine::Libaio && counts != [job.queues; 2] {
             return Err(format!(
                 "{}: the engine names the queues {queue_ids:?} for its {}",
                 job.name, job.queues

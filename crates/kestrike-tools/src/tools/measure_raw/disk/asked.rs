@@ -17,6 +17,7 @@ const CPUS_MAX: u32 = 4096;
 const RATE_MAX: u64 = 1_000_000_000;
 const SPDK_SETTLE: Duration = Duration::from_secs(180);
 const SPDK_GRACE: Duration = Duration::from_secs(60);
+const SPDK_ANSWER: Duration = Duration::from_secs(600);
 const NO_IOMMU: &str = "--allow-no-iommu";
 const FLAGS: [&str; 17] = [
     "--condition",
@@ -110,6 +111,7 @@ pub(super) struct Spdk {
     pub(super) allow_no_iommu: bool,
     pub(super) settle: Duration,
     pub(super) grace: Duration,
+    pub(super) answer: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,9 +235,12 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
                 return Err(format!("--kind {kind:?} is none of ebs, nvme and hdd"));
             }
             let plugin = absolute("--plugin")?;
-            // The Linux dynamic linker splits LD_PRELOAD on spaces and colons.
-            if plugin.contains(|c: char| c == ':' || c.is_whitespace()) {
-                return Err(format!("--plugin {plugin:?} holds a colon or white space"));
+            // The Linux dynamic linker splits LD_PRELOAD on spaces and colons and expands $ORIGIN, $LIB
+            // and $PLATFORM in it.
+            if plugin.contains(|c: char| matches!(c, ':' | '$') || c.is_whitespace()) {
+                return Err(format!(
+                    "--plugin {plugin:?} holds a colon, a dollar sign or white space"
+                ));
             }
             Some(Spdk {
                 alone: road == "spdk",
@@ -246,6 +251,7 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
                 allow_no_iommu,
                 settle: SPDK_SETTLE,
                 grace: SPDK_GRACE,
+                answer: SPDK_ANSWER,
             })
         }
         (other, _) => return Err(format!("{name} takes no --road {other:?}")),
@@ -295,25 +301,33 @@ macro_rules! roads {
             $both,
             "On the road through SPDK the command makes each condition on the kernel's road first. It then lets go
 of the drive and binds it with PROGRAM, which is kestrike-bind and runs as root alone, under --kind
-and the module manifest --wc-manifest; --allow-no-iommu is handed on. The bind has a new state
-directory below /run for each drive. A local disk is bound by its serial and a volume name made of
-it, an EBS volume by its ID. Behind the last rung the command releases the drive, waits up to 60 s
-for its block device, which can carry another name, and holds it again. A drive that does not come
-back ends the command with exit 1, and the record reads stands: bound with the state directory.
+and the module manifest --wc-manifest. --allow-no-iommu is handed on, and with it the host may hold
+no hugepage outside its reserved pools. The bind has a new state directory below /run for each drive.
+A local disk is bound by its serial and a volume name made of it, an EBS volume by its ID.
+The bind takes the place of the command's hold. Ahead of fio the command compares the bind's record
+with the marked drive; it reads no counters and no identity around a rung. Behind the last rung it
+releases the drive, waits up to 60 s for its block device, which can carry another name, and holds
+and checks it again. Where it cannot, it exits 1: stands reads bound with the state directory, or
+unheld where no bind is on record any more.
 fio is not killed on this road, since a killed process on a host with no IOMMU leaves the drive able
 to write to memory that it no longer owns. At the run's own bound, at --limit-s and at a signal fio
 gets one SIGINT and 60 s. If it still runs, the command leaves the drives bound, records the process
-as overstayed_fio and exits 1: reboot the host ahead of the next bind. A bind or a release has 600 s.
+as overstayed_fio and exits 1: reboot the host ahead of the next bind. It does the same where a
+signal ended fio, and fio_killed_by holds that signal.
+A bind or a release has 600 s. One that runs on is left alone: stands reads unknown, running_bind
+holds its process ID, and the command exits 1. These waits can end behind --limit-s.
 udev keeps an event for each writer that closed the drive while the command held its lock, and opens
 the drive for about 90 ms for each once the lock is gone. So where kestrike-bind reads the drive as
 in use, the command asks again every 200 ms, for 180 s and no longer than --limit-s, and bind_asks
-counts the asks. Behind many write climbs that takes a minute or more. A bind that then stays in
-use, or ends with no answer on the drive, ends the command with exit 1 and no ceiling for the
-load. kestrike-bind gives none on a host that keeps starting processes: end those and start again.
+counts the asks. Behind many write climbs that takes a minute or more.
+kestrike-bind refuses a drive by its kind, its namespaces, its IOMMU group or the host's IOMMU
+posture. A bind that stays in use or fails in another way ends the command with exit 1 and no ceiling
+for the load, as on a host that keeps starting processes: end those and start again.
 SPDK's driver gives a queue 256 entries, or the drive's count where that is fewer, and keeps a
-quarter free; more requests wait in fio. A drive takes as many queues as the kernel holds for it.
-The record holds both counts, and queue_ids names the queues of each rung. Each run asks for free
-2 MiB pages: its queues times depth times largest request over every drive, and 512 MiB more.
+quarter free. A request above the drive's largest transfer takes several entries, and what finds none
+waits in that driver, so device_in_flight is null. A drive takes as many queues as the kernel holds
+for it. The record holds both counts, and queue_ids names the queues of each rung. Each run asks for
+free 2 MiB pages: its queues times depth times largest request over every drive, and 512 MiB more.
 "
         )
     };
@@ -421,23 +435,25 @@ before the climb ends. A list whose queues all have one parity can still read dr
 one half, so name processors on queues of both.
 bound is drive for a climb that ended so. It is unsettled, with no ceiling, where ran_out names what
 stood in the way: the processors, the depth of 256, or the repeats, where the last one still sank. A
-sweep with an unsettled climb runs to its end and exits 1. bound is cut where the command ended. A
-count of processors that is no power of two leaves the rest unused. least_in_flight is the least
-depth times queues within 2 percent of the ceiling, or of the best rung where there is none.
+sweep on one road with an unsettled climb runs to its end and exits 1. bound is cut where the command
+ended. A count of processors that is no power of two leaves the rest unused. least_in_flight is the
+least depth times queues within 2 percent of the ceiling, or of the best rung where there is none.
 ",
                 roads!(
-                    "  both    the kernel's climbs of a load, then those through SPDK. A condition is made again
-          ahead of each road's climbs of a load that writes. ceilings names the better road of each
-          load and size: the higher plateau, and within 2 percent of each other the one of the lower
-          p99 at the rung that gives its plateau, or the settled one. An unsettled climb that is higher
-          by more, and a road that ran no rung, leave the load without a ceiling, and the sweep exits 1.
+                    "  both    the kernel's climbs of a load, then those through SPDK. A condition, preconditioned
+          too, is made again ahead of each road's climbs of a load that writes. ceilings names the
+          better road of each load and size: the higher plateau, and within 2 percent of each other the
+          one of the lower p99 at the rung that gives its plateau, or the settled one. An unsettled
+          climb that is higher by more, two unsettled climbs and a road that ran no rung leave the load
+          without a ceiling, and the sweep exits 1. Else it exits 0, beside an unsettled climb too.
           Where PROGRAM refuses the drive, the road reads none, refused holds the reason, and the
           kernel's plateau stands.
 "
                 ),
                 "A climb through SPDK ends its depth at the greatest doubling within three quarters of a queue's
-entries, and its queues at the drive's count. Where the pages run short it is unsettled, ran_out
-reads memory, and pages holds both counts.
+entries, and its queues at the drive's count, which ran_out names queues. Where the pages run short
+it is unsettled, ran_out reads memory, and pages holds both counts. Each rung attaches the drive
+anew, so load_ahead_s counts a load with pauses.
 "
             )
         ),
@@ -460,7 +476,8 @@ record holds what the jobs offered together. Rounding shifts the mix and the spl
 Pacing is linear. fio waits for the requests in flight ahead of each pause, so how many are in
 flight follows from the rate and the drive, and the record holds fio's own depth levels. At a rate
 each size of a workload runs as a job of its own with the whole --depth, and parts holds the rates
-and the percentiles of each size.",
+and the percentiles of each size. Through SPDK each such job polls, so it takes --queues processors
+of its own.",
             concat!(
                 "  sustained       as measure-raw sweep --help states it.
 Without --condition the record reads as-found, which is no condition for a ceiling or a share. A

@@ -102,7 +102,7 @@ fn list(items: impl IntoIterator<Item = String>) -> String {
     format!("[{}]", items.into_iter().collect::<Vec<_>>().join(", "))
 }
 
-fn stated<T: ToString>(value: Option<T>) -> String {
+pub(super) fn stated<T: ToString>(value: Option<T>) -> String {
     value.map_or_else(|| "null".to_owned(), |value| value.to_string())
 }
 
@@ -201,9 +201,12 @@ impl Command<'_> {
             (None, _) => 1,
         };
         let queues = if word == Word::Sweep { most } else { queues };
-        if queues == 0 || queues > most {
+        let apart = self.asked.point.filter(|_| self.asked.spdk.is_some());
+        let apart = apart.map_or(1, |point| self.parts(point).len() as u64);
+        if queues == 0 || queues * apart > most {
             return Err(format!(
-                "--cpus gives a drive {most} processors for its {queues} queues"
+                "--cpus gives a drive {most} processors for its {} queues",
+                queues * apart
             ));
         }
         let shares = self.split.iter().flat_map(|split| &split.shares);
@@ -336,14 +339,20 @@ impl Command<'_> {
         Ok(read)
     }
 
+    fn seats(&self) -> Result<&Seats<'_>, String> {
+        let seats = self.seats.as_ref();
+        seats.ok_or_else(|| "no drive takes SPDK's road".to_owned())
+    }
+
     fn jobs(&self, road: Road, point: Point, timed: (u64, u64)) -> Result<Vec<Job>, String> {
         let (parts, mut jobs) = (self.parts(point), Vec::new());
+        let width = point.queues as usize;
         for (at, drive) in self.drives.iter().enumerate() {
-            let word = match (road, &self.seats) {
-                (Road::Spdk, Some(seats)) => seats.word(at, drive),
-                _ => drive.word().to_owned(),
+            let (word, apart) = match road {
+                Road::Kernel => (drive.word().to_owned(), 0),
+                Road::Spdk => (self.seats()?.word(at, drive), width),
             };
-            for (size, blocks, share) in &parts {
+            for (part, (size, blocks, share)) in parts.iter().enumerate() {
                 let unit = size.unwrap_or(MIB);
                 jobs.push(Job {
                     name: format!(
@@ -358,7 +367,7 @@ impl Command<'_> {
                     region: self.span(drive) / point.queues / unit * unit,
                     timed: Some(timed),
                     rates: paced(point, *share)?,
-                    cpus: self.cpus(at)[..point.queues as usize].to_vec(),
+                    cpus: self.cpus(at)[part * apart..][..width].to_vec(),
                 });
             }
         }
@@ -382,15 +391,13 @@ impl Command<'_> {
             .enumerate();
         let split = self.split.as_ref().filter(|_| point.size.is_none());
         let each = each.map(|(at, (drive, groups))| {
-            let held = match (road, &self.seats) {
-                (Road::Spdk, Some(seats)) => {
-                    seats.in_flight(at, point.depth) * point.queues * parts.len() as u64
-                }
-                _ => self.device_in_flight(at, point, parts.len()),
+            let held = match road {
+                Road::Kernel => Some(self.device_in_flight(at, point, parts.len())),
+                Road::Spdk => None,
             };
             let own = &jobs[at * parts.len()..(at + 1) * parts.len()];
             let region = own.iter().map(|job| job.region).min().unwrap_or(0);
-            let measured = (point, [load_s, offered, held, region]);
+            let measured = (point, [load_s, offered, region], held);
             rung(road, &drive.facts, measured, split, &parts, groups)
         });
         each.collect()
@@ -532,7 +539,9 @@ impl Command<'_> {
             self.whole(log, Step::Discard, ahead)?;
             return self.whole(log, Step::Fill, ahead);
         }
-        if condition != Condition::AsFound && ahead.is_none() {
+        if condition != Condition::AsFound && ahead.is_none()
+            || condition == Condition::Preconditioned && self.roads().len() > 1
+        {
             self.whole(log, Step::Pass, ahead)?;
             self.whole(log, Step::Pass, ahead)?;
         }
@@ -549,9 +558,9 @@ impl Command<'_> {
         (load, size): (Load, Option<u64>),
     ) -> Result<(), String> {
         let processors = self.cpus(0).len() as u64;
-        let limits = match (road, &self.seats) {
-            (Road::Spdk, Some(seats)) => seats.limits(processors),
-            _ => Limits::from(processors),
+        let limits = match road {
+            Road::Kernel => Limits::from(processors),
+            Road::Spdk => self.seats()?.limits(processors),
         };
         let (rungs, mapped) = (RefCell::new(Vec::<Rung>::new()), self.queues[0].clone());
         let both_halves = |queues: u64| match road {
@@ -654,8 +663,9 @@ impl Command<'_> {
         if let Some(point) = self.asked.point {
             let read = self
                 .rungs_on(self.roads()[0], point, 0)
+                .map(|rungs| log.rungs = rungs)
                 .map_err(String::from);
-            log.rungs = joined(read, self.handed_back())?;
+            joined(read, self.handed_back())?;
         }
         if word == Word::Sweep {
             self.swept(log)?;
@@ -668,11 +678,16 @@ impl Command<'_> {
         climbs.iter().filter(move |climb| climb.road == road)
     }
 
+    fn kept_from_spdk(&self, climbs: &[Climb], first: &Climb) -> bool {
+        let mut ran = climbs.iter().filter(|climb| climb.pairs(first));
+        self.refused() && ran.all(|climb| climb.road == Road::Kernel)
+    }
+
     fn better<'l>(&self, climbs: &'l [Climb], first: &Climb) -> Option<&'l Climb> {
+        let kept = self.kept_from_spdk(climbs, first);
         let climbs: Vec<_> = climbs.iter().filter(|climb| climb.pairs(first)).collect();
         let reached: Option<Vec<_>> = climbs.iter().map(|climb| climb.reached()).collect();
-        let roads = self.roads().len();
-        let open = if self.refused() { 1 } else { roads };
+        let open = if kept { 1 } else { self.roads().len() };
         let reached = reached.filter(|reached| reached.len() == open)?;
         better(&reached).map(|at| climbs[at])
     }
@@ -681,7 +696,7 @@ impl Command<'_> {
         let better = self.better(climbs, first);
         let own = climbs.iter().filter(|climb| climb.pairs(first));
         let mut roads: Vec<String> = own.map(Climb::summary).collect();
-        if self.refused() {
+        if self.kept_from_spdk(climbs, first) {
             roads.push("{\"road\": \"spdk\", \"bound\": \"none\"}".to_owned());
         }
         format!(
@@ -837,7 +852,7 @@ impl Climb {
 fn rung(
     road: Road,
     facts: &Facts,
-    (point, [load_s, offered, held, region]): (Point, [u64; 4]),
+    (point, [load_s, offered, region], held): (Point, [u64; 3], Option<u64>),
     split: Option<&Split>,
     parts: &[Part],
     groups: &[Group],
@@ -884,7 +899,7 @@ fn rung(
     let share: f64 = groups.iter().map(|group| group.processor_percent).sum();
     let text = format!(
         "{{\"road\": {}, \"serial\": {}, \"nsid\": {}, \"load\": {}, \"size\": {}, \"depth\": {}, \
-         \"queues\": {}, \"queue_ids\": {}, \"region_bytes\": {region}, \"asked_in_flight\": {}, \"device_in_flight\": {held}, \
+         \"queues\": {}, \"queue_ids\": {}, \"region_bytes\": {region}, \"asked_in_flight\": {}, \"device_in_flight\": {}, \
          \"load_ahead_s\": {load_s}, \"pacing\": {}, {rates}, \"read\": {}, \"write\": {}, \
          \"processor_percent\": {share:.2}, \"parts\": {}}}",
         quoted(road.name()),
@@ -896,6 +911,7 @@ fn rung(
         point.queues,
         stated(given),
         point.depth * point.queues * parts.len() as u64,
+        stated(held),
         stated(pacing),
         side(0, &read),
         side(1, &write),
@@ -956,6 +972,7 @@ fn admitted<'c>(
         let seats = Seats::admitted(host, spdk, &command.drives, &INTERRUPT)?;
         if let Some(point) = asked.point {
             seats.grants(point.queues * command.parts(point).len() as u64)?;
+            seats.memory_mib(command.buffers(point))?;
         }
         command.seats = Some(seats);
     }

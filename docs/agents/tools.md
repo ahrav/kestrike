@@ -4777,8 +4777,8 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 - Read a climb's `ceiling` alone. It is the rate that the drive holds: the last rung of a climb, run
   once more behind the two doublings that raised nothing. `best_rung` can stand above it, since a
   drive can serve a burst to the first load that asks for more than it holds.
-- `ceiling` is null where `bound` reads `unsettled` or `cut`, and the sweep exits 1. `ran_out` says
-  what an `unsettled` climb lacked. For `processors` give the sweep more of them, on device queues
+- `ceiling` is null where `bound` reads `unsettled` or `cut`, and a sweep on one road then exits 1.
+  `ran_out` says what an `unsettled` climb lacked. For `processors` give the sweep more of them, on device queues
   of both parities.
 - With `--workload FILE` a sweep adds the sizes of that workload, and `payload_bytes_per_s` counts
   the objects' own bytes. A point at `--rate` runs each size as a job of its own, and `parts` holds
@@ -4846,22 +4846,39 @@ bash scripts/tool.sh measure-raw sweep --road both --kind nvme --drive /dev/nvme
 
 - The command runs as root, as `kestrike-bind` does. The host meets that program's requirements, which
   `kestrike-bind --help` states, and holds free 2 MiB pages: 512 MiB and the buffers of the largest
-  rung, which are its queues times its depth times its request size.
+  rung, which are its queues times its depth times its request size. With `--allow-no-iommu` it holds
+  no hugepage outside its reserved pools: the overcommit and surplus counts of each size read 0.
+- A bind, a release and the wait for the drive can end behind `--limit-s`. Give an outer limit room for
+  them: 600 s for each bind and release, and 60 s for fio's end and for each drive's return.
 - Keep the host quiet. `kestrike-bind` waits for a moment in which no process starts, and where it finds
   none it ends with `identity: unverifiable`. The command then exits 1, since that is no answer on the
   drive. It does so too where another program holds the drive open for 180 s. The command asks the bind
   again for that long: udev keeps an event for each writer that closed the drive under the command's
   lock, and holds the drive for about 90 ms for each once the lock is gone. `bind_asks` in the record
-  counts the asks. A refusal of the drive itself reads `none` for this road, and the kernel's plateau stands.
+  counts the asks. A refusal of the drive itself, by its kind, its namespaces, its IOMMU group or the
+  host's IOMMU posture, reads `none` for this road, and the kernel's plateau stands.
 - Read `ceilings`. Each entry holds a load and size, `road`, the `ceiling` of that road, and under
-  `roads` the plateau and the p99 of each. `ceiling` is null where the roads give none.
-- `drives[].spdk` holds the state directory of the bind. `stands` reads `bound` where the drive did
-  not come back to the kernel: release it with
-  `kestrike-bind --release --state-dir DIR`, with the directory that the record names.
-- Where `spdk.overstayed_fio` holds a process id, reboot the host ahead of the next bind and make no
-  release: that fio can still drive the disk.
-- A SIGKILL of the command leaves the drive bound and the record empty. The state directory then
-  stands under `/run` with a name that starts with `kestrike-measure-raw-`.
+  `roads` the rate and the p99 of each. That rate is a plateau where `bound` reads `drive`, and the best
+  rung that ran where it reads `unsettled` or `cut`. `ceiling` is null where the roads give none, and
+  the sweep then exits 1. It exits 0 beside an `unsettled` climb where the other road gives the ceiling.
+- `ran_out` can read `queues`, the drive's own count, which more processors do not raise, and `memory`,
+  for which `pages` holds the needed and the free 2 MiB pages.
+- A rung on this road names its queues in `queue_ids`, which count from 1. `processor_queues` is the
+  kernel's map, which counts from 0, as it stood behind the last release. The counters that refuse
+  another program's use of the drive are not read around such a rung.
+- Look at `refusal` and `spdk` first where the command exits 1. Where `refusal` asks for a reboot, make
+  no release and reboot the host ahead of the next bind: `overstayed_fio` holds the process ID of an fio
+  that may still drive the disk, or `fio_killed_by` the signal that ended fio.
+- `drives[].spdk` holds the state directory of the bind. `stands` reads `unknown` where a
+  `kestrike-bind` did not end in its 600 s: wait for the end of the process in `running_bind`. It reads
+  `bound` where the drive did not come back to the kernel. Where no reboot is asked, release it with
+  `kestrike-bind --release --state-dir DIR`, with the directory that the record names. It reads
+  `unheld` where the bind is off the record and the command could not hold the drive again: there is
+  nothing to release.
+- A SIGKILL of the command leaves the record empty and can leave the drive bound, with fio or
+  `kestrike-bind` still at work. The state directory then stands under `/run` with a name that starts
+  with `kestrike-measure-raw-`. Release it once both have ended. Where fio was killed too or its end is
+  not known, reboot the host in place of the release.
 
 ## The tool lane-supervise
 

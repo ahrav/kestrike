@@ -4,8 +4,8 @@
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -14,25 +14,35 @@ use std::time::{Duration, Instant};
 use super::super::bounded::until;
 use super::asked::{MIB, Spdk};
 use super::climb::Limits;
+use super::command::stated;
 use super::drive::{Controller, Drive, Host};
 use super::rung::{Engine, Group, Job, groups_on};
 use crate::measure::input;
 use crate::measure::sha256;
 use crate::measure::tape::quoted;
-use crate::process::{Interrupt, exited_within};
+use crate::process::{self, Interrupt, exited_within};
 use crate::tools::measure_judge;
 
 const ENTRIES_MAX: u64 = 256;
 const PAGE_MIB: u64 = 2;
 const MEMORY_SPARE_MIB: u64 = 512;
+const PAGE_SIZES: &str = "sys/kernel/mm/hugepages";
 const PAGES: &str = "sys/kernel/mm/hugepages/hugepages-2048kB";
-const BINDER_WITHIN: Duration = Duration::from_secs(600);
 const ASK_AGAIN: Duration = Duration::from_millis(200);
 const SAID_MAX_BYTES: u64 = 4096;
+const MAPPINGS: &str = "mappings";
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
 const ENV: &str = "/usr/bin/env";
 const PLUGIN_MAX_BYTES: u64 = 1 << 30;
+const RECORD_MAX_BYTES: u64 = 1 << 20;
 const REBOOT: &str = "reboot the host ahead of the next bind";
+const REFUSALS: [&str; 5] = [
+    "kestrike-bind: identity: kind-model",
+    "kestrike-bind: identity: kind-pci",
+    "kestrike-bind: identity: namespaces",
+    "kestrike-bind: Group",
+    "kestrike-bind: Posture",
+];
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Stop {
@@ -59,27 +69,12 @@ impl From<Stop> for String {
     }
 }
 
-/// `StateDir` attempts cleanup only after confirming that `mappings` is absent.
-struct StateDir(PathBuf);
-
-impl StateDir {
-    fn new(path: PathBuf) -> Result<StateDir, String> {
-        let made = DirBuilder::new().mode(0o700).create(&path);
-        made.map_err(|error| format!("the state directory {path:?} is not made: {error}"))?;
-        Ok(StateDir(path))
-    }
-
-    fn records(&self) -> io::Result<bool> {
-        self.0.join("mappings").try_exists()
-    }
-}
-
-impl Drop for StateDir {
-    fn drop(&mut self) {
-        if matches!(self.records(), Ok(false)) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stands {
+    Kernel,
+    Bound,
+    Unheld,
+    Unknown(u32),
 }
 
 struct Seat {
@@ -87,10 +82,18 @@ struct Seat {
     entries: u64,
     volume: String,
     serial: Option<String>,
-    state: StateDir,
-    bound: bool,
+    state: PathBuf,
+    stands: Stands,
     refused: Option<String>,
     asks: u32,
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        if !matches!(self.stands, Stands::Unknown(_)) && matches!(self.recorded(), Ok(false)) {
+            let _ = fs::remove_dir_all(&self.state);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,15 +101,48 @@ enum Answer {
     Refused,
     InUse,
     Silent,
+    Unknown(u32),
 }
 
 pub(super) struct Seats<'c> {
     host: &'c Host,
     asked: &'c Spdk,
+    plugin: Stamp,
     plugin_sha256: String,
     seats: Vec<Seat>,
     overstayed: Option<u32>,
+    killed_by: Option<i32>,
     interrupt: &'c Interrupt,
+}
+
+type Stamp = (u64, u64, i64, i64);
+
+fn stamp(path: &str) -> Result<Stamp, String> {
+    let status = fs::metadata(path).map_err(|error| format!("--plugin {path:?}: {error}"))?;
+    Ok((
+        status.dev(),
+        status.ino(),
+        status.ctime(),
+        status.ctime_nsec(),
+    ))
+}
+
+/// `Seats::run` requires `pooled` to succeed before it binds drives when `allow_no_iommu` is set.
+fn pooled(host: &Host) -> Result<(), String> {
+    let none = |name: &str| match host.line(name)?.as_str() {
+        "0" => Ok(()),
+        count => Err(format!("--allow-no-iommu: {name} reads {count} and not 0")),
+    };
+    none("proc/sys/vm/nr_overcommit_hugepages")?;
+    let sizes = host.root.join(PAGE_SIZES);
+    let unread = |error: io::Error| format!("{sizes:?} does not read: {error}");
+    for size in fs::read_dir(&sizes).map_err(unread)? {
+        let size = size.map_err(unread)?.file_name();
+        let size = format!("{PAGE_SIZES}/{}", size.to_string_lossy());
+        none(&format!("{size}/nr_overcommit_hugepages"))?;
+        none(&format!("{size}/surplus_hugepages"))?;
+    }
+    Ok(())
 }
 
 fn interrupted(child: &Child) -> io::Result<()> {
@@ -139,11 +175,11 @@ impl Started {
             options.custom_flags(libc::O_TMPFILE).open(directory)
         };
         let (out, err) = (unnamed().map_err(failed)?, unnamed().map_err(failed)?);
+        process::session(&mut command);
         let child = command
             .stdin(Stdio::null())
             .stdout(out.try_clone().map_err(failed)?)
             .stderr(err.try_clone().map_err(failed)?)
-            .process_group(0)
             .spawn()
             .map_err(failed)?;
         Ok(Started { child, out, err })
@@ -186,13 +222,16 @@ impl Seat {
             }
         };
         let name = format!("kestrike-measure-raw-{}-{volume}", std::process::id());
+        let state = host.root.join("run").join(name);
+        let made = DirBuilder::new().mode(0o700).create(&state);
+        made.map_err(|error| format!("the state directory {state:?} is not made: {error}"))?;
         Ok(Seat {
             controller,
             entries,
             serial: stated,
-            state: StateDir::new(host.root.join("run").join(name))?,
+            state,
             volume,
-            bound: false,
+            stands: Stands::Kernel,
             refused: None,
             asks: 0,
         })
@@ -221,56 +260,90 @@ impl Seat {
         if asked.allow_no_iommu {
             command.arg("--allow-no-iommu");
         }
-        self.answered(command)
+        self.answered(command, asked.answer)
     }
 
-    fn release(&self, asked: &Spdk) -> Result<(), String> {
+    fn release(&self, asked: &Spdk) -> Result<(), (Answer, String)> {
         let mut command = Command::new(&asked.bind);
         command.args(["--release", "--volume", &self.volume]);
-        self.answered(command).map_err(|(_, reason)| reason)
+        self.answered(command, asked.answer)
     }
 
-    fn answered(&self, mut command: Command) -> Result<(), (Answer, String)> {
-        command.arg("--state-dir").arg(&self.state.0);
-        let started = Started::new(command, &self.state.0, "kestrike-bind");
+    fn answered(&self, mut command: Command, within: Duration) -> Result<(), (Answer, String)> {
+        command.arg("--state-dir").arg(&self.state);
+        let started = Started::new(command, &self.state, "kestrike-bind");
         let mut binder = started.map_err(|reason| (Answer::Silent, reason))?;
-        let reason = match exited_within(&mut binder.child, BINDER_WITHIN, None) {
+        let unseen = match exited_within(&mut binder.child, within, None) {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
                 let said = binder.said();
-                let says = |code: &str| said.contains(code);
+                let says = |codes: &[&str]| codes.iter().any(|code| said.contains(code));
                 let answer = match status.code() {
-                    Some(1) if says("identity: in-use") || says("Identity(OpenFile(") => {
-                        Answer::InUse
-                    }
-                    Some(1) if !says("identity: unverifiable") => Answer::Refused,
+                    Some(1) if says(&["identity: in-use", "Identity(OpenFile("]) => Answer::InUse,
+                    Some(1) if says(&REFUSALS) => Answer::Refused,
                     _ => Answer::Silent,
                 };
                 return Err((answer, format!("{status}: {said}")));
             }
-            Ok(None) => format!(
-                "kestrike-bind runs on as process {} behind {} s",
-                binder.child.id(),
-                BINDER_WITHIN.as_secs()
-            ),
-            Err(error) => format!("the exit of kestrike-bind is not read: {error}"),
+            Ok(None) => format!("it did not end in {within:?}"),
+            Err(error) => format!("its exit is not read: {error}"),
         };
-        Err((Answer::Silent, reason))
+        let id = binder.child.id();
+        let reason = format!("kestrike-bind may still move the drive as process {id}: {unseen}");
+        Err((Answer::Unknown(id), reason))
+    }
+
+    fn recorded(&self) -> io::Result<bool> {
+        match fs::symlink_metadata(self.state.join(MAPPINGS)) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn holds(&self, drive: &Drive) -> Result<(), String> {
+        let record = input::file(&self.state.join(MAPPINGS), RECORD_MAX_BYTES);
+        let record = record.map_err(|reason| format!("the record of the bind: {reason}"))?;
+        let record = String::from_utf8_lossy(&record);
+        let (address, serial) = (&self.controller.address, &drive.facts.serial);
+        for (key, own) in [
+            ("nvme.bdf=", address),
+            ("nvme.nsid=", &drive.facts.nsid.to_string()),
+            ("nvme.serial=", serial),
+            ("nvme.capacity=", &drive.bytes.to_string()),
+        ] {
+            let lines = record.lines().filter_map(|line| line.strip_prefix(key));
+            let stated: Vec<&str> = lines.collect();
+            if stated != [own.as_str()] {
+                return Err(format!(
+                    "kestrike-bind bound another drive: its record states {key}{stated:?} and the \
+                     marked drive has {own:?}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn text(&self) -> String {
+        let (stands, binder) = match self.stands {
+            Stands::Kernel => ("kernel", None),
+            Stands::Bound => ("bound", None),
+            Stands::Unheld => ("unheld", None),
+            Stands::Unknown(id) => ("unknown", Some(id)),
+        };
         format!(
             "{{\"address\": {}, \"model\": {}, \"volume\": {}, \"state_dir\": {}, \
              \"queue_entries\": {}, \"io_queues\": {}, \"bind_asks\": {}, \"stands\": {}, \
-             \"refused\": {}}}",
+             \"running_bind\": {}, \"refused\": {}}}",
             quoted(&self.controller.address),
             quoted(&self.controller.model),
             quoted(&self.volume),
-            quoted(&self.state.0.to_string_lossy()),
+            quoted(&self.state.to_string_lossy()),
             self.entries,
             self.controller.io_queues,
             self.asks,
-            quoted(if self.bound { "bound" } else { "kernel" }),
+            quoted(stands),
+            stated(binder),
             self.refused.as_deref().map_or("null".to_owned(), quoted)
         )
     }
@@ -289,15 +362,21 @@ impl<'c> Seats<'c> {
                 return Err(format!("{flag} {path:?} is no regular file"));
             }
         }
+        if asked.allow_no_iommu {
+            pooled(host)?;
+        }
+        let stamp = stamp(&asked.plugin)?;
         let plugin = input::file(Path::new(&asked.plugin), PLUGIN_MAX_BYTES);
         let plugin = plugin.map_err(|reason| format!("--plugin {:?}: {reason}", asked.plugin))?;
         let seats = drives.iter().map(|drive| Seat::of(host, drive));
         Ok(Seats {
             host,
             asked,
+            plugin: stamp,
             plugin_sha256: sha256::hex(&plugin),
             seats: seats.collect::<Result<_, _>>()?,
             overstayed: None,
+            killed_by: None,
             interrupt,
         })
     }
@@ -339,42 +418,49 @@ impl<'c> Seats<'c> {
         })
     }
 
-    pub(super) fn in_flight(&self, at: usize, depth: u64) -> u64 {
-        depth.min(self.seats[at].entries * 3 / 4)
-    }
-
-    fn free_pages(&self) -> Result<u64, String> {
+    pub(super) fn memory_mib(&self, buffers: u64) -> Result<u64, Stop> {
         let count = |name: &str| {
             let text = self.host.line(&format!("{PAGES}/{name}"))?;
             let read = text.parse::<u64>();
             read.map_err(|_| format!("{PAGES}/{name} reads {text:?}, which is no count"))
         };
-        Ok(count("free_hugepages")?.saturating_sub(count("resv_hugepages")?))
+        let memory_mib = buffers.div_ceil(MIB).saturating_add(MEMORY_SPARE_MIB);
+        let needed = memory_mib.div_ceil(PAGE_MIB);
+        let free = count("free_hugepages")?.saturating_sub(count("resv_hugepages")?);
+        match free < needed {
+            true => Err(Stop::Pages { needed, free }),
+            false => Ok(memory_mib),
+        }
     }
 
-    fn bind(&mut self, drives: &mut [Drive], ended: &dyn Fn() -> bool) -> Result<(), Stop> {
-        for at in 0..self.seats.len() {
-            if self.seats[at].bound {
+    fn bind(
+        &mut self,
+        drives: &mut [Drive],
+        allowed: &dyn Fn() -> Result<(), String>,
+    ) -> Result<(), Stop> {
+        for (seat, drive) in self.seats.iter_mut().zip(drives) {
+            if seat.stands == Stands::Bound {
                 continue;
             }
-            drives[at].let_go();
-            self.seats[at].bound = true;
-            let bound = self.seats[at].bind(self.asked, ended);
-            let Err((answer, reason)) = bound else {
+            allowed()?;
+            drive.let_go();
+            seat.stands = Stands::Bound;
+            let Err((answer, reason)) = seat.bind(self.asked, &|| allowed().is_err()) else {
+                seat.holds(drive)?;
                 continue;
             };
-            let stop = match answer {
+            return Err(match answer {
                 Answer::Refused => {
-                    self.seats[at].refused = Some(reason.clone());
+                    seat.refused = Some(reason.clone());
                     Stop::Refused(reason)
+                }
+                Answer::Unknown(id) => {
+                    seat.stands = Stands::Unknown(id);
+                    Stop::Failed(reason)
                 }
                 Answer::InUse | Answer::Silent => Stop::Failed(format!(
                     "kestrike-bind gives no answer on the drive: {reason}"
                 )),
-            };
-            return Err(match self.release(drives) {
-                Ok(_) => stop,
-                Err(left) => Stop::Failed(format!("{}; {left}", String::from(stop))),
             });
         }
         Ok(())
@@ -388,30 +474,34 @@ impl<'c> Seats<'c> {
         buffers: u64,
         allowed: impl Fn() -> Result<(Duration, String), String>,
     ) -> Result<Vec<Group>, Stop> {
-        let memory_mib = buffers.div_ceil(MIB).saturating_add(MEMORY_SPARE_MIB);
-        let (needed, free) = (memory_mib.div_ceil(PAGE_MIB), self.free_pages()?);
-        if free < needed {
-            return Err(Stop::Pages { needed, free });
+        let memory_mib = self.memory_mib(buffers)?;
+        if self.asked.allow_no_iommu {
+            pooled(self.host)?;
         }
-        self.bind(drives, &|| allowed().is_err())?;
+        self.bind(drives, &|| allowed().map(drop))?;
         let engine = Engine::Spdk { memory_mib };
-        let plugin = format!("LD_PRELOAD={}", self.asked.plugin);
-        let mut arguments = vec![plugin, fio.to_owned(), "--output-format=json+".to_owned()];
+        let mut arguments = vec![
+            "--ignore-signal=XFSZ".to_owned(),
+            format!("LD_PRELOAD={}", self.asked.plugin),
+            fio.to_owned(),
+            "--output-format=json+".to_owned(),
+        ];
         arguments.extend(jobs.iter().flat_map(|job| job.arguments_on(engine)));
         let command = measure_judge::launch(ENV, &arguments)?;
         let (limit, reached) = allowed()?;
         let begun = Instant::now();
-        let mut run = Started::new(command, &self.seats[0].state.0, "fio")?;
+        let mut run = Started::new(command, &self.seats[0].state, "fio")?;
         let status = self.watched(&mut run.child, limit, reached)?;
         let elapsed = begun.elapsed();
         if !status.success() {
-            let reboot = status
-                .signal()
-                .map_or(String::new(), |_| format!("; {REBOOT}"));
-            let said = run.said();
-            return Err(Stop::Failed(format!(
-                "fio ended with {status}: {said}{reboot}"
-            )));
+            let killed = self.killed(status);
+            let ended = killed.unwrap_or_else(|| format!("fio ended with {status}"));
+            return Err(Stop::Failed(format!("{ended}: {}", run.said())));
+        }
+        if stamp(&self.asked.plugin)? != self.plugin {
+            let plugin = &self.asked.plugin;
+            let changed = format!("--plugin {plugin:?} is another file than the one digested");
+            return Err(Stop::Failed(changed));
         }
         let mut output = Vec::new();
         let read = run.out.rewind();
@@ -420,7 +510,13 @@ impl<'c> Seats<'c> {
         Ok(groups_on(engine, &output, jobs, elapsed)?)
     }
 
-    fn watched(
+    fn killed(&mut self, status: ExitStatus) -> Option<String> {
+        self.killed_by = status.signal();
+        self.killed_by
+            .map(|_| format!("fio ended with {status}, so its drives stay bound: {REBOOT}"))
+    }
+
+    pub(super) fn watched(
         &mut self,
         fio: &mut Child,
         limit: Duration,
@@ -428,12 +524,21 @@ impl<'c> Seats<'c> {
     ) -> Result<ExitStatus, String> {
         let grace = self.asked.grace;
         let cause = match exited_within(fio, limit, Some(self.interrupt)) {
-            Ok(Some(status)) => return Ok(status),
+            Ok(Some(status)) => {
+                let signal = self.interrupt.recorded().filter(|_| status.success());
+                return signal.map_or(Ok(status), |signal| {
+                    Err(format!("signal {signal} arrived ahead of fio's end"))
+                });
+            }
             Ok(None) => {
                 let signal = self.interrupt.recorded();
                 let cause = signal.map_or(reached, |signal| format!("signal {signal} arrived"));
                 match interrupted(fio).and_then(|()| exited_within(fio, grace, None)) {
-                    Ok(Some(_)) => return Err(format!("{cause}, and SIGINT ended fio")),
+                    Ok(Some(status)) => {
+                        let killed = self.killed(status);
+                        let ended = killed.unwrap_or_else(|| "SIGINT ended fio".to_owned());
+                        return Err(format!("{cause}, and {ended}"));
+                    }
                     Ok(None) => format!("{cause}, and SIGINT did not end fio in {grace:?}"),
                     Err(error) => format!("{cause}, and fio's end is not known: {error}"),
                 }
@@ -448,18 +553,26 @@ impl<'c> Seats<'c> {
     }
 
     pub(super) fn release(&mut self, drives: &mut [Drive]) -> Result<bool, String> {
-        if self.overstayed.is_some() {
+        if self.overstayed.is_some() || self.killed_by.is_some() {
             return Ok(false);
         }
-        let mut left = Vec::new();
+        let (mut returned, mut left) = (false, Vec::new());
         for (seat, drive) in self.seats.iter_mut().zip(drives) {
-            if !seat.bound {
+            if seat.stands != Stands::Bound {
                 continue;
             }
-            let released = match seat.state.records() {
+            let released = match seat.recorded() {
                 Ok(false) => Ok(()),
                 Ok(true) | Err(_) => seat.release(self.asked),
             };
+            if let Err((answer, reason)) = released {
+                let state = &seat.state;
+                left.push(format!("the release of {state:?} failed: {reason}"));
+                if let Answer::Unknown(id) = answer {
+                    seat.stands = Stands::Unknown(id);
+                    continue;
+                }
+            }
             let mut absent = String::new();
             let back = until(Instant::now() + self.asked.grace, &|| false, || match drive
                 .retake(self.host, &seat.controller.address)
@@ -470,22 +583,29 @@ impl<'c> Seats<'c> {
                     Ok(None)
                 }
             });
-            seat.bound = !matches!(back, Ok(Some(())));
-            if let Err(reason) = released {
-                left.push(format!(
-                    "the release of {:?} failed: {reason}",
-                    seat.state.0
-                ));
-            }
-            if seat.bound {
-                left.push(format!(
-                    "the drive of serial {:?} stands bound in {:?}: {absent}",
-                    drive.facts.serial, seat.state.0
-                ));
-            }
+            let (serial, state) = (&drive.facts.serial, &seat.state);
+            seat.stands = match (back, seat.recorded()) {
+                (Ok(Some(())), _) => {
+                    returned = true;
+                    Stands::Kernel
+                }
+                (_, Ok(false)) => {
+                    left.push(format!(
+                        "no bind of the drive of serial {serial:?} is on record, and the command \
+                         cannot hold it again: {absent}"
+                    ));
+                    Stands::Unheld
+                }
+                _ => {
+                    left.push(format!(
+                        "the drive of serial {serial:?} stands bound in {state:?}: {absent}"
+                    ));
+                    Stands::Bound
+                }
+            };
         }
         match left.is_empty() {
-            true => Ok(true),
+            true => Ok(returned),
             false => Err(left.join("; ")),
         }
     }
@@ -501,11 +621,12 @@ impl<'c> Seats<'c> {
 
     pub(super) fn text(&self) -> String {
         format!(
-            "{{\"kind\": {}, \"plugin_sha256\": {}, \"overstayed_fio\": {}}}",
+            "{{\"kind\": {}, \"plugin_sha256\": {}, \"overstayed_fio\": {}, \
+             \"fio_killed_by\": {}}}",
             quoted(&self.asked.kind),
             quoted(&self.plugin_sha256),
-            self.overstayed
-                .map_or("null".to_owned(), |id| id.to_string())
+            stated(self.overstayed),
+            stated(self.killed_by)
         )
     }
 }

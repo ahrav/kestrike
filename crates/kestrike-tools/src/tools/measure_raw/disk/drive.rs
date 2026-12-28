@@ -252,13 +252,12 @@ impl Drive {
         let unread = |error: io::Error| format!("{blocks:?} does not read: {error}");
         for entry in fs::read_dir(&blocks).map_err(unread)? {
             let entry = entry.map_err(unread)?;
-            let states = |name: &str, own: &str| {
-                line(&entry.path().join(name)).is_ok_and(|stated| stated == own)
-            };
-            let own = states("device/serial", &self.facts.serial)
-                && states("device/address", address)
-                && states("nsid", &self.facts.nsid.to_string());
-            if !own {
+            let states =
+                |name: &str, own: &str| line(&entry.path().join(name)).map(|stated| stated == own);
+            if !states("device/serial", &self.facts.serial).unwrap_or(false)
+                || !states("device/address", address)?
+                || !states("nsid", &self.facts.nsid.to_string())?
+            {
                 continue;
             }
             let path = host.root.join("dev").join(entry.file_name());
@@ -278,6 +277,10 @@ impl Drive {
                     "{path:?} came back changed: {then:?} of {} bytes then, {:?} of {} now",
                     self.bytes, now.facts, now.bytes
                 ));
+            }
+            let at = now.controller()?.address;
+            if at != address {
+                return Err(format!("{path:?} came back at {at} and not at {address}"));
             }
             *self = now;
             return Ok(());
