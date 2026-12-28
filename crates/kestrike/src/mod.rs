@@ -1,5 +1,5 @@
-// The crate's module tree, included by the library root and the
-// simulation worker's root so both compile the same modules.
+// The crate's module tree, included by the library's root and by the root
+// of each test target that compiles it.
 
 // Outside the four exempt configurations below, an aarch64 build of the crate
 // compiles with the `lse` target feature, so its atomic read-modify-writes are
@@ -25,13 +25,14 @@
 );
 
 // `test_module!` hands the declaration of one test module to the
-// `unit_test!` in scope at the call, so the target that keeps the module's
-// tests compiles it and the targets that drop them drop its fixtures too. A
-// keeping root puts its test attribute on `dropped`, which the compiler
-// strips with that attribute. The call takes the visibility and the `mod`
-// item alone; the module's `cfg` stands on the call. `docs/agents/ci.md`
-// says which declarations may stand in one, and `select-tests check` and
-// `weaken-orderings check` hold this definition to its tokens.
+// `unit_test!` in scope at the call: the unit target that keeps the
+// module's tests compiles it, and the other unit targets drop it with its
+// fixtures. A keeping root puts its test attribute on the first item,
+// `dropped`, and `#[cfg(any())]` removes both. The call takes the
+// visibility and the `mod` item alone; the module's `cfg` stands on the
+// call. `docs/agents/ci.md` says which declarations may stand in one, and
+// `select-tests check` and `weaken-orderings check` hold this definition to
+// its tokens.
 #[cfg(test)]
 macro_rules! test_module {
     ($visibility:vis mod $name:ident;) => {

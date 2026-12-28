@@ -300,13 +300,15 @@ Pull requests and pushes to `main` run, in dependency order:
      tests, and the call stands below the `unit_test!` of its own file
      where that file defines one.
    - The module compiles under `cfg(test)` alone, and no code that
-     another target compiles names it or a module below it.
+     another target compiles uses an item of it or of a module below it,
+     a method it adds to a type among them.
    - Neither it nor a module below it defines a `unit_test!`.
-   - The declaration takes no attribute but one `cfg`, which names no
-     `loom`, and no doc comment.
+   - The call takes one attribute, either `#[cfg(test)]` or
+     `#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]`,
+     and the declaration no other attribute and no doc comment.
    - No path of a list of `frozen_paths`, and no name that a JSON record
-     under `scripts/`, `verification/` or `chaos/` holds, stands at or
-     below it.
+     under `scripts/`, `verification/` or `chaos/` holds as a whole
+     string, stands at or below it.
    - Its file stands outside `net/world_tests/`, and the declaring file is
      none of `host/gate.rs`, `failover/reconcile.rs` and
      `failover/assignment.rs`, where the closed-gates rule refuses the
@@ -319,10 +321,11 @@ Pull requests and pushes to `main` run, in dependency order:
    layout. Both read the macro's one definition and take no call by its
    name, so run both before you push a change of a wrap or of the
    definition. Where the compiler or a reader refuses a wrapped module,
-   take that wrap out. A change whose record comes to name such a module
-   takes the wrap out as well.
+   take that wrap out. A change whose record comes to hold, as a whole
+   string, the name of such a module or of a test below it takes the wrap
+   out as well.
 
-   Those five
+   The five unit test targets
    and the simulation worker's target each compile the whole tree less
    the modules that they drop, so the
    lane builds the worker's in `build-worker`, `net_unit` in `build-net`,
@@ -1808,7 +1811,8 @@ when the step's test selection or the nightly pin changes.
   of `kestrike`, the library's, `net_unit`, `failover_unit`,
   `storage_unit` and `cell_unit`, and builds them in a step each, `build`,
   `build-net`, `build-failover`, `build-storage` and `build-cell`, since each
-  compiles Kestrike's whole module tree and two of the sanitized
+  compiles Kestrike's whole module tree, less the wrapped modules it drops,
+  and two of the sanitized
   compilers at once pass a runner's
   memory. `select-tests check` holds the lane's targets to the
   crate's `unit_tests`. The check also holds the modules of
@@ -8360,7 +8364,7 @@ service there.
 
 The memory maximum bounds the compilers a job runs at once. The largest
 compilers are those of Kestrike's test targets, each of which compiles
-the crate's whole module tree: the simulation worker's, `net_unit`,
+the crate's whole module tree, less the wrapped modules it drops: the simulation worker's, `net_unit`,
 `failover_unit`, `storage_unit`, `cell_unit` and the library's test target. Beside them
 stands the compiler of the tools crate's library test target, which holds
 that crate's unit tests. The workspace lane builds the seven
@@ -8506,8 +8510,7 @@ first listing started the same compiles and passed its minute, where the lane
 ended. The second run read the copy and found each target built.
 
 The worker's target compiles the module tree under `cfg(test)` and keeps no
-unit test, so its compiler holds what every whole-tree target holds ahead of
-its own cases:
+unit test, so its compiler holds the whole test support and no unit test:
 
 | Day | Tree | Largest process of `build-worker`, MiB |
 | --- | --- | --- |
@@ -8523,8 +8526,8 @@ read 1,830 MiB at `c0718de0ab` and 2,066 MiB at `582758ce2a` in the frame of
 support was 5,587 MiB of a whole-tree compile at the first of those commits,
 about 6,140 MiB at `4bba9cee4e` and 6,149 MiB at the last, three
 quarters of the worker's figure: the fixtures and the items
-of the test modules other than the tests. Each target of the tree compiles
-that support again, whichever unit tests its root keeps.
+of the test modules other than the tests. At those commits each target of
+the tree compiled that support again, whichever unit tests its root kept.
 
 Between `c0718de0ab` and `582758ce2a`, 4.1 days apart by their commit times,
 the library's test target grew from 11,123 MiB to 13,196 MiB, 508 MiB a

@@ -586,10 +586,13 @@ under `crates/kestrike/src` ends every exclusion until it goes.
 call. Its definition counts where `crates/kestrike/src` holds one, at
 the top of `mod.rs`, under `#[cfg(test)]` alone and with the tokens the
 rule holds. Beside it a call is admitted where it is an item under one
-attribute, a `#[cfg(test)]` or `#[cfg(all(test, ..))]`, and is written
+attribute, `#[cfg(test)]` or
+`#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]`, and is
+written
 `test_module! { mod name; }` on one line, with at most a visibility
 ahead of `mod`: the rule reads it as that declaration written plain at
-its place. Inside inline `mod` blocks both load from
+its place. Inside inline `mod` blocks a bare declaration and a path
+attribute both load from
 the declaring directory extended by the blocks' names. Such a
 declaration can stand in a module file of any directory above the
 included file's own: the module files that load from the file's
@@ -665,7 +668,7 @@ holds every path attribute of a declaration to the checkout but one with
 an escape. Among
 the tokens of a macro, the group behind a name and `!` or behind
 `macro_rules`, `!` and a name, a path attribute or a `mod` keyword loads
-nothing. A module name may be a raw identifier. A module file is refused
+nothing outside an admitted call of `test_module!`. A module name may be a raw identifier. A module file is refused
 where it declares a module whose name, or the name of an inline module
 around it, holds a character outside letters, numbers and `_`, or U+212A.
 
