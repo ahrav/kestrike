@@ -5,6 +5,7 @@ use crate::measure::reader::Value;
 use crate::measure::workload::Workload;
 
 const PAIRS_LEAST: usize = 10;
+const UNTRUSTED: &str = "segment-untrusted";
 const REST_US: u64 = 60_000_000;
 const LATE_US: u64 = 1_000_000;
 const OFFERED_WITHIN: f64 = 0.01;
@@ -119,6 +120,12 @@ pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<(String, f6
 }
 
 impl Series {
+    fn untrusted(&self, side: &Side) -> bool {
+        let clock = |side: &Side| side.record.text("clock").unwrap_or_default() == UNTRUSTED;
+        let mut sides = self.pairs.iter().filter_map(|pair| pair.cache.as_ref());
+        clock(side) && sides.any(|cache| !clock(&cache.side))
+    }
+
     pub(super) fn phase(&self) -> &'static str {
         match (self.metric, self.load) {
             (Metric::Hit, Load::Saturation) => "phases.2",
@@ -240,6 +247,10 @@ impl Series {
             let word = record.text("refusal.word").unwrap_or("cut");
             return void(word, why);
         }
+        if self.untrusted(&cache.side) {
+            let why = "its clock lost a segment, and not each pair's did";
+            return void(UNTRUSTED, why.to_owned());
+        }
         for (side, name) in [(raw, "raw"), (&cache.side, "cache")] {
             if let Some(why) = late(side) {
                 return void("late", format!("the {name} side: {why}"));
@@ -334,6 +345,9 @@ impl Series {
                 self.commit, self.executable
             );
             return Err(refusal("unlike", why));
+        }
+        if self.untrusted(&cache.side) {
+            return Ok(());
         }
         match build {
             Some(first) => first.alike(&own),

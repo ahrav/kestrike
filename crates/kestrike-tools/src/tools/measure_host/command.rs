@@ -65,7 +65,8 @@ A refusal prints one word, the unit's serial and the reason:
   stale          another run, cycle, commit or executable than the call's, or files of another boot
   unlike         a form other than 1; another kind, workload digest or drive span than FILE's; phases other
                  than the five or the first three; or units that differ in phases, class, seed, tools
-                 digest, shape, clock, compare or journal
+                 digest, shape, clock, compare or journal, or an owner with another count of queue
+                 pairs than it asked
   generator      a null generator, one whose share its members do not give, one of another saturation
                  than the samples', or a share at or above PPM
   judge          a samples file of another digest, run or seed than its record's; one that the reader, the
