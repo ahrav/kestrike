@@ -937,7 +937,8 @@ impl<P: Platform> Storage<P> {
     /// Whether the tenure's suffix log can take the widest record of a FILL of `extents` extents, a REPLACE, as
     /// the log stands. A placement of several extents asks ahead of its shard hold, so a FILL that a required and
     /// unopened log or the plan of that record refuses there writes no payload; a PUT's first PREPARE asks
-    /// [`admits_prepare`](Self::admits_prepare), which holds two of these refusals. The call is the owner thread's:
+    /// [`admits_prepare`](Self::admits_prepare), which holds one of these refusals, the tenure's bound. The call is
+    /// the owner thread's:
     /// one counted try of the `capture` mutex reads the log's requirement, its opening, its head and open block,
     /// its reserved and certified ends, the tenure's bound and the capacity under one hold
     /// ([`SuffixLog::admits_fill`](super::recovery::suffix::SuffixLog::admits_fill)), so the answer is of one
@@ -976,27 +977,32 @@ impl<P: Platform> Storage<P> {
     }
 
     /// What a PUT's first PREPARE reads of the tenure's suffix log, ahead of any claim of the storage and under
-    /// one counted try of the `capture` mutex, in this order. First the two verdicts of
-    /// [`admits_fill_record`](Self::admits_fill_record) that no store step and no wait clear: a required log that
-    /// never opened, and a widest record for `extents` extents that would end at or past the tenure's bound or the
-    /// capacity the log holds. A storage that is closed, or whose readiness refuses fills, is not asked for them,
-    /// as there. A reserved or certified end below the capacity refuses nothing here: a store step raises it, and
-    /// the room read next waits for it. Then the room for the records of `puts` PUTs
-    /// ([`SuffixLog::admits_puts`](super::recovery::suffix::SuffixLog::admits_puts)), which is the value returned.
+    /// one counted try of the `capture` mutex, in this order. First the one verdict of
+    /// [`admits_fill_record`](Self::admits_fill_record) that no store step and no wait of the tenure clears: a
+    /// widest record for `extents` extents that would end at or past the tenure's bound. A storage that is closed,
+    /// or whose readiness refuses fills, is not asked for it, as there. The other verdicts refuse nothing here: a
+    /// required log that never opened passes with its open, and the capacity the log holds and a reserved or
+    /// certified end below it pass with a store step, so the room read next waits for each of them. Then the room
+    /// for the records of `puts` PUTs
+    /// ([`SuffixLog::admits_puts`](super::recovery::suffix::SuffixLog::admits_puts)), which is the value returned
+    /// and reads `false` under a required log that is not open.
     /// A try that finds the mutex held or poisoned, and a storage in finalization, read no log: they refuse
     /// nothing and return `true`. The answer reserves nothing, so the publication's append stays the guard.
     ///
     /// # Errors
     ///
-    /// - `HistoryUnready` for a required log that never opened.
-    /// - `HistoryFull` where the widest record for `extents` extents would end at or past the tenure's bound or
-    ///   the capacity the log holds.
+    /// `HistoryFull` where the widest record for `extents` extents would end at or past the tenure's bound.
     pub(crate) fn admits_prepare(&self, extents: u32, puts: u32) -> Result<bool, FillReserveError> {
         let asked = !self.is_closed() && self.readiness.fill_refusal().is_none();
         let read = self.with_suffix_counted(|log| {
             if asked {
                 match log.admits_fill(extents as usize) {
-                    Err(SuffixRefusal::Reserved | SuffixRefusal::Uncertified) => {}
+                    Err(
+                        SuffixRefusal::Closed
+                        | SuffixRefusal::Capacity
+                        | SuffixRefusal::Reserved
+                        | SuffixRefusal::Uncertified,
+                    ) => {}
                     verdict => history(verdict)?,
                 }
             }

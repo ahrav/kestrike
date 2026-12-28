@@ -3035,12 +3035,12 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
         return Err(before(Status::InvalidRequest));
     };
     let extents = admitted.extents();
-    // Asked ahead of any claim of the storage, under one try of the capture mutex: a FILL whose log is required
-    // and never opened, or whose widest record would end at or past the tenure's bound or the capacity, ends here,
-    // before a payload write. The refused attempt departs its record as it drops. The claim alone reads the pool's
-    // pressure, so under a log that refuses the PUT ends under the log's cause whatever the claim would have
-    // found. The read debits nothing of `work`: its one try is a fixed allowance beside the reservation's work
-    // bound. Its answer is the journal's room for the PUTs that hold a grant and this one.
+    // Asked ahead of any claim of the storage, under one try of the capture mutex: a FILL whose widest record
+    // would end at or past the tenure's bound ends here, before a payload write. The refused attempt departs its
+    // record as it drops. The claim alone reads the pool's pressure, so at the bound the PUT ends under the log's
+    // cause whatever the claim would have found. The read debits nothing of `work`: its one try is a fixed
+    // allowance beside the reservation's work bound. Its answer is the journal's room for the PUTs that hold a
+    // grant and this one, which a required log that is not open reads short as well.
     let short = !storage
         .admits_prepare(extents, asking)
         .map_err(ReserveRefusal::Fill)?;
