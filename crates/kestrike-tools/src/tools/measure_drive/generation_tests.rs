@@ -5,9 +5,12 @@
 //! generations of a fill's content: one for a fill, at its first offer and behind the offer of an
 //! older call that waits, however many turns the
 //! fill waits for its admission and whatever hits the driver compares meanwhile. The generator of a
-//! case can take time on the clock the driver reads, so a case holds a fill's `attempted_us` to the
-//! clock at its first call and its `start_us` to the clock at the call the client admits, each
-//! behind the generation of its content, a load fill's `intended_us` to its `start_us`, and a
+//! case can take time on the clock the driver reads, and a PUT of the case's client can take
+//! time behind the client's record of its entry, so a case holds a fill's `attempted_us` to the
+//! clock at the entry of its first call and its `start_us` to the clock at the entry of the call
+//! the client admits, each behind the generation of its content, a fill's `end_us` to the clock
+//! behind the turn that handed its decision over, a load fill's `intended_us` to its
+//! `start_us`, and a
 //! request that comes due while a
 //! fill's content is generated to a first offer ahead of the next turn.
 
@@ -15,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use super::support_tests::{Call, Case, File, POPULATION, Sample};
+use super::support_tests::{CALLS, Call, Case, File, POPULATION, Sample};
 use super::{Admission, Client, Decided, Decision, StandIn, TURN_US};
 use super::{client, samples, span_tests, tape};
 
@@ -33,26 +36,19 @@ enum Event {
 
 thread_local! {
     static TRACE: RefCell<Vec<Event>> = const { RefCell::new(Vec::new()) };
-    /// The microseconds the generator of this thread takes for one content, and the microseconds
-    /// it has taken so far: the clock of a [`Timed`] client holds them.
-    static COST_US: Cell<u64> = const { Cell::new(0) };
-    static GENERATED_US: Cell<u64> = const { Cell::new(0) };
-    /// The first key whose content takes the generator of this thread its time: the content of
-    /// a key below it takes none.
-    static COSTS_FROM: Cell<u64> = const { Cell::new(0) };
+    /// The microseconds the generator of this thread takes for one content, and the first key
+    /// whose content takes it that time: the content of a key below it takes none. The clock of
+    /// a [`Timed`] client holds that time for each such content of the trace.
+    static COST: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
 mod content {
     pub(super) use super::super::content::difference;
-    use super::{COST_US, COSTS_FROM, Event, GENERATED_US, TRACE};
+    use super::{Event, TRACE};
 
-    /// The crate's generator behind a record of the key and of the buffer it was handed, and of
-    /// the time it takes.
+    /// The crate's generator behind a record of the key and of the buffer it was handed.
     pub(super) fn fill(out: &mut Vec<u8>, key: u64, bytes: usize) {
         TRACE.with_borrow_mut(|trace| trace.push(Event::Generated(key, out.capacity())));
-        if key >= COSTS_FROM.get() {
-            GENERATED_US.set(GENERATED_US.get() + COST_US.get());
-        }
         super::super::content::fill(out, key, bytes);
     }
 }
@@ -71,6 +67,13 @@ mod steady;
 fn generated(of: impl Fn(u64) -> bool) -> usize {
     let counted = |event: &&Event| matches!(event, Event::Generated(key, _) if of(*key));
     TRACE.with_borrow(|trace| trace.iter().filter(counted).count())
+}
+
+/// The microseconds the generator of this thread has taken: its cost for each content of the
+/// trace whose key takes it time.
+fn generated_us() -> u64 {
+    let (cost_us, from) = COST.get();
+    generated(|key| key >= from) as u64 * cost_us
 }
 
 /// Whether `key` is new: a key from the load's count on, whose GET misses until its fill is
@@ -347,20 +350,27 @@ fn the_run_keeps_one_spare_buffer_and_no_buffer_of_an_earlier_backlog() {
     assert_eq!(handed(next[1]).1, 0, "no kept buffer serves the second");
 }
 
-/// The stand-in on a clock the generator moves: it reads the stand-in's clock and the time the
-/// generator of this thread has taken, and records the clock at each PUT. It answers the first
-/// `busy_fills` PUTs of new keys `busy`, and a turn that takes its clock into `long_us` lasts
-/// until that span's end.
+/// The stand-in on a clock the generator moves: it reads the stand-in's clock, the time the
+/// generator of this thread has taken and the time its own PUTs have taken, and records the
+/// clock at each PUT's entry and behind each turn. It answers the first `busy_fills` PUTs of
+/// new keys `busy`, and a turn that takes its clock into `long_us` lasts until that span's
+/// end.
 #[derive(Default)]
 struct Timed {
     inner: StandIn,
-    /// Each PUT in the order of the calls: its key and the clock at the call.
+    /// Each PUT in the order of the calls: its key and the clock at the call's entry.
     puts: Vec<(u64, u64)>,
+    /// The microseconds one PUT takes on this clock, behind the record of its entry and
+    /// whatever the client answers it, and the microseconds the PUTs have taken.
+    put_us: u64,
+    spent_us: u64,
     busy_fills: usize,
     long_us: Range<u64>,
     /// Each offer: the count of turns the client had taken, the call and its key.
     offers: Vec<(usize, Call, u64)>,
     turns: usize,
+    /// Each decision handed over: its token and the clock behind the turn that handed it over.
+    ends: Vec<(u64, u64)>,
 }
 
 impl Timed {
@@ -371,17 +381,31 @@ impl Timed {
         let named = offers.filter(|(_, (_, offered, of))| (*offered, *of) == (call, key));
         named.map(|(place, (pass, ..))| (*pass, place)).collect()
     }
+
+    /// Holds the driver's offers and turns to [`CALLS`], the rig's own bound: the longest run
+    /// of these cases spends 5,977 of them on this client, so a driver that does not end its
+    /// run fails its case at that count in place of hanging it.
+    fn bounded(&self) {
+        let spent = self.offers.len() + self.turns;
+        assert!(
+            spent <= CALLS,
+            "the driver has not ended its run in {CALLS} offers and turns"
+        );
+    }
 }
 
 impl Client for Timed {
     fn get(&mut self, token: u64, key: u64) -> Admission {
         self.offers.push((self.turns, Call::Get, key));
+        self.bounded();
         self.inner.get(token, key)
     }
 
     fn put(&mut self, token: u64, key: u64, metadata: &[u8], body: &[u8]) -> Admission {
         self.puts.push((key, self.now_us()));
+        self.spent_us += self.put_us;
         self.offers.push((self.turns, Call::Put, key));
+        self.bounded();
         if new(key) && self.busy_fills > 0 {
             self.busy_fills -= 1;
             return Admission::Busy;
@@ -391,10 +415,15 @@ impl Client for Timed {
 
     fn poll(&mut self, decided: &mut Vec<Decided>) {
         self.turns += 1;
+        self.bounded();
+        let before = decided.len();
         self.inner.poll(decided);
         while self.long_us.contains(&self.now_us()) {
             self.inner.poll(decided);
         }
+        let now_us = self.now_us();
+        let handed = decided[before..].iter();
+        self.ends.extend(handed.map(|one| (one.token, now_us)));
     }
 
     fn members(&self) -> BTreeMap<String, u64> {
@@ -402,7 +431,7 @@ impl Client for Timed {
     }
 
     fn now_us(&self) -> u64 {
-        self.inner.now_us() + GENERATED_US.get()
+        self.inner.now_us() + generated_us() + self.spent_us
     }
 
     fn unix_us(&self) -> u64 {
@@ -413,13 +442,12 @@ impl Client for Timed {
 #[test]
 fn a_fill_s_stamps_are_read_behind_the_generation_of_its_content() {
     // Each content the driver generates takes seven microseconds of the clock the driver reads,
-    // which stands still otherwise between two turns. The client answers the first PUT of a new
-    // key `busy`.
+    // and each PUT three, behind the client's record of its entry. The clock stands still
+    // otherwise between two turns. The client answers the first PUT of a new key `busy`.
     TRACE.with_borrow_mut(Vec::clear);
-    GENERATED_US.set(0);
-    COST_US.set(7);
-    COSTS_FROM.set(0);
+    COST.set((7, 0));
     let mut client = Timed {
+        put_us: 3,
         busy_fills: 1,
         ..Timed::default()
     };
@@ -440,8 +468,8 @@ fn a_fill_s_stamps_are_read_behind_the_generation_of_its_content() {
         .collect();
     // The sample clock is the client's, which read 0 as the run started, and the client admits
     // each PUT at its first offer, in the file's order, but the first PUT of a new key: a fill's
-    // first offer and its admission are the clock at its call, so the generation of its content
-    // stands ahead of both stamps.
+    // first offer and its admission are the clock at its call's entry, so the generation of its
+    // content stands ahead of both stamps and the time the call takes behind both.
     let puts = client.puts.iter();
     let mut puts: Vec<(u64, u64, u64)> = puts.map(|(key, at_us)| (*key, *at_us, *at_us)).collect();
     // The fill the client answered `busy` is offered again in the next call of a PUT, which the
@@ -457,6 +485,15 @@ fn a_fill_s_stamps_are_read_behind_the_generation_of_its_content() {
     for row in &file.span("load").rows {
         assert_eq!(row.intended_us, row.start_us, "{}", row.line);
     }
+    // Each fill ends at the client's clock behind the turn that handed its decision over: a
+    // row's `order` is the token of its call.
+    let rows = file.spans.iter().flat_map(|span| &span.rows);
+    for row in rows.filter(|row| row.op == "fill") {
+        let mut ends = client.ends.iter();
+        let handed = ends.find(|(token, _)| *token == row.order);
+        let handed_us = handed.map(|(_, at_us)| *at_us);
+        assert_eq!(handed_us, Some(row.end_us), "{}", row.line);
+    }
 }
 
 /// The time the generator takes for the content of a new key in the two cases below: longer
@@ -470,9 +507,7 @@ const SLOW_US: u64 = 40_000;
 /// equal.
 fn slowly(mut client: Timed) -> (Timed, File) {
     TRACE.with_borrow_mut(Vec::clear);
-    GENERATED_US.set(0);
-    COST_US.set(SLOW_US);
-    COSTS_FROM.set(POPULATION);
+    COST.set((SLOW_US, POPULATION));
     let mut out = Vec::new();
     let ended = driver::drive(&mut client, &span_tests::tape(), false, None, &mut out);
     assert!(ended.is_ok(), "{ended:?}");

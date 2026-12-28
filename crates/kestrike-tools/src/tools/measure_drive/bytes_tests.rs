@@ -8,8 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::support_tests::{
-    Asked, Case, Change, POPULATION, Rig, WORKLOAD, differences, differences_with_no_metadata,
-    drive, stops_at,
+    Asked, CONCURRENCY, Case, Change, POPULATION, Rig, WORKLOAD, differences, drive, stops_at,
 };
 use super::{Cause, Phase, Stop, planted_compare_tests};
 
@@ -122,11 +121,7 @@ fn each_difference_of_each_class_stops(case: &Case) {
         let at = case.steady.iter().position(of_class);
         let at = at.expect("the steady phase reads a loaded key of each class");
         let asked = case.steady[at];
-        let differ = match metadata {
-            0 => differences_with_no_metadata(&asked).to_vec(),
-            _ => differences(&asked).to_vec(),
-        };
-        let once = differ
+        let once = differences(&asked)
             .into_iter()
             .map(|(change, offset)| (vec![change], offset));
         // A hit that differs twice stops the run at the lower of its two offsets: a wrong first
@@ -203,6 +198,12 @@ fn a_request_in_flight_at_the_stop_gets_no_row_and_the_driver_takes_no_further_t
     let begin_us = file.span("saturation").begin_us;
     let turns = rig.turns.iter().filter(|(at_us, _)| *at_us >= begin_us);
     assert_eq!(turns.count(), 2);
+    // It offers no request behind that turn either: the turn that handed the wrong byte over
+    // is the driver's last call of the client, and the phase's GETs are the two full loops
+    // ahead of its two turns.
+    assert_eq!(rig.changed_at, Some(rig.calls), "no call behind the stop");
+    let admitted = rig.gets_in(&(begin_us..u64::MAX)).len();
+    assert_eq!(admitted, 2 * CONCURRENCY, "no GET behind the stop");
 }
 
 /// Plants the comparison replaced by a constant false: the driver takes the wrong byte as a hit

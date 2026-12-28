@@ -358,27 +358,38 @@ fn a_closed_loop_offers_a_busy_request_again_and_counts_a_held_request_in_flight
     assert_eq!(rig.busy, offers);
     let flying = rig.flying_in(&(load.begin_us..load.end_us.unwrap()));
     // No request is in flight while the client is busy; behind that the loop is full while it
-    // has a request to start, the held fill counted with the two beside it.
-    assert_eq!(flying[..6], [0, 0, 3, 3, 3, 3], "{flying:?}");
-    assert!(
-        flying.iter().all(|flying| *flying <= CONCURRENCY),
-        "{flying:?}"
-    );
+    // has a request to start, the held fill counted with the two beside it. The held fill
+    // flies for six turns, in each of which the loop starts the fills that the tape still has
+    // for its other slots: the whole record, the last batches among them, is the tape's count
+    // of fills cut into those slots, so a loop that drains ahead of its last batch states
+    // another.
+    let (beside, others) = (CONCURRENCY - 1, case.load.len() - 1);
+    let full = (0..6).map(|turn| 1 + (others - beside * turn).min(beside));
+    let expected: Vec<usize> = [0, 0].into_iter().chain(full).collect();
+    assert_eq!(flying, expected, "the load's {} fills", case.load.len());
 }
 
 #[test]
-fn a_refused_steady_get_and_a_saturation_miss_are_rows_and_the_file_closes() {
+fn a_refused_and_a_failed_steady_get_and_a_saturation_miss_are_rows_and_the_file_closes() {
     let case = Case::new();
     let mut reference = Rig::default();
     let clean = case.closes(&mut reference);
-    // The first steady request reads a loaded key, so its row is the phase's first.
-    let first = case.steady[0].key;
-    assert!(first < POPULATION, "the first steady request hits");
+    // The first three steady requests read loaded keys, so the second and the third stand on
+    // the phase's second and third row, and the tape times of both stand off a turn.
+    assert!(case.steady[..3].iter().all(|asked| asked.key < POPULATION));
+    let steady_get = |at: usize, to: Decision| {
+        let (key, place) = (case.steady[at].key, case.steady_place(at));
+        Rig::get(key, place, Change::To(to))
+    };
+    let (refused_get, failed_get) = (
+        steady_get(1, Decision::Refused),
+        steady_get(2, Decision::Failed),
+    );
     let (key, place) = case.saturation_get(1);
-    let refused_get = Rig::get(first, 0, Change::To(Decision::Refused));
     let missed_get = Rig::get(key, place, Change::To(Decision::Miss));
     let plants = [
-        (refused_get, "steady", 0, case.steady[0], "refused"),
+        (refused_get, "steady", 1, case.steady[1], "refused"),
+        (failed_get, "steady", 2, case.steady[2], "error"),
         (missed_get, "saturation", 1, case.saturation[1], "miss"),
     ];
     // The rows of a phase by operation and key, in the file's order.
@@ -399,6 +410,14 @@ fn a_refused_steady_get_and_a_saturation_miss_are_rows_and_the_file_closes() {
         // The row of the request that ended otherwise holds its tape row's key and body size,
         // as a row of a hit does, and no count of compared bytes.
         holds(&file.span(phase).rows[at], &asked, "get", outcome);
+        // A steady request that ends refused or failed keeps the intended time of its tape
+        // row, which stands ahead of the turn that first offers it.
+        if phase == "steady" {
+            let (span, due_us) = (file.span(phase), at as u64 * 1_000_000 / RATE);
+            let row = &span.rows[at];
+            assert_eq!(row.intended_us, span.begin_us + due_us, "{}", row.line);
+            assert!(row.intended_us < row.start_us, "{}", row.line);
+        }
         // The fault adds no row and takes none: each phase holds the rows of a run with no
         // fault, by operation and key, in their order.
         for (span, faultless) in file.spans.iter().zip(&clean.spans) {
@@ -409,10 +428,60 @@ fn a_refused_steady_get_and_a_saturation_miss_are_rows_and_the_file_closes() {
                 span.name
             );
         }
-        // The driver tries the request once and answers neither end with a fill: it asks the
+        // The driver tries the request once and answers no such end with a fill: it asks the
         // client what a run with no fault asks, call for call.
         assert_eq!(rig.gets, reference.gets, "{phase}");
         assert_eq!(rig.puts, reference.puts, "{phase}");
+    }
+}
+
+/// A decision that its request's operation cannot end as breaks the client's interface: a GET
+/// handed over as published, and a PUT handed over as a hit or as a miss. The run stops there
+/// on that breach, with its sentence: the file holds the rows of the turn's other requests,
+/// which ended, no row of that request, and neither a closing line of the phase nor a last
+/// line. A driver that takes such a decision as one of the operation's own ends writes a row
+/// for it and closes the file, or ends it with a failed line.
+#[test]
+fn a_decision_its_operation_cannot_end_as_stops_the_run_with_no_row_and_neither_last_line() {
+    let case = Case::new();
+    let clean = case.closes(&mut Rig::default());
+    // The first steady request is alone in its turn: the file ends with the phase's opening
+    // line. The load's second fill is decided between the first and the third, whose rows
+    // stand in the file.
+    let get = (case.steady[0].key, case.steady_place(0));
+    let opened = clean.lines[..clean.line_of("steady", 0)].to_vec();
+    let put = case.load[1].key;
+    let at = clean.line_of("load", 1);
+    let mut beside = clean.lines[..at].to_vec();
+    beside.push(clean.lines[at + 1].clone());
+    let hit = Decision::Hit {
+        metadata: Vec::new(),
+        body: Vec::new(),
+    };
+    let (published, unread) = ("a GET ended as published", "a PUT ended as a hit or a miss");
+    let plants = [
+        (
+            Rig::get(get.0, get.1, Change::To(Decision::Published)),
+            published,
+            &opened,
+        ),
+        (Rig::put(put, 0, Change::To(hit)), unread, &beside),
+        (
+            Rig::put(put, 0, Change::To(Decision::Miss)),
+            unread,
+            &beside,
+        ),
+    ];
+    for (mut rig, breach, lines) in plants {
+        let (file, ended) = case.run(&mut rig, drive);
+        assert_eq!(rig.changed, 1, "{breach}: the decision reached the driver");
+        assert!(
+            matches!(ended, Err(Stop::Client(what)) if what == breach),
+            "{breach}: {ended:?}"
+        );
+        let sentence = format!("the client broke its interface: {breach}");
+        assert_eq!(ended.expect_err("the run stops").to_string(), sentence);
+        assert_eq!(&file.lines, lines, "{breach}");
     }
 }
 
@@ -473,6 +542,10 @@ fn the_saturation_phase_sends_for_the_plan_s_span_and_closes_behind_a_request_he
         assert_eq!(sent, spans, "{seconds} s");
         // One row for each GET sent, in the tape's order from its start again.
         assert_eq!(saturation.rows.len(), sent.len());
+        // Each row starts at the clock the rig recorded at its own GET's call: no row behind
+        // the held GET states that GET's start, the start of the oldest request in flight.
+        let starts = saturation.rows.iter().map(|row| row.start_us - begin_us);
+        assert_eq!(starts.collect::<Vec<u64>>(), sent, "{seconds} s");
         let asked = case.saturation.iter().cycle();
         for (row, asked) in saturation.rows.iter().zip(asked) {
             holds(row, asked, "get", "hit");
@@ -526,6 +599,9 @@ fn a_saturation_get_the_client_answers_busy_is_offered_again_in_its_place() {
     let sent = (turns - 2) * CONCURRENCY;
     let admitted = rig.gets_in(&(begin_us..u64::MAX)).len();
     assert_eq!((admitted, saturation.rows.len()), (sent, sent));
+    // The two busy turns move no end of the phase: it closes where the plan's span ends,
+    // behind the turn that decides the span's last loop.
+    assert_eq!(saturation.end_us, Some(begin_us + case.saturation_us));
     let asked = case.saturation.iter().cycle();
     for (row, asked) in saturation.rows.iter().zip(asked) {
         holds(row, asked, "get", "hit");
@@ -688,43 +764,61 @@ fn the_refusing_writer_takes_the_bytes_ahead_of_its_line_and_refuses_the_next_by
 /// The rows of a phase are written between the read of its end and its end line. A row the writer
 /// refuses there stops the run with the write's error: the file holds the lines ahead of that row
 /// and none behind it, so no end line of its phase and no last line, and the driver takes no turn
+/// and offers no request behind the phase's. The phase's end line is held the same way: where
+/// the writer refuses it behind every row of the phase, the run stops with that error, the file
+/// holds the phase's rows and no line behind them, and the driver makes no call of the client
 /// behind the phase's.
 #[test]
-fn a_row_the_writer_refuses_stops_the_run_with_the_lines_ahead_of_it_and_no_end_line() {
+fn a_row_or_an_end_line_the_writer_refuses_stops_the_run_with_the_lines_ahead_of_it() {
     let case = Case::new();
     let mut rig = Rig::default();
     let whole = case.closes(&mut rig);
-    let steady_end_us = whole.span("steady").end_us.expect("the phase closes");
+    let steady = whole.span("steady");
+    let steady_end_us = steady.end_us.expect("the phase closes");
     let turns = rig
         .turn_ends
         .iter()
         .filter(|end_us| **end_us <= steady_end_us);
     let turns = turns.count();
+    // The calls of a run through its steady phase, from the tape: a GET for each steady
+    // request, and a PUT for each key of the load and for each steady request of a new key.
+    let missed = |asked: &&Asked| asked.key >= POPULATION;
+    let puts = case.load.len() + case.steady.iter().filter(missed).count();
     // The second row of the steady phase: the load stands closed ahead of it, and one row of its
-    // own phase.
-    let refused = whole.line_of("steady", 1);
-    assert_eq!(whole.lines[refused], whole.span("steady").rows[1].line);
-    let mut rig = Rig::default();
-    let mut out = Refusing {
-        out: Vec::new(),
-        lines: 0,
-        refuses: Some(refused),
-    };
-    let ended = super::drive(&mut rig, &case.tape, false, None, &mut out);
-    // The run stops with the error the writer gave, and no other of the driver's own.
-    let Err(Stop::Write(error)) = ended else {
-        panic!("{ended:?}");
-    };
-    let refusal = (error.kind(), error.to_string());
-    let given = "the writer takes no byte of this line".to_owned();
-    assert_eq!(refusal, (io::ErrorKind::Other, given));
-    assert_eq!(out.refuses, None, "the writer refused the row");
-    let text = String::from_utf8(out.out).expect("the samples file is UTF-8");
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines, whole.lines[..refused]);
-    assert_eq!(
-        rig.turn_ends.len(),
-        turns,
-        "no turn behind the steady phase's"
-    );
+    // own phase. And the phase's end line, behind its last row.
+    let row = whole.line_of("steady", 1);
+    assert_eq!(whole.lines[row], steady.rows[1].line);
+    let end = whole.line_of("steady", steady.rows.len());
+    let ends = "{\"phase\":\"steady\",\"end_us\":";
+    assert!(whole.lines[end].starts_with(ends), "{}", whole.lines[end]);
+    for refused in [row, end] {
+        let mut rig = Rig::default();
+        let mut out = Refusing {
+            out: Vec::new(),
+            lines: 0,
+            refuses: Some(refused),
+        };
+        let ended = super::drive(&mut rig, &case.tape, false, None, &mut out);
+        // The run stops with the error the writer gave, and no other of the driver's own.
+        let Err(Stop::Write(error)) = ended else {
+            panic!("line {refused}: {ended:?}");
+        };
+        let refusal = (error.kind(), error.to_string());
+        let given = "the writer takes no byte of this line".to_owned();
+        assert_eq!(refusal, (io::ErrorKind::Other, given));
+        assert_eq!(out.refuses, None, "the writer refused line {refused}");
+        let text = String::from_utf8(out.out).expect("the samples file is UTF-8");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines, whole.lines[..refused]);
+        assert_eq!(
+            rig.turn_ends.len(),
+            turns,
+            "line {refused}: no turn behind the steady phase's"
+        );
+        assert_eq!(
+            (rig.gets.len(), rig.puts.len()),
+            (case.steady.len(), puts),
+            "line {refused}: no offer behind the steady phase's"
+        );
+    }
 }

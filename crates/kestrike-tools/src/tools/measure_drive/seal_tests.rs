@@ -3,7 +3,8 @@
 //! no read of the environment, so a program outside this crate compiles them by `#[path]` beside
 //! each other and they read time through the client interface alone. A plan, a tape and a fill
 //! hold private fields alone, so the driver's loops run on a plan and a tape their readers made
-//! and on a fill whose request and content the run paired.
+//! and on a fill whose request and content the run paired. Each case file of the directory
+//! stands on one `mod` line of the tests' root, so no case file is left out of the test target.
 
 use std::fs;
 use std::path::PathBuf;
@@ -23,6 +24,9 @@ const DRIVER: [&str; 8] = [
 
 /// The tool around the driver, which may name the tools crate.
 const TOOL: [&str; 3] = ["command.rs", "mod.rs", "stand_in.rs"];
+
+/// The tests' root, which the tool's root declares and which declares each case file.
+const ROOT: &str = "cases_tests.rs";
 
 const ROOTS: [&str; 4] = ["std", "core", "self", "super"];
 
@@ -190,6 +194,26 @@ fn the_driver_s_own_files_name_paths_under_std_core_self_and_super_alone() {
             "{name}: {refusal}"
         );
     }
+}
+
+/// A case file that the tests' root does not declare is compiled into no test target, and its
+/// cases pass by not running. Each `*_tests.rs` file of the directory but the root stands on
+/// one line `mod <name>;` of the root, and the root declares no module beside them.
+#[test]
+fn each_case_file_of_the_directory_stands_on_one_mod_line_of_the_tests_root() {
+    let mut files: Vec<String> = fs::read_dir(directory())
+        .expect("the tool's directory lists")
+        .map(|entry| entry.expect("an entry reads").file_name())
+        .map(|name| name.into_string().expect("a UTF-8 name"))
+        .filter(|name| name.ends_with("_tests.rs") && name != ROOT)
+        .collect();
+    files.sort();
+    let root = fs::read_to_string(directory().join(ROOT)).expect("the root reads");
+    let lines = root.lines();
+    let declared = lines.filter_map(|line| line.strip_prefix("mod ")?.strip_suffix(';'));
+    let mut declared: Vec<String> = declared.map(|name| format!("{name}.rs")).collect();
+    declared.sort();
+    assert_eq!(declared, files, "the root's mod lines and the case files");
 }
 
 #[test]

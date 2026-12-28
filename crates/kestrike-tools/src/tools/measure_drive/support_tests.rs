@@ -6,7 +6,12 @@
 //! JSON reader, a steady request's tape time from its place among the steady requests and
 //! [`RATE`], and a key's content from a second copy of the rule, so those expected values come
 //! from code apart from the driver's own files. The rows a stopped run leaves and some stamps of
-//! the schedule cases are compared with a run of the driver on a rig with no fault.
+//! the schedule cases are compared with a run of the driver on a rig with no fault. The busy
+//! cases of the closed loops place their busy spans by a run with no busy answer: the busy
+//! read-back cases take the steady phase's end from it, the first of them also the file's lines
+//! through the read-back's opening line and the stamp and the turns of its closing line, and
+//! the busy saturation cases take the phase's begin. The counts of requests those cases expect
+//! come from the tape and the plan.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
@@ -290,6 +295,10 @@ pub(super) enum Change {
     /// Moves the first byte of a hit's body to the end of its metadata: the returned bytes are
     /// the content's, split one byte late, so both parts differ from the content's.
     SplitLate,
+    /// Returns no byte of a hit's metadata and leaves the body whole.
+    NoMetadata,
+    /// Returns no byte of a hit's body and leaves the metadata whole.
+    NoBody,
     /// Hands this decision over in the stand-in's place. The stand-in's store stays as the
     /// request left it: a PUT handed over as refused or failed is published there, and a later
     /// GET of its key hits.
@@ -608,6 +617,11 @@ impl Client for Rig {
                     (Change::SplitLate, Decision::Hit { metadata, body }) => {
                         metadata.push(body.remove(0));
                     }
+                    (Change::NoMetadata, Decision::Hit { metadata, .. }) => {
+                        assert!(!metadata.is_empty(), "the hit holds metadata");
+                        metadata.clear();
+                    }
+                    (Change::NoBody, Decision::Hit { body, .. }) => body.clear(),
                     (change, decision) => panic!("{change:?} meets {decision:?}"),
                 }
             }
@@ -905,43 +919,40 @@ pub(super) fn stops_at(file: &File, phase: &str, key: u64, offset: usize) {
 }
 
 /// The ways a returned object differs from the content of `asked`, each with the first offset at
-/// which it differs: a wrong byte in the metadata's place, a wrong byte of the body, a wrong last
-/// byte of the body, a short body, a long body, a metadata one byte short and one byte long
-/// over a whole body, and the content split one byte early and one byte late. The last two
-/// differ in both parts and are the content's bytes in the content's order: split early, the
-/// metadata lacks its last byte and the body holds a byte more, and split late the metadata
-/// holds a byte more and the body lacks its first. The first offset is the metadata's, which is
-/// judged ahead of the body: the end of the shorter of the returned metadata and the content's.
-/// The wrong byte of the body stands at its tenth byte, or at its last where it is shorter.
-pub(super) fn differences(asked: &Asked) -> [(Change, usize); 9] {
-    assert!(asked.metadata > 0, "the object's class holds metadata");
-    let whole = asked.metadata + asked.body;
-    let body_at = asked.metadata + 9.min(asked.body - 1);
-    [
-        (Change::Flip(1), 1),
-        (Change::Flip(body_at), body_at),
+/// which it differs. A class with metadata is held to a wrong byte in the metadata's place, a
+/// wrong byte of the body, at its tenth byte or at its last where it is shorter, a metadata one
+/// byte short over a whole body, the content split one byte early, and a metadata that comes
+/// back with no byte ahead of a whole body; a class with none to a wrong first byte. Every class
+/// is held to a wrong last byte of the body, a short body, a long body, a metadata one byte long
+/// over a whole body, the content split one byte late, and a body that comes back with no byte
+/// behind a whole metadata. Split early or late, the returned bytes are the content's in the
+/// content's order and differ in both parts: split early, the metadata lacks its last byte and
+/// the body holds a byte more, and split late the metadata holds a byte more and the body lacks
+/// its first. The first offset is the metadata's, which is judged ahead of the body: the end of
+/// the shorter of the returned metadata and the content's. So a metadata with no byte differs
+/// at offset 0 and a body with no byte at the metadata's length.
+pub(super) fn differences(asked: &Asked) -> Vec<(Change, usize)> {
+    let (split, whole) = (asked.metadata, asked.metadata + asked.body);
+    let own = match split {
+        0 => vec![(Change::Flip(0), 0)],
+        _ => {
+            let body_at = split + 9.min(asked.body - 1);
+            vec![
+                (Change::Flip(1), 1),
+                (Change::Flip(body_at), body_at),
+                (Change::ShortMetadata, split - 1),
+                (Change::SplitEarly, split - 1),
+                (Change::NoMetadata, 0),
+            ]
+        }
+    };
+    let shared = [
         (Change::Flip(whole - 1), whole - 1),
         (Change::Short, whole - 1),
         (Change::Long, whole),
-        (Change::ShortMetadata, asked.metadata - 1),
-        (Change::LongMetadata, asked.metadata),
-        (Change::SplitEarly, asked.metadata - 1),
-        (Change::SplitLate, asked.metadata),
-    ]
-}
-
-/// The ways a returned object of a class with no metadata differs from the content of `asked`,
-/// each with the first offset at which it differs: a wrong first byte, a wrong last byte, a short
-/// body, a long body, one byte of metadata ahead of a whole body, and the body's first byte
-/// returned as metadata ahead of the rest of the body.
-pub(super) fn differences_with_no_metadata(asked: &Asked) -> [(Change, usize); 6] {
-    assert_eq!(asked.metadata, 0, "the object's class holds no metadata");
-    [
-        (Change::Flip(0), 0),
-        (Change::Flip(asked.body - 1), asked.body - 1),
-        (Change::Short, asked.body - 1),
-        (Change::Long, asked.body),
-        (Change::LongMetadata, 0),
-        (Change::SplitLate, 0),
-    ]
+        (Change::LongMetadata, split),
+        (Change::SplitLate, split),
+        (Change::NoBody, split),
+    ];
+    own.into_iter().chain(shared).collect()
 }
