@@ -1518,7 +1518,7 @@ fn a_turn_milestone_child_is_judged_for_custody() {
 
 /// Custody spans every upload a child's suffix runs and starts before the
 /// first one, each judged as the parent judges a child. An honest `long`
-/// child forked at `turn-3`, whose suffix publishes its first upload and
+/// child, whose suffix publishes its first upload and
 /// invokes the second, and an honest `upload` child forked at `turn-0`,
 /// whose links release at delivery so the owner's poll returns its
 /// sources, pass every check, and an `uncertain` child forked at `turn-0`,
@@ -1530,7 +1530,7 @@ fn a_turn_milestone_child_is_judged_for_custody() {
 #[test]
 fn custody_spans_each_upload_of_a_suffix_and_starts_before_the_first() {
     let long = bundle("long");
-    let (reached, bytes) = diverged(&long, "turn-3", Some(0)).unwrap();
+    let (reached, bytes) = diverged(&long, "turn-9", Some(0)).unwrap();
     let attempts: Vec<_> = later_states(&bytes, reached.semantic)
         .iter()
         .map(|state| state.attempt)
@@ -1538,7 +1538,7 @@ fn custody_spans_each_upload_of_a_suffix_and_starts_before_the_first() {
     assert!(attempts.contains(&2), "the suffix begins a second upload");
     let unedited: fn(&[u8], u64) -> Vec<u8> = |bytes, _| bytes.to_vec();
     assert_eq!(
-        judged_child("sim-long-honest", &long, "turn-3", unedited).1,
+        judged_child("sim-long-honest", &long, "turn-9", unedited).1,
         Vec::<String>::new()
     );
     let uncertain = bundle("uncertain");
