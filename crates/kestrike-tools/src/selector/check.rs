@@ -3533,6 +3533,28 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
     Ok(Mount::Declared(failed))
 }
 
+/// `root_link` returns the problem of the link above each chain of `tree`, one of [`CENSUSED`]: its declaration
+/// in the crate's `mod.rs`, which every target of the crate includes. A call of [`WRAPPER`] there is the problem
+/// also where a plain declaration under another `cfg` stands beside it. A plain one alone is held to the forms
+/// of [`failover_line`]. A root with no line of the tree's name gives this check nothing to judge. A split of
+/// another name hangs on the link of the tree that it stands in.
+fn root_link(loaded: &Loaded, tree: &str) -> Result<Option<Text>, Error> {
+    let source = loaded.top.join(SOURCE);
+    if !CENSUSED.contains(&tree) || !stands(&source.join("mod.rs"))? {
+        return Ok(None);
+    }
+    let mut parents = Parents::of(loaded)?;
+    let lines = &cached(&source, Path::new("mod.rs"), &mut parents)?.lines;
+    let held = lines.iter().filter(|line| unraw(&line.name) == tree);
+    let words = match held.collect::<Vec<_>>()[..] {
+        [] => None,
+        ref held if held.iter().any(|line| line.wrapped) => Some(WRAPPED),
+        [line] if line.file && !line.moved => failover_line(&line.attributes),
+        _ => Some(UNREAD_LINE),
+    };
+    Ok(words.map(|words| declares_keeper(&format!("{SOURCE}/mod.rs"), tree, words)))
+}
+
 fn stands(path: &Path) -> Result<bool, Error> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
@@ -3723,9 +3745,11 @@ fn loads(directory: &Path, starts: Starts, parents: &mut Parents) -> Result<Load
 }
 
 /// One wrapped declaration that the check refuses for what stands below it: the file under the crate's
-/// sources that holds it, the refusal, and the keepers that the walk below it reaches.
+/// sources that holds it, whether it is the link that [`root_link`] judges, the refusal, and the keepers that
+/// the walk below it reaches.
 pub(super) struct Dropped {
     file: String,
+    link: bool,
     problem: Text,
     keepers: Vec<String>,
 }
@@ -3899,8 +3923,10 @@ impl Loaded<'_> {
                     (true, None) => continue,
                 };
                 let file = file.clone();
+                let link = file == "mod.rs" && CENSUSED.contains(&&*name);
                 found.push(Dropped {
                     file,
+                    link,
                     problem,
                     keepers,
                 });
@@ -4026,7 +4052,7 @@ impl Split {
             Mount::Declared(problem) => problem,
         };
         let root = format!("{}/{file}", outer.directory());
-        let reaches = |wrap: &&Dropped| wrap.keepers.contains(&root);
+        let reaches = |wrap: &&Dropped| !wrap.link && wrap.keepers.contains(&root);
         let again = loaded.dropped()?.iter().find(reaches);
         let named = |words: &str, problem: Text| text!("the tree ", shown, file, words, problem);
         let unread = problem.map(|problem| named(" has no mount this check reads: ", problem));
@@ -4214,6 +4240,7 @@ impl Split {
             Err(problem) => return Ok(Err(problem)),
         };
         let mut problems = root_refusals(&shown_root, marker, &format!("{target}_test"), false);
+        problems.extend(root_link(loaded, module)?);
         let Census { own, unread } = own_unit_tests(&directory, |file| {
             Ok(!self.inner.iter().any(|tree| tree.holds(self, file)))
         })?;
@@ -4459,6 +4486,7 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
         Err(problem) => return Ok(Err(problem)),
     };
     let mut problems = root_refusals(&shown_root, definition, "net_unit_test", true);
+    problems.extend(root_link(loaded, "net")?);
     let tokens = tokens_of(&root, &text)?;
     let wraps = loaded.wraps()?;
     problems.extend(calls_below(&shown_root, &text, &tokens, definition, wraps));
@@ -4910,10 +4938,10 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     if loaded.wraps()? {
         problems.extend(unwalked(&source)?);
     }
-    // The rule of a tree reports a keeper below a wrap in its files.
+    // The rule of a tree reports a keeper below a wrap in its files, and the one of its own link.
     let told = |wrap: &Dropped| {
         let tree = CENSUSED.iter().any(|tree| wrap.in_tree(tree));
-        tree && !wrap.keepers.is_empty()
+        wrap.link || tree && !wrap.keepers.is_empty()
     };
     let untold = loaded.dropped()?.iter().filter(|wrap| !told(wrap));
     problems.extend(untold.map(|wrap| wrap.problem.clone()));

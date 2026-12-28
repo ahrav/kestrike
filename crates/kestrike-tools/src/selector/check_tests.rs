@@ -11140,6 +11140,52 @@ fn a_keeper_of_net_mounted_again_below_a_wrap_is_a_problem() {
     assert_eq!(beside("test_module! { mod again; }"), [kept("mod.rs")]);
 }
 
+/// The crate's `mod.rs` holds the link above every chain of a tree. A test-only wrap of it beside a plain
+/// twin for the other builds leaves each target but one without the tree's keepers, so the rule of each of
+/// the four trees refuses it. The plain forms that the crate has there stay lawful, each under its own `cfg`.
+#[test]
+fn a_wrap_of_a_tree_s_own_link_in_the_crate_s_root_is_a_problem() {
+    const LINUX: &str = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n";
+    let (split, alone) = (Top::new(), Top::new());
+    let source = with_module(&split, "failover").with_file_name("");
+    fs::remove_file(source.join("storage")).expect("the link is removed");
+    copy_tree(
+        &top().join("crates/kestrike/src/storage"),
+        &source.join("storage"),
+    );
+    with_net(&alone);
+    let trees: [(&str, &str, &Top, super::Rule); 4] = [
+        ("storage", "", &split, super::storage_unit_cited),
+        ("failover", "", &split, super::failover_unit_cited),
+        ("host", LINUX, &split, super::host_cited),
+        ("net", LINUX, &alone, super::net_unit_cited),
+    ];
+    let actual = fs::read_to_string(top().join("crates/kestrike/src/mod.rs")).expect("it reads");
+    for (tree, gate, scratch, judge) in trees {
+        let root = scratch.scratch.0.join("crates/kestrike/src/mod.rs");
+        let found = |link: &str| {
+            fs::write(&root, format!("{WRAPPER}{link}")).expect("the root is written");
+            rule(scratch, judge)
+        };
+        let plain = format!("\n{gate}pub mod {tree};\n");
+        assert_eq!(actual.matches(&plain).count(), 1, "{tree}");
+        assert_eq!(found(&plain), [""; 0], "{tree}");
+        let shown = format!("crates/kestrike/src/mod.rs declares the keeper {tree}");
+        let twin = format!("#[cfg(not(test))]\npub mod {tree};\n");
+        let wrapped = format!("{shown}{}", super::WRAPPED);
+        for line in super::WRAPPER_LINES {
+            let wrap = format!("{twin}#[{line}]\ntest_module! {{ pub mod {tree}; }}\n");
+            assert_eq!(found(&wrap), [&*wrapped], "{tree} under {line}");
+        }
+        assert_eq!(rule(scratch, super::outside_keepers), [""; 0], "{tree}");
+        if tree == "storage" {
+            assert_eq!(rule(scratch, super::cell_unit_cited), [""; 0]);
+        }
+        let unread = format!("{shown}{}", super::UNREAD_LINE);
+        assert_eq!(found(&twin), [unread], "{tree}");
+    }
+}
+
 /// The library's target and `cell_unit` both build a module below a command keeper, wrapped or plain.
 #[test]
 fn a_wrap_below_the_unit_test_of_a_command_module_is_a_problem() {

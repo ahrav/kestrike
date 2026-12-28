@@ -923,7 +923,8 @@ A plain declaration stays lawful. Wrap one only where all of this holds:
   uses an item of it or of a module below it, a method it adds to a type
   among them.
 - Neither it nor a module below it defines a `unit_test!`, imports one or names
-  a root macro, which each name that ends in `_unit_test` counts for.
+  a root macro, which each name that ends in `_unit_test` counts for. A module
+  that a `#[path]` mounts there a second time counts too.
 - The declaration has no doc comment and one attribute, `#[cfg(test)]` or
   `#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]`, which
   the call keeps. One without an attribute, in a test-only file, gains
@@ -946,9 +947,11 @@ A call holds the visibility and the one `mod` item on one line, as above. No
 formatter reads the tokens between its braces: `weaken-orderings check` stops
 at every other layout, and `select-tests check` takes none for a declaration.
 Both read the macro's one definition and take no call by its name, so run both
-before you push a change of a wrap or of the definition. Take a wrap out where
-the compiler or a reader refuses the module, and in the change by which a
-record comes to hold such a path.
+before you push a change of a wrap or of the definition. Neither lets the crate
+load a source that is no `.rs` file below its `src`, by a `#[path]`, an
+`include!` or a link: a second definition could stand there unread. Take a
+wrap out where the compiler or a reader refuses the module, and in the change
+by which a record comes to hold such a path.
 
 ### The litmus sets of the rc11 lane
 
