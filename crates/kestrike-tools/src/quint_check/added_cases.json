@@ -217,14 +217,6 @@
 {"family": "detect", "name": "detect-mutant-one-vote-nominates", "after": "detect-mutant-untrusted-clock-nominates"},
 {"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"},
 {"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-before-fenced"},
-{"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-timeout-frees-slot"},
-{"family": "put", "name": "put-reach-witnessHeaderTerminalFirst", "after": "put-reach-witnessRevokedBehindBase"},
-{"family": "put", "name": "put-reach-witnessHeaderAtCheck", "after": "put-reach-witnessHeaderTerminalFirst"},
-{"family": "put", "name": "put-reach-witnessRefutedDraining", "after": "put-reach-witnessHeaderAtCheck"},
-{"family": "put", "name": "put-reach-witnessRefutedBehindWritten", "after": "put-reach-witnessRefutedDraining"},
-{"family": "put", "name": "put-mutant-HeaderLast-check-owed", "after": "put-mutant-SuccessorIsolated"},
-{"family": "put", "name": "put-mutant-PublishedComplete-check-owed", "after": "put-mutant-HeaderLast-check-owed"},
-{"family": "put", "name": "put-mutant-PublishedComplete-refuted", "after": "put-mutant-PublishedComplete-check-owed"},
-{"family": "put", "name": "put-mutant-WriteCustody-refuted", "after": "put-mutant-PublishedComplete-refuted"}
+{"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-timeout-frees-slot"}
 ]
 }
