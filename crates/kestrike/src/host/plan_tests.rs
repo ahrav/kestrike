@@ -607,6 +607,41 @@ fn a_plan_walks_410_slots_a_turn_on_an_instance_nvme_drive_and_41_on_every_other
     }
 }
 
+/// A unit of a pass is 8,192 bytes of the share, written and read back, so the interval between unit writes is
+/// 8,192 bytes over the kind's rate: 40,960 ns at 200 MB a second and 20,480 ns at 400 on `nvme`, and 122,071 ns,
+/// rounded up from 122,070.3, at 64 MiB a second on every other device. The volume's recovery share is the paced
+/// rate.
+#[test]
+fn a_plan_paces_a_pass_by_its_kind_s_share_and_presses_it_to_twice_that_on_an_instance_nvme_drive()
+{
+    let config = configured();
+    let paced = |entry: Option<NvmeBinding>| {
+        let plan = Plan::of(&config, cpus(), entry.as_ref()).expect("the configuration plans");
+        let share = plan.storage.volume().recovery.io;
+        assert_eq!((share.interval, share.owners), (1_000_000, 1), "{entry:?}");
+        let plane = Plane(Box::new(fresh_tests::plane()));
+        let serving = plan.serving(plane, config.periods, hosted(&plan, &Rc::default()));
+        let (capture, _, _) = serving.capture.expect("the plan gives a capture policy");
+        (share.bytes, capture.paced_unit_ns, capture.fast_unit_ns)
+    };
+    assert_eq!(
+        paced(Some(mapped(DeviceKind::Nvme))),
+        (200_000_000, 40_960, 20_480)
+    );
+    for entry in [
+        None,
+        Some(mapped(DeviceKind::Ebs)),
+        Some(mapped(DeviceKind::Hdd)),
+        Some(direct_hdd()),
+    ] {
+        assert_eq!(
+            paced(entry.clone()),
+            (67_108_864, 122_071, 122_071),
+            "{entry:?}"
+        );
+    }
+}
+
 #[test]
 fn the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind() {
     let ebs = AttachShape {
@@ -3079,14 +3114,13 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         policy.extent_words,
     );
     assert_eq!(bounds, (2_113, 2_113, 2_113, 2_113));
-    // A pass starts 60 seconds behind the last pass's start and writes a unit each 100 microseconds, one round of
-    // the serve loop, under a headroom of the start's budget's size, 2^30 bytes.
+    // The starts of successive passes are 60 seconds apart.
     let paced = (
         policy.time_ceiling_ns,
         policy.paced_unit_ns,
         headroom.limit(),
     );
-    assert_eq!(paced, (60_000_000_000, 100_000, 1 << 30));
+    assert_eq!(paced, (60_000_000_000, 122_071, 1 << 30));
     let roll = serving.roll.map(|(cap, least_us)| (cap.cap_us(), least_us));
     assert_eq!(roll, Some((10_000_000, 50_000_000)));
     assert!(roll.is_some_and(|(_, least_us)| least_us * 1_000 < paced.0));
@@ -5136,7 +5170,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         .pool(PoolKind::Maintenance);
     assert_eq!((window.count, window.buffer_len), (16, 262_144));
     // The plan budgets two 256 KiB input windows at 24 output bytes per input byte.
-    let funds = super::recovery(cpus(), 12, 0, 262_144).expect("the smallest guard");
+    let funds = super::recovery(cpus(), 12, 0, (262_144, 64 << 20)).expect("the smallest guard");
     assert_eq!(
         (funds.input_bytes, funds.output_bytes),
         (524_296, 12_582_912)
@@ -6449,7 +6483,7 @@ fn the_recovery_s_input_holds_the_guard_beside_two_read_windows_of_the_attach_sh
     let limits = plan.storage.volume().recovery;
     assert_eq!(limits.input_bytes, 32_384 + 2 * 262_144);
     assert_eq!(limits.output_bytes, 2 * 262_144 * 24);
-    let small = super::recovery(cpus(), 12, 640, 262_144).expect("a small guard");
+    let small = super::recovery(cpus(), 12, 640, (262_144, 64 << 20)).expect("a small guard");
     assert_eq!(small.input_bytes, 88 + 2 * 262_144);
     let pools = plan
         .dataplane()
@@ -7157,8 +7191,9 @@ fn one_owner_s_plan_admits_the_table_s_keys_at_one_tib_and_a_payload_past_two_ti
             assert!(!plans, "{object}: {keys} keys and {more} more plan");
         }
     }
-    let guard =
-        |payload| super::recovery(cpus(), 1, payload, 262_144).map(|limits| limits.input_bytes);
+    let guard = |payload| {
+        super::recovery(cpus(), 1, payload, (262_144, 64 << 20)).map(|limits| limits.input_bytes)
+    };
     assert_eq!(guard(GUARD_PAYLOAD_UNITS), Ok((1 << 26) + 2 * 262_144));
     assert_eq!(
         guard(GUARD_PAYLOAD_UNITS + 1),
@@ -7594,7 +7629,12 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
         let chained =
             SlotReader::estimate(&layout, (named, 0, &chain[..]), (&limits, 1), (262_144, 2));
         let chained = chained.expect("an estimate inside its type");
-        let guard = super::recovery(cpus(), entries, limits.payload_end as usize, 262_144);
+        let guard = super::recovery(
+            cpus(),
+            entries,
+            limits.payload_end as usize,
+            (262_144, 64 << 20),
+        );
         let guard = guard.expect("the plan's own guard").input_bytes;
         let mut side = EngineBudget::new(BUDGET);
         CapturePolicy::new(plan.capture, 0, &mut side).expect("the plan's side list alone");
