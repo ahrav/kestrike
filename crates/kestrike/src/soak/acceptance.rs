@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use super::SMOKE;
 use super::bound::{
-    Recorded, SPDK, current_cpu, inspection_arena, owner_lock, recorded, release, started_within,
-    startup_notice, torn_down,
+    Recorded, SPDK, inspection_arena, owner_cpu, owner_lock, recorded, registration_refusal,
+    release, started_within, startup_notice, torn_down,
 };
 use super::inputs::{Given, InForce};
 use super::output::{Sink, Threaded, sink};
@@ -319,7 +319,7 @@ pub(super) fn opened(
         Err(ended) => return ended,
     };
     let allowed = [pci_address(&device.entry().bdf).ok_or("the volume's PCI address")?];
-    let core = current_cpu().ok_or("the current CPU")?;
+    let core = owner_cpu(spdk_sys::RTE_MAX_LCORE)?;
     let limits = limits()?;
     let arena = inspection_arena(LinuxPlatform, limits)?;
     let config = EnvConfig {
@@ -336,7 +336,7 @@ pub(super) fn opened(
         Ok(registration) => registration,
         Err(error) => {
             let failure = unstepped(
-                format!("registration: {}", error.refusal()),
+                registration_refusal(&error, allow_no_iommu),
                 teardown_watchdog,
                 |watchdog| env.finish(watchdog),
                 || release(arena),

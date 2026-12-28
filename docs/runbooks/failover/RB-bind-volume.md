@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 98 |
+| Revision | 99 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -2819,7 +2819,14 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   with it, and with a line that holds those words as well. A `registration:` line with `Capacity`
   names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below
   the extent (raise it to the extent and run again); where both held, run again only once a list is free as
-  well.
+  well. `kestrike-soak: registration: Mode` says that the soak's DMA policy and the host's IOMMU and VFIO modes
+  admit no address mode. A cause line and a remedy line follow it in the words that `kestrike-bind` prints behind
+  `Posture`, with `KESTRIKE_ALLOW_NO_IOMMU=1` in the place of `--allow-no-iommu`: give that word only on a host of
+  the no-IOMMU allowlist, and change the module's parameter only once every binding of the host is released.
+- A run names one CPU to the native environment, which takes a CPU below 128 alone. A start that stands on a
+  higher CPU takes an allowed one below 128. Where its thread is allowed none, the line
+  `kestrike-soak: the current CPU: this thread runs on CPU <n> and is allowed no CPU below 128` ends with the act:
+  run again with CPUs below 128 allowed.
 - An `attach shape:` line words a largest transfer of the driver's whose buffer is below the record chunk, and an
   effective queue that takes fewer commands than the selected shape's table, which holds 16 at a largest
   transfer of 262,144 bytes or more and 24 at a smaller one whose buffer holds the record chunk; where both hold, the
@@ -2846,6 +2853,9 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   step 3's `AlreadyBound` item, behind that item's reads and under its conditions. The remedy says that a
   release is not the act where a hosted client ran on this boot, as the Entry conditions state: release
   nothing there and escalate with the output.
+  `kestrike-soak: mappings: Instance` names a record of another instance, as a host made from an image of a bound
+  host holds one. Its cause line names the record and its remedy line the act: give `KESTRIKE_MAPPINGS` the
+  mappings path of this host's own binding, or leave the record in place and escalate with the output.
 - The `attach:` line keeps its code, and behind a refusal of the attach's authority a second line names the
   state file at fault: `host.key` (the key
   that verifies the assignment), `assignment` (signed by that key for this instance, volume and attachment) or

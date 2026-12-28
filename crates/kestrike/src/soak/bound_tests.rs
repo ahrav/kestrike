@@ -3181,6 +3181,92 @@ pub(super) fn another_boot(state: &Path) -> String {
     )
 }
 
+pub(super) fn another_instance(state: &Path) -> String {
+    let state = fs::canonicalize(state).unwrap();
+    let state = plain(&state);
+    format!(
+        "mappings: Instance\nkestrike-soak: cause: the record {state}/mappings holds another instance ID than \
+         /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record written on another \
+         instance does\nkestrike-soak: remedy: where the binding meant belongs to another directory, give \
+         KESTRIKE_MAPPINGS the mappings path of that one; otherwise escalate with this output to the owner of \
+         the host's bindings, and leave the record {state}/mappings in place"
+    )
+}
+
+#[test]
+fn a_registration_refused_for_the_host_s_dma_mode_names_the_approval_and_the_acts() {
+    use crate::native::{RegistrationError, RegistrationStep};
+    let refused = |step, allowed| {
+        let error = RegistrationError {
+            step,
+            code: None,
+            page: None,
+            retained: false,
+        };
+        super::bound::registration_refusal(&error, allowed)
+    };
+    for (allowed, carried) in [(false, "carries no"), (true, "carries")] {
+        assert_eq!(
+            refused(RegistrationStep::Mode, allowed),
+            format!(
+                "registration: Mode\nkestrike-soak: cause: one of these holds: the IOMMU class \
+                 /sys/class/iommu, the mount table or /sys/module/vfio/parameters/enable_unsafe_noiommu_mode \
+                 could not be read; the host has no guest IOMMU, and that parameter is not Y or the command \
+                 gives no KESTRIKE_ALLOW_NO_IOMMU=1; the host has a guest IOMMU and the parameter reads Y; the \
+                 vfio-pci driver is not loaded. The command {carried} KESTRIKE_ALLOW_NO_IOMMU=1\n\
+                 kestrike-soak: remedy: where a mount covers one of those entries or the mount table cannot \
+                 be read, run kestrike-soak in the host's own mount namespace; otherwise load vfio-pci where \
+                 it is not loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
+                 until every binding of this host is released: on a host with a guest IOMMU whose parameter \
+                 reads Y, set it to N; on a host without one, set it to Y and give KESTRIKE_ALLOW_NO_IOMMU=1 \
+                 only where the host stands on the no-IOMMU allowlist, and bind nothing on any other such \
+                 host; where none of those causes holds, DPDK chose an address mode that the host's posture \
+                 does not take: escalate with this output to the owner of the host's bindings"
+            )
+        );
+    }
+    assert_eq!(
+        refused(RegistrationStep::Address, false),
+        "registration: RegistrationError { step: Address, code: None, page: None, retained: false }"
+    );
+}
+
+#[test]
+fn a_run_past_the_environment_s_cpu_limit_names_an_allowed_cpu_below_it_and_keeps_its_recovery_cpus()
+ {
+    let ran = std::thread::spawn(|| {
+        let allowed = CpuSet::current().unwrap();
+        let (low, high) = (
+            allowed.cpus().next().unwrap(),
+            allowed.cpus().last().unwrap(),
+        );
+        if low == high {
+            return crate::bind::fixture::not_run("the case needs two CPUs its thread is allowed");
+        }
+        let bind = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap().apply_current().unwrap();
+        let limit = u32::try_from(high).unwrap();
+        bind(&[high]);
+        assert_eq!(
+            super::bound::owner_cpu(limit),
+            Err(format!(
+                "the current CPU: this thread runs on CPU {high} and is allowed no CPU below {high}, the \
+                 native environment's limit; run again with CPUs below {high} allowed, as under taskset -c \
+                 0-{}",
+                high - 1
+            ))
+        );
+        assert_eq!(super::bound::owner_cpu(limit + 1), Ok(limit));
+        bind(&[low, high]);
+        let core = super::bound::owner_cpu(limit).unwrap();
+        assert_eq!(core as usize, low);
+        let recovery = recovery(core).unwrap().cpus;
+        assert_eq!(recovery.cpus().collect::<Vec<_>>(), [high]);
+    });
+    if let Err(panic) = ran.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
 #[test]
 fn the_remedy_of_a_record_of_another_boot_names_its_directory_as_one_shell_word_or_in_words() {
     use crate::bind::authority_tests::Setup;
@@ -3267,7 +3353,7 @@ fn an_hdd_mapping_of_another_boot_or_instance_ends_by_its_reach_with_no_receipt(
         });
         let refusal = match boot {
             true => another_boot(&setup.state),
-            false => "mappings: Instance".to_owned(),
+            false => another_instance(&setup.state),
         };
         assert_eq!(ended.map(drop), Err(refusal));
         assert!(

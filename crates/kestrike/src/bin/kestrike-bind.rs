@@ -1277,12 +1277,10 @@ fn contended(held: &io::Error) -> bool {
         && held.get_ref().is_none()
 }
 
+const GIVE: &str = "give that one as --state-dir";
+
 fn left_in_place(record: &str) -> String {
-    format!(
-        "where the binding meant belongs to another directory, give that one as --state-dir; \
-         otherwise escalate with this output to the owner of the host's bindings, and leave the \
-         record {record} in place"
-    )
+    kestrike::bind::left_in_place(record, GIVE)
 }
 
 fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> {
@@ -1464,14 +1462,10 @@ fn record_slip(error: &MappingsError, arguments: &Arguments) -> Option<Slip> {
                 })
                 .map(no_build)
         }
-        MappingsError::Instance if release => Slip::of(
-            format!(
-                "the record {record} holds another instance ID than \
-                 /sys/devices/virtual/dmi/id/board_asset_tag reads on this host, as a record \
-                 written on another instance does"
-            ),
-            left_in_place(&record),
-        ),
+        MappingsError::Instance if release => {
+            let (cause, remedy) = MappingsError::other_instance(&record, GIVE);
+            Slip::of(cause, remedy)
+        }
         MappingsError::Instance
         | MappingsError::Boot
         | MappingsError::Io(_)
@@ -1565,26 +1559,10 @@ fn module_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
 }
 
 fn posture_slip(arguments: &Arguments) -> Option<Slip> {
-    let carried = match arguments.allow_no_iommu {
-        true => "carries",
-        false => "carries no",
-    };
-    Slip::of(
-        format!(
-            "one of these holds: the IOMMU class /sys/class/iommu, the mount table or \
-             /sys/module/vfio/parameters/enable_unsafe_noiommu_mode could not be read; the host \
-             has no guest IOMMU, and that parameter is not Y or the command gives no \
-             --allow-no-iommu; the host has a guest IOMMU and the parameter reads Y; the vfio-pci \
-             driver is not loaded. The command {carried} --allow-no-iommu"
-        ),
-        "where a mount covers one of those entries or the mount table cannot be read, run \
-         kestrike-bind in the host's own mount namespace; otherwise load vfio-pci where it is \
-         not loaded; a change of /sys/module/vfio/parameters/enable_unsafe_noiommu_mode waits \
-         until every binding of this host is released: on a host with a guest IOMMU whose \
-         parameter reads Y, set it to N; on a host without one, set it to Y and give \
-         --allow-no-iommu only where the host stands on the no-IOMMU allowlist, and bind \
-         nothing on any other such host",
-    )
+    let allow_no_iommu = arguments.allow_no_iommu;
+    let posture = VfioPosture { allow_no_iommu };
+    let (cause, remedy) = posture.refusal("kestrike-bind", "--allow-no-iommu");
+    Slip::of(cause, remedy)
 }
 
 const RELEASED: &str = "once every binding of this host is released";
