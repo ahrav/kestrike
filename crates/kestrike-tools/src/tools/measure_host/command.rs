@@ -39,8 +39,9 @@ usage: measure-host judge --owners N --unit DIR=SERIAL [--unit DIR=SERIAL]... --
                           --record FILE [--generator-ppm PPM] [--burst-s N] [--burst-bytes N]
        measure-host share --series FILE [--series FILE]... --record FILE
        measure-host start --owner DEVICE=SERIAL@CPUS [--owner ...]... --dir DIR [--load-at-us N] -- PROGRAM
-share judges the cache's share of the drives' ceiling and start runs owners in step. measure-host share and
-measure-host start alone print their texts.
+       measure-host run --kind KIND --drive DEVICE=SERIAL@CPUS --ceiling FILE ... --dir DIR
+run measures raw drives and the cache on them in pairs, share judges the cache's share of their ceiling and
+start runs owners in step. Each of the three words alone prints its text.
 On the measurement road this tool stands behind kestrike-measure and ahead of measure-trace:
 docs/agents/tools.md, section The measurement road.
 judge gives one figure for the N owners that ran in step on this host in this boot, each one run of
@@ -112,7 +113,7 @@ fn unit(word: &OsString) -> Option<(PathBuf, String)> {
 
 fn arguments(args: &[OsString]) -> Result<Asked, String> {
     let Some((_, rest)) = args.split_first().filter(|(word, _)| *word == "judge") else {
-        return Err("the first word is not judge, share or start".to_owned());
+        return Err("the first word is not judge, share, start or run".to_owned());
     };
     let (mut units, mut others) = (Vec::new(), Vec::new());
     let mut words = rest.iter();
@@ -197,10 +198,11 @@ pub(super) fn said(text: &str) {
     let _ = emit(io::stderr().as_fd(), &format!("{NAME}: {text}\n"));
 }
 
-pub fn run(_top: &Path, args: &[OsString]) -> u8 {
+pub fn run(top: &Path, args: &[OsString]) -> u8 {
     match args.split_first() {
         Some((word, rest)) if word == "share" => return share::run(rest),
         Some((word, rest)) if word == "start" => return start::run(rest),
+        Some((word, rest)) if word == "run" => return super::run::run(top, rest),
         _ => {}
     }
     let call = match prepared(args) {

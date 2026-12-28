@@ -4713,7 +4713,7 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 | 2 | `measure-composed` | a composed workload file and a seed; `judge` reads the samples file and the composed file of one composed run | the composed tape; `judge` writes that run's `MEASURE` lines |
 | 3 | `measure-symbols` | the built binary `kestrike-measure` | one line with the binary's SHA-256 and `passed`, or one line for each symbol it refuses |
 | 4 | `kestrike-measure` | the cell's `KESTRIKE_CELL_` variables and the workload file; `measure` starts `measure-tape tape` and `measure-judge samples` from the tools binary | the run's samples file `cell-samples`, its `MEASURE` lines and its `RECORD` line |
-| 5 | `measure-host` | the state directories of the owners that ran in step on one host, and the workload file | the `HOST` lines of the host; `--record` writes its record |
+| 5 | `measure-host` | the state directories of the owners that ran in step on one host, and the workload file; `run` takes drives, their ceilings and the binary `kestrike-measure`, and `share` the series it writes | the `HOST` lines of the host, and the `SHARE` lines of a series; `--record` writes the record of either |
 | 6 | `measure-trace` | a checkout, the binary `kestrike-measure` and a bound in seconds | a new evidence directory of one run of `kestrike-measure measure` under trace |
 | 7 | `measure-judge` | a workload file and a samples file; `fio` and `fio-shape` read an fio output and its receipt | the `MEASURE` lines of a judged run; `fio-run` writes the fio output and its receipt |
 | 8 | `measure-raw` | the cell's `KESTRIKE_CELL_` variables; it runs `measure-judge fio-run` and `measure-judge fio`; `sweep`, `point` and `condition` read a drive named by its serial | the record and the `MEASURE` lines of one raw measure of a cell; `sweep`, `point` and `condition` write the record of a raw drive |
@@ -4860,6 +4860,29 @@ who owns the state directories. It starts no owner: [`start`](#owners-in-step) s
   slower side takes less of the burst in the same seconds. It is null where under five seconds stand behind.
 - Compare two records only where `instance_type`, the drives, `workload_sha256` and `shape` agree and
   `instance_type` is not null. The record states no condition of the drives, so the caller holds it alike.
+
+### Raw and cache in pairs
+
+```sh
+bash scripts/tool.sh measure-host run --kind KIND --drive DEVICE=SERIAL@CPUS --ceiling FILE \
+  --metric hit|fill|mixed --load saturation|half|ninety --pairs N --raw-cpus LIST --fio PATH --measure PATH \
+  --commit COMMIT --wc-manifest PATH --shape PATH --dir DIR
+```
+
+`run` measures the raw drives and the cache on them by turns and judges the series with `share`. It destroys the
+data of each drive it names.
+
+- Make each ceiling first: `measure-raw sweep` with `--workload` naming the sealed file of the kind and a `--span` of
+  whole GiB, which is the owner's volume. One sweep serves the three loads and both builds of a comparison.
+- Compare two builds on one drive in one boot: run each build's series there and name both to `share`. Drives of one
+  instance type differ from host to host by more than the bars.
+- A pair takes the length of both sides, twice the 60 seconds of rest and the condition's last step twice. The
+  command prints nothing while it runs, and `DIR/series` holds the sides that ended.
+- The cache's side is a short run of `kestrike-measure measure`, so it shows nothing of a restart or a refill.
+- The volume and the owner's keys bound a population. A load whose counted part would hold under five seconds is
+  refused ahead of the first write, with the count of objects that fit.
+- Where the command ends because an owner still runs or a drive is not back, the drive stays with that owner. Wait for
+  its end before you name the drive again.
 
 ### Owners in step
 

@@ -1,0 +1,113 @@
+use std::path::Path;
+
+use super::super::super::share::{Load, Metric};
+use super::{Asked, Ceiling, Plan};
+use crate::measure::workload::Workload;
+
+const OBJECTS_PER_S: f64 = 100_000.0;
+const SPAN: u64 = 64 << 30;
+
+fn kind() -> Workload {
+    let path = "../../verification/measurement/targets/workload-nvme.json";
+    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(path));
+    Workload::read(&bytes.expect("the sealed workload")).expect("a workload")
+}
+
+fn planned(metric: Metric, load: Load, burst_s: u64, drives: u64) -> Result<Plan, String> {
+    let kind = kind();
+    let asked = Asked {
+        kind: &kind,
+        metric,
+        load,
+        burst_s,
+        pairs: 10,
+        read_ops: 48,
+    };
+    let ceiling = Ceiling {
+        per_s: OBJECTS_PER_S * 68_255.5 * drives as f64,
+        drives,
+        in_flight: 64,
+        span: SPAN,
+    };
+    Plan::of(&asked, &ceiling)
+}
+
+#[test]
+fn a_load_s_rate_is_a_drive_s_part_of_the_ceiling_over_the_mean_object() {
+    for (metric, load, rate) in [
+        (Metric::Hit, Load::Half, 50_000),
+        (Metric::Hit, Load::Ninety, 90_000),
+        (Metric::Fill, Load::Ninety, 90_000),
+        (Metric::Mixed, Load::Half, 50_000),
+        (Metric::Mixed, Load::Saturation, 110_000),
+        (Metric::Hit, Load::Saturation, 50_000),
+    ] {
+        for drives in [1, 2] {
+            let plan = planned(metric, load, 20, drives).expect("a plan");
+            assert_eq!(
+                plan.requests_per_second, rate,
+                "{metric:?} {load:?} {drives}"
+            );
+            assert_eq!(plan.concurrency, 48);
+        }
+    }
+}
+
+#[test]
+fn a_population_and_its_new_keys_stay_within_the_volume_s_room() {
+    const ROOM: u64 = 888_205;
+    let plan = |metric, load| planned(metric, load, 20, 1).expect("a plan");
+    let hits = plan(Metric::Hit, Load::Saturation);
+    assert_eq!((hits.population, hits.miss_share), (600_000, "0"));
+    assert_eq!(
+        (hits.steady_s, hits.saturation_s, hits.limit_s),
+        (5, 50, 670)
+    );
+    let fills = plan(Metric::Fill, Load::Half);
+    assert_eq!((fills.population, fills.steady_s), (1_000, 17));
+    assert!(fills.population + 50_000 * fills.steady_s <= ROOM);
+    let mixed = plan(Metric::Mixed, Load::Saturation);
+    assert_eq!((mixed.population, mixed.steady_s), (444_102, 50));
+    assert!(mixed.population + 110_000 / 20 * mixed.steady_s <= ROOM);
+}
+
+#[test]
+fn a_fill_whose_load_ends_inside_the_burst_is_refused_ahead_of_a_run() {
+    let refused = planned(Metric::Fill, Load::Saturation, 20, 1).expect_err("8 s of keys");
+    assert!(
+        refused.contains("holds 8 s") && refused.contains("888205"),
+        "{refused}"
+    );
+    let four = planned(Metric::Fill, Load::Saturation, 5, 1);
+    assert!(four.is_err(), "3 s stand behind a burst of 5");
+}
+
+#[test]
+fn the_written_workload_reads_and_keeps_the_kind_s_sizes() {
+    let kind = kind();
+    let asked = Asked {
+        kind: &kind,
+        metric: Metric::Mixed,
+        load: Load::Ninety,
+        burst_s: 20,
+        pairs: 12,
+        read_ops: 64,
+    };
+    let ceiling = Ceiling {
+        per_s: OBJECTS_PER_S * 68_255.5,
+        drives: 1,
+        in_flight: 64,
+        span: SPAN,
+    };
+    let plan = Plan::of(&asked, &ceiling).expect("a plan");
+    let read = Workload::read(plan.workload(&asked, SPAN).as_bytes()).expect("a workload");
+    assert_eq!(read.object_bytes(), kind.object_bytes());
+    assert_eq!(read.metadata_bytes(), kind.metadata_bytes());
+    assert_eq!(read.weights(), kind.weights());
+    assert_eq!((read.kind(), read.volume_gib()), ("nvme", 64));
+    assert_eq!((read.inputs().len(), read.seeds().len()), (0, 12));
+    assert_eq!(
+        read.miss_share().numerator() * 20,
+        read.miss_share().denominator()
+    );
+}
