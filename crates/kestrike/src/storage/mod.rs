@@ -854,6 +854,8 @@ mod node_list_descriptor_tests;
 mod omitted_read_custody_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_custody_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod ordered_volume_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod os;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
