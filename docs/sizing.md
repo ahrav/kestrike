@@ -6,7 +6,10 @@ standby takes, what a client reaches and what a zone cannot do. Each figure
 is the start plan's (`crates/kestrike/src/host/plan.rs`) or a constant that
 the text names, but for the three shares of
 [Invalidated keys](#invalidated-keys), which are counts of evenly spread
-keys, and its two projections, whose rates are assumed. The case
+keys, and its two projections, whose rates are assumed, the two workloads
+of [How many owners a rate of changes takes](#how-many-owners-a-rate-of-changes-takes),
+which are assumed as well, the runs on a simulated device that the text
+names, and the provider's quota for one table. The case
 `host::plan::sizing::tests::the_sizing_page_states_the_plan_s_figures` of the
 test target `failover_unit` reads this page. It fails for a figure of three
 digits or more that the case does not state, and for a sentence that the
@@ -259,7 +262,7 @@ and its standby entries together. `HOST_ROLES_MAX` gives it as 10, and
 `standbys_per_host_max` bounds the standby entries at 6 by default
 (`crates/kestrike/src/failover/zone_loop/config.rs`). The zone loop counts
 roles and reads nothing of what a role takes. So set `host_roles_max` no
-higher than each of the four allows on the host:
+higher than each of the five allows on the host:
 
 - the network interfaces of the instance type, less the one the host keeps
   for itself;
@@ -268,7 +271,27 @@ higher than each of the four allows on the host:
   `crates/kestrike/src/host/plan.rs`), so a host with a role on every CPU
   runs the helpers on polled CPUs;
 - the volume attachments of the instance type;
-- its memory, at what the list above gives one role.
+- its memory, at what the list above gives one role;
+- the device commands and the bytes a second that the instance type passes
+  to its volumes, over what one owner asks of its volume.
+
+**What an owner asks of its volume.** In commands a second an owner asks
+its hits, at most twice its changes, and a pass's own commands in the
+seconds of a checkpoint pass. A hit is one read command where the object
+fits the attach shape's command, as every object does on an EBS volume. A
+fill is one such write command for its body and one for its journal block,
+a removal is the block's write alone, and changes that arrive together
+share a block. A pass's own commands are a write and a read-back for each
+run of its units, one command at a time at the pass's pace
+([How a tenure ends](#how-a-tenure-ends) gives the run and the pace). In
+bytes a second the owner asks the bodies of its hits and of its fills, one
+unit of 4 KiB for each journal block, and a pass's unit writes and
+read-backs, which the recovery share admits at 64 MiB a second together. A
+warm start asks its read commands two at a time. The counts are those of
+the commands as the storage issues them, and no device ran them. No program
+of this tree checks a host's owners against its instance's limits:
+`crates/kestrike/src/net/envelope.rs` holds a host budget of `ebs_iops` and
+`ebs_bytes_per_s` that test code alone builds.
 
 This page sizes a host's network interfaces and no bandwidth: no document
 states a figure for the network traffic of a role.
@@ -875,13 +898,21 @@ equal counts:
 - 1,024 pages of 2,688 entries, 2,752,512 entries: 132.1 MB and 130,048
   write units a start, 37.7 GB and 37.1 million write units a day.
 
+A shard whose 430 pages are full, 8,531 entries each and 3,668,330 in all,
+takes 176.1 MB and 172,000 write units a start.
+
 An owner that spends its delta blocks first starts more often, above 54
 blocks a second at 4,096 keys or more: up to 1,728 times a day with no
 standby named, six times these figures.
 
 An entry of the third row costs 13.4 write units for each day it stands.
 Its commit, alone in a page write, costs the 301 units of its page once, so
-the starts pass the commit's price after 22 days. The starts write more
+the starts pass the commit's price after 22 days. The pages' shape sets that
+price: at three quarters of its entries a page write costs 301 write units
+on 430 pages, 127 on 1,024 pages and 54 on 2,400 pages. Where each delete
+takes a page write of its own, the 2,500 deletes a second of the first
+projection cost 752,500, 317,500 and 135,000 write units a second on those
+shapes. The starts write more
 page bytes than the changes of their tenures wherever fewer than `B / 303`
 changes a second each take a page write: 1.4 a second on 430 pages and 3.4
 on 1,024. No store of a provider was called for these figures, and a
@@ -993,6 +1024,104 @@ steps for both.
 - Keep a client reading across a takeover, a handoff or a drain: the shard
   then answers at another address than the one its clients name.
 
+## How many owners a rate of changes takes
+
+The first table counts the owners of a workload by its keys. A rate of
+changes gives two further counts: by the share of the time in which an
+owner answers nothing across its restarts, and by what the zone's store
+table pays for its starts ([A worked example](#a-worked-example)). Both
+follow from one rule over four terms of the plan. The figures under the
+rule are its arithmetic at the terms' values, for a shard on an EBS volume
+whose record names a standby.
+
+**The terms.**
+
+- **The changes that end a tenure:** 16,355, one for each delta block
+  ahead of the roll's 32, where each change takes a block of its own.
+- **The slots' end:** 240 s behind the open of a tenure that spends a slot
+  on a pass at its open, and 300 s behind a warm start that spends none.
+- **The read of a warm start:** one command for each 64 units of the
+  checkpoint slot, at 41 residents a unit, and up to 257 commands more for
+  the delta blocks, two outstanding: the count of commands times the
+  device's answer time, over two.
+- **The supervisor's wait:** none behind a tenure of 50 seconds or longer,
+  and 1 second behind a shorter one, which an owner of more than 327
+  changes a second has.
+
+**The rule,** for an owner of `r` residents that takes `c` changes a
+second:
+
+1. Its tenure lasts the changes that end it over `c`, or the slots' end
+   where that comes first: under 68.1 changes a second behind a pass at
+   the open.
+2. Its restart answers nothing for the supervisor's wait and the start's
+   read.
+3. So the share of the time with no answer is the wait and the read over
+   the tenure, the wait and the read together.
+4. It refuses no change while two checkpoint passes fit in its tenure, one
+   in the blocks ahead of its capacity and one ahead of its last block
+   ([How a tenure ends](#how-a-tenure-ends) gives a pass's time).
+
+**Two workloads,** of no measured service. A session store of 50,000,000
+objects of 2,048 bytes takes 5,000 changes a second, and a feature store
+of 400,000,000 objects of 200 bytes takes 2,000. By their keys they take
+28 and 219 owners on volumes of 16 GiB. Each row spreads the workload
+evenly over its owners. The tenures of 240.0 s are the slots'. The two
+last columns give the time with no answer, in 100 of the time, where the
+device answers a read command in 1 ms and in 10 ms.
+
+| Owners | Residents an owner | Changes a second an owner | Tenure, s | Restarts an hour | Read commands | At 1 ms | At 10 ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 28 | 1,785,715 | 178.6 | 91.6 | 39.2 | 681 | 0.37 | 3.58 |
+| 44 | 1,136,364 | 113.6 | 143.9 | 25.0 | 434 | 0.15 | 1.49 |
+| 56 | 892,858 | 89.3 | 183.2 | 19.6 | 341 | 0.09 | 0.92 |
+| 70 | 714,286 | 71.4 | 229.0 | 15.7 | 273 | 0.06 | 0.59 |
+| 100 | 500,000 | 50.0 | 240.0 | 15.0 | 191 | 0.04 | 0.40 |
+| 219 | 1,826,485 | 9.1 | 240.0 | 15.0 | 697 | 0.14 | 1.43 |
+| 300 | 1,333,334 | 6.7 | 240.0 | 15.0 | 509 | 0.11 | 1.05 |
+| 438 | 913,243 | 4.6 | 240.0 | 15.0 | 349 | 0.07 | 0.72 |
+
+The first five rows are the session store's and the last three the feature
+store's. Where the device answers in 1 ms the count by keys answers nothing
+for under 1 in 100 of the time on both workloads. Where it takes 10 ms a
+share under 1 in 100 takes 54 owners for the session store and 316 for the
+feature store. The read commands are the checkpoint slot's, and the
+restarts an hour are those at 1 ms.
+
+**The runs behind the rule.** An owner under the plan's values over a
+simulated device and store, with a standby named: one client's PUTs over
+resident keys at an even pace, a GET each millisecond from a second client,
+four whole tenures a row, each row once. On a device that holds each
+command 0.25 ms the session store's owner of 28 ended each tenure at 91.58
+s and read 0.094 to 0.097 s at its restart, in 773 commands with the delta
+blocks' among them, and 0.388 s at 1 ms a command. Its owner of 44 read
+0.060 s and its owner of 70 0.039 to 0.042 s. The feature store's owner of
+219 ended each tenure at 240.06 s behind 2,193 changes and read 0.089 s,
+and 0.357 s at 1 ms a command. No row refused a change. At 357 changes a
+second the owner of 28 refused none in six tenures of 45.79 s, each of
+which has the supervisor's second behind it by the rule above. In one
+tenure at 1,667 changes a second it refused 4,297 of 20,684.
+
+**What the rule leaves out.**
+
+- The time with no answer is the wait and the read alone. The stages behind
+  the read, the process's start, the fence of the coverage and a client's
+  way back to a restarted owner stand beside it
+  ([How a tenure ends](#how-a-tenure-ends)), and the table holds none of
+  the delta blocks' commands.
+- A change takes a block of its own where one client's changes come a round
+  trip apart. Changes that share a block lengthen the tenure, and an
+  eviction that takes a block of its own shortens it.
+- An owner whose objects have a lifetime needs room for the new keys of one
+  tenure beside the objects that live at once: 16,355 keys, or its new keys
+  of the slots' end. With less it evicts residents that live while ended
+  ones stand: in the runs a tenure of a full owner evicted 4,565 residents
+  while 8,832 stood expired.
+- The rule has no row for deletes, for an owner whose record names no
+  standby, for the first tenure behind a takeover, for a cold start, or for
+  a rate that changes inside a tenure.
+- No device ran, and a device's answer times are its own.
+
 ## A worked example
 
 For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,816,652
@@ -1010,7 +1139,10 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count
   from 100 to 256,000 and at most 1,000 for each GiB
   (`crates/kestrike-aws/src/ec2/actions.rs`), so at most 64,000 on 64 GiB.
-  No document states what an owner needs.
+  An owner asks its volume its hits a second, at most twice its changes
+  and a pass's commands
+  ([What each owner and each standby takes](#what-each-owner-and-each-standby-takes)),
+  and the host's instance passes the sum over its owners.
 - **Clients.** At most 222 client processes read the zone, 2 for each
   owner. A host that reads every owner runs 111 client processes, with 111
   network interfaces and 111 polling CPUs, and no more than 2 hosts do. A
@@ -1028,9 +1160,20 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   lifetimes, down to about half.
 - **The store table.** [Store reads](agents/reconciler.md#store-reads)
   gives the reads that each shard adds to a tick of the reconciler, and
-  the rent of a zone's starts. Each owner's restart writes every page of
-  its shard, and an owner whose objects change restarts once a tenure of
+  the rent of a zone's starts. Each
+  start writes every page of its shard
+  ([Invalidated keys](#invalidated-keys)), so `N` owners whose tenures
+  last `T` seconds ask the table `N x U / T` write units a second for
+  their starts, where `U` is the write units of one start: 172,000 on 430
+  full pages and 129,430 at three quarters. For the 111 owners at the
+  slots' end of 240 s that is 79,550 write units a second on full pages and
+  59,861 at three quarters, beside the writes of their changes. The
+  provider's default quota for one table is 40,000 write units a second,
+  by its quotas page as read on 28 December 2026, and it is adjustable: it
+  carries the starts of 55 such owners on full pages and of 74 at three
+  quarters. Where no tenure spends a slot at its open,
+  an owner whose objects change restarts once a tenure of
   303 s ([How a tenure ends](#how-a-tenure-ends)). At the create's
   ceiling, 430 pages of 400 KB, a start asks 172,000 write units, so the
   starts of 111 such owners ask the table 63,010 write units a second.
-  The owners' page writes in service come on top.
+  No store of a provider was called for these figures.

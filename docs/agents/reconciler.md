@@ -2155,6 +2155,9 @@ Set the value no higher than each of them allows on the host: the network
 interfaces of the instance type less the one the host keeps for itself, its
 CPUs less one for the roles' helpers, its volume attachments and its memory
 ([Sizing a zone](../sizing.md#what-each-owner-and-each-standby-takes)).
+The device commands and the bytes a second that the instance type passes to
+its volumes bound the value as well, over what one owner asks of its
+volume, which the same section states.
 
 A whole file follows, this guide's one example of it: a zone's first
 file, of two hosts and two shards. Each entry of `hosts`, `shards`,
