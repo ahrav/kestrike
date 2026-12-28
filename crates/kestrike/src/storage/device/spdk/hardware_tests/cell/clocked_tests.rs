@@ -351,6 +351,19 @@ fn rated_ebs(report_us: u64) -> binding::Rated {
     binding::Rated { host, limits }
 }
 
+/// The words of an admitted run over a workload of the kind `ebs`, with the two rates of a volume provisioned for 256,000 operations and 4,000 MiB a second.
+fn rated_words(scratch: &Scratch) -> std::collections::HashMap<String, String> {
+    use super::inputs_tests::{admitted, given};
+    let whole = admitted(scratch);
+    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap().clone();
+    let made = std::fs::read_to_string(&path).unwrap();
+    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
+    assert_ne!(kinded, made);
+    std::fs::write(&path, kinded).unwrap();
+    let both = [("VOLUME_IOPS", "256000"), ("VOLUME_BYTES_PER_SEC", "4194304000")];
+    given(&whole, &both)
+}
+
 /// The run of the product's shape for `ebs` under `rated`, or of `record` where one is given, judged under `judged`: what the run's record states as `shape_selected`, and its two objects `shape_run` and `shape_product`.
 fn rated_run(
     record: Option<super::shape::Record>,
@@ -426,7 +439,9 @@ fn a_named_shape_record_at_stated_rates_keeps_its_own_bounds_and_reads_shape_sel
 #[test]
 fn the_same_rates_under_a_report_deadline_of_10_us_are_refused_with_the_bound_0_and_the_table_of_16()
  {
-    use super::shape::Record;
+    use super::measure::{Granted, checked_over};
+    use super::measure_tests::on_low_cpus;
+    use super::shape::{Arena, Record};
     let late = rated_ebs(10);
     let words = "the rate stated of the volume ends 0 commands in half the Report deadline of 10 \
                  microseconds, under the 16 commands of the kind's table";
@@ -440,6 +455,17 @@ fn the_same_rates_under_a_report_deadline_of_10_us_are_refused_with_the_bound_0_
         assert!(refused.contains(words), "{refused}");
         assert!(refused.contains("volume_iops, volume_bytes_per_sec, report_deadline_us"), "{refused}");
     }
+    let scratch = Scratch::new();
+    let stated = rated_words(&scratch);
+    let var = |name: &str| stated.get(name).cloned().map(Into::into);
+    let under_10_us: Granted = |kind, rates, _| {
+        let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+        binding::granted_by(kind, rates, limits, crate::host::plan::Plan::of)
+    };
+    let checked = on_low_cpus(|| checked_over(&var, Arena::Cell, binding::patch_sets(), under_10_us));
+    let refused = checked.err().expect("the input check refuses the table");
+    assert!(refused.contains(words), "{refused}");
+    assert!(!scratch.path().join("state").exists());
     let in_time = rated_ebs(24_000);
     let table = |rated| Record::selected("ebs", Some(rated)).unwrap().unwrap().values().table_depth;
     assert_eq!(table(&in_time), 192, "192 commands in half of 24,000 us");
@@ -668,7 +694,7 @@ fn a_stated_rate_takes_the_answer_of_an_owner_s_start_ahead_of_the_state_directo
 #[test]
 fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input_check() {
     use super::clocked::Clocked;
-    use super::inputs_tests::{admitted, given};
+    use super::inputs_tests::given;
     use super::measure::{Granted, checked_over};
     use super::measure_tests::on_low_cpus;
     use super::owner::CellRig;
@@ -676,14 +702,7 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     use crate::storage::volume_fixture::facts_for;
     use crate::storage::{AttachFacts, AttachShape, QueueGrant, ReportShare};
     let scratch = Scratch::new();
-    let whole = admitted(&scratch);
-    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap().clone();
-    let made = std::fs::read_to_string(&path).unwrap();
-    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
-    assert_ne!(kinded, made);
-    std::fs::write(&path, kinded).unwrap();
-    let both = [("VOLUME_IOPS", "256000"), ("VOLUME_BYTES_PER_SEC", "4194304000")];
-    let stated = given(&whole, &both);
+    let stated = rated_words(&scratch);
     let var = |name: &str| stated.get(name).cloned().map(Into::into);
     let planning: Granted = |kind, rates, limits| {
         binding::granted_by(kind, rates, limits, crate::host::plan::Plan::of)
@@ -733,6 +752,103 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     let members = ["table_depth", "read_commands", "read_ops"];
     let stated: Vec<_> = members.iter().map(|member| &ran[*member]).collect();
     assert_eq!(stated, [192, 128, 128]);
+    assert_eq!(ran["write_commands"], 63, "the simulated device holds no reservation command back");
+
+    // The same shape over a driver that holds two reservation commands back under the bounded draw's limits, as a live owner's driver does.
+    use crate::storage::device::sim::{SimConfig, sim_attached};
+    use crate::storage::volume_fixture::config_for;
+    use crate::storage::{Disk, EngineBudget, PoolKind, Refusal, ServingAuthority, Volume, gate_fixture};
+    let capacity = rig.media.borrow().len() as u64;
+    let config = SimConfig {
+        capacity,
+        max_transfer: arena.config().pool(PoolKind::ReadResponse).buffer_len,
+        queue_depth: 192,
+        ..config_for(7)
+    };
+    let facts = granting(capacity).expect("the driver's grant");
+    let (disk, control) = sim_attached(config, Rc::clone(&rig.media), facts);
+    let disk = gate_fixture::reserving(disk).0.with_limits(rated.limits);
+    let roomy = super::owner::Shape { keys: 64, ..shape };
+    let storage = roomy.storage(false).unwrap();
+    assert_eq!(disk.reservation_limits(), Some(rated.limits));
+    let held = binding::shape_admitted(&storage, &arena, &disk, 192, Some(&rated));
+    assert_eq!(held, Some(true), "the product's shape over the reserving driver");
+    let session = crate::storage::recovery::session_at(1, 1);
+    let authority = ServingAuthority::fixture_limits_under(rated.limits, session);
+    let planner = rig.planner();
+    let clock = ScriptedClock::trusted();
+    let mut budget = EngineBudget::new(planner.budget);
+    let attempt = std::sync::atomic::AtomicU64::new(1 << 2);
+    let attached = Volume::attach(&storage, &arena, disk, clock, authority, 192, planner.tick, &mut budget);
+    let mut volume = attached.map_err(|(error, _)| error).expect("the attach over the reserving driver");
+    binding::bounded(&mut volume, None);
+    binding::rebounded(&mut volume, &rated);
+    let (ran, product) = binding::compared(&mut volume, &arena, Some(&rated)).expect("both objects");
+    assert_eq!(ran, product);
+    let members = ["table_depth", "read_commands", "metadata_commands", "write_commands"];
+    let stated: Vec<_> = members.iter().map(|member| &ran[*member]).collect();
+    assert_eq!(stated, [192, 128, 1, 61], "192 less one metadata, two reservation and 128 read commands");
+
+    // The bound on open writes admits 32 commands and refuses the 33rd with 160 slots free.
+    let turn = |volume: &mut Volume<'_, '_, _, _>| gate_fixture::ticks(volume, &control, 1);
+    crate::storage::volume_fixture::open_stepping(&mut volume, |turns| turns < 4096, turn);
+    assert_eq!((&ran["open_writes"], volume.write_room()), (&32.into(), 32));
+    let serial = crate::storage::fill::FillSerial::new(1).unwrap();
+    let body = (0..262_144_usize).find(|&body| storage.record.layout(0, body as u32).record_units() == 1);
+    let body = body.expect("a body of one unit");
+    let mut reserved = Vec::new();
+    let mut open = Vec::new();
+    for _ in 0..33 {
+        let mut work = crate::storage::WorkBudget::new(1 << 20);
+        let reservation = storage.reserve(Some(0), Some(body), &mut work).expect("an extent");
+        let locator = reservation.locator();
+        let set = volume.begin_fill(reservation.id(), locator, locator.len_units(), &attempt, serial);
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("a free write buffer");
+        let written = volume.write_at(set.expect("a set"), buffer, 0).map_err(|(_, refusal)| refusal);
+        open.push((written, volume.write_room()));
+        reserved.push(reservation);
+    }
+    let admitted: Vec<_> = (0..32).rev().map(|room| (Ok(()), room)).collect();
+    assert_eq!(open[..32], admitted[..], "32 open writes");
+    assert_eq!(open[32], (Err(Refusal::TableFull { abandoned: 0 }), 0), "write 33");
+    assert_eq!(volume.table_report().free_slots, 160, "the bound refuses, with the table's slots free");
+}
+
+/// A device whose driver grants 96 commands to a run whose rated table asks 192 is refused at both places the usage text names: the run's first zeroing cuts it as `table DepthExceedsDevice` with no open entry, and an open's attach is refused with the variant `Table`. A cell that lowered its table to the grant, as a shipped owner does, would run to its end.
+#[test]
+fn a_grant_of_96_commands_under_the_rated_table_of_192_is_refused_at_the_first_zeroing_and_at_an_open() {
+    use super::clocked::Clocked;
+    use super::owner::CellRig;
+    use super::shape::Record;
+    let rated = rated_ebs(1_000_000);
+    let mut plan = plan();
+    plan.shape.record = Record::selected("ebs", Some(&rated)).unwrap();
+    let (scratch, tape) = (Scratch::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    assert_eq!(rig.planner().table_depth, 192, "premise: the rated table");
+    rig.grant = Some(96);
+    let now = Cell::new(FIRST_US);
+    let clock = || {
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    };
+    let clocks = Clocks::scripted().rated(Some(rated));
+    let taken = (None, End::Refill, Some(&clocks));
+    let ran = gated_pooled(&mut rig, scratch.path(), &plan, &tape, clock, None, taken);
+    let cut = "table DepthExceedsDevice { depth: 192, queue_depth: 96 }";
+    assert_eq!(cut_of(&ran), Some(cut), "the first zeroing");
+    assert!(ran.opens.is_empty(), "no open entry: {:?}", ran.opens.len());
+    assert_eq!(clocks.selected(), None, "no attach was judged");
+
+    let storage = plan.shape.storage(false).unwrap();
+    let mut clocked = Clocked::over(&mut rig, &clocks);
+    let authority = clocked.authority().unwrap();
+    let refused = clocked.try_attach(&storage, authority).err().expect("an open's attach is refused");
+    assert_eq!(refused.code, "Table");
+    rig.grant = Some(192);
+    let ran = gated_pooled(&mut rig, scratch.path(), &plan, &tape, clock, None, taken);
+    assert_eq!(cut_of(&ran), None, "premise: a grant of the whole table runs");
 }
 
 #[test]

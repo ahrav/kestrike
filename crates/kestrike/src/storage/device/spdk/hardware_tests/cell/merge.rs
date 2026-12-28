@@ -75,7 +75,8 @@ staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
-merge's twenty-four keys, in at most 1048576 bytes, of the merge's form, whose compared keys other than form
+merge's twenty-three keys, and of volume_rates beside them where its units state the rates of their volumes,
+in at most 1048576 bytes, of the merge's form, whose compared keys other than form and volume_rates
 are null
 where units lists no unit and, where it lists one, of the type and the form the merge admits in a unit's record: a
 run of 1 to 64 letters, digits, ., _ or -, a kind of 1 to 32 lowercase letters, digits or -, a class of baseline,
@@ -83,8 +84,8 @@ noise, characterization or candidate, a seed under 16777216, a commit of 40 lowe
 workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, segment or
 segment-untrusted, a compare of whole or
 edges, with edges beside the class characterization alone, a pool_bytes of null beside whole and of a count
-above 0 beside edges, a concurrency and a fills_in_flight above 0, a volume_rates of null or of an operations
-and a bytes_per_s above 0, a journal of closed or open, and a shape that is
+above 0 beside edges, a concurrency and a fills_in_flight above 0, a volume_rates, where the record holds one,
+of an operations and a bytes_per_s above 0, a journal of closed or open, and a shape that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
 units are at most 64 objects of the ten members the record lists for a unit, of their types, each with a
@@ -170,7 +171,9 @@ share_ppm at or above the bound; a clock other than scripted, segment or
 segment-untrusted, a compare other than whole or
 edges, the edges compare or the clock segment-untrusted beside a class other than characterization, a
 pool_bytes beside the whole compare or none beside edges, a concurrency or a fills_in_flight of 0, a
-volume_rates with a rate of 0, a
+volume_rates with a rate of 0 or of null, a volume_rates beside no shape_scope or a shape_scope beside no
+volume_rates, which a run writes together where it states the rates of its volume and not at all where it
+states none, a
 clock_cause beside another clock than segment-untrusted or none beside it, a journal other than closed or open,
 phases other than the five in order, which a unit that ended
 behind its saturation states, or the five phases beside no restart or refill key of
@@ -190,8 +193,8 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
-in volume_rates, the two rates a run states of its volume, in clock, compare, pool_bytes, concurrency,
-fills_in_flight or journal,
+in volume_rates, the two rates a run states of its volume, a unit that states them beside one that states
+none among them, in clock, compare, pool_bytes, concurrency, fills_in_flight or journal,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -204,7 +207,8 @@ one unit begins a phase before another unit ended the phase ahead of it; and a m
 8 GiB.
 The merged cell-samples holds the units' common header, each phase once with the earliest begin_us, for restart
 and refill the least command_us, and the latest end_us, and each unit's rows in the order of KESTRIKE_CELL_UNITS.
-The run's cell-record holds the compared keys, shape as unit 1 read it; each unit's state, serial, namespace,
+The run's cell-record holds the compared keys, shape as unit 1 read it and volume_rates where the units
+state one; each unit's state, serial, namespace,
 cpus, samples_sha256, shape_sha256, generator, hugepages, clock_cause, shape_selected, shape_run and
 shape_product; for each phase and
 unit begin_us, end_us, rows,
@@ -213,7 +217,7 @@ fill_bytes (fills acknowledged), with their sums; bound_ppm; the merged file's s
 It holds no serving: the merge reads a unit's serving for its form alone and writes none, so a merged record
 without it says nothing of the owner that ran, and each unit's own cell-record shows which owner did.
 It holds no shape_scope either: a unit's shape_selected, shape_run and shape_product cover that unit's attach
-alone, as the unit's own cell-record says under shape_scope.
+alone, as the cell-record of a unit that states its volume's rates says under shape_scope.
 The merge reads no boot and no device: the operator hands it the directories of one run and keeps them stable
 from the units' runs to the merge, and the merge holds no defence against a directory replaced in between. Every
 unit ran on one host in one boot and read one monotonic clock; the operator holds the units to that, and the
@@ -547,7 +551,6 @@ fn unitless(mut record: Value) -> Value {
     }
     fields.entry("pool_bytes").or_insert(Value::Null);
     fields.entry("concurrency").or_insert(Value::Null);
-    fields.entry("volume_rates").or_insert(Value::Null);
     fields.entry("fills_in_flight").or_insert(Value::Null);
     record
 }
@@ -632,6 +635,11 @@ fn served<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Se
 /// With `default` and `deserialize_with = "joined"`, the derive decodes a missing key to `None`; `joined` rejects an explicit `null`.
 fn joined<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<u32>, D::Error> {
     u32::deserialize(source).map(Some)
+}
+
+/// With `default` and `deserialize_with = "rates"`, the derive decodes a missing key to `None`; `rates` rejects an explicit `null`.
+fn rates<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Rated>>, D::Error> {
+    Keyed::deserialize(source).map(Some)
 }
 
 /// `Keyed<T>` decodes `T` from a JSON object alone. A derived struct decoder also reads an array as the struct's members in declaration order.
@@ -845,7 +853,7 @@ struct Rated {
     bytes_per_s: u64,
 }
 
-/// A run states both rates above 0, or none.
+/// A run states both rates above 0, or no member.
 fn rated(rates: Option<&Keyed<Rated>>) -> bool {
     rates.is_none_or(|Keyed(rates)| rates.operations > 0 && rates.bytes_per_s > 0)
 }
@@ -899,12 +907,13 @@ struct Record {
     clock_cause: Option<String>,
     #[serde(deserialize_with = "stated")]
     shape_selected: Option<bool>,
-    shape_scope: String,
+    #[serde(default, deserialize_with = "marked")]
+    shape_scope: Option<String>,
     #[serde(rename = "shape_run", deserialize_with = "stated")]
     _shape_run: Option<Map<String, Value>>,
     #[serde(rename = "shape_product", deserialize_with = "stated")]
     _shape_product: Option<Map<String, Value>>,
-    #[serde(deserialize_with = "stated")]
+    #[serde(default, deserialize_with = "rates")]
     volume_rates: Option<Keyed<Rated>>,
     compare: String,
     #[serde(deserialize_with = "stated")]
@@ -1050,7 +1059,7 @@ struct Merged {
     pool_bytes: Option<u64>,
     #[serde(deserialize_with = "stated")]
     concurrency: Option<u32>,
-    #[serde(deserialize_with = "stated")]
+    #[serde(default, deserialize_with = "rates")]
     volume_rates: Option<Keyed<Rated>>,
     #[serde(deserialize_with = "stated")]
     fills_in_flight: Option<u32>,
@@ -1535,6 +1544,7 @@ impl Record {
             && drawn(&self.compare, self.pool_bytes)
             && self.concurrency.is_some_and(|slots| slots > 0)
             && rated(self.volume_rates.as_ref())
+            && self.shape_scope.is_some() == self.volume_rates.is_some()
             && self.fills_in_flight.is_some_and(|fills| fills > 0)
             && caused(
                 self.clock == "segment-untrusted",
@@ -2034,7 +2044,10 @@ pub(crate) fn record(
         let value = units
             .first()
             .map_or(Value::Null, |unit| unit.record[key].clone());
-        record.insert(key.to_owned(), value);
+        // Units that state no rate of their volumes leave the member out, and so does their merge.
+        if key != "volume_rates" || !value.is_null() {
+            record.insert(key.to_owned(), value);
+        }
     }
     record.insert("form".to_owned(), FORM.into());
     let each = units.iter().map(|unit| {
