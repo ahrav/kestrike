@@ -39,6 +39,8 @@ struct Record {
     /// bit 24, with the bits above it clear: one word, so a transition's
     /// legality check reads them with one load.
     state: Cell<u32>,
+    /// The range of the buffer's inner reference, its offset in the high 16 bits and its length in the low 16, or zero while the buffer has none. [`SourceRange::hold_inner`] records the range, and the end of that hold clears it.
+    inner: Cell<u32>,
     /// LIFO reuse can put a pool's increments on one buffer. A 32-bit count
     /// wraps after about 72 minutes at one million increments per second;
     /// 64 bits last about 584 years at one increment per nanosecond.
@@ -49,6 +51,7 @@ impl Record {
     fn free() -> Self {
         Self {
             state: Cell::new(0),
+            inner: Cell::new(0),
             incarnation: Cell::new(0),
         }
     }
@@ -248,7 +251,7 @@ pub struct SourceRange<'s, 'a> {
 /// [`SourceRange::hold`]. While any reference lives the buffer never returns
 /// to the free stack; dropping the hold returns the reference.
 ///
-/// [`SourceRange::hold_edged`] grants write access to the `front` bytes before the range and the padding up to an [`IO_UNIT`] boundary after it. [`put_front`](Self::put_front) and [`pad_back`](Self::pad_back) write those respective bytes and extend the range to include them. Both require this hold to be the buffer's sole device reference; other holds and commands that read the buffer also count.
+/// [`SourceRange::hold_edged`] grants write access to the `front` bytes before the range and the padding up to an [`IO_UNIT`] boundary after it. [`put_front`](Self::put_front) and [`pad_back`](Self::pad_back) write those respective bytes and extend the range to include them. Both require the buffer's device references to be this hold alone, or this hold and an inner reference from [`SourceRange::hold_inner`] whose range lies inside this hold's range; other holds and commands that read the buffer also count.
 pub struct NicHold<'a> {
     pool: &'a Pool,
     index: u32,
@@ -261,6 +264,9 @@ pub struct NicHold<'a> {
 
 /// The `front` of a [`NicHold`] without write access to its range's edges.
 const NO_EDGES: u32 = u32::MAX;
+
+/// The `front` of the [`NicHold`] whose range its buffer records as the inner reference.
+const INNER: u32 = u32::MAX - 1;
 
 impl Pools {
     /// Bytes of the one allocation an `Rc<Pools>` holds: the strong and weak counts, then the pools, which align as the counts do.
@@ -1287,6 +1293,22 @@ impl<'s, 'a> SourceRange<'s, 'a> {
         hold.front = front;
         Ok(hold)
     }
+
+    /// [`hold_inner`](Self::hold_inner) takes one device reference as [`hold`](Self::hold) does. If the inner slot is empty, the range is nonempty, and its offset and length each fit in 16 bits, the buffer records the range until the returned hold ends. Otherwise, the call returns an ordinary hold. A containing edged hold retains edge-write access when it and the recorded inner hold are the buffer's only device references.
+    ///
+    /// # Errors
+    ///
+    /// As [`hold`](Self::hold).
+    #[inline]
+    pub fn hold_inner(&self) -> Result<NicHold<'a>, HoldError> {
+        let mut hold = self.hold()?;
+        let record = self.pool.record(self.index as usize);
+        if record.inner.get() == 0 && (1..=0xFFFF).contains(&self.len) && self.offset <= 0xFFFF {
+            record.inner.set(self.offset << 16 | self.len);
+            hold.front = INNER;
+        }
+        Ok(hold)
+    }
 }
 
 impl fmt::Debug for SourceRange<'_, '_> {
@@ -1341,11 +1363,25 @@ impl NicHold<'_> {
 
     #[inline]
     fn writes_edges(&self) -> bool {
-        let word = self.pool.record(self.index as usize).state.get();
-        self.front != NO_EDGES && nic_of(word) == 1
+        let record = self.pool.record(self.index as usize);
+        let inner = record.inner.get();
+        let (start, len) = (inner >> 16, inner & 0xFFFF);
+        let alone = match nic_of(record.state.get()) {
+            1 => true,
+            2 => inner != 0 && self.offset <= start && start + len <= self.offset + self.len,
+            _ => false,
+        };
+        self.front < INNER && alone
     }
 
-    /// Whether [`put_front`](Self::put_front) would write a header of `front` bytes: the write access covers exactly `front` bytes, the range begins `front` bytes after an [`IO_UNIT`] boundary and ends at one, and the hold is its buffer's sole device reference.
+    #[inline]
+    fn end_inner(&self) {
+        if self.front == INNER {
+            self.pool.record(self.index as usize).inner.set(0);
+        }
+    }
+
+    /// Whether [`put_front`](Self::put_front) would write a header of `front` bytes: the write access covers exactly `front` bytes, the range begins `front` bytes after an [`IO_UNIT`] boundary and ends at one, and the buffer's device references are this hold alone or this hold and an inner reference inside its range.
     #[inline]
     pub(crate) fn fronts(&self, front: u32) -> bool {
         let unit = IO_UNIT as u32;
@@ -1359,13 +1395,13 @@ impl NicHold<'_> {
     #[inline]
     pub(crate) fn fronting(&self) -> u32 {
         match self.front {
-            NO_EDGES | 0 => 0,
+            NO_EDGES | INNER | 0 => 0,
             front if self.fronts(front) => front,
             _ => 0,
         }
     }
 
-    /// Whether [`pad_back`](Self::pad_back) would pad the range: it begins at an [`IO_UNIT`] boundary, its end rounded up to one lies inside the buffer, and the hold has write access to its edges and is its buffer's sole device reference.
+    /// Whether [`pad_back`](Self::pad_back) would pad the range: it begins at an [`IO_UNIT`] boundary, its end rounded up to one lies inside the buffer, the hold has write access to its edges, and the buffer's device references are this hold alone or this hold and an inner reference inside its range.
     #[inline]
     pub(crate) fn backs(&self) -> bool {
         let unit = IO_UNIT as u32;
@@ -1383,7 +1419,7 @@ impl NicHold<'_> {
         if !self.fronts(front) {
             return false;
         }
-        // SAFETY: `hold_edged` checked `front <= offset`, so the header slice lies inside the buffer and ends where the payload begins. The hold keeps the buffer off the free stack. `fronts` confirmed sole device ownership, `&mut self` excludes competing borrows through this hold, and the caller's `hold_edged` contract covers earlier shared edge views. The write also requires the buffer handle to exclude overlapping mutable access while the hold lives.
+        // SAFETY: `hold_edged` checked `front <= offset`. The header slice lies within the buffer and ends at the payload start. The hold keeps the buffer off the free stack. `&mut self` excludes competing borrows through this hold; the caller's `hold_edged` contract covers earlier shared edge views. The write requires exclusive access to the header slice, including through other device references and the buffer handle.
         let edge = unsafe {
             let start = self.device_addr().sub(header.len());
             std::slice::from_raw_parts_mut(start.as_ptr(), header.len())
@@ -1403,7 +1439,7 @@ impl NicHold<'_> {
         }
         let end = self.len.next_multiple_of(IO_UNIT as u32);
         let back = (end - self.len) as usize;
-        // SAFETY: The padding starts at the range end, and `backs` checked that the end rounded up to an `IO_UNIT` boundary lies inside the buffer. The hold keeps the buffer off the free stack. `backs` confirmed sole device ownership, `&mut self` excludes competing borrows through this hold, and the caller's `hold_edged` contract covers earlier shared edge views. The buffer handle must exclude overlapping mutable access while the hold lives.
+        // SAFETY: The padding starts at the range end, and `backs` checked that the end rounded up to an `IO_UNIT` boundary lies inside the buffer. The hold keeps the buffer off the free stack. `&mut self` excludes competing borrows through this hold; the caller's `hold_edged` contract covers earlier shared edge views. The write requires exclusive access to the padding, including through other device references and the buffer handle.
         let edge = unsafe {
             let start = self.device_addr().add(self.len as usize);
             std::slice::from_raw_parts_mut(start.as_ptr(), back)
@@ -1418,6 +1454,7 @@ impl NicHold<'_> {
     /// with the same identity.
     pub fn into_raw(self) -> (PoolKind, u32, u64) {
         let hold = ManuallyDrop::new(self);
+        hold.end_inner();
         hold.identity()
     }
 }
@@ -1425,6 +1462,7 @@ impl NicHold<'_> {
 impl Drop for NicHold<'_> {
     #[inline]
     fn drop(&mut self) {
+        self.end_inner();
         self.pool.unhold(self.index as usize);
     }
 }
@@ -1452,6 +1490,11 @@ impl<'a> Buffer<'a> {
     #[inline]
     pub(crate) fn device_held(&self) -> bool {
         self.pool.record(self.index).nic() > 0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn device_references(&self) -> u16 {
+        self.pool.record(self.index).nic()
     }
 
     /// Whether this buffer belongs to `pools`.

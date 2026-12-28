@@ -3734,7 +3734,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 Err(reason) => outcomes[at] = Some(Err(reason)),
                 Ok((session, header)) => {
                     let len = lease.len();
-                    let hold = self.receive.hold(&mut lease, BODY_AT..len).ok();
+                    let hold = self.receive.hold_inner(&mut lease, BODY_AT..len).ok();
                     match self
                         .put
                         .claim_place(&mut self.requests, (session, &header), lease)

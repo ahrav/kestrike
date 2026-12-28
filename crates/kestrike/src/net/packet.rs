@@ -42,6 +42,7 @@ use std::cell::Cell;
 use crate::storage::device::{Pool, PoolAnchor};
 use crate::storage::{
     Buffer, BufferArena, HoldError, IO_UNIT, NicHold, PacketLayout, Platform, PoolKind, RxPosted,
+    SourceRange,
 };
 
 /// Why a pool view was not built.
@@ -297,6 +298,27 @@ impl<'a> PacketPool<'a> {
         lease: &mut PacketLease<'_>,
         range: std::ops::Range<usize>,
     ) -> Result<NicHold<'a>, HoldError> {
+        self.ranged(lease, range).hold()
+    }
+
+    /// `hold_inner` has the same panic conditions as [`hold`](Self::hold). Before acquiring the device reference, `hold_inner` zeroes any padding from the range's exclusive buffer end offset to the next `IO_UNIT` boundary.
+    ///
+    /// # Errors
+    ///
+    /// As [`hold`](Self::hold).
+    pub fn hold_inner(
+        &self,
+        lease: &mut PacketLease<'_>,
+        range: std::ops::Range<usize>,
+    ) -> Result<NicHold<'a>, HoldError> {
+        self.ranged(lease, range).hold_inner()
+    }
+
+    fn ranged<'s>(
+        &self,
+        lease: &'s mut PacketLease<'_>,
+        range: std::ops::Range<usize>,
+    ) -> SourceRange<'s, 'a> {
         assert!(
             lease.belongs_to(self) && range.start <= range.end && range.end <= lease.len,
             "a held range lies inside the bytes this view's lease holds"
@@ -312,7 +334,7 @@ impl<'a> PacketPool<'a> {
             lease.buffer.bytes_mut()[end..unit].fill(0);
         }
         let source = self.pool.source(&lease.buffer, start..end);
-        source.expect("the lease's buffer is this view's").hold()
+        source.expect("the lease's buffer is this view's")
     }
 
     /// The data-lease count below which data admission and conversion succeed:

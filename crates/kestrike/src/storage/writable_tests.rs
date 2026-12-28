@@ -3060,6 +3060,108 @@ fn a_fill_lent_as_its_frames_lie_stores_the_copying_road_s_bytes_and_reads_each_
     }
 }
 
+/// Before each lend, `check` selects the device reference to hold through command submission: `None` takes none, `Some(true)` holds the body with `hold_inner`, and `Some(false)` holds the whole datagram. The return value counts copied payload bytes: a fragment counts when only the check's references remain immediately after the lend.
+fn lend_checked<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    buffers: &'a super::device::BufferArena<TestPlatform>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    payload: &[u8],
+    check: Option<bool>,
+) -> usize {
+    let fragments = cut(payload.len(), fill.lends(&dev.volume).unwrap());
+    let several = fragments.len() > 1;
+    let header = header_bytes(payload.len() as u64, CHUNK) as usize;
+    let (mut copied, mut checks, mut packets) = (0, Vec::new(), Vec::new());
+    for (n, range) in fragments.into_iter().enumerate() {
+        let fragment = &payload[range];
+        let at = IO_UNIT + if n == 0 && several { header } else { 0 };
+        let mut packet = buffers
+            .acquire(super::device::PoolKind::ReadResponse)
+            .unwrap();
+        packet.bytes_mut().fill(AROUND);
+        packet.bytes_mut()[at..at + fragment.len()].copy_from_slice(fragment);
+        let body = packet.source(at..at + fragment.len()).unwrap();
+        let datagram = packet.source(0..at + fragment.len()).unwrap();
+        let check = check.map(|inner| match inner {
+            true => body.hold_inner().unwrap(),
+            false => datagram.hold().unwrap(),
+        });
+        let held = u16::from(check.is_some());
+        let place = fill.received();
+        let checksum = Crc32c::detect().checksum(fragment);
+        // SAFETY: The test reads `packet` through fresh references created after `fill.lend` returns `Ok(())`.
+        let mut piece = unsafe { body.hold_edged((at - IO_UNIT) as u32) }.unwrap();
+        let mut out = Vec::with_capacity(16);
+        for round in 0.. {
+            assert!(round < 64, "the fill takes the fragment");
+            match fill.lend(&mut dev.volume, piece, checksum, &mut ample_io()) {
+                Ok(()) => break,
+                Err((back, ReceiveError::TableFull | ReceiveError::PoolExhausted)) => piece = back,
+                Err((_, error)) => panic!("lend refused {error:?}"),
+            }
+            step(&mut dev.volume, &dev.control, &mut out);
+            out.clear();
+        }
+        assert!(fill.verified(place, checksum), "the piece at {place}");
+        if packet.device_references() == held {
+            copied += fragment.len();
+        }
+        checks.push(check);
+        packets.push(packet);
+    }
+    super::volume_fixture::receive_all(fill, &mut dev.volume, &dev.control, &[], 1);
+    drop(checks);
+    settle(&mut dev.volume, &dev.control);
+    assert!(packets.iter().all(|packet| !packet.device_held()));
+    copied
+}
+
+#[test]
+fn a_check_s_reference_to_each_body_leaves_a_fill_s_copied_bytes_as_no_check_leaves_them() {
+    let config = StorageConfig {
+        body_cap: 241_011,
+        ..wide_config(8, 512)
+    };
+    let storage = wide_from(2, &config);
+    let buffers = arena_with(32, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    for (n, len) in [8_192, 15_743, 241_011, 8_076].into_iter().enumerate() {
+        let payload = bytes(len, 170 + n as u64);
+        let fragments = cut(len, first_chunk_end(len));
+        let (first, last) = (fragments[0].len(), fragments[fragments.len() - 1].len());
+        let edges = match fragments.len() {
+            1 => len,
+            _ if last.is_multiple_of(IO_UNIT) => first,
+            _ => first + last,
+        };
+        let in_place = if fragments.len() == 1 { len } else { 0 };
+        let mut copied = [0; 3];
+        for (arm, check) in [None, Some(true), Some(false)].into_iter().enumerate() {
+            let k = key(3 * n as u8 + arm as u8 + 1);
+            let before = dev.volume.report().write_lists_copied;
+            let mut fill = reserve(&storage, &k, 0, len).unwrap();
+            copied[arm] = lend_checked(&mut dev, &buffers, &mut fill, &payload, check);
+            assert_eq!(
+                first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+                None,
+                "len {len}, check {check:?}"
+            );
+            assert_eq!(
+                dev.volume.report().write_lists_copied - before,
+                0,
+                "len {len}, check {check:?}: no list is copied at its flush"
+            );
+            fill.abort();
+            retire_all(&storage, &[k]);
+        }
+        assert_eq!(
+            copied,
+            [in_place, in_place, edges],
+            "len {len}: bytes copied with no check, with a check's inner reference to each body, and with a reference to each whole datagram"
+        );
+    }
+}
+
 #[test]
 fn a_first_packet_s_pad_reaches_no_stored_byte() {
     let storage = wide(2, 8);
