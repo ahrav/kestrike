@@ -252,6 +252,20 @@ pub use bindings::*;
 unsafe extern "C" {
     pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;
 
+    /// `spdk_nvme_qpair_process_completions` with no ring of the submission doorbell: the poll reaps the
+    /// completion queue and runs the callbacks, and a queue pair made with `delay_cmd_submit` keeps every entry
+    /// written since the last ring unrung, one the poll writes for a retry among them, until the next call of
+    /// `spdk_nvme_qpair_process_completions`.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the requirements of `spdk_nvme_qpair_process_completions`, and no completion callback
+    /// the poll runs frees `qpair`: the call writes the queue pair behind its poll.
+    pub fn spdk_nvme_qpair_reap_completions(
+        qpair: *mut spdk_nvme_qpair,
+        max_completions: u32,
+    ) -> i32;
+
     /// # Safety
     ///
     /// The caller must keep `dev` valid for the duration of the call.
@@ -344,6 +358,9 @@ mod doorbell_tests;
 
 #[cfg(all(test, not(spdk_sys_asan)))]
 mod kept_tests;
+
+#[cfg(all(test, not(spdk_sys_asan)))]
+mod reap_tests;
 
 #[cfg(test)]
 mod generated_tests;

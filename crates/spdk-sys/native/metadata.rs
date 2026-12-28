@@ -482,6 +482,19 @@ pub fn check_kept_controllers(archive: &Path, prefix: &[u8], symbols: &str) -> R
     defined(archive, prefix, symbols, lacking)
 }
 
+/// The patch file that defines `spdk_nvme_qpair_reap_completions` in SPDK's NVMe library.
+pub const REAP_PATCH: &str = "0008-nvme-reap-completions-with-no-submission-doorbell.patch";
+
+/// `symbols` is the `nm --format=posix` listing for `libspdk_nvme.a` at `archive`.
+pub fn check_reap_completions(archive: &Path, prefix: &[u8], symbols: &str) -> Result<(), String> {
+    let lacking = (
+        "spdk_nvme_qpair_reap_completions",
+        REAP_PATCH,
+        "each completion poll it holds rings the submission doorbell",
+    );
+    defined(archive, prefix, symbols, lacking)
+}
+
 fn defined(
     archive: &Path,
     prefix: &[u8],

@@ -6252,7 +6252,8 @@ fn a_build_refuses_an_install_whose_nvme_archive_calls_the_doorbell_buffer_confi
     let prefix = warm.lib.parent().unwrap().display().to_string();
     let driver = "int nvme_ctrlr_cmd_doorbell_buffer_config(void);\n\
                   int nvme_driver_init(void) { return 0; }\n\
-                  unsigned long spdk_nvme_kept_ctrlr_count(void) { return 0; }\n";
+                  unsigned long spdk_nvme_kept_ctrlr_count(void) { return 0; }\n\
+                  int spdk_nvme_qpair_reap_completions(void) { return 0; }\n";
     let caller = "int attach(void) { return nvme_ctrlr_cmd_doorbell_buffer_config(); }\n";
     let sender = "int nvme_ctrlr_cmd_doorbell_buffer_config(void) { return 0; }\n";
     stand_in_archive(&warm.tree.0, &archive, &std::format!("{driver}{caller}"));
@@ -6321,7 +6322,8 @@ fn a_build_refuses_an_install_whose_nvme_archive_defines_no_kept_controller_coun
     let archive = warm.lib.join("libspdk_nvme.a");
     let prefix = warm.lib.parent().unwrap().display().to_string();
     let driver = "int nvme_driver_init(void) { return 0; }\n\
-                  int nvme_ctrlr_cmd_doorbell_buffer_config(void) { return 0; }\n";
+                  int nvme_ctrlr_cmd_doorbell_buffer_config(void) { return 0; }\n\
+                  int spdk_nvme_qpair_reap_completions(void) { return 0; }\n";
     stand_in_archive(&warm.tree.0, &archive, driver);
     let refused = warm.cargo(&["build"], "measured", None);
     let line = std::format!(
@@ -6367,6 +6369,69 @@ fn the_patch_the_kept_controller_check_names_alone_defines_the_count() {
     assert!(
         declared.contains("\n    pub safe fn spdk_nvme_kept_ctrlr_count() -> u64;\n"),
         "the crate declares the count as the patch defines it, with no argument and a 64-bit result"
+    );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_build_refuses_an_install_whose_nvme_archive_defines_no_reaping_poll() {
+    let warm = Warm::new("reaping-poll");
+    let archive = warm.lib.join("libspdk_nvme.a");
+    let prefix = warm.lib.parent().unwrap().display().to_string();
+    let driver = "int nvme_driver_init(void) { return 0; }\n\
+                  int nvme_ctrlr_cmd_doorbell_buffer_config(void) { return 0; }\n\
+                  unsigned long spdk_nvme_kept_ctrlr_count(void) { return 0; }\n";
+    stand_in_archive(&warm.tree.0, &archive, driver);
+    let refused = warm.cargo(&["build"], "measured", None);
+    let line = std::format!(
+        "{} defines no spdk_nvme_qpair_reap_completions, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/0008-nvme-reap-completions-with-no-submission-doorbell.patch \
+         and each completion poll it holds rings the submission doorbell; rebuild it with \
+         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix\n",
+        archive.display()
+    );
+    assert!(
+        !refused.passed && refused.stderr.contains(&line),
+        "the build of an archive that defines no spdk_nvme_qpair_reap_completions ended with no \
+         `{line}`:\n{}",
+        refused.stderr
+    );
+    let reaping = "int spdk_nvme_qpair_reap_completions(void) { return 0; }\n";
+    stand_in_archive(&warm.tree.0, &archive, &std::format!("{driver}{reaping}"));
+    let admitted = warm.cargo(&["build"], "measured", None);
+    assert!(
+        admitted.passed,
+        "the build refused the same archive with spdk_nvme_qpair_reap_completions defined:\n{}",
+        admitted.stderr
+    );
+}
+
+#[test]
+fn the_patch_the_reap_check_names_alone_defines_the_reaping_poll() {
+    let patches = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/patches");
+    let mut defining = Vec::new();
+    for entry in std::fs::read_dir(&patches).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let (_, qpair) = patch
+            .split_once("\n+++ b/lib/nvme/nvme_qpair.c\n")
+            .unwrap_or_default();
+        if qpair.contains(
+            "\n+int32_t\n+spdk_nvme_qpair_reap_completions(struct spdk_nvme_qpair *qpair, \
+             uint32_t max_completions)\n+{\n",
+        ) {
+            defining.push(name);
+        }
+    }
+    assert_eq!(defining, [crate::metadata::REAP_PATCH]);
+    let declared = include_str!("lib.rs");
+    assert!(
+        declared.contains(
+            "\n    pub fn spdk_nvme_qpair_reap_completions(\n        qpair: *mut spdk_nvme_qpair,\n        \
+             max_completions: u32,\n    ) -> i32;\n"
+        ),
+        "the crate declares the poll as the patch defines it, with the queue pair, a 32-bit count and a \
+         32-bit result"
     );
 }
 

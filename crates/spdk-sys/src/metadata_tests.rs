@@ -21,7 +21,7 @@ use std::vec::Vec;
 use crate::metadata::{
     Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_archive_members,
     check_doorbell_request, check_ena_queue_release, check_env_init_log, check_kept_controllers,
-    check_sigbus_chain, check_spdk_version, link_plan, modules_link_from,
+    check_reap_completions, check_sigbus_chain, check_spdk_version, link_plan, modules_link_from,
 };
 use crate::select::{digest_words, include_root, sanitizer};
 use crate::select_tests::JOINED;
@@ -860,6 +860,54 @@ fn an_nvme_archive_that_defines_no_kept_controller_count_is_refused_by_its_patch
             && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
         "{lossy}"
     );
+}
+
+/// The reaping poll's check reads the symbol the eighth patch defines, names that patch and says what an install
+/// without it lacks. The listings are written by hand in the `nm --format=posix` form.
+#[test]
+fn an_nvme_archive_that_defines_no_reaping_poll_is_refused_by_its_patch_and_prefix() {
+    let archive = Path::new("/opt/spdk/lib/libspdk_nvme.a");
+    let member =
+        |name: &str, records: &str| std::format!("{}[{name}]:\n{records}", archive.display());
+    let qpair = |records: &str| member("nvme_qpair.o", records);
+    let patched = qpair(
+        "spdk_nvme_qpair_process_completions T 1ae0 1b8\n\
+         spdk_nvme_qpair_reap_completions T 2000 44\n",
+    );
+    let other = member("nvme.o", "spdk_nvme_connect T 1f00 14c\n");
+    for admitted in [
+        std::format!("{other}{patched}"),
+        std::format!("{patched}{other}"),
+        patched.clone(),
+    ] {
+        assert_eq!(
+            check_reap_completions(archive, b"/opt/spdk\n", &admitted),
+            Ok(()),
+            "{admitted}"
+        );
+    }
+    let named = "/opt/spdk/lib/libspdk_nvme.a defines no spdk_nvme_qpair_reap_completions, so the \
+                 install under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0008-nvme-reap-completions-with-no-submission-doorbell.patch \
+                 and each completion poll it holds rings the submission doorbell; rebuild it with \
+                 crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or empty \
+                 prefix";
+    let unpatched = qpair("spdk_nvme_qpair_process_completions T 1ae0 1b8\n");
+    for refused in [
+        String::new(),
+        unpatched.clone(),
+        std::format!("{other}{unpatched}"),
+        qpair("spdk_nvme_qpair_reap_completions t 2000 44\n"),
+        qpair("spdk_nvme_qpair_reap_completions U         \n"),
+        qpair("spdk_nvme_qpair_reap_completions_all T 2000 44\n"),
+        qpair("a_spdk_nvme_qpair_reap_completions T 2000 44\n"),
+    ] {
+        assert_eq!(
+            check_reap_completions(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
 }
 
 fn disassembled(function: &str, test: &[&str]) -> String {
