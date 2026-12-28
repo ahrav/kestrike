@@ -373,7 +373,7 @@ use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
 };
 use crate::failover::zone_loop::status::{
-    Blocker, EnrollPhase, Exposure, Holds, Limit, ShardState, ShardStatus, VerdictCounts,
+    Blocker, EnrollPhase, Exposure, Holds, Limit, Service, ShardState, ShardStatus, VerdictCounts,
     ZoneStatus,
 };
 use crate::failover::zone_loop::succession::{
@@ -1072,6 +1072,27 @@ fn serving(entry: &VolumeEntry) -> bool {
         || (entry.phase.is_none()
             && entry.serving == Some(ServingState::Serving)
             && !entry.withheld)
+}
+
+fn service<'v>(
+    bounds: &ZoneBounds,
+    records: &ShardRecords,
+    host: impl Fn(Host) -> Option<&'v HostView>,
+    now_us: u64,
+) -> Service {
+    let record = &records.record;
+    let standby = record.standby.and_then(&host);
+    let held_us = host(record.owner).map_or(0, |view| view.held_us);
+    let serves = Zone::owner_entry(records).is_some_and(serving);
+    let advanced_us = standby.and_then(|view| view.advanced_us);
+    let gap_us = standby.and_then(|view| view.gap_us).unwrap_or(0);
+    Service {
+        target: Target::of(record),
+        read_us: serves.then(|| now_us.saturating_sub(held_us)),
+        advanced_us,
+        prior_us: advanced_us.map(|at_us| at_us.saturating_sub(gap_us)),
+        nominated: standby.is_some_and(|view| nominated(bounds, view, records, record.owner, 0)),
+    }
 }
 
 /// Whether the plan may end `host`'s attach of the record's active volume: the host is neither the owner nor the
@@ -3072,8 +3093,7 @@ impl<'a> Zone<'a> {
         let succeeded = self.silent.contains(&shard) && !stays;
         let acts = live && !succeeded;
         let deposes = |host| acts && self.nominated(records, standby, host);
-        if volume.live(owner).is_some() && (!deposes(owner) || self.newly_serves(records, standby))
-        {
+        if volume.live(owner).is_some() && (!deposes(owner) || self.newly_serves(records)) {
             return Vec::new();
         }
         let others: BTreeSet<Host> = volume.events.iter().map(|event| event.host).collect();
@@ -3091,16 +3111,10 @@ impl<'a> Zone<'a> {
             .collect()
     }
 
-    /// `newly_serves` is `true` while the owner's entry reads serving and the last advance of the standby's report
-    /// lies at or before [`Exposure::served_us`](super::status::Exposure::served_us).
-    fn newly_serves(&self, records: &ShardRecords, standby: Host) -> bool {
-        let record = &records.record;
-        let (shard, target) = (record.shard, Target::of(record));
-        let advanced = |host: Host| self.hosts.get(&host).and_then(|view| view.advanced_us);
-        let read_us = advanced(record.owner).unwrap_or(self.now_us);
-        let since_us = self.exposure.served_us(shard, target, read_us);
-        Self::owner_entry(records).is_some_and(serving)
-            && advanced(standby).is_some_and(|at_us| at_us <= since_us)
+    fn newly_serves(&self, records: &ShardRecords) -> bool {
+        let host = |host: Host| self.hosts.get(&host).copied();
+        let reading = service(self.bounds, records, host, self.now_us);
+        self.exposure.waits(records.record.shard, &reading)
     }
 
     fn awaits(&mut self, records: &ShardRecords) {
@@ -4002,10 +4016,8 @@ impl<'a> Zone<'a> {
     }
 
     fn relists(&self, records: &ShardRecords, host: Host) -> bool {
-        let gone = relist_ready(&records.active, host, &self.peers, self.stated.rows(), &[]);
-        let listed =
-            |instance| self.view.late_volumes || self.shows(records, instance) != Some(false);
-        reclaimable(&records.record, host) && gone.is_some_and(|(_, instance)| listed(instance))
+        let rows = (&self.peers[..], self.stated.rows());
+        relists(self.view, rows, &records.record, &records.active, host)
     }
 
     /// The releases of the shards outside `reserving` and outside the withheld shards whose entry
@@ -4630,6 +4642,22 @@ pub(super) fn peers<'h>(hosts: impl Iterator<Item = &'h HostEntry>) -> Vec<Peer>
         instance: entry.instance,
     };
     hosts.map(peer).collect()
+}
+
+pub(super) fn relists(
+    view: &ZoneView,
+    (peers, stated): (&[Peer], &[Peer]),
+    record: &ShardRecord,
+    volume: &VolumeRecord,
+    host: Host,
+) -> bool {
+    let gone = relist_ready(volume, host, peers, stated, &[]);
+    let omitted = |instance: InstanceId| {
+        let listing = view.listing(record.active);
+        listing.is_some_and(|ids| ids.iter().all(|id| id != instance.as_str()))
+    };
+    let listed = |instance| view.late_volumes || !omitted(instance);
+    reclaimable(record, host) && gone.is_some_and(|(_, instance)| listed(instance))
 }
 
 /// UNITS: gives the `free` units the kept slots left to the slots of `shards` that ask, a fresh need's slot first
@@ -5506,9 +5534,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             plan.holds.operator = held.zone_hold();
         }
         if let Ok(view) = &observation.zone {
-            let advanced = |host: Host| {
+            let host = |host: Host| {
                 let at = (view.hosts).binary_search_by_key(&host, |view| view.entry.host);
-                view.hosts[at.ok()?].advanced_us
+                at.ok().map(|at| &view.hosts[at])
             };
             let read =
                 (view.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
@@ -5516,10 +5544,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let record = &records.record;
                 let (shard, target) = (record.shard, Target::of(record));
                 memory.exposure.own(shard, target, now_us);
-                let serves = Zone::owner_entry(records).is_some_and(serving);
-                let read_us = advanced(record.owner).unwrap_or(now_us);
-                let serving = serves.then_some((target, read_us));
-                (memory.exposure).serve(shard, serving, record.standby.and_then(advanced));
+                let reading = service(&self.bounds, records, host, now_us);
+                memory.exposure.serve(shard, &reading);
             }
         }
         for (&shard, &withheld) in &plan.withholds {
