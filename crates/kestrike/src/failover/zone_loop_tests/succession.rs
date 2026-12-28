@@ -1006,6 +1006,50 @@ fn a_new_loop_retires_the_displaced_volume_once_the_store_answers_its_read() {
 }
 
 #[test]
+fn a_displaced_volume_behind_a_listed_disk_whose_record_never_reads_is_retired_on_the_second_survey()
+ {
+    for reach in SINGLE {
+        let (mut cell, own) = displaced(reach);
+        let mut listed = cell.fixture.listing.as_ref().unwrap().disks.clone();
+        let ahead = disk(5, "vol-a0", NEEDED, reach);
+        listed.push(ahead);
+        offer(&mut cell, &listed);
+        let first = cell.fixture.listing.as_ref().unwrap().disks[0];
+        assert_eq!(first.volume, ahead.volume, "premise: it is read first");
+        cell.faults.borrow_mut().unread = Some(Key::Volume(ahead.volume));
+        ticks(&mut cell, 2);
+        assert!(retired(&cell, own), "{reach:?}");
+        ticks(&mut cell, 1);
+        let from = cell.fixture.world.events().len();
+        ticks(&mut cell, 3);
+        let events = &cell.fixture.world.events()[from..];
+        let read = |event: &&Event| **event == Event::Read(Key::Volume(own));
+        let reads = events.iter().filter(read).count();
+        assert!(reach != Reach::Instance || reads == 0, "{reads} reads");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_pass_reads_a_listed_disk_s_record_once_while_a_shard_that_another_record_names_is_unread() {
+    for reach in SINGLE {
+        let (mut cell, own) = displaced(reach);
+        let free = cell.fixture.listing.as_ref().unwrap().disks[2].volume;
+        let from = cell.fixture.world.events().len();
+        cell.faults.borrow_mut().unread = Some(Key::Shard(id(1)));
+        ticks(&mut cell, 3);
+        assert!(!retired(&cell, own), "{reach:?}");
+        let events = &cell.fixture.world.events()[from..];
+        let read = |event: &&Event| **event == Event::Read(Key::Volume(free));
+        assert_eq!(events.iter().filter(read).count(), 1, "{reach:?}");
+        cell.faults.borrow_mut().unread = None;
+        ticks(&mut cell, 1);
+        assert!(retired(&cell, own), "{reach:?}");
+        cell.clean();
+    }
+}
+
+#[test]
 fn the_displaced_volume_s_retirement_waits_while_the_next_receipt_reads_issued() {
     for reach in SINGLE {
         let (mut cell, own) = displaced(reach);

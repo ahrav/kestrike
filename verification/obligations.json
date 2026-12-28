@@ -1295,7 +1295,7 @@
         "failover::zone_loop::tests::disks::a_free_disk_on_a_host_that_cannot_take_the_role_is_passed_over",
         "failover::zone_loop::tests::disks::the_roles_cap_counts_a_host_s_roles_and_the_picks_of_the_same_plan",
         "failover::zone_loop::tests::disks::a_full_attachment_gauge_and_the_lost_disk_s_hold_leave_the_host_its_free_disk",
-        "failover::zone_loop::tests::disks::the_loop_reads_the_record_of_each_listed_disk_past_a_failed_read",
+        "failover::zone_loop::tests::disks::pass::a_pass_ends_at_its_first_failed_read_and_the_next_survey_reads_on_behind_it",
         "failover::zone_loop::tests::disks::the_create_takes_the_disk_picked_for_an_attached_shard_and_the_next_pick_gives_it_again",
         "failover::zone_loop::tests::deploy::a_marked_single_reach_replacement_that_names_a_host_refuses_a_handoff"
       ],

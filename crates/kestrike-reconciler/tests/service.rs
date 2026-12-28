@@ -485,6 +485,7 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "verdicts::child",
         "long_ticks::child",
         "unread_shards::child",
+        "listed_disks::child",
     ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
@@ -5792,3 +5793,6 @@ mod unread_shards {
         assert_eq!(pages("volume-lost", &parts), [22]);
     }
 }
+
+#[path = "service/listed_disks.rs"]
+mod listed_disks;

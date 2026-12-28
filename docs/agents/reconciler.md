@@ -673,7 +673,7 @@ for each shard the directory lists (the shard record, the record of its
 active volume and its replacement receipt), so 3,001 store reads for 1,000
 shards. A tick whose directory the loop does not admit makes no store
 read, and a tick whose census read fails, or returns bytes that do not
-decode, reads no shard. A shard's reads run in that order, each added
+decode, reads no shard and no listed disk's record. A shard's reads run in that order, each added
 read at its place, and end at the first that fails: a volume record that
 the store does not hold fails its read, where an absent receipt reads as
 no receipt and the reads go on. Each added read has its condition (`shard_records`, `look_up`,
@@ -711,13 +711,24 @@ no receipt and the reads go on. Each added read has its condition (`shard_record
   directory omits that such a record names
   ([Tick timing](#tick-timing)).
 - Each disk that the directory lists under `disks` adds one record read
-  (`ZoneLoop::prove` in
-  `crates/kestrike/src/failover/zone_loop/succession.rs`) on the first
-  survey behind a directory snapshot, on each later one until the store
-  answered every read of such a pass, on a survey that reads another
-  active volume of a single-reach shard than the last whole pass did, and
-  on each survey on which the replacement of such a shard stands at `Open`
-  or `Issued`.
+  to a pass over the list (`ZoneLoop::sweep` in
+  `crates/kestrike/src/failover/zone_loop/disks.rs`). A pass starts on the
+  first survey behind a directory snapshot and on a survey that reads an
+  active volume of a single-reach shard for the first time or changed. It
+  keeps each answer, a record, an absence or bytes that do not decode,
+  and reads no disk twice that has one. A read that fails ends the pass's
+  reads of that tick, as a shard's reads end, and the next tick reads the
+  disks that have no answer yet, from the disk behind the failed one
+  round the list. The pass ends on the tick on which every listed disk
+  has an answer and the tick read the records of each listed
+  single-reach shard that an answer names. An answer that shows a volume
+  that a flip displaced queues that volume's retirement, and the pass
+  reads that record again on its next tick. On each survey on which the
+  replacement of a single-reach shard stands at `Open` or `Issued` the
+  pass keeps no earlier answer and reads each listed disk's record again,
+  to the first read that fails. So the list adds one failed read to a
+  tick at most, sent twice where its request was lost
+  ([Store reads](#store-reads)).
 
 Each listing has
 a deadline of 10 s and each store read one of 1 s
@@ -1191,7 +1202,7 @@ a lost read fails at its first send. The count bounds what the loop adds
 to a store that fails widely: 16 requests a tick, 0.5 % of the 3,001 reads
 of 1,000 shards. Their time has a bound of its own. The loop reads the
 run's clock ahead of the census read, of each shard's records, of the
-lookups and of the restart read, and adds up the time between two such
+lookups, of each listed disk's record and of the restart read, and adds up the time between two such
 readings among whose reads it made a second send, and once that sum
 reaches half of `tick_us` the tick makes no further second send
 (`ZoneLoop::clocked`). Where each lost read runs to its deadline of 1 s
@@ -1240,7 +1251,8 @@ tick's status goes by the read (`ZoneLoop::observe` in
 - A read of a listed disk's record: `complete.store` and every row stand
   as the tick's other reads left them, but for a shard whose replacement
   waits for that record. Its row reads `Replacing` with the blocker
-  `StoreUnavailable` and prints no source.
+  `StoreUnavailable` and prints no source. The tick reads no further
+  listed disk's record, and the next tick reads on behind that disk.
 - A read of the restart read: `complete.store` and every row stand as the
   tick's other reads left them, and the volume stays due
   ([Tick timing](#tick-timing)). While that read is owed every host owes
