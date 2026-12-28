@@ -71,6 +71,8 @@
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
 //! - KEYS-WITH-PLACEMENT: an accepted sync sets the records, the placement, the peers' keys and the directory
 //!   version together.
+//! - REPORT-PER-PERIOD: the agent seals a `SCHEMA` report on its first turn and on the first turn after each `Writer` period elapses.
+//!   See `docs/DECISIONS.md` for entry selection and ordering.
 //! - HELD-RESTART-LATCH: the final status of a restart that ended held at a named check
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no

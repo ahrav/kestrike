@@ -54,6 +54,9 @@ mod need_sample_tests;
 #[path = "duties_slot_return_tests.rs"]
 mod slot_return_tests;
 
+#[path = "duties_reuse_tests.rs"]
+mod reuse_tests;
+
 /// `NEVER` puts the time ceiling beyond the test duration, so only a due publication starts a capture pass.
 pub(crate) const NEVER: u64 = 1 << 60;
 

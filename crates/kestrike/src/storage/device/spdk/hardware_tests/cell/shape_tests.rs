@@ -22,7 +22,7 @@ use super::sim::Sim;
 use super::tape::Tape;
 use super::tools::sha256_of;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{Disk, IO_UNIT, MAX_READ_AHEAD, PoolKind, QuiesceStatus};
+use crate::storage::{Disk, IO_UNIT, MAX_READ_AHEAD, Platform, PoolKind, QuiesceStatus};
 
 const DEFAULT: &str = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
 const WIDE: &str = r#"{"read_ops":5,"read_commands":6,"read_ahead":2,"buffer_bytes":32768,"table_depth":12,"metadata_commands":2}"#;
@@ -86,6 +86,90 @@ fn driven(rig: &mut Sim<'_>) -> (u32, u32) {
     (geometry.queue_depth, geometry.max_transfer)
 }
 
+/// The measuring cell's rule for its maintenance pool and the attach shape's function give one count for
+/// every shape: over tables from 1 to 40 slots, and from 1 to 20 metadata commands, the cell's
+/// `Values::maintenance` equals `AttachShape::maintenance` of the same members. So a cell and a planned owner
+/// of one shape hold one maintenance pool. A function that counted the funded read windows, one read length
+/// over the buffer, would give 16 where the cell holds 8 at its own table of 8 and buffers of 16,384 bytes.
+#[test]
+fn the_cell_s_maintenance_rule_and_the_attach_shape_s_function_give_one_count_for_every_shape() {
+    for (table_depth, metadata_commands) in
+        (1..=40).flat_map(|depth| (1..=20).map(move |m| (depth, m)))
+    {
+        let cell = Values {
+            table_depth,
+            metadata_commands,
+            ..Values::absent(2)
+        };
+        let shape = crate::storage::AttachShape {
+            read_ops: cell.read_ops,
+            read_commands: cell.read_commands,
+            read_ahead: cell.read_ahead,
+            buffer_bytes: cell.buffer_bytes,
+            table_depth: cell.table_depth,
+            metadata_commands: cell.metadata_commands,
+            write_join: cell.write_join,
+        };
+        assert_eq!(cell.maintenance(), shape.maintenance(), "{cell:?}");
+    }
+    assert_eq!(Values::absent(2).maintenance(), 8);
+}
+
+/// The arena's and the storage's configuration name the node that the host states for the owner's processor.
+/// For node 0 they equal the ones of a shape without a processor, and so do they where the host states no node.
+#[test]
+fn the_arena_and_the_storage_stand_on_the_node_of_the_owner_s_processor_and_on_node_0_where_none_is_stated()
+ {
+    let bare = plan().shape;
+    let pair = super::owner::cpus_of(crate::storage::CpuSet::current(), Ok(u32::MAX)).unwrap();
+    let on = |node| Shape {
+        cpus: Some(pair.on(node)),
+        ..bare.clone()
+    };
+    let mask = |node| crate::storage::placement::NodeMask::from_nodes(&[node]).unwrap();
+    let placed = |shape: &Shape| {
+        let volume = shape.fixture(1 << 20, 4, 8).unwrap();
+        (volume.nodes, shape.placement().control_home)
+    };
+    let far = on(Some(1));
+    for pools in [far.pools().unwrap(), far.cell_pools().unwrap()] {
+        assert_eq!(*pools.nodes(), mask(1));
+    }
+    assert_eq!(placed(&far), (mask(1), 1));
+    for near in [on(Some(0)), on(None)] {
+        assert_eq!(near.pools(), bare.pools());
+        assert_eq!(near.cell_pools(), bare.cell_pools());
+        assert_eq!(placed(&near), (mask(0), 0));
+    }
+    let named = |node| (pair.on(node).node(), pair.on(node).memory_node());
+    assert_eq!(named(Some(1)), (Some(1), 1));
+    assert_eq!(named(None), (None, 0));
+    let past = on(Some(u32::MAX)).cell_pools();
+    assert_eq!(past, Err(format!("arena: node {}", u32::MAX)));
+}
+
+/// The kernel answers for each mapping of a storage that its first page lies on the node of the owner's
+/// processor.
+#[test]
+fn a_storage_s_mappings_lie_on_the_node_that_the_host_states_for_the_owner_s_processor() {
+    let shape = Shape {
+        cpus: Some(super::owner::cpus().unwrap()),
+        ..plan().shape
+    };
+    let Some(node) = shape.cpus.and_then(|cpus| cpus.node()) else {
+        return;
+    };
+    let storage = shape.storage(false).unwrap();
+    let mapped = storage.platform.log().mapped();
+    assert!(!mapped.is_empty());
+    for (base, _) in mapped {
+        let page = std::ptr::NonNull::new(base as *mut u8).unwrap();
+        // SAFETY: `storage` holds the live mapping that starts at `page`.
+        let answered = unsafe { crate::storage::os::LinuxPlatform.page_node(page) };
+        assert_eq!(answered, Ok(node as usize));
+    }
+}
+
 #[test]
 fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_values() {
     let absent = plan().shape;
@@ -99,6 +183,9 @@ fn an_absent_record_builds_the_plan_and_the_pools_of_a_file_of_the_default_s_val
         table_depth: 8,
         metadata_commands: 1,
         write_join: 0,
+        read_buffers: None,
+        write_buffers: None,
+        fills: None,
     };
     assert_eq!((absent.values(), filed.values()), (default, default));
     for warm in [false, true] {
@@ -480,7 +567,7 @@ fn a_record_the_attach_refuses_ends_the_input_check_with_the_product_s_variant()
         "    if backing > DRY_BACKING {\n        return Err(",
         "    let pools = arena.pools(shape)?;\n    budgeted(&pools)?;\n",
         "    let storage = shape.storage(false)?;\n",
-        "    let arena = unbudgeted_arena(&pools, TestPlatform::heap(PAGE))?;\n",
+        "    let arena = unbudgeted_arena(&pools, shape.platform())?;\n",
     ];
     let at = order.map(|line| (source.matches(line).count(), source.find(line)));
     assert!(at.iter().all(|at| at.0 == 1) && at.is_sorted(), "{at:?}");
@@ -939,7 +1026,7 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
     let carried = [
         (
             measure,
-            "        depth: of.shape.values().table_depth,\n        budget: ENGINE_BUDGET,\n",
+            "        depth: of.shape.values().table_depth,\n        tick: of.shape.tick(),\n        bounded: of.shape.bounded(),\n        budget: ENGINE_BUDGET,\n",
         ),
         (
             measure,
@@ -951,7 +1038,7 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
         ),
         (
             device,
-            "            depth: self.depth,\n            budget: self.budget,\n",
+            "            depth: self.depth,\n            tick: self.tick,\n            bounded: self.bounded,\n            budget: self.budget,\n",
         ),
         (
             device,
@@ -959,7 +1046,7 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
         ),
         (
             device,
-            "            table_depth: self.depth,\n            tick: TICK,\n            budget: self.budget,\n",
+            "            table_depth: self.depth,\n            tick: self.tick,\n            budget: self.budget,\n",
         ),
         (
             device,
@@ -978,7 +1065,10 @@ fn the_device_rig_takes_the_shape_s_depth_for_its_queue_its_attach_and_io() {
             include_str!("commands.rs"),
             "        run: base.run.clone(),\n        cycle: base.cycle,\n",
         ),
-        (device, "            requested(self.depth),\n"),
+        (
+            device,
+            "        let config = asked(self.depth, self.lock);\n",
+        ),
         (
             device,
             "        let Planner {\n            table_depth,\n            tick,\n            budget,\n        } = self.planner();\n",
