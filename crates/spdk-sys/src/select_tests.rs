@@ -4608,14 +4608,21 @@ fn recording(root: &Path, signals: &str) -> (PathBuf, Command) {
 }
 
 /// A space, tab or line feed in `root` puts a second word, or a byte outside a word, into an answer of
-/// the stand-in `pkg-config`, so `record` stops at the reader's refusal of that answer.
+/// the stand-in `pkg-config`, so `record` stops at the reader's refusal of that answer: of the flags by
+/// a tab or a line feed (row A4), or of the include root by its count of words (row A6). No other
+/// refusal of the reader, as of a `pkg-config` that did not start, ends a case here.
 #[track_caller]
 fn split_at_a_blank(root: &Path, stderr: &str) -> bool {
     if !root.to_string_lossy().contains([' ', '\t', '\n']) {
         return false;
     }
+    let flags =
+        "native-install: pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk answered the byte ";
+    let words = "native-install: pkg-config --variable=includedir libdpdk answered ";
     assert!(
-        stderr.contains("native-install: pkg-config ") && stderr.contains(" (row A"),
+        (stderr.contains(flags) && stderr.contains(" (row A4 "))
+            || (stderr.contains(words)
+                && stderr.contains(" words where the query has one value (row A6 ")),
         "{stderr}"
     );
     true
