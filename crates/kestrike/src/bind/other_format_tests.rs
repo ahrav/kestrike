@@ -311,20 +311,25 @@ fn a_held_directory_read_names_the_one_other_format_a_record_holds_and_this_buil
         record.write(&path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(text.matches(&current).count(), 1, "premise: {text:?}");
+        let by_name: Answer = Mappings::read_naming(&path).into();
+        assert_eq!(by_name, Answer::Record(Box::new(record.clone())));
         assert_eq!(held_answer(&dir), Answer::Record(Box::new(record)));
         let without = text.replacen(&format!("{current}\n"), "", 1);
         fs::write(&path, &without).unwrap();
-        let read = (held_answer(&dir), Mappings::read(&path).into());
+        let by_name = Mappings::read_naming(&path).into();
+        let read = (held_answer(&dir), by_name, Mappings::read(&path).into());
         seen.push((
             shape,
             "no format line",
             read,
-            (Answer::Version, Answer::Version),
+            (Answer::Version, Answer::Version, Answer::Version),
         ));
         for (line, held, by_path) in &rows {
             fs::write(&path, with_format_line(&text, &current, line)).unwrap();
-            let read = (held_answer(&dir), Mappings::read(&path).into());
-            seen.push((shape, *line, read, (held.clone(), by_path.clone())));
+            let by_name = Mappings::read_naming(&path).into();
+            let read = (held_answer(&dir), by_name, Mappings::read(&path).into());
+            let expected = (held.clone(), held.clone(), by_path.clone());
+            seen.push((shape, *line, read, expected));
         }
     }
     fs::remove_dir_all(dir).unwrap();

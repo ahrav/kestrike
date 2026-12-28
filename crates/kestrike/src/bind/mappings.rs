@@ -2223,6 +2223,11 @@ impl Mappings {
         Self::read_regular(path)
     }
 
+    pub fn read_naming(path: &Path) -> Result<Self, MappingsError> {
+        let bytes = Self::read_bytes(path, MAPPINGS_BYTES, |_| true).map_err(MappingsError::Io)?;
+        Self::decoded_held(bytes).map(|(record, _)| record)
+    }
+
     pub(crate) fn read_regular(path: &Path) -> Result<Self, MappingsError> {
         Self::read_digested(path).map(|(record, _)| record)
     }

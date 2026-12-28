@@ -105,6 +105,16 @@ impl<'l> Stage<'l> {
 /// the stop of the allowed functions that a release makes for a start refused with no port attached reads
 /// the controller's command register and writes nothing: a controller that reads bus mastering on holds
 /// that release as unproven, and `run` keeps the process.
+pub(super) fn pairs_granted(short: Option<(u32, u32)>) -> Result<(), String> {
+    match short {
+        Some((requested, granted)) => Err(format!(
+            "queue-pairs: the attach requested {requested} queue pairs and the controller granted \
+             {granted}"
+        )),
+        None => Ok(()),
+    }
+}
+
 impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     type Error = String;
 
@@ -149,12 +159,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
         let Some(pending) = self.pending.get_mut() else {
             return Err("the withheld attach left no handle to check".to_owned());
         };
-        if let Some((requested, granted)) = pending.short_pairs() {
-            return Err(format!(
-                "queue-pairs: the attach requested {requested} queue pairs and the controller granted \
-                 {granted}"
-            ));
-        }
+        pairs_granted(pending.short_pairs())?;
         let checked = pending.check(registration);
         checked.map_err(|error| format!("the verified registration: {error:?}"))
     }

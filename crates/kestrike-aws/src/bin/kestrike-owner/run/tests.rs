@@ -55,6 +55,7 @@ use kestrike::storage::{BufferConfigError, CpuSet, ServingClock};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics};
+use super::stage::pairs_granted;
 use super::start::{
     Custody, Start, Words, closed, finished, guarded, left, mapped, on, permits_format,
 };
@@ -902,13 +903,26 @@ fn a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_s
     let planned = mapping(DeviceKind::Nvme, 0xcd01);
     let (status, lines, _) = planned_run(&config, Some(planned), BUDGETS);
     let other = "kestrike-owner: run: the mappings record another device entry under the owner lock than \
-                 the plan was made on: 0000:00:1f.0 of kind ebs against 0000:00:1f.0 of kind nvme\n";
+                 the plan was made on: volume vol-0123456789abcdef0 at 0000:00:1f.0 of kind ebs against \
+                 volume vol-0123456789abcdef0 at 0000:00:1f.0 of kind nvme\n";
     assert_eq!(
         (status, lines.as_str()),
         (1, other),
         "a run that holds its plan to no binding goes on to the assignment's read"
     );
     removed([files, state]);
+}
+
+#[test]
+fn the_owner_s_stage_refuses_a_controller_that_granted_fewer_queue_pairs_than_its_attach_requested()
+{
+    let refused = "queue-pairs: the attach requested 2 queue pairs and the controller granted 1";
+    assert_eq!(
+        pairs_granted(Some((2, 1))),
+        Err(refused.to_owned()),
+        "a stage that passes a short grant runs its owner on one queue pair of two with no word"
+    );
+    assert_eq!(pairs_granted(None), Ok(()));
 }
 
 /// MARK-BEFORE-MEMORY through a whole run. A mark of the running boot ends the run with status 10 and the

@@ -305,7 +305,7 @@ pub(crate) fn on(
 }
 
 pub(crate) fn mapped(state: &Path) -> Result<NvmeBinding, String> {
-    let mappings = Mappings::read(&mappings_path(state));
+    let mappings = Mappings::read_naming(&mappings_path(state));
     let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
     (mappings.nvme).ok_or_else(|| "the mappings record no volume".to_owned())
 }
@@ -650,8 +650,8 @@ impl Start<'_> {
             if nvme != *mapped {
                 return short(format!(
                     "the mappings record another device entry under the owner lock than the plan was made \
-                     on: {} of kind {} against {} of kind {}",
-                    nvme.bdf, nvme.kind, mapped.bdf, mapped.kind
+                     on: volume {} at {} of kind {} against volume {} at {} of kind {}",
+                    nvme.volume, nvme.bdf, nvme.kind, mapped.volume, mapped.bdf, mapped.kind
                 ));
             }
             // The assignment verifies under the host key of the locked state directory, and its admission
