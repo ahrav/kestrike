@@ -8,6 +8,17 @@
         "storage::readiness::authority_model::negative_control_a_state_only_store_loses_the_serving_lineage"
       ]
     },
+    "body_check_model": {
+      "target": "kestrike",
+      "tests": [
+        "net::body_check::body_check_model::a_packet_stays_held_until_its_job_s_verdict_is_taken",
+        "net::body_check::body_check_model::a_pop_returns_each_pushed_value_whole_and_in_push_order",
+        "net::body_check::body_check_model::a_verdict_of_a_job_pushed_under_the_old_epoch_is_counted_in_no_schedule",
+        "net::body_check::body_check_model::negative_control_a_hold_dropped_with_its_job_out_races_the_pass_s_read",
+        "net::body_check::body_check_model::negative_control_a_tail_stored_ahead_of_the_slot_write_lets_a_pop_read_ahead",
+        "net::body_check::body_check_model::negative_control_an_owner_that_counts_by_the_pass_alone_counts_a_job_of_the_old_epoch"
+      ]
+    },
     "credit_model": {
       "target": "kestrike",
       "tests": [
