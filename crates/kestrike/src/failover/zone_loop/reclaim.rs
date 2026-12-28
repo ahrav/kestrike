@@ -67,7 +67,7 @@ use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::evidence::{ListedVolumeState, loss_run};
 use crate::failover::zone_loop::observe::{HostView, ShardRecords, ZoneView};
 use crate::failover::zone_loop::plan::{
-    Step, flip_awaits, hold_due, last_stated, marked, nominated, owner_serves, peers, pending,
+    Step, fence_ends, flip_awaits, hold_due, last_stated, marked, owner_serves, peers, pending,
     stated, takes_mark,
 };
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, ListedVolume, Witness};
@@ -732,9 +732,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             };
             // At actuation, `nominated` adds `elapsed_us` (time since the survey) to the recovery attempt's
             // reported age.
+            let silent = tick.silent.contains(&shard);
             let stands = |bounds: &ZoneBounds, at_us: u64| {
                 let elapsed_us = at_us.checked_sub(tick.surveyed_us);
-                let aged = |(view, elapsed_us)| nominated(bounds, view, records, host, elapsed_us);
+                let aged = |(view, elapsed_us)| {
+                    fence_ends(bounds, tick.view, (view, silent), records, host, elapsed_us)
+                };
                 standby.zip(elapsed_us).is_some_and(aged)
             };
             if !stands(&self.bounds, tick.now_us) {

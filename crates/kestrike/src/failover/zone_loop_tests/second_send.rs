@@ -434,6 +434,41 @@ fn the_second_sends_of_a_tick_end_once_their_shards_reads_have_taken_half_a_tick
     );
 }
 
+#[test]
+fn a_second_send_that_would_end_past_the_tick_is_not_made() {
+    const SHARDS: u32 = 6;
+    let mut fixture = Fixture::new(2, SHARDS);
+    let (mut zone, script) = scripted(&fixture, SHARDS);
+    script.borrow_mut().lost_us = Some(S);
+    for shard in 1..=SHARDS {
+        lose(&script, shard_record(shard), &[Fault::Transport]);
+        let answered = 3 * S / 4;
+        script
+            .borrow_mut()
+            .timed
+            .insert(shard_record(shard), answered);
+    }
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(&script),
+    };
+    let observation = zone.observe(directory, &mut sources, START);
+    assert_eq!(
+        zone.resent(),
+        5,
+        "each first send is lost at 1 s and each second send answers in 0.75 s; the sixth second send would \
+         start at 9.75 s of a tick of 10 s and end past it"
+    );
+    assert!((0..5).all(|at| failed(&observation, at).is_none()));
+    assert_eq!(failed(&observation, 5), Some(UNAVAILABLE));
+    assert_eq!(
+        script.borrow().spent_us,
+        39 * S / 4,
+        "the tick's reads end at 9.75 s, inside the tick"
+    );
+}
+
 const IMPAIRED: VolumeCondition = VolumeCondition {
     state: ListedVolumeState::InUse,
     status: VolumeStatus::Impaired,
@@ -737,4 +772,35 @@ fn the_restart_pass_s_receipt_read_lost_once_answers_at_its_second_send() {
     assert_eq!(sends(&script), expected);
     assert_eq!(zone.resent(), 1);
     assert_eq!(unavailable(&zone), 1);
+}
+
+#[test]
+fn the_sum_of_the_second_sends_passes_half_a_tick_by_the_send_its_test_last_admitted() {
+    const SHARDS: u32 = 7;
+    let mut fixture = Fixture::new(2, SHARDS);
+    let (mut zone, script) = scripted(&fixture, SHARDS);
+    script.borrow_mut().lost_us = Some(0);
+    for shard in 1..=SHARDS {
+        lose(&script, shard_record(shard), &[Fault::Transport]);
+        let answered = 9 * S / 10;
+        script
+            .borrow_mut()
+            .timed
+            .insert(shard_record(shard), answered);
+    }
+    let directory = Ok(fixture.directory());
+    let mut sources = Clocked {
+        world: &mut fixture.world,
+        script: Rc::clone(&script),
+    };
+    let observation = zone.observe(directory, &mut sources, START);
+    assert_eq!(
+        zone.resent(),
+        6,
+        "the sixth second send starts at a sum of 4.5 s, below half of a tick of 10 s, and brings it to 5.4 s; \
+         the seventh lost read finds the sum past that half"
+    );
+    assert!((0..6).all(|at| failed(&observation, at).is_none()));
+    assert_eq!(failed(&observation, 6), Some(UNAVAILABLE));
+    assert_eq!(script.borrow().spent_us, 54 * S / 10);
 }

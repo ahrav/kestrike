@@ -251,6 +251,7 @@ pub(crate) struct Resends<'a> {
     left: u32,
     took_us: u64,
     bound_us: u64,
+    tick_us: u64,
     /// The caller supplies clock readings in microseconds.
     clock: Option<&'a mut dyn FnMut() -> Option<u64>>,
 }
@@ -261,19 +262,21 @@ impl<'a> Resends<'a> {
             left: 0,
             took_us: 0,
             bound_us: 0,
+            tick_us: 0,
             clock: None,
         }
     }
 
     pub(crate) fn timed(
         left: u32,
-        (took_us, bound_us): (u64, u64),
+        (took_us, tick_us): (u64, u64),
         clock: &'a mut dyn FnMut() -> Option<u64>,
     ) -> Self {
         Self {
             left,
             took_us,
-            bound_us,
+            bound_us: tick_us / 2,
+            tick_us,
             clock: Some(clock),
         }
     }
@@ -286,9 +289,17 @@ impl<'a> Resends<'a> {
         self.took_us
     }
 
-    fn take(&mut self) -> bool {
+    /// `sends` holds the clock's readings at the start and at the end of the first send. When `sends` is `Some` and
+    /// the first send ended before `tick_us`, `take` requires a retry of the first send's duration to finish before
+    /// `tick_us`, measured from the first send's end. A first send that ended at or after `tick_us`, and `None`,
+    /// satisfy this timing check automatically.
+    fn take(&mut self, sends: Option<(u64, u64)>) -> bool {
+        let fits = sends.is_none_or(|(first_us, second_us)| {
+            let first_took_us = second_us.saturating_sub(first_us);
+            second_us >= self.tick_us || second_us.saturating_add(first_took_us) < self.tick_us
+        });
         let left = self.left.checked_sub(1);
-        let left = left.filter(|_| self.took_us < self.bound_us);
+        let left = left.filter(|_| fits && self.took_us < self.bound_us);
         left.map(|left| self.left = left).is_some()
     }
 
@@ -1799,9 +1810,12 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     fn sent(&mut self, key: &Key, resends: &mut Resends<'_>) -> Result<Option<Item>, Unavailable> {
         let first_us = resends.now_us();
         let mut read = self.store.read_cause(key);
-        if read == Err(ReadFailure::Lost) && resends.take() {
+        if read != Err(ReadFailure::Lost) {
+            return read.map_err(|_| Unavailable);
+        }
+        let second_us = resends.now_us();
+        if resends.take(first_us.zip(second_us)) {
             self.tally.add(key, Tallied::Unavailable);
-            let second_us = resends.now_us();
             read = self.store.read_cause(key);
             // A read lost at both sends adds the time of both to `took_us`; any other second send adds its own.
             let from_us = match read {

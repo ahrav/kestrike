@@ -980,6 +980,23 @@ pub(crate) fn nominated(
     elapsed_us.is_some_and(|elapsed_us| reported(bounds, view, record, elapsed_us))
 }
 
+/// `fence_ends` returns `true` when the named standby's nomination permits the takeover fence to end `host`'s attach
+/// ([`nominated`]). The takeover fence preserves `host`'s attach when [`displaced`] identifies `host` as the census
+/// slot's host that displaces the standby.
+pub(crate) fn fence_ends(
+    bounds: &ZoneBounds,
+    zone: &ZoneView,
+    (view, silent): (&HostView, bool),
+    records: &ShardRecords,
+    host: Host,
+    elapsed_us: u64,
+) -> bool {
+    let census = zone.census.as_ref().ok();
+    let slot = census.and_then(|census| census.slot(records.record.shard));
+    displaced(zone, records, slot, silent) != Some(host)
+        && nominated(bounds, view, records, host, elapsed_us)
+}
+
 /// `takes_over` returns `true` when the owner's active-volume attach has ended and `waits` is true, or when the
 /// named standby's `view` permits the takeover fence to end the attach ([`nominated`]).
 pub(super) fn takes_over(
@@ -1411,7 +1428,10 @@ impl<'a> Zone<'a> {
 
     fn nominated(&self, records: &ShardRecords, standby: Host, host: Host) -> bool {
         let view = self.hosts.get(&standby);
-        view.is_some_and(|view| nominated(self.bounds, view, records, host, 0))
+        let silent = self.silent.contains(&records.record.shard);
+        view.is_some_and(|view| {
+            fence_ends(self.bounds, self.view, (view, silent), records, host, 0)
+        })
     }
 
     fn unconfirmed(&self, record: &ShardRecord, host: Host) -> bool {

@@ -1189,7 +1189,13 @@ its second send as well adds the time of both its sends. A lost read that
 finds the sum at half of `tick_us` or more fails at its first send
 (`Resends` in `crates/kestrike/src/storage/store/client.rs`,
 `ZoneLoop::resending` in
-`crates/kestrike/src/failover/zone_loop/observe.rs`). Where each lost read
+`crates/kestrike/src/failover/zone_loop/observe.rs`). The run's clock is
+read at each send's start and at its end, so a standstill of the loop
+ahead of a send adds nothing to the sum. On a tick whose own time stands
+below `tick_us` at the end of a lost first send, the second send is made
+only where a send as long as that first one would end before `tick_us`; a
+tick that has passed `tick_us` makes its second sends by the count and the
+sum alone. Where each lost read
 runs to its deadline of 1 s at both sends, a tick of 10 s makes three
 second sends, since the third such read brings the sum to 6 s, where the
 count alone allowed 16 s. Where six reads lose their first send at that

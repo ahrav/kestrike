@@ -1933,7 +1933,7 @@ fn read_resent(
     left: u32,
 ) -> (Result<Read<ShardRecord>, StoreError>, u32) {
     let mut unread = || None;
-    let mut resends = Resends::timed(left, (0, 1), &mut unread);
+    let mut resends = Resends::timed(left, (0, 2), &mut unread);
     let read = client.read_resent::<ShardRecord>(key, &mut resends);
     (read, resends.left())
 }

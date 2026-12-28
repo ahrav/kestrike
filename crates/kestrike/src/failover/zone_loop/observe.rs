@@ -1054,7 +1054,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         read: impl FnOnce(&mut Reconciler<S, L>, &mut Resends<'_>) -> T,
     ) -> T {
         let mut clock = || sources.spent_us();
-        let spent = (self.resent_us, self.bounds.config().tick_us / 2);
+        let spent = (self.resent_us, self.bounds.config().tick_us);
         let mut resends = Resends::timed(self.resends, spent, &mut clock);
         let read = read(&mut self.reconciler, &mut resends);
         (self.resends, self.resent_us) = (resends.left(), resends.took_us());

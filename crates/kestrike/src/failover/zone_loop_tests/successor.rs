@@ -1840,29 +1840,40 @@ fn a_slot_whose_host_holds_on_a_device_fault_fails_at_the_bound_and_another_host
 /// with no end keeps the host behind every untried one for as long as it keeps its instance.
 #[test]
 fn a_failure_s_time_ranks_its_host_for_one_hour_from_the_survey_that_failed_it() {
-    let mut cell = Cell::new(6, 1);
+    assert_eq!(
+        rank_ends(Cell::new(6, 1)),
+        Some(360),
+        "3,600 s behind the survey that failed the slot"
+    );
+    let mut config = config_of(1);
+    config.attach_stuck_us = 2_000 * super::observe::S;
+    let long = Cell::with(6, 1, true, config.validate().unwrap());
+    assert_eq!(
+        rank_ends(long),
+        Some(400),
+        "twice an attach bound of 2,000 s behind the survey that failed the slot"
+    );
+}
+
+fn rank_ends(mut cell: Cell) -> Option<usize> {
     cell.run_until(20, |cell| slot_host(cell, 1).is_some());
     let held = slot_host(&cell, 1).unwrap();
     let mut rounds = 0;
     while held_round(&mut cell, held) == Some(held) {
         rounds += 1;
-        assert!(rounds < 100, "the slot fails at the attach bound");
+        assert!(rounds < 300, "the slot fails at the attach bound");
     }
     let ranks = |cell: &Cell| cell.zone.survey.slots.failed_us(shard(1), held).is_some();
     assert!(ranks(&cell), "the failed host is ranked");
     let mut ended = None;
-    for at in 1..=370 {
+    for at in 1..=410 {
         cell.tick();
         if !ranks(&cell) {
             ended = Some(at);
             break;
         }
     }
-    assert_eq!(
-        ended,
-        Some(360),
-        "3,600 s behind the survey that failed the slot"
-    );
+    ended
 }
 
 #[test]
