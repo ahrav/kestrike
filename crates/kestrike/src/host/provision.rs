@@ -10,7 +10,9 @@
 //! - PLACES-BEFORE-LOCK: [`Provision::admitted`] writes nothing and takes no lock. It refuses a configuration
 //!   whose own path or whose `keys` path names a staging name of the record writer, an entry of the owner's
 //!   state directory ([`entry`]) in any ASCII case, or any name of the state directory that is not plain
-//!   ASCII or ends in a period or a space, whether an entry of the owner's spells so or not; one that stands
+//!   ASCII or ends in a period or a space, whether an entry of the owner's spells so or not, and the same
+//!   names in every other directory that holds the owner lock's file, which is another configuration's state
+//!   directory, where that configuration's owner and its supervisor write those entries; one that stands
 //!   at or below the store directory, whose every regular file a
 //!   reset removes, and one that reaches either file through a directory another user can write
 //!   or through a path at or below a `proc` file system, where a link names a process's own view, or whose
@@ -44,7 +46,11 @@
 //!   each entry the resolution of the three paths runs through, a link's target among them, and refuses one
 //!   that stands in the state directory under a name the commands remove, in the store directory, or under
 //!   the key file's staging name beside the key file
-//!   ([`removed_entry`]), so neither command removes an entry its own paths run through.
+//!   ([`removed_entry`]), so neither command removes an entry its own paths run through. Another
+//!   configuration's state directory is told by the owner lock's file at each admission, which is each
+//!   command of this configuration, and by nothing between two of them: a directory that becomes a state
+//!   directory behind an admission is seen at this configuration's next command, and a state directory in
+//!   which no lock file was made yet is not seen.
 //! - REMOVES-RECORDS-ALONE: before its first write, [`Provision::written`] runs the owners' staging sweep
 //!   ([`sweep`]) for the host key and the assignment, through the owner lock's descriptor of the state
 //!   directory. The sweep pins the entry at a staging name once. It unlinks the entry only while the name
@@ -209,6 +215,10 @@ enum Unplaced {
     /// or a space, which a directory that folds names by case or drops such an ending could resolve to an
     /// entry the owner uses there.
     Spelling(Place),
+    /// The file stands in another configuration's state directory, a directory that holds the owner lock's
+    /// file, under a name that [`Unplaced::Entry`] or [`Unplaced::Spelling`] refuses in the configuration's
+    /// own: that directory's owner and its supervisor write the owner's entries there.
+    Elsewhere(Place),
     /// The file stands at or below the store directory, whose every regular file a reset removes.
     Store(Place),
     /// The key source refused the keys of the configuration's clients under its PUT grant.
@@ -263,6 +273,12 @@ impl fmt::Display for Unplaced {
                 write!(
                     f,
                     "the name of {place} in the state directory is not plain ASCII or ends in a period or a space, and a directory that folds names could read it as an entry of the owner's"
+                )
+            }
+            Self::Elsewhere(place) => {
+                write!(
+                    f,
+                    "the name of {place} stands in another owner's state directory under a name that owner uses there, or one that is not plain ASCII or ends in a period or a space"
                 )
             }
             Self::Keys(refusal) => write!(f, "the clients' keys are refused: {refusal:?}"),
@@ -394,7 +410,9 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
 /// PLACES-BEFORE-LOCK for one of the two paths, against the identities of the state directory and of the
 /// store directory, `None` where no store directory stands. The file's directory is held to both by identity,
 /// so another mount or another case of either is the same directory, and a directory whose identity cannot
-/// be read is refused and never taken for another directory. In the state directory a name is held to plain
+/// be read is refused and never taken for another directory. In the state directory, and in every other
+/// directory that holds the owner lock's file, which is another configuration's state directory, a name is
+/// held to plain
 /// ASCII with no period or space at its end, so the names [`entry`] refuses cover the ASCII case variants of
 /// the owner's entries and their spellings with such an ending, and no more: a directory that gives a name a
 /// second spelling by another rule, as one that keeps short aliases of long names or folds beyond ASCII does,
@@ -440,9 +458,15 @@ fn placed(
         return Err(Unplaced::Above(place, leaf));
     }
     let read = |dir: &Path| identity(dir).map_err(|_| Unplaced::Above(place, dir.to_path_buf()));
-    if read(&above)? == state {
+    let own = read(&above)? == state;
+    // An owner and its supervisor write the owner's entries in its state directory, this configuration's or
+    // another one's, which the owner lock's file tells.
+    if own || std::fs::symlink_metadata(above.join(LOCK_NAME)).is_ok() {
         let spelled = name.as_bytes();
         let plain = spelled.is_ascii() && !spelled.ends_with(b".") && !spelled.ends_with(b" ");
+        if !own && (!plain || entry(name)) {
+            return Err(Unplaced::Elsewhere(place));
+        }
         if !plain {
             return Err(Unplaced::Spelling(place));
         }

@@ -1738,6 +1738,44 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
     assert!(!fs::exists(state.join("bind.lock")).unwrap(), "no lock");
 }
 
+/// A key file under an owner's name in another configuration's state directory is refused. With a second
+/// private directory that holds the owner lock's file, a `keys` path at its `report`, its `open` and its
+/// `supervisor`, the three names that directory's supervisor replaces or appends to, is refused as
+/// standing in another owner's state directory, and the file that stands there keeps its bytes; so is a
+/// name there that ends in a period, and a plain name no owner uses is admitted there. The same names in a
+/// directory that holds no lock file are admitted. An admission that held a name to the configuration's
+/// own state directory alone would admit each of them, and the other directory's supervisor would write
+/// over the key file.
+#[test]
+fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
+    let rig = Rig::new();
+    let host = Host::system();
+    let own = rig.files.path("principals.1");
+    let (path, config) = rig.configured("owner.conf", &own, &[]);
+    let with_keys = |keys: PathBuf| {
+        let config = Config {
+            keys,
+            ..config.clone()
+        };
+        Provision::admitted(&path, &config, &host).err()
+    };
+    let other = Scratch::new("provision-other-state");
+    let apart = Scratch::new("provision-no-state");
+    fs::write(other.path("bind.lock"), b"").unwrap();
+    for name in ["report", "open", "supervisor"] {
+        let stands = other.path(name);
+        fs::write(&stands, b"another configuration's key file").unwrap();
+        let refused = with_keys(stands.clone());
+        assert_eq!(refused, Some(Unplaced::Elsewhere(Place::Keys)), "{name}");
+        let kept = fs::read(&stands).unwrap();
+        assert_eq!(kept, b"another configuration's key file", "{name}");
+        assert_eq!(with_keys(apart.path(name)), None, "{name}");
+    }
+    let spelled = with_keys(other.path("principals.1."));
+    assert_eq!(spelled, Some(Unplaced::Elsewhere(Place::Keys)));
+    assert_eq!(with_keys(other.path("principals.1")), None);
+}
+
 /// PLACES-BEFORE-LOCK: a key path whose last component is a link is refused by the admission both commands
 /// take, whatever the link names: a file under a directory another user can write, whose directory no walk
 /// of the link's own directory judged, a file of this user beside the link, and nothing. The refusal names
