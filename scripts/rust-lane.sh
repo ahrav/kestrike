@@ -282,7 +282,8 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   supervise_tests::start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_where_its_unit_does
   supervise_tests::stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at_its_bound
   supervise_tests::supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one
-  supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note)
+  supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note
+  supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report)
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.

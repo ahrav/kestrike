@@ -200,20 +200,16 @@ fn configured(
         let _ = writeln!(err, "{USAGE}");
         return Err(REFUSED);
     }
-    loaded(command, file.as_ref(), err)
+    let path = PathBuf::from(file);
+    loaded(command, &path, err).map(|config| (path, config))
 }
 
-/// The configuration at `file`, with its path, for the word `command` of this module or of the exercise's:
-/// loaded through the admission the lab's other words pass (`lab_provision`), or the status of the refusal
-/// behind the line that says so.
-pub(crate) fn loaded(
-    command: &str,
-    file: &Path,
-    err: &mut dyn Write,
-) -> Result<(PathBuf, Config), u8> {
-    let path = file.to_owned();
-    match lab_provision(&path, &Host::system()) {
-        Ok((_, config)) => Ok((path, config)),
+/// The configuration at `file`, for the word `command` of this module or of the exercise's: loaded through
+/// the admission the lab's other words pass (`lab_provision`), or the status of the refusal behind the line
+/// that says so.
+pub(crate) fn loaded(command: &str, file: &Path, err: &mut dyn Write) -> Result<Config, u8> {
+    match lab_provision(file, &Host::system()) {
+        Ok((_, config)) => Ok(config),
         Err(refused) => {
             let line = format_args!("{command}: the configuration is refused: {refused}");
             said(err, line);

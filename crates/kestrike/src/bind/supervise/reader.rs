@@ -142,10 +142,12 @@ pub struct Run {
     pub command: Vec<u8>,
     /// The phase of the child's last `status` line, and `None` for a child with none.
     pub phase: Option<Phase>,
-    /// The times of the child's first `status` line and of its last, and `None` for a child with none. The
-    /// shell writes such a line for a first status and for a change, not for each status of a period, so
-    /// the last is the time of the child's last change of phase or of withdrawal label.
-    pub statuses: Option<(u64, u64)>,
+    /// The time of the child's first `status` line, and `None` for a child with none.
+    pub first_status_us: Option<u64>,
+    /// The time of the child's last `status` line. The shell writes such a line for a first status and for
+    /// a change, not for each status of a period, so this is the time of the child's last change of phase
+    /// or of withdrawal label.
+    pub last_status_us: Option<u64>,
     /// The time of the child's first `status` line of the phase `Serving`.
     pub serving_us: Option<u64>,
     /// The child's `end` line, and `None` while the record holds none behind its start.
@@ -157,6 +159,13 @@ struct Head {
     volume: VolumeId,
     incarnation: Incarnation,
     at_us: u64,
+}
+
+impl Head {
+    /// Whether the line names the child of `start`: its volume and its incarnation.
+    fn names(&self, start: &Started) -> bool {
+        (start.volume, start.incarnation) == (self.volume, self.incarnation)
+    }
 }
 
 /// The value of the next word of `words` where that word opens with `key`.
@@ -186,19 +195,20 @@ fn named<T: Copy + fmt::Debug>(table: &[T], name: &str) -> Option<T> {
 /// The lines of `record` that count (WHOLE-LINES-ONLY) and carry the three fields of every line: each
 /// line's kind, those fields, and the kind's own fields to the line's end.
 fn whole(record: &[u8]) -> impl Iterator<Item = (&[u8], Head, &[u8])> {
-    let mut lines: Vec<&[u8]> = record.split(|byte| *byte == b'\n').collect();
-    // The part behind the last line feed is no line.
-    lines.pop();
-    lines.into_iter().filter_map(|line| {
-        // A part of a line that a write left ends in a carriage return.
-        if line.ends_with(b"\r") {
-            return None;
-        }
-        let mut parts = line.splitn(5, |byte| *byte == b' ');
-        let kind = parts.next()?;
-        let head = head(&mut parts)?;
-        Some((kind, head, parts.next().unwrap_or_default()))
-    })
+    record
+        .split_inclusive(|byte| *byte == b'\n')
+        .filter_map(|line| {
+            // The part behind the last line feed is no line, and a part of a line that a write left ends in
+            // a carriage return.
+            let line = line.strip_suffix(b"\n")?;
+            if line.ends_with(b"\r") {
+                return None;
+            }
+            let mut parts = line.splitn(5, |byte| *byte == b' ');
+            let kind = parts.next()?;
+            let head = head(&mut parts)?;
+            Some((kind, head, parts.next().unwrap_or_default()))
+        })
 }
 
 /// Reads `record`, the bytes of a supervisor's record or of its end (BYTES-IN, NEWEST-BY-ORDER,
@@ -216,10 +226,8 @@ pub fn read(record: &[u8]) -> Reading {
     // The label of the last tenure that withdrew so far, and whether a start stands behind the last end.
     let (mut withdrew, mut restarted) = (None, true);
     for (kind, head, own) in whole(record) {
-        // Whether the line names the newest start so far: its volume and its incarnation.
-        let names_start = reading.start.is_some_and(|start| {
-            start.volume == head.volume && start.incarnation == head.incarnation
-        });
+        // Whether the line names the newest start so far.
+        let names_start = reading.start.is_some_and(|start| head.names(&start));
         match kind {
             b"start" => {
                 if let Some(start) = started(&head, own) {
@@ -277,17 +285,14 @@ pub fn runs(record: &[u8]) -> Vec<Run> {
             runs.extend(begun);
             continue;
         }
-        let named = |run: &&mut Run| {
-            run.start.volume == head.volume && run.start.incarnation == head.incarnation
-        };
-        let Some(run) = runs.last_mut().filter(|run| open && named(run)) else {
+        let Some(run) = runs.last_mut().filter(|run| open && head.names(&run.start)) else {
             continue;
         };
         match kind {
             b"status" => {
                 if let Some((phase, _)) = phased(own) {
-                    let first = run.statuses.map_or(head.at_us, |(first, _)| first);
-                    run.statuses = Some((first, head.at_us));
+                    run.first_status_us.get_or_insert(head.at_us);
+                    run.last_status_us = Some(head.at_us);
                     run.phase = Some(phase);
                     if phase == Phase::Serving {
                         run.serving_us.get_or_insert(head.at_us);
@@ -321,7 +326,8 @@ fn begun(head: &Head, own: &[u8]) -> Option<Run> {
         tick,
         command,
         phase: None,
-        statuses: None,
+        first_status_us: None,
+        last_status_us: None,
         serving_us: None,
         end: None,
     })
@@ -454,7 +460,7 @@ pub fn newest(state: &Path) -> io::Result<Reading> {
 /// # Errors
 ///
 /// As [`newest`].
-pub fn standing(state: &Path) -> io::Result<Vec<Run>> {
+pub fn recorded(state: &Path) -> io::Result<Vec<Run>> {
     tail(state, TAIL_BYTES).map(|tail| runs(&tail))
 }
 

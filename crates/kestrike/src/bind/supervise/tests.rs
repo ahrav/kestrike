@@ -45,7 +45,7 @@ use super::record::{Record, label_form};
 use super::shell::{DRAIN, LEFT, PLANT, Plant, reading};
 use super::{
     EndLabel, Exited, Failed, KILL_NAME, LABELS, OPEN_NAME, POLICY, Program, RECORD_NAME, Stopped,
-    Supervision, Unkilled, Waited, newest, standing, supervise, word,
+    Supervision, Unkilled, Waited, newest, recorded, supervise, word,
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
@@ -2906,8 +2906,8 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                     began.incarnation
                 );
                 let changed = [
-                    (line.replace(&tick, &format!(" started={later} ")), "other"),
-                    (line.replace(" stub ", " stud "), "other"),
+                    (line.replace(&tick, &format!(" started={later} ")), "unheld"),
+                    (line.replace(" stub ", " stud "), "unheld"),
                     (line.replace(&tick, " started=none "), "unnamed"),
                     (end, "no child"),
                 ];
@@ -2916,7 +2916,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                     fs::write(other.join(RECORD_NAME), format!("{record}\n")).unwrap();
                     let refused = super::kill(&other).expect_err(cause);
                     let named = match refused {
-                        Unkilled::Other => "other",
+                        Unkilled::Unheld => "unheld",
                         Unkilled::Unnamed => "unnamed",
                         Unkilled::NoChild => "no child",
                         _ => "another cause",
@@ -2928,14 +2928,15 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                 let ready = [(Some(process.as_raw_fd()), libc::POLLIN)];
                 let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
                 assert!(!gone, "the refused kills left the first child running");
-                let killed = super::kill(&stage.state).expect("the recorded child's kill");
+                let (killed, noted) = super::kill(&stage.state).expect("the recorded child's kill");
+                noted.expect("the kill file's write");
                 *sent.lock().unwrap() = Some(killed);
                 until("the second start", || stage.starts().get(1).cloned());
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
             let sent = sent.into_inner().unwrap().expect("the note of the kill");
-            let runs = standing(&stage.state).unwrap();
+            let runs = recorded(&stage.state).unwrap();
             let [first, second] = &runs[..] else {
                 panic!("two children: {runs:#?}");
             };
@@ -2968,11 +2969,13 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
 
 /// The run of a bind command returns the command's status and the first line of its standard output,
 /// whatever the command prints behind that line. The first command prints one line, then a megabyte with
-/// no line feed, sixteen times what a pipe holds, and exits 75: a run that stopped reading behind the first
-/// line would leave the command waiting on its pipe, and the case's process would pass its deadline. A
-/// command that prints nothing returns an empty line, a first line longer than the function's bound is
-/// cut at 65,536 bytes, a command that a signal ends returns no exit code, and a program that does not
-/// stand is the start's error.
+/// no line feed, sixteen times what a pipe holds, and exits 75 only where that megabyte was written
+/// whole: a run that stopped reading behind the first line would leave the command waiting on its pipe,
+/// and the case's process would pass its deadline, and a run that closed its end of the pipe there would
+/// end the write short and the command at another status. The command runs in the caller's working
+/// directory and with its search path. A command that prints nothing returns an empty line, a first line
+/// longer than the function's bound is cut at 65,536 bytes, a command that a signal ends returns no exit
+/// code, and a program that does not stand is the start's error.
 #[test]
 fn a_bind_command_s_run_returns_its_status_and_its_first_line_and_reads_its_output_to_the_end() {
     exact_child::run(
@@ -2983,10 +2986,17 @@ fn a_bind_command_s_run_returns_its_status_and_its_first_line_and_reads_its_outp
                 let words = ["-c", script].map(OsString::from);
                 super::ran("/bin/sh".as_ref(), &words).expect("the run of the shell")
             };
-            let flood = "echo 'bound Mappings { boot: 7 }'; head -c 1048576 /dev/zero; exit 75";
+            let flood = "echo 'bound Mappings { boot: 7 }'; head -c 1048576 /dev/zero && exit 75";
             let (status, line) = shell(flood);
             assert_eq!(status.code(), Some(75));
             assert_eq!(line, b"bound Mappings { boot: 7 }");
+            let here = std::env::current_dir().expect("the working directory");
+            assert_eq!(
+                shell("pwd -P").1,
+                here.canonicalize().unwrap().as_os_str().as_encoded_bytes()
+            );
+            let path = std::env::var_os("PATH").expect("a search path");
+            assert_eq!(shell("printf %s \"$PATH\"").1, path.as_encoded_bytes());
             let (status, line) = shell("exit 0");
             assert_eq!((status.code(), line), (Some(0), Vec::new()));
             let (status, line) = shell("head -c 70000 /dev/zero | tr '\\0' x; echo; echo behind");

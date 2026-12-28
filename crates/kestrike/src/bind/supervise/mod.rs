@@ -13,7 +13,7 @@
 //! - `record` is the two record files of the state directory, the supervisor's record and the open file,
 //!   and the one table of the exit labels' words ([`LABELS`]).
 //! - `reader` reads from the record's bytes the newest start with its phase and its kept lines, and the
-//!   newest end ([`read`], [`newest`]), and each child of the record in its order ([`runs`], [`standing`]).
+//!   newest end ([`read`], [`newest`]), and each child of the record in its order ([`runs`], [`recorded`]).
 //! - `exercise` is what the lab exercise's words do beside a running supervisor, in another process: the
 //!   kill of the supervised child through a descriptor held to its recorded identity ([`kill`]), the note
 //!   of it ([`killed`]) and the run of a bind command ([`ran`]).
@@ -39,8 +39,8 @@ mod tests;
 
 pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran};
 pub use reader::{
-    EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read, runs,
-    standing,
+    EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read, recorded,
+    runs,
 };
 pub use record::{LABELS, OPEN_NAME, RECORD_NAME, TAKEOVERS, Waited, takeover_word, word};
 pub(crate) use record::{emptied_in_place, reset_files};

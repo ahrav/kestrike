@@ -23,6 +23,10 @@
 //!   leaves the kill file, and the note of an earlier cycle then names no child of the next.
 //! - CLOCK-OF-THE-RECORD: the two readings are the boot clock's, in microseconds, read as the shell reads
 //!   the times of its record's lines, so a reader compares them with those times within one boot.
+//! - ONE-KILL-AT-A-TIME: the kill file is replaced through the staged rename that the open file's one
+//!   writer uses, and a kill takes no lock. Its caller runs one kill at a time over a state directory: of
+//!   two at once the later removes the earlier's staging entry, and the earlier's signal is sent with no
+//!   note written.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -36,7 +40,7 @@ use super::super::descriptor::{poll, signal};
 use super::super::held_directory::HeldDirectory;
 use super::super::host::Host;
 use super::super::walk::leader_start_tick;
-use super::reader::{Run, standing};
+use super::reader::{Run, recorded};
 use super::record::replaced;
 use super::shell::reading;
 use crate::failover::records::VolumeId;
@@ -111,7 +115,7 @@ impl fmt::Display for Killed {
     }
 }
 
-/// Why a kill sent no signal, or sent one and left no note of it.
+/// Why a kill sent no signal.
 #[derive(Debug)]
 pub enum Unkilled {
     /// The supervisor's record does not read.
@@ -122,12 +126,11 @@ pub enum Unkilled {
     Unnamed,
     /// No descriptor of the recorded process ID, or no reading of it.
     Descriptor(io::Error),
-    /// The process under the recorded ID is not the recorded child, or has ended (HELD-TO-THE-RECORD).
-    Other,
+    /// No descriptor is held to the record: the process under the recorded ID is not the recorded child,
+    /// or has ended (HELD-TO-THE-RECORD).
+    Unheld,
     /// The signal was refused.
     Signal(io::Error),
-    /// The signal was sent, and the kill file was not written: the note it would hold.
-    Note(Killed, io::Error),
 }
 
 impl fmt::Display for Unkilled {
@@ -139,29 +142,31 @@ impl fmt::Display for Unkilled {
                 "the newest start of the supervisor's record holds no start tick, so no signal is sent",
             ),
             Self::Descriptor(error) => write!(f, "the recorded child's descriptor: {error}"),
-            Self::Other => f.write_str(
+            Self::Unheld => f.write_str(
                 "the process under the recorded ID is not the recorded child or has ended, so no signal \
                  is sent",
             ),
             Self::Signal(error) => write!(f, "the signal: {error}"),
-            Self::Note(killed, error) => write!(
-                f,
-                "the signal was sent and the kill file was not written ({error}): {killed}"
-            ),
         }
     }
 }
 
+impl std::error::Error for Unkilled {}
+
 /// Sends `SIGKILL` to the newest child of the supervisor's record in the state directory `state`, through a
 /// descriptor held to that child's recorded identity, and writes the kill file (HELD-TO-THE-RECORD,
-/// ONE-SIGNAL, NOTE-NAMES-ITS-CHILD). It takes no lock and reads beside the running supervisor, which
-/// reads the child's end and starts the next child as it does behind every end.
+/// ONE-SIGNAL, NOTE-NAMES-ITS-CHILD, ONE-KILL-AT-A-TIME). It takes no lock and reads beside the running
+/// supervisor, which reads the child's end and starts the next child as it does behind every end.
+///
+/// Behind a signal that was sent it returns the note with the result of the kill file's write: a caller
+/// that reads `Ok` has ended the child, whatever the second value holds, and a second kill would reach
+/// the supervisor's next child.
 ///
 /// # Errors
 ///
-/// Each [`Unkilled`], in its order: all but the last ahead of the signal or with none sent.
-pub fn kill(state: &Path) -> Result<Killed, Unkilled> {
-    let runs = standing(state).map_err(Unkilled::Record)?;
+/// Each [`Unkilled`], with no signal sent.
+pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
+    let runs = recorded(state).map_err(Unkilled::Record)?;
     let Some(run) = runs.last().filter(|run| run.end.is_none()) else {
         return Err(Unkilled::NoChild);
     };
@@ -177,16 +182,10 @@ pub fn kill(state: &Path) -> Result<Killed, Unkilled> {
         before_us,
         after_us: reading(&mut clock, before_us),
     };
-    let noted = HeldDirectory::open(state).and_then(|state| {
-        replaced(
-            &state,
-            OsStr::new(KILL_NAME),
-            format!("{killed}\n").as_bytes(),
-        )
-    });
-    noted
-        .map(|()| killed)
-        .map_err(|error| Unkilled::Note(killed, error))
+    let note = format!("{killed}\n");
+    let noted = HeldDirectory::open(state)
+        .and_then(|state| replaced(&state, OsStr::new(KILL_NAME), note.as_bytes()));
+    Ok((killed, noted))
 }
 
 /// A descriptor of the process under the ID that `run` records, held to the identity `run` records
@@ -201,7 +200,7 @@ fn held(run: &Run) -> Result<OwnedFd, Unkilled> {
         .map_err(Unkilled::Descriptor)?;
     match recorded && !ended {
         true => Ok(held),
-        false => Err(Unkilled::Other),
+        false => Err(Unkilled::Unheld),
     }
 }
 
@@ -209,16 +208,7 @@ fn held(run: &Run) -> Result<OwnedFd, Unkilled> {
 /// supervisor's record holds a child's: its words with one space between two, and each line feed and
 /// carriage return of a word as a space. `None` where the entry cannot be read or passes [`READ_BYTES`].
 fn command_line(proc: &Path, pid: u32) -> Option<Vec<u8>> {
-    let bound = usize::try_from(READ_BYTES).ok()?;
-    let mut line = Vec::new();
-    Host::stream(&proc.join(format!("{pid}/cmdline")), |bytes| {
-        // One byte past the bound is kept at the most, which tells a longer line from one of the bound.
-        let room = (bound + 1).saturating_sub(line.len());
-        line.extend_from_slice(&bytes[..bytes.len().min(room)]);
-    })?;
-    if line.len() > bound {
-        return None;
-    }
+    let mut line = Host::bytes_of(&proc.join(format!("{pid}/cmdline")), READ_BYTES)?;
     // The table ends each word, the last among them, with a zero byte.
     line.pop_if(|last| *last == 0);
     for byte in &mut line {
@@ -254,13 +244,15 @@ pub fn killed(state: &Path) -> io::Result<Option<Killed>> {
 /// `start` holds its bind program to, so no search path is read for it; a bare name would be searched for,
 /// and this function judges no path. The program takes the caller's environment, working directory and
 /// standard error, and the null device as its standard input: the bind runbook runs the bind from its
-/// operator's shell, and the caller stands in that shell's place. The rest of its standard output is read and dropped, so the program never waits
-/// on its reader. The call has no bound in time and signals nothing: a bind that waits is left as it is,
-/// as its runbook states, and the caller's own deadline bounds the call.
+/// operator's shell, and the caller stands in that shell's place. The rest of its standard output is read
+/// and dropped, so the program never waits on its reader. The call has no bound in time and signals
+/// nothing: a bind that waits is left as it is, as its runbook states, and the caller's own deadline
+/// bounds the call.
 ///
 /// # Errors
 ///
-/// The error of the start, of the read and of the wait.
+/// The error of the start; and, behind the program's end, the error of the read of its standard output
+/// or of the wait. A read that fails closes the program's standard output and does not end the wait.
 pub fn ran(program: &OsStr, words: &[OsString]) -> io::Result<(ExitStatus, Vec<u8>)> {
     let mut command = Command::new(program);
     command
@@ -269,11 +261,12 @@ pub fn ran(program: &OsStr, words: &[OsString]) -> io::Result<(ExitStatus, Vec<u
         .stdout(Stdio::piped());
     let mut child = command.spawn()?;
     let mut line = Vec::new();
-    if let Some(out) = child.stdout.take() {
+    let read = child.stdout.take().map_or(Ok(()), |out| {
         let mut out = io::BufReader::new(out);
         (&mut out).take(READ_BYTES).read_until(b'\n', &mut line)?;
-        io::copy(&mut out, &mut io::sink())?;
-    }
+        io::copy(&mut out, &mut io::sink()).map(drop)
+    });
+    let status = child.wait()?;
     line.pop_if(|last| *last == b'\n');
-    Ok((child.wait()?, line))
+    read.map(|()| (status, line))
 }
