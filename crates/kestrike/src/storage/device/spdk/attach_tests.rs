@@ -21,7 +21,7 @@ use super::super::profile::{
 use super::checks::{IdentityPart, recorded_identity};
 use super::disk::{BETWEEN_RESTART_READS, SpdkAttachError, SpdkConfig, SpdkDisk, attached};
 use super::disk_tests::{Call, SCRIPT, Scripted, calls, facts, identify_pages, namespace_handle};
-use super::limits::{LimitsError, NamespaceFacts};
+use super::limits::{LimitsError, NamespaceFacts, Slice};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, NvmeBinding};
 use crate::native::{ArenaRegistration, Environment, Watchdog, registration_tests};
 use crate::storage::{PoolKind, ReservationCommand};
@@ -732,6 +732,138 @@ fn attach_refuses_reservation_depth_and_report_transfer_limits_before_allocating
         assert!(!calls().contains(&Call::GetFeature));
         assert!(!attached().contains(&bdf));
     }
+}
+
+/// `sliced` models a 1 GiB namespace with `stripe` measured in blocks.
+///
+/// `sliced` returns the capacity in bytes or the attach error, the native call sequence, and whether `bdf` was
+/// held when the attach returned.
+fn sliced(
+    bdf: &str,
+    recorded: &Recorded,
+    stripe: u32,
+    slice: Slice,
+) -> (Result<u64, SpdkAttachError>, Vec<Call>, bool) {
+    SCRIPT.take();
+    script_recorded(bdf, recorded, 1 << 21);
+    SCRIPT.with_borrow_mut(|script| script.facts.as_mut().unwrap().boundary = stripe);
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let config = SpdkConfig {
+        slice: Some(slice),
+        ..CONFIG
+    };
+    let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
+    let ended = configure_binding(
+        &recorded.binding(bdf, 1 << 30),
+        &mut registration,
+        config,
+        limits,
+    );
+    let (order, held) = (calls(), attached().contains(bdf));
+    let ended = ended.map(|disk| {
+        let capacity = disk.geometry().capacity;
+        stop(disk, registration);
+        capacity
+    });
+    (ended, order, held)
+}
+
+/// The slice base must be a multiple of the atomic unit, each reported boundary period, and the stripe length.
+/// Each rejected base violates exactly one alignment requirement; the rejected `every` row isolates the stripe
+/// length.
+#[test]
+fn an_attach_holds_a_slice_s_base_to_the_atomic_unit_each_boundary_s_period_and_the_stripe() {
+    let (ebs, nvme) = (RECORDED[0], RECORDED[1]);
+    let of = |recorded: Recorded, fields: Fields| Recorded { fields, ..recorded };
+    let unit = Fields {
+        nsfeat: 0x02,
+        nawupf: 31,
+        ..NVME_CD01
+    };
+    let standard = Fields {
+        nsfeat: 0x02,
+        nabspf: 63,
+        ..NVME_CD01
+    };
+    let vendor = Fields {
+        vendor: Some((31, 7, 127)),
+        ..RESERVING_EBS
+    };
+    let every = Fields {
+        nabspf: 63,
+        ..vendor
+    };
+    let wide = Fields {
+        lbads: 12,
+        nsfeat: 0x02,
+        nabspf: 7,
+        ..NVME_CD01
+    };
+    let rows: [(&str, Recorded, u32, u64, Option<u64>); 8] = [
+        ("unit", of(nvme, unit), 0, 4096, Some(32 * 512)),
+        ("standard", of(nvme, standard), 0, 4096, Some(64 * 512)),
+        ("vendor", of(ebs, vendor), 0, 3 * 32 * 512, Some(128 * 512)),
+        ("stripe", nvme, 256, 4096, Some(256 * 512)),
+        ("wide", of(nvme, wide), 0, 4096, Some(8 * 4096)),
+        ("wide", of(nvme, wide), 32, 8 * 4096, Some(32 * 4096)),
+        ("every", of(ebs, every), 256, 128 * 512, Some(256 * 512)),
+        ("every", of(ebs, every), 256, 3 * 256 * 512, None),
+    ];
+    for (name, recorded, stripe, base, off) in rows {
+        let bdf = format!("scripted:slice-{name}-{base}");
+        let length = 1 << 29;
+        let slice = Slice { base, length };
+        let (ended, order, held) = sliced(&bdf, &recorded, stripe, slice);
+        let row = format!("{name} at {base}: {ended:?} {order:?}");
+        match off {
+            Some(bytes) => {
+                assert_eq!(
+                    ended,
+                    Err(SpdkAttachError::Limits(LimitsError::SliceBase(bytes))),
+                    "{row}"
+                );
+                assert_eq!(order, EARLY_DETACH, "{row}");
+                assert!(!held, "{row}");
+            }
+            None => {
+                assert_eq!(ended, Ok(length), "{row}");
+                let attached = [Call::AllocQpair, Call::RegisterTimeout];
+                assert!(order.ends_with(&attached) && held, "{row}");
+            }
+        }
+    }
+}
+
+/// A volatile write cache restricts EBS slice attachment to base zero.
+#[test]
+fn a_device_whose_profile_does_not_derive_takes_a_slice_at_base_zero_alone() {
+    let cached = Recorded {
+        fields: Fields {
+            vwc: 1,
+            ..RESERVING_EBS
+        },
+        ..RECORDED[0]
+    };
+    let length = 1 << 29;
+    let above = Slice {
+        base: length,
+        length,
+    };
+    let (ended, order, held) = sliced("scripted:slice-no-profile-above", &cached, 0, above);
+    assert!(
+        matches!(
+            ended,
+            Err(SpdkAttachError::Limits(LimitsError::SliceBase(_)))
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(order, EARLY_DETACH);
+    assert!(!held);
+    let zero = Slice { base: 0, length };
+    let (ended, order, held) = sliced("scripted:slice-no-profile-zero", &cached, 0, zero);
+    assert_eq!(ended, Ok(length), "{order:?}");
+    assert!(held);
 }
 
 #[test]
