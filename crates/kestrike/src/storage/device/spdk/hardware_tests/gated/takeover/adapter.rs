@@ -8,6 +8,7 @@ use std::mem::ManuallyDrop;
 use std::rc::Rc;
 
 use super::super::super::cell::cap::Capped;
+use super::super::super::cell::commands::told;
 use super::super::super::cell::measure::Stopped;
 use super::super::super::cell::owner::{CellRig, Refused};
 use super::super::hold::{self, Arming, Tenure, recapped};
@@ -22,6 +23,9 @@ use crate::failover::records::Layout;
 use crate::host::incarnation::Single;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, DeviceGeometry, Disk, ReservationLimits};
+
+/// The cause of a tenure's end whose disk could not confirm a record.
+const UNCONFIRMED: &str = "takeover-record";
 
 struct TakeoverAdapter<'a, W> {
     inner: W,
@@ -137,7 +141,8 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for TakeoverAdapter<'a,
 /// where one runs, and the owner's turns serve the disk's desk. What a driver that was never handed back left there is
 /// published behind the tenure. A buffer that a command of the disk still held at the hand-back returns to its pool
 /// here, behind a stop the rig proved. A tenure whose disk could not confirm a record ends with the cause
-/// `takeover-record`, so its owner publishes no clean end.
+/// `takeover-record`, so its owner publishes no clean end. One that ended with another cause keeps that cause, which
+/// denies a clean end by itself, and the owner tells of the record.
 pub(crate) fn tenured<'a, R, W, T>(
     rig: &mut R,
     inside: W,
@@ -167,9 +172,12 @@ where
     drop(turning);
     desk.borrow_mut().publish();
     if desk.borrow().unconfirmed {
-        tenured
-            .ended
-            .get_or_insert_with(|| "takeover-record".to_owned());
+        match &tenured.ended {
+            None => tenured.ended = Some(UNCONFIRMED.to_owned()),
+            Some(cause) => told(format_args!(
+                "{UNCONFIRMED}: the tenure ended with \"{cause}\", and its disk could not confirm a record"
+            )),
+        }
     }
     if let Stopped::Clean | Stopped::Unfinished(_) = tenured.stopped {
         for buffer in kept.borrow_mut().drain(..) {

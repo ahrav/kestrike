@@ -20,6 +20,7 @@ use super::super::crash::Timing;
 use super::super::crash_tests::{Cycle, Device, fill, tagged, tenure_over, untouched};
 use super::super::hold::Arming;
 use super::super::instants::{DEFAULT_PACE_MS, DEFAULT_ROUNDS, Given, line};
+use super::super::instants_tests::captured_undeferred;
 use super::super::owner_tests::{Doubled, Run, rig, shape};
 use super::super::reading_tests::By;
 use super::block::{Block, Tag};
@@ -1371,6 +1372,48 @@ fn a_tenure_whose_disk_confirms_no_record_ends_with_that_cause() {
         );
         assert!(record.is_dir(), "{first}: the entry stays");
     }
+}
+
+/// A tenure that ended with another cause keeps it beside a record that its disk could not confirm, and the owner tells
+/// of the record: an owner that told nothing would leave the lost counts to be missed. The device is lost under the
+/// stream, and the closing record finds a directory at its name.
+#[test]
+fn a_tenure_that_ended_with_another_cause_keeps_it_and_tells_of_the_unconfirmed_record() {
+    // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::takeover::disk_tests::a_tenure_that_ended_with_another_cause_keeps_it_and_tells_of_the_unconfirmed_record",
+        Duration::from_secs(120),
+        || {
+            let cycle = Cycle::new();
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+            let gone = &*Box::leak(Box::new(AtomicBool::new(false)));
+            let device: Device = Box::new(|control| {
+                if gone.load(Ordering::Acquire) {
+                    control.set_gone();
+                }
+            });
+            let record = cycle.dir().join("cell-pending.1");
+            let commands = |_: &AtomicBool| {
+                assert_eq!(fill(&cycle.exercise, &OWN), (0, String::new()));
+                let (exit, out) = ran(&cycle.exercise);
+                assert_eq!(exit, 0, "{out}");
+                std::fs::remove_file(&record).unwrap();
+                std::fs::create_dir(&record).unwrap();
+                gone.store(true, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(500));
+            };
+            let rigs = (&mut rig, &mut doubled);
+            let (tenured, told) =
+                captured_undeferred(|| tenure_over(&cycle, rigs, (1, &OWN), device, commands).0);
+            let cause = tenured.unwrap().ended.unwrap();
+            assert!(!cause.contains("takeover-record"), "{cause}");
+            let line = format!(
+                "cell: takeover-record: the tenure ended with \"{cause}\", and its disk could not confirm a record\n"
+            );
+            assert!(told.contains(&line), "{told:?}");
+        },
+    );
 }
 
 #[test]
