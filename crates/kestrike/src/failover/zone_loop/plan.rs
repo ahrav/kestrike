@@ -368,7 +368,7 @@ use crate::failover::zone_loop::observe::{
     active_in, debtor,
 };
 use crate::failover::zone_loop::reclaim::rows_of;
-use crate::failover::zone_loop::replace::Unissued;
+use crate::failover::zone_loop::replace::{UNSTARTED, Unissued};
 use crate::failover::zone_loop::silent::{Named, Owed, Returns, Taking, UNHEALTHY_REPORTS};
 use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::sources::{
@@ -1106,12 +1106,35 @@ pub(super) fn owner_serves(view: &ZoneView, records: &ShardRecords) -> bool {
     Zone::owner_entry(records).is_some_and(serving) && view.hosts.iter().any(live)
 }
 
+pub(super) fn unlisted_standby(
+    view: &ZoneView,
+    records: &ShardRecords,
+    host: Host,
+    taking: bool,
+) -> bool {
+    let record = &records.record;
+    let seen = |host: Host| {
+        let at = (view.hosts).binary_search_by_key(&host, |seen| seen.entry.host);
+        at.ok().map(|at| &view.hosts[at])
+    };
+    let live = seen(record.owner).is_some_and(|seen| seen.verdict == HostEvidence::Live);
+    let report = seen(host).and_then(|seen| seen.report.as_ref());
+    let fencing =
+        |report: &Arc<HostReport>| report.entries.iter().any(|entry| nominates(entry, record));
+    let waits = report.is_some_and(fencing) || taking;
+    let omitted = view.directory.host(host).and_then(|entry| {
+        let ids = view.listing(record.active)?;
+        Some(ids.iter().all(|id| id != entry.instance.as_str()))
+    });
+    live && !waits && omitted == Some(true)
+}
+
 fn end_deferred(view: &ZoneView, records: &ShardRecords, host: Host) -> bool {
     records.active.enrolled(host).is_some() && !owner_serves(view, records)
 }
 
 /// Whether the directory lists `host` draining or retired.
-fn retiring(view: &ZoneView, host: Host) -> bool {
+pub(super) fn retiring(view: &ZoneView, host: Host) -> bool {
     let entry = view.directory.host(host);
     entry.is_some_and(|entry| entry.state != DirectoryState::Active)
 }
@@ -1753,12 +1776,8 @@ impl<'a> Zone<'a> {
         // LISTED-STANDBY: beside a live owner, the slot's clock fails an enrolled named standby that a whole
         // listing omits. Behind a lost owner, and while its report holds the entry of a takeover that waits
         // for its fence, that standby keeps its attach requests and the fence.
-        let live = self.verdict(record.owner) == HostEvidence::Live;
-        let report = (self.hosts.get(&host)).and_then(|view| view.report.as_ref());
-        let fencing =
-            |report: &Arc<HostReport>| report.entries.iter().any(|entry| nominates(entry, record));
-        let waits = report.is_some_and(fencing) || self.taking.contains(&record.shard);
-        !named || (live && !waits && self.listed(records, host) == Some(false))
+        let taking = self.taking.contains(&record.shard);
+        !named || unlisted_standby(self.view, records, host, taking)
     }
 
     fn unhealthy(&self, host: Host) -> bool {
@@ -1779,8 +1798,7 @@ impl<'a> Zone<'a> {
     }
 
     fn paused(&self, records: &ShardRecords) -> bool {
-        let slot = self.census.slot(records.record.shard);
-        self.displaced(records).is_none() && displaced(self.view, records, slot, true).is_some()
+        self.slots.doubted(records.record.shard)
     }
 
     /// For the shard's census entry, [`displaced`] identifies the SLOT-HOST.
@@ -3368,6 +3386,11 @@ impl<'a> Zone<'a> {
                 {
                     true
                 }
+                (ShardState::Replacing { .. }, None)
+                    if unstarted(records, self.unissued.get(&shard.shard)) =>
+                {
+                    true
+                }
                 (ShardState::Replacing { .. }, _) if inflight < max => {
                     inflight += 1;
                     true
@@ -3995,6 +4018,16 @@ pub(super) fn unissuable(
     }
 }
 
+pub(super) fn unstarted(
+    records: &ShardRecords,
+    kept: Option<&(Request, u32, LayoutRefusal)>,
+) -> bool {
+    let ahead = |&&(request, attempt, _): &&(Request, u32, LayoutRefusal)| {
+        attempt == UNSTARTED && request.generation > records.record.generation
+    };
+    pending(records).is_none() && kept.filter(ahead).is_some()
+}
+
 /// LAYOUT-LISTED for the volume `receipt` records as created: the answer of `Layout::check_listed` for the
 /// receipt's layout on that volume's row of `view`'s volume listing. `None` for a receipt that records no volume,
 /// and while the listing failed or holds no row of the volume, which leaves the volume's capacity and tag unread.
@@ -4461,7 +4494,10 @@ pub(crate) fn hold_due(records: &ShardRecords, kept: bool) -> bool {
     }
     let judged = &records.judgement;
     let lost = kept || (judged.health == Some(Health::Lost) && judged.confirmed);
-    let lost = lost && matches!(records.exit(), Exit::Outside | Exit::Unfenced);
+    let exit = records.exit();
+    let outlived = exit == Exit::Ended
+        && pending(records).is_some_and(|receipt| !receipt.cause.names(&records.record));
+    let lost = lost && (matches!(exit, Exit::Outside | Exit::Unfenced) || outlived);
     let unheld = pending(records).is_none_or(|receipt| !receipt.held && !receipt.released);
     lost && judged.others > 0 && unheld
 }

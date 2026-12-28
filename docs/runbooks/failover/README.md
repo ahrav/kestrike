@@ -586,7 +586,10 @@ with the `kind` of the failed open or read
 nothing. A row's `limit` names
 the limit of the configuration that its shard's start or attach step waits
 behind, `AttachStartsPerWindow` or `EnrollInflightMax`, and reads `null` for
-every other row. `unit_holders` lists the shard and host of each unit the
+every other row. A shard whose named standby the loop reads silent and whose
+start waits behind the half of the start window that such shards share reads
+`null` as well, while the window holds fewer than `attach_starts_per_window`
+starts. `unit_holders` lists the shard and host of each unit the
 tick's admission counted against `enroll_inflight_max`
 ([the reconciler guide](../../agents/reconciler.md#status-output) states both
 members). A document carries `limit` and

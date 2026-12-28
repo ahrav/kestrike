@@ -66,7 +66,6 @@ struct Clock {
     unready: bool,
     waited: bool,
     withheld: bool,
-    paused: bool,
     /// An `Attach` step's volume read has restarted this entry's clock.
     read: bool,
 }
@@ -96,6 +95,8 @@ pub struct Slots {
     clocks: BTreeMap<Shard, Clock>,
     passed: BTreeMap<(Shard, Host), Passed>,
     walks: BTreeMap<Shard, Walk>,
+    doubted: BTreeSet<Shard>,
+    paused: BTreeSet<Shard>,
 }
 
 impl Slots {
@@ -140,9 +141,19 @@ impl Slots {
         }
     }
 
-    pub(super) fn pause(&mut self, shard: Shard) {
-        if let Some(clock) = self.clocks.get_mut(&shard) {
-            clock.paused = true;
+    pub(super) fn pause(&mut self, doubted: BTreeSet<Shard>, paused: BTreeSet<Shard>) {
+        (self.doubted, self.paused) = (doubted, paused);
+    }
+
+    pub(super) fn doubted(&self, shard: Shard) -> bool {
+        self.doubted.contains(&shard)
+    }
+
+    pub(super) fn expire(&mut self, now_us: u64, stuck_us: u64) {
+        let out_us = stuck_us.saturating_mul(2);
+        for passed in self.passed.values_mut() {
+            let young = |&(at_us, ..): &Failure| now_us.saturating_sub(at_us) < out_us;
+            passed.out &= passed.timed.as_ref().is_some_and(young);
         }
     }
 
@@ -159,13 +170,15 @@ impl Slots {
     }
 
     pub(super) fn withheld_attaches(&self) -> impl Iterator<Item = (VolumeId, u32)> + '_ {
-        let withheld = (self.clocks.values()).filter(|clock| clock.withheld || clock.paused);
-        withheld.filter_map(|clock| Some((clock.volume, clock.attempt.1?)))
+        let held =
+            |(shard, clock): &(&Shard, &Clock)| clock.withheld || self.paused.contains(shard);
+        let withheld = self.clocks.iter().filter(held);
+        withheld.filter_map(|(_, clock)| Some((clock.volume, clock.attempt.1?)))
     }
 
     pub(super) fn paused_attaches(&self) -> impl Iterator<Item = (VolumeId, u32)> + '_ {
-        let paused = self.clocks.values().filter(|clock| clock.paused);
-        paused.filter_map(|clock| Some((clock.volume, clock.attempt.1?)))
+        let paused = (self.clocks.iter()).filter(|(shard, _)| self.paused.contains(shard));
+        paused.filter_map(|(_, clock)| Some((clock.volume, clock.attempt.1?)))
     }
 
     pub(super) fn unready(&self, shard: Shard, host: Host) -> bool {
@@ -221,6 +234,8 @@ impl Slots {
             clocks: BTreeMap::new(),
             passed: passed.collect(),
             walks: BTreeMap::new(),
+            doubted: BTreeSet::new(),
+            paused: BTreeSet::new(),
         }
     }
 
@@ -247,6 +262,8 @@ impl Slots {
             clocks: BTreeMap::new(),
             passed: marked.collect(),
             walks: walk.map(|walk| (shard, walk)).into_iter().collect(),
+            doubted: BTreeSet::new(),
+            paused: BTreeSet::new(),
         }
     }
 
@@ -326,10 +343,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let requests = &self.requests;
         let reports = &self.reports;
         let fresh_us = self.bounds.fresh_us();
+        self.survey.slots.expire(now_us, stuck_us);
         let Slots {
             clocks,
             passed,
             walks,
+            paused: silenced,
+            ..
         } = &mut self.survey.slots;
         let stand = |clock: &mut Clock| {
             clock.since_us = clock.since_us.saturating_add(gap_us).min(now_us);
@@ -343,21 +363,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         };
         let mut stood = BTreeSet::new();
         for (&shard, clock) in clocks.iter_mut() {
-            let waited = std::mem::take(&mut clock.waited) | std::mem::take(&mut clock.paused);
+            let waited = std::mem::take(&mut clock.waited) | silenced.contains(&shard);
             if waited || clock.withheld || paused || unread(shard) {
                 stand(clock);
                 stood.insert(shard);
             }
         }
-        let out_us = stuck_us.saturating_mul(2);
         for walk in walks.values_mut() {
             if now_us.saturating_sub(walk.last_us) >= MOVE_WINDOW_US {
                 walk.count = 0;
             }
-        }
-        for passed in passed.values_mut() {
-            let young = |&(at_us, ..): &Failure| now_us.saturating_sub(at_us) < out_us;
-            passed.out &= passed.timed.as_ref().is_some_and(young);
         }
         settle(passed, walks, |_, _| true);
         let Ok(view) = &observation.zone else {
@@ -503,7 +518,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 unready: false,
                 waited: false,
                 withheld: false,
-                paused: false,
                 read,
             });
             if bare {

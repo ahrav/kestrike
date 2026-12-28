@@ -243,7 +243,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::failover::attachments::{ControlPlane, InstanceId, Mismatch, Unlisted, check};
-use crate::failover::loss::{Decision, Health, Phase, Provider, Request, settles_by_read};
+use crate::failover::loss::{Decision, Health, Phase, Provider, Receipt, Request, settles_by_read};
 use crate::failover::reconcile::{
     Binding, Readiness, ReconcileError, StandbyGate, SurveyedReceipt, belongs, bindings_hold,
     contradicted_rows, foreign, misstated, nameable, reservable,
@@ -266,7 +266,7 @@ use crate::failover::zone_loop::observe::{
 use crate::failover::zone_loop::plan::{
     Plan, Step, Survey, attacher, closed_by_takeover, created, displaced, drained, evidenced,
     flips, listed_layout, lost_alone, next_generation, outgrown, peers, pending, refuses, stated,
-    unfenced_exit, unissuable,
+    unfenced_exit, unissuable, unstarted,
 };
 use crate::failover::zone_loop::reclaim::{
     Fresh, Marks, NO_ENTRY, Sent, relisted_steps, seen, serves,
@@ -1459,7 +1459,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             return false;
         };
         let Some(receipt) = flips(held).filter(|receipt| !receipt.held) else {
-            return false;
+            return unstarted(held, self.unissued.get(&shard));
         };
         let limit = self.bounds.config().create_attempts_max;
         let refused = unissuable(receipt, self.unissued.get(&shard)).is_some();
@@ -2154,15 +2154,18 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 None => listed.contains(shard),
             },
         );
-        self.unissued.retain(
-            |shard, &mut (request, attempt, _)| match records(view, *shard) {
-                Some(held) => pending(held).is_some_and(|receipt| {
-                    receipt.phase.volume().is_none()
-                        && (receipt.request, receipt.attempt) == (request, attempt)
-                }),
+        self.unissued
+            .retain(|shard, kept| match records(view, *shard) {
+                Some(held) => {
+                    let (request, attempt, _) = *kept;
+                    let issues = |receipt: &Receipt| {
+                        receipt.phase.volume().is_none()
+                            && (receipt.request, receipt.attempt) == (request, attempt)
+                    };
+                    unstarted(held, Some(kept)) || pending(held).is_some_and(issues)
+                }
                 None => listed.contains(shard),
-            },
-        );
+            });
         (self.called)
             .retain(|shard, _| records(view, *shard).is_none_or(|held| pending(held).is_some()));
         self.hold_barred

@@ -2402,6 +2402,7 @@ pub(crate) fn unscripted_exit(report: &super::Report) -> Option<super::Verdict> 
                             false => versions.get(read),
                         });
                         read.is_some_and(|read| {
+                            let look = (read.active, look);
                             let read = std::slice::from_ref(read);
                             if left && conflict {
                                 super::oracles::marked_at(&report.evidence, read, *tenure, look)
