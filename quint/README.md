@@ -5507,18 +5507,19 @@ volume that is not lost, and this model has no volume loss, so TLC's
 `HeaderLast`, is Lifecycle's invariant of that name, part of the `Safety`
 both records' cases check, with one added conjunct: Lifecycle's ranges
 submit in separate steps, so its state formula orders them, while this
-model submits both in one step and records their order, which the added
+model submits the three in one step and records their order, which the added
 conjunct reads. The client's outcome rules,
 source custody, the read, expiry of the retained terminal row, device stops,
 volume loss, deadlines and liveness stay with Lifecycle.
 
-The finite instance is one upload of two fragments whose record takes two
-write commands, range 0 carrying the record's header and range 1 the rest
-of the payload, and at most one successor upload of the same key, of one
+The finite instance is one upload of two fragments whose record takes three
+write commands on a disk with two queue pairs, range 0 the record's header
+page, range 1 the payload write at the lower device offset and range 2 the
+other payload write, and at most one successor upload of the same key, of one
 fragment and one write command. `begin` and `prepare` answer AUTHORITY and
 READY. `data(i)` credits fragment `i` once and answers the cumulative base;
 a credited fragment's repeat credits nothing and answers the current base; the fragment that
-completes the object submits range 1 and then range 0. A new fragment of a
+completes the object submits range 1, range 2 and then range 0. A new fragment of a
 revoked upload ends it `Contended` when the fragment extends the cumulative
 base, which is when the owner hands payload to the fill; a new fragment
 behind a missing one is credited and acknowledged like any other, and
@@ -5541,8 +5542,9 @@ Abstractions:
 - The owner learns of a revocation at the next new fragment that extends
   the cumulative base or at its last write's terminal, where Lifecycle lets
   `OFail` report it at any step after `OInvalidate`.
-- Both ranges submit when the object is whole, in the order range 1, range
-  0. Lifecycle submits a payload range once its own fragments arrived.
+- The three ranges submit when the object is whole, in the order range 1,
+  range 2, range 0. Lifecycle submits a payload range once its own fragments
+  arrived.
 - A differing copy arrives only for a credited fragment, as in Lifecycle's
   `NConflict`. The successor is one step from BEGIN to its submitted write.
 - Frames to an upload that ended, an invalidation outside the ready stage
@@ -5561,9 +5563,9 @@ actions send are the inputs of `begin`, `prepare`, `data` and `cancel`.
 
 | Property | Guarantee |
 |---|---|
-| `PublishedComplete` | The upload publishes only with every fragment credited once, both ranges written, no differing copy and no revocation. |
+| `PublishedComplete` | The upload publishes only with every fragment credited once, the three ranges written, no differing copy and no revocation. |
 | `PublishedClientBytes` | The upload publishes the bytes its fragments were credited with. |
-| `HeaderLast` | The header range submits after the payload range. |
+| `HeaderLast` | The header range submits after the two payload ranges. |
 | `WriteCustody` | An ended upload has no write outstanding. |
 | `SuccessorIsolated` | A successor publishes only after its own write's terminal. |
 
@@ -5590,7 +5592,7 @@ run's last action, and the run ends in the state the case names.
 
 | Case | Run | Final state |
 |---|---|---|
-| `put-beside-witnessDuplicate` | `begin`, `prepare`, `data(0)`, `data(1)`: the fragment that completes the object. | A first DATA of fragment 1 answered with both writes submitted |
+| `put-beside-witnessDuplicate` | `begin`, `prepare`, `data(0)`, `data(1)`: the fragment that completes the object. | A first DATA of fragment 1 answered with the three writes submitted |
 | `put-beside-witnessCancelAtAuthority` | `begin`, `prepare`, `cancel`: a cancel in the ready stage with no fragment credited. | `Cancelled`, ended, with `cancelled` at `ready` |
 
 Three directed runs are checked with
@@ -5599,7 +5601,7 @@ Three directed runs are checked with
 through the state of Lifecycle's witness of a late write of the revoked
 serial beside its successor and runs on to the old upload's end, and
 `put-run-failed-header`. Seven mutations each break the
-property their case names: publication with the payload range unwritten,
+property their case names: publication with the payload ranges unwritten,
 under a revocation, and with a repeated fragment credited twice
 (`PublishedComplete`); a differing copy that replaces the credited bytes
 (`PublishedClientBytes`); the header range submitted first (`HeaderLast`); a
@@ -5611,12 +5613,12 @@ workers, one case at a time, on a shared 128-core development host.
 ### Replay of the PUT owner model
 
 `bash scripts/tool.sh put_fixtures --quint QUINT --output DIR` writes
-seventeen traces with `quint run --mbt`, with `DIR` and `QUINT` as
-[Writing replay traces](#writing-replay-traces) states. Fourteen traces
+nineteen traces with `quint run --mbt`, with `DIR` and `QUINT` as
+[Writing replay traces](#writing-replay-traces) states. Sixteen traces
 follow directed recipes, each run
 with `BOUND` set to its length. Three run the model's own `step` under
 pinned seeds at `BOUND = 10` and take five, seven and four steps, each
-ending in a state where `step` enables no action. All seventeen are
+ending in a state where `step` enables no action. All nineteen are
 committed under `crates/kestrike/src/net/put_replay_fixtures`, each naming
 the model's sha256, its recipe, its seed and its step count, and
 `each_committed_trace_is_written_byte_for_byte` of
@@ -5629,10 +5631,11 @@ to carry the names, recipes, seeds and step counts of the put declaration in
 `quint/put.qnt` and a `states` value one longer than the declared steps.
 The case `the_recording_names_the_blob_of_each_trace_model_and_loaded_module`
 of the same file requires the Git blob of `quint/put.qnt` and of each of
-the seventeen traces to equal the one that file records: a byte-identical
+the nineteen traces to equal the one that file records: a byte-identical
 regeneration passes it, and a change of those bytes fails it.
 `net::put_replay_tests` replays them against the owner of `net/put.rs`, its
-storage and the simulated disk and links, on one thread. The replay starts
+storage and the simulated disk and links, on one thread, with the disk set
+to report two queue pairs. The replay starts
 each trace on a fresh scene, which it takes as the trace's first state, and
 counts `init` itself. Of the first state it requires each field of `st` to
 hold the value that `init` assigns, a `#map` field in any order of its rows,
@@ -5652,11 +5655,14 @@ the device's outstanding commands and the key's visibility to equal what
 the model's state gives. At a BEGIN the replay requires one AUTHORITY with a
 nonzero allocation, and at an invalidation it requires the owner to revoke
 the upload's serial and remove no record. At the DATA where the model moves
-both ranges from `none` to `submitted`, the replay requires two new write
-commands, the model's `order` to read range 1, then range 0, and the
-header's command, at the lower device offset, to be accepted last, and it
-attributes each command to its range; another DATA must start no write
-command. After every step the replay requires each range's recorded state
+the three ranges from `none` to `submitted`, the replay requires three new
+write commands, the model's `order` to read range 1, range 2, then range 0,
+the first two commands to be the payload writes by rising device offset and
+the last the header's page, one 4,096-byte unit that ends where range 1
+starts, and it attributes each command to its range; another DATA must start
+no write command. After every step it requires the disk's count of writes
+submitted apart to be one once the ranges are submitted and zero before.
+After every step the replay requires each range's recorded state
 to equal the one the device's capture gives the range's command: `none`
 while the replay has attributed no command to the range, `submitted` while
 the command's completion is undelivered, `written` once the device
@@ -5688,10 +5694,10 @@ another number of entries than the trace's steps before any state replays.
 From the second state on, it fails a state whose recorded action differs
 from its event's or, for a nonempty recipe, whose action and arguments
 differ from its recipe entry, a DATA whose fragment number or a terminal
-whose range number lies outside the upload's two, and a terminal, of the
+whose range number lies outside the upload's two fragments or three ranges, and a terminal, of the
 upload or of its successor, whose write command the device has already
 completed, and a state whose `ws` is no object of the one member `#map`
-that maps ranges 0 and 1 once each to `none`, `submitted`, `written` or
+that maps ranges 0, 1 and 2 once each to `none`, `submitted`, `written` or
 `failed`, whose `stage` is none of `idle`, `authority`, `ready`,
 `draining` and `ended`, whose `succ` is none of `none`, `writing`,
 `published` and `failed`, or whose `published` is none of 0, 1 and 2, each
@@ -5700,7 +5706,9 @@ trace with an empty recipe as a seeded one; the cases
 `each_committed_trace_is_written_byte_for_byte` and
 `a_directory_binds_or_is_refused_at_its_first_fault` hold each committed
 trace's recipe to its declaration. Controls: drivers that drop a device
-fault, an invalidation or a write hold and a trace whose two ranges
+fault, an invalidation or a write hold, a driver whose disk reports one
+queue pair, which fails at the completing DATA with two write commands, and
+a trace whose two ranges
 exchange their recorded states each fail the replay; a driver that drops
 the device fault of a draining upload, whose terminal the owner answers
 with no reply, fails at the failed range's state; a range recorded as

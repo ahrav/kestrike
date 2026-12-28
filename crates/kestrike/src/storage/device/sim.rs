@@ -556,6 +556,9 @@ struct Command {
     awaits_cover: Option<u64>,
     /// `gathered` owns the write-list bytes in piece order and keeps `memory` valid while the command is pending.
     gathered: Option<Box<[u8]>>,
+    pieces: Vec<DmaRange>,
+    /// The command waits on the device's second queue pair.
+    apart: bool,
 }
 
 /// A pending command's progress.
@@ -696,6 +699,9 @@ struct Core {
     calls: usize,
     /// Loss queries the disk half received, an unwinding one included.
     loss_queries: usize,
+    /// The seed of the [`Run`] the building thread held.
+    run: Option<u64>,
+    /// The device has a second queue pair, which takes each write sent apart.
     apart: bool,
     apart_writes: usize,
     /// Commands accepted and device completions delivered over the device's life, by operation, read first; unlike the event ring they never drop an entry.
@@ -916,6 +922,26 @@ impl Fill {
 
 thread_local! {
     static FILL: std::cell::Cell<Fill> = const { std::cell::Cell::new(Fill::Zero) };
+    static RUN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// A [`Run`] guard scopes the calling thread's run seed. Each device records the seed active at construction.
+#[must_use = "the guard's drop restores the run it replaced"]
+pub(crate) struct Run(Option<u64>);
+
+impl Run {
+    const DEVICE: u64 = 0x2D15_C0DE_7A1E_5EED;
+
+    /// Sets the calling thread's run to `seed`. Dropping the guard restores the run it replaced.
+    pub(crate) fn hold(seed: u64) -> Self {
+        Self(RUN.replace(Some(seed)))
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        RUN.set(self.0);
+    }
 }
 
 #[must_use = "the guard's drop restores the fill it replaced"]
@@ -1024,8 +1050,12 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
     let posted = VecDeque::with_capacity(depth + config.script.injections as usize);
     let refusals = VecDeque::with_capacity(config.script.refusals as usize);
     let footprint = Footprint::default();
+    let run = RUN.get();
+    let mut drawn = run.map(|seed| SplitMix64::new(seed ^ Run::DEVICE));
+    let apart = drawn.as_mut().is_some_and(|draws| draws.below(2) == 1);
+    let seed = drawn.map_or(config.seed, |mut draws| config.seed ^ draws.next_u64());
     let core = Rc::new(RefCell::new(Core {
-        rng: SplitMix64::new(config.seed),
+        rng: SplitMix64::new(seed),
         store,
         host,
         pending,
@@ -1061,7 +1091,8 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         evicted: 0,
         calls: 0,
         loss_queries: 0,
-        apart: false,
+        run,
+        apart,
         apart_writes: 0,
         accepted: [0; 2],
         delivered: [0; 2],
@@ -1470,6 +1501,8 @@ impl Core {
             delay: None,
             awaits_cover: None,
             gathered: None,
+            pieces: Vec::new(),
+            apart: false,
         });
         self.capture(Captured::Submitted {
             token,
@@ -1737,8 +1770,29 @@ impl Core {
         result
     }
 
+    fn gather(&mut self, at: usize) {
+        let command = &mut self.pending[at];
+        let (Progress::Waiting, Some(gathered)) = (command.progress, command.gathered.as_mut())
+        else {
+            return;
+        };
+        let mut filled = 0;
+        for piece in &command.pieces {
+            // SAFETY: The caller of `submit_write_list` keeps each piece mapped and its bytes unchanged while the command is outstanding. The copy only reads those bytes.
+            let bytes =
+                unsafe { slice::from_raw_parts(piece.addr().as_ptr(), piece.byte_len() as usize) };
+            gathered[filled..filled + bytes.len()].copy_from_slice(bytes);
+            filled += bytes.len();
+        }
+        let addr = std::ptr::NonNull::from(&gathered[..]).cast();
+        command.memory = DmaRange::new(addr, command.memory.offset(), command.memory.byte_len());
+    }
+
     /// The cut lands pending writes in descending acceptance order, then journaled writes in reverse execution order. It then drops every command and completion and marks the device gone.
     fn cut(&mut self, seed: u64) -> Cut {
+        for at in 0..self.pending.len() {
+            self.gather(at);
+        }
         let report = match self.cache.as_ref().map(Cache::setting) {
             Some(setting) if setting.delivery != Delivery::Covered => Report::Lying,
             _ => Report::Honest,
@@ -1850,6 +1904,7 @@ impl Core {
     /// Moves the command's bytes, applying its fault, records the status to post, and returns it.
     /// A dropped command leaves the queue here and returns `None`; an omitted one stays pending and returns `None` on every call.
     fn execute(&mut self, at: usize) -> Option<DeviceStatus> {
+        self.gather(at);
         let command = &mut self.pending[at];
         match command.progress {
             Progress::Waiting => {}
@@ -2039,14 +2094,37 @@ impl Core {
         }
     }
 
+    /// `Some(false)` limits the tick to the first queue pair; `Some(true)` limits it to the second. `None` serves every command ready for `stage`.
+    fn served(&mut self, stage: Stage) -> Option<bool> {
+        if self.run.is_none() {
+            return None;
+        }
+        let ready = |apart: bool| {
+            (self.pending.iter())
+                .any(|command| command.apart == apart && command.ready_for(stage, self.now))
+        };
+        if !(ready(false) && ready(true)) {
+            return None;
+        }
+        match self.rng.below(3) {
+            0 => None,
+            1 => Some(false),
+            _ => Some(true),
+        }
+    }
+
     /// Picks up to `max` commands of `stage`'s ready set in seeded order over the pending store's order, and executes each, also posting it for `Stage::Post`.
     fn tick(&mut self, max: u32, stage: Stage) {
         if self.halted {
             return;
         }
+        let served = self.served(stage);
         for _ in 0..max {
             let (pending, now) = (&self.pending, self.now);
-            let ready = |at: &usize| pending[*at].ready_for(stage, now);
+            let ready = |at: &usize| {
+                let command = &pending[*at];
+                command.ready_for(stage, now) && served.is_none_or(|pair| command.apart == pair)
+            };
             let count = (0..pending.len()).filter(ready).count();
             if count == 0 {
                 return;
@@ -2107,6 +2185,10 @@ unsafe impl Disk for SimDisk {
         let mut core = self.0.borrow_mut();
         core.submit(Operation::Write, token, device, memory)?;
         core.apart_writes += 1;
+        let second = core.apart;
+        if let Some(command) = core.pending.last_mut() {
+            command.apart = second;
+        }
         Ok(())
     }
 
@@ -2123,20 +2205,14 @@ unsafe impl Disk for SimDisk {
                 code: None,
             });
         };
-        let mut gathered = Vec::new();
-        for piece in pieces {
-            // SAFETY: The caller keeps each piece mapped and its bytes unchanged while the command is outstanding, and this copy only reads them.
-            let bytes =
-                unsafe { slice::from_raw_parts(piece.addr().as_ptr(), piece.byte_len() as usize) };
-            gathered.extend_from_slice(bytes);
-        }
-        let gathered = gathered.into_boxed_slice();
-        let len = u32::try_from(gathered.len()).unwrap_or(u32::MAX);
+        let len: usize = pieces.iter().map(|piece| piece.byte_len() as usize).sum();
+        let gathered = vec![0; len].into_boxed_slice();
         let addr = std::ptr::NonNull::from(&gathered[..]).cast();
-        let memory = DmaRange::new(addr, first.offset(), len);
+        let memory = DmaRange::new(addr, first.offset(), u32::try_from(len).unwrap_or(u32::MAX));
         core.submit(Operation::Write, token, device, memory)?;
         if let Some(command) = core.pending.last_mut() {
             command.gathered = Some(gathered);
+            command.pieces = pieces.to_vec();
         }
         Ok(())
     }

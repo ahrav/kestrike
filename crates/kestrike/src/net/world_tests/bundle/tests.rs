@@ -407,7 +407,7 @@ fn the_uncounted_control_fails_the_datagram_accounts_on_three_roots() {
 fn a_claim_on_the_goals_turn_is_judged_when_the_run_ends() {
     let mut lines =
         crate::sim::manifest_tests::sample_lines("acked", &"a".repeat(64), "x86_64-linux");
-    lines[2].1 = "1890".to_owned();
+    lines[2].1 = "54".to_owned();
     let manifest = Manifest::parse(&crate::sim::manifest_tests::text(&lines)).unwrap();
     let (terminal, _, loaded) = ran(&manifest);
     let limited = rerun(&manifest.clone().with("turns", loaded.work.turns));

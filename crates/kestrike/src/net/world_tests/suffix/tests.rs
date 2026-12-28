@@ -490,7 +490,8 @@ fn a_tree_is_incomplete_only_when_a_nodes_host_failed() {
 #[test]
 fn each_manifest_limit_bounds_the_tree() {
     let walk = |edit: &[(&str, &str)], path: &[u16]| {
-        walked(&faulted_with(edit), PENDING, path).map(|(_, bytes)| digest(&bytes))
+        let rooted = [edit, &[("root", "36")]].concat();
+        walked(&faulted_with(&rooted), PENDING, path).map(|(_, bytes)| digest(&bytes))
     };
     let deep = walk(&[], &[0, 0]).unwrap();
     assert_ne!(deep, walk(&[], &[0]).unwrap());

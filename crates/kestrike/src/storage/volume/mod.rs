@@ -220,6 +220,8 @@ mod report_tests;
 #[cfg(test)]
 mod reuse_tests;
 #[cfg(test)]
+mod reused_place_tests;
+#[cfg(test)]
 mod root_area_tests;
 #[cfg(test)]
 mod sealed_bounds_tests;

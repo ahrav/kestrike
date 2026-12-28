@@ -161,6 +161,7 @@ fn lent() -> Vec<u8> {
 /// the release step.
 fn hold_writes(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     world.history.hold_writes = true;
+    world.scene.control.set_apart(false);
     1
 }
 

@@ -11,9 +11,9 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{BUFFER, Unit, device_with};
 use super::loss_pairing;
 use super::sim::{
-    Captured, Effect, Event, Fault, Injection, Mode, Origin, QuiesceMode, SCRIPT, ScriptCapacity,
-    ScriptKind, ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage, StatusForm,
-    sim,
+    Captured, Effect, Event, Fault, Injection, Mode, Origin, QuiesceMode, Run, SCRIPT,
+    ScriptCapacity, ScriptKind, ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage,
+    StatusForm, sim,
 };
 use super::{
     Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink,
@@ -679,6 +679,109 @@ fn runs_replay_by_seed_and_seeds_reorder_completions() {
         orders.iter().any(|order| *order != [0, 1, 2, 3, 4, 5]),
         "{orders:?}"
     );
+}
+
+/// `pair_ticks` returns whether the device has two queue pairs and the one-based ticks when `pick` delivers each completion, in submission order: a plain write, then a write sent apart.
+fn pair_ticks(run: Option<u64>, seed: u64, apart: Option<bool>) -> (bool, [usize; 2]) {
+    let arena = arena();
+    let _run = run.map(Run::hold);
+    let (mut disk, control) = modeled(seed);
+    if let Some(apart) = apart {
+        control.set_apart(apart);
+    }
+    let buffers = [0, 1].map(|_| arena.acquire(PoolKind::ReceiveWrite).unwrap());
+    submit(&mut disk, Operation::Write, 0, block(0), &buffers[0]).unwrap();
+    let memory = buffers[1].range(LEN).unwrap();
+    // SAFETY: the test holds `buffers[1]`, forms no view of it, and keeps the arena mapped until the command's completion is picked.
+    unsafe { disk.submit_write_apart(token(1), block(1), memory) }.unwrap();
+    let mut ended = [0; 2];
+    for tick in 1..=2 {
+        control.tick(64);
+        for completion in pick(&mut disk, 8).0 {
+            ended[completion.token.raw() as usize] = tick;
+        }
+    }
+    assert_eq!(control.outstanding(), 0, "{}", control.describe());
+    drop(buffers);
+    assert!(arena.release().is_ok());
+    (disk.writes_apart(), ended)
+}
+
+/// The run seed determines the default queue-pair count independently of the device seed. Outside a run, the device defaults to one queue pair.
+#[test]
+fn a_run_s_seed_draws_one_queue_pair_or_two_for_each_device_built_under_it() {
+    let pairs = |run: u64, seed: u64| pair_ticks(Some(run), seed, None).0;
+    let drawn: Vec<bool> = (0..64).map(|run| pairs(run, 7)).collect();
+    for (run, &two) in drawn.iter().enumerate() {
+        assert_eq!(pairs(run as u64, 7), two, "run {run} replays");
+        assert_eq!(
+            pairs(run as u64, 11),
+            two,
+            "run {run} under another device seed"
+        );
+    }
+    let two = drawn.iter().filter(|two| **two).count();
+    assert!((16..=48).contains(&two), "{two} of 64 runs drew two pairs");
+    assert!(!pair_ticks(None, 7, None).0, "outside a run");
+    {
+        let _outer = Run::hold(drawn.iter().position(|two| *two).unwrap() as u64);
+        drop(Run::hold(drawn.iter().position(|two| !*two).unwrap() as u64));
+        let (disk, _control) = modeled(7);
+        assert!(
+            disk.writes_apart(),
+            "an inner guard's drop restores the outer run"
+        );
+    }
+    assert!(!pair_ticks(None, 7, None).0, "behind the guard's drop");
+}
+
+/// With one ready write per pair in a two-pair run, the first tick completes both writes or either write alone. The second tick completes any remaining write. A single-pair run and a device configured with `set_apart(true)` outside a run complete both writes on the first tick.
+#[test]
+fn a_tick_of_a_run_s_two_pair_device_ends_either_pair_s_command_a_tick_ahead_of_the_other_s() {
+    let mut seen = std::collections::BTreeSet::new();
+    for run in 0..64 {
+        let (two, ended) = pair_ticks(Some(run), 7, None);
+        assert_eq!(pair_ticks(Some(run), 7, None).1, ended, "run {run} replays");
+        if two {
+            seen.insert(ended);
+        } else {
+            assert_eq!(ended, [1, 1], "run {run} drew one pair");
+        }
+    }
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        [[1, 1], [1, 2], [2, 1]],
+        "the three orders two pairs give"
+    );
+    assert_eq!(
+        pair_ticks(None, 7, Some(true)),
+        (true, [1, 1]),
+        "a second pair a case sets outside a run"
+    );
+}
+
+#[test]
+fn a_write_list_lands_the_bytes_its_pieces_hold_when_the_command_executes() {
+    let arena = arena();
+    let (mut disk, control) = sim(config(1, Mode::Direct));
+    let mut buffers = [0x11, 0x22].map(|fill| {
+        let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        buffer.bytes_mut().fill(fill);
+        buffer
+    });
+    let pieces = [0, 1].map(|at| buffers[at].range(LEN).unwrap());
+    let device = DeviceRange::new(0, 2 * LEN).unwrap();
+    unsafe { disk.submit_write_list(token(1), device, &pieces) }.unwrap();
+    buffers[1].bytes_mut()[5] = 0x33;
+    control.execute_tick(1);
+    buffers[1].bytes_mut()[6] = 0x44;
+    control.tick(1);
+    assert_eq!(pick(&mut disk, 4).0.len(), 1, "{}", control.describe());
+    let mut landed = [[0x11; LEN as usize], [0x22; LEN as usize]].concat();
+    landed[LEN as usize + 5] = 0x33;
+    assert!(control.device(0, 2 * LEN as usize) == landed);
+    drop(buffers);
+    assert!(arena.release().is_ok());
 }
 
 /// Each fault's bytes and status, against device and host patterns the test wrote.
