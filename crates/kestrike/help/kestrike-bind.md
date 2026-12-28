@@ -644,13 +644,15 @@ of each write, and its `unbind` and `bind` writes behind a comparison
 that held go by the address. Where the address
 names another function or none, the rollback writes nothing there, the
 bind answers `Unrestored` with `Changed` as its second code, and the
-record stays for a release. One limit stands. A driver's `unbind` and
-`bind` files take an address, so a function that takes a device's
-address between the bind's write of the override and its write of the
-unbind, two calls that follow each other, and that the device's kernel
-driver holds by then, loses that driver to the bind's unbind. The bind
-then fails at its `bind` step, or answers `Changed` where that
-function's own override names `vfio-pci`. Its rollback writes nothing
+record stays for a release. Behind its write of the override and behind
+its write of the unbind the bind compares the same way and refuses with
+`Changed`, so a function that took the address ahead of either
+comparison gets no `unbind` and no `bind` write. One limit stands. A
+driver's `unbind` and `bind` files take an address, so a function that
+takes a device's address between a comparison and the write behind it,
+two calls that follow each other, and that the device's kernel driver
+holds by then, loses that driver to the bind's unbind. The bind then
+answers `Changed` ahead of its `bind` write. Its rollback writes nothing
 to that function, which stays off its kernel driver until it is bound
 again.
 
@@ -1406,7 +1408,8 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   ENI ID passes at an address it names. A release passes such a record
   where it names the release's own serial or ENI ID. Where it names an
   address of the release for another device, one release is held to
-  that address: a release of a record of the running boot that does
+  that address: a release of a record of the running boot and of
+  format 4, which states no mark, that does
   not hold what stands there to its own record. It holds a function on
   `vfio-pci`, a function whose `driver_override` names `vfio-pci`, as a
   bind that was killed between its driver writes leaves it, a controller
@@ -1416,6 +1419,13 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   controller's address. It refuses at an empty address, for a function
   under another override on no driver or on any other driver, and for a
   controller on `nvme` that the host does not show under that serial. A
+  release of a record of format 5 holds each device by the record's
+  mark: it writes at an address only where the function shows that
+  mark, so no record of an earlier boot refuses it. Where the function
+  that such a record's bind moved has left its address, as stated under
+  the release below, the release takes no device lock of that address
+  and asks no other owner's record about it, of the running boot or of
+  an earlier one, so it passes while another owner serves there. A
   release that clears a record of an earlier boot passes each record of
   an earlier boot, and refuses for a record of the running boot only
   where that record names its own serial or ENI ID at its own address:
@@ -1594,11 +1604,12 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   the function's directory at `/sys/bus/pci/devices/<address>`, the mark
   that the record states for each device. The bind wrote no record and
   no driver file.
-- `Exchanged { bdf: .. }`: at a bind, behind its move the address
-  showed another mark than the bind recorded, or none: the function
-  that the bind resolved left the address while the bind ran. The bind
-  restored each device it moved, and the record is as it stood ahead of
-  the bind.
+- `Exchanged { bdf: .. }`: at a bind, the address showed another mark
+  than the bind recorded, or none, behind the bind's second check or
+  behind its move: the function that the bind resolved left the address
+  while the bind ran. The bind restored each device it moved, and no
+  record of this boot stands; for a bind with `--earlier-boot` a record
+  of the earlier boot stands in its place.
 - `Network(<device>)`: at a release, no single network device with the
   recorded MAC was found on the recorded ENI. The release answers it at
   one of two places, and the line does not say which. Ahead of every
@@ -1675,7 +1686,10 @@ whole `/sys` with no mount over the listing, inside it or under
 and by a lookup of the name. Where the record states a mark and the
 address shows none, or the listing shows a function that fails the
 check, or its read is not certified so, the release refuses with
-`NotRecorded(<device>)` and keeps the record.
+`NotRecorded(<device>)` and keeps the record. Over a record of format 5
+the release takes a function as gone ahead of its device locks and of
+its look at the other owners' records, since a function that left does
+not come back inside the boot.
 A release that prints `released` passed a device at each recorded
 address through its check and restored it. Over a record of format 5
 that device showed the record's mark, so it is the function that the
@@ -1942,7 +1956,10 @@ modules than the record's manifest names.
 The tool writes mappings format 5 and reads formats 4 and 5; format 5
 is format 4 with a mark of each recorded device's instance, the inode
 number of the function's directory under `/sys/bus/pci/devices`, which
-the bind reads ahead of its record and again behind its move. It refuses a
+the bind reads ahead of its record, behind its second check and again
+behind its move. A mark is compared within its boot alone: each program
+holds the record's instance and boot to the running ones ahead of the
+mark, since a later boot can give another function the same number. It refuses a
 mappings file of any other `format`. Where the file's one `format` line
 names another format, the refusal names that format and this build's, and
 within step 9 of RB-wave the

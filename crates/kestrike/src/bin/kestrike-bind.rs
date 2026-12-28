@@ -1166,7 +1166,7 @@ fn bind_slip(
             ),
             format!(
                 "a release of a record of this boot restores every device the record names, except a \
-                 controller whose PCI function has left the host, which it skips, so \
+                 device whose PCI function has left the host, which it skips, so \
                  compare the record with the devices this bind meant, as RB-bind-volume step 3 \
                  states for a volume of kind ebs and with the owner of the host's bindings for any \
                  other bind, and keep every other bind, release and client start off the \
@@ -1313,7 +1313,8 @@ fn bind_slip(
                 "behind the bind's move, /sys/bus/pci/devices/{bdf} showed another inode number than \
                  the mark the bind recorded for that address, or none: the PCI function that the bind \
                  resolved left the address while the bind ran; the bind restored each device it \
-                 moved, and the record {record} is as it stood ahead of the bind"
+                 moved, and no record of this boot stands at {record}; for a bind with \
+                 --earlier-boot a record of the earlier boot stands there"
             ),
             format!(
                 "run the bind again once the volume's or the ENI's attachment stands; where the bind \
@@ -1401,7 +1402,11 @@ fn other_owner_slip(
                     "where the binding meant belongs to another directory, give that one as \
                      --state-dir; otherwise that owner's release, with the directories that its \
                      bind named and that stand on the host now, ends that binding and removes that record, and its \
-                     operator rules on it; {kept}"
+                     operator rules on it; a release over a record of mappings format 5 passes \
+                     an address that its bound function has left and asks no other record \
+                     about it, so this refusal of such a release shows that the function at \
+                     {bdf} is the one its own record's bind moved, or that it shows no mark; \
+                     {kept}"
                 ),
             )
         }
@@ -1428,7 +1433,8 @@ fn other_owner_slip(
             format!(
                 "{other} is of the earlier boot {boot} of this instance and names the PCI \
                  address {bdf}, which the record {own} of this release names for another \
-                 device, and this release does not hold what stands there to its record: the \
+                 device, and this release does not hold what stands there to its record: its \
+                 own record is of mappings format 4 and states no mark of the device, and the \
                  address is empty, or its function carries no vfio-pci override and is on no \
                  driver, on a driver that is neither vfio-pci nor the kernel driver of its \
                  kind, or a controller on nvme that the host does not show under the recorded \
@@ -5103,7 +5109,7 @@ mod tests {
                 "neither its contents nor its boot",
             ],
             &[
-                "a release of a record of this boot restores every device the record names, except a controller whose PCI function has left the host, which it skips, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
+                "a release of a record of this boot restores every device the record names, except a device whose PCI function has left the host, which it skips, so compare the record with the devices this bind meant, as RB-bind-volume step 3 states for a volume of kind ebs and with the owner of the host's bindings for any other bind",
                 "keep every other bind, release and client start off the directory from that compare until the release takes its lock",
                 "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b, and with --other-state-dir for each other owner's state directory that this command did not give;",
                 "make a release or a bind below only where no hosted client ran on this boot of the host, as the Entry conditions of RB-bind-volume ask ahead of each, and where one ran or that cannot be shown, release nothing, leave the file in place and escalate with this output to the owner of the host's bindings;",
@@ -6700,7 +6706,8 @@ mod tests {
                 "is of the earlier boot 6f2a9a1c-0000-4000-8000-000000000001 of this instance \
                  and names the PCI address 0000:00:1f.0, which the record /run/kb/mappings of \
                  this release names for another device, and this release does not hold what \
-                 stands there to its record: the address is empty, or its function carries no \
+                 stands there to its record: its own record is of mappings format 4 and states \
+                 no mark of the device, and the address is empty, or its function carries no \
                  vfio-pci override and is on no driver, on a driver that is neither vfio-pci \
                  nor the kernel driver of its kind, or a controller on nvme that the host does \
                  not show under the recorded volume's serial",

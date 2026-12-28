@@ -20,9 +20,11 @@ can reach, in a default build or in a lab build.** `kestrike-owner` refuses ever
 exit status 2 unless it is built under the cfg `kestrike_lab`, which no
 manifest, Cargo configuration, workflow or unit file sets
 (`crates/kestrike-aws/src/bin/kestrike-owner/main.rs`). Under that cfg its
-word `run` ends ahead of the dataplane on every host, where the claim of its
-mapped device is refused
-(`crates/kestrike-aws/src/bin/kestrike-owner/run/mod.rs`). The takeover and
+word `run` takes the bound claim of its mapped device ahead of the dataplane
+(`crates/kestrike-aws/src/bin/kestrike-owner/run/mod.rs`): the claim holds
+the function at the recorded address to the mark that a record of mappings
+format 5 states, and it is refused over a record of format 4, which states
+none. The takeover and
 the volume replacement that this page describes run in the crate's test
 builds alone, and the reconciler service observes and plans with no store
 write and no mutating provider call
