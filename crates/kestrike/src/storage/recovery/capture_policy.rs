@@ -192,15 +192,23 @@ impl CapturePolicy {
     }
     /// During a pass whose `q_cap` is below `n_max`, the first call that sees `side_entries >= q_cap - reserve` latches the boost and makes a unit due at once; `started` clears the latch. With no pass in flight the result is false and the state is unchanged.
     pub fn unit_due(&mut self, now: u64, side_entries: usize) -> bool {
-        if self.in_flight
-            && !self.boosted
-            && self.config.q_cap < self.config.n_max
+        if self.config.q_cap < self.config.n_max
             && side_entries >= self.config.q_cap.saturating_sub(self.reserve)
         {
+            self.press(now);
+        }
+        self.in_flight && now >= self.next_unit
+    }
+    /// During a pass, the first `press` latches the boost and makes a unit due immediately.
+    pub fn press(&mut self, now: u64) {
+        if self.in_flight && !self.boosted {
             self.boosted = true;
             self.next_unit = self.next_unit.min(now);
         }
-        self.in_flight && now >= self.next_unit
+    }
+    pub fn unit_price(&self) -> Option<(u64, u64)> {
+        (self.in_flight && self.boosted)
+            .then_some((self.config.fast_unit_ns, self.config.paced_unit_ns))
     }
     /// `submitted` schedules the next unit one interval after the actual submission time `now`, using the fast interval once boosted and the paced interval otherwise.
     ///

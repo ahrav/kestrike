@@ -274,6 +274,15 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const SHARED_PASS: (u64, u64) = Self::pass_share(DeviceKind::Ebs);
+
+    pub(crate) const fn pass_share(kind: DeviceKind) -> (u64, u64) {
+        match kind {
+            DeviceKind::Nvme => (200_000_000, 400_000_000),
+            DeviceKind::Ebs | DeviceKind::Hdd => (64 << 20, 64 << 20),
+        }
+    }
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
         match (kind, Self::select(Self::expected_grant(kind), chunk)) {
             (DeviceKind::Hdd, Ok(_)) => Self::HDD,
@@ -359,6 +368,19 @@ mod tests {
     use crate::bind::{DeviceKind, identities};
 
     const CHUNK: u32 = 8192;
+
+    #[test]
+    fn a_pass_takes_200_and_400_mb_a_second_on_nvme_and_64_mib_on_ebs_and_hdd() {
+        let rows = [
+            (DeviceKind::Nvme, (200_000_000, 400_000_000)),
+            (DeviceKind::Ebs, (67_108_864, 67_108_864)),
+            (DeviceKind::Hdd, (67_108_864, 67_108_864)),
+        ];
+        for (kind, share) in rows {
+            assert_eq!(AttachShape::pass_share(kind), share, "{kind}");
+        }
+        assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 67_108_864));
+    }
 
     #[test]
     fn the_row_of_nvme_asks_two_queue_pairs_of_1024_entries_and_every_other_row_one_of_the_layer_s()

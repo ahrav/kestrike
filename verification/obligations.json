@@ -100,6 +100,31 @@
       "reference": "the slot ledger, free set and arena bytes read under the gate on the empty storage and before the cancel, the escrow's gate-free refund term, and the probe's per-thread event log"
     },
     {
+      "id": "a-capture-pass-takes-its-kinds-share-and-the-pressed-rate-under-journal-pressure",
+      "property": "capture-pass-pace",
+      "transition": "the row of each device kind's pass share; a plan of the configuration over an nvme, an ebs, an hdd and a direct hdd entry and over no entry; a capture policy whose side list covers its snapshot, through two paced runs of 32 units, a press between two unit writes, a run behind it, the pass's end and the next pass's start; a checkpoint-unit write of one unit through the metadata owner's journal cell under no price, under the price of a boosted pass, under a price of one third, and under two prices that are no discount; a capturing tenure over the warm volume whose pass spaces its unit writes 40 rounds apart, beside a log with room and beside a stream of records that leaves at most three blocks to the log's capacity",
+      "invariant": "a pass on nvme takes 200,000,000 bytes a second and 400,000,000 pressed, and on ebs and hdd 67,108,864 for both; a plan's recovery I/O share is the paced rate of its kind, and its capture policy's paced and fast intervals are 8,192 bytes over the paced and the pressed rate, rounded up to a nanosecond: 40,960 and 20,480 ns on nvme and 122,071 ns for both on every other entry and on none; press latches the policy's boost during a pass alone, makes the held unit due at the press and spaces the runs behind it at the fast interval, and the next pass starts paced; the volume charges a unit command of a boosted pass fast / paced of its bytes, rounded up, and every other command its bytes; a pass beside a log whose blocks left to its capacity stay above the bounds' margin keeps the paced interval to its end and publishes, and a pass that began paced is boosted at a unit write that finds at most the margin left, publishes, and leaves the policy unboosted",
+      "job": "workspace",
+      "tests": [
+        "storage::device::shape::tests::a_pass_takes_200_and_400_mb_a_second_on_nvme_and_64_mib_on_ebs_and_hdd",
+        "host::plan::tests::a_plan_paces_a_pass_by_its_kind_s_share_and_presses_it_to_twice_that_on_an_instance_nvme_drive",
+        "storage::recovery::capture_tests::a_pressed_pass_writes_at_the_fast_interval_and_the_next_pass_starts_paced",
+        "storage::volume::warm::suffix_sim_tests::a_pressed_pass_s_unit_write_is_charged_the_fast_interval_s_part_of_its_bytes",
+        "host::duties::capture_tests::wait_tests::a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within_what_a_pass_lets_in"
+      ],
+      "controls": [
+        {
+          "test": "storage::volume::warm::suffix_sim_tests::a_pressed_pass_s_unit_write_is_charged_the_fast_interval_s_part_of_its_bytes",
+          "violation": "control: a unit write under no price is charged its 4,096 bytes"
+        },
+        {
+          "test": "host::duties::capture_tests::wait_tests::a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within_what_a_pass_lets_in",
+          "violation": "control: the same pass beside a log with room is boosted on no turn"
+        }
+      ],
+      "reference": "the rates and intervals are worked by hand from 8,192 bytes a unit; the share's peak of one report window gives the charge of a unit write on the simulated disk; the duties case steps at the period alone, so the blocks a pass lets in read zero and the press compares the blocks left with the margin of 5; no case runs a device, and the blocks a paced pass lets in, which the duties sample ahead of a pass, are read in no case of this record"
+    },
+    {
       "id": "a-captured-address-release-cannot-replay-refuses-the-eni",
       "property": "a-captured-address-release-cannot-replay-refuses-the-eni",
       "transition": "Host::net_state over the device's address listing with one address whose member local holds #, holds a NUL or opens with a quote, and over an ordinary one",

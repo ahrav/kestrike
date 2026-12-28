@@ -167,11 +167,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// suffix block while the share is short.
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         let bytes = u64::from(units) * UNIT_LEN as u64;
+        let bytes = super::metadata::priced(self.metadata.unit_price, bytes);
         let holds = (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk);
         if !holds {
             self.metadata.turn = Turn::Journal;
         }
         holds
+    }
+
+    pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>) {
+        self.metadata.unit_price = price;
     }
 
     pub(crate) fn unit_share_span(&self, units: u64) -> u64 {

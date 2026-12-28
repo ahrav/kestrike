@@ -179,13 +179,19 @@ On a simulated device, owners of 8,000,000 and of 20,000,000 keys started
 cold, loaded a checkpoint of every key, wrote a checkpoint of their own and
 started warm from it. No device has run an owner above the first table's
 keys. The plan's times stand as they were: the delta region's blocks, the
-pace of a capture pass's unit writes, the roll cap and the capture ceiling
-are constants, so a pass over more entries takes longer in proportion. A
-pass writes one unit of 41 entries each 100 microseconds. Above 4,100,000
-entries its paced writes alone pass the roll cap of 10 seconds: above this
-a requested exit does not end inside its cap, so its fills stop for the cap
-and the tenure resumes. Above 24,600,000 entries the paced writes alone pass
-the capture ceiling of 60 seconds, and passes run back to back.
+roll cap and the capture ceiling are constants, and the pace of a capture
+pass's unit writes is a constant of the device kind, so a pass over more
+entries takes longer in proportion. A unit's write and its read-back take
+8,192 bytes of the recovery share, and the share sets the interval between
+unit writes. A pass on an EBS volume and on a rotating disk writes one unit
+of 41 entries each 122,071 nanoseconds, under a share of 64 MiB a second.
+Above 3,358,679 entries its paced writes alone pass the roll cap of 10
+seconds: above this a requested exit does not end inside its cap, so its
+fills stop for the cap and the tenure resumes. Above 20,152,197 entries the
+paced writes alone pass the capture ceiling of 60 seconds, and passes run
+back to back. On an NVMe device a unit comes each 40,960 nanoseconds, and
+each 20,480 while the journal presses, so the two counts are 10,009,740 and
+60,058,563.
 
 Every host that owns or stands by for a volume states the same
 `engine_bytes`: a standby whose file omits the key refuses a sizing past
@@ -479,7 +485,14 @@ writes one unit and one more for each 41 residents and reads each back, one
 command at a time, in commands of up to 64 units on an EBS volume: 4 commands
 for 4,096 residents, 100 for 131,072 and 700 for 917,504. The recovery share
 of 64 MiB a second admits the units of the larger two in 0.4 and 2.7 seconds,
-beside the walk of the pool's slots. A
+beside the walk of the pool's slots. On an NVMe device a command carries up
+to 32 units and the share is 200 MB a second, which admits the units of the
+larger two in 0.1 and 0.9 seconds. The journal presses a pass once its
+blocks left to the capacity are at most the blocks a paced pass lets in and
+the margin: the pass then goes on at 400 MB a second, 0.1 and 0.5 seconds
+for the same units, and every other charge to the share stays under 200 MB
+a second. On an EBS volume and a rotating disk the pressed rate is the paced
+one. A
 tenure publishes a checkpoint ahead of the end that comes first, while PUTs
 go on. A tenure that opens with its capacity more than 32 blocks under its
 last block, because its predecessor's roll took a checkpoint that far

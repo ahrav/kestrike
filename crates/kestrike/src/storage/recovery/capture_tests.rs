@@ -1037,6 +1037,38 @@ fn config() -> CaptureConfig {
     }
 }
 #[test]
+fn a_pressed_pass_writes_at_the_fast_interval_and_the_next_pass_starts_paced() {
+    let covering = CaptureConfig {
+        paced_unit_ns: 40_960,
+        fast_unit_ns: 20_480,
+        q_cap: 65536,
+        ..config()
+    };
+    let mut p = CapturePolicy::new(covering, 0, &mut engine()).unwrap();
+    p.press(0);
+    assert_eq!(p.unit_price(), None, "no pass is in flight");
+    p.started(1_000).unwrap();
+    assert!(p.unit_due(1_000, 65536) && p.unit_price().is_none());
+    p.submitted_run(1_000, 32).unwrap();
+    let paced = 1_000 + 32 * 40_960;
+    assert!(!p.unit_due(paced - 1, 65536) && p.unit_due(paced, 65536));
+    p.submitted_run(paced, 32).unwrap();
+    let pressed = paced + 10;
+    assert!(!p.unit_due(pressed, 65536));
+    p.press(pressed);
+    assert_eq!(p.unit_price(), Some((20_480, 40_960)));
+    assert!(p.unit_due(pressed, 65536));
+    p.submitted_run(pressed, 32).unwrap();
+    let fast = pressed + 32 * 20_480;
+    assert!(!p.unit_due(fast - 1, 65536) && p.unit_due(fast, 65536));
+    p.finished();
+    assert_eq!(p.unit_price(), None);
+    p.started(fast).unwrap();
+    assert_eq!(p.unit_price(), None);
+    p.submitted_run(fast, 32).unwrap();
+    assert!(!p.unit_due(fast + 32 * 40_960 - 1, 65536));
+}
+#[test]
 fn q_cap_rule_survives_paced_burst() {
     let cfg = config();
     let mut policy = CapturePolicy::new(cfg, 0, &mut engine()).unwrap();

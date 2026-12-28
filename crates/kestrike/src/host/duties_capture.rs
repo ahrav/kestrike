@@ -149,6 +149,7 @@ pub(super) struct Capture {
     pub(super) measured: Option<(u64, u64)>,
     pub(super) paced: Option<(u64, u64)>,
     pub(super) rates: [(u64, u64, u64); 2],
+    pub(super) lets: u64,
     came: u64,
     turns: u64,
     turn_us: u64,
@@ -408,6 +409,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             measured: None,
             paced: None,
             rates: [(0, 0, 0); 2],
+            lets: 0,
             came: 0,
             turns: 0,
             turn_us: 0,
@@ -771,6 +773,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let blocks_in = running.0.max(last.0).max(earlier.0);
         let bytes_in = running.1.max(last.1).max(earlier.1);
         let lets = blocks_in.saturating_add(margin);
+        capture.lets = lets;
         let outside = unpublished || behind.is_some_and(|behind| behind > reach);
         let for_capacity = match turning {
             // A log that turns has no bound: each pass leads the capacity by the blocks it lets in and the margin,
@@ -804,6 +807,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         (self.read.as_ref().map(Read::value))
             .filter(|record| (record.checkpoint).is_some_and(|named| named.session == session))
             .map(|record| record.cut)
+    }
+
+    fn journal_presses(&mut self, storage: &crate::storage::Storage<P>) -> bool {
+        let margin = self.bounds.margin;
+        let capture = self.counts();
+        if capture.policy.unit_price().is_some() {
+            return false;
+        }
+        let lets = capture.lets.max(margin);
+        let left = storage.with_suffix_counted(|log| log.headroom());
+        matches!(left, Ok(Some((left, _))) if left <= lets)
     }
 
     fn unreplaced<'a, D: Disk, T: Datagrams<'a>>(
@@ -1071,6 +1085,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 };
                 // The walk took the side list, and no removal saves into it after that.
                 let due = self.counts().policy.unit_due(nanos(now), 0);
+                if due && self.journal_presses(storage) {
+                    self.counts().policy.press(nanos(now));
+                }
+                owner.price_units(self.counts().policy.unit_price());
                 if due && owner.unit_share_holds(count) {
                     let possible = self.here();
                     let staging = storage.submit_capture_unit(counter, || {
@@ -1094,6 +1112,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             Unit::Read(at, end) => {
                 let (run, count) = ((staged.slot(), at), end.saturating_sub(at));
+                owner.price_units(self.counts().policy.unit_price());
                 if owner.unit_share_holds(count) {
                     match owner.stage_unit_read_run(self.here(), run, count) {
                         Ok(()) => Some(Unit::Reading(at, end)),
@@ -1339,6 +1358,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             None => (self.unsettled.as_ref()).is_some_and(|unsettled| unsettled.prior.is_none()),
         };
         let capture = self.counts();
+        let pressed = capture.policy.unit_price().is_some();
         match owner.storage().finish_capture(&mut capture.policy, counter) {
             Ok(()) => {}
             Err(CaptureError::Unavailable) => return Pass::Finishing { counter },
@@ -1348,7 +1368,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if let (Some(from), Some((proved, runs))) = (capture.units_from, capture.proved.take()) {
             let written = proved.saturating_sub(from);
             let beside = now.saturating_sub(capture.began).saturating_sub(written);
-            capture.measured = Some((written.div_ceil(runs.max(1)), beside));
+            if !pressed {
+                capture.measured = Some((written.div_ceil(runs.max(1)), beside));
+            }
             capture.ended = now;
         }
         if std::mem::take(&mut capture.serving_due) && capture.publish_due {

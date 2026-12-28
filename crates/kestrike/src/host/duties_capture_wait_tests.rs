@@ -282,6 +282,130 @@ fn the_suffix_s_pending_blocks_stand_at_two_through_a_pass_that_takes_its_turns_
     );
 }
 
+/// Intervals in nanoseconds, in `(paced, fast)` order.
+const INTERVALS: (u64, u64) = (40 * ROUND_US * 1_000, 1);
+
+#[derive(Debug)]
+struct Pressed {
+    left_at_press: Option<u64>,
+    turns: (u64, u64),
+    least: u64,
+    price: Option<(u64, u64)>,
+    behind: Option<(u64, u64)>,
+    published: u64,
+}
+
+fn pressed_beside_a_stream(stream: bool) -> Pressed {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let config = crate::storage::CaptureConfig {
+            n_max: 1 << 12,
+            slot_bound: 1 << 12,
+            byte_trigger: u64::MAX,
+            time_ceiling_ns: NEVER,
+            paced_unit_ns: INTERVALS.0,
+            fast_unit_ns: INTERVALS.1,
+            decision_ns: 1,
+            max_removals_per_second: 1,
+            q_cap: 1 << 12,
+            extent_words: 1 << 12,
+        };
+        let mut unlimited = crate::storage::EngineBudget::unlimited();
+        let policy = crate::storage::CapturePolicy::new(config, 0, &mut unlimited).unwrap();
+        let mut duties = step_duties_on(&stage, stage.store.clone(), Some(policy), 2 * ROUND_US);
+        duties.period_only = true;
+        let storage = stage.storage;
+        let (mut records, mut quiet) = (0_u64, 0_u64);
+        let mut read = Pressed {
+            left_at_press: None,
+            turns: (0, 0),
+            least: u64::MAX,
+            price: None,
+            behind: None,
+            published: 0,
+        };
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let capture = duties.capture.as_ref().unwrap();
+                let before = capture.policy.unit_price();
+                let held = staging(&capture.pass).is_some();
+                let left = storage.with_suffix(|log| log.headroom()).unwrap();
+                let left = left.map_or(u64::MAX, |(left, _)| left);
+                let exit = duties.turn(owner, now);
+                let opened = duties.open == Open::Opened;
+                let capture = duties.capture.as_mut().unwrap();
+                let price = capture.policy.unit_price();
+                if held {
+                    read.least = read.least.min(left);
+                    match price {
+                        Some(_) => read.turns.1 += 1,
+                        None => read.turns.0 += 1,
+                    }
+                }
+                if before.is_none() && price.is_some() {
+                    (read.left_at_press, read.price) = (Some(left), price);
+                }
+                let over = capture.published + capture.abandoned > 0;
+                let writing = staging(&capture.pass).is_some();
+                if opened && (records < QUIET || (stream && writing && left > 3)) {
+                    let appended = storage.probe_append(now * 1_000);
+                    assert!(
+                        matches!(appended, Some(Ok(_))),
+                        "record {records}: {appended:?}"
+                    );
+                    records += 1;
+                    if records == QUIET {
+                        capture.policy.changed_bytes(u64::MAX);
+                    }
+                } else if over && matches!(capture.pass, Pass::Idle) {
+                    quiet += 1;
+                    read.behind = capture.policy.unit_price();
+                    ended.set(quiet == QUIET);
+                }
+                tick_fills(storage, now + ROUND_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let capture = duties.capture.as_ref().unwrap();
+        assert_eq!(capture.abandoned, 0, "the pass was kept, not ended");
+        read.published = published(&duties);
+        read
+    })
+}
+
+#[test]
+fn a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within_what_a_pass_lets_in()
+ {
+    let room = pressed_beside_a_stream(false);
+    assert!(
+        room.least > 5 && room.turns.0 >= 40 && room.turns.1 == 0,
+        "control: the same pass beside a log with room is boosted on no turn: {room:?}"
+    );
+    assert_eq!((room.left_at_press, room.published), (None, 1), "{room:?}");
+    let pressed = pressed_beside_a_stream(true);
+    assert!(
+        pressed.left_at_press.is_some_and(|left| left <= 5) && pressed.turns.0 >= 40,
+        "the pass began paced and is pressed at a unit write with at most the margin left: {pressed:?}"
+    );
+    assert_eq!(
+        pressed.price,
+        Some((INTERVALS.1, INTERVALS.0)),
+        "{pressed:?}"
+    );
+    assert!(pressed.turns.1 >= 1, "{pressed:?}");
+    assert_eq!(
+        (pressed.behind, pressed.published),
+        (None, 1),
+        "{pressed:?}"
+    );
+}
+
 /// The time ceiling of the capture policy an owner's plan builds, on the turn clock.
 const CEILING_US: u64 = 60_000_000;
 /// What the turn clock advances on each turn of the span in which records arrive and keep the pass's first unit

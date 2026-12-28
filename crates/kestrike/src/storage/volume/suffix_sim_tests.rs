@@ -7711,6 +7711,41 @@ fn three_sealed_blocks<'s, 'a>(
     (dev, possible, stage, first)
 }
 
+fn unit_write_charge(price: Option<(u64, u64)>) -> u64 {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, possible, mut stage, _) = three_sealed_blocks(&storage, &buffers);
+    settle(&storage, &mut dev.volume, &dev.control);
+    let before = dev.volume.recovery_io_peak().0;
+    dev.volume.price_units(price);
+    assert!(dev.volume.unit_share_holds(1));
+    dev.volume
+        .stage_unit_write(&possible, &mut stage, 0)
+        .unwrap();
+    let done = (0..64).find_map(|_| {
+        tick(&mut dev.volume, &dev.control);
+        dev.volume.take_unit()
+    });
+    assert!(
+        matches!(done, Some(UnitDone::Written { count: 1, .. })),
+        "{done:?}"
+    );
+    dev.volume.recovery_io_peak().0 - before
+}
+
+#[test]
+fn a_pressed_pass_s_unit_write_is_charged_the_fast_interval_s_part_of_its_bytes() {
+    assert_eq!(
+        unit_write_charge(None),
+        4_096,
+        "control: a unit write under no price is charged its 4,096 bytes"
+    );
+    assert_eq!(unit_write_charge(Some((20_480, 40_960))), 2_048);
+    assert_eq!(unit_write_charge(Some((1, 3))), 1_366);
+    assert_eq!(unit_write_charge(Some((40_960, 40_960))), 4_096);
+    assert_eq!(unit_write_charge(Some((40_960, 20_480))), 4_096);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Marked {
     Never,

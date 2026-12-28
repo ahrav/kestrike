@@ -349,10 +349,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         raised + (large.allowance + large.headroom) as u64
     );
     page.states("owners of 8,000,000 and of 20,000,000 keys started cold");
-    let unit_us = super::super::CAPTURE_UNIT_NS / 1_000;
     let unit_entries = crate::failover::records::UNIT_ENTRIES;
+    let shared = super::super::unit_ns(crate::storage::AttachShape::SHARED_PASS.0);
+    assert_eq!(super::super::UNIT_SHARE, 8_192);
+    page.states("A unit's write and its read-back take 8,192 bytes of the recovery share");
     page.states(&format!(
-        "A pass writes one unit of {unit_entries} entries each {unit_us} microseconds."
+        "A pass on an EBS volume and on a rotating disk writes one unit of {unit_entries} entries each {} \
+         nanoseconds, under a share of {} MiB a second.",
+        grouped(shared),
+        crate::storage::AttachShape::SHARED_PASS.0 >> 20
     ));
     page.states(&format!(
         "Above {} entries its paced writes alone pass the roll cap of {} seconds: above this a requested \
@@ -363,8 +368,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let ceiling_ns = super::super::CAPTURE_CEILING_NS;
     page.states(&format!(
         "Above {} entries the paced writes alone pass the capture ceiling of {} seconds",
-        grouped(ceiling_ns / super::super::CAPTURE_UNIT_NS * unit_entries),
+        grouped(ceiling_ns / shared * unit_entries),
         ceiling_ns / 1_000_000_000
+    ));
+    let (paced, pressed) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
+    let (paced, pressed) = (super::super::unit_ns(paced), super::super::unit_ns(pressed));
+    page.states(&format!(
+        "On an NVMe device a unit comes each {} nanoseconds, and each {} while the journal presses, so the two \
+         counts are {} and {}.",
+        grouped(paced),
+        grouped(pressed),
+        grouped(super::super::ROLL_US * 1_000 / paced * unit_entries),
+        grouped(ceiling_ns / paced * unit_entries)
     ));
     page.states(&format!(
         "a volume of more keys than {} bytes admit has no plan under an earlier build",
@@ -847,12 +862,31 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(residents[2])
     ));
     assert_eq!(commands, [4, 100, 700]);
-    let share = 64 << 20;
+    let tenths = |share: u64| units.map(|units| (2 * units * 4_096 * 10 + share / 2) / share);
     assert_eq!(
-        units.map(|units| (2 * units * 4_096 * 10 + share / 2) / share),
+        tenths(crate::storage::AttachShape::SHARED_PASS.0),
         [0, 4, 27],
         "tenths of a second for the units written and read back at 64 MiB a second"
     );
+    let (paced, pressed) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
+    assert_eq!((tenths(paced), tenths(pressed)), ([0, 1, 9], [0, 1, 5]));
+    let nvme = crate::storage::AttachShape::expected_grant(DeviceKind::Nvme) / 4_096;
+    page.states(&format!(
+        "On an NVMe device a command carries up to {nvme} units and the share is {} MB a second, which admits \
+         the units of the larger two in 0.1 and 0.9 seconds.",
+        paced / 1_000_000
+    ));
+    page.states(&format!(
+        "the pass then goes on at {} MB a second, 0.1 and 0.5 seconds for the same units, and every other \
+         charge to the share stays under {} MB a second",
+        pressed / 1_000_000,
+        paced / 1_000_000
+    ));
+    page.states("On an EBS volume and a rotating disk the pressed rate is the paced one.");
+    for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
+        let (paced, pressed) = crate::storage::AttachShape::pass_share(kind);
+        assert_eq!(paced, pressed, "{kind}");
+    }
     page.states(&format!(
         "A roll that finds no checkpoint of its tenure within half the delta blocks of the journal's head, {} \
          at 4,096 keys or more, runs the pass itself",

@@ -184,6 +184,7 @@ pub(super) struct Metadata<'a> {
     /// `turn` records which contender has priority when a checkpoint-unit command and a suffix block both need the
     /// journal cell.
     pub(super) turn: Turn,
+    pub(super) unit_price: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +193,16 @@ pub(super) enum Turn {
     Asked,
     Owed,
     Left,
+}
+
+pub(super) fn priced(price: Option<(u64, u64)>, bytes: u64) -> u64 {
+    match price {
+        Some((fast, paced)) if fast < paced => {
+            let charged = (u128::from(bytes) * u128::from(fast)).div_ceil(u128::from(paced));
+            u64::try_from(charged).unwrap_or(bytes)
+        }
+        _ => bytes,
+    }
 }
 
 /// Boxing `Copies` lets its fields grow while preserving the size of `Metadata` and the offsets of its other fields.
@@ -587,6 +598,7 @@ impl<'a> Metadata<'a> {
             delta: None,
             delta_retry: (0, 0),
             turn: Turn::Journal,
+            unit_price: None,
         }
     }
 
@@ -1071,13 +1083,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // SHARE-BEFORE-ISSUE: `Volume::submit` charges the recovery I/O share before issuing the command.
         // Checkpoint-unit commands and probe reads marked `charged` charge their byte counts against the recovery I/O
         // share. Slot commands charge their byte counts when `self.recovery_io.charges_load()` returns `true`.
+        let price = match target {
+            Target::UnitWrite { .. } | Target::UnitRead { .. } => metadata.unit_price,
+            _ => None,
+        };
         let charged = match target {
             Target::Slot => self.recovery_io.charges_load(),
             Target::UnitWrite { .. } | Target::UnitRead { .. } => true,
             Target::Probe { charged, .. } => charged,
             Target::Root | Target::Clear | Target::Survey | Target::Delta(_) => false,
         }
-        .then(|| u64::from(command.recorded.range.byte_len()));
+        .then(|| priced(price, u64::from(command.recorded.range.byte_len())));
         // When `recovery_io.admit` denies admission, `Volume::submit` returns 0 and leaves the command staged with its buffer.
         if let Some(bytes) = charged
             && !(self.recovery_io).admit(self.recovery.now(), bytes, IoClass::Bulk)
