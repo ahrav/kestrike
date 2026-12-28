@@ -24,17 +24,19 @@ use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::text::Text;
 
-use super::fixture::{ROW, State, at, parsed, text};
+use super::fixture::{ROW, STATE, State, at, parsed, text};
 use super::ways_out::{
     OTHER_SHA256, RECORD_SHA256, RELEASE, RELEASE_CASE, release_state, runnable,
 };
 use super::{integer, member, packages};
+use crate::process_support::Pinned;
 
 /// `credited` runs the controller-reset role with its observer directory at the sweep's default
 /// place, and returns the state, the case's ID and the receipt's path once the judge has credited
@@ -663,14 +665,36 @@ fn refused_by_its_files(profile: &str, reason: &str) -> (u8, String) {
     (1, line)
 }
 
+/// The threads of the process `pid` whose mask does not block SIGTERM, by the `SigBlk` line of
+/// each thread's status. A thread that ends between the listing and the read is not counted.
+fn open_to_sigterm(pid: libc::pid_t) -> usize {
+    let tasks = fs::read_dir(format!("/proc/{pid}/task")).expect("the lane's threads list");
+    let open = |task: fs::DirEntry| {
+        let status = fs::read_to_string(task.path().join("status")).ok()?;
+        let blocked = status
+            .lines()
+            .find_map(|line| line.strip_prefix("SigBlk:"))?;
+        let blocked = u64::from_str_radix(blocked.trim(), 16).expect("a hexadecimal mask");
+        (blocked & (1 << (libc::SIGTERM - 1)) == 0).then_some(())
+    };
+    let open = tasks.filter_map(|task| open(task.expect("a thread's entry")));
+    open.count()
+}
+
 /// `interrupt_behind_the_case` waits until the observer's log `log` holds a case's exit event,
-/// sends SIGTERM to the lane the stand-in named in the file `lane` under `root`, moves the FIFO
-/// the stand-in laid at `receipt.json` of the run directory to `root`, and opens it for reading
-/// and writing, which lets a save that waits on it go on. It reads what the lane wrote into the
-/// FIFO until the role has written its exit code, so a receipt longer than a pipe holds does not
-/// stall the lane. Each wait ends, with a panic, two minutes after the call.
-fn interrupt_behind_the_case(root: &Path, log: &Path) {
+/// pins the process the stand-in named in the file `lane` under `root` where that process
+/// carries `root` as the fixture's state, and sends it SIGTERM where one thread of it alone, the
+/// role's, does not block the signal. Only then does it move the FIFO the stand-in laid at
+/// `receipt.json` of the run directory to `root` and open it for reading and writing, which
+/// lets a save that waits on it go on: the role's thread takes the signal ahead of the end of
+/// its save, whatever the two processes' timing. It reads what the lane wrote into the FIFO, so
+/// that a receipt longer than a pipe holds does not stall the lane, until the role has written
+/// its exit code or `returned` has lost its sender, which the caller drops where the lane's
+/// call returns or unwinds. Each wait ends, with a panic, two minutes after the call, and a
+/// panic ahead of the role's exit code kills the pinned process.
+fn interrupt_behind_the_case(root: &Path, log: &Path, returned: &Receiver<()>) {
     let deadline = Instant::now() + Duration::from_secs(120);
+    let over = || matches!(returned.try_recv(), Err(TryRecvError::Disconnected));
     let pause = |what: &str| {
         assert!(Instant::now() < deadline, "{what}");
         thread::sleep(Duration::from_millis(2));
@@ -680,6 +704,7 @@ fn interrupt_behind_the_case(root: &Path, log: &Path) {
         events.is_ok_and(|events| events.contains(r#""kind": "exit""#))
     };
     while !exited() {
+        assert!(!over(), "the lane returned with no exit event in the log");
         pause("the log holds the case's exit event");
     }
     let lane = fs::read_to_string(root.join("lane")).expect("the stand-in named the lane");
@@ -688,14 +713,11 @@ fn interrupt_behind_the_case(root: &Path, log: &Path) {
         .split_once('\n')
         .expect("the lane's process and its run directory");
     let pid: libc::pid_t = pid.parse().expect("a process id");
-    assert_ne!(
-        pid.cast_unsigned(),
-        std::process::id(),
-        "the lane is a child"
-    );
-    // SAFETY: `kill` takes two integers and reads no memory.
-    let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
-    assert_eq!(sent, 0, "the lane takes the signal");
+    let lane = Pinned::carrying(pid, STATE, root.as_os_str())
+        .expect("the process the stand-in named carries the lane's state");
+    assert_eq!(open_to_sigterm(pid), 1, "one thread takes SIGTERM");
+    let sent = lane.signal(libc::SIGTERM).expect("the signal is sent");
+    assert!(sent, "the lane takes the signal");
     let aside = root.join("receipt.fifo");
     fs::rename(Path::new(run).join("receipt.json"), &aside).expect("the FIFO moves away");
     let mut fifo = fs::OpenOptions::new()
@@ -705,17 +727,20 @@ fn interrupt_behind_the_case(root: &Path, log: &Path) {
         .open(&aside)
         .expect("the FIFO opens");
     let mut written = [0_u8; 4096];
-    while !root.join("code").exists() {
+    while !root.join("code").exists() && !over() {
         let _ = fifo.read(&mut written);
         pause("the role ends");
     }
+    lane.released();
 }
 
 /// The lane ends a role uncredited for a cause that leaves nothing in a case's entry: a signal
 /// behind the last case. The stand-in case lays a FIFO at `receipt.json` of its run directory and
-/// names the lane's process, so the lane's save of the receipt behind the case waits, and a thread
-/// of this case sends the lane SIGTERM once the log holds the case's exit event and then lets the
-/// save go on. The lane exits 5 with the signal as the role's first failure, and the last line
+/// names the lane's process, so the lane's save of the receipt behind the case cannot end until
+/// a reader opens the FIFO. The role's process starts with SIGTERM blocked, which leaves the
+/// role's thread as the one that takes it. A thread of this case waits for the case's exit event
+/// in the log, sends the lane SIGTERM and only then opens the FIFO, so the role takes the signal
+/// behind its last case and ahead of the end of that save. The lane exits 5 with the signal as the role's first failure, and the last line
 /// of the log is the role's `end` event with the
 /// status 5. The judge refuses the receipt as the lane left it by the pass's sentence. The
 /// receipt's `credited` line and its `first_failure` line are then rewritten as text, and no other
@@ -736,9 +761,15 @@ fn a_role_the_lane_ended_on_a_signal_behind_its_last_case_stays_refused_with_its
     );
     fs::write(state.at("plan.then"), then).expect("the stand-in's FIFO is planned");
     let log = PathBuf::from(&observer).join("e7.jsonl");
+    state.term_blocked = true;
+    let (returns, returned) = mpsc::channel::<()>();
     let ran = thread::scope(|scope| {
-        let interrupter = scope.spawn(|| interrupt_behind_the_case(&root, &log));
-        let ran = state.lane(profile, &["--observer", &observer]);
+        let (root, log) = (&root, &log);
+        let interrupter = scope.spawn(move || interrupt_behind_the_case(root, log, &returned));
+        let ran = {
+            let _returns = returns;
+            state.lane(profile, &["--observer", &observer])
+        };
         interrupter.join().expect("the lane is interrupted");
         ran
     });
@@ -805,8 +836,10 @@ fn the_interrupter_signals_no_process_that_lacks_the_lane_s_state() {
     let mut stray = stray.arg("60").spawn().expect("the stray process starts");
     let lane = format!("{}\n{}\n", stray.id(), root.display());
     fs::write(root.join("lane"), lane).expect("the stray process is named");
+    let (_held, returned) = mpsc::channel::<()>();
     let helped = thread::scope(|scope| {
-        let helper = scope.spawn(|| interrupt_behind_the_case(root, &log));
+        let log = &log;
+        let helper = scope.spawn(move || interrupt_behind_the_case(root, log, &returned));
         helper.join()
     });
     let deadline = Instant::now() + Duration::from_millis(500);
