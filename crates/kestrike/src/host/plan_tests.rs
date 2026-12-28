@@ -9556,13 +9556,14 @@ fn a_full_owner_of_1_000_000_keys_runs_each_maintenance_call_to_its_last_stage_b
 }
 
 #[test]
-fn the_plan_asks_64_payload_parts_for_nvme_and_one_for_each_other_kind_and_for_no_mapped_device() {
+fn the_plan_asks_eight_payload_parts_for_nvme_and_one_for_each_other_kind_and_for_no_mapped_device()
+{
     let parts = |entry: Option<&NvmeBinding>| {
         let plan = Plan::of(&configured(), cpus(), entry).expect("the configuration plans");
         plan.storage.volume().payload_parts
     };
     for (kind, asked) in [
-        (DeviceKind::Nvme, 64),
+        (DeviceKind::Nvme, 8),
         (DeviceKind::Ebs, 1),
         (DeviceKind::Hdd, 1),
     ] {

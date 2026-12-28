@@ -231,7 +231,7 @@ pub enum ConfigError {
     },
     /// `volume.reserve_units` is zero.
     ZeroReserve,
-    /// `volume.payload_parts` is neither 1 nor a power of two from 8 to 64, or exceeds 1 on a volume whose `write_join` is nonzero.
+    /// `volume.payload_parts` is neither 1 nor 8, or exceeds 1 on a volume whose `write_join` is nonzero.
     PayloadParts {
         payload_parts: u32,
     },
@@ -359,8 +359,8 @@ impl StorageConfig {
     /// - `SlotCountExceedsEraReserve` if `slot_count` exceeds `u64::MAX -
     ///   2^63`.
     /// - `TableIndexLimit` if `slot_count` reaches `2^31 - 1`.
-    /// - `PayloadParts` if `payload_parts` is neither 1 nor a power of two
-    ///   from 8 to 64, or exceeds 1 while `write_join` is nonzero.
+    /// - `PayloadParts` if `payload_parts` is neither 1 nor 8, or exceeds 1
+    ///   while `write_join` is nonzero.
     /// - `ZeroReserve` if `reserve_units` is zero.
     /// - `ReserveExceedsPayload` if `reserve_units` plus the largest object's
     ///   charged units exceeds the payload units or overflows.
@@ -516,9 +516,7 @@ fn validate_volume(
     }
     let payload_parts = volume.payload_parts;
     let several = u64::from(payload_parts);
-    let admitted = payload_parts.is_power_of_two()
-        && (super::extent::PARTS_LEAST..=super::extent::PARTS_LIMIT).contains(&several)
-        && volume.write_join == 0;
+    let admitted = several == super::extent::PARTS && volume.write_join == 0;
     if payload_parts != 1 && !admitted {
         return Err(ConfigError::PayloadParts { payload_parts });
     }
