@@ -3738,7 +3738,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let mut outcomes = [None; DATA_GROUP];
         let mut places = [None; DATA_GROUP];
-        let mut holds: [Option<(NicHold<'a>, PeerId, u32)>; DATA_GROUP] = [None, None, None, None];
+        let mut holds: [Option<(NicHold<'a>, PeerId)>; DATA_GROUP] = [None, None, None, None];
         let mut resent: [Option<(PacketLease<'m>, Received)>; DATA_GROUP] =
             [None, None, None, None];
         for (at, entry) in group.into_iter().enumerate() {
@@ -3749,14 +3749,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 Err(reason) => outcomes[at] = Some(Err(reason)),
                 Ok((session, header)) => {
                     let len = lease.len();
-                    let hold = self.receive.hold(&mut lease, 0..len).ok();
+                    let body_at = put_body_at(lease.bytes());
+                    let hold = self.receive.hold_inner(&mut lease, body_at..len).ok();
                     match self
                         .put
                         .claim_place(&mut self.requests, (session, &header), lease)
                     {
                         Claim::Claimed(place) => {
                             places[at] = Some(place);
-                            holds[at] = hold.map(|hold| (hold, session.peer, len as u32));
+                            holds[at] = hold.map(|hold| (hold, session.peer));
                             self.offered[at] = Some(place.table());
                         }
                         Claim::Resent(lease) => resent[at] = Some((lease, meta)),
@@ -3781,26 +3782,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     fn push_places(
         &mut self,
         mut places: [Option<Place>; DATA_GROUP],
-        holds: [Option<(NicHold<'a>, PeerId, u32)>; DATA_GROUP],
+        holds: [Option<(NicHold<'a>, PeerId)>; DATA_GROUP],
         outcomes: &mut [Option<Result<(), DropReason>>; DATA_GROUP],
     ) -> [Option<Place>; DATA_GROUP] {
         let (key_epoch, endpoint) = (self.ring.epoch(), self.config.endpoint);
         for (at, hold) in holds.into_iter().enumerate() {
-            let (Some(place), Some((hold, peer, len))) = (places[at], hold) else {
+            let (Some(place), Some((hold, peer))) = (places[at], hold) else {
                 continue;
             };
-            let job = Job::new(
-                place,
-                peer,
-                key_epoch,
-                endpoint,
-                &hold,
-                0..HEADER_LEN,
-                put_body_at(hold.bytes())..len as usize,
-            );
-            let Some(job) = job else {
+            let placed = self.put.placed(&self.requests, place);
+            let header = placed.and_then(|(packet, _)| packet.bytes().first_chunk());
+            let Some(header) = header else {
                 continue;
             };
+            let job = Job::new(place, peer, key_epoch, endpoint, header, &hold);
             match self.checks.push(hold, job) {
                 Ok(()) => {
                     places[at] = None;
@@ -3847,8 +3842,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .put
             .placed(&self.requests, place)
             .map(|(packet, peer)| {
-                let frame = parse(self.crc, packet.bytes(), false)
-                    .map_err(|_| Unsettled::frame(DropReason::Body))?;
+                let frame = verdict
+                    .frame(self.crc, packet.bytes())
+                    .ok_or(Unsettled::frame(DropReason::Body))?;
                 let frame = (self.ring)
                     .authenticate_checked(&frame, peer, verdict)
                     .map_err(|_| Unsettled::frame(DropReason::Unauthenticated))?;

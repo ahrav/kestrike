@@ -198,6 +198,10 @@ impl<H: Held, P: Copy, R: Runtime> Checker<H, P, R> {
         self.owed
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "a refused push hands its hold and its job back by value, with no allocation"
+    )]
     pub fn push(&mut self, hold: H, job: Job<P>) -> Result<(), Refused<H, P>> {
         let slots = self.out.len() as u32;
         if self.out() == slots || !job.lies_in(hold.bytes()) {

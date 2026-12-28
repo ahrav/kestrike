@@ -12,12 +12,11 @@ use loom::thread;
 
 use crate::net::auth::KeyEntry;
 use crate::net::auth_tests::{CLIENT, ENDPOINT, KEY, OTHER_KEY};
-use crate::net::datagram::{HEADER_LEN, PeerId};
-use crate::net::frame::parse;
+use crate::net::datagram::PeerId;
 use crate::storage::Crc32c;
 
 use super::checker::Checker;
-use super::checker_tests::{body, keyed, sealed};
+use super::checker_tests::{BODY_AT, body, keyed, sealed};
 use super::job::{Held, Job, pass};
 use super::ring::{Producer, ring};
 use super::runtime::{Mail, Runtime, Slot, Word};
@@ -184,7 +183,7 @@ struct PacketHold(Arc<Packet>);
 // SAFETY: the packet's bytes stay allocated and unwritten while any `Arc` of the packet lives.
 unsafe impl Held for PacketHold {
     fn bytes(&self) -> &[u8] {
-        &self.0.datagram
+        &self.0.datagram[BODY_AT..]
     }
 }
 
@@ -230,8 +229,8 @@ fn checker_kernel(owner: Owner, rekeys: bool) -> Arc<Counts> {
             worker.run(checked, Empty);
         });
         let hold = PacketHold(Arc::clone(&packet));
-        let (header, body) = (0..HEADER_LEN, HEADER_LEN..packet.datagram.len());
-        let job = Job::new(7, PEER, 1, ENDPOINT, &hold, header, body).expect("a frame");
+        let header = packet.datagram.first_chunk().expect("a whole header");
+        let job = Job::new(7, PEER, 1, ENDPOINT, header, &hold);
         assert!(checker.push(hold, job).is_ok());
         if matches!(owner, Owner::GivesThePacketBack) {
             drop(checker.out[0].take());
@@ -251,7 +250,9 @@ fn checker_kernel(owner: Owner, rekeys: bool) -> Arc<Counts> {
             }
         };
         assert_eq!((verdict.place, verdict.key_epoch), (7, 1));
-        let frame = parse(Crc32c::detect(), &packet.datagram, false).expect("it parses");
+        let frame = verdict
+            .frame(Crc32c::detect(), &packet.datagram)
+            .expect("it parses");
         let authenticated = ring.authenticate_checked(&frame, PEER, &verdict).is_ok();
         let counts_it = match owner {
             Owner::CountsByThePassAlone => verdict.passed,

@@ -25,8 +25,8 @@ fn a_push_goes_to_the_checker_that_owes_the_fewer_bytes_and_each_place_comes_bac
         let mut leases = Vec::new();
         for (place, len) in [(0, 8192), (1, 100), (2, 100), (3, 4096)] {
             let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(len)));
+            let pushed = job(place, 1, &lease, &hold);
             leases.push((lease, len));
-            let pushed = job(place, 1, &hold);
             assert!(set.push(hold, pushed).is_ok(), "place {place}");
             if place == 2 && threads == 0 {
                 assert_eq!(set.owes(), [8392]);
@@ -65,16 +65,16 @@ fn two_inline_checkers_share_the_bytes_by_what_each_owes() {
         (1, 100, [8192, 100]),
         (2, 100, [8192, 100]),
     ] {
-        let (_lease, hold) = packet(&pool, &sealed(&ring, 1, &body(len)));
-        let pushed = job(place, 1, &hold);
+        let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(len)));
+        let pushed = job(place, 1, &lease, &hold);
         refused = set.push(hold, pushed).err();
         assert_eq!(set.owes(), owes, "behind place {place}");
     }
     let refused = refused.expect("both checkers of one slot hold a job");
     assert_eq!(set.check_here(&refused).map(|here| here.place), Some(2));
     assert_eq!(set.take().map(|verdict| verdict.place), Some(0));
-    let (_lease, hold) = packet(&pool, &sealed(&ring, 1, &body(2048)));
-    let pushed = job(3, 1, &hold);
+    let (lease, hold) = packet(&pool, &sealed(&ring, 1, &body(2048)));
+    let pushed = job(3, 1, &lease, &hold);
     assert!(set.push(hold, pushed).is_ok());
     assert_eq!(set.owes(), [2048, 100], "the first checker owed nothing");
     assert_eq!(set.take().map(|verdict| verdict.place), Some(1));
