@@ -288,6 +288,11 @@ const RECEIVE: (u32, u32) = (1024, 600);
 const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
+/// The time ceilings the capture policy lets by between two passes of a tenure whose log holds an unspent share of
+/// its blocks (`SlotsOverBlocks` of the capture duties). A checkpoint then stands at most ten ceilings, 600
+/// seconds, behind its pass's start before the next pass starts, under the 900 seconds at which the alarm row
+/// `checkpoint-stale` counts a checkpoint stale.
+const CAPTURE_SPREAD: u32 = 9;
 /// The interval between the unit writes of a capture pass, in nanoseconds.
 const CAPTURE_UNIT_NS: u64 = 100_000;
 /// The cap of a roll at the tenure's bound, in microseconds of the turn clock. A roll that has not withdrawn the
@@ -1247,6 +1252,7 @@ impl Plan {
         let pass = (
             self.shaped.shape.buffer_bytes / IO_UNIT as u32,
             self.walk_slots,
+            CAPTURE_SPREAD,
         );
         Serving {
             plane: Some(plane),

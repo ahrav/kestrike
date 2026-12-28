@@ -464,6 +464,21 @@ impl SuffixLog {
         self.open.is_some() && self.opened.is_none() && self.head == cut
     }
 
+    /// Whether an open log that runs once through its region holds above `cut` fewer blocks than an even share
+    /// of the blocks from `cut` to its bound, split over `free` further cuts and the stretch behind the last of
+    /// them: `(head - cut) * (free + 1) < bound - cut`. A closed log, a log that turns, whose bound no head
+    /// reaches, and a `cut` above the head hold no such share.
+    pub fn share_unspent(&self, cut: u64, free: u64) -> bool {
+        let (Some((_, j)), Ring::Once) = (self.open, self.ring) else {
+            return false;
+        };
+        let Some(since) = self.head.checked_sub(cut) else {
+            return false;
+        };
+        let ahead = self.exhausted(j).saturating_sub(self.head);
+        since.saturating_mul(free.saturating_add(1)) < since.saturating_add(ahead)
+    }
+
     /// Returns `true` when a sealed block awaits its write and the outstanding write count is zero.
     pub fn pending(&self) -> bool {
         self.outstanding.is_none() && !self.sealed.is_empty()

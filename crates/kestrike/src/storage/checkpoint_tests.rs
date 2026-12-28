@@ -2744,7 +2744,10 @@ fn a_capture_with_no_free_slot_refuses_before_any_unit() {
     )
     .unwrap();
     let mut possible = PossiblyNamed::new((shard(), SESSION), layout, stored(&store).1.checkpoint);
-    for capture in [2, 3, 4] {
+    // Of the three slots the start's checkpoint names one. The first capture names a second and frees the
+    // start's, and each later one leaves its predecessor's slot quarantined.
+    assert_eq!(possible.free_slots(), 2, "the slots beside the named one");
+    for (capture, free) in [(2, 2), (3, 1), (4, 0)] {
         let (mut stage, _) = landed(&mut possible, &layout, &mut bytes, capture);
         let current = read(&mut host);
         let known = current.value().checkpoint;
@@ -2757,6 +2760,7 @@ fn a_capture_with_no_free_slot_refuses_before_any_unit() {
             &mut stage,
         )
         .unwrap();
+        assert_eq!(possible.free_slots(), free, "behind capture {capture}");
     }
     assert_eq!(possible.free_slot(), None);
     let before = (stored(&store), bytes.clone());

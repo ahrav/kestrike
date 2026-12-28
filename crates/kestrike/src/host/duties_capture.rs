@@ -31,6 +31,19 @@
 //!   changed membership waits until a record view submitted after the start's first read of the log completes. A
 //!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication
 //!   due, and a start that a roll requests, proceed on the views completed so far.
+//! - `SlotsOverBlocks`: a tenure names each checkpoint in a slot it has not named before, and its log runs once
+//!   through its delta region, so a start at each time ceiling ends a tenure of few changes at its slots with most
+//!   of its blocks unwritten. The interval between two checkpoints follows the budgets a checkpoint spends and
+//!   no fixed period (Young, *A First Order Approximation to the Optimum Checkpoint Interval*, 1974). While the
+//!   duties' read names a checkpoint of this tenure, a start that the policy's
+//!   triggers alone make due over a changed membership is passed, and the ceiling counts again, while the log holds
+//!   above that checkpoint's cut fewer blocks than an even share of the blocks from the cut to the log's bound: the
+//!   share of one of the set's free slots and of the stretch behind the last of them
+//!   ([`SuffixLog::share_unspent`]). The policy admits at most its `spread_ceilings` such ceilings between two
+//!   pass starts ([`CapturePolicy::spreads`]), so a checkpoint stands at most that many ceilings and one more
+//!   behind its pass's start before the next pass starts; the owner's age of the checkpoint counts on through
+//!   them. A policy from [`CapturePolicy::new`] admits none. A tenure whose record names another tenure's
+//!   checkpoint, a start with a publication due and a start that a roll requests are passed by none.
 //! - Kept unit buffers: the tenure keeps the unit buffers of its last stage between passes, and the next encode
 //!   writes its units into them before it allocates; that encode writes every byte of each unit it stages
 //!   ([`StagedCheckpoint::encode`]). Each walk turn and each encode checks the kept buffers with the cut's copy and
@@ -53,6 +66,7 @@
 //!
 //! [`checkpoint::publish`]: crate::storage::checkpoint::publish
 //! [`SuffixLog::empty_from`]: crate::storage::recovery::suffix::SuffixLog::empty_from
+//! [`SuffixLog::share_unspent`]: crate::storage::recovery::suffix::SuffixLog::share_unspent
 
 use super::super::exit::{Exit, Rerun};
 use super::super::lane::{Job, Publish};
@@ -596,9 +610,18 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     return Ok(Pass::Idle);
                 }
                 Err(CaptureError::Unavailable) => return Ok(Pass::Idle),
-                Ok(None) if free && !self.viewed_behind_look() => return Ok(Pass::Idle),
+                Ok(None) => match self.share_unspent(owner) {
+                    Ok(true) => {
+                        self.counts().policy.passed(nanos(now));
+                        return Ok(Pass::Idle);
+                    }
+                    Err(CaptureError::Unavailable) => return Ok(Pass::Idle),
+                    Ok(false) if free && !self.viewed_behind_look() => return Ok(Pass::Idle),
+                    // The start path handles `Poisoned` and `Closed`.
+                    Ok(false) | Err(_) => {}
+                },
                 // The start path handles `Poisoned` and `Closed`.
-                Ok(None) | Err(_) => {}
+                Err(_) => {}
             }
         }
         let Set::Here(possible) = &self.possible else {
@@ -859,6 +882,37 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 Ok(empty.then_some(named))
             }
             None => Ok(None),
+        }
+    }
+
+    /// `share_unspent` returns whether `SlotsOverBlocks` passes this time ceiling: the duties' read names a
+    /// checkpoint of the owner's tenure, the policy admits one more passed ceiling ([`CapturePolicy::spreads`]),
+    /// and the open suffix log satisfies [`SuffixLog::share_unspent`] at the read's cut for the set's free slots.
+    ///
+    /// # Errors
+    ///
+    /// As [`checkpoint_current`](Self::checkpoint_current).
+    ///
+    /// [`SuffixLog::share_unspent`]: crate::storage::recovery::suffix::SuffixLog::share_unspent
+    fn share_unspent<'a, D: Disk, T: Datagrams<'a>>(
+        &self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+    ) -> Result<bool, CaptureError> {
+        let spreads = (self.capture.as_ref()).is_some_and(|capture| capture.policy.spreads());
+        let Set::Here(set) = &self.possible else {
+            return Ok(false);
+        };
+        let session = owner.tenure().get();
+        let own = (self.read.as_ref().map(Read::value)).and_then(|record| {
+            let named = (record.checkpoint).filter(|named| named.session == session);
+            named.map(|_| record.cut)
+        });
+        match own {
+            Some(cut) if spreads => {
+                let free = set.free_slots();
+                (owner.storage()).with_suffix_counted(|log| log.share_unspent(cut, free))
+            }
+            _ => Ok(false),
         }
     }
 

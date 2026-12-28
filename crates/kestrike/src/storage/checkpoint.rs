@@ -255,6 +255,15 @@ impl PossiblyNamed {
         })
     }
 
+    /// The layout's slots outside the set and the quarantine: the reservations the set could still place one
+    /// behind another. As [`free_slot`](Self::free_slot) it is a hint, and it counts a slot no placement of a
+    /// cut's rows would take.
+    pub fn free_slots(&self) -> u64 {
+        let taken = self.unavailable();
+        let free = (0..self.layout.slots).filter(|slot| !taken.contains(slot));
+        free.count() as u64
+    }
+
     /// The slot a reservation of checkpoint `ck` for a cut of `rows` extent rows would take.
     ///
     /// # Errors

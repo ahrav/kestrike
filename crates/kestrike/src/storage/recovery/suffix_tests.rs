@@ -2119,6 +2119,48 @@ fn an_open_log_is_empty_from_its_head_while_its_open_block_holds_no_record() {
     );
 }
 
+/// A region of 20 blocks from LSN 10 ends at 30. Above a cut at 10, three free slots and the stretch behind the
+/// last of them split its 20 blocks in four, 5 blocks each: the share is unspent through 4 blocks and spent at 5.
+/// Above a cut at 15 two free slots split the 15 blocks left in three, 5 each, and with no free slot the share is
+/// every block to the bound.
+#[test]
+fn a_log_that_runs_once_holds_an_unspent_share_while_its_blocks_above_a_cut_are_under_an_even_split()
+ {
+    let mut log = open(10, 30, 20);
+    assert!(log.share_unspent(10, 3), "no block above the cut");
+    for lsn in 10..14 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    assert!(log.share_unspent(10, 3), "4 blocks of a share of 5");
+    assert_eq!(one_block(&mut log, 14), Ok(position(14, 0)));
+    assert!(!log.share_unspent(10, 3), "5 blocks of a share of 5");
+    assert!(
+        log.share_unspent(10, 2),
+        "two free slots leave a share above 6"
+    );
+    assert!(log.share_unspent(15, 2), "no block above a cut at the head");
+    assert!(!log.share_unspent(16, 2), "a cut above the head");
+    for lsn in 15..20 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    assert!(!log.share_unspent(15, 2), "5 blocks of the 15 above 15");
+    assert!(log.share_unspent(15, 0), "with no free slot, every block");
+    for lsn in 20..30 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    assert!(!log.share_unspent(15, 0), "the head at the bound");
+    let mut turning = open(10, 30, 20);
+    turning.turns();
+    assert!(!turning.share_unspent(10, 3), "a log that turns");
+    let mut closed = open(10, 30, 20);
+    closed.close();
+    assert!(!closed.share_unspent(10, 3), "a closed log");
+    assert!(
+        !SuffixLog::default().share_unspent(0, 3),
+        "a log that never opened"
+    );
+}
+
 #[test]
 fn no_block_ends_more_remove_records_than_removes_a_block_and_some_block_ends_that_many() {
     let blocks = 64;

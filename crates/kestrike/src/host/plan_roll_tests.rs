@@ -1141,6 +1141,29 @@ fn ten_tenures_at_300_puts_a_second_publish_99_puts_in_100_and_open_the_same_blo
     ten_tenures_in_a_row(1_000_000 / 300);
 }
 
+/// `SlotsOverBlocks` under the plan's policy. A fresh tenure names its first checkpoint at its open, which leaves
+/// three free slots, and its log runs once through 4,099 blocks, so the even share above that cut is a quarter of
+/// them, 1,025 blocks. At 10 PUTs a second, a block each, the tenure holds some 600 blocks at its first time
+/// ceiling and passes it, and some 1,200 at its second, where its pass starts: two publications in 130 seconds,
+/// where a pass at each ceiling gives three. At 40 PUTs a second it holds some 2,400 at the first ceiling and
+/// starts its pass there: two publications in 70 seconds, where a tenure that passed a ceiling whatever its blocks
+/// would hold one.
+#[test]
+fn a_tenure_passes_a_time_ceiling_under_an_even_share_of_its_blocks_and_starts_its_pass_at_the_share()
+ {
+    for (put_us, seconds, publications) in [(100_000, 130, 2), (25_000, 70, 2)] {
+        let (plan, bytes, volume) = standby_named();
+        assert_eq!(delta_blocks(&plan.layout()), 4_099);
+        let cut = (Cut::At(seconds * 1_000_000), false);
+        let offer = Offer { put_us, ..OFFER };
+        let fresh = (Role::Fresh, &volume);
+        let left = stream_over(&plan, bytes, fresh, (0, 1), cut, 1, offer);
+        assert_eq!((left.exit, left.refused), (Exit::Stopped, 0), "{put_us}");
+        let published = left.checkpoint_changes;
+        assert_eq!(published, publications, "{put_us}: {} PUTs", left.sent);
+    }
+}
+
 #[test]
 fn a_pace_that_returns_behind_a_rest_250_blocks_under_the_bound_is_read_in_a_quarter_view_period_and_no_put_is_refused()
  {

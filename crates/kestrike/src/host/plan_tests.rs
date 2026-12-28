@@ -593,7 +593,7 @@ fn a_plan_walks_410_slots_a_turn_on_an_instance_nvme_drive_and_41_on_every_other
         let plan = Plan::of(&config, cpus(), entry.as_ref()).expect("the configuration plans");
         let plane = Plane(Box::new(fresh_tests::plane()));
         let serving = plan.serving(plane, config.periods, hosted(&plan, &Rc::default()));
-        let (_, _, (_, walk_slots)) = serving.capture.expect("the plan gives a capture policy");
+        let (_, _, (_, walk_slots, _)) = serving.capture.expect("the plan gives a capture policy");
         walk_slots
     };
     assert_eq!(walk(Some(mapped(DeviceKind::Nvme))), 410);
@@ -2356,12 +2356,13 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             if stepping.store_us > 0 && !stepping.threaded {
                 duties.inline_lane().defer();
             }
-            if let Some((config, headroom, (run_units, walk_slots))) = capture {
+            if let Some((config, headroom, (run_units, walk_slots, spread))) = capture {
                 let policy = CapturePolicy::new(config, live * ROUND_US * 1_000, &mut budget);
                 let policy = policy.expect("the start's budget holds the policy's side list");
                 let run_units = stepping.pass_run.unwrap_or(run_units);
                 let policy = policy.in_runs(run_units).expect("the plan's run");
                 let policy = policy.walking(walk_slots).expect("the plan's walk");
+                let policy = policy.spreading(spread);
                 (duties.set_capturing(policy, headroom))
                     .expect("the duties take the plan's policy");
             }
@@ -3007,7 +3008,8 @@ fn journal_at_rest(round: &Round<'_, '_>) -> bool {
 }
 
 #[test]
-fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_ceiling_behind_it() {
+fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_passes_its_first_time_ceiling_over_one_change()
+ {
     // The lab configuration and the wider sizing, under the endpoint identifier that the fixture's client names.
     let lab = Config {
         endpoint: OWNER.endpoint,
@@ -3048,8 +3050,10 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         let fresh = (Role::Fresh, &volume);
         let (exit, warm) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
         assert_eq!((exit, warm), (Exit::Stopped, false));
-        let [first, second] = named[..] else {
-            panic!("the tenure names two checkpoints: {named:?}");
+        // The one change stands in one block, under the even share of the log's blocks that three free slots
+        // leave, so the time ceiling behind the first pass's start goes by with no pass (`SlotsOverBlocks`).
+        let [first] = named[..] else {
+            panic!("the tenure names one checkpoint through its first time ceiling: {named:?}");
         };
         assert!(
             first <= 1_000,
@@ -3059,10 +3063,6 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
             outcome,
             Some(UploadOutcome::Published),
             "the change behind the first checkpoint"
-        );
-        assert!(
-            (CEILING_ROUNDS..CEILING_ROUNDS + 1_000).contains(&second),
-            "the next checkpoint, one ceiling behind the first pass's start and no earlier: {named:?}"
         );
     }
     let plan = planned(&wide).expect("the configuration plans");

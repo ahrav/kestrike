@@ -1237,6 +1237,38 @@ fn unchanged_restarts_the_ceiling_and_clears_the_bytes_of_an_idle_policy() {
         "a call during a pass keeps the bytes fed during it"
     );
 }
+
+/// A policy that spreads over two ceilings lets two by between two passes and no third; each restarts the
+/// ceiling, a pass's start gives the two back, and a policy from `new` lets none by.
+#[test]
+fn a_spreading_policy_lets_its_ceilings_by_between_two_passes_and_no_more() {
+    let cfg = config();
+    let none = CapturePolicy::new(cfg, 0, &mut engine()).unwrap();
+    assert!(!none.spreads(), "a policy from `new`");
+    let mut p = CapturePolicy::new(cfg, 0, &mut engine())
+        .unwrap()
+        .spreading(2);
+    for by in 1..=2 {
+        let at = by * cfg.time_ceiling_ns;
+        assert!(p.spreads() && p.due(at, false, false), "ceiling {by}");
+        p.passed(at);
+        assert!(!p.due(at + cfg.time_ceiling_ns - 1, false, false));
+    }
+    assert!(!p.spreads(), "two ceilings went by");
+    assert!(p.due(3 * cfg.time_ceiling_ns, false, false));
+    p.started(3 * cfg.time_ceiling_ns).unwrap();
+    assert!(!p.spreads(), "a pass in flight");
+    p.passed(4 * cfg.time_ceiling_ns);
+    p.finished();
+    assert!(
+        p.due(4 * cfg.time_ceiling_ns, false, false),
+        "a call during a pass keeps the ceiling at the pass's start"
+    );
+    assert!(p.spreads(), "the pass's start gave the ceilings back");
+    p.passed(4 * cfg.time_ceiling_ns);
+    p.passed(5 * cfg.time_ceiling_ns);
+    assert!(!p.spreads(), "and the call during the pass counted none");
+}
 #[test]
 fn load_guard_refuses() {
     let a = entry(0, 1, 0);

@@ -2,7 +2,7 @@
 //!
 //! # Triggers
 //!
-//! While the policy is idle, a pass is due when the byte count reaches `byte_trigger`, `time_ceiling_ns` elapses, or a planned restart stops fills. Both thresholds measure from the most recent `started` call or idle `unchanged` call, whichever came later. A caller calls `unchanged` in place of starting a pass when its membership matches the last published pass.
+//! While the policy is idle, a pass is due when the byte count reaches `byte_trigger`, `time_ceiling_ns` elapses, or a planned restart stops fills. Both thresholds measure from the most recent `started` call or idle `unchanged` call, whichever came later. A caller calls `unchanged` in place of starting a pass when its membership matches the last published pass, and `passed` in place of starting one over a changed membership whose pass it puts off: `passed` restarts both thresholds as `unchanged` does, and `spreads` admits it at most `spread_ceilings` times between two `started` calls, so a time ceiling that keeps coming due starts a pass behind at most that many ceilings.
 //!
 //! # Pacing and the boost
 //!
@@ -58,6 +58,9 @@ pub struct CapturePolicy {
     boosted: bool,
     run_units: u32,
     walk_slots: u32,
+    // the most time ceilings in a row that `passed` lets by with no pass, and those let by since the last `started`
+    spread_ceilings: u32,
+    spread: u32,
 }
 impl CaptureConfig {
     /// Whether the side list has an entry for every member of one pass's snapshot: `q_cap >= min(n_max, slot_bound)`. Members of several extents can exhaust `extent_words` first.
@@ -138,6 +141,8 @@ impl CapturePolicy {
             boosted: false,
             run_units: 1,
             walk_slots: UNIT_ENTRIES as u32,
+            spread_ceilings: 0,
+            spread: 0,
         })
     }
     /// `in_runs` sets `run_units`, the most units one checkpoint-unit command of a pass carries. A policy from `new` holds 1.
@@ -155,6 +160,22 @@ impl CapturePolicy {
         }
         self.walk_slots = walk_slots;
         Ok(self)
+    }
+    /// `spreading` sets `spread_ceilings`, the most time ceilings in a row that [`passed`](Self::passed) lets by between two passes. A policy from `new` holds 0, which lets none by.
+    pub fn spreading(mut self, ceilings: u32) -> Self {
+        self.spread_ceilings = ceilings;
+        self
+    }
+    /// Whether an idle policy may let one more time ceiling by with no pass: fewer than `spread_ceilings` went by since the last `started` call.
+    pub fn spreads(&self) -> bool {
+        !self.in_flight && self.spread < self.spread_ceilings
+    }
+    /// Lets the time ceiling at `now` by with no pass over a membership that changed: counts it toward `spread_ceilings`, clears the byte count and restarts the time ceiling at `now`, as `unchanged` does, and leaves the policy idle. During a pass, `passed` preserves the policy's state.
+    pub fn passed(&mut self, now: u64) {
+        if !self.in_flight {
+            self.spread = self.spread.saturating_add(1);
+            self.unchanged(now);
+        }
     }
     /// Adds `bytes` toward `byte_trigger`, saturating. Bytes changed during a pass count toward the next one.
     pub fn changed_bytes(&mut self, bytes: u64) {
@@ -174,7 +195,7 @@ impl CapturePolicy {
             self.last_start = now;
         }
     }
-    /// Records a pass started at `now`: clears the byte count and the boost, restarts the time ceiling, and makes the first unit due immediately.
+    /// Records a pass started at `now`: clears the byte count, the boost and the count of ceilings `passed` let by, restarts the time ceiling, and makes the first unit due immediately.
     ///
     /// # Errors
     ///
@@ -186,6 +207,7 @@ impl CapturePolicy {
         self.in_flight = true;
         self.boosted = false;
         self.bytes = 0;
+        self.spread = 0;
         self.last_start = now;
         self.next_unit = now;
         Ok(())
