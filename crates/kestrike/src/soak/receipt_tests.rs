@@ -2064,6 +2064,77 @@ fn an_existing_receipt_at_another_case_of_a_reserved_name_is_refused_and_a_same_
 }
 
 #[test]
+fn a_receipt_in_another_owner_s_store_or_at_a_reserved_name_of_its_state_directory_is_refused_and_one_alone_in_its_directory_opens()
+ {
+    use std::os::unix::fs::DirBuilderExt;
+    let [state, other] = ["receipt-own-owner", "receipt-other-owner"].map(state);
+    drop(Held::acquire(&other).unwrap());
+    let store = other.join(STORE_DIR);
+    let [outside, restored, alone] =
+        ["receipts", "restored", "alone"].map(|name| state.with_extension(name));
+    fs::DirBuilder::new().mode(0o700).create(&store).unwrap();
+    for directory in [&outside, &restored, &alone] {
+        fs::create_dir(directory).unwrap();
+    }
+    let standing = [
+        store.join("shard-1"),
+        restored.join("watermark"),
+        other.join("mappings"),
+        alone.join("authority"),
+    ];
+    for file in &standing {
+        fs::write(file, b"an existing file").unwrap();
+    }
+    std::os::unix::fs::symlink(&standing[0], outside.join("link")).unwrap();
+    let listed = |directory: &Path| {
+        let mut names: Vec<_> = fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let directories = [&store, &outside, &restored, &other, &alone];
+    let before = directories.map(|directory| listed(directory));
+    let rows = [
+        ("by its own name", standing[0].clone()),
+        ("through a link", outside.join("link")),
+        ("at the staging name beside it", store.join("shard-1.tmp")),
+        ("beside a watermark alone", restored.join("receipt")),
+        ("at a state directory's record", standing[2].clone()),
+        ("alone in its directory", standing[3].clone()),
+    ];
+    let lock = Held::acquire(&state).unwrap();
+    let opened = rows.map(|(row, path)| (row, open_receipt(&path, &lock).map(drop)));
+    drop(lock);
+    let after = directories.map(|directory| listed(directory));
+    let kept = standing.each_ref().map(|file| fs::read(file).ok());
+    for directory in [&outside, &restored, &alone] {
+        fs::remove_dir_all(directory).unwrap();
+    }
+    remove(&other);
+    remove(&state);
+    let named = |record: &str| Err(format!("KESTRIKE_SOAK_RECEIPT names the {record} record"));
+    assert_eq!(
+        opened,
+        [
+            ("by its own name", named("soak-store/shard-1")),
+            ("through a link", named("soak-store/shard-1")),
+            (
+                "at the staging name beside it",
+                named("soak-store/shard-1.tmp")
+            ),
+            ("beside a watermark alone", named("soak-store/receipt")),
+            ("at a state directory's record", named("mappings")),
+            ("alone in its directory", Ok(())),
+        ],
+        "a receipt in a directory that holds a shard record or a watermark, or at a reserved name beside a lock file, replaces another owner's record"
+    );
+    assert_eq!(after, before, "no open makes or removes an entry");
+    assert_eq!(kept, [(); 4].map(|()| Some(b"an existing file".to_vec())));
+}
+
+#[test]
 fn a_listed_record_missing_at_its_lookup_refuses_a_receipt_that_links_it_and_keeps_its_bytes() {
     type Hook = &'static std::thread::LocalKey<std::cell::Cell<Option<Box<dyn FnOnce()>>>>;
     let state = state("receipt-listed-missing");
