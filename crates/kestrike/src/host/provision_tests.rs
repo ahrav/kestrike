@@ -1764,9 +1764,15 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
 /// `supervisor`, the three names that directory's supervisor replaces or appends to, is refused as
 /// standing in another owner's state directory, and the file that stands there keeps its bytes; so is a
 /// name there that ends in a period, and a plain name no owner uses is admitted there. The same names in a
-/// directory that holds no lock file are admitted. An admission that held a name to the configuration's
+/// directory that holds no lock file are admitted. A path at or below that directory's store directory,
+/// under the store's name in either ASCII case, is refused the same way, since that configuration's reset
+/// removes the store's files, and the same path below a directory with no lock file is admitted. The
+/// configuration's own state directory is not taken for another's: a directory there under the store's name
+/// in another case is judged alike with and without the own lock's file. An
+/// admission that held a name to the configuration's
 /// own state directory alone would admit each of them, and the other directory's supervisor would write
-/// over the key file.
+/// over the key file; one that looked for the lock's file in the key file's own directory alone would admit
+/// a file below the store directory.
 #[test]
 fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
     let rig = Rig::new();
@@ -1795,6 +1801,28 @@ fn a_key_file_under_an_owner_s_name_in_another_state_directory_is_refused() {
     let spelled = with_keys(other.path("principals.1."));
     assert_eq!(spelled, Some(Unplaced::Elsewhere(Place::Keys)));
     assert_eq!(with_keys(other.path("principals.1")), None);
+    for store in ["soak-store", "Soak-Store"] {
+        for held in [&other, &apart] {
+            for dir in [held.path(store), held.path(store).join("below")] {
+                fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+            }
+        }
+        for below in ["principals.1", "below/principals.1"] {
+            let refused = with_keys(other.path(store).join(below));
+            let elsewhere = Some(Unplaced::Elsewhere(Place::Keys));
+            assert_eq!(refused, elsewhere, "{store}/{below}");
+            let admitted = with_keys(apart.path(store).join(below));
+            assert_eq!(admitted, None, "{store}/{below}");
+        }
+    }
+    // The configuration's own state directory is no other configuration's: a directory there under the
+    // store's name in another case is judged the same with the own lock's file beside it as without it.
+    let cased = rig.state.path("Soak-Store");
+    fs::DirBuilder::new().mode(0o700).create(&cased).unwrap();
+    let without = with_keys(cased.join("principals.1"));
+    assert_ne!(without, Some(Unplaced::Elsewhere(Place::Keys)));
+    fs::write(rig.state.path("bind.lock"), b"").unwrap();
+    assert_eq!(with_keys(cased.join("principals.1")), without);
 }
 
 /// PLACES-BEFORE-LOCK: a key path whose last component is a link is refused by the admission both commands

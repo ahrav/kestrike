@@ -80,7 +80,7 @@ byte for byte as it stood, unlinks its own staging file where the staging name s
 state directory, a name the owner uses there (the lock's file, the host key, the assignment, the authority
 record, the mappings, the store directory, the supervisor's record, the open file, the report file of a supervised host, a retained record, or the mark of the boot, `cell-unstopped`, and each name that opens with its name in any ASCII case, which a `reset` keeps; of the other names in that directory, one
 of plain ASCII with no period or space at its end is admitted, and another spelling is refused, since a
-directory that folds names could read it as one of the owner's), names such a name in another directory that holds the owner lock's file `bind.lock`, which is another configuration's state directory, where that owner and its supervisor write those entries,
+directory that folds names could read it as one of the owner's), names such a name in another directory that holds the owner lock's file `bind.lock`, which is another configuration's state directory, where that owner and its supervisor write those entries, or stands at or below that directory's store directory, whose files that configuration's `reset` removes,
 names a staging name anywhere, stands at or below the store directory, whose files `reset`
 removes, or reaches its file through a process's own view, a view mounted at the file's own name among
 them; a `keys` path that continues past its file's name, or whose directory is a file, is refused as well,

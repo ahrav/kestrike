@@ -12,7 +12,8 @@
 //!   state directory ([`entry`]) in any ASCII case, or any name of the state directory that is not plain
 //!   ASCII or ends in a period or a space, whether an entry of the owner's spells so or not, and the same
 //!   names in every other directory that holds the owner lock's file, which is another configuration's state
-//!   directory, where that configuration's owner and its supervisor write those entries; one that stands
+//!   directory, where that configuration's owner and its supervisor write those entries, and a path at or
+//!   below such a directory's store directory, which that configuration's reset empties; one that stands
 //!   at or below the store directory, whose every regular file a
 //!   reset removes, and one that reaches either file through a directory another user can write
 //!   or through a path at or below a `proc` file system, where a link names a process's own view, or whose
@@ -217,7 +218,8 @@ enum Unplaced {
     Spelling(Place),
     /// The file stands in another configuration's state directory, a directory that holds the owner lock's
     /// file, under a name that [`Unplaced::Entry`] or [`Unplaced::Spelling`] refuses in the configuration's
-    /// own: that directory's owner and its supervisor write the owner's entries there.
+    /// own: that directory's owner and its supervisor write the owner's entries there. Or it stands at or
+    /// below that directory's store directory, whose files that configuration's reset removes.
     Elsewhere(Place),
     /// The file stands at or below the store directory, whose every regular file a reset removes.
     Store(Place),
@@ -278,7 +280,7 @@ impl fmt::Display for Unplaced {
             Self::Elsewhere(place) => {
                 write!(
                     f,
-                    "the name of {place} stands in another owner's state directory under a name that owner uses there, or one that is not plain ASCII or ends in a period or a space"
+                    "the name of {place} stands in another owner's state directory under a name that owner uses there, or one that is not plain ASCII or ends in a period or a space, or at or below that owner's store directory"
                 )
             }
             Self::Keys(refusal) => write!(f, "the clients' keys are refused: {refusal:?}"),
@@ -427,6 +429,7 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
 /// store directory that an owner's open makes between that read and this walk is not compared here. A reset
 /// holds each entry of the store directory it empties against both files by identity, whenever that
 /// directory was made.
+/// Another configuration's store directory is told by its name beside that configuration's lock file.
 fn placed(
     place: Place,
     path: &Path,
@@ -479,6 +482,17 @@ fn placed(
             if read(dir)? == store {
                 return Err(Unplaced::Store(place));
             }
+        }
+    }
+    // Another configuration's reset removes the files of its store directory, which stands under the store's
+    // name, in any ASCII case, in a directory that holds the owner lock's file.
+    for dir in above.ancestors() {
+        let named = (dir.file_name()).is_some_and(|name| name.eq_ignore_ascii_case(STORE_DIR));
+        let Some(holds) = dir.parent().filter(|_| named) else {
+            continue;
+        };
+        if std::fs::symlink_metadata(holds.join(LOCK_NAME)).is_ok() && read(holds)? != state {
+            return Err(Unplaced::Elsewhere(place));
         }
     }
     // The path as it is written is held above. Its resolution is read last, so a path that names such a
