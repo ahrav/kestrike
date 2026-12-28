@@ -1,5 +1,5 @@
 use super::authority::AttachAuthority;
-use super::fixture::{Fixture, StandInType};
+use super::fixture::{Fixture, StandInType, remove_unmounted};
 use super::mappings_tests;
 use super::record_step::{RecordStep, SCRIPT, Script, Scripted, scripted_run};
 use super::{Mappings, Metadata, OwnerLock};
@@ -84,8 +84,8 @@ impl Setup {
 impl Drop for Setup {
     /// A panicking test keeps its own panic: the removal's error is checked only outside an unwind.
     fn drop(&mut self) {
-        let state = fs::remove_dir_all(&self.state);
-        let parent = fs::remove_dir_all(&self.parent);
+        let state = remove_unmounted(&self.state);
+        let parent = remove_unmounted(&self.parent);
         if !std::thread::panicking() {
             state.and(parent).unwrap();
         }
