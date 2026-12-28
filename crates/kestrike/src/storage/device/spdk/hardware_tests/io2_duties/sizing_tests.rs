@@ -31,7 +31,7 @@ use crate::storage::{
 /// each key, for each PUT in flight and for each object that the retired allowance can hold, carries no sequence arena,
 /// and runs the maintenance that the owner's turn asks of it. The duties take its policy, which admits a full pool.
 /// Over the 20 response buffers of the shape's arena its endpoint grants a client ten slots: eight PUTs or eight GETs
-/// at once.
+/// at once, over a reply ring of ten entries, one for each slot, where the wire fixture's ring holds eight.
 #[test]
 fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_the_duties_admit() {
     const POPULATION: u64 = 600_000;
@@ -66,6 +66,7 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     assert_eq!((config.request_slots, config.peer_requests), (10, 10));
     assert_eq!((config.get_reserve, config.peer_get_reserve), (2, 2));
     assert_eq!((config.caps.slots, config.serve.slots), (10, 10));
+    assert_eq!(config.serve.replies, 10, "one reply for each slot");
 
     let storage = plan.storage().unwrap();
     // The fixture's volume has 2 read operations over 2 commands, which would back 2 of the endpoint's 10 slots.

@@ -381,7 +381,9 @@ impl Plan {
     /// The owner's endpoint for one client with as many flights as the shape's concurrency, each a GET or a PUT, over an
     /// arena of `buffers` response buffers. Every request slot is backed by a read's record and buffers, which the start
     /// commit's owner asks of all its slots, and the slots beside the PUTs are the reserve for GETs. The slots stay
-    /// within the request table's bound, which is the wire's as well.
+    /// within the request table's bound, which is the wire's as well. The reply ring holds at least one entry for each
+    /// slot, which suffices since the floor of the owner's start counts no more than the PUTs, the parked GETs and the GETs
+    /// waiting on reads of one peer, each of which holds one of that peer's request slots.
     ///
     /// # Errors
     ///
@@ -409,6 +411,7 @@ impl Plan {
         (config.request_slots, config.peer_requests) = (slots, slots);
         (config.get_reserve, config.peer_get_reserve) = (slots - puts, slots - puts);
         (config.caps.slots, config.serve.slots) = (slots, slots);
+        config.serve.replies = config.serve.replies.max(slots);
         (config.put.puts, config.put.peer_puts) = (puts, puts);
         config.put.run_waiters = puts;
         Ok(config)
