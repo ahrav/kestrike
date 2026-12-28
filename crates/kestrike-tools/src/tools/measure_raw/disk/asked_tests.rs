@@ -67,6 +67,21 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
         ),
         (
             Word::Sweep,
+            format!("{made} fresh --load random-read"),
+            "sweep takes no --load",
+        ),
+        (
+            Word::Point,
+            format!("{read} --size 4096 --depth 1 --queues 1 --rate 0"),
+            "--rate 0 is outside 1 to 1000000000",
+        ),
+        (
+            Word::Point,
+            format!("{read} --size 4096 --depth 1 --queues 1 --rate 1000000001"),
+            "--rate 1000000001 is outside 1 to 1000000000",
+        ),
+        (
+            Word::Sweep,
             format!("{made} fresh --drive /dev/b=2"),
             "sweep takes one --drive",
         ),

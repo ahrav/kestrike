@@ -2,7 +2,7 @@
 //! during the `Command::ran` measurement.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -12,11 +12,13 @@ use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 use super::super::NAME;
+use super::super::bounded::{unfinished, within};
 use super::super::run::{RELEASE, helped, said};
-use super::asked::{self, Asked, Condition, MIB, Point, SIZE_LEAST, Word, processors};
-use super::climb::{Bound, OVERWRITE_S, Overwrite, climbed, holds, overwritten};
+use super::asked::{self, Asked, Condition, DEPTH_MAX, MIB, Point, SIZE_LEAST, Word, processors};
+use super::climb::{Bound, climbed, holds, rises};
 use super::drive::{Drive, Host};
-use super::rung::{Group, Job, Load, Options, Side, groups};
+use super::rung::{Block, Group, Job, Load, Side, groups};
+use super::settle::{Limits, OVERWRITE_S, Overwrite, WINDOW_RUNS, overwritten};
 use super::split::Split;
 use crate::hardware_host;
 use crate::measure::input;
@@ -35,9 +37,11 @@ const _: () = assert!(3 * (RUNG_S.0 + RUNG_S.1) >= LOAD_AHEAD_OF_REPEAT_S);
 const PASS: (u64, u64) = (131_072, 32);
 const OVERWRITE_QUEUES: u64 = 4;
 const OVERWRITE_DEPTH: u64 = 32;
-const SPLIT_REGION_PARTS: u64 = 1_024;
 
-type Part = (Option<u64>, Options, u64);
+struct Part {
+    block: Block,
+    rates: Option<[u64; 3]>,
+}
 
 #[derive(Clone, Copy)]
 enum Step {
@@ -52,6 +56,7 @@ struct Command<'c> {
     drives: Vec<Drive>,
     queues: Vec<Vec<u64>>,
     split: Option<Split>,
+    unit: u64,
     end: Instant,
     behind: Cell<Option<Vec<[u64; 3]>>>,
 }
@@ -104,8 +109,8 @@ fn sized(size: Option<u64>) -> String {
     size.map_or_else(|| quoted("workload"), |size| size.to_string())
 }
 
-fn plain(size: u64) -> Options {
-    vec![("bs", size.to_string())]
+fn doubled(most: u64) -> u64 {
+    most.checked_ilog2().map_or(0, |power| 1 << power)
 }
 
 fn paced(point: Point, share: u64) -> Result<Option<[u64; 3]>, String> {
@@ -126,7 +131,9 @@ fn paced(point: Point, share: u64) -> Result<Option<[u64; 3]>, String> {
 
 impl Command<'_> {
     fn span(&self, drive: &Drive) -> u64 {
-        self.asked.span.unwrap_or(drive.bytes)
+        self.asked
+            .span
+            .unwrap_or(drive.bytes / self.unit * self.unit)
     }
 
     fn cpus(&self, at: usize) -> &[u32] {
@@ -134,36 +141,67 @@ impl Command<'_> {
         &self.asked.cpus[at * each..(at + 1) * each]
     }
 
-    fn parts(&self, point: Point) -> Vec<Part> {
-        match (point.size, &self.split) {
-            (None, Some(split)) if point.rate.is_some() => {
+    fn parts(&self, point: Point) -> Result<Vec<Part>, String> {
+        let blocks = match (point.size, &self.split) {
+            (Some(size), _) => vec![(Block::One(size), 100)],
+            (None, Some(split)) if point.rate.is_some() || split.shares.len() == 1 => {
                 let shares = split.shares.iter();
                 shares
-                    .map(|&(size, share)| (Some(size), plain(size), share))
+                    .map(|&(size, share)| (Block::One(size), share))
                     .collect()
             }
-            (None, Some(split)) => vec![(None, split.blocks.clone(), 100)],
-            (size, _) => vec![(size, plain(size.unwrap_or(SIZE_LEAST)), 100)],
-        }
+            (None, Some(split)) => vec![(Block::Drawn(split.blocks.clone()), 100)],
+            (None, None) => return Err("a point has no size and no workload".to_owned()),
+        };
+        let parts = blocks.into_iter().map(|(block, share)| {
+            let rates = paced(point, share)?;
+            Ok(Part { block, rates })
+        });
+        parts.collect()
     }
 
-    fn fits(&self, word: Word) -> Result<(), String> {
+    fn overwriting(&self) -> u64 {
+        OVERWRITE_QUEUES.min(doubled(self.cpus(0).len() as u64))
+    }
+
+    fn fits(&mut self, word: Word) -> Result<(), String> {
         let most = self.cpus(0).len() as u64;
-        let queues = match (self.asked.point, self.asked.condition) {
-            (Some(point), _) => point.queues,
-            (None, Condition::Sustained) => OVERWRITE_QUEUES.min(most),
-            (None, _) => 1,
+        let queues = match (word, self.asked.point) {
+            (Word::Sweep, _) => doubled(most),
+            (_, Some(point)) => point.queues,
+            (_, None) => 1,
         };
-        let doubled = most.checked_ilog2().map_or(0, |power| 1 << power);
-        let queues = if word == Word::Sweep { doubled } else { queues };
-        if queues == 0 || queues > most {
+        if most == 0 || queues > most {
             return Err(format!(
                 "--cpus gives a drive {most} processors for its {queues} queues"
             ));
         }
-        let shares = self.split.iter().flat_map(|split| &split.shares);
-        let block = shares.map(|share| share.0.saturating_mul(SPLIT_REGION_PARTS));
-        let block = block.fold(MIB, u64::max);
+        let over = match self.asked.condition {
+            Condition::Sustained => self.overwriting(),
+            _ => 1,
+        };
+        let shared = (1..=over).map(|times| times * queues);
+        let shared = shared.filter(|shared| shared % over == 0).min();
+        self.unit = MIB * shared.unwrap_or(queues);
+        if let Some(span) = self.asked.span.filter(|span| span % self.unit != 0) {
+            return Err(format!(
+                "--span {span} is no multiple of {}, so its queues get no equal parts in whole MiB",
+                self.unit
+            ));
+        }
+        let parts = self
+            .asked
+            .point
+            .map(|point| self.parts(point))
+            .transpose()?;
+        let drawn = match &parts {
+            Some(parts) => parts.iter().any(|part| part.block.one().is_none()),
+            None => self
+                .split
+                .as_ref()
+                .is_some_and(|split| split.shares.len() > 1),
+        };
+        let least = self.split.as_ref().map_or(MIB, |split| split.region(drawn));
         for drive in &self.drives {
             let (path, span) = (&drive.path, self.span(drive));
             if span > drive.bytes {
@@ -172,9 +210,12 @@ impl Command<'_> {
                     drive.bytes
                 ));
             }
-            if span / queues / MIB * MIB < block {
+            if span / queues < least.max(MIB) {
                 return Err(format!(
-                    "the span gives one of {queues} queues under {block} bytes of {path:?}"
+                    "the span gives one of {queues} queues {} bytes of {path:?}, and its requests \
+                     take {} or more",
+                    span / queues,
+                    least.max(MIB)
                 ));
             }
             if self.asked.condition == Condition::Fresh && !drive.discards() {
@@ -183,14 +224,34 @@ impl Command<'_> {
                 ));
             }
         }
-        self.sectors()?;
-        let Some(point) = self.asked.point else {
-            return Ok(());
+        let largest = self.split.as_ref().map_or(0, Split::largest);
+        let size = |part: &Part| part.block.one().unwrap_or(largest);
+        let requests = match (&parts, self.asked.point) {
+            (Some(parts), Some(point)) => (parts.iter().map(size).sum(), point.depth),
+            _ if word == Word::Sweep => (largest.max(MIB), DEPTH_MAX),
+            _ => (0, 0),
         };
-        let parts = self.parts(point);
-        parts
-            .iter()
-            .try_for_each(|(_, _, share)| paced(point, *share).map(drop))
+        self.buffers(requests, queues)?;
+        self.sectors().map(drop)
+    }
+
+    fn buffers(&self, (bytes, depth): (u64, u64), queues: u64) -> Result<(), String> {
+        let text = self.host.line("proc/meminfo")?;
+        let free = text
+            .lines()
+            .find_map(|line| line.strip_prefix("MemAvailable:"));
+        let free = free.and_then(|free| free.trim().strip_suffix(" kB")?.parse::<u64>().ok());
+        let free = free.ok_or("the kernel's count of available memory does not read")?;
+        let half = free.saturating_mul(1_024) / 2;
+        let each = [depth, queues, self.drives.len() as u64].into_iter();
+        let asked = each.fold(bytes, u64::saturating_mul);
+        match asked > half {
+            true => Err(format!(
+                "fio's buffers take {asked} bytes at depth {depth} on {queues} queues of each \
+                 drive, above {half}, half of the memory that is available"
+            )),
+            false => Ok(()),
+        }
     }
 
     fn sectors(&self) -> Result<Vec<[u64; 3]>, String> {
@@ -310,9 +371,10 @@ impl Command<'_> {
     }
 
     fn rungs(&self, point: Point, timed: (u64, u64), load_s: u64) -> Result<Vec<Rung>, String> {
-        let (parts, mut jobs) = (self.parts(point), Vec::new());
+        let (parts, mut jobs) = (self.parts(point)?, Vec::new());
         for (at, drive) in self.drives.iter().enumerate() {
-            for (size, blocks, share) in &parts {
+            for part in &parts {
+                let size = part.block.one();
                 let unit = size.unwrap_or(MIB);
                 jobs.push(Job {
                     name: format!(
@@ -321,17 +383,17 @@ impl Command<'_> {
                     ),
                     word: drive.word().to_owned(),
                     load: point.load,
-                    blocks: blocks.clone(),
+                    block: part.block.clone(),
                     depth: point.depth,
                     queues: point.queues,
                     region: self.span(drive) / point.queues / unit * unit,
                     timed: Some(timed),
-                    rates: paced(point, *share)?,
+                    rates: part.rates,
                     cpus: self.cpus(at)[..point.queues as usize].to_vec(),
                 });
             }
         }
-        let rates = jobs[..parts.len()].iter().filter_map(|job| job.rates);
+        let rates = parts.iter().filter_map(|part| part.rates);
         let offered = rates.flatten().sum::<u64>() * point.queues;
         let read = self.ran(&jobs)?;
         let each = self.drives.iter().zip(read.chunks(parts.len())).enumerate();
@@ -351,19 +413,17 @@ impl Command<'_> {
 
     fn device_in_flight(&self, at: usize, point: Point, parts: &[Part]) -> u64 {
         let facts = &self.drives[at].facts;
-        let commands = |size: u64| size.div_ceil(facts.command_bytes.max(1));
-        let drawn = self.split.iter().flat_map(|split| &split.shares);
-        let drawn: u64 = drawn.map(|(size, share)| commands(*size) * share).sum();
-        // `each` is a request's mean count of device commands, in hundredths.
-        let each = parts
+        let smallest = self.split.as_ref().map_or(1, Split::smallest);
+        let sizes = parts
             .iter()
-            .map(|part| part.0.map_or(drawn, |size| 100 * commands(size)));
-        let each = each.sum::<u64>() / parts.len() as u64;
+            .map(|part| part.block.one().unwrap_or(smallest));
+        let commands = sizes.map(|size| size.div_ceil(facts.command_bytes.max(1)));
+        let commands = commands.min().unwrap_or(1).max(1);
         let mut asked = HashMap::<u64, u64>::new();
         for queue in self.queues[at].iter().take(point.queues as usize) {
             *asked.entry(*queue).or_default() += point.depth * parts.len() as u64;
         }
-        let held = facts.queue_entries.saturating_sub(1).saturating_mul(100) / each.max(1);
+        let held = facts.queue_entries.saturating_sub(1) / commands;
         asked.values().map(|requests| *requests.min(&held)).sum()
     }
 
@@ -384,7 +444,7 @@ impl Command<'_> {
                 name: format!("drive-{at}-{name}"),
                 word: drive.word().to_owned(),
                 load,
-                blocks: plain(block),
+                block: Block::One(block),
                 depth,
                 queues: 1,
                 region,
@@ -404,17 +464,19 @@ impl Command<'_> {
     }
 
     fn overwrites(&self, log: &mut Log, ahead: Option<Load>) -> Result<(), String> {
-        let (runs_least, most) = self.host.overwrites;
-        let runs_least = ahead.map_or(runs_least, |_| 0);
+        let mut limits: Limits = self.host.overwrites;
+        if ahead.is_some() {
+            limits.runs_least = WINDOW_RUNS;
+        }
         let point = Point {
             load: Load::Overwrite,
             size: Some(SIZE_LEAST),
             depth: OVERWRITE_DEPTH,
-            queues: OVERWRITE_QUEUES.min(self.cpus(0).len() as u64),
+            queues: self.overwriting(),
             rate: None,
         };
-        let begun = Instant::now();
-        let settling = overwritten((runs_least, most), || {
+        let (begun, mut runs) = (Instant::now(), Vec::new());
+        let ended = overwritten(limits, &mut runs, || {
             let start = begun.elapsed();
             let rungs = self.rungs(point, (0, OVERWRITE_S), 0)?;
             Ok::<_, String>(Overwrite {
@@ -422,39 +484,44 @@ impl Command<'_> {
                 end: begun.elapsed(),
                 rates: rungs.iter().map(|rung| rung.bytes_per_s).collect(),
             })
-        })?;
-        let last = settling
-            .rates
-            .iter()
-            .map(|rates| list(rates.map(|rate| rate.to_string())));
+        });
+        let took = begun.elapsed().as_secs_f64();
+        let window = runs.last_chunk::<WINDOW_RUNS>();
+        let window = window.map(|last| last[WINDOW_RUNS - 1].start.saturating_sub(last[0].start));
+        let rates = |at: usize| list(runs.iter().map(|run| run.rates[at].to_string()));
         log.steps.push(format!(
-            "{{\"step\": \"overwrite\", \"ahead_of\": {}, \"seconds\": {:.3}, \"runs\": {}, \
-             \"window_s\": {:.3}, \"settled\": {}, \"last_bytes_per_s\": {}}}",
+            "{{\"step\": \"overwrite\", \"ahead_of\": {}, \"seconds\": {took:.3}, \"depth\": {}, \
+             \"queues\": {}, \"runs\": {}, \"window_s\": {}, \"settled\": {}, \"bytes_per_s\": {}}}",
             stated(ahead.map(|load| quoted(load.name()))),
-            settling.took.as_secs_f64(),
-            settling.runs,
-            settling.window.as_secs_f64(),
-            settling.settled,
-            list(last)
+            point.depth,
+            point.queues,
+            runs.len(),
+            stated(window.map(|window| format!("{:.3}", window.as_secs_f64()))),
+            ended == Ok(true),
+            list((0..self.drives.len()).map(rates))
         ));
-        let seconds = settling.took.as_secs();
-        let unsettled = format!("a drive has not settled in {seconds} s of overwrites");
-        settling.settled.then_some(()).ok_or(unsettled)
+        match ended? {
+            true => Ok(()),
+            false => Err(format!(
+                "a drive has not settled behind {took:.0} s of the {} that its overwrites may take",
+                limits.most.as_secs()
+            )),
+        }
     }
 
     fn conditioned(&self, log: &mut Log, ahead: Option<Load>) -> Result<(), String> {
-        let condition = self.asked.condition;
-        if condition == Condition::Fresh {
-            self.whole(log, Step::Discard, ahead)?;
-            return self.whole(log, Step::Fill, ahead);
+        let steps: &[Step] = match (self.asked.condition, ahead) {
+            (Condition::AsFound, _)
+            | (Condition::Preconditioned | Condition::Sustained, Some(_)) => &[],
+            (Condition::Fresh, _) => &[Step::Discard, Step::Fill],
+            (Condition::Preconditioned | Condition::Sustained, None) => &[Step::Pass, Step::Pass],
+        };
+        for step in steps {
+            self.whole(log, *step, ahead)?;
         }
-        if condition != Condition::AsFound && ahead.is_none() {
-            self.whole(log, Step::Pass, ahead)?;
-            self.whole(log, Step::Pass, ahead)?;
-        }
-        match condition {
+        match self.asked.condition {
             Condition::Sustained => self.overwrites(log, ahead),
-            _ => Ok(()),
+            Condition::AsFound | Condition::Fresh | Condition::Preconditioned => Ok(()),
         }
     }
 
@@ -474,13 +541,18 @@ impl Command<'_> {
     }
 
     fn climb(&self, climb: &mut Climb) -> Result<(), String> {
-        let both_halves = |queues: u64| {
+        let used = |queues: u64| {
             let used = self.queues[0].iter().take(queues as usize);
-            let odd = used.clone().filter(|queue| **queue % 2 == 1).count();
-            odd > 0 && odd < used.len()
+            used.copied().collect::<BTreeSet<u64>>()
         };
         let most = self.cpus(0).len() as u64;
-        let bound = climbed(most, both_halves, |depth, queues| {
+        let all = used(most).len();
+        let whole = |from: u64, to: u64| {
+            let (held, tried) = (used(from).len(), used(to));
+            let both = [0, 1].map(|half| tried.iter().any(|queue| queue % 2 == half));
+            both == [true; 2] && (tried.len() > held || held == all)
+        };
+        let bound = climbed(most, whole, |depth, queues| {
             self.again(climb, (depth, queues))
         })?;
         if bound == Bound::Drive {
@@ -507,7 +579,8 @@ impl Command<'_> {
         leaner.sort_unstable();
         leaner.dedup();
         for (_, shape) in leaner {
-            if holds(held, self.again(climb, shape)?) {
+            let rate = self.again(climb, shape)?;
+            if holds(held, rate) && !rises(held, rate) {
                 return Ok(climb.rungs.len() - 1);
             }
         }
@@ -661,12 +734,12 @@ fn rung(
         );
         stated((asked[at] > 0).then_some(text))
     };
-    let part = |((size, ..), group): (&Part, &Group)| {
+    let part = |(part, group): (&Part, &Group)| {
         let levels = group.depth_levels.iter();
         let levels = levels.map(|(level, share)| format!("{}: {share}", quoted(level)));
         format!(
             "{{\"size\": {}, \"read\": {}, \"write\": {}, \"depth_levels\": {{{}}}}}",
-            sized(*size),
+            sized(part.block.one()),
             side(0, &group.sides[0]),
             side(1, &group.sides[1]),
             levels.collect::<Vec<_>>().join(", ")
@@ -738,7 +811,10 @@ fn admitted<'c>(
         ));
     }
     let split = asked.workload.as_ref().map(|path| {
-        let read = input::file(path, WORKLOAD_MAX_BYTES).and_then(|bytes| Split::of(&bytes));
+        let (named, read) = (path.clone(), host.read);
+        let read = move |_: &_| read(&named, WORKLOAD_MAX_BYTES).and_then(|text| Split::of(&text));
+        let read = within(end, &|| INTERRUPT.recorded().is_some(), None, read);
+        let read = read.unwrap_or_else(|cause| Err(unfinished("its read", cause)));
         read.map_err(|reason| format!("--workload {path:?}: {reason}"))
     });
     let split = split.transpose()?;
@@ -752,6 +828,7 @@ fn admitted<'c>(
         drives: drives.collect::<Result<_, _>>()?,
         queues: Vec::new(),
         split,
+        unit: MIB,
         end,
         behind: Cell::new(None),
     };

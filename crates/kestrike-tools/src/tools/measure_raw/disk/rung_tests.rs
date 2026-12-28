@@ -12,7 +12,7 @@ fn job(load: Load) -> Job {
         name: "drive-0-4096".to_owned(),
         word: "rung.img".to_owned(),
         load,
-        blocks: vec![("bs", "4096".to_owned())],
+        block: Block::One(4096),
         depth: 4,
         queues: 2,
         region: 33_554_432,

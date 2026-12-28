@@ -2,6 +2,7 @@
 //! holds the device open with `O_EXCL` and holds its `flock`.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
@@ -11,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
-use super::asked::processors;
-use super::climb::OVERWRITE_S;
+use super::settle::{Limits, OVERWRITE_S};
+use crate::measure::input;
 use crate::process::INTERRUPT;
 use crate::tools::measure_judge::{self, DeviceHold};
 
@@ -27,7 +28,8 @@ pub(super) struct Host {
     pub(super) hold: fn(&Path) -> Result<(DeviceHold, u64), String>,
     pub(super) moved: fn(&Path) -> io::Result<[u64; 2]>,
     pub(super) program: fn(&Path) -> Result<(), String>,
-    pub(super) overwrites: (usize, Duration),
+    pub(super) read: fn(&Path, u64) -> Result<Vec<u8>, String>,
+    pub(super) overwrites: Limits,
 }
 
 impl Host {
@@ -38,7 +40,11 @@ impl Host {
             hold: measure_judge::admitted,
             moved: |_| reaped_sectors(),
             program: elf,
-            overwrites: ((1_800 / OVERWRITE_S) as usize, Duration::from_secs(5_400)),
+            read: input::file,
+            overwrites: Limits {
+                runs_least: (1_800 / OVERWRITE_S) as usize,
+                most: Duration::from_secs(5_400),
+            },
         }
     }
 
@@ -94,6 +100,10 @@ fn locked(path: &str, file: &File, end: Instant) -> Result<(), String> {
             ended()
         )),
     }
+}
+
+fn numbered(name: &OsStr, ahead: &str) -> Option<u32> {
+    name.to_str()?.strip_prefix(ahead)?.parse().ok()
 }
 
 fn block_device(path: &Path) -> Result<u64, String> {
@@ -226,20 +236,20 @@ impl Drive {
         let mut serves = HashMap::new();
         for entry in fs::read_dir(self.facts.node.join("mq")).map_err(unread)? {
             let entry = entry.map_err(unread)?;
-            let queue = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse().ok());
-            let served = processors(&line(&entry.path().join("cpu_list"))?.replace(' ', ""));
-            let (Some(queue), Some(served)) = (queue, served) else {
-                return Err(format!("{:?} is no queue with processors", entry.path()));
+            let Some(queue) = numbered(&entry.file_name(), "").map(u64::from) else {
+                return Err(format!("{:?} is no queue", entry.path()));
             };
-            for cpu in served {
+            for served in fs::read_dir(entry.path()).map_err(unread)? {
+                let served = numbered(&served.map_err(unread)?.file_name(), "cpu");
+                let Some(cpu) = served.filter(|cpu| cpus.contains(cpu)) else {
+                    continue;
+                };
                 if let Some(other) = serves.insert(cpu, queue) {
                     return Err(format!(
-                        "{:?} gives processor {cpu} its queues {other} and {queue}, and the record \
-                         names one",
-                        self.path
+                        "{:?} gives processor {cpu} its queues {} and {}, and the record names one",
+                        self.path,
+                        queue.min(other),
+                        queue.max(other)
                     ));
                 }
             }

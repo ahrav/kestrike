@@ -15,6 +15,8 @@ pub(super) const SIZE_LEAST: u64 = 4096;
 pub(super) const DEPTH_MAX: u64 = 256;
 const CPUS_MAX: u32 = 4096;
 const RATE_MAX: u64 = 1_000_000_000;
+const CONDITION_FLAGS: usize = 6;
+const SWEEP_FLAGS: usize = 7;
 const FLAGS: [&str; 12] = [
     "--condition",
     "--cpus",
@@ -50,9 +52,9 @@ impl Word {
 
     fn flags(self) -> &'static [&'static str] {
         match self {
-            Word::Sweep => &FLAGS[..7],
+            Word::Sweep => &FLAGS[..SWEEP_FLAGS],
             Word::Point => &FLAGS,
-            Word::Condition => &FLAGS[..6],
+            Word::Condition => &FLAGS[..CONDITION_FLAGS],
         }
     }
 }
@@ -241,9 +243,10 @@ counters of the drive with what its own fio moved, for each run and between two 
 drive that moved more or that has requests in flight behind fio. fio's own count covers its reads of
 every disk, so foreign reads up to that many can pass. The flock keeps udev from reading the drive
 behind each run. Behind each run the command reads the drive's identity and length again.
-  --span BYTES   the part of the drive that the loads use, from its start, a multiple of 1 MiB;
-                 the whole drive without it. Each queue takes an equal part of it in whole
-                 requests, region_bytes, and what is left over is not used
+  --span BYTES   the part of the drive that the loads use, from its start, a multiple of 1 MiB for
+                 each queue that shares it. Without it the whole drive, less the last bytes that
+                 do not divide so. Each queue takes an equal part of it in whole requests,
+                 region_bytes, and what is left over is not used
   --cpus LIST    processors, as 0-3,8; each queue is one fio job on a processor of its own.
                  Several drives take equal parts of LIST in the order of --drive
   --limit-s N    seconds of CLOCK_MONOTONIC from the command's start, 1 to 604800, for its waits
@@ -264,21 +267,25 @@ Conditions, made by the command:
             "Each run of fio has its own seconds and 30 more, then a kill and no second try. A run that writes
 the drive or the span once is bounded by --limit-s alone. SIGINT, SIGTERM, SIGHUP, the limit and a
 refused run end fio, and the command writes its record with exit 1 and the cause as refusal. The
-steps of the condition hold no refused or cut step, which changed the drive all the same. A stop
-ahead of the record's making leaves none. A SIGKILL of the command leaves fio to its own end. An
-empty record is that of a command that was killed or could not write it.
+steps of the condition hold no refused or cut step, which changed the drive all the same; a step of
+overwrites that was cut holds its finished runs. A stop ahead of the record's making leaves none. A
+SIGKILL of the command leaves fio to its own end. An empty record is that of a command that was
+killed or could not write it.
+The command refuses a shape for which fio's data buffers would take more than half of the memory
+that is available. That is an estimate of the buffers and no promise against an end by the kernel.
 The record names each processor with the device queue that the kernel gives it, the entries of a
 queue and the most bytes that one device command carries. A drive that gives a processor several
 queues, as for reads and writes apart or for polling, is refused. N queues run on the first N
-processors of the list. device_in_flight is the most of asked_in_flight that those queues hold, and
-the rest waits in the kernel: a queue holds one command fewer than its entries, and a request takes
-as many commands as its bytes need, for drawn sizes their mean. load_ahead_s counts the seconds
-ahead of a rung's count for which the rungs of its own climb had asked for as much in flight or
-more, its warm-up included. processor_percent is one queue's mean share of its processor, in user
-and system time.
+processors of the list. device_in_flight is a bound worked out from these and no reading: at most so
+many of asked_in_flight are at the device, since a queue holds one command fewer than its entries
+and each request takes as many commands as the smallest size asked needs. The rest waits in the
+kernel. load_ahead_s counts the seconds ahead of a rung's count for which the rungs of its own climb
+had asked for as much in flight or more, its warm-up included; a point has its warm-up alone.
+processor_percent is one queue's mean share of its processor, in user and system time.
 The latency figures are fio's lat_ns, from ahead of a request's submit to its completion. A
 write is direct; the record holds the drive's write-cache report, and the command flushes nothing.
-Exit 0 behind a whole record, 1 for a refusal, 2 for a command line of another form."
+Exit 0 behind a whole record, 1 for a refusal or a sweep that left a climb unsettled, 2 for a command
+line of another form."
         )
     };
 }
@@ -295,40 +302,53 @@ drive's condition and what bound it. The loads are random reads, sequential writ
 percent random reads and 5 percent sequential writes. The sizes are the powers of two from 4 KiB
 to 1 MiB. With --workload each load has one climb more, of size \"workload\": the object sizes of
 that workload file, drawn as measure-raw's standing job file splits them. Its rungs give payload
-bytes a second beside the drive's, and each queue's part of the span holds 1,024 of the largest
-requests or more, since a request that does not fit ahead of the part's end is drawn again.",
+bytes a second beside the drive's, an estimate by the mix asked. fio draws a size again where it does
+not fit ahead of the end of a queue's part, so a part too short to keep such draws near 1 in 100 is
+refused.",
             "  sustained       those passes, then random 4 KiB overwrites of the span in runs of 75 s, back to
                   back, on four queues of depth 32, or on as many as the drive has processors.
                   They go on for 1,800 s of runs or more and until the last five runs settle: their
                   range is at most 20 percent of their mean, and the best line through them moves
-                  by at most 10 percent of it. The five starts span five minutes, which the record
-                  names as window_s: a slower drift is not seen. A drive that has not settled
-                  5,400 s behind the first start ends the command with exit 1.
+                  by at most 10 percent of it. Those are the bounds of the SNIA test
+                  specification; the five runs one behind the other are this command's. Their
+                  starts span five minutes, which the record names as window_s, so a rate that
+                  still falls by 2 percent a run passes. The record holds the rate of each run. A
+                  drive that has not settled 5,400 s behind the first start ends the command
+                  with exit 1.
 Reads come first. Ahead of each load that writes, fresh is made again, and under sustained the
 overwrites run again until five runs settle. The condition is the drive's state ahead of the first
-climb of a load; each later climb finds what the climbs before it wrote.
+climb of a load; each later climb finds what the climbs before it wrote. Each rung writes in order
+from the start of its queues' parts, so a ceiling of a load that writes is read on blocks that the
+climb itself wrote in order, under sustained too.
 Each climb starts at one queue of depth 1. It doubles the depth while that raises the bytes a second
 by 2 percent or more, else the queues, and goes back to the depth behind each gain, so a rate that
 is flat in depth on one queue goes on. Each rung runs 10 s behind 2 s of warm-up.
-A climb ends where a doubled depth and a doubled count of queues each raised the rate by under 2
-percent. A drive can serve a burst above the rate it holds, so the last rung then runs once more
-behind those two, 36 s into the load or later. ceiling is the rate of this repeat, which held_rung
-names; best_rung is the rung of the greatest rate, a burst included. Where a doubling stands 2
-percent or more above the repeat, or the repeat above its rung, the doublings run again, at most
-twice in a climb. At depth 256, which cannot double, the climb goes on from depth 128 on twice the
-queues, and ends as unsettled where the repeat stands 2 percent or more above that.
+A climb ends where a doubled depth and a doubled count of queues each raised the rate of its rung by
+under 2 percent. A drive can serve a burst above the rate it holds, so that same rung then runs once
+more behind those two, 36 s into the load or later. ceiling is the rate of this repeat, which
+held_rung names; best_rung is the rung of the greatest rate, a burst included. A burst that outlasts
+the repeat still reads as the ceiling: load_ahead_s of the held rung says how long the load had run.
+Where a doubling stands 2 percent or more above the repeat, or the repeat above its rung, the
+doublings run again, at most twice in a climb. Each side of these tests is one rate over 10 s, so a
+drive whose rungs repeat less closely than 2 percent moves a climb's end.
+At depth 256, which cannot double, the climb tries depth 128 on as many queues and goes on from it
+where it holds the rate, else on twice the queues. It ends as unsettled where the repeat stands 2
+percent or more above that rung too.
 Some drives serve even and odd device queues from two halves, and the processor picks the queue.
-Where the doubled count's processors stand on queues of one parity, the count is doubled again
-ahead of the climb's end: until they stand on both, or once where the whole list has one parity. A
-list whose queues all have one parity can still read drive at the rate of one half, so name
-processors on queues of both.
-bound is drive for a climb that ended so. It is unsettled, with no ceiling, where ran_out names what
-stood in the way: processors, depth, processors and depth, or repeats, where the third repeat still
-moved. A sweep with an unsettled climb runs to its end and exits 1. bound is cut where the command
-ended. A count of processors that is no power of two leaves the rest unused. least_in_flight is the
-least depth times queues within 2 percent of the ceiling, or of the best rung where there is none. A
-rung that read as much ahead of the ceiling's repeat can have read a burst, so it runs once more
-behind that repeat, the fewest in flight first, until one holds the ceiling.
+Where the doubled count's processors stand on queues of one parity, or on no queue more than ahead
+of it, the count is doubled again ahead of the climb's end: until they stand on both parities and on
+a queue more, or, where the whole list has no such count, behind two doublings one after the other
+that each raise nothing. A list whose queues all have one parity can still read drive at the rate of
+one half, so name processors on queues of both.
+bound is drive for a climb that ended so: more depth and more queues raised nothing. A limit that
+the host sets on the drive, as a cgroup's io.max does, reads the same. bound is unsettled, with no
+ceiling, where ran_out names what stood in the way: processors, depth, processors and depth, or
+repeats, where the third repeat still moved. A sweep with an unsettled climb runs to its end and
+exits 1. bound is cut where the command ended. A count of processors that is no power of two leaves
+the rest unused. least_in_flight is the least depth times queues within 2 percent of the ceiling, or
+of the best rung where there is none. A rung that read as much ahead of the ceiling's repeat can
+have read a burst, so it runs once more behind that repeat, the fewest in flight first, until one
+reads within 2 percent of the ceiling.
 "
         ),
         Word::Point => usage!(
@@ -344,12 +364,15 @@ loads are random reads, sequential writes and a mix of 95 percent random reads a
 sequential writes. --size is a multiple of 4 KiB up to 1 MiB, and --workload takes the object sizes
 of that workload file in its place.
 --rate is each drive's requests a second, divided over its queues and rounded down for each job; the
-record holds what the jobs offered together. Rounding shifts the mix and the split at a low rate.
+offered_per_s of the record is what the jobs were told together and no reading: requests_per_s is
+what completed, and the latency leaves out the time that a late request waited for its submit.
+Rounding shifts the mix and the split at a low rate.
 Pacing is linear. fio waits for the requests in flight ahead of each pause, so how many are in
 flight follows from the rate and the drive, and the record holds fio's own depth levels. At a rate
 each size of a workload runs as a job of its own with the whole --depth, so a queue's processor
-serves one job of each size. parts holds the rates and the percentiles of each size, and the payload
-is counted from what each size moved.",
+serves one job of each size, and processor_percent is their sum. parts holds the rates and the
+percentiles of each size, and the payload follows from what each size moved. Without a rate one job
+draws the sizes, and size reads \"workload\".",
             "  sustained       as measure-raw sweep --help states it.
 Without --condition the record reads as-found, which is no condition for a ceiling or a share. A
 block that was never written can answer a read without the medium. A drive that was idle can serve a
