@@ -17,6 +17,7 @@ use super::lookup::LookupError;
 use super::lookup_tests::lookup;
 use super::owner::Storage;
 use super::owner_fixture::write_tokens;
+use super::placed_claim_hint_tests::logged;
 use super::publish_tests::{
     RETRIES, TRIES, budget, candidates, install_seam, key, one_chain, one_fingerprint, report,
 };
@@ -451,6 +452,38 @@ fn key_read_holds_its_lookup_s_right(entry: Entry) {
         storage.slot_state(SlotIndex(slot)).unwrap().0,
         SlotState::Free
     );
+}
+
+#[test]
+fn the_terminal_of_a_read_s_command_hints_its_object_s_slot_record_for_a_store() {
+    let storage = wide(2, 8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let k = key(1);
+    let publisher = published(&storage, &mut dev, &k, 5, &bytes(1000, 4));
+    let slot = publisher.id().slot_index();
+    drop(publisher);
+    let record = std::ptr::from_ref(&storage.live_pool().unwrap().records()[slot]).addr();
+    let mut reader = storage.register().unwrap();
+    let read = dev
+        .volume
+        .read_key(&mut reader, &k, RETRIES, &mut budget(), u64::MAX);
+    read.unwrap();
+    let mut out = Vec::with_capacity(4);
+    let stores_at_the_record =
+        |hints: &[(usize, bool)]| hints.iter().filter(|hint| **hint == (record, true)).count();
+    let (_, idle) = logged(|| dev.volume.poll_storage(0, &mut out));
+    assert_eq!(stores_at_the_record(&idle), 0, "no terminal arrived");
+    dev.control.tick(64);
+    let (_, arrived) = logged(|| dev.volume.poll_storage(0, &mut out));
+    assert_eq!(stores_at_the_record(&arrived), 1, "the read's terminal");
+    assert!(matches!(
+        out.last(),
+        Some(ReadEvent::Done {
+            status: ReadStatus::Complete,
+            ..
+        })
+    ));
 }
 
 /// A key read of `k` through `reader` by `entry`, and its refusal if any.
