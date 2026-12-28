@@ -237,7 +237,7 @@ the cache's own owner.
   arena a gated tenure places holds 16 receive-write buffers at every width, so `start` exits 2 for a width
   above 15, ahead of its launch and of the device's bind, as the owner does ahead of its tenure. On the kinds
   `nvme` and `hdd` the tenure places the buffers of the host's plan for the kind and holds at most the PUTs of
-  that plan: 23 on `nvme` beside 64 receive-write buffers and 4 on `hdd` beside 8 receive-write buffers. A wider
+  that plan: 23 on `nvme` beside 64 receive-write buffers and 32 on `hdd` beside 96 receive-write buffers. A wider
   workload starts there at the plan's count, and the owner's `CONNECT` line states the count as
   `fills_in_flight`. A plan that states fewer than 2 PUTs for the kind ends `start` with 2, and the refusal
   names the kind and both counts.

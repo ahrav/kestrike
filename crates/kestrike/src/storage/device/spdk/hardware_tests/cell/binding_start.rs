@@ -2551,6 +2551,10 @@ impl Journal {
         None
     }
 
+    pub(crate) fn regions() -> std::ops::RangeInclusive<u64> {
+        1..=0
+    }
+
     pub(crate) fn share(
         _recovery: &crate::storage::RecoveryLimits,
         _sized: (usize, usize),

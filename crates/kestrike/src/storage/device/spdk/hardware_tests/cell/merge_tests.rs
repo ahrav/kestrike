@@ -138,43 +138,6 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
     end.record
 }
 
-fn planted_run(unit: &Scratch, ran: &Ran, serial: &str, owner: u32) -> Value {
-    let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
-    let (header, text) = (tape.header(), ran.samples.text());
-    let mut inputs = inputs(unit.path());
-    inputs.seed = header.seed;
-    let line = identity(&inputs.base(), serial, &format!("nvme{owner}n1"));
-    state::publish(&unit.anchored(), IDENTITY, line.as_bytes()).unwrap();
-    state::publish(&unit.anchored(), CELL_SAMPLES, text.as_bytes()).unwrap();
-    let cpus = CpuSet::from_cpus(&[owner as usize, owner as usize + 1]).unwrap();
-    let saturation = &parts(text, &header_line(header, &inputs.run)).unwrap()[2];
-    let spanned = (
-        saturation.hit_bytes,
-        saturation.end_us - saturation.begin_us,
-    );
-    let provenance = super::record::Provenance {
-        samples_sha256: Some(sha256_of(text.as_bytes())),
-        workload_sha256: header.workload_sha256.clone(),
-        cpus: cpus_of(Ok(cpus), Ok(owner)).unwrap(),
-        generator: share_of(spanned, 1000),
-        ..provenance()
-    };
-    let attached = super::record::Attached {
-        clock: "segment",
-        journal: super::journal::Word::Plan,
-        ..super::record::Attached::scripted()
-    };
-    let (sets, run) = (
-        super::binding::patch_sets(),
-        (&inputs, header.kind.as_str()),
-    );
-    let released = Ok("ok".to_owned());
-    let end = super::record::ended_attached(sets, run, ran, released, (provenance, attached));
-    assert_eq!(end.exit, 0, "{}", end.record);
-    inputs.state = unit.anchored();
-    sealed(&inputs, end, true).record
-}
-
 fn rewritten(dir: &Path, record: &Value) {
     state::publish(dir, RECORD, format!("{record}\n").as_bytes()).unwrap();
 }
@@ -7258,44 +7221,10 @@ fn journal_phases(phases: &[&str]) -> Value {
     Value::Object(phases.collect())
 }
 
-fn produced() -> Ran {
-    let plan = super::journal_tests::journaled_plan();
-    let (ran, _) = super::journal_tests::run_of(&plan, super::phases_tests::WARM_TAPE);
-    assert_eq!(ran.cut, None);
-    ran
-}
-
-fn open_pair(ran: &Ran) -> Pair {
-    let quiet = super::binding::spawn_quiet();
-    let units = [Scratch::new(), Scratch::new()];
-    let records = [
-        planted_run(&units[0], ran, "vol0a", 0),
-        planted_run(&units[1], ran, "vol0b", 2),
-    ];
-    Pair {
-        run: private_scratch(),
-        held: [units[0].anchored(), units[1].anchored()],
-        units,
-        records,
-        quiet: Some(quiet),
-    }
-}
-
-fn changed(ran: &Ran, change: &dyn Fn(&mut Value)) -> Pair {
-    let mut pair = open_pair(ran);
-    for at in 0..2 {
-        let (dir, record) = pair.unit(at);
-        change(record);
-        rewritten(dir, record);
-    }
-    pair
-}
-
 const OTHER: &str = "cell-record is not of the form the measure command writes";
 
 #[test]
-fn a_unit_s_journal_members_are_held_to_its_journal_word_and_the_units_to_one_opening() {
-    let other = OTHER;
+fn a_closed_unit_s_record_holds_no_member_of_an_open_journal_and_an_open_one_holds_all_three() {
     for (key, value) in [
         ("store", json!("memory")),
         ("journal_opening", json!(null)),
@@ -7304,216 +7233,291 @@ fn a_unit_s_journal_members_are_held_to_its_journal_word_and_the_units_to_one_op
     ] {
         let refusal = form_refused(key, value.clone());
         assert!(
-            refusal.ends_with(other),
+            refusal.ends_with(OTHER),
             "closed beside {key} {value}: {refusal}"
         );
     }
-
-    let ran = produced();
-    let pair = open_pair(&ran);
-    let (exit, record) = pair.merged(None);
-    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
-    assert_eq!(
-        (&record["journal"], &record["clock"]),
-        (&json!("open"), &json!("segment"))
-    );
-    let opens = json!({"load": "cold", "restart": "warm", "refill": "cold"});
-    for at in 0..2 {
-        assert_eq!(record["units"][at]["opens"], opens, "unit {at}");
-    }
-    drop(pair);
-
-    type Change = fn(&mut Value);
-    let changes: [(&str, Change); 12] = [
-        ("a store of file", |record| record["store"] = json!("file")),
-        ("a store of null", |record| record["store"] = json!(null)),
-        ("an opening of no share_bytes", |record| {
-            let opening = record["journal_opening"].as_object_mut().unwrap();
-            opening.remove("share_bytes");
-        }),
-        ("an opening of null", |record| {
-            record["journal_opening"] = json!(null)
-        }),
-        ("phases of null", |record| {
-            record["journal_phases"] = json!(null)
-        }),
-        ("phases of no refill", |record| {
-            let phases = record["journal_phases"].as_object_mut().unwrap();
-            phases.remove("refill");
-        }),
-        ("a sixth phase", |record| {
-            record["journal_phases"]["open"] = record["journal_phases"]["load"].clone();
-        }),
-        ("records of a string", |record| {
-            record["journal_phases"]["load"]["records"] = json!("5");
-        }),
-        ("refusals of an array", |record| {
-            record["journal_phases"]["load"]["refusals"] = json!([0, 1, 0, 0, 0, 0]);
-        }),
-        ("no store", |record| {
-            drop(record.as_object_mut().unwrap().remove("store"))
-        }),
-        ("no journal_opening", |record| {
-            drop(record.as_object_mut().unwrap().remove("journal_opening"));
-        }),
-        ("no journal_phases", |record| {
-            drop(record.as_object_mut().unwrap().remove("journal_phases"));
-        }),
-    ];
-    for (name, change) in changes {
-        let pair = changed(&ran, &change);
-        let refusal = refused(&pair, None);
-        assert!(refusal.ends_with(other), "open beside {name}: {refusal}");
-    }
-
-    let mut pair = open_pair(&ran);
-    let mut opening = pair.records[1]["journal_opening"].clone();
-    opening["region_blocks"] = (opening["region_blocks"].as_u64().unwrap() + 1).into();
-    set(&mut pair, 1, "journal_opening", opening);
-    let refusal = refused(&pair, None);
-    assert!(
-        refusal.contains("differs from unit 1 in journal_opening"),
-        "{refusal}"
-    );
-    drop(pair);
     let mut pair = Pair::golden();
     set(&mut pair, 1, "journal", json!("open"));
     let refusal = refused(&pair, None);
     assert!(
-        refusal.ends_with(other),
+        refusal.ends_with(OTHER),
         "open beside none of its members: {refusal}"
     );
 }
 
-#[test]
-fn an_open_unit_s_record_is_held_to_the_measure_command_s_bounds_and_to_its_samples() {
-    let ran = produced();
-    let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
-    let sampled = parts(
-        ran.samples.text(),
-        &header_line(tape.header(), "made-run-1"),
-    )
-    .unwrap();
-    let load = (sampled[0].fills, sampled[0].fill_bytes);
-    assert_eq!(
-        load,
-        (8, 3 * 4096 + 5 * 200_000),
-        "the tape's load: three fills of 4096 body bytes and five of 200000"
-    );
+super::binding::head_form! {
+    fn planted_run(unit: &Scratch, ran: &Ran, serial: &str, owner: u32) -> Value {
+        let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
+        let (header, text) = (tape.header(), ran.samples.text());
+        let mut inputs = inputs(unit.path());
+        inputs.seed = header.seed;
+        let line = identity(&inputs.base(), serial, &format!("nvme{owner}n1"));
+        state::publish(&unit.anchored(), IDENTITY, line.as_bytes()).unwrap();
+        state::publish(&unit.anchored(), CELL_SAMPLES, text.as_bytes()).unwrap();
+        let cpus = CpuSet::from_cpus(&[owner as usize, owner as usize + 1]).unwrap();
+        let saturation = &parts(text, &header_line(header, &inputs.run)).unwrap()[2];
+        let spanned = (
+            saturation.hit_bytes,
+            saturation.end_us - saturation.begin_us,
+        );
+        let provenance = super::record::Provenance {
+            samples_sha256: Some(sha256_of(text.as_bytes())),
+            workload_sha256: header.workload_sha256.clone(),
+            cpus: cpus_of(Ok(cpus), Ok(owner)).unwrap(),
+            generator: share_of(spanned, 1000),
+            ..provenance()
+        };
+        let attached = super::record::Attached {
+            clock: "segment",
+            journal: super::journal::Word::Plan,
+            ..super::record::Attached::scripted()
+        };
+        let (sets, run) = (
+            super::binding::patch_sets(),
+            (&inputs, header.kind.as_str()),
+        );
+        let released = Ok("ok".to_owned());
+        let end = super::record::ended_attached(sets, run, ran, released, (provenance, attached));
+        assert_eq!(end.exit, 0, "{}", end.record);
+        inputs.state = unit.anchored();
+        sealed(&inputs, end, true).record
+    }
 
-    for region in [256u64, 16_387] {
-        let pair = changed(&ran, &|record| {
-            record["journal_opening"]["region_blocks"] = region.into()
-        });
+    fn produced() -> Ran {
+        let plan = super::journal_tests::journaled_plan();
+        let (ran, _) = super::journal_tests::run_of(&plan, super::phases_tests::WARM_TAPE);
+        assert_eq!(ran.cut, None);
+        ran
+    }
+
+    fn open_pair(ran: &Ran) -> Pair {
+        let quiet = super::binding::spawn_quiet();
+        let units = [Scratch::new(), Scratch::new()];
+        let records = [
+            planted_run(&units[0], ran, "vol0a", 0),
+            planted_run(&units[1], ran, "vol0b", 2),
+        ];
+        Pair {
+            run: private_scratch(),
+            held: [units[0].anchored(), units[1].anchored()],
+            units,
+            records,
+            quiet: Some(quiet),
+        }
+    }
+
+    fn changed(ran: &Ran, change: &dyn Fn(&mut Value)) -> Pair {
+        let mut pair = open_pair(ran);
+        for at in 0..2 {
+            let (dir, record) = pair.unit(at);
+            change(record);
+            rewritten(dir, record);
+        }
+        pair
+    }
+
+    #[test]
+    fn a_unit_s_journal_members_are_held_to_its_journal_word_and_the_units_to_one_opening() {
+        let other = OTHER;
+        let ran = produced();
+        let pair = open_pair(&ran);
         let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
         assert_eq!(
-            (exit, &record["refusal"]),
-            (0, &Value::Null),
-            "a region of {region}"
+            (&record["journal"], &record["clock"]),
+            (&json!("open"), &json!("segment"))
+        );
+        let opens = json!({"load": "cold", "restart": "warm", "refill": "cold"});
+        for at in 0..2 {
+            assert_eq!(record["units"][at]["opens"], opens, "unit {at}");
+        }
+        drop(pair);
+
+        type Change = fn(&mut Value);
+        let changes: [(&str, Change); 12] = [
+            ("a store of file", |record| record["store"] = json!("file")),
+            ("a store of null", |record| record["store"] = json!(null)),
+            ("an opening of no share_bytes", |record| {
+                let opening = record["journal_opening"].as_object_mut().unwrap();
+                opening.remove("share_bytes");
+            }),
+            ("an opening of null", |record| {
+                record["journal_opening"] = json!(null)
+            }),
+            ("phases of null", |record| {
+                record["journal_phases"] = json!(null)
+            }),
+            ("phases of no refill", |record| {
+                let phases = record["journal_phases"].as_object_mut().unwrap();
+                phases.remove("refill");
+            }),
+            ("a sixth phase", |record| {
+                record["journal_phases"]["open"] = record["journal_phases"]["load"].clone();
+            }),
+            ("records of a string", |record| {
+                record["journal_phases"]["load"]["records"] = json!("5");
+            }),
+            ("refusals of an array", |record| {
+                record["journal_phases"]["load"]["refusals"] = json!([0, 1, 0, 0, 0, 0]);
+            }),
+            ("no store", |record| {
+                drop(record.as_object_mut().unwrap().remove("store"))
+            }),
+            ("no journal_opening", |record| {
+                drop(record.as_object_mut().unwrap().remove("journal_opening"));
+            }),
+            ("no journal_phases", |record| {
+                drop(record.as_object_mut().unwrap().remove("journal_phases"));
+            }),
+        ];
+        for (name, change) in changes {
+            let pair = changed(&ran, &change);
+            let refusal = refused(&pair, None);
+            assert!(refusal.ends_with(other), "open beside {name}: {refusal}");
+        }
+
+        let mut pair = open_pair(&ran);
+        let mut opening = pair.records[1]["journal_opening"].clone();
+        opening["region_blocks"] = (opening["region_blocks"].as_u64().unwrap() + 1).into();
+        set(&mut pair, 1, "journal_opening", opening);
+        let refusal = refused(&pair, None);
+        assert!(
+            refusal.contains("differs from unit 1 in journal_opening"),
+            "{refusal}"
         );
     }
-    type Change = fn(&mut Value);
-    let formed: [(&str, Change); 9] = [
-        ("the scripted clock", |record| {
-            record["clock"] = json!("scripted")
-        }),
-        ("a region below the plan's", |record| {
-            record["journal_opening"]["region_blocks"] = json!(255);
-        }),
-        ("a region above the plan's", |record| {
-            record["journal_opening"]["region_blocks"] = json!(16_388);
-        }),
-        ("a share of no bytes", |record| {
-            record["journal_opening"]["share_bytes"] = json!(0)
-        }),
-        ("a share of no interval", |record| {
-            record["journal_opening"]["share_interval_us"] = json!(0);
-        }),
-        ("a partial drain", |record| {
-            record["journal_phases"]["load"]["drain"] = json!("partial");
-        }),
-        ("no drain", |record| {
-            record["journal_phases"]["steady"]["drain"] = json!("none")
-        }),
-        ("a drain of no span", |record| {
-            record["journal_phases"]["refill"]["drain_us"] = json!(null);
-        }),
-        ("staged bytes below the acknowledged ones", |record| {
-            let load = &mut record["journal_phases"]["load"];
-            load["fill_bytes_staged"] =
-                (load["fill_bytes_acknowledged"].as_u64().unwrap() - 1).into();
-        }),
-    ];
-    for (name, change) in formed {
-        let pair = changed(&ran, &change);
-        let refusal = refused(&pair, None);
-        assert!(refusal.ends_with(OTHER), "open beside {name}: {refusal}");
-    }
-    let counted: [(&str, Change, &str); 3] = [
-        (
-            "a record more than the load's fills",
-            |record| record["journal_phases"]["load"]["records"] = json!(9),
-            "a journal of 9 records and 1013760 acknowledged bytes under load, and its samples' load holds 8 acknowledged fills of 1012288 body bytes",
-        ),
-        (
-            "no record beside the restart's fill",
-            |record| record["journal_phases"]["restart"]["records"] = json!(0),
-            "a journal of 0 records and 4160 acknowledged bytes under restart, and its samples' restart holds 1 acknowledged fills of 4096 body bytes",
-        ),
-        (
-            "acknowledged bytes below the fills' bodies",
-            |record| {
-                record["journal_phases"]["load"]["fill_bytes_acknowledged"] = json!(1_012_287);
-            },
-            "a journal of 8 records and 1012287 acknowledged bytes under load, and its samples' load holds 8 acknowledged fills of 1012288 body bytes",
-        ),
-    ];
-    for (name, change, why) in counted {
-        let pair = changed(&ran, &change);
-        let refusal = refused(&pair, None);
-        assert!(refusal.ends_with(why), "open beside {name}: {refusal}");
-    }
-}
 
-#[test]
-fn a_restart_that_opened_cold_under_an_open_journal_merges_for_characterization_alone() {
-    let ran = produced();
-    let cold = |record: &mut Value| record["opens"][1]["open"] = json!("cold");
-    let mut pair = open_pair(&ran);
-    let (dir, record) = pair.unit(1);
-    cold(record);
-    rewritten(dir, record);
-    let refusal = refused(&pair, None);
-    let why = "cell-record reads a restart that opened cold under an open journal, which the class characterization alone takes";
-    assert!(
-        refusal.starts_with("unit 2 ") && refusal.ends_with(why),
-        "{refusal}"
-    );
-    for at in 0..2 {
-        set(&mut pair, at, "class", json!("characterization"));
-    }
-    let (exit, record) = pair.merged(None);
-    assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
-    let restarts = [0, 1].map(|unit| record["units"][unit]["opens"]["restart"].clone());
-    assert_eq!(restarts, [json!("warm"), json!("cold")]);
-    drop(pair);
+    #[test]
+    fn an_open_unit_s_record_is_held_to_the_measure_command_s_bounds_and_to_its_samples() {
+        let ran = produced();
+        let tape = Tape::parse(super::phases_tests::WARM_TAPE).unwrap();
+        let sampled = parts(
+            ran.samples.text(),
+            &header_line(tape.header(), "made-run-1"),
+        )
+        .unwrap();
+        let load = (sampled[0].fills, sampled[0].fill_bytes);
+        assert_eq!(
+            load,
+            (8, 3 * 4096 + 5 * 200_000),
+            "the tape's load: three fills of 4096 body bytes and five of 200000"
+        );
 
-    type Change = fn(&mut Value);
-    let opens: [(&str, Change); 3] = [
-        ("two opens", |record| {
-            drop(record["opens"].as_array_mut().unwrap().pop())
-        }),
-        ("a refused open", |record| {
-            record["opens"][0]["open"] = json!("refused")
-        }),
-        ("an open of no word", |record| {
-            record["opens"][2]["open"] = json!(null)
-        }),
-    ];
-    for (name, change) in opens {
-        let pair = changed(&ran, &change);
+        for region in [256u64, 16_387] {
+            let pair = changed(&ran, &|record| {
+                record["journal_opening"]["region_blocks"] = region.into()
+            });
+            let (exit, record) = pair.merged(None);
+            assert_eq!(
+                (exit, &record["refusal"]),
+                (0, &Value::Null),
+                "a region of {region}"
+            );
+        }
+        type Change = fn(&mut Value);
+        let formed: [(&str, Change); 9] = [
+            ("the scripted clock", |record| {
+                record["clock"] = json!("scripted")
+            }),
+            ("a region below the plan's", |record| {
+                record["journal_opening"]["region_blocks"] = json!(255);
+            }),
+            ("a region above the plan's", |record| {
+                record["journal_opening"]["region_blocks"] = json!(16_388);
+            }),
+            ("a share of no bytes", |record| {
+                record["journal_opening"]["share_bytes"] = json!(0)
+            }),
+            ("a share of no interval", |record| {
+                record["journal_opening"]["share_interval_us"] = json!(0);
+            }),
+            ("a partial drain", |record| {
+                record["journal_phases"]["load"]["drain"] = json!("partial");
+            }),
+            ("no drain", |record| {
+                record["journal_phases"]["steady"]["drain"] = json!("none")
+            }),
+            ("a drain of no span", |record| {
+                record["journal_phases"]["refill"]["drain_us"] = json!(null);
+            }),
+            ("staged bytes below the acknowledged ones", |record| {
+                let load = &mut record["journal_phases"]["load"];
+                load["fill_bytes_staged"] =
+                    (load["fill_bytes_acknowledged"].as_u64().unwrap() - 1).into();
+            }),
+        ];
+        for (name, change) in formed {
+            let pair = changed(&ran, &change);
+            let refusal = refused(&pair, None);
+            assert!(refusal.ends_with(OTHER), "open beside {name}: {refusal}");
+        }
+        let counted: [(&str, Change, &str); 3] = [
+            (
+                "a record more than the load's fills",
+                |record| record["journal_phases"]["load"]["records"] = json!(9),
+                "a journal of 9 records and 1013760 acknowledged bytes under load, and its samples' load holds 8 acknowledged fills of 1012288 body bytes",
+            ),
+            (
+                "no record beside the restart's fill",
+                |record| record["journal_phases"]["restart"]["records"] = json!(0),
+                "a journal of 0 records and 4160 acknowledged bytes under restart, and its samples' restart holds 1 acknowledged fills of 4096 body bytes",
+            ),
+            (
+                "acknowledged bytes below the fills' bodies",
+                |record| {
+                    record["journal_phases"]["load"]["fill_bytes_acknowledged"] = json!(1_012_287);
+                },
+                "a journal of 8 records and 1012287 acknowledged bytes under load, and its samples' load holds 8 acknowledged fills of 1012288 body bytes",
+            ),
+        ];
+        for (name, change, why) in counted {
+            let pair = changed(&ran, &change);
+            let refusal = refused(&pair, None);
+            assert!(refusal.ends_with(why), "open beside {name}: {refusal}");
+        }
+    }
+
+    #[test]
+    fn a_restart_that_opened_cold_under_an_open_journal_merges_for_characterization_alone() {
+        let ran = produced();
+        let cold = |record: &mut Value| record["opens"][1]["open"] = json!("cold");
+        let mut pair = open_pair(&ran);
+        let (dir, record) = pair.unit(1);
+        cold(record);
+        rewritten(dir, record);
         let refusal = refused(&pair, None);
-        assert!(refusal.ends_with(OTHER), "{name}: {refusal}");
+        let why = "cell-record reads a restart that opened cold under an open journal, which the class characterization alone takes";
+        assert!(
+            refusal.starts_with("unit 2 ") && refusal.ends_with(why),
+            "{refusal}"
+        );
+        for at in 0..2 {
+            set(&mut pair, at, "class", json!("characterization"));
+        }
+        let (exit, record) = pair.merged(None);
+        assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
+        let restarts = [0, 1].map(|unit| record["units"][unit]["opens"]["restart"].clone());
+        assert_eq!(restarts, [json!("warm"), json!("cold")]);
+        drop(pair);
+
+        type Change = fn(&mut Value);
+        let opens: [(&str, Change); 3] = [
+            ("two opens", |record| {
+                drop(record["opens"].as_array_mut().unwrap().pop())
+            }),
+            ("a refused open", |record| {
+                record["opens"][0]["open"] = json!("refused")
+            }),
+            ("an open of no word", |record| {
+                record["opens"][2]["open"] = json!(null)
+            }),
+        ];
+        for (name, change) in opens {
+            let pair = changed(&ran, &change);
+            let refusal = refused(&pair, None);
+            assert!(refusal.ends_with(OTHER), "{name}: {refusal}");
+        }
     }
 }
 
