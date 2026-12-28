@@ -12772,7 +12772,7 @@ fn object(pool: &Pool, key: u64, version: u64, len: usize) -> Vec<u8> {
 #[test]
 fn an_object_of_the_pool_matches_its_own_bytes_in_pieces_of_any_size_and_one_byte_more_does_not() {
     let longest = 200_256;
-    let pool = Pool::drawn(SEED, longest).unwrap();
+    let pool = Pool::drawn(SEED, longest, super::ops::BLOCKS * 1024).unwrap();
     assert_eq!(pool.slice(0, 1, longest + 1), None);
     for len in [1, 63, 64, 65, 127, 128, 129, 4160, longest] {
         let own = object(&pool, 7, 1, len);
@@ -12791,7 +12791,12 @@ fn an_object_of_the_pool_matches_its_own_bytes_in_pieces_of_any_size_and_one_byt
         let mut longer = own.clone();
         longer.push(own[0]);
         assert!(!slice.matches(&pool, 0, &longer, false), "{len} and a byte");
-        let other = object(&Pool::drawn(SEED ^ 1, longest).unwrap(), 7, 1, len);
+        let other = object(
+            &Pool::drawn(SEED ^ 1, longest, super::ops::BLOCKS * 1024).unwrap(),
+            7,
+            1,
+            len,
+        );
         assert!(
             !slice.matches(&pool, 0, &other, false),
             "another seed at {len}"
@@ -12802,7 +12807,7 @@ fn an_object_of_the_pool_matches_its_own_bytes_in_pieces_of_any_size_and_one_byt
 #[test]
 fn the_edges_compare_reads_the_first_and_last_64_bytes_and_the_whole_compare_every_byte() {
     let len = 200_256;
-    let pool = Pool::drawn(SEED, len).unwrap();
+    let pool = Pool::drawn(SEED, len, super::ops::BLOCKS * 1024).unwrap();
     let slice = pool.slice(7, 1, len).unwrap();
     let own = object(&pool, 7, 1, len);
     let flipped = |at: usize| {
@@ -12823,6 +12828,21 @@ fn the_edges_compare_reads_the_first_and_last_64_bytes_and_the_whole_compare_eve
         let expected: Vec<bool> = (0..chunks.len()).map(|k| k != wrong).collect();
         assert_eq!(matched, expected, "the chunk that holds byte {at}");
     }
+    for (at, piece) in own
+        .chunks(8_192)
+        .enumerate()
+        .map(|(k, piece)| (k * 8_192, piece))
+    {
+        for whole in [false, true] {
+            let (_, read) = slice.compared(&pool, at, piece, whole);
+            assert_eq!(
+                slice.reads(at, piece.len(), whole),
+                read > 0,
+                "{at} {whole}"
+            );
+        }
+    }
+    assert!(!slice.reads(0, 0, true) && !slice.reads(len - 1, 2, true));
     for at in [64, len / 2, len - 65] {
         let bytes = flipped(at);
         assert!(slice.matches(&pool, 0, &bytes, false), "an inner byte {at}");
@@ -12838,7 +12858,7 @@ fn the_edges_compare_reads_the_first_and_last_64_bytes_and_the_whole_compare_eve
 #[test]
 fn two_objects_of_the_pool_that_differ_in_key_or_in_version_differ_in_an_edge_the_compare_reads() {
     let len = 4160;
-    let pool = Pool::drawn(SEED, 200_256).unwrap();
+    let pool = Pool::drawn(SEED, 200_256, super::ops::BLOCKS * 1024).unwrap();
     let mut pairs = std::collections::HashSet::new();
     for key in 0..4096u64 {
         for version in 1..=4u64 {
@@ -12907,7 +12927,7 @@ fn under_the_pool_a_planted_byte_another_key_s_body_and_an_older_version_s_body_
     let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     let classes = shape().classes;
     let [small, large] = [classes[0].staged(), classes[1].staged()];
-    let pool = Pool::drawn(SEED, large).unwrap();
+    let pool = Pool::drawn(SEED, large, super::ops::BLOCKS * 1024).unwrap();
     let whole = (0..).find(|id| pool.whole(*id)).unwrap();
     let edges = (0..).find(|id| !pool.whole(*id)).unwrap();
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
@@ -12980,7 +13000,7 @@ fn under_the_pool_a_get_of_another_class_than_its_object_s_ends_mismatched_at_ev
     let storages = Storages::default();
     let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     let classes = shape().classes;
-    let pool = Pool::drawn(SEED, classes[1].staged()).unwrap();
+    let pool = Pool::drawn(SEED, classes[1].staged(), super::ops::BLOCKS * 1024).unwrap();
     let whole = (0..).find(|id| pool.whole(*id)).unwrap();
     let edges = (0..).find(|id| !pool.whole(*id)).unwrap();
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
@@ -13022,7 +13042,7 @@ fn a_fill_under_the_pool_hands_the_product_two_pieces_of_the_pool_s_own_memory()
     let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
     let classes = shape().classes;
     let large = classes[1].staged();
-    let pool = Pool::drawn(SEED, large).unwrap();
+    let pool = Pool::drawn(SEED, large, super::ops::BLOCKS * 1024).unwrap();
     let (heads, rests) = pool.held();
     let within = |piece: &[u8], held: &[u8]| {
         let (from, to) = (held.as_ptr() as usize, held.as_ptr() as usize + held.len());
@@ -13061,10 +13081,10 @@ fn a_fill_under_the_pool_hands_the_product_two_pieces_of_the_pool_s_own_memory()
 #[test]
 fn one_seed_chooses_the_same_gets_for_the_whole_compare_twice_and_another_seed_others() {
     let (first, again) = (
-        Pool::drawn(SEED, 64).unwrap(),
-        Pool::drawn(SEED, 64).unwrap(),
+        Pool::drawn(SEED, 64, super::ops::BLOCKS * 1024).unwrap(),
+        Pool::drawn(SEED, 64, super::ops::BLOCKS * 1024).unwrap(),
     );
-    let other = Pool::drawn(SEED ^ 1, 64).unwrap();
+    let other = Pool::drawn(SEED ^ 1, 64, super::ops::BLOCKS * 1024).unwrap();
     let chosen = |pool: &Pool| -> Vec<u64> { (0..64_000).filter(|id| pool.whole(*id)).collect() };
     assert_eq!(chosen(&first), chosen(&again));
     assert_ne!(chosen(&first), chosen(&other));

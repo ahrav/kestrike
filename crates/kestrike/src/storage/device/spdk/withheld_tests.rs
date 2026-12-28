@@ -2379,3 +2379,37 @@ fn the_install_and_the_standing_attach_share_one_admission_and_one_mappings_chec
         "    #[cfg(test)]\n    pub(crate) fn set_authority(&mut self, authority: AttachAuthority) {"
     ));
 }
+
+#[test]
+fn a_pending_controller_states_the_pairs_it_requested_and_holds_when_the_grant_is_short() {
+    let rows = [
+        (2, Some(1), Some((2, 1)), "0000:bc:11.0"),
+        (2, None, None, "0000:bc:12.0"),
+        (1, None, None, "0000:bc:13.0"),
+    ];
+    for (requested, granted, short, bdf) in rows {
+        let rig = rig(bdf);
+        SCRIPT.with_borrow_mut(|script| script.granted_pairs = granted);
+        let mut registration = registration_tests::registered(&rig.env, &rig.arena);
+        let claim = rig.claim(Some(InstanceMark::of(MARK))).unwrap();
+        let inventory = rig.setup.lock.mappings().unwrap();
+        let config = super::disk::SpdkConfig {
+            queue_pairs: requested,
+            ..CONFIG
+        };
+        let (host, lock) = (rig.setup.host(), &rig.setup.lock);
+        let claimed = (limits(), claim);
+        let pending =
+            Pending::<Scripted>::attach(host, lock, &mut registration, config, &inventory, claimed);
+        let mut pending = pending.unwrap();
+        registration.map().unwrap();
+        registration.verify().unwrap();
+        pending.check(&registration).unwrap();
+        assert_eq!(
+            pending.short_pairs(),
+            short,
+            "{requested} pairs requested, the controller grants {granted:?}"
+        );
+        released(Handed::Pending(pending), registration);
+    }
+}

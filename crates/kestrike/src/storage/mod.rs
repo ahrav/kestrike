@@ -854,6 +854,8 @@ mod node_list_descriptor_tests;
 mod omitted_read_custody_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_custody_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod ordered_volume_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod os;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1185,7 +1187,9 @@ pub use device::{
     TornWriteFields, TransferLimits, UnitSource, VolatileWriteCache, completion_is_durable,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use device::{AttachShape, ShapeMember, ShapeRefusal};
+pub use device::{
+    AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
+};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
@@ -1277,7 +1281,7 @@ pub(crate) use recovery::SEALED_BLOCK_VERSION as RECOVERY_SEALED_VERSION;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::capture_tests::{
     ORACLES as CAPTURE_ORACLES, Standing as CaptureStanding, Stood as CaptureStood,
-    finish as finish_test_capture, mutate as capture_mutate,
+    finish as finish_test_capture, mutate as capture_mutate, pass_removed as capture_pass_removed,
     pass_standing as capture_pass_standing, recorded as capture_recorded,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1288,8 +1292,9 @@ pub(crate) use recovery::checkpoint::READ_FORM as CHECKPOINT_READ_FORM;
 pub(crate) use recovery::checkpoint::SlotLoad;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::checkpoint::{
-    CHUNKS_REFUSED as RECOVERY_CHUNKS_REFUSED, KEEP_SUPERSEDED as RECOVERY_KEEP_SUPERSEDED,
-    OWN_PAIR as RECOVERY_OWN_PAIR, PANIC as RECOVERY_PANIC, PER_WINDOW as RECOVERY_PER_WINDOW,
+    CHUNKS_REFUSED as RECOVERY_CHUNKS_REFUSED, COUNTED as RECOVERY_COUNTED,
+    KEEP_SUPERSEDED as RECOVERY_KEEP_SUPERSEDED, OWN_PAIR as RECOVERY_OWN_PAIR,
+    PANIC as RECOVERY_PANIC, PER_WINDOW as RECOVERY_PER_WINDOW,
     REPLAY_PANIC as RECOVERY_REPLAY_PANIC, ROOM_REFUSED as RECOVERY_ROOM_REFUSED,
     SEAL_REFUSED as RECOVERY_SEAL_REFUSED, SKIP_UNCLASSIFIED as RECOVERY_SKIP_UNCLASSIFIED,
     WINDOW_PANIC as RECOVERY_WINDOW_PANIC,
@@ -1316,18 +1321,18 @@ pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;
 pub(crate) use recovery::look::first as first_look;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::look::{HeldBack, Unwritten};
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::suffix::SuffixBacklog;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::SuffixRefusal;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::suffix::{SuffixBacklog, SuffixLog};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::{
     AreaRefusal, CaptureConfig, CaptureEntry, CaptureError, CapturePolicy, CaptureStarted,
     EvictCause, FormatId, GuardedLoad, HostShare, LoadCause, LoadEvent, LoadLimits, LoadRefusal,
-    MetadataOutcome, Session, SessionRefusal, SideMark, Slot, TileRefusal, Unvisited, guarded_load,
-    load_guard,
+    MetadataOutcome, Session, SessionRefusal, SideList, SideMark, Slot, TileRefusal, Unvisited,
+    guarded_load, load_guard,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::{LSN_LIMIT, LSN_READ_LIMIT, Labeled, StoreLabel};
@@ -1360,14 +1365,14 @@ pub use tables::{SlotIndex, SlotState, TableInventory};
 pub(crate) use volume::Coded;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Counted;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::Counts;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::ENCODE_PANIC;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::WarmSource;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::checkpoint::{Encode, Encoded, Leftovers, Panicked, UnitDone, UnitRefused};
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::contain;
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::helpers_run_on_one_thread;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1382,6 +1387,8 @@ pub use volume::{
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::{ChunkFold, contain};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Holder, JoinedRefusal, KeyRead};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1424,7 +1431,7 @@ pub(crate) use volume::write_guard;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use volume::{
     AuthorityRefusal, AuthorityReport, BootClock, HoldState, PolledRefusal, PolledReport,
-    RegistrantJudgment, ServingAuthority, ServingClock,
+    RegistrantJudgment, ReportCounts, ServingAuthority, ServingClock,
 };
 #[cfg(all(
     any(test, feature = "measure"),

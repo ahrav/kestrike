@@ -1,3 +1,6 @@
+//! `Figures::of` reads each `cell-samples` twice because `Shared::window` needs every unit's span before a row can be placed in it.
+//! `read` returns a `judge` refusal when the file's SHA-256 differs from the record's `samples_sha256`, so both reads parse the same bytes.
+
 use std::collections::HashSet;
 use std::fmt::Display;
 

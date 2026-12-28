@@ -925,11 +925,61 @@ impl ExtentAllocator<'_> {
         found
     }
 
+    /// `fit_from` returns the lowest unit at or after `unit` that begins a run of at least `n` free units, or `None` when the units from `unit` to the volume's end hold no such run.
+    ///
+    /// The search visits words from `unit` to the chunk's end, then later siblings at each level, counting one visit per word or sibling. It carries the trailing free-run length across boundaries and returns the start of the first run that reaches `n`. If a sibling's free prefix falls short when combined with the carried run, but its longest run reaches `n`, the search descends into that sibling as [`first_fit`](Self::first_fit) does.
+    /// With `d` summary levels above the chunks and `w` words per chunk, the scan up to a sibling on level `l` makes at most `w + 7 (l + 1)` visits and the descent from that sibling at most `8 l + w`; a scan that ends at the volume's end makes at most `w + 7 d`.
+    pub(super) fn fit_from(&mut self, unit: u64, n: u64) -> Option<u64> {
+        let mut visits = 0;
+        let found = self.fit_above(unit, n, &mut visits);
+        self.work += visits;
+        found
+    }
+
+    /// `fit_above` returns the same result as [`fit_from`](Self::fit_from) and adds the search's visits to `visits`.
+    fn fit_above(&self, unit: u64, n: u64, visits: &mut usize) -> Option<u64> {
+        let index = unit / 64;
+        if index >= self.bitmap_words() {
+            return None;
+        }
+        let mut node = index / CHUNK_WORDS;
+        let below = u64::MAX << (unit % 64);
+        let mut run = match self.fit_words(node, index, below, n, visits) {
+            Ok(fit) => return Some(fit),
+            Err(run) => run,
+        };
+        for level in 0..self.levels() - 1 {
+            let size = span(level);
+            let end = self.nodes(level).min((node / FANOUT + 1) * FANOUT);
+            for sibling in node + 1..end {
+                *visits += 1;
+                let sum = self.decode(level, sibling);
+                if run + sum.start >= n {
+                    return Some(sibling * size - run);
+                }
+                if sum.max >= n {
+                    return self.fit_under(level, sibling, n, visits);
+                }
+                run = if sum.start == size {
+                    run + size
+                } else {
+                    sum.end
+                };
+            }
+            node /= FANOUT;
+        }
+        None
+    }
+
     /// [`first_fit`](Self::first_fit) with its visits added to `visits`.
     #[inline(always)]
     fn fit_search(&self, n: u64, visits: &mut usize) -> Option<u64> {
-        let top = self.levels() - 1;
-        let mut node = 0;
+        self.fit_under(self.levels() - 1, 0, n, visits)
+    }
+
+    /// `fit_under` returns the first unit of the lowest run of `n` free units inside `node` of level `top`, and adds one visit to `visits` per child or word it reads.
+    #[inline(always)]
+    fn fit_under(&self, top: usize, mut node: u64, n: u64, visits: &mut usize) -> Option<u64> {
         for below in (NARROW_LEVELS..top).rev() {
             let children = node * FANOUT..self.nodes(below).min((node + 1) * FANOUT);
             match Self::scan(children, span(below), n, visits, |child| {
@@ -949,19 +999,36 @@ impl ExtentAllocator<'_> {
                 Step::Into(child) => node = child,
             }
         }
+        self.fit_words(node, node * CHUNK_WORDS, u64::MAX, n, visits)
+            .ok()
+    }
+
+    /// `fit_words` scans chunk `node` starting at word `first`, counts one visit per word, and treats bits outside `mask` in `first` as taken. It returns `Ok(start)` for the lowest run of at least `n` free units, or `Err(len)` if the scan finds no fit. `len` counts consecutive free units at the end of the scan.
+    #[inline(always)]
+    fn fit_words(
+        &self,
+        node: u64,
+        first: u64,
+        mask: u64,
+        n: u64,
+        visits: &mut usize,
+    ) -> Result<u64, u64> {
         let mut run = 0;
-        for index in node * CHUNK_WORDS..self.bitmap_words().min((node + 1) * CHUNK_WORDS) {
+        for index in first..self.bitmap_words().min((node + 1) * CHUNK_WORDS) {
             *visits += 1;
-            let (x, base) = (self.space[index as usize], index * 64);
+            let (mut x, base) = (self.space[index as usize], index * 64);
+            if index == first {
+                x &= mask;
+            }
             if x == 0 {
                 run = 0;
                 continue;
             }
             if run + u64::from(x.trailing_ones()) >= n {
-                return Some(base - run);
+                return Ok(base - run);
             }
             if let Some(bit) = run_in(x, n) {
-                return Some(base + bit);
+                return Ok(base + bit);
             }
             run = if x == u64::MAX {
                 run + 64
@@ -969,7 +1036,7 @@ impl ExtentAllocator<'_> {
                 u64::from(x.leading_ones())
             };
         }
-        None
+        Err(run)
     }
 
     /// [`scan`](Self::scan) over the stored `words` of narrow children from `first` on, of `size` units each, reading the fields in place: a child's longest run holds `n` units exactly when its word's middle field is at least `n`, and an entirely free child, whose middle field is clear, holds no longer run than its start run.

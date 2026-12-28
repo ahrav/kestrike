@@ -947,9 +947,14 @@ fn a_store_that_names_the_successor_s_pair_is_refused_and_its_lineage_arm_meets_
 
 #[test]
 fn the_owner_s_admission_refuses_a_store_that_names_another_pair_with_its_own_code() {
-    use super::returned::{STORE, store_admitted};
+    use std::os::unix::fs::DirBuilderExt;
+
+    use super::super::cell::binding::{Binder, Host as DeviceHost, OwnerLock};
+    use super::super::cell::commands::Owner;
+    use super::returned::{Launched, STORE, admitted_ahead, store_admitted};
+    let size = shape().bytes + 4096;
     for (store, refused) in [(enrolled_peer as fn(&Setup), true), (|_| {}, false)] {
-        let case = returned(Planted {
+        let mut case = returned(Planted {
             store,
             ..Planted::default()
         });
@@ -958,6 +963,31 @@ fn the_owner_s_admission_refuses_a_store_that_names_another_pair_with_its_own_co
             .map(|refusal| refusal.code);
         assert_eq!(code.as_deref() == Some(STORE), refused, "{code:?}");
         assert_eq!(STORE, "returned-store");
+        let ahead = admitted_ahead(size - 4096, size, &case.setup.lock);
+        assert_eq!(
+            ahead.is_err(),
+            refused,
+            "the start ahead of its launch: {ahead:?}"
+        );
+        let off = admitted_ahead(size - 8192, size, &case.setup.lock).unwrap_err();
+        assert!(off.starts_with("KESTRIKE_CELL_RETURNED_AT: "), "{off}");
+        let spare = case.setup.state.with_file_name("spare");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&spare)
+            .unwrap();
+        let spare = crate::bind::OwnerLock::acquire(&spare).unwrap();
+        let lock = OwnerLock(std::mem::replace(&mut case.setup.lock, spare));
+        let binder = Binder::new(DeviceHost::system(), case.setup.state.clone());
+        let cased = super::commands::Cased(binder, super::instants::Given::default());
+        let launched = Launched(cased, size - 4096, "/a/record".to_owned());
+        let admitted = Owner::admitted(&launched, &lock, ("", ""), "", None);
+        let code = admitted.err().map(|refusal| refusal.code);
+        assert_eq!(
+            code.as_deref() == Some(STORE),
+            refused,
+            "the launch's owner: {code:?}"
+        );
     }
 }
 
@@ -1143,8 +1173,8 @@ fn words<'w>(set: &'w [(&'w str, String)]) -> impl Fn(&str) -> Option<std::ffi::
 
 #[test]
 fn a_byte_inside_the_cell_s_bytes_or_off_a_block_an_instant_and_no_successor_s_record_exit_2() {
-    use super::returned::{owner_under, placed, start_under};
-    use crate::bind::authority_tests::Placement;
+    use super::commands_tests::custody;
+    use super::returned::{placed, start_under};
     let setup = owner_setup();
     let bytes = shape().bytes;
     let path = setup.state.join("given-successor");
@@ -1179,27 +1209,36 @@ fn a_byte_inside_the_cell_s_bytes_or_off_a_block_an_instant_and_no_successor_s_r
             continue;
         }
         let host = super::super::cell::binding::Host::system();
-        let caller = (0, (0, &host));
+        if host.in_initial_pid_namespace().ok() != Some(true) {
+            eprintln!("skipped: the start's rows need the host's PID namespace");
+            continue;
+        }
+        let mut cycle = custody::Cycle::new();
+        cycle.manifested();
+        let at = byte + cycle.base().bytes - bytes;
+        let given = [
+            ("RETURNED_AT", Some(at.to_string())),
+            ("PEER_SUCCESSOR", Some(successor.to_owned())),
+            ("INSTANT", instant.map(str::to_owned)),
+        ];
+        let named = |(short, value): (&str, Option<String>)| {
+            value.map(|value| (format!("KESTRIKE_CELL_{short}"), value))
+        };
+        cycle.vars.extend(given.into_iter().filter_map(named));
+        assert!(placed(&cycle.var()).is_err(), "{byte} {instant:?}");
+        let caller = (super::super::cell::commands::own_euid(), (0, &host));
         let unit = |_: &super::super::cell::inputs::Base| -> super::super::cell::units::Systemd {
             unreachable!("a refused word reaches no unit")
         };
         let mut out = Vec::new();
         let exit = start_under(
-            &var,
+            &cycle.var(),
             caller,
             unit,
             |_, _, _, _, _, _| unreachable!(),
             &mut out,
         );
         assert_eq!((exit, out.len()), (2, 0), "{byte} {instant:?}: the start");
-        let system = crate::bind::Host::system();
-        let records = super::commands::Records {
-            host: &system,
-            metadata: &Placement,
-            successor: None,
-        };
-        let exit = owner_under(&var, caller, &records, (clock(), PATIENCE_US));
-        assert_eq!(exit, 2, "{byte} {instant:?}: the owner");
     }
     let set = [("BYTES", bytes.to_string())];
     let unset = words(&set);
@@ -1305,6 +1344,14 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
     let mut rows = case.record.clone();
     rows["report"]["registrants"][0]["holder"] = json!(false);
     let spaced = record.replace("\"cycle\":", "\"cycle\": ");
+    let write = &case.record["write"];
+    assert_eq!(write["outcome"], "ended", "premise: {write}");
+    assert_ne!(write["status"], Value::Null, "premise: {write}");
+    let ending = |outcome: &str| {
+        let mut ended = case.record.clone();
+        ended["write"]["outcome"] = json!(outcome);
+        line(&ended)
+    };
     let records = [
         line(&lacking),
         line(&added),
@@ -1312,6 +1359,9 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
         line(&rows),
         spaced,
         record.trim_end().to_owned(),
+        ending("pending"),
+        ending("refused"),
+        ending("outstanding"),
     ];
     for text in &records {
         let given = Given {
@@ -1333,7 +1383,8 @@ fn the_reader_passes_a_whole_record_beside_the_peer_s_two_records_and_refuses_ea
         "premise"
     );
     let unstated = line(&json!({
-        "run": RUN, "cycle": CYCLE, "ordinal": 1, "start": "takeover", "successor": {}, "former": {},
+        "run": RUN, "cycle": CYCLE, "ordinal": 1, "start": "takeover", "open": "warm",
+        "successor": {"session": FIRST_SESSION}, "former": {"instance": INSTANCE},
     }));
     let restart = successor.replace("\"takeover\"", "\"restart\"");
     let refused_open = successor.replace("\"warm\"", "\"refused\"");
@@ -1487,8 +1538,6 @@ fn a_start_exits_by_the_record_of_the_start_it_launched() {
             let mut out = Vec::new();
             (behind(launch, &base, before, &mut out), !out.is_empty())
         };
-        assert_eq!(exits(1, 2), (1, false), "the start left no record");
-        std::fs::write(state.join("cell-returned.3"), line(&case.record)).unwrap();
         assert_eq!(exits(1, 2), (1, false), "the launch left no start 3");
         std::fs::write(state.join("cell-start.3"), "").unwrap();
         assert_eq!(exits(1, 2), (exit, true), "{medium:?}");
@@ -1508,7 +1557,7 @@ fn a_start_exits_by_the_record_of_the_start_it_launched() {
         std::fs::write(state.join("cell-start.4"), "").unwrap();
         assert_eq!(
             exits(1, 3),
-            (1, false),
+            (3, false),
             "a record that states another ordinal"
         );
         std::fs::remove_file(state.join("cell-start.4")).unwrap();
@@ -1516,7 +1565,7 @@ fn a_start_exits_by_the_record_of_the_start_it_launched() {
             cycle: CYCLE + 1,
             ..base.clone()
         };
-        assert_eq!(behind(1, &other, 2, &mut Vec::new()), 1, "another cycle");
+        assert_eq!(behind(1, &other, 2, &mut Vec::new()), 3, "another cycle");
     }
 }
 
@@ -2081,10 +2130,11 @@ fn opened_cold(cycle: &super::commands_tests::custody::Cycle, ordinal: u64) {
 }
 
 const OWNER_AHEAD: &str = "storage::device::spdk::hardware_tests::gated::returned_tests::\
-                           an_owner_with_no_earlier_open_exits_2_and_one_that_ends_ahead_of_its_driver_sends_no_write";
+                           an_owner_with_no_earlier_open_exits_2_and_a_start_behind_one_that_ends_ahead_of_its_driver_exits_3";
 
 #[test]
-fn an_owner_with_no_earlier_open_exits_2_and_one_that_ends_ahead_of_its_driver_sends_no_write() {
+fn an_owner_with_no_earlier_open_exits_2_and_a_start_behind_one_that_ends_ahead_of_its_driver_exits_3()
+ {
     use super::commands_tests::custody;
     use super::returned::{behind, owner_with};
     let host = super::super::cell::binding::Host::system();
@@ -2127,15 +2177,20 @@ fn an_owner_with_no_earlier_open_exits_2_and_one_that_ends_ahead_of_its_driver_s
         assert_eq!(owner(&cycle), 1, "a tenure that reaches no Report");
         let steps: Vec<String> = log.borrow().iter().map(|step| step.0.clone()).collect();
         assert_eq!(steps, ["admitted", "bound", "release"]);
+        assert_eq!(
+            custody::opened(&cycle.state, 2)["reason_code"],
+            custody::refused_at_the_arena(),
+            "the tenure ends at the arena the case refuses"
+        );
         let mut out = Vec::new();
         let read = behind(1, &cycle.base(), 1, &mut out);
-        match std::fs::read_to_string(cycle.state.join("cell-returned.2")) {
-            Ok(text) => {
-                let record = stated(&text).unwrap();
-                assert_eq!((&record["write"], read), (&Value::Null, 1), "{record}");
-            }
-            Err(_) => assert_eq!(read, 3, "an entered tenure that left no record"),
-        }
+        let record = cycle.state.join("cell-returned.2");
+        assert!(!record.exists(), "the owner left no record");
+        assert_eq!(
+            (read, out.len()),
+            (3, 0),
+            "an entered tenure that left no record"
+        );
     });
 }
 
@@ -2173,9 +2228,10 @@ fn the_start_refuses_ahead_of_its_launch_where_no_earlier_open_stands_or_its_pro
         probed, "the block listing: NotFound",
         "the start's own probe"
     );
+    let changed = read(&cycle, "00").unwrap_err();
     assert!(
-        read(&cycle, "00").is_err(),
-        "another workload than the cycle's"
+        changed.ends_with("the workload changed behind its first read"),
+        "another workload than the cycle's: {changed}"
     );
     assert!(
         log.borrow().is_empty(),

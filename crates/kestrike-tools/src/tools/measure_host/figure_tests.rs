@@ -1,3 +1,6 @@
+//! `Figures::of` takes the closure in `BETWEEN` and calls it between its two reads of the samples files, so a case can change a unit's files after `judged` has read them.
+//! `BETWEEN` is thread-local, so `Figures::of` calls a closure only on the test thread that set it.
+
 use std::cell::Cell;
 use std::fs;
 use std::io::ErrorKind;

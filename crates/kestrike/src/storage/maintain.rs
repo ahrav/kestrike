@@ -77,11 +77,11 @@
 //! before the root gate with nothing debited and no cursor moved.
 //!
 //! Headroom, in units: a step evicts at most one victim, when the domain has a
-//! member and `free_units.saturating_sub(escrow_units) + in_flight_units <
-//! low_units` (LOW-UNITS), `longest_run + in_flight_units < kept_run`
+//! member and `low_short` holds (LOW-UNITS), `longest_run + in_flight_units < kept_run`
 //! (KEPT-RUN) or `free_slots + filling_slots + in_flight < min_free_slots`
-//! (FREE-SLOTS). The free units
-//! are the ledger's whole free units, whatever runs they lie in.
+//! (FREE-SLOTS).
+//! When `policy_keeps_runs` returns true, `low_short` uses `placeable_units`
+//! as its free-unit baseline.
 //! Held capacity never counts as headroom, promised units count as held,
 //! and in-flight evictions count as headroom. While grace is blocked,
 //! eviction stops when LOW-UNITS and KEPT-RUN both meet their thresholds
@@ -164,7 +164,7 @@ use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
 use super::release::{ServiceError, certify_minimum};
 use super::volume::VolumeWatermarks;
-use super::window::{Stepped, Window};
+use super::window::{PASS, Stepped, Window};
 use crate::index::ShardIndex;
 
 /// Steps the headroom stage pays to read its predicate under the selection
@@ -232,6 +232,7 @@ pub(super) struct MaintainCursor {
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
+    pub(super) restart_at_tail: std::sync::atomic::AtomicBool,
     /// `kept_limit` holds `1` until the Headroom stage's first reading, then
     /// stores each reading's `min_free_slots` capped at `u32::MAX`.
     pub(super) kept_limit: std::sync::atomic::AtomicU32,
@@ -258,6 +259,7 @@ impl MaintainCursor {
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
+            restart_at_tail: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
             met_step: AtomicU64::new(u64::MAX),
             evicted: AtomicU64::new(0),
@@ -334,6 +336,14 @@ pub struct DomainReport {
     /// multiple of that charge, so this is at most `free_units`, and a run
     /// shorter than the charge counts zero.
     pub placeable_units: u64,
+    /// Units of the largest admitted object's first extent, the charge `placeable_units` counts in.
+    pub charge_units: u64,
+    /// The payload's units less `free_units`.
+    pub used_units: u64,
+    /// Object slots of the volume.
+    pub slots: usize,
+    /// True when the volume's tables select eviction victims by place.
+    pub ordered: bool,
     /// The clean reserve `R`, which every claim leaves free.
     pub reserve_units: u64,
     /// Units above the clean reserve and the escrow of units promised to
@@ -372,11 +382,29 @@ pub struct DomainReport {
 }
 
 impl DomainReport {
+    /// The `low_units` check treats units promised to builders as consumed and credits units that in-flight evictions
+    /// will return.
+    fn low_short(&self) -> bool {
+        let free = match self.policy_keeps_runs() {
+            true => (self.placeable_units + self.charge_units - 1).min(self.free_units),
+            false => self.free_units,
+        };
+        free.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
+    }
+
+    /// When `policy_keeps_runs` returns true, `low_short` uses `placeable_units` as its free-unit baseline.
+    fn policy_keeps_runs(&self) -> bool {
+        let payload_units = self.used_units + self.free_units;
+        self.ordered
+            || (self.slots > PASS
+                && self.members as u64 * self.charge_units <= 8 * self.used_units
+                && self.free_units <= (2 * self.low_units).max(payload_units / 32))
+    }
+
     /// Both thresholds count units that in-flight evictions will return. The free-unit threshold treats units
     /// promised to builders as consumed.
     fn units_short(&self) -> bool {
-        self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
-            || self.longest_run + self.in_flight_units < self.kept_run
+        self.low_short() || self.longest_run + self.in_flight_units < self.kept_run
     }
 
     /// A claim preserves free-slot headroom by moving one slot from free to `Filling`; publication consumes
@@ -390,9 +418,7 @@ impl DomainReport {
     }
 
     fn admit(&self) -> Admit {
-        let low = self.free_units.saturating_sub(self.escrow_units) + self.in_flight_units
-            < self.low_units;
-        match (self.short(), low || self.slots_short()) {
+        match (self.short(), self.low_short() || self.slots_short()) {
             (false, _) => Admit::Rest,
             (true, true) => Admit::Policy,
             (true, false) => Admit::Place(u32::try_from(self.kept_run).unwrap_or(u32::MAX)),
@@ -1080,6 +1106,8 @@ impl<P: Platform> Storage<P> {
                 }
                 if read.kept_run != 0 && read.longest_run >= read.kept_run {
                     self.maintain.window().end();
+                } else if read.policy_keeps_runs() {
+                    self.maintain.window().leave();
                 }
                 let admit = read.admit();
                 report.domain = Some(read);
@@ -1296,6 +1324,7 @@ impl<P: Platform> Storage<P> {
         let domain = *tables.domain;
         let free_units = tables.free_units();
         let placeable_units = tables.placeable_units();
+        let (payload_units, charge_units) = tables.payload_and_charge();
         let reserve_units = self.pool.image.reserve_units;
         // One escrow sample prices both fields, so a gate-free refund
         // between two reads cannot leave them disagreeing.
@@ -1303,6 +1332,10 @@ impl<P: Platform> Storage<P> {
         DomainReport {
             free_units,
             placeable_units,
+            charge_units,
+            used_units: payload_units - free_units,
+            slots: self.pool.records().len(),
+            ordered: tables.places() != 0,
             reserve_units,
             claimable_units: super::reserve::claimable(free_units, reserve_units, escrow_units),
             escrow_units,
