@@ -5151,9 +5151,9 @@ where the two are equal. Such an install's flags name `-mcpu=neoverse-v2`, and i
 record `<target>-neoverse-v2`, which Graviton4 and Graviton5 builds share. `record` appends
 `-asan` to that name where the static libraries of the install's libdpdk metadata hold the word
 `-lasan`. A build with `--enable-asan` whose metadata holds that word selects
-`<target>-neoverse-v2-asan`, which no AArch64 install record of this
-checkout holds, so its `record` exits 1 with
-`install.sh: no install record src/generated/installs/<target>-neoverse-v2-asan; run regenerate.sh against this install first`.
+`<target>-neoverse-v2-asan`. A build whose record this checkout lacks, as a
+sanitized one for `neoverse-v1`, has its `record` exit 1 with
+`install.sh: no install record src/generated/installs/<target>-neoverse-v1-asan; run regenerate.sh against this install first`.
 Where the open and the lookup of FILE both fail with `ENOENT` or `ENOTDIR`,
 FILE names no entry, as on x86-64: the word prints nothing at exit 0, and `build` judges no part and
 passes its make variables as pinned. `arm-part` gives every other FILE one of two refusals, each at
