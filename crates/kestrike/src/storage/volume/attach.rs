@@ -37,8 +37,8 @@ use super::helpers::contain;
 use super::metadata::{Metadata, Reading, cells, mark_words, readings_len, root_area_len};
 use super::read::{
     Ahead, Aheads, Command, ControlRefusal, Extent, Grant, Holder, JoinedRefusal, KeyRead,
-    KeyReadError, MAX_READ_AHEAD, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused, ReadSpan,
-    ReadStatus, Second, Sequence, Stage, ValidatedChunk,
+    KeyReadError, MAX_READ_AHEAD, Noted, RawRead, ReadOp, ReadRecord, ReadRefusal, ReadRefused,
+    ReadSpan, ReadStatus, Seconds, Sequence, Stage, ValidatedChunk,
 };
 use super::ready::{SlotSet, WaitingSet};
 use super::tick::{Submission, Unsubmitted};
@@ -375,6 +375,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// Units of the largest admissible extent; a read of a longer locator is refused.
     pub(super) max_units: u32,
     pub(super) reads: Records<ReadRecord<'a>>,
+    pub(super) seconds: Seconds,
     /// Table slots reads may hold at once, `1 <= read_commands < depth`.
     pub(super) read_commands: u32,
     /// `read_free` equals `read_commands` minus the number of occupied read slots. Each read command, including the following read, occupies one slot under a mapped token from submission acceptance through terminal application.
@@ -697,6 +698,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             max_chunks,
             max_units,
             reads: Records::new(read_ops),
+            seconds: Seconds::new(),
             read_commands: composed.read_commands,
             read_free: composed.read_commands,
             read_ahead: composed.read_ahead,
@@ -1583,8 +1585,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             right,
             holder: Holder::stored(holder),
             sequence,
-            failed: None,
-            second: Second::Unread,
         };
         let Ok((slot, generation)) = self.reads.insert(record) else {
             unreachable!("a free record was confirmed before the submit")
@@ -1629,6 +1629,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     /// Frees the read in `slot`, which holds no command, releasing its right with [`release_right`].
     pub(super) fn free_read(&mut self, slot: u32) {
+        if self.seconds.reading(slot) {
+            self.ready.set(slot, false);
+            self.waiting.set(slot, false);
+            return;
+        }
         if let Some((_, record)) = self.reads.slot_mut(slot) {
             debug_assert!(
                 !record.outstanding(),
@@ -1792,15 +1797,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// The volume retries the failed command for `slot` when its kind row sets `one_copy`, `Failed::ends` accepts `status`, the volume is open and holds its device, the authority admits a read, the read share has a free slot, and the pool has a free buffer. Each read can submit one retry. A retry in state `Reading` blocks other retries for the same object, limiting concurrent retries to one per object and, volume-wide, to the number of read operations.
+    /// Each read can submit at most one retry. The volume allows at most one retry in progress per object, subject to capacity in `self.seconds` and the read share.
     pub(super) fn second_read(&mut self, slot: u32, status: ReadStatus) {
+        let Some(failed) = self.seconds.take(slot) else {
+            return;
+        };
         let Some((_, record)) = self.reads.slot_mut(slot) else {
             return;
         };
-        let failed = record.failed.take();
         let first = record.expected.position.index == 0;
-        let (command, authority, second) = (record.command, record.authority, record.second);
-        let (Some(failed), Some(object)) = (failed, record.right) else {
+        let (command, authority) = (record.command, record.authority);
+        let Some(object) = record.right else {
             return;
         };
         if !self.one_copy || !failed.ends(&command, status, first) {
@@ -1813,16 +1820,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if self.lost || self.closed || self.admit_authority(serving, authority).is_err() {
             return;
         }
-        if second == Second::Read {
-            self.storage.pool().failed_writes.record_read(span, object);
-            return;
-        }
-        let reading = |other: u32| {
-            self.reads.slot(other).is_some_and(|other| {
-                other.right == Some(object) && matches!(other.second, Second::Reading { .. })
-            })
-        };
-        if (0..self.reads.len()).any(reading) || self.share_full() {
+        if self.seconds.reads(object) || self.seconds.full() || self.share_full() {
             return;
         }
         let range = (self.descriptor).device_range(command.start_unit, command.offset, command.len);
@@ -1835,7 +1833,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some((_, record)) = self.reads.slot_mut(slot) else {
             return;
         };
-        record.second = Second::Read;
         record.unmapped = true;
         let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
         let result = self.table.submit_read(buffer, range);
@@ -1843,11 +1840,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         record.unmapped = false;
         match result {
             Ok(token) => {
-                record.second = Second::Reading {
-                    token,
-                    span,
-                    crc: failed.crc,
-                };
+                let held = self.seconds.read(Noted {
+                    slot,
+                    failed,
+                    reading: Some((token, object, span)),
+                });
+                debug_assert!(held, "the table had a free entry before the submit");
                 map_token(&mut self.tokens, token, Owner::Read(slot));
                 #[cfg(test)]
                 if let Some(generation) = self.reads.generation_of(slot) {

@@ -372,8 +372,6 @@ pub(super) struct ReadRecord<'a> {
     pub(super) holder: u16,
     /// The object's extent sequence, for an object of several extents; `start_unit`, `end` and the expected header's position and units describe its current extent.
     pub(super) sequence: Option<Sequence>,
-    pub(super) failed: Option<Failed>,
-    pub(super) second: Second,
 }
 
 /// `extent` and `offset` identify the failed command. `crc` is `Some` for a header or chunk mismatch and `None` for a device error or short read.
@@ -406,16 +404,96 @@ impl Failed {
     }
 }
 
-/// Tracks the retry of a failed read command. `Unread` precedes the retry, `Reading` tracks the retry in progress, and `Read` marks its completion.
+pub(super) const SECONDS: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Second {
-    Unread,
-    Reading {
-        token: CommandToken,
-        span: ExtentLocator,
-        crc: Option<u32>,
-    },
-    Read,
+pub(super) struct Noted {
+    pub(super) slot: u32,
+    pub(super) failed: Failed,
+    pub(super) reading: Option<(CommandToken, AllocationId, ExtentLocator)>,
+}
+
+pub(super) struct Seconds {
+    noted: [Option<Noted>; SECONDS],
+    held: u8,
+}
+
+impl Seconds {
+    pub(super) const fn new() -> Self {
+        Self {
+            noted: [None; SECONDS],
+            held: 0,
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn any(&self) -> bool {
+        self.held != 0
+    }
+
+    pub(super) fn note(&mut self, slot: u32, failed: Failed, current: bool) {
+        let noted = (self.noted.iter_mut().flatten())
+            .find(|noted| noted.slot == slot && noted.reading.is_none());
+        match noted {
+            Some(noted) => {
+                let earlier =
+                    (failed.extent, failed.offset) < (noted.failed.extent, noted.failed.offset);
+                if current || earlier {
+                    noted.failed = failed;
+                }
+            }
+            None => {
+                if let Some(free) = self.noted.iter_mut().find(|entry| entry.is_none()) {
+                    *free = Some(Noted {
+                        slot,
+                        failed,
+                        reading: None,
+                    });
+                    self.held += 1;
+                }
+            }
+        }
+    }
+
+    pub(super) fn take(&mut self, slot: u32) -> Option<Failed> {
+        let entry = self.noted.iter_mut().find(|entry| {
+            entry.is_some_and(|noted| noted.slot == slot && noted.reading.is_none())
+        })?;
+        self.held -= 1;
+        entry.take().map(|noted| noted.failed)
+    }
+
+    pub(super) fn read(&mut self, noted: Noted) -> bool {
+        let Some(free) = self.noted.iter_mut().find(|entry| entry.is_none()) else {
+            return false;
+        };
+        *free = Some(noted);
+        self.held += 1;
+        true
+    }
+
+    pub(super) fn full(&self) -> bool {
+        usize::from(self.held) == SECONDS
+    }
+
+    pub(super) fn reading(&self, slot: u32) -> bool {
+        (self.noted.iter().flatten()).any(|noted| noted.slot == slot && noted.reading.is_some())
+    }
+
+    pub(super) fn reads(&self, object: AllocationId) -> bool {
+        (self.noted.iter().flatten())
+            .any(|noted| noted.reading.is_some_and(|(_, read, _)| read == object))
+    }
+
+    pub(super) fn ended(&mut self, slot: u32, token: CommandToken) -> Option<Noted> {
+        let entry = self.noted.iter_mut().find(|entry| {
+            entry.is_some_and(|noted| {
+                noted.slot == slot && noted.reading.is_some_and(|(read, _, _)| read == token)
+            })
+        })?;
+        self.held -= 1;
+        entry.take()
+    }
 }
 
 /// An object of several extents a read moves through in order. The read's right keeps the sequence's block and its extents fixed.
@@ -592,10 +670,7 @@ pub(super) enum Place {
 
 impl ReadRecord<'_> {
     pub(super) fn outstanding(&self) -> bool {
-        self.token.is_some()
-            || self.unmapped
-            || self.ahead.tokens().next().is_some()
-            || matches!(self.second, Second::Reading { .. })
+        self.token.is_some() || self.unmapped || self.ahead.tokens().next().is_some()
     }
 
     pub(super) fn newest(&self) -> &Command {
