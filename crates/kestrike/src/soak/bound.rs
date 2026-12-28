@@ -240,6 +240,7 @@ pub(super) const SPDK: SpdkConfig = spdk_for(&SHAPE);
 pub(super) const fn spdk_for(shape: &AttachShape) -> SpdkConfig {
     SpdkConfig {
         queue_depth: shape.table_depth as u32,
+        queue_pairs: 1,
         timeout_io_us: 30_000_000,
         timeout_admin_us: 30_000_000,
     }

@@ -953,7 +953,6 @@ fn seeded_faults_still_deliver_exact_bytes_of_one_version() {
     assert!(retried > 0, "lossy runs recovered through owner retries");
 }
 
-/// A lost GET, START, final ACK and COMPLETE are each recovered: the client resends its GET, the owner resends START and its unacknowledged last fragment, whose duplicate queues the final ACK again, and a resent final ACK replays the cached COMPLETE.
 #[test]
 fn lost_final_controls_are_recovered() {
     let objects = [object(9, 3, 30_000)];
@@ -970,9 +969,9 @@ fn lost_final_controls_are_recovered() {
         match lose {
             Lose::Get => assert!(run.get_retries > 0),
             Lose::Start => assert!(run.owner_retries > 0 || run.get_retries > 0),
-            // The owner resends its last fragment, and the duplicate queues the final ACK again.
-            Lose::FinalAck => assert!(run.owner_retries > 0),
-            Lose::Complete => assert!(run.ack_retries > 0),
+            Lose::FinalAck | Lose::Complete => {
+                assert_eq!((run.owner_retries, run.ack_retries), (0, 0), "{lose:?}");
+            }
         }
     }
 }
@@ -4393,6 +4392,103 @@ fn releases_ride_on_receipt_acks_while_the_owner_has_credit() {
         "the owner waits on credit, so the grant is due at once"
     );
     assert_eq!(acks(&mut client), [(10, 18)], "the grant-only ACK");
+}
+
+/// While the owner stays silent, the fetcher repeats only an ACK for the last fragment admitted by the advertised grant or the last fragment in the manifest. It repeats that ACK once after [`GAP_WAIT_US`] and leaves `gap_acks` and `ack_retries` unchanged.
+#[test]
+fn an_ack_behind_the_grant_s_last_fragment_goes_once_more_when_the_owner_stays_silent() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 4, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    assert_eq!((get.kind, get.grant), (Kind::Get, 4));
+    let start = start_for(&get, 6 * 8192);
+    client.start(SESSION, &start, 0);
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        client.tick(now);
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            acks.push((ask.header.index, ask.header.grant));
+            true
+        });
+        acks
+    };
+    assert_eq!(acks(&mut client, 0), [(0, 4)], "the manifest ACK");
+    deliver(&mut client, &pool, crc, SESSION, &start, 0);
+    deliver(&mut client, &pool, crc, SESSION, &start, 1);
+    assert_eq!(acks(&mut client, 0), [(2, 4)]);
+    assert_eq!(
+        acks(&mut client, GAP_WAIT_US),
+        [],
+        "the grant admits two fragments more"
+    );
+    let second = 1_000;
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 2, second);
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 3, second);
+    drop([0; 4].map(|_| client.take(id).unwrap()));
+    assert_eq!(acks(&mut client, second), [(4, 8)]);
+    assert_eq!(acks(&mut client, second + GAP_WAIT_US - 1), []);
+    assert_eq!(
+        acks(&mut client, second + GAP_WAIT_US),
+        [(4, 8)],
+        "the ACK behind the grant's last fragment, once more"
+    );
+    assert_eq!(acks(&mut client, second + GAP_WAIT_US + GAP_ACK_US), []);
+    let last = 2_500;
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 4, last);
+    deliver_at(&mut client, &pool, crc, SESSION, &start, 5, last);
+    assert_eq!(acks(&mut client, last), [(6, 8)]);
+    assert_eq!(
+        acks(&mut client, last + GAP_WAIT_US),
+        [(6, 8)],
+        "the ACK behind the manifest's last fragment, once more"
+    );
+    assert_eq!(acks(&mut client, last + GAP_WAIT_US + GAP_ACK_US), []);
+    let report = client.report();
+    assert_eq!((report.gap_acks, report.ack_retries), (0, 0));
+}
+
+#[test]
+fn a_grant_raised_again_behind_the_grant_s_last_fragment_still_repeats_its_ack() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = client(&releases, 1, 4, 8);
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 900_000)
+        .unwrap();
+    let get = last_sent(&mut client, 0);
+    let start = start_for(&get, 12 * 8192);
+    client.start(SESSION, &start, 0);
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        client.tick(now);
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            acks.push((ask.header.index, ask.header.grant));
+            true
+        });
+        acks
+    };
+    assert_eq!(acks(&mut client, 0), [(0, 4)], "the manifest ACK");
+    for index in 0..4 {
+        deliver(&mut client, &pool, crc, SESSION, &start, index);
+    }
+    assert_eq!(acks(&mut client, 0), [(4, 4)]);
+    drop(client.take(id).unwrap());
+    assert_eq!(acks(&mut client, 100), [(4, 5)]);
+    drop([0; 3].map(|_| client.take(id).unwrap()));
+    assert_eq!(acks(&mut client, 200), [(4, 8)]);
+    assert_eq!(acks(&mut client, 200 + GAP_WAIT_US - 1), []);
+    assert_eq!(
+        acks(&mut client, 200 + GAP_WAIT_US),
+        [(4, 8)],
+        "the owner saw none of the three ACKs and sends nothing"
+    );
+    assert_eq!(acks(&mut client, 200 + GAP_WAIT_US + GAP_ACK_US), []);
 }
 
 /// A grant folded while the owner had credit becomes due once a fragment arrives that leaves the advertised grant within a burst of the highest fragment received: the owner reached its credit limit after the release, so the grant-only ACK carries the folded grant at once.

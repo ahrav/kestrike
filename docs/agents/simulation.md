@@ -643,8 +643,9 @@ their own (a module declared above such a module's `unit_test!`, as
 `cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
 builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` declares above its `unit_test!` and those of `client` and
-`owner`, which define their own and keep their tests in the library's
+`net/mod.rs` declares above its `unit_test!` and those of `client`,
+`owner` and `takeover_history_tests::preserve_replay`, which define
+their own and keep their tests in the library's
 target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
 (exit 2), which leaves the plant with no verdict;
@@ -1348,9 +1349,11 @@ cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml 
 ```
 
 `sync` adds an `unmeasured` row for each new variant, removes the row of
-each deleted one, and leaves every other row as it stands; it also keeps
-every reason row, so delete a reason row that no row names before you
-commit. `sync --status`
+each deleted one, and writes the source's `sites` into every other row. That
+row's state, count, `measured`, reason and cause stay those of the named run,
+so its `sites` can name a function that the run's commit did not hold. `sync`
+also keeps every reason row, so delete a reason row that no row names before
+you commit. `sync --status`
 prints the number of `unmeasured` rows and the rows. This line reads the
 date of the oldest `unmeasured` row of any family on `main`:
 

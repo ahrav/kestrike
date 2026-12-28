@@ -21,7 +21,7 @@ use super::super::frame::{Kind, Status};
 use super::super::geometry::FragmentGeometry;
 use super::super::owner::OwnerConfig;
 use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
-use super::super::put::PutReport;
+use super::super::put::{PutConfig, PutReport};
 use super::super::upload::UploadOutcome;
 use super::{
     Scene, error, escrow, prepare, publish_upload, ready_upload_at, request, scene_over,
@@ -610,19 +610,25 @@ fn a_reservation_that_loses_its_try_of_the_capture_mutex_leaves_the_put_to_the_p
 }
 
 /// The log is asked ahead of the claim. The scene is the one of a PREPARE short of the clean reserve: two published
-/// uploads of the largest charge leave less than a third's charge claimable, so the claim refuses a third PREPARE
-/// of the largest body with `StoragePressure`. Under a required and unopened log the same PREPARE ends
-/// `Contended`: the reservation reads the log before it claims. Either refusal leaves the pool's ledger and its
-/// escrow as they stood.
+/// uploads of the largest charge leave less than a third's charge claimable, so the claim keeps a third PREPARE
+/// of the largest body waiting, and the end of its wait refuses it with `StoragePressure`. Under a required and
+/// unopened log the same PREPARE ends `Contended` in its own turns, with no wait: the reservation reads the log
+/// before it claims. Either refusal leaves the pool's ledger and its escrow as they stood.
 #[test]
 fn a_prepare_the_claim_would_refuse_reads_the_log_s_cause_ahead_of_the_claim() {
     const UNITS: u64 = 130;
+    /// Microseconds a claim waits before its PUT ends, twenty of the scene's turns.
+    const SPAN_US: u64 = 2_000;
     let storage = storage_marked(UNITS as usize, |largest| {
         UNITS - (u64::from(PUTS) + 1) * largest
     });
     let idle = OwnerConfig {
         maintain_work: 0,
         caller_maintains: true,
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
         ..OWNER
     };
     scene_over(storage, idle, &PRINCIPALS, |mut scene| {
@@ -632,8 +638,15 @@ fn a_prepare_the_claim_would_refuse_reads_the_log_s_cause_ahead_of_the_claim() {
                 .service_fills(ShardIndex(0), 3, &mut WorkBudget::new(1 << 10))
                 .unwrap();
         }
-        /// The status of the PUT ERROR that answers a PREPARE of the largest body under key `name`.
-        fn prepared(scene: &mut Scene<'_, '_>, generation: u64, name: u8) -> Option<Status> {
+        /// The status of the PUT ERROR that answers a PREPARE of the largest body under key `name`: the one reply
+        /// of the PREPARE's own turns where `wait` is zero, and otherwise the one reply of `wait` further turns,
+        /// behind turns of the PREPARE's own that drew none.
+        fn prepared(
+            scene: &mut Scene<'_, '_>,
+            generation: u64,
+            name: u8,
+            wait: u64,
+        ) -> Option<Status> {
             let at = request(1, generation);
             let serial = scene.begin(1, at, name);
             let held = (scene.ledger(), escrow(scene));
@@ -644,7 +657,18 @@ fn a_prepare_the_claim_would_refuse_reads_the_log_s_cause_ahead_of_the_claim() {
                 name,
                 prepare(serial, BODY_CAP, 1_000),
             );
-            let status = error(&scene.one(1, &header));
+            let status = if wait == 0 {
+                error(&scene.one(1, &header))
+            } else {
+                scene.inject(1, &header);
+                scene.turns(4);
+                let early = scene.replies(1);
+                assert!(early.is_empty(), "premise: the claim waits: {early:?}");
+                scene.turns(wait);
+                let replies = scene.replies(1);
+                assert_eq!(replies.len(), 1, "{replies:?}");
+                error(&replies[0])
+            };
             assert_eq!(
                 (scene.ledger(), escrow(scene), scene.live()),
                 (held.0, held.1, 0),
@@ -658,13 +682,13 @@ fn a_prepare_the_claim_would_refuse_reads_the_log_s_cause_ahead_of_the_claim() {
             serviced(&scene);
         }
         assert_eq!(
-            prepared(&mut scene, 3, 10),
+            prepared(&mut scene, 3, 10, SPAN_US / 100 + 4),
             Some(Status::StoragePressure),
-            "premise: the claim refuses this PREPARE"
+            "premise: the claim waits and the end of its wait refuses this PREPARE"
         );
         serviced(&scene);
         (scene.storage.with_suffix(|log| log.hold(true))).expect("premise: a free capture mutex");
-        assert_eq!(prepared(&mut scene, 4, 11), Some(Status::Contended));
+        assert_eq!(prepared(&mut scene, 4, 11, 0), Some(Status::Contended));
         let report = scene.owner.put_report();
         assert_eq!(
             (report.reserve_refused, report.reserve_refused_clean_reserve),

@@ -1728,6 +1728,7 @@ pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> O
     (config.request_slots, config.peer_requests) = (slots, slots);
     (config.get_reserve, config.peer_get_reserve) = (backed, backed);
     (config.caps.slots, config.serve.slots) = (slots, slots);
+    config.serve.replies = config.serve.replies.max(slots);
     (
         config.put.puts,
         config.put.peer_puts,

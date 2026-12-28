@@ -81,7 +81,7 @@ filled for this page.
 
 Set `object_bytes` to the largest body that arrives and no higher. The owner
 keeps one free run, of the longest object that stood at its load or that a
-PUT was refused a run for, and makes it by evicting the residents of one
+PUT found no run for, and makes it by evicting the residents of one
 window around its longest free run. On a simulated device, on a volume whose
 units bind, objects of one unit under an `object_bytes` of 253,888 held 90
 percent of the units or more at every publication behind the fill.
@@ -104,15 +104,31 @@ percent of the units or more at every publication behind the fill.
 - **A larger volume holds no more objects once the keys bind.** In the column
   of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From
   64 GiB on the count is `keys_max`, and the rest of the volume stays empty.
-- **The volume has a ceiling of its own near 2 TiB.** The warm load's guard
-  holds one bit for each object slot and each unit of 4 KiB, and the plan
-  holds it to 67,108,864 bytes. At 1,024 keys a volume of
-  2,199,036,084,224 bytes plans, and one of 4,096 bytes more is refused.
+- **A volume as large as a drive plans.** The warm load's guard holds one
+  bit for each object slot and each unit of 4 KiB, and the start's
+  allowance counts it in the recovery's input bytes and in the slot's
+  decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
+  plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
+  charge of 196,402,448 bytes. Under the absent `engine_bytes` a volume of
+  7,690,391,109,632 bytes plans at 1,024 keys, and one of 4,096 bytes more
+  is refused at the engine budget. On that drive the absent key admits
+  458,688 keys of 1,024 bytes, and the start's allowance there passes
+  1,073,741,824 bytes. The storage places at most 137,438,953,472 units in a volume.
 - **The largest object an owner stores is 253,952 bytes, metadata and body
   together,** which is one extent's payload. An `object_bytes` of 253,888
   leaves room for the 64 bytes of the metadata cap. The plan refuses a
   larger `object_bytes`, and its refusal names the limit. The command prints
   the size the storage places as `placed_bytes`.
+- **A volume is full by its slots as well as by its bytes.** Each object
+  that rests takes one object slot and the units of its bytes, and the owner
+  evicts down to the lesser of the two. Size a volume by both: `keys_max` for the
+  count of its objects and `volume_bytes` for their bytes. A volume sized by
+  its bytes alone runs out of slots where its objects are smaller than that
+  sizing took them to be, and the units past the last slot stay empty. A
+  restart reads by the slots as well, in both of its parts: the checkpoint
+  grows with the objects that rest and the delta blocks with `keys_max`, up
+  to 16,387 blocks, whatever the volume's bytes
+  ([How a tenure ends](#how-a-tenure-ends)).
 
 A workload of more objects than one owner rests under that budget takes a
 larger `engine_bytes` or more owners, whatever the volume size. Neither
@@ -129,6 +145,8 @@ from the layout's entries, `keys_max` and 64 more:
   and of the replay of a full delta region in four suffixes, 136 bytes an
   entry for the warm attach, the recovery's input bytes twice, the capture
   policy's side list, the arena's backing, and a thirty-second of that sum.
+  The recovery's input bytes hold the warm load's guard, so this budget
+  follows the volume's units as well.
 - **The capture's headroom** is the larger of 1,073,741,824 bytes and a
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
@@ -182,8 +200,9 @@ each takes:
   `registrant_max` of 8. Where the configuration omits `engine_bytes`, the
   engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
-  stand beside that sum. A larger owner's three budgets are larger
-  ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
+  stand beside that sum. A larger owner's three budgets are larger, and so
+  is the start budget of a volume whose guard lifts a warm start's charges
+  past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
   208 bytes for each entry of its shard's pages (56 more while its table
   grows), which no budget holds
   ([Invalidated keys](#invalidated-keys)).
@@ -308,12 +327,15 @@ make a roll due:
   publications. The roll is due the room of 32 blocks ahead of that bound
   as well, at 3,960,100 bytes.
 
-A due roll starts only where the shard record names a standby, or on a
-shard of single reach (`Instance` or `Attached`), which takes no standby:
-there it starts 50 seconds or more behind the tenure's open. A shard of
-shared reach with no standby does not roll: at the last block each PUT ends
-failed, and each removal that needs a record is refused, until the process
-stops.
+A due roll starts at once where the shard record names a standby. Where the
+record names none it starts 50 seconds or more behind the tenure's open, and
+only on an owner that holds a composition of its next start that admits: on a
+shard of single reach (`Instance` or `Attached`), which takes no standby, and
+on a shard of shared reach until the zone loop names one, as behind every
+takeover. The owner that the start plan builds holds no composition
+(`Plan::serving`), so over such a record it starts no roll: at the last
+block each PUT ends failed, and each removal that needs a record is
+refused, until a standby is named or the process stops.
 The next incarnation holds the delta blocks again
 (`host::plan::tests::a_tenure_at_its_journals_bound_refuses_puts_and_restarts_warm_on_its_objects`).
 
@@ -323,8 +345,9 @@ So the delta blocks bound what an owner takes in the long run:
   changes at the pace of its device and its store, and each 16,355 blocks
   end a tenure in a restart, which fences every page of the shard's
   coverage again.
-- **On a shard of single reach** a tenure's blocks are all the owner
-  records in 50 seconds: 327 blocks a second at 4,096 keys or more, 81 at
+- **With no standby named**, on an owner that holds a composition of its
+  next start, a tenure's blocks are all the
+  owner records in 50 seconds: 327 blocks a second at 4,096 keys or more, 81 at
   1,024 keys and 20 at 256 keys. A change of a cached key whose refill takes
   a block of its own takes two, so such an owner acknowledges 163, 40 and
   10 of those changes a second. Past that pace the tenure reaches its last
@@ -341,6 +364,18 @@ or sooner.
 No document gives the whole time an owner is dark across a restart:
 [Silence does not name a successor](agents/hosted-client.md#silence-does-not-name-a-successor)
 promises a client no time to service.
+
+Behind a planned end of an incarnation that ran 50 seconds or longer the
+supervisor starts the next one with no wait. Behind a planned end of a shorter
+run it waits 1 second, and behind every other end 1 second that doubles to 8
+over ends in a row
+(BACKOFF-FIRST in `crates/kestrike/src/host/supervise.rs`). So the
+supervisor's backoff is no part of that time for a roll that comes 50 seconds
+or more behind its incarnation's start. The 50 seconds are
+the least time a roll over a record that names no standby stands behind its
+tenure's open, so a planned end that comes sooner is held as one that can repeat at
+once: a roll that a shard with a standby starts inside 50 seconds, a
+requested restart and a transfer that soon wait the second.
 
 One part of that time follows from the plan. A warm start reads its
 checkpoint slot and the delta blocks behind it before it serves, in commands
@@ -371,6 +406,16 @@ Where the device cannot read a command, the load reads the command's units
 one at a time. It opens without the units that stay unreadable, up to 4 in a
 load on either device, and holds the start above that
 ([the durability record](durability-guarantees.md) states the rule).
+
+Another part of that time is the fence of the coverage. A start reads and then
+writes each of the shard's `B` pages ahead of its first answer
+(`Fencing::fenced` in `crates/kestrike/src/storage/cache/coverage.rs`), in
+store calls of 64 pages, and of fewer where 64 pages of `C_page` bytes pass
+sixteen times the 409,600 bytes of the store's item: as many pages as
+those bytes hold, sixteen at the least. That is two store round trips for
+each such call, so 32 round trips for 1,024 pages where a call carries 64,
+and up to 30 s on a table sized by
+[the store guide's rule](agents/reconciler.md#store-reads).
 
 ## Invalidated keys
 
@@ -475,7 +520,9 @@ that measure stood under the ceiling's bytes.
 - **A host.** The shard's named standby takes the shard over on the same
   volume. [The durability guarantees](durability-guarantees.md) state what a
   write keeps across it. The shard then has no standby until the zone loop
-  designates one. The loop admits 16 new attach starts in 600 s, and a shard
+  designates one, and until then the successor's tenure ends as a tenure
+  with no standby does
+  ([How a tenure ends](#how-a-tenure-ends)). The loop admits 16 new attach starts in 600 s, and a shard
   that has no standby for 600 s is meant to raise the alarm
   `no-standby-past-target`. On this tree that alarm stays quiet behind the
   warm-up hold for a run whose every directory lists a host in the zone
@@ -545,8 +592,9 @@ steps for both.
   of owners.
 - Rest more objects on a larger volume once the keys bind.
 - Record more than 16,387 delta blocks of changes in one tenure, which ends
-  by a roll only where the shard record names a standby or the shard is of
-  single reach.
+  by a roll where the shard record names a standby, or, where it names none,
+  50 seconds or more behind the tenure's open on an owner that holds a
+  composition of its next start.
 - Release an invalidated key's entry: coverage never shrinks, and a
   saturated page refuses its keys for the shard's life.
 - Move a shard to a standby or replace a volume in a program of this tree:
