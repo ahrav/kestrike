@@ -896,7 +896,7 @@ pub(crate) const CHUNK: usize = 16 * 1024;
 const ID_BYTES: u64 = 4096;
 
 /// [`Host::attribute`] counts the final newline toward the size limit.
-const ATTRIBUTE_BYTES: u64 = 64 << 10;
+pub(super) const ATTRIBUTE_BYTES: u64 = 64 << 10;
 
 pub(crate) const MOUNT_TABLE_BYTES: u64 = 64 << 20;
 
@@ -1333,26 +1333,27 @@ impl Host {
         let text = self.mount_table()?;
         let mounts = Mounts::of(&text, self)?;
         let class = self.sys.join("class/net");
-        for entry in self.shown(&mounts, &class).and_then(fs::read_dir)? {
-            let entry = entry?;
-            let address = entry.path().join("address");
+        let held = self.held(&class)?;
+        for entry in fs::read_dir(format!("/proc/thread-self/fd/{}", held.as_raw_fd()))? {
+            let name = entry?.file_name();
+            let address = class.join(&name).join("address");
             let address = match self.shown(&mounts, &address).and_then(fs::read_to_string) {
                 Ok(address) => address,
                 Err(error) if error.kind() == io::ErrorKind::NotADirectory => continue,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    listed.push((entry.file_name(), None));
+                    listed.push((name, None));
                     continue;
                 }
                 Err(error) => return Err(error),
             };
             if super::eni::parse_mac(&address) == Some(mac) {
-                let name = entry
-                    .file_name()
+                let name = name
+                    .clone()
                     .into_string()
                     .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
                 found.push(name);
             }
-            listed.push((entry.file_name(), Some(address)));
+            listed.push((name, Some(address)));
         }
         listed.sort_unstable();
         Ok((found, listed))
@@ -1439,13 +1440,10 @@ impl Host {
     /// `Some(false)` for an empty or absent class, `None` when the class
     /// cannot be read or a mount [covers](Self::kernel) it.
     pub(crate) fn guest_iommu(&self) -> Option<bool> {
-        let class = self.sys.join("class/iommu");
-        let units = self.kernel(&class).and_then(fs::read_dir);
-        match units.map(|mut units| units.next()) {
-            Ok(None) => Some(false),
-            Ok(Some(Ok(_))) => Some(true),
+        match self.shown_names(&self.sys.join("class/iommu")) {
+            Ok(units) => Some(!units.is_empty()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Some(false),
-            Ok(Some(Err(_))) | Err(_) => None,
+            Err(_) => None,
         }
     }
 
@@ -1468,7 +1466,7 @@ impl Host {
     /// table the caller's check holds.
     pub(super) fn driver_link_in(&self, mounts: &Mounts<'_>, bdf: &str) -> Option<Option<String>> {
         let link = self.pci(bdf).join("driver");
-        match self.shown(mounts, &link).and_then(fs::read_link) {
+        match self.shown_target(mounts, &link) {
             Ok(link) => Some(Some(link.file_name()?.to_str()?.to_owned())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Some(None),
             Err(_) => None,
