@@ -2,6 +2,12 @@
 
 Decisions that change what this repository holds, each with its reason. A new decision is added at the end with its date. A decision that replaces an earlier one names it.
 
+Each decision stands under its heading on a line that opens `- **`, the decision's date and its statement, in bold. An amended decision names the dates of its amendments behind its own, and a few decisions carry a list, a table or a paragraph on the lines below. Cite a decision by its date, its heading and the quoted words its statement opens with, enough of them to name one decision, as: the entry of 2026-12-10 under "Guidance" that opens "For a frozen path". The date and the heading alone leave a reader every decision of that day under the heading. `grep -n -F 'For a frozen path' docs/DECISIONS.md | cut -c 1-200` prints the line number and the first words of each line that holds the words, and the decision is the line among them that opens `- **` and the date; a part of the opening words that holds no apostrophe is enough for the search. The command below lists the decisions of one date, each as its line number, its heading and the words it opens with:
+
+```sh
+awk -v d=2026-12-10 '/^## /{h=substr($0,4)} index($0,"- **" d)==1{printf "%d [%s] %s\n",NR,h,substr($0,5,170)}' docs/DECISIONS.md
+```
+
 ## Tooling
 
 - **2026-11-27. The repository's tooling is written in Rust, in one crate, `crates/kestrike-tools`, with one binary; a caller starts a tool as `bash scripts/tool.sh <tool> <arguments>`.** Reason: one language for the product and its tools, one build, and one place for the rules the tools share. A tool's contract is its arguments, its exit codes and the bytes it writes.

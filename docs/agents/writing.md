@@ -12,6 +12,10 @@ exactly. A quotation written into a tracked file follows
 [the tracker rule](comments.md#tracker-references) for a tracker reference it
 holds. [The comment rules](comments.md) govern source comments.
 
+Cite a decision of `docs/DECISIONS.md` by its date, its heading and the
+quoted words its statement opens with, enough of them to name one decision.
+The head of that file shows the form and the commands.
+
 ## Agent instructions
 
 A writer who needs room in `AGENTS.md`, which a case holds to 32,768
@@ -20,8 +24,8 @@ guide that the rule names, in the same pull request. The rule keeps its
 trigger and its command and links the moved text. No rule's words change to
 make room. A second case holds each line of the file to 2,000 UTF-16 code
 units, and a writer breaks a longer line at the end of a sentence. The entry
-of 2026-12-22 under "Guidance" in `docs/DECISIONS.md` names the loader
-behind each bound.
+of 2026-12-22 under "Guidance" in `docs/DECISIONS.md` that opens
+"`AGENTS.md` opens with its section" names the loader behind each bound.
 
 When editing instructions, use `/writing-for-agents` if available. Otherwise:
 

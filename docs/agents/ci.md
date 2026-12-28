@@ -96,7 +96,8 @@ Pull requests and pushes to `main` run, in dependency order:
    an aarch64 host on 2026-12-22 and 6,980 to 7,191 MiB in eight whole
    runs of 2026-12-28, where the test process itself read
    2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
-   "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
+   "Judges and receipts" in `docs/DECISIONS.md` that opens
+   "The peak record of a started test binary" holds the measurement.
    A test executable of the `kestrike` crate fixes glibc's trim
    threshold at 128 KiB at its start where `PEAK_RSS_OWN` and
    `PEAK_RSS_RUNNER` are set, the process that `PEAK_RSS_RUNNER` names
@@ -300,8 +301,10 @@ Pull requests and pushes to `main` run, in dependency order:
    the path: on a command of the kernel package it is refused where, by the
    check's rules, no target that the command selects builds it, on a command
    of another package it places nothing, and one whose command the check does
-   not read is refused; the entry of 2026-12-21 on `select-tests check` in
-   `docs/DECISIONS.md` gives examples of the commands the check reads, what
+   not read is refused; the entry of 2026-12-21 under "Tests" in
+   `docs/DECISIONS.md` that opens
+   "`bash scripts/tool.sh select-tests check` judges each path"
+   gives examples of the commands the check reads, what
    it reads as no path, and its limits.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
@@ -2613,9 +2616,10 @@ At commit
 write this way: a CBMC 6.11.0 built to report each arrival at the three faulty
 places read the goto binary of every harness from the lane's build, and 0
 harnesses arrived at the first place, 2 at the second and 29 at the third,
-all of them with writes outside the table's forms. The entry of 2026-12-26 on
-the pin of Kani 0.68.0, under "Judges and receipts" in `docs/DECISIONS.md`,
-states why the pin stays and what moves it.
+all of them with writes outside the table's forms. The entry of 2026-12-26
+under "Judges and receipts" in `docs/DECISIONS.md` that opens
+"The Kani lane stays at Kani 0.68.0" states why the pin stays and what
+moves it.
 
 ### The ThreadSanitizer step
 
@@ -2693,9 +2697,10 @@ and the control's under `evidence/tsan/tsan-control/`.
 
 Four things the runtime does at a process's start, at a thread's start and
 at a process's exit change what a test reads, and the tests carry their fit
-to it, with no skip added beside the filters. The entry of 2026-12-24 on
-the cases that ThreadSanitizer's runtime ended, failed or reported on, under
-"Tests" in `docs/DECISIONS.md` gives each reason.
+to it, with no skip added beside the filters. The entry of 2026-12-24 under
+"Tests" in `docs/DECISIONS.md` that opens
+"The cases that ThreadSanitizer's runtime ended, failed or reported on"
+gives each reason.
 
 - At each thread's start the runtime reads the thread's attributes with
   `pthread_getattr_np` and ends the process where that read fails. A test
@@ -4846,8 +4851,10 @@ in a string of the keyops driver, by the package and the targets of the
 command it assigns to the path, so that it refuses such a path on a command
 of the kernel package where, by the check's rules, no target that the
 command selects builds it, passes one on a command of another package, and
-refuses one whose command it does not read, as the entry of 2026-12-21 on
-`select-tests check` in `docs/DECISIONS.md` illustrates with examples of the
+refuses one whose command it does not read, as the entry of 2026-12-21 under
+"Tests" in `docs/DECISIONS.md` that opens
+"`bash scripts/tool.sh select-tests check` judges each path"
+illustrates with examples of the
 commands it reads, what it reads as no path, and its limits,
 and requires in
 the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
@@ -6493,6 +6500,8 @@ require:
   that executable builds it into `target/tools` from that worktree, and a later
   row of the same tip with the same settings runs what that build left; the
   entries of 2026-12-15 and 2026-12-24 under "Tooling" of `docs/DECISIONS.md`
+  that open "The pre-push hook runs the cell start scan's cases" and
+  "The pre-push hook's row for the cell start scan"
   record the time of the row's command, the reason it runs and the reason
   its trigger stays at those paths. On a
   host other than Linux the row
@@ -7951,6 +7960,7 @@ pull request that cites a mutation report, follow
   missing and for a mismatch. Report a check that did not run as not run:
   start no bare `rustfmt` in its place and install nothing during the
   review. The entry of 2026-12-24 under "Guidance" in `docs/DECISIONS.md`
+  that opens "The format check that `REVIEW.md` states for a read-only review"
   gives the reason and names the one host shape in which the command starts
   a plain `rustfmt` of the host.
 

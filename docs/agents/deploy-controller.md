@@ -21,7 +21,7 @@ One gate acts for each zone, and the controller shows what keeps a second one ou
 
 The review outside this tree ran two loops of one zone on two releases, and the host of a shard's owner and the host of its standby were in flight together in 178 of the 180 runs that ended. The fleet harness of this tree admits no such shape (`a_wave_or_planned_handoff_shape_of_two_reconcilers_is_refused_before_any_draw` in `crates/kestrike/src/net/takeover_history_tests/fleet/wave_tests.rs`), so no case here repeats that run. One form of the premise was measured there: a claim word in the zone's census, which a loop that will act writes at its start and each survey reads at no added request a tick. It is a measured form and no decision of this tree.
 
-The first shipped service that opens a deploy phase brings the part that keeps a second gate from sending, with a case of the fleet harness that fails without it: the store holds one record for each zone with the start time of its open deploy phase, each phase reads it ahead of each send, and a phase that reads a later start than its own sends nothing (the entry of 2026-12-28 on that service under "Failover rollout" in `docs/DECISIONS.md`).
+The first shipped service that opens a deploy phase brings the part that keeps a second gate from sending, with a case of the fleet harness that fails without it: the store holds one record for each zone with the start time of its open deploy phase, each phase reads it ahead of each send, and a phase that reads a later start than its own sends nothing (the entry of 2026-12-28 under "Failover rollout" in `docs/DECISIONS.md` that opens "The first shipped service that opens a deploy phase").
 
 ### 2. An admitted action is stored ahead of its send
 
@@ -29,7 +29,7 @@ The controller stores each admitted action ahead of the loop's next `ZoneLoop::a
 
 A successor whose log is short of an action whose copy left holds no row for it: it charges no slot for the request in transit and proposes the shard again once the first restart has moved the record's tenure. In the review outside this tree a successor with such a log restarted the shard a second time in 378 of 488 fleet runs; no case here drives a log short of a sent action. `a_request_leaves_only_on_a_tick_after_the_one_whose_outcome_returned_its_admission` and `a_successor_that_rebuilds_from_a_log_without_the_last_admission_finds_no_request_of_it_delivered` in `crates/kestrike/src/failover/zone_loop_tests/deploy.rs` hold the loop's half: an admission that was never logged had left no request. A rebuild counts each transfer that it adds from the log as sent, since the log does not say whether a copy left (`Gate::rebuild`).
 
-The first shipped service that opens a deploy phase brings the part that holds this condition, with a case of the fleet harness that fails without it: each admitted action stands in the store ahead of its send, where a successor reads it (the entry of 2026-12-28 on that service under "Failover rollout" in `docs/DECISIONS.md`).
+The first shipped service that opens a deploy phase brings the part that holds this condition, with a case of the fleet harness that fails without it: each admitted action stands in the store ahead of its send, where a successor reads it (the entry of 2026-12-28 under "Failover rollout" in `docs/DECISIONS.md` that opens "The first shipped service that opens a deploy phase").
 
 ### 3. The gate's record has no stored form
 

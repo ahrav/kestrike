@@ -374,7 +374,7 @@ row to [Rules held twice](#rules-held-twice).
    parent whose resolved path holds `:` or is no UTF-8 text, and a label that holds `/`; for a root
    whose resolved path is no UTF-8 text, `Tree::under` of `crates/kestrike-tools/tests/review_workflow/mod.rs` checks
    the root and takes `fresh`, the exception that the entry of 2026-12-19 under "Tests" in
-   `docs/DECISIONS.md` states. It reads the owner and the mode
+   `docs/DECISIONS.md` that opens "The review workflow suite makes its tree" states. It reads the owner and the mode
    bits of each directory as the process sees them.
    The helper's value tries to remove its directory when it drops, so a case keeps the value for
    as long as the directory is used; a type that removes the directory itself takes the path
@@ -681,7 +681,7 @@ build directory reruns it at the next build, and each generated list asserts at 
 build with `the package moved after its build script ran; remove the build directory`.
 
 The change that makes a tool startable deletes its script and the script's self-test with `git rm`, and
-edits each caller's command text; for a script switched one starter at a time, that change is the one that switches its last starter, as the entry of 2026-12-07 on Python self-test cases in `docs/DECISIONS.md` states. Where other scripts load the script, that change lands in one merge with the removal or the switch of each loader. Each change that turns a caller's command text from a script to its
+edits each caller's command text; for a script switched one starter at a time, that change is the one that switches its last starter, as the entry of 2026-12-07 under "Tooling" in `docs/DECISIONS.md` that opens "A Python self-test case leaves `main`" states. Where other scripts load the script, that change lands in one merge with the removal or the switch of each loader. Each change that turns a caller's command text from a script to its
 tool is a switch. The
 same change removes each row of
 [Rules held twice](#rules-held-twice) that names a file it deletes. No tree holds a Python file:
@@ -1324,7 +1324,7 @@ each such receipt stays current. After the freeze a change to any file of the se
 `frozen_paths`, which takes the route that `chaos/approval-policy.md` states for such an edit: the
 freeze check compares the whole file, so it reports `frozen-path-changed` for `Cargo.lock` and for
 the workflow whatever lines changed, as the entry of 2026-12-12 under "Judges and receipts" in
-`docs/DECISIONS.md` states.
+`docs/DECISIONS.md` that opens "A chaos judge's build digest holds two of its five build inputs" states.
 
 A file of a judge's directory that test code alone reads carries one of four left-out
 names (an ending `_tests.rs`, `_support.rs` or `_recorded.json`, or a `.json` name that begins with
@@ -2824,7 +2824,8 @@ script was before it ran in every build, compiles and runs this one anew.
 Cost, measured on the campaign's aarch64 host: `cargo check --workspace` with nothing else to do
 takes 0.80 s against 0.10 s with a watched index. Git sends each regular blob of the index whole
 in every build, so the cost follows the blobs' bytes and not the count of files. The entry of
-2026-12-11 in `docs/DECISIONS.md` holds the runs and what they leave unmeasured. Cargo builds a build script
+2026-12-11 under "Tooling" in `docs/DECISIONS.md` that opens
+"The build script of `crates/no-python` runs in every build" holds the runs and what they leave unmeasured. Cargo builds a build script
 unoptimized, so the rule searches each Rust source for the letters through the standard library's
 byte search and cuts a source into its pieces only where the search finds them in a place a form
 holds them.
