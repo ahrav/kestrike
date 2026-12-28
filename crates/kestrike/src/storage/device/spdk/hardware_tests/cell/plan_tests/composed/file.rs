@@ -136,6 +136,9 @@ impl Lines {
             "maintained": maintained,
             "elapsed_us": phased.elapsed_us,
         });
+        if let Some(waits) = tally.waits {
+            line["waits"] = waits.into();
+        }
         if let Some(bytes) = phased.fill_bytes {
             line["fill_bytes"] = bytes.into();
         }

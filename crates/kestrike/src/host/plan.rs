@@ -753,13 +753,19 @@ pub(super) fn lowered(config: OwnerConfig, shaped: &Shaped, clients: usize) -> O
     Requests::of(shaped, clients).counted(config)
 }
 
+/// The work of one turn's maintenance call of an owner over `storage`: the storage's least, which is never
+/// zero, times `multiple`, the count a shape states for its kind ([`Shaped::maintain`]).
+pub(crate) fn maintain_work<P: Platform>(storage: &Storage<P>, multiple: u32) -> usize {
+    (storage.maintain_minimum()).saturating_mul(multiple as usize)
+}
+
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
 /// holds as text and as no function.
 ///
-fn watermarked(
+pub(crate) fn watermarked(
     mut config: StorageConfig,
     keys: usize,
     (requests, puts): (u32, u32),
@@ -880,7 +886,7 @@ pub struct Plan {
     hugepages: PathBuf,
     /// Whether the configuration puts its host on the no-IOMMU allowlist, for the dataplane's DMA policy.
     no_iommu: bool,
-    owner: OwnerConfig,
+    pub(crate) owner: OwnerConfig,
     /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
     /// start's size.
     capture: CaptureConfig,
@@ -1290,8 +1296,7 @@ impl Plan {
         match storage.floor_terms().and_then(|terms| terms.marks) {
             None => Err("the storage answers no maintenance watermarks".to_owned()),
             marks if marks == planned => Ok(OwnerConfig {
-                maintain_work: (storage.maintain_minimum())
-                    .saturating_mul(self.shaped.maintain as usize),
+                maintain_work: maintain_work(storage, self.shaped.maintain),
                 ..self.owner
             }),
             marks => Err(format!(

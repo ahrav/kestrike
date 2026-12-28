@@ -2,14 +2,14 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use super::cell::binding::Records;
+use super::cell::binding::{OwnerTurn, Records};
 use super::cell::clocked::{Clocked, Clocks};
 use super::cell::device::Spdk;
 use super::cell::owner::{CellRig, Cut, Refused, Shape};
 use super::cell::shape::Planner;
 use super::cell::sim::Sim;
 use super::input::Member;
-use super::plan::watermarked;
+use super::plan::marked;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume, warmed};
 use crate::storage::{BufferArena, PhysicalClock, ReadEvent, ServingAuthority, Storage};
@@ -65,13 +65,13 @@ pub(super) fn substitute(
     shape: &Shape,
     warm: bool,
     (retired_units, spare_slots): (u64, usize),
-    clocks: Option<&Clocks>,
+    (turn, clocks): (Option<&OwnerTurn>, Option<&Clocks>),
 ) -> Result<&'static Storage<TestPlatform>, Refused> {
     let refused = |reason: String| Refused {
         reason: Some(reason),
         ..Refused::new("shape")
     };
-    let planned = watermarked(shape, warm, retired_units, spare_slots).map_err(refused)?;
+    let planned = marked(shape, warm, (retired_units, spare_slots), turn).map_err(refused)?;
     let placement = shape.placement();
     let storage =
         Storage::initialize_indexed(&planned.config, planned.index, &placement, shape.platform())
@@ -92,6 +92,8 @@ pub(super) struct Composed<'r, R> {
     rig: &'r mut R,
     shape: &'r Shape,
     member: Member,
+    /// The planned turn whose watermarks each storage of the rig holds, or `None` for the member's own.
+    pub(super) turn: Option<OwnerTurn>,
     warm: bool,
     drawn: bool,
     made: Option<(bool, &'static Storage<TestPlatform>)>,
@@ -105,6 +107,7 @@ impl<'r, R> Composed<'r, R> {
             rig,
             shape,
             member,
+            turn: None,
             warm: false,
             drawn: false,
             made: None,
@@ -123,7 +126,7 @@ impl<'r, R> Composed<'r, R> {
 
     fn make(&mut self, warm: bool) -> Result<&'static Storage<TestPlatform>, Refused> {
         let marks = (self.member.retired_units, self.member.spare_slots);
-        substitute(self.shape, warm, marks, self.clocks)
+        substitute(self.shape, warm, marks, (self.turn.as_ref(), self.clocks))
     }
 }
 

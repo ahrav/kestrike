@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use super::cell::binding::label;
+use super::cell::binding::{OwnerTurn, label};
 use super::cell::clocked::{Clocked, Clocks};
 use super::cell::ops::{
     Compared, Drained, Local, Op, Outcome, Pool, STAGED_LIMIT, Written, overstaged,
@@ -18,7 +18,7 @@ use super::cell::timed::{Bounds, Ends, Mode, Row, Sample, Turns, counted, forwar
 use super::file::{Figures, Lines, Phased};
 use super::input::{Fills, Member};
 use super::ops::{Counted, Ended, Tally, Word, taken};
-use super::plan::watermarked;
+use super::plan::marked;
 use super::rig::{Budgeted, Composed, Opening};
 use super::tape::Taped;
 use crate::storage::Storage;
@@ -30,6 +30,8 @@ const UNOBSERVED: &str = "open: no attach reading";
 pub(super) struct Given<'g> {
     pub(super) plan: &'g Plan,
     pub(super) tape: &'g Taped,
+    /// The planned owner's turn the run takes, or `None` for the cell's.
+    pub(super) turn: Option<OwnerTurn>,
     pub(super) member: Option<Member>,
     pub(super) fills: Fills,
     pub(super) end: End,
@@ -81,6 +83,7 @@ pub(super) struct Runner<'r, C> {
     held: bool,
     plan: &'r Plan,
     tape: &'r Taped,
+    turn: Option<OwnerTurn>,
     member: Option<Member>,
     within: Option<Member>,
     slots: NonZeroUsize,
@@ -268,6 +271,13 @@ fn fits(plan: &Plan, tape: &Taped) -> bool {
 }
 
 impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
+    /// `places` returns the operations a phase's loop keeps in flight: the workload's concurrency, and for a phase of fills alone under the planned turn at most the plan's PUTs (PUTS).
+    fn places(&self, fills: bool) -> NonZeroUsize {
+        let puts = self.turn.filter(|_| fills).map(|turn| turn.puts as usize);
+        let held = puts.and_then(NonZeroUsize::new);
+        held.map_or(self.slots, |puts| puts.min(self.slots))
+    }
+
     fn now(&mut self) -> Result<u64, Cut> {
         reading(&mut self.clock, self.plan.limit_us)
     }
@@ -338,7 +348,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         (rows, mode): (&[Row], Mode),
         (bounds, fresh): (Bounds, Option<[u64; 2]>),
     ) -> Looped {
-        let classes = self.plan.shape.classes.as_slice();
+        let (classes, turn) = (self.plan.shape.classes.as_slice(), self.turn);
         let clock = RefCell::new(&mut self.clock);
         let mut turn_clock = || {
             let mut held = clock.borrow_mut();
@@ -380,6 +390,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 fill_bytes: 0,
             };
         };
+        let ops = ops.under(turn);
         let mut ops = match fresh {
             Some([_, until_us]) => ops.waiting_until(until_us),
             None => ops,
@@ -431,7 +442,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             _ => (plan.limit_us, "limit"),
         };
         let bounds = Bounds {
-            concurrency: self.slots,
+            concurrency: self.places(matches!(mode, Mode::Closed | Mode::Fresh { .. })),
             cut_us,
             cut,
             phase: span.phase,
@@ -555,8 +566,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 attach_budget,
                 ..member
             });
-            let planned = watermarked(&plan.shape, false, member.retired_units, member.spare_slots)
-                .map_err(shaped)?;
+            let marks = (member.retired_units, member.spare_slots);
+            let planned = marked(&plan.shape, false, marks, self.turn.as_ref()).map_err(shaped)?;
             let figures = Figures {
                 retired_units: member.retired_units,
                 reserve_units: planned.config.volume().reserve_units,
@@ -713,6 +724,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                     .within
                     .ok_or_else(|| Cut::new("composition: unfitted"))?;
                 let mut composed = Composed::over(rig, &plan.shape, within).clocked(self.clocks);
+                composed.turn = self.turn;
                 match self.clocks {
                     Some(clocks) => self.over(&mut Clocked::over(&mut composed, clocks), stretch),
                     None => self.over(&mut composed, stretch),
@@ -758,6 +770,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
     let Given {
         plan,
         tape,
+        turn,
         member,
         fills,
         end,
@@ -770,6 +783,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         held: false,
         plan,
         tape,
+        turn,
         member,
         within: None,
         slots: slots.unwrap_or(NonZeroUsize::MIN),

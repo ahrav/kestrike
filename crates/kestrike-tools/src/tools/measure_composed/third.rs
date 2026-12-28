@@ -9,13 +9,17 @@ pub const WORDS: [&str; 4] = ["get", "fill", "invalidate", "replace"];
 pub const OUTCOMES: [&str; 6] = ["hit", "miss", "acked", "refused", "error", "mismatched"];
 pub const ACKED: usize = 2;
 pub const REFUSED: usize = 3;
-/// `PRESSURES` lists refusal causes as named on fills phase lines.
-pub const PRESSURES: [&str; 5] = [
+/// A phase line of a run under the planned owner's turn holds this member beside its others: the count of its claims that found no free run.
+const WAITS: &str = "waits";
+/// `PRESSURES` lists refusal causes as named on fills phase lines. The last two are a run's under the planned owner's turn: a fill that waited the plan's run wait for a free run, and a begin that found each fill record of its shard taken until the turn's maintenance call returns one.
+pub const PRESSURES: [&str; 7] = [
     "reserve CleanReserve",
     "reserve PayloadFull",
     "reserve ObjectSlotsFull",
     "reserve RetiredPressure",
     "unrepeated",
+    "run wait",
+    "begin FillSlotsFull",
 ];
 const KEYS: [&str; 14] = [
     "phase",
@@ -278,6 +282,20 @@ fn fills_line(name: FillsName, read: Phase, fill_bytes: u64) -> Option<Fills> {
 }
 
 fn phase(value: &Value, rows: Vec<Row>) -> Option<(Phase, Option<(FillsName, u64)>)> {
+    let Value::Object(members) = value else {
+        return None;
+    };
+    let unwaited;
+    let value = match members.iter().position(|(key, _)| key == WAITS) {
+        None => value,
+        Some(at) => {
+            number(&members[at].1)?;
+            let mut others = members.clone();
+            others.remove(at);
+            unwaited = Value::Object(others);
+            &unwaited
+        }
+    };
     let Value::Object(members) = value else {
         return None;
     };
