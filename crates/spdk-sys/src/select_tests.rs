@@ -9479,22 +9479,59 @@ fn listing_tree(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     (krate, stub, include)
 }
 
-/// The run of the digest script of `krate` over `words`, the include root and the flags, under a
-/// `PATH` that `stub` leads.
-fn listing_digest(krate: &Path, stub: &Path, words: &[&OsStr]) -> std::process::Output {
+/// The start of the digest script of `krate` over `words`, the include root and the flags, under
+/// a `PATH` that `stub` leads.
+fn listing_command(krate: &Path, stub: &Path, words: &[&OsStr]) -> Command {
     let inherited = std::env::var_os("PATH").unwrap();
     let path = std::env::join_paths(
         std::iter::once(stub.to_path_buf()).chain(std::env::split_paths(&inherited)),
     )
     .unwrap();
-    Command::new("bash")
+    let mut command = Command::new("bash");
+    command
         .arg("native/header-digest.sh")
         .args(words)
         .current_dir(krate)
         .env_remove("CDPATH")
-        .env("PATH", path)
+        .env("PATH", path);
+    command
+}
+
+/// The run of [`listing_command`].
+fn listing_digest(krate: &Path, stub: &Path, words: &[&OsStr]) -> std::process::Output {
+    listing_command(krate, stub, words).output().unwrap()
+}
+
+/// Under an inherited `nocasematch` a pattern of the shell matches without regard to case, and
+/// the search directory `-Includes` of an install's flags would read as a file the flags force
+/// in, which row L6 refuses where the listing holds no such file. The digest script turns the
+/// option off at its start: under a start-up file that sets it, the flag gives the digest it
+/// gives without the file, so the script reads each flag by its bytes.
+#[test]
+fn the_header_digest_reads_a_flag_by_its_bytes_under_an_inherited_nocasematch() {
+    let tree = Tree::new("header-digest-nocasematch");
+    let root = &tree.0;
+    let (krate, stub, include) = listing_tree(root);
+    let listing = std::format!(
+        "{GCC}echo 'x: native/bindings.h {}/a.h'\n",
+        include.display()
+    );
+    executable(&stub, "cc", &listing);
+    let startup = root.join("startup.sh");
+    std::fs::write(&startup, "shopt -s nocasematch\n").unwrap();
+    let words = [include.as_os_str(), OsStr::new("-Includes")];
+    let plain = listing_digest(&krate, &stub, &words);
+    let stderr = String::from_utf8_lossy(&plain.stderr);
+    assert!(plain.status.success(), "{stderr}");
+    let digest = String::from_utf8(plain.stdout).unwrap();
+    assert_eq!(digest, stream_digest(root, b"a.h\0int a;\n"));
+    let blind = listing_command(&krate, &stub, &words)
+        .env("BASH_ENV", &startup)
         .output()
-        .unwrap()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&blind.stderr);
+    assert!(blind.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8(blind.stdout).unwrap(), digest);
 }
 
 /// The words behind each refusal of a listing: the row of the table in the digest script.
