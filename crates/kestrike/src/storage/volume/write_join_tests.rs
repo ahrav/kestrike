@@ -2692,14 +2692,20 @@ fn an_unwound_submit_in_the_flush_ahead_of_a_longer_segment_loses_the_volume_and
     }
 }
 
-fn offered_behind_a_caught_unwind(longer: bool) {
-    let storage = joined_storage(2 * UNIT);
-    let arena = arena_with(4, 8);
-    let (mut volume, control) = attach(&storage, &arena, TICK);
-    let units = if longer { 3 } else { 1 };
-    let sets = adjacent(&storage, &mut volume, &[1, 1, units]);
+/// After the refused submission's loss query unwinds, `is_lost()` returns true because `armed` is set; `lost` and `table.recorded_loss()` remain false. The first two sets share the sole waiting run. The third set has `units` units available for the next offer.
+fn armed_behind_a_caught_unwind<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a crate::storage::BufferArena<TestPlatform>,
+    units: u32,
+) -> (
+    TestVolume<'s, 'a>,
+    SimControl,
+    Vec<(ExtentReservation<'s, TestPlatform>, WriteSet)>,
+) {
+    let (mut volume, control) = attach(storage, arena, TICK);
+    let sets = adjacent(storage, &mut volume, &[1, 1, units]);
     for (index, (_, set)) in sets.iter().enumerate().take(2) {
-        assert_eq!(segment(&mut volume, &arena, *set, index, 1), Ok(()));
+        assert_eq!(segment(&mut volume, arena, *set, index, 1), Ok(()));
     }
     assert_eq!(volume.open_runs.len(), 1, "premise: the two members join");
     control.clear_capture();
@@ -2723,6 +2729,16 @@ fn offered_behind_a_caught_unwind(longer: bool) {
         (1, 1),
         "premise: the run waits first in line"
     );
+    drop(out);
+    (volume, control, sets)
+}
+
+fn offered_behind_a_caught_unwind(longer: bool) {
+    let storage = joined_storage(2 * UNIT);
+    let arena = arena_with(4, 8);
+    let units = if longer { 3 } else { 1 };
+    let (mut volume, control, sets) = armed_behind_a_caught_unwind(&storage, &arena, units);
+    let mut out = Vec::with_capacity(8);
     let (calls, queries) = (control.driver_calls(), control.loss_queries());
     let refused = volume.report().writes_refused;
     assert_eq!(
@@ -2915,6 +2931,143 @@ fn a_segment_short_enough_to_join_offered_behind_a_caught_unwind_is_refused_lost
 fn a_segment_longer_than_the_join_offered_behind_a_caught_unwind_is_refused_lost_and_ends_the_waiting_run()
  {
     offered_behind_a_caught_unwind(true);
+}
+
+/// On an armed volume, `write_at` returns `Err(Refusal::Closed)` before handling loss if the serving machine refuses the token or the volume is closed. Token refusal leaves `armed` set, `lost` false, and the waiting run first in line.
+#[test]
+fn an_armed_volume_answers_closed_ahead_of_the_loss_and_the_refused_token_s_segment_ends_no_run() {
+    for longer in [false, true] {
+        let storage = joined_storage(2 * UNIT);
+        let arena = arena_with(4, 8);
+        let units = if longer { 3 } else { 1 };
+        let (mut volume, control, sets) = armed_behind_a_caught_unwind(&storage, &arena, units);
+        volume.serve_later_tenure();
+        let (calls, queries) = (control.driver_calls(), control.loss_queries());
+        assert_eq!(
+            segment(&mut volume, &arena, sets[2].1, 2, units),
+            Err(Refusal::Closed),
+            "longer {longer}: the token's refusal answers ahead of the loss"
+        );
+        assert_eq!(
+            (
+                control.driver_calls() - calls,
+                control.loss_queries() - queries
+            ),
+            (0, 0),
+            "longer {longer}: the refused segment makes no driver call and no loss query"
+        );
+        assert!(
+            volume.armed.get() && !volume.lost,
+            "longer {longer}: the refused segment counts no loss"
+        );
+        assert_eq!(
+            (volume.open_runs.len(), volume.write_held),
+            (1, 1),
+            "longer {longer}: the refused segment ends no run"
+        );
+        held_matches_census(&volume, "the refused segment");
+        assert_eq!(
+            (
+                volume.write_outstanding(sets[2].1),
+                slot_refs(&storage, &sets[2].0)
+            ),
+            (Some(0), 0),
+            "longer {longer}: the refused segment's set counts no command and installs no right"
+        );
+    }
+    for longer in [false, true] {
+        let storage = joined_storage(2 * UNIT);
+        let arena = arena_with(4, 8);
+        let units = if longer { 3 } else { 1 };
+        let (mut volume, control, sets) = armed_behind_a_caught_unwind(&storage, &arena, units);
+        control.set_quiesce(super::super::device::sim::QuiesceMode::Reset);
+        let _ = volume.close();
+        assert!(
+            volume.lost && volume.is_closed(),
+            "premise: the close of the armed volume counts the loss and closes admission"
+        );
+        assert_eq!(
+            segment(&mut volume, &arena, sets[2].1, 2, units),
+            Err(Refusal::Closed),
+            "longer {longer}: the close answers ahead of the loss"
+        );
+        assert_eq!(
+            (
+                volume.write_outstanding(sets[2].1),
+                slot_refs(&storage, &sets[2].0)
+            ),
+            (Some(0), 0),
+            "longer {longer}: the refused segment's set counts no command and installs no right"
+        );
+    }
+}
+
+#[test]
+fn a_segment_between_two_open_runs_joins_the_run_opened_first_and_leaves_the_other() {
+    assert!(3 * UNIT <= JOIN, "premise: the three units fit one join");
+    for first in [0, 2] {
+        let storage = joined_storage(JOIN);
+        let arena = arena_with(4, 8);
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let sets = adjacent(&storage, &mut volume, &[1, 1, 1]);
+        control.clear_capture();
+        for index in [first, 2 - first] {
+            assert_eq!(
+                segment(&mut volume, &arena, sets[index].1, index, 1),
+                Ok(())
+            );
+        }
+        assert_eq!(
+            (volume.open_runs.len(), volume.write_held),
+            (2, 2),
+            "premise, first {first}: the two segments a unit apart wait in two runs"
+        );
+        assert_eq!(segment(&mut volume, &arena, sets[1].1, 1, 1), Ok(()));
+        held_matches_census(&volume, "the segment between the runs");
+        assert_eq!(
+            (volume.open_runs.len(), volume.write_held),
+            (2, 2),
+            "first {first}: the segment joins one run and the other stays its own"
+        );
+        let mut out = Vec::with_capacity(8);
+        poll(&mut volume, &mut out);
+        held_matches_census(&volume, "the flush");
+        let start = device_byte(&storage, sets[0].0.locator()) as u64;
+        let unit = u64::from(UNIT);
+        let writes = if first == 0 {
+            [(start, 2 * UNIT), (start + 2 * unit, UNIT)]
+        } else {
+            [(start + unit, 2 * UNIT), (start, UNIT)]
+        };
+        assert_eq!(
+            accepted_writes(&control),
+            writes,
+            "first {first}: the run opened first leaves with the segment, and the other run alone behind it"
+        );
+        let report = volume.report();
+        assert_eq!((report.writes_submitted, report.write_members), (2, 3));
+        super::super::volume_fixture::settle(&mut volume, &control);
+        held_matches_census(&volume, "the terminals");
+        let bytes = control.device(start as usize, 3 * IO_UNIT);
+        for (index, (reservation, set)) in sets.iter().enumerate() {
+            let unit = &bytes[index * IO_UNIT..(index + 1) * IO_UNIT];
+            assert!(
+                unit.iter().all(|&byte| byte == paint(index)),
+                "first {first}: set {index}'s unit holds its own bytes"
+            );
+            let progress = volume.write_progress(*set).expect("live");
+            assert!(
+                progress.is_ready(),
+                "first {first}, set {index}: {progress:?}"
+            );
+            assert_eq!(
+                slot_refs(&storage, reservation),
+                0,
+                "first {first}: set {index}'s right ends"
+            );
+        }
+        assert_eq!(volume.write_held, 0, "first {first}");
+    }
 }
 
 const RANGE_REFUSED: SubmitRefusal = SubmitRefusal {
