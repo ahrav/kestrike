@@ -168,9 +168,9 @@ Beside this step: [what the code does](#the-code-at-step-2).
   document of the same run whose `tick` is above the tick whose deploy phase decided the last command sent
   before the stop; while that order is not shown, a printed end proves no expiry and the abandons wait. The
   document and the authorization must
-  come from one run of the loop. A document names no run: the
-  proof that the document read is the live loop's, of the run on whose clock the controller minted that
-  `until_us`, is `TBD - BLOCKS EXECUTION`, and without it the expiry is not proved. Judge the gate past the end only from a document that
+  come from one run of the loop. From format 8 on a document names its run as `run.invocation`: it counts only where [RB-control-plane](RB-control-plane.md) step 1 holds it to the
+  running unit, by two replies that read `active` under one `InvocationID` equal to that word. In such a document, from format 11 on, `observed_us` at or above `gate.release.until_us` proves the end: the gate holds that end against its own clock alone (`Started::current` in `failover/rollout/gate.rs`), whatever clock the controller minted
+  it on. A document whose `run.invocation` reads `null` or another ID proves no expiry, and below format 11 the proof is `TBD - BLOCKS EXECUTION`. Judge the gate past the end only from a document that
   follows a deploy phase proved at or above `until_us`. The proof is the record of an accepted `ZoneLoop::actuate`
   call for a tick whose `observed_us` reads at or above `until_us`, kept by the loop's caller:
   `TBD - BLOCKS EXECUTION` (`ZoneLoop::actuate` has no production caller on this tree). The abandons below wait
