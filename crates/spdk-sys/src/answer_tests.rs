@@ -149,6 +149,43 @@ fn an_answer_gives_its_words_inside_the_table_s_form_and_is_refused_outside_it_b
     }
 }
 
+/// Row A7 over written answers of a status of 0. The library directory and the include root are
+/// each one word that opens with a slash, also between spaces. A word that opens with another
+/// byte is a relative path, which the build, the lane and the digest script would each resolve
+/// from a working directory of its own: it is refused by its query, the word and the row. Row A6
+/// stands ahead of the row, so an answer of no word and one of two relative words are refused by
+/// their count. The prefix and the DPDK release stay queries of one word of any first byte.
+#[test]
+fn a_directory_variable_answers_one_word_that_opens_with_a_slash() {
+    let taken = |query: &Query, printed: &str| checked(query, Some(0), b"", printed.as_bytes());
+    for (query, absolute) in [
+        (&BUILD[0], "/opt/spdk/lib"),
+        (&BUILD[1], "/opt/spdk/include"),
+    ] {
+        assert_eq!(
+            taken(query, &std::format!(" {absolute} \n")),
+            Ok(words(&[absolute]))
+        );
+        for relative in ["lib", "./lib", "../spdk/lib", "opt/spdk/lib", "~/lib"] {
+            let what = std::format!(
+                "answered the word `{relative}`, which opens with no slash where the query has a \
+                 directory"
+            );
+            assert_eq!(
+                taken(query, &std::format!("{relative}\n")),
+                Err(refusal(query, &what, "A7"))
+            );
+        }
+        for (printed, count) in [("\n", 0), ("lib include\n", 2)] {
+            let what = std::format!("answered {count} words where the query has one value");
+            assert_eq!(taken(query, printed), Err(refusal(query, &what, "A6")));
+        }
+    }
+    for (query, word) in [(PREFIX, "opt/spdk"), (&LANE[1], "25.03.0")] {
+        assert_eq!(taken(query, &std::format!("{word}\n")), Ok(words(&[word])));
+    }
+}
+
 /// Rows A1 and A2 stand ahead of the answer's bytes. A query that exits with another status than
 /// 0 is refused by that status whatever it answered, with what it wrote to standard error on the
 /// refusal's one line, and with nothing behind the row where it wrote nothing; one that a signal

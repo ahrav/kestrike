@@ -9377,11 +9377,18 @@ fn a_module_s_search_paths_with_an_escaped_space_are_refused_by_their_query() {
 /// its two directories, the three lines without which `pkg-config` reads no package, the flags
 /// and the libraries. Returns the metadata directory.
 fn stand_in_metadata(prefix: &Path) -> PathBuf {
+    stand_in_package(prefix, "${prefix}/lib", "${prefix}/include")
+}
+
+/// [`stand_in_metadata`] whose package files state the library directory as `libdir` and the
+/// include root as `includedir`, each as the file's text: a value may name the file's `prefix`
+/// variable or be a path of its own.
+fn stand_in_package(prefix: &Path, libdir: &str, includedir: &str) -> PathBuf {
     let directory = prefix.join("lib/pkgconfig");
     std::fs::create_dir_all(&directory).unwrap();
     for name in ["libdpdk", "spdk_nvme", "spdk_env_dpdk", "spdk_syslibs"] {
         let text = std::format!(
-            "prefix={}\nlibdir=${{prefix}}/lib\nincludedir=${{prefix}}/include\nName: {name}\n\
+            "prefix={}\nlibdir={libdir}\nincludedir={includedir}\nName: {name}\n\
              Description: {name}\nVersion: 25.03.0\nCflags: -I${{includedir}} -mcpu=stub\n\
              Libs: -L${{libdir}}\n",
             prefix.display()
@@ -9389,6 +9396,46 @@ fn stand_in_metadata(prefix: &Path) -> PathBuf {
         std::fs::write(directory.join(std::format!("{name}.pc")), text).unwrap();
     }
     directory
+}
+
+/// A package file may state libdpdk's library directory or its include root as a relative path,
+/// and `pkg-config` prints it as the file holds it, with the matching `-L` word in each module's
+/// search paths and the matching `-I` word as the first flag: the module link check and the
+/// include root rule pass such an install, and the build, the lane and the digest script would
+/// each resolve the path from a working directory of its own. The build refuses the install by
+/// the query of the relative directory, its word and the row, ahead of every check that reads
+/// the path. The same stand-in with both directories under its absolute prefix passes the reader
+/// and ends at the selection of an install record, which names its flags.
+#[test]
+fn an_install_whose_library_directory_or_include_root_is_relative_is_refused_by_its_query() {
+    let tree = Tree::new("answer-relative-directory");
+    for (query, libdir, includedir, word) in [
+        ("libdir", "lib", "${prefix}/include", "lib"),
+        ("includedir", "${prefix}/lib", "include", "include"),
+    ] {
+        let metadata = stand_in_package(&tree.0.join(query), libdir, includedir);
+        let refusal = build_refusal(metadata.as_os_str(), None);
+        let named = std::format!(
+            "pkg-config --variable={query} libdpdk answered the word `{word}`, which opens with \
+             no slash where the query has a directory "
+        );
+        assert!(
+            refusal.contains(&named) && refusal.contains(&row("A7")),
+            "{query}: {refusal}"
+        );
+    }
+    let prefix = tree.0.join("absolute");
+    let refusal = build_refusal(stand_in_metadata(&prefix).as_os_str(), None);
+    let selected = std::format!(
+        ". Flags: -I{}/include -mcpu=stub -Inative` (recorded for ",
+        prefix.display()
+    );
+    assert!(
+        !refusal.contains("(row A")
+            && refusal.contains("no install record names `Target: ")
+            && refusal.contains(&selected),
+        "absolute: {refusal}"
+    );
 }
 
 /// `pkg-config` prints a variable's value as the metadata file holds it and writes a backslash
