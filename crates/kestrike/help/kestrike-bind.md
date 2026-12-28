@@ -30,7 +30,14 @@ The options stand in any order. A bind names a volume, an ENI with one
 `--peer` or more, or both; each `--peer` and each `--other-state-dir`
 takes one value and stands once for each. An ENI bind takes 1 to 65,535
 `--peer` options, repeats included, and the bind refuses more with
-`Request`.
+`Request`. It refuses with `Request` as well a `--peer` that names no
+single station: the unspecified address `0.0.0.0`, a loopback address
+(127.0.0.0/8), a multicast address (224.0.0.0/4) or the limited
+broadcast address `255.255.255.255`. Either refusal stands ahead of the
+bind's checks of its devices: the bind then publishes no record, writes
+no driver file, changes no neighbor entry and moves no device. A peer of
+none of these classes may lie outside the ENI's subnet: the bind admits
+it, with the subnet's router as its next hop.
 
 `--help` or `-h`, read where an option's name stands, prints this text on
 standard output and exits 0 ahead of the privilege check, the PID-namespace
@@ -979,8 +986,8 @@ another user than root or writable by others; `Wc(Kernel)`,
 `Wc(Interface(..))`, `Wc(Module(..))` and `Wc(Loaded(..))`; `Posture`;
 `Lock(Kind(WouldBlock))`;
 `Request` for more
-than 65535 peers; `AlreadyBound`; `OtherOwner`; an absent record or
-`--other-state-dir`
+than 65535 peers and for a peer that names no single station;
+`AlreadyBound`; `OtherOwner`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
 no directory (`Mappings(Format("state directory"))`); a record of another
 format than this build writes (`Mappings(Version)`, and
@@ -1325,7 +1332,11 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   `--other-state-dir`'s record found an entry, and its read found none.
 - `AlreadyBound: a mappings record exists in "<state-dir>"; the requested bind of volume "<volume>" was not performed`,
   with no words on a volume where the bind names an ENI alone.
-- `Request`: an ENI bind names more than 65,535 peers. A bind that names
+- `Request`: an ENI bind names more than 65,535 peers, or a peer that
+  names no single station, as stated above for `--peer`. The cause names
+  the count where the peers number more than 65,535, and otherwise each
+  such peer once, in the order of its first place in the command, at
+  most eight of them with the count of the rest. A bind that names
   no device, or an ENI with no peer, is refused first, by the usage line
   `choose one action`.
 - `Wc(Kernel)`, `Wc(Interface("<symbol>"))`, `Wc(Module("<name>"))` and
@@ -1372,8 +1383,11 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   device's `addr_assign_type`, `device` or `driver_override`, is missing
   or malformed. `local-ipv4s` also stands for a metadata address that is
   not the interface's one address inside its subnet or that the device
-  does not carry, and `addr_assign_type` for a MAC that is not the
-  device's permanent one.
+  does not carry, and for one inside its subnet that names no single
+  station: the unspecified address `0.0.0.0`, a loopback address
+  (127.0.0.0/8), a multicast address (224.0.0.0/4) or the limited
+  broadcast address `255.255.255.255`. `addr_assign_type` also stands for
+  a MAC that is not the device's permanent one.
   `NotEna`: the device is off the `ena` driver, or its PCI ID is none the
   driver supports. `Unverifiable("<what>")`: the ENI's network state
   could not be read or lies outside what a release restores; `<what>`
@@ -1426,7 +1440,18 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
 - `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state
   directory or record, could not be read. `Format("<field>")`: a field of
   a record is missing, repeated, unknown or malformed, or a record names
-  no device. `Instance`: a record of another instance. `Version`: a
+  no device. `Format` also stands for a well-formed value that the read
+  refuses, and names its field: `eni.ipv4` for an ENI address outside
+  the subnet that `eni.cidr` records, for one that names no single
+  station, as `local-ipv4s` states above, and for one that the saved
+  addresses of `eni.addresses` lack; `eni.mac` for a MAC that is all
+  zeros or a group address, the broadcast address among them; and
+  `eni.next_hops` for a next hop under such a MAC and for a second MAC
+  under one hop address, which is a peer's own address inside the ENI's
+  subnet and the subnet's router for every peer outside it. So the tool
+  can refuse a record of its own `format` that an earlier build
+  admitted, as the paragraph on installing another build states below.
+  `Instance`: a record of another instance. `Version`: a
   record that holds no `format` line of this build's format and names no
   one other format; its remedy names no release.
   `OtherVersion { record: <n>, build: <m> }`: a record that holds no

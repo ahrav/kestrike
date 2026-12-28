@@ -10,6 +10,7 @@
 //!
 #![doc = include_str!("../../help/kestrike-bind.md")]
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io;
 use std::net::Ipv4Addr;
@@ -24,7 +25,7 @@ use kestrike::bind::{
     MappingsError, ModuleLine, OtherRecord, PathFault, Rebound, Released, SESSION_SPAN,
     StateDirFault, StateDirRefusal, SysfsKernel, Unmoved, VFIO_MODULES, VfioPosture, WcError,
     WcManifest, admit_state_dir, escaped_path, identities, is_cache_volume, is_eni_id, is_serial,
-    is_volume_id, make_state_dir, mappings_path, move_kept, serial_of, shell_word,
+    is_volume_id, make_state_dir, mappings_path, move_kept, one_station, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::net::MAX_PEERS;
@@ -922,6 +923,33 @@ fn class_text(label: &str, class: &EniClass) -> String {
     format!("{label}: {text}")
 }
 
+/// The slip of a request that holds a `--peer` address of no single station: each such address once, in the
+/// order of its first place in the command, the first [`LISTED`] of them with the count of the rest. `None`
+/// where every peer names one station.
+fn stationless_slip(peers: &[Ipv4Addr]) -> Option<Slip> {
+    let mut seen = BTreeSet::new();
+    let refused: Vec<Ipv4Addr> = (peers.iter().copied())
+        .filter(|&peer| !one_station(peer) && seen.insert(peer))
+        .collect();
+    if refused.is_empty() {
+        return None;
+    }
+    let shown: Vec<String> = (refused.iter().take(LISTED))
+        .map(Ipv4Addr::to_string)
+        .collect();
+    let mut named = shown.join(", ");
+    if refused.len() > LISTED {
+        named += &format!(", and {} more", refused.len() - LISTED);
+    }
+    Slip::of(
+        format!(
+            "the --peer addresses {named} name no single station: each is the unspecified \
+             address, a loopback address, a multicast address or the limited broadcast address"
+        ),
+        "give each --peer the IPv4 address of one peer's interface",
+    )
+}
+
 fn classes_slip(condition: &str, classes: &EniClasses) -> Option<Slip> {
     let each = [&classes.defaults, &classes.tables, &classes.rules];
     let remedy = match each
@@ -1168,6 +1196,7 @@ fn bind_slip(
             ),
             format!("give at most {MAX_PEERS} --peer addresses"),
         ),
+        BindError::Request => stationless_slip(&arguments.peers),
         BindError::Mappings(MappingsError::Io(read)) if StateDirRefusal::of(read).is_some() => {
             other_state_dir_slip(StateDirRefusal::of(read)?)
         }
@@ -1277,7 +1306,6 @@ fn bind_slip(
             | WcError::Mapping
             | WcError::Unverifiable,
         )
-        | BindError::Request
         | BindError::Mappings(_)
         | BindError::Lock(_)
         | BindError::RecordChanged { .. }
@@ -4860,10 +4888,65 @@ mod tests {
             &["gives 65536 --peer addresses, more than 65535"],
             &["give at most 65535 --peer addresses"],
         );
+        // The same command with the unspecified address behind its peers: the cause is the count's alone.
+        args.extend(["--peer", "0.0.0.0"]);
+        let lines = bind_lines(&BindError::Request, &request(&args), None);
+        assert_slip(
+            &lines,
+            "kestrike-bind: Request",
+            &["gives 65537 --peer addresses, more than 65535"],
+            &["give at most 65535 --peer addresses"],
+        );
+        assert!(!lines[1].contains("no single station"), "{lines:#?}");
         let few = bind_request(&[]);
         assert_eq!(
             bind_lines(&BindError::Request, &few, None),
             ["kestrike-bind: Request"]
+        );
+        let eni = ["--wc-manifest", MANIFEST, "--eni", "eni-0123456789abcdef0"];
+        let toward = |peers: &[&str]| {
+            let mut args = eni.to_vec();
+            args.extend(peers.iter().flat_map(|peer| ["--peer", *peer]));
+            bind_lines(&BindError::Request, &request(&args), None)
+        };
+        // 0.0.0.0 is the unspecified address and 224.0.0.1 a multicast address; 10.0.0.2 and 10.0.2.7 each
+        // name one station.
+        let lines = toward(&["10.0.0.2", "0.0.0.0", "224.0.0.1"]);
+        assert_slip(
+            &lines,
+            "kestrike-bind: Request",
+            &["the --peer addresses 0.0.0.0, 224.0.0.1 name no single station"],
+            &["give each --peer the IPv4 address of one peer's interface"],
+        );
+        assert!(!lines[1].contains("10.0.0.2"), "{lines:#?}");
+        assert_eq!(
+            toward(&["10.0.0.2", "10.0.2.7"]),
+            ["kestrike-bind: Request"]
+        );
+        // Ten addresses of the four classes, two of them given twice: the cause names each once, in the
+        // order of its first place, the first eight of them with the count of the other two.
+        let crowd = [
+            "224.0.0.1",
+            "10.0.0.2",
+            "0.0.0.0",
+            "224.0.0.1",
+            "127.0.0.1",
+            "239.1.2.3",
+            "255.255.255.255",
+            "224.0.0.2",
+            "224.0.0.3",
+            "0.0.0.0",
+            "224.0.0.4",
+            "224.0.0.5",
+            "224.0.0.6",
+        ];
+        assert_slip(
+            &toward(&crowd),
+            "kestrike-bind: Request",
+            &[
+                "the --peer addresses 224.0.0.1, 0.0.0.0, 127.0.0.1, 239.1.2.3, 255.255.255.255, 224.0.0.2, 224.0.0.3, 224.0.0.4, and 2 more name no single station",
+            ],
+            &["give each --peer the IPv4 address of one peer's interface"],
         );
     }
 

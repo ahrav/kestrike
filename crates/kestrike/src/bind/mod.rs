@@ -99,7 +99,11 @@
 //!   whichever network namespace it resides, and release recreates none of
 //!   them, so the deployment keeps every other network namespace free of a
 //!   device stacked on the ENI's device over the same interval.
-//! - Each peer's next-hop MAC comes from a `REACHABLE` neighbor entry, the
+//! - A bind takes 1 to 65,535 peers, each the address of one station by the
+//!   four classes the ENI's own address is held to, inside the ENI's subnet
+//!   or outside it, and refuses any other list of peers ahead of every
+//!   check of a device.
+//!   Each peer's next-hop MAC comes from a `REACHABLE` neighbor entry, the
 //!   kernel's confirmation, or a `PERMANENT` one, which the deployment
 //!   trusts as configuration. A bind resolves next hops after its first
 //!   checks pass, under the ENI's device lock with the ENI still on `ena`:
@@ -430,6 +434,8 @@ mod owner_budgets;
 #[cfg(test)]
 mod owner_budgets_tests;
 #[cfg(test)]
+mod peer_station_tests;
+#[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
 mod reading_order_tests;
@@ -552,7 +558,7 @@ pub(crate) use binder::{Trusted, VFIO, owned};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
-pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
+pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id, one_station};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use group::{GroupError, vfio_request};
 pub(crate) use held_directory::{
