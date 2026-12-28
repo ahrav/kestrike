@@ -1,12 +1,13 @@
 //! The owner builds `VolumeEntry` from driver-supplied `Observed` fields and owner state.
 
+use super::coverage_room_tests::acknowledged;
 use super::frame::{Kind, Status, parse};
 use super::observe_tests::{bound_media, flip};
 use super::owner_tenure_tests::{observe, serve_at, shard_at, token, volume_record};
 use super::owner_tests::{OWNER, key, payload, wide_key};
 use super::put_tests::{Scene, fenced_coverage, scene, scene_over, versions};
 use crate::failover::attachments::Mismatch;
-use crate::failover::records::{ShardRecord, VolumeId, VolumeRecord, VolumeState};
+use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::report::tests::known;
 use crate::failover::report::{
     Backlog, Captures, Coverage, Enumeration, Gauge, Hold, Observed, Recovery, RecoveryKind,
@@ -14,6 +15,7 @@ use crate::failover::report::{
 };
 use crate::failover::serving::{Cause, Event};
 use crate::sim::round::Actor;
+use crate::storage::page_coverage::{Cover, PageReply, PageRequest, Withdraw, page_of};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Alarm, Client, Key};
 use crate::storage::store_tests::{client, seeded};
@@ -329,59 +331,78 @@ fn the_client_alarm_reads_the_watermark_beside_the_machine_withdrawal() {
     });
 }
 
+/// Re-reads the coverage page of `key(1)` in one page job, under a tenure whose one store client fenced every page and
+/// stored an acknowledged interval of that key. The store then holds the page as `planted` gives it, above the client's
+/// mark, so the job's write is refused and the page re-read. With `latched` the job holds the other page ahead of it,
+/// planted with that interval, which is not the page's own: the fencing latches that re-read as malformed, and the
+/// authority takes no cause from it. The reply of `key(1)`'s page is left for the caller, with the client.
+fn reread(
+    scene: &mut Scene<'_, '_>,
+    now: u64,
+    latched: bool,
+    planted: impl FnOnce(&CoveragePage) -> CoveragePage,
+) -> (Client<Shared, MemLog>, PageReply) {
+    let store = store_tests::seeded_under(scene.owner.tenure());
+    let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
+    let [page, other] = [1, 2].map(|n| page_of(&key(n), fencing.pages()));
+    scene.owner.install_coverage(fencing).unwrap();
+    acknowledged(scene, &mut tenure, key(1), versions(1, 1));
+    let stored = store_tests::page(&store, page);
+    assert_eq!(stored.fence, scene.owner.tenure().get(), "the own fence");
+    let mut pages = vec![(1, page, planted(&stored))];
+    if latched {
+        assert!(other < page, "a job holds its pages in page order");
+        pages.push((2, other, stored));
+    }
+    let mut budget = WorkBudget::new(1 << 12);
+    for (n, page, planted) in &pages {
+        store_tests::plant_page(&store, Key::Page(store_tests::shard(), *page), planted);
+        (scene.owner)
+            .invalidate_interval(&key(*n), versions(5, 9), 4, &mut budget)
+            .unwrap();
+    }
+    let mut writes = Vec::new();
+    while let Some(write) = scene.owner.cover_begin(None, now).unwrap() {
+        writes.push(write);
+    }
+    let rereads = (PageRequest::run_all(writes, &mut tenure).into_iter())
+        .map(
+            |refused| match scene.owner.cover_end(refused, &mut Vec::new(), now) {
+                Ok(Cover::Next(reread)) => reread,
+                ended => panic!("the refused write re-reads its page: {ended:?}"),
+            },
+        )
+        .collect();
+    let mut replies = PageRequest::run_all(rereads, &mut tenure).into_iter();
+    if latched {
+        let malformed = replies.next().unwrap();
+        let ended = scene.owner.cover_end(malformed, &mut Vec::new(), now);
+        assert_eq!(ended.unwrap_err(), Withdraw::Malformed { page: other });
+    }
+    assert_eq!(scene.owner.authority_report().withdrawal, None);
+    assert_eq!(replies.len(), 1, "the re-read of the planted page is left");
+    (tenure, replies.next().unwrap())
+}
+
 /// A page the tenure re-reads under its own fence lacks an interval that the tenure's acknowledged write stored. The
 /// tenure's one store client, which fenced every page, admits that page, since it stands above the client's mark, so
 /// the regression is the fencing's and the client's alarm stays clear. The owner withdraws the tenure for it through
 /// `cover_end`, and through `cover_evidence`, which the duties call for each reply left behind one that ended the page
-/// job: here a re-read of the other page, which holds an entry of this one, so the fencing latches it as malformed and
-/// the authority takes no cause from it. The entry then reads the withdrawal `regression` beside a `clear` watermark,
-/// which no row on the client's alarm reads, and one paging row fires for it.
+/// job. The entry then reads the withdrawal `regression` beside a `clear` watermark, which no row on the client's alarm
+/// reads, and one paging row fires for it.
 #[test]
 fn a_withdrawal_by_the_fencing_s_regression_is_paged() {
-    use super::coverage_room_tests::acknowledged;
-    use crate::failover::records::CoveragePage;
     use crate::failover::report::alarm_tests::{catalog, report_rows_firing, row, severity};
-    use crate::storage::page_coverage::{Cover, Withdraw, page_of};
     for evidence in [false, true] {
         scene(&[], |mut scene| {
             let now = viewed(&mut scene, active());
-            let store = store_tests::seeded_under(scene.owner.tenure());
-            let (fencing, mut tenure) = fenced_coverage(&store, scene.owner.tenure());
-            let [page, other] = [1, 2].map(|n| page_of(&key(n), fencing.pages()));
-            assert_ne!(page, other);
-            scene.owner.install_coverage(fencing).unwrap();
-            acknowledged(&mut scene, &mut tenure, key(1), versions(1, 1));
-            let stored = store_tests::page(&store, page);
-            assert_eq!(stored.fence, scene.owner.tenure().get(), "the own fence");
-            let weaker = CoveragePage {
+            let (tenure, reply) = reread(&mut scene, now, evidence, |stored| CoveragePage {
                 entries: Vec::new(),
-                ..stored.clone()
-            };
-            for (page, planted) in [(page, weaker), (other, stored)] {
-                store_tests::plant_page(&store, Key::Page(store_tests::shard(), page), &planted);
-            }
-
-            let (mut budget, mut covered) = (WorkBudget::new(1 << 12), Vec::new());
-            let mut reread = |scene: &mut Scene<'_, '_>, n| {
-                (scene.owner)
-                    .invalidate_interval(&key(n), versions(5, 9), 4, &mut budget)
-                    .unwrap();
-                let write = scene.owner.cover_begin(None, now).unwrap().unwrap();
-                let refused = write.run(&mut tenure);
-                match scene.owner.cover_end(refused, &mut covered, now) {
-                    Ok(Cover::Next(reread)) => reread.run(&mut tenure),
-                    ended => panic!("the refused write re-reads its page: {ended:?}"),
-                }
-            };
-            let reply = reread(&mut scene, 1);
+                ..*stored
+            });
             if evidence {
-                let malformed = reread(&mut scene, 2);
-                let ended = scene.owner.cover_end(malformed, &mut Vec::new(), now);
-                assert_eq!(ended.unwrap_err(), Withdraw::Malformed { page: other });
-                assert_eq!(scene.owner.authority_report().withdrawal, None);
                 scene.owner.cover_evidence(&reply, now);
             } else {
-                assert_eq!(scene.owner.authority_report().withdrawal, None);
                 let ended = scene.owner.cover_end(reply, &mut Vec::new(), now);
                 assert!(ended.is_err(), "{ended:?}");
             }
@@ -404,6 +425,48 @@ fn a_withdrawal_by_the_fencing_s_regression_is_paged() {
                 fired,
                 [("withdrawn-regression", "page", 1)],
                 "one paging row fires for the withdrawal, through cover_evidence: {evidence}"
+            );
+        });
+    }
+}
+
+/// Two re-reads that show no regression, each with the client's alarm clear. The page as the tenure stored it, left
+/// behind a malformed one, gives the authority no cause through `cover_evidence`. A page under a later activated fence
+/// withdraws the tenure through `cover_end`, and the entry reads `newer-fence`. `withdrawn-regression` fires on neither.
+#[test]
+fn a_re_read_that_shows_no_regression_leaves_the_regression_row_silent() {
+    use crate::failover::report::alarm_tests::report_rows_firing;
+    for withdrawal in [None, Some(Withdrawal::NewerFence)] {
+        scene(&[], |mut scene| {
+            let now = viewed(&mut scene, active());
+            let later = if withdrawal.is_some() { 2 << 32 } else { 0 };
+            let latched = withdrawal.is_none();
+            let (tenure, reply) = reread(&mut scene, now, latched, |stored| CoveragePage {
+                fence: stored.fence + later,
+                ..stored.clone()
+            });
+            if latched {
+                scene.owner.cover_evidence(&reply, now);
+            } else {
+                let ended = scene.owner.cover_end(reply, &mut Vec::new(), now);
+                assert!(
+                    matches!(ended, Err(Withdraw::NewerFence { .. })),
+                    "{ended:?}"
+                );
+            }
+            let observed = Observed {
+                alarm: Some(tenure.alarm()),
+                ..Observed::UNAVAILABLE
+            };
+            let left = entry(&scene, now, &observed);
+            assert_eq!(
+                (left.withdrawal, left.watermark),
+                (withdrawal, Watermark::Clear)
+            );
+            let (firing, _) = report_rows_firing(left);
+            assert!(
+                firing.iter().all(|(id, _)| id != "withdrawn-regression"),
+                "{withdrawal:?}: {firing:?}"
             );
         });
     }
