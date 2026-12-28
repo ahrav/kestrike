@@ -404,6 +404,46 @@ fn a_warm_tenure_whose_units_are_paced(unit_ms: u64, warm_tenures: u64) -> (Left
 const UNITS: u64 = KEYS.div_ceil(41) + 1;
 
 #[test]
+fn a_cold_tenure_whose_opening_pass_wrote_one_unit_leads_its_bound_by_its_units_at_their_pace_and_refuses_no_put()
+ {
+    const UNIT_MS: u64 = 4;
+    let (mut plan, bytes, volume) = standby_named();
+    let reach = super::delta_blocks(&plan.layout()) / 2;
+    let unit_ns = UNIT_MS * 1_000_000;
+    (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns) = (unit_ns, unit_ns);
+    let (fresh, held) = ((Role::Fresh, &volume), (Cut::Never, false));
+    let left = stream_over(&plan, bytes, fresh, (0, 1), held, 1, (Some(1), 0));
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
+    let lets_in = (UNITS - 1) * UNIT_MS;
+    assert!(
+        2 * MARGIN < lets_in && 4 * lets_in + MARGIN < reach,
+        "the premise: the policy holds each of the pass's {UNITS} runs of one unit but the last for \
+         {UNIT_MS} ms, and at the stream's block a millisecond those holds alone let in more blocks than \
+         twice the margin, and four times that fits the reach"
+    );
+    assert_eq!(left.started, [ExitKind::Roll { publish: false }]);
+    assert_eq!(
+        (left.checkpoint_changes, left.resumes),
+        (2, 0),
+        "the opening publication, one run of one unit over an empty pool, and one ahead of the bound"
+    );
+    assert_eq!(
+        left.refused_ahead_of_the_exit, 0,
+        "PUTs refused ahead of the roll: the opening pass measured one run with no hold behind it, and the \
+         pass for the bound takes its runs' holds at the policy's pace where they are longer"
+    );
+    let [at_the_roll] = left.above_the_cut_at_each_start[..] else {
+        panic!("one roll starts");
+    };
+    assert!(
+        2 * lets_in <= at_the_roll && at_the_roll <= 4 * lets_in,
+        "the head above the record's cut at the roll's start, {at_the_roll}: the publication leads the \
+         bound by the margin and twice what the pass lets in, and the roll starts the margin ahead of the \
+         bound"
+    );
+}
+
+#[test]
 fn a_warm_tenure_that_has_measured_no_pass_publishes_twice_its_pass_ahead_of_its_bound_and_refuses_no_put()
  {
     const UNIT_MS: u64 = 4;

@@ -738,22 +738,33 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let units = (storage.members() as u64)
             .div_ceil(UNIT_ENTRIES)
             .saturating_add(1);
+        let run = u64::from(capture.policy.run_units().min(owner.pass_run()).max(1));
+        let runs = units.div_ceil(run);
+        let seen = [running_window, capture.rates[0], capture.rates[1]];
+        let fastest = seen
+            .iter()
+            .fold((0, 0, 1), |fastest: (u64, u64, u64), window| {
+                let faster = u128::from(window.0) * u128::from(fastest.2)
+                    > u128::from(fastest.0) * u128::from(window.2);
+                if faster { *window } else { fastest }
+            });
+        // The policy holds each run but the last for its units' intervals. The recovery I/O share budgets two
+        // unit transfers per checkpoint unit at the fastest sampled journal block rate.
+        let unit_us = capture.policy.paced_unit_ns().div_ceil(1_000);
+        let paced_us = (runs - 1).saturating_mul(run).saturating_mul(unit_us);
+        let shared_us = owner.unit_share_span(units.saturating_mul(2), (fastest.0, fastest.2));
+        let asked_us = u128::from(paced_us.max(shared_us));
         let pass_us = match capture.measured {
             Some((run_us, beside_us)) => {
-                let run = capture.policy.run_units().min(owner.pass_run()).max(1);
-                let runs = units.div_ceil(u64::from(run));
-                let written_us = u128::from(runs).saturating_mul(u128::from(run_us));
-                u128::from(beside_us).saturating_add(written_us)
+                let measured_us = u128::from(runs).saturating_mul(u128::from(run_us));
+                u128::from(beside_us).saturating_add(measured_us.max(asked_us))
             }
             None => {
-                let paced_us = capture.policy.paced_unit_ns().div_ceil(1_000);
-                let shared_us = owner.unit_share_span(units.saturating_mul(2));
-                let written_us = units.saturating_mul(paced_us).max(shared_us);
                 let slots = (capture.policy.n_max() as u64).div_ceil(UNIT_ENTRIES);
                 let walked_us = slots.saturating_mul(turn_us);
                 u128::from(trips_us)
                     .saturating_add(u128::from(walked_us))
-                    .saturating_add(u128::from(written_us))
+                    .saturating_add(asked_us)
             }
         };
         let let_in = |(blocks, bytes, span_us): (u64, u64, u64)| {
@@ -772,7 +783,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let for_capacity = unpublished && short > margin;
         let edge = reach.min(blocks_in.saturating_mul(2).saturating_add(margin));
         let for_bound = outside && lets <= reach.saturating_mul(2) && to_bound <= edge;
-        let seen = [running_window, capture.rates[0], capture.rates[1]];
         let (seen_blocks, seen_bytes) = seen.iter().fold((0_u128, 0_u128), |sum, window| {
             (sum.0 + u128::from(window.0), sum.1 + u128::from(window.1))
         });

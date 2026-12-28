@@ -225,10 +225,22 @@ impl IoShare {
         self.part.saturating_add(capacity as u64)
     }
 
-    pub(crate) fn span(&self, bytes: u64) -> u64 {
-        let ticks =
-            (u128::from(bytes) * u128::from(self.interval)).div_ceil(u128::from(self.part.max(1)));
-        u64::try_from(ticks).unwrap_or(u64::MAX)
+    /// `span_beside` returns the ticks an empty bucket needs to admit `bytes` bulk bytes while other charges take
+    /// `beside` bytes per `over.max(1)` ticks. The bytes above the bulk room wait for the part's drain less those
+    /// charges. If `bytes` fits in the bulk room, `span_beside` returns 0. Otherwise, it returns `u64::MAX` when
+    /// other charges meet or exceed the drain rate.
+    pub(crate) fn span_beside(&self, bytes: u64, (beside, over): (u64, u64)) -> u64 {
+        let (interval, over) = (u128::from(self.interval), u128::from(over.max(1)));
+        let waiting = (u128::from(bytes) * interval).saturating_sub(self.bulk);
+        let drained = u128::from(self.part) * over;
+        let left = drained.saturating_sub(u128::from(beside) * interval);
+        if waiting == 0 {
+            return 0;
+        }
+        match left {
+            0 => u64::MAX,
+            left => u64::try_from(waiting.saturating_mul(over).div_ceil(left)).unwrap_or(u64::MAX),
+        }
     }
 
     /// An empty bucket admits `capacity - RESERVE` as one bulk charge.

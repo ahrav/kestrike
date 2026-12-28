@@ -4279,7 +4279,7 @@ fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, 
                     }
                     let ready = idle && capture.published == publications;
                     if ready {
-                        capture.rates = [(1, 0, 1); 2];
+                        capture.rates = [(1, 0, 100); 2];
                         capture.measured = Some(measured);
                     }
                     let exit = duties.turn(owner, now);
@@ -4310,30 +4310,34 @@ fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, 
 fn a_tenure_whose_cut_lies_outside_the_reach_publishes_twice_its_pass_ahead_of_the_bound_within_the_reach()
  {
     const UNITS: u64 = 2;
+    const BLOCK_US: u64 = 100;
     let (margin, half) = (wide().margin, region() / 2);
     let fits = 2 * half - margin;
     assert!(margin + 2 < half && 2 * UNITS < fits, "the premise");
     for ((a_unit_us, beside_us), started) in [
-        ((0, 1), Some(margin + 2)),
-        ((2, fits - 2 * UNITS), Some(half)),
-        ((2, fits - 2 * UNITS + 1), None),
+        ((0, 0), Some(margin + 2)),
+        ((2 * BLOCK_US, (fits - 2 * UNITS) * BLOCK_US), Some(half)),
+        ((2 * BLOCK_US, (fits - 2 * UNITS) * BLOCK_US + 1), None),
     ] {
-        let lets_in = beside_us + UNITS * a_unit_us;
+        let held_us = (UNITS - 1) * BLOCK_US;
+        let lets_in = (beside_us + (UNITS * a_unit_us).max(held_us)).div_ceil(BLOCK_US);
         let ahead = a_tenure_behind_publications_made_by_hand(1, (a_unit_us, beside_us));
         assert_eq!(
             ahead.started_with_blocks_left, started,
             "the blocks left to the bound where the second pass starts: the case sets the tenure's measure by \
-             hand, at a block a microsecond, to {beside_us} microseconds beside the units and {a_unit_us} for \
-             each of {UNITS} units, one for the pool's four members and one more, so a pass lets in {lets_in} \
-             blocks; the pass starts twice that and the margin of {margin} ahead of the bound, at most half \
-             the region, {half} blocks, and no pass starts where it lets in more than {fits}"
+             hand, at a block each {BLOCK_US} microseconds, to {beside_us} microseconds beside the units and \
+             {a_unit_us} for each of {UNITS} units, one for the pool's four members and one more, and the \
+             policy holds the second unit {held_us} microseconds behind the first, so a pass lets in \
+             {lets_in} blocks; the pass starts twice that and the margin of {margin} ahead of the bound, at \
+             most half the region, {half} blocks, and no pass starts where it lets in more than {fits}"
         );
     }
 }
 
 #[test]
 fn a_tenure_with_a_single_free_slot_publishes_none_ahead_of_its_bound() {
-    for (publications, single, started) in [(1, false, Some(wide().margin)), (2, true, None)] {
+    let ahead_of_the_bound = wide().margin + 2;
+    for (publications, single, started) in [(1, false, Some(ahead_of_the_bound)), (2, true, None)] {
         let ahead = a_tenure_behind_publications_made_by_hand(publications, (0, 0));
         assert_eq!(
             ahead.single_free_slot, single,
@@ -4341,7 +4345,8 @@ fn a_tenure_with_a_single_free_slot_publishes_none_ahead_of_its_bound() {
         );
         assert_eq!(
             ahead.started_with_blocks_left, started,
-            "behind {publications} publications: the blocks left to the bound where a pass starts"
+            "behind {publications} publications: the blocks left to the bound where a pass starts, the \
+             margin and twice the one block that the policy's hold of the second unit lets in"
         );
     }
 }
