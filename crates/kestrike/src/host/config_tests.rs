@@ -516,6 +516,8 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         volume_bytes: 1 << 30,
         keys_max: 1024,
         object_bytes: 1 << 20,
+        volume_iops: None,
+        volume_bytes_per_sec: None,
         attachment: InstanceId::new("i-0123456789abcdef0").unwrap(),
     };
     assert_eq!(Config::load(&path), Ok(expected));
@@ -568,6 +570,52 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     // grant is the grant's own load's, which the key source runs.
     let listed = parse(&with("put", "12;11;12"));
     assert_eq!(listed.map(|config| config.put), Ok(vec![12, 11, 12]));
+}
+
+/// The two rates of the volume are stated together or left out together. A file with neither loads as it did,
+/// and one with both loads each as the count it holds, up to the widest value of its type, and changes no
+/// other field. One rate without the other is refused by both keys: a loader that took one alone would bind
+/// the owner's table by half of what the volume guarantees. A rate of zero, a rate that is no count and a rate
+/// stated twice are each refused by the key's name: a loader that read a zero as a rate would hand the plan a
+/// volume that completes nothing.
+#[test]
+fn the_two_rates_of_the_volume_are_stated_together_and_each_is_a_count_above_zero() {
+    let rates =
+        |text: &str| parse(text).map(|config| (config.volume_iops, config.volume_bytes_per_sec));
+    let field = Key::Field;
+    assert_eq!(rates(VALID), Ok((None, None)));
+    let both = and("volume_iops=16000\nvolume_bytes_per_sec=18446744073709551615");
+    assert_eq!(rates(&both), Ok((Some(16_000), Some(u64::MAX))));
+    let stated = parse(&both).expect("both rates");
+    let unstated = Config {
+        volume_iops: None,
+        volume_bytes_per_sec: None,
+        ..stated
+    };
+    assert_eq!(Ok(unstated), parse(VALID));
+    let alone = ConfigError::Rates([field("volume_iops"), field("volume_bytes_per_sec")]);
+    for line in ["volume_iops=16000", "volume_bytes_per_sec=131072000"] {
+        assert_eq!(rates(&and(line)), Err(alone.clone()), "{line}");
+    }
+    for (key, other) in [
+        ("volume_iops", "volume_bytes_per_sec"),
+        ("volume_bytes_per_sec", "volume_iops"),
+    ] {
+        for value in ["0", "", "-1", "1.5", "16k", "18446744073709551616"] {
+            let refused = rates(&and(&format!("{key}={value}\n{other}=1")));
+            assert_eq!(
+                refused,
+                Err(ConfigError::Value(field(key))),
+                "{key}={value}"
+            );
+        }
+        let twice = and(&format!("{key}=1\n{key}=1\n{other}=1"));
+        assert_eq!(
+            rates(&twice),
+            Err(ConfigError::Repeated(field(key))),
+            "{key}"
+        );
+    }
 }
 
 /// Each number is read into the whole width of its type. The widest value a constructor takes loads, and so

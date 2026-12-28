@@ -95,6 +95,17 @@ here, 524,288 bytes of the nine pages. They come from the receive buffers
 that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at
 the most, and a start with more is refused at its driver's stage.
 
+An owner whose configuration states its volume's rates gives a session more
+slots than these pools take
+([Under a stated rate](sizing.md#under-a-stated-rate)): 80 for an io2 volume
+on a driver that keeps 192 commands, 64 of them a client's gets. A client
+uses what it asks with `--slots`, and each slot it asks takes 16 receive
+buffers, whatever the owner offers. So `--slots 80` takes 1,280, which
+`--pool packet-receive:1880x16384` holds beside the 600 of `--reserve`, and
+not an 81st slot: 30,801,920 bytes of receive buffers where the pools above
+hold 16,777,216. A client that keeps `--slots 2` under such an owner holds
+2 requests in flight, whatever the owner's table.
+
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
 

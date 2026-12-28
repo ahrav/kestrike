@@ -50,6 +50,10 @@ A plan refused at either ceiling names the three sizing keys together, and its w
 
 An owner's host also needs a network allowance above what its owners send together, each hit's payload and 234 bytes of headers for each of the hit's datagrams, its START, one DATA for each fragment and its COMPLETE (`HEADER_LEN` and `FRAME_OVERHEAD` in `crates/kestrike/src/net/datagram.rs`), because a host short of it reports nothing of the shortage: each owner's shaper holds a frame back until its bucket covers the frame's bytes and ends no request (`crates/kestrike/src/net/serve.rs`), the owner's report, the host report's rows and the alarms carry no count of the allowance, and the shortage shows at the clients, as gets that take longer and as the requests behind them that are refused `Busy` or end `Expired`.
 
+### The way back from a stated rate
+
+An owner's configuration may state its volume's two rates, `volume_iops` and `volume_bytes_per_sec`, and its plan then takes its command table, its request slots and its buffers from them ([Under a stated rate](../sizing.md#under-a-stated-rate)). A build from before the two keys refuses a configuration that holds either one: its loader takes the keys of its own format alone and ends the load at the first line it does not know, ahead of any device or store access (`ConfigError::Unknown` in `crates/kestrike/src/host/config.rs`). So a return to such a build takes both keys out of each owner's file before that build starts. The owner then plans the table of an owner with no stated rate, a session gets the slots of that plan, and the volume opens under the layout it has, which no rate enters. [RB-rollback](../runbooks/failover/RB-rollback.md) names the step among what it does ahead of a wave.
+
 ### What production use still needs
 
 The hosted client opens no production gate, constructs none and adds none of its own. Linking it changes nothing about which builds can serve. Its own cases run over the bring-up's scripted stages and over a simulated link, and no run on a device stands behind this guide. These controls stand outside it, and each stays closed in a default build:

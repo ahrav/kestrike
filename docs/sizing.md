@@ -124,7 +124,7 @@ each takes:
   attach and the endpoint charge; for each tenure a second budget of the
   same size, the capture's headroom, which bounds a checkpoint pass's copy
   of its cut and its stage's units apart from the start budget; and
-  hugepages for an arena of 39,845,888 bytes, 19 pages of 2 MiB at a
+  hugepages for an arena of 44,040,192 bytes, 21 pages of 2 MiB at a
   `registrant_max` of 8. The engine budget and the two budgets of that size
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. An owner's coverage stands beside both: at most
@@ -132,7 +132,7 @@ each takes:
   grows), which no budget holds
   ([Invalidated keys](#invalidated-keys)).
 
-The 19 pages are the arena's alone. The native environment takes hugepages
+The 21 pages are the arena's alone. The native environment takes hugepages
 beyond them, and no document states their count for an owner's host;
 [Hugepages](client-host.md#hugepages) says the same of a client's host.
 
@@ -219,6 +219,55 @@ key. A zone of N owners is read by at most 2 client processes for each
 owner, each on one owner's share of the keys. A host that reads N shards
 runs N client processes, each with a network interface, an arena and a
 polling CPU of its own, and no more than 2 hosts read a whole zone that way.
+
+## Under a stated rate
+
+An owner's configuration may state the two rates its volume is provisioned
+for, `volume_iops` and `volume_bytes_per_sec`, both or neither. With both,
+the plan takes its command table, its request slots and its buffers from one
+rule: from the commands its driver keeps accepted at once, from the buffers
+the plan grants and from those rates. State the provisioned figures and none
+that the provider does not guarantee, and state them again where the volume
+or its rate changes. One key without the other is refused by both keys. The
+zone's adapter creates each volume as io2 with the IOPS of its spec, and the
+spec gives the two figures for that volume's owner (`VolumeSpec::rates`):
+the IOPS, and 0.256 MiB a second for each of them up to 4,000 MiB a second.
+
+For an io2 volume of 16,000 operations and 4,194,304,000 bytes a second,
+under a `report_deadline_us` of 100,000, the plan asks its driver for a table
+of 192 commands: 128 for reads, 61 for writes, 1 for the metadata command and
+2 for the reservation commands. It holds 128 gets and 32 puts, 160 request
+slots, and gives each of two clients a share of 80 and a session 80 slots.
+At most 32 writes stand open at the device at once, one for each put. Its
+arena holds 256 read buffers and 96 write buffers of 262,144 bytes, 16
+maintenance buffers and 1,112 receive buffers: 117,440,512 bytes, 56 pages of
+2 MiB.
+
+Where the driver keeps 48 of them, the same owner attaches once and serves
+over the same arena with a table of 48: 34 reads and 11 writes, 34 gets and
+11 puts. A host whose volume gives a shorter queue therefore starts with
+fewer requests in flight and the same memory.
+
+The table is at most what the volume ends in half the Report deadline at the
+lesser of its two rates, so that a reservation Report behind a full table
+returns in time. A volume of 3,000 operations and 131,072,000 bytes a second
+ends 25 commands of 262,144 bytes in half that deadline, and its table is 25.
+A rate whose bound is under the table of an owner with no stated rate is
+refused at the plan, with both numbers. The bound holds for a volume that
+completes at its stated rates: an owner whose Report returns late serves
+nothing until its next Report certifies, and keeps its state.
+
+With neither key the plan is the one this page states above: a table of 16
+commands, 8 gets and 4 puts. A volume's layout is the same under every rate
+and every queue, so a volume laid out before a rate was stated opens under
+one, and the other way.
+
+A client that uses a session's slots asks for them and holds the receive
+buffers they take
+([the receive buffers of a session's gets](client-host.md#hugepages)). An
+earlier build refuses a configuration that holds either key, so take both
+out before one starts
+([the way back](agents/hosted-client.md#the-way-back-from-a-stated-rate)).
 
 ## How a tenure ends
 
@@ -509,7 +558,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
   with one host lost takes 24. A host of 10 roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, 24,159,191,040 bytes of memory
-  and 190 hugepages of 2 MiB, beside what the native environment takes. The
+  and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count
