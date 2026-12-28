@@ -820,10 +820,16 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     fn offer(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         for (id, request) in std::mem::take(&mut self.offered) {
             self.prepare(request);
-            if let Some(outcome) = self.start(id, request) {
-                ended.push((id, outcome));
+            match self.start(id, request) {
+                Some(Outcome::Refused) => self.offered.push((id, request)),
+                Some(outcome) => ended.push((id, outcome)),
+                None => {}
             }
         }
+    }
+
+    pub(crate) fn pending(&self) -> Option<u64> {
+        self.offered.first().map(|(_, offer)| offer.key)
     }
 
     /// `advance` stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.

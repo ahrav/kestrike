@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::binding::Journal;
 use super::clocked::{Clocked, Clocks};
-use super::journal::{Journaled, OPENED, Opening, Reading};
+use super::journal::{Drain, Journaled, OPENED, Opening, Reading};
 use super::measure::StepEnds;
 use super::ops::{Drained, Local, Pool, STAGED_LIMIT, Written, overstaged};
 use super::owner::{
@@ -808,20 +808,26 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         rig: &mut R,
         mut tenure: Tenure<'s, 'a, R::Disk>,
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
-        let Some(journal) = self.journal.as_mut() else {
+        let Some(mut journal) = self.journal.take() else {
             return Ok(tenure);
         };
+        let begun = self.now();
         let (volume, _) = tenure.parts();
-        let mut admit = admitting(&mut self.clock, self.plan.limit_us);
-        let drained = journal.drained(rig, volume, &mut admit);
+        let drained = begun.and_then(|begin_us| {
+            let mut admit = admitting(&mut self.clock, self.plan.limit_us);
+            journal.drained(rig, volume, &mut admit).map(|()| begin_us)
+        });
         let reading = Reading {
             blocks: journal.blocks(volume.storage()),
             counts: journal.counts(),
         };
-        if let Some((_, last)) = self.journaled.phases.last_mut() {
-            *last = reading;
+        self.journal = Some(journal);
+        let spanned = drained.and_then(|begin_us| Ok(self.now()?.saturating_sub(begin_us)));
+        if let Some(&(phase, _)) = self.journaled.phases.last() {
+            let us = spanned.as_ref().ok().copied();
+            self.journaled.drains.push((phase, Drain { us, reading }));
         }
-        live(rig, tenure, drained).map(|(tenure, ())| tenure)
+        live(rig, tenure, spanned).map(|(tenure, _)| tenure)
     }
 
     fn begin<'s, 'a, R: CellRig<'a>>(
@@ -881,6 +887,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let drained = ops.drained();
         let written = ops.written();
         let counted = ops.pool.map(|_| ops.compared());
+        let pending = ops.pending();
         drop(ops);
         self.drained.push((span.phase, drained));
         self.written.push((span.phase, written));
@@ -916,7 +923,16 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             }
             // A cut tries to write the phase's staged rows and leaves the phase open either way, so the samples
             // text ends with that phase's opening line followed by any rows already written.
-            Err(cut) => Err(unwritten(cut, samples.rows())),
+            Err(cut) => {
+                let cut = match pending {
+                    Some(key) => Cut {
+                        what: format!("{}; {}: fill of key {key} pending", cut.what, span.phase),
+                        ..cut
+                    },
+                    None => cut,
+                };
+                Err(unwritten(cut, samples.rows()))
+            }
         };
         live(rig, tenure, ended).map(|(tenure, ())| tenure)
     }
@@ -1089,6 +1105,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let (tenure, cap) = live(rig, tenure, after(command_us, plan.refill_cap_s))?;
         let span = Span {
             cap_us: Some(cap),
+            filling: self.journal.is_some(),
             ..Span::of("refill")
         };
         let tenure = self.timed(rig, tenure, tape.load(), Mode::Closed, span)?;

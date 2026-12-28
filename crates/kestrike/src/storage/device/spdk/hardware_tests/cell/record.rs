@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::clocked::Note;
 use super::inputs::{Base, Inputs};
-use super::journal::{Journaled, Opening, Reading, Word};
+use super::journal::{Journaled, Opening, Word};
 use super::ops::{Drained, Written};
 use super::owner::{Cpus, Cut, FORM};
 use super::phases::{Busy, End, PHASES, Ran};
@@ -386,7 +386,7 @@ fn ended_with(
         let read = ran.map(|ran| &ran.journal);
         record["store"] = json!("memory");
         record["journal_opening"] = json!(read.and_then(|read| read.opening).map(opening));
-        record["journal_phases"] = json!(read.map_or_else(Default::default, phased));
+        record["journal_phases"] = json!(read.map_or_else(Default::default, Journaled::phased));
     }
     let closed: Vec<&str> = ran.map_or(Vec::new(), |ran| {
         ran.busy.iter().map(|(phase, _)| *phase).collect()
@@ -405,16 +405,4 @@ fn opening(opening: Opening) -> Value {
         "share_bytes": opening.share_bytes,
         "share_interval_us": opening.share_interval,
     })
-}
-
-fn phased(read: &Journaled) -> serde_json::Map<String, Value> {
-    let mut last = Reading::default();
-    let mut phases = serde_json::Map::new();
-    for &(phase, reading) in &read.phases {
-        if phase != super::journal::OPENED {
-            phases.insert(phase.to_owned(), reading.since(&last));
-        }
-        last = reading;
-    }
-    phases
 }

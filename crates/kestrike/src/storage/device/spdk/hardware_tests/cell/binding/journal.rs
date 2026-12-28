@@ -63,6 +63,13 @@ pub(crate) struct Journal {
     policy: CapturePolicy,
     stamp: Option<u64>,
     counts: Counts,
+    pub(crate) timer: fn() -> Option<u64>,
+    #[cfg(test)]
+    pub(crate) named_alone: bool,
+}
+
+fn monotonic() -> Option<u64> {
+    crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
 }
 
 impl Journal {
@@ -109,6 +116,9 @@ impl Journal {
             policy,
             stamp: None,
             counts: Counts::default(),
+            timer: monotonic,
+            #[cfg(test)]
+            named_alone: false,
         })
     }
 
@@ -192,9 +202,9 @@ impl Journal {
         } = &mut self.store;
         let held = (read.clone(), *own);
         let mut lost = LostTries::default();
-        let began = crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC);
+        let began = (self.timer)();
         let (stepped, due) = suffix_step(client, possible, held, storage, self.bounds, &mut lost);
-        let ended = crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC);
+        let ended = (self.timer)();
         *read = stepped.map_err(|refused| Cut::new(format!("suffix-step {refused:?}")))?;
         if due.is_some() {
             self.counts.steps += 1;
@@ -247,6 +257,13 @@ impl Journal {
         use crate::host::plan::{CHANGES_A_KEY, JOURNAL_MAX, JOURNAL_MIN, SLOTS};
         let blocks = keys.saturating_mul(CHANGES_A_KEY);
         Some((SLOTS, blocks.clamp(JOURNAL_MIN, JOURNAL_MAX)))
+    }
+
+    pub(crate) fn regions() -> std::ops::RangeInclusive<u64> {
+        use crate::failover::records::MAX_ROOT_UNIT;
+        use crate::host::plan::{JOURNAL_MAX, JOURNAL_MIN};
+        let rounded = MAX_ROOT_UNIT / crate::storage::IO_UNIT as u64 - 1;
+        JOURNAL_MIN..=JOURNAL_MAX + rounded
     }
 
     pub(crate) fn share(
@@ -327,14 +344,20 @@ impl Journal {
     ) -> Result<crate::storage::warm_cycle::Captured, Cut> {
         let storage = volume.storage();
         self.drained(rig, volume, admit)?;
-        let mut now = || crate::storage::Platform::now_ticks(&storage.platform);
-        let ended = self.stopped(rig, volume, (&mut now, admit))?;
-        if !matches!(ended, Some(Ended::Published { .. })) {
-            return Err(Cut::new(format!(
-                "journal-stop: the last pass ended {ended:?}"
-            )));
+        #[cfg(test)]
+        let passed = !self.named_alone;
+        #[cfg(not(test))]
+        let passed = true;
+        if passed {
+            let mut now = || crate::storage::Platform::now_ticks(&storage.platform);
+            let ended = self.stopped(rig, volume, (&mut now, admit))?;
+            if !matches!(ended, Some(Ended::Published { .. })) {
+                return Err(Cut::new(format!(
+                    "journal-stop: the last pass ended {ended:?}"
+                )));
+            }
+            self.drained(rig, volume, admit)?;
         }
-        self.drained(rig, volume, admit)?;
         let named = self.record().checkpoint;
         let named = named.ok_or_else(|| Cut::new("journal: the store names no checkpoint"))?;
         Ok(crate::storage::warm_cycle::Captured {

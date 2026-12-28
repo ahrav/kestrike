@@ -19,6 +19,7 @@ use crate::storage::{CaptureConfig, DeviceStatus, IO_UNIT, Operation, Storage};
 
 const SEED: u64 = 9;
 const KEYS: u64 = 12;
+const REFILLED: u64 = 512;
 const TURNS: usize = 4096;
 
 fn shape() -> Shape {
@@ -647,14 +648,14 @@ fn publish_before_suffix_an_opening_whose_publication_fails_opens_no_log() {
     stop(&mut rig, tenure).unwrap();
 }
 
-fn journaled_plan() -> super::phases::Plan {
+pub(crate) fn journaled_plan() -> super::phases::Plan {
     let mut plan = super::phases_tests::planned(200_000);
     let record = super::shape::Record::journaled(None, plan.shape.concurrency);
     plan.shape.record = Some(record);
     plan
 }
 
-fn run_of(plan: &super::phases::Plan, tape: &str) -> (super::phases::Ran, Clocks) {
+pub(crate) fn run_of(plan: &super::phases::Plan, tape: &str) -> (super::phases::Ran, Clocks) {
     use super::phases::{End, gated_pooled};
     let (scratch, tape) = (Scratch::new(), super::tape::Tape::parse(tape).unwrap());
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
@@ -784,7 +785,7 @@ fn a_small_room_fills_ahead_of_a_large_region_and_a_small_region_ahead_of_the_ro
 }
 
 #[test]
-fn a_steady_phase_of_hits_alone_behind_a_load_writes_no_block() {
+fn a_load_s_last_block_is_written_in_its_drain_and_a_steady_phase_of_hits_alone_writes_none() {
     let plan = super::phases::Plan {
         steady_s: 1,
         ..journaled_plan()
@@ -792,17 +793,196 @@ fn a_steady_phase_of_hits_alone_behind_a_load_writes_no_block() {
     let (ran, _) = run_of(&plan, super::phases_tests::WARM_TAPE);
     assert_eq!(ran.cut.as_ref().map(|cut| cut.what.as_str()), None);
     let reading = |at: usize| ran.journal.phases[at];
-    let (load, steady) = (reading(1), reading(2));
-    assert_eq!((load.0, steady.0), ("load", "steady"));
+    let (opened, load, steady) = (reading(0), reading(1), reading(2));
+    assert_eq!((opened.0, load.0, steady.0), ("open", "load", "steady"));
+    let (drained, drain) = ran.journal.drains[0];
+    assert_eq!(drained, "load");
     assert_eq!(load.1.counts.records, plan.population);
-    assert!(load.1.blocks > Some(0), "{load:?}");
-    let written = |reading: super::journal::Reading| {
-        let counts = reading.counts;
-        (reading.blocks, counts.records, counts.staged_bytes, counts.steps)
+    let written = |reading: super::journal::Reading| reading.blocks.unwrap();
+    assert!(
+        written(drain.reading) > written(load.1),
+        "the block of the load's last fill is written behind the load's end: {load:?} {drain:?}"
+    );
+
+    let phases = ran.journal.phased();
+    let count = |phase: &str, key: &str| phases[phase][key].as_u64().unwrap();
+    let whole = written(steady.1) - written(opened.1);
+    assert_eq!(count("load", "blocks") + count("load", "drain_blocks"), whole);
+    assert_eq!(count("load", "blocks"), written(load.1) - written(opened.1));
+    assert_eq!(phases["load"]["drain"], "whole");
+    let ended = ran.samples.spanned("load").unwrap().end_us;
+    let begun = ran.samples.spanned("steady").unwrap().begin_us;
+    let span = count("load", "drain_us");
+    assert!(
+        (250..=begun - ended - 500).contains(&span),
+        "a drain of {span} us between the load's end {ended} and the steady phase's begin {begun}"
+    );
+
+    let none = [
+        "blocks",
+        "records",
+        "fill_bytes_staged",
+        "store_steps",
+        "store_step_ns",
+        "drain_blocks",
+        "drain_store_steps",
+        "drain_store_step_ns",
+    ];
+    for key in none {
+        assert_eq!(count("steady", key), 0, "the steady phase's three hits: {key}");
+    }
+    assert_eq!(phases["steady"]["drain"], "whole");
+}
+
+#[test]
+fn a_drain_that_a_cut_ended_reads_partial_and_one_that_a_cut_left_out_reads_none() {
+    use super::journal::{Counts, Drain, Journaled, Reading};
+    use serde_json::json;
+    let reading = |blocks: u64, steps: u64| Reading {
+        blocks: Some(blocks),
+        counts: Counts {
+            steps,
+            ..Counts::default()
+        },
     };
-    assert_eq!(written(steady.1), written(load.1), "the steady phase's three hits");
-    let steady = steady.1.since(&load.1);
-    assert_eq!((&steady["store_steps"], &steady["store_step_ns"]), (&0.into(), &0.into()));
+    let journaled = Journaled {
+        opening: None,
+        phases: vec![
+            ("open", reading(2, 1)),
+            ("load", reading(9, 5)),
+            ("steady", reading(15, 8)),
+            ("saturation", reading(15, 8)),
+        ],
+        drains: vec![
+            ("load", Drain { us: Some(700), reading: reading(12, 7) }),
+            ("steady", Drain { us: None, reading: reading(15, 8) }),
+        ],
+    };
+    let phases = journaled.phased();
+    let keys = ["drain", "drain_us", "blocks", "drain_blocks", "store_steps", "drain_store_steps"];
+    let read = |phase: &str| keys.map(|key| phases[phase][key].clone());
+    let (whole, partial, none) = (json!("whole"), json!("partial"), json!("none"));
+    assert_eq!(read("load"), [whole, json!(700), json!(7), json!(3), json!(4), json!(2)]);
+    assert_eq!(read("steady"), [partial, json!(null), json!(3), json!(0), json!(1), json!(0)]);
+    assert_eq!(read("saturation"), [none, json!(null), json!(0), json!(0), json!(0), json!(0)]);
+    assert_eq!(phases.len(), 3, "the opening is no phase");
+}
+
+struct Refilling<'r, 'a> {
+    sim: &'r mut Sim<'a>,
+    refill: Rc<Cell<bool>>,
+}
+
+impl<'a> super::phases::Bench<'a> for Refilling<'_, 'a> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut super::phases::Runner<'_, C>,
+        stretch: super::phases::Stretch,
+    ) -> Result<(), super::owner::Cut> {
+        self.refill.set(stretch == super::phases::Stretch::Refill);
+        self.sim.over(run, stretch)
+    }
+
+    fn draw(&mut self, opens: usize) -> Result<(), super::owner::Cut> {
+        self.sim.draw(opens)
+    }
+}
+
+fn refilled_held(plan: &super::phases::Plan, tape: &str) -> super::phases::Ran {
+    use super::phases::{End, gated_pooled};
+    let layout = plan.shape.admitted().unwrap();
+    let (scratch, tape) = (Scratch::new(), super::tape::Tape::parse(tape).unwrap());
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &plan.shape);
+    let latest: Rc<RefCell<Option<SimControl>>> = Rc::new(RefCell::new(None));
+    let keep = Rc::clone(&latest);
+    sim.watch = Some(Box::new(move |control| *keep.borrow_mut() = control.cloned()));
+    let refill = Rc::new(Cell::new(false));
+    let mut bench = Refilling {
+        sim: &mut sim,
+        refill: Rc::clone(&refill),
+    };
+    let (_, clocks) = clocks();
+    let now = Cell::new(super::phases_tests::FIRST_US);
+    let held = RefCell::new(Vec::new());
+    let payload = layout.units * IO_UNIT as u64;
+    let fill = |event: &Captured| match *event {
+        Captured::Submitted {
+            operation: Operation::Write,
+            device,
+            ..
+        } => device.start() >= payload,
+        _ => false,
+    };
+    let clock = || {
+        if refill.get()
+            && let Some(control) = latest.borrow().as_ref()
+            && control.capture().events.iter().any(fill)
+        {
+            held_journal_writes(control, &layout, &mut held.borrow_mut());
+        }
+        now.set(now.get() + 250);
+        Some(now.get())
+    };
+    let taken = (None, End::Refill, Some(&clocks));
+    let ran = gated_pooled(&mut bench, scratch.path(), plan, &tape, clock, None, taken);
+    assert!(!held.borrow().is_empty(), "the refill's journal writes stand held");
+    ran
+}
+
+#[test]
+fn a_refill_s_drain_that_a_held_block_cuts_reads_partial_with_no_span() {
+    let ran = refilled_held(&journaled_plan(), super::phases_tests::WARM_TAPE);
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str()).unwrap_or_default();
+    assert!(cut.starts_with("journal: a block stands unwritten"), "{cut}");
+    let phases = ran.journal.phased();
+    let refill = &phases["refill"];
+    assert_eq!(refill["records"], 8, "each fill of the refill is acknowledged ahead of its drain");
+    let drain = (&refill["drain"], &refill["drain_us"]);
+    assert_eq!(drain, (&"partial".into(), &serde_json::Value::Null), "{refill}");
+    for phase in ["load", "steady", "saturation", "restart"] {
+        assert_eq!(phases[phase]["drain"], "whole", "{phase}");
+        assert!(phases[phase]["drain_us"].as_u64() > Some(0), "{phase}");
+    }
+}
+
+fn tape_of(fills: u64) -> String {
+    let header = super::phases_tests::WARM_TAPE.lines().next().unwrap();
+    let mut tape = format!("{header}\n{{\"section\":\"load\",\"rows\":{fills}}}\n");
+    for key in 0..fills {
+        tape.push_str(&format!("[null,\"fill\",{key},0,1]\n"));
+    }
+    tape.push_str("{\"section\":\"open\",\"rows\":9,\"rate\":3}\n");
+    for row in 0..9u64 {
+        tape.push_str(&format!("[{},\"get\",{row},0,1]\n", row * 1_000_000 / 3));
+    }
+    tape.push_str(&format!("{{\"section\":\"saturation\",\"rows\":{fills}}}\n"));
+    for key in 0..fills {
+        tape.push_str(&format!("[null,\"get\",{key},0,1]\n"));
+    }
+    tape
+}
+
+#[test]
+fn a_refill_cut_with_a_refused_fill_on_offer_names_its_key_and_reads_no_drain() {
+    let mut plan = journaled_plan();
+    (plan.population, plan.shape.keys, plan.refill_cap_s) = (REFILLED, REFILLED + 9, 1);
+    let ran = refilled_held(&plan, &tape_of(REFILLED));
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str()).unwrap_or_default();
+    let named = cut.strip_prefix("refill-cap; refill: fill of key ");
+    let key = named.and_then(|rest| rest.split(' ').next()?.parse::<u64>().ok());
+    let key = key.unwrap_or_else(|| panic!("the cut names no pending key: {cut}"));
+    assert!(cut.contains(&format!("fill of key {key} pending")), "{cut}");
+    let rows = ran.samples.text();
+    let refill = rows.split("{\"phase\":\"refill\"").nth(1).expect("the refill opened");
+    let acked = refill.matches("\"acked\"").count() as u64;
+    assert!((1..REFILLED).contains(&acked), "{acked} fills acknowledged ahead of the queue's bound");
+    assert!(!refill.contains(&format!("\"fill\",{key},")), "key {key} holds a row");
+    let phases = ran.journal.phased();
+    let read = &phases["refill"];
+    assert_eq!(read["records"], acked);
+    assert_eq!((&read["drain"], &read["drain_us"]), (&"none".into(), &serde_json::Value::Null));
+    assert!(read["refusals"]["queue"].as_u64() > Some(0), "{read}");
 }
 
 #[test]
@@ -874,26 +1054,84 @@ fn an_invalidation_takes_its_key_s_fill_off_the_offer_list_and_the_key_misses() 
     assert_eq!(refused, Some(Outcome::Refused), "behind {absent} fills");
     ops.again = true;
     assert_eq!(ops.start(900, fill(absent, 1)), None);
+    assert_eq!(ops.start(902, fill(absent + 1, 1)), None);
     let mut ended = Vec::new();
     for _ in 0..64 {
         hold();
         ops.step(&mut ended);
     }
-    assert_eq!(ended, [], "the load keeps the refused fill on offer");
+    assert_eq!(ended, [], "the load keeps both refused fills on offer");
     assert_eq!(ops.start(901, invalidate(absent)), None);
     held.iter().for_each(|&token| control.release(token));
-    let mut outcomes = std::collections::BTreeMap::new();
+    let mut outcomes = Vec::new();
     for _ in 0..TURNS {
         ops.step(&mut ended);
-        outcomes.extend(ended.drain(..));
-        if outcomes.len() == 2 {
+        outcomes.append(&mut ended);
+        if outcomes.len() >= 3 {
             break;
         }
     }
-    let expected = [(900, Outcome::Error), (901, Outcome::Acked)];
-    assert_eq!(outcomes.into_iter().collect::<Vec<_>>(), expected);
     idled(&mut ops, 64);
-    assert_eq!(sent(&mut ops, 902, get(absent), &mut || {}), Some(Outcome::Miss));
+    outcomes.sort_by_key(|&(id, _)| id);
+    let expected = [
+        (900, Outcome::Error),
+        (901, Outcome::Acked),
+        (902, Outcome::Acked),
+    ];
+    assert_eq!(outcomes, expected, "each operation ends once, and the invalidated key's fill alone as an error");
+    assert_eq!(sent(&mut ops, 903, get(absent), &mut || {}), Some(Outcome::Miss));
+    assert_eq!(sent(&mut ops, 904, get(absent + 1), &mut || {}), Some(Outcome::Hit));
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_refused_fill_whose_next_offer_the_start_refuses_stays_on_offer_until_it_is_acknowledged() {
+    let scratch = Scratch::new();
+    let arena = shape().cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape());
+    zero(&mut sim, scratch.path(), &shape()).unwrap();
+    let control = watched(&mut sim);
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let mut tenure = cold(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let layout = shape().admitted().unwrap();
+    let mut journal = journaled(&mut rig, &mut tenure, bounds(4, 8), &tick).unwrap();
+    let control = control.borrow().clone().expect("the rig attached a driver");
+    let mut held = Vec::new();
+
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    ops.journal = Some(&mut journal);
+    let (absent, refused) = loaded(&mut ops, &mut || held_journal_writes(&control, &layout, &mut held));
+    assert_eq!(refused, Some(Outcome::Refused), "behind {absent} fills");
+    ops.again = true;
+    assert_eq!(ops.start(900, fill(absent, 1)), None);
+    let mut ended = Vec::new();
+    for _ in 0..64 {
+        held_journal_writes(&control, &layout, &mut held);
+        ops.step(&mut ended);
+    }
+    assert_eq!((ended.as_slice(), ops.pending()), (&[][..], Some(absent)));
+    let limit = std::mem::replace(&mut ops.staged_limit, 0);
+    for _ in 0..64 {
+        held_journal_writes(&control, &layout, &mut held);
+        ops.step(&mut ended);
+    }
+    let kept = (ended.as_slice(), ops.pending());
+    assert_eq!(kept, (&[][..], Some(absent)), "an offer that the start refuses stays pending");
+    ops.staged_limit = limit;
+    held.iter().for_each(|&token| control.release(token));
+    for _ in 0..TURNS {
+        ops.step(&mut ended);
+        if !ended.is_empty() {
+            break;
+        }
+    }
+    assert_eq!((ended.as_slice(), ops.pending()), (&[(900, Outcome::Acked)][..], None));
+    assert_eq!(sent(&mut ops, 901, get(absent), &mut || {}), Some(Outcome::Hit));
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
@@ -967,12 +1205,60 @@ fn a_store_step_follows_a_publication_whose_log_stands_still() {
     for _ in 0..64 {
         super::owner::idle(&mut rig, volume, &mut out);
     }
+    let lost = storage.with_suffix(|_| journal.certify(storage).map_err(|cut| cut.what));
+    assert_eq!(lost, Ok(Ok(())), "a step whose try of the log is lost returns with no cut");
+    assert_eq!(journal.counts().steps, settled, "a lost try counts no step");
     journal.certify(storage).unwrap();
     let behind = journal.counts().steps;
-    assert!(behind > settled, "a step runs behind the publication");
+    assert!(behind > settled, "a step runs behind the publication and the lost try");
     assert_eq!(storage.suffix_stamp(), stamp, "the log's ends moved");
+    let stored = *journal.record().ancestry.as_slice().last().unwrap();
+    let logged = storage.with_suffix(|log| log.recorded()).unwrap();
+    assert_eq!((logged.certified, logged.end), (stored.certified, stored.end));
     journal.certify(storage).unwrap();
     assert_eq!(journal.counts().steps, behind, "one step behind one publication");
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn a_store_step_whose_timer_read_fails_leaves_its_phase_s_time_null_and_the_next_phase_s_stands() {
+    use super::journal::Reading;
+    let scratch = Scratch::new();
+    let arena = shape().cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape());
+    zero(&mut sim, scratch.path(), &shape()).unwrap();
+    let (tick, clocks) = clocks();
+    clocks.draw(1).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let storages = Storages::default();
+    let mut tenure = cold(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let storage = tenure.volume().storage();
+    let mut journal = journaled(&mut rig, &mut tenure, bounds(8, 8), &tick).unwrap();
+    let read = |journal: &Journal| Reading {
+        blocks: journal.blocks(storage),
+        counts: journal.counts(),
+    };
+    let opened = read(&journal);
+    let timer = std::mem::replace(&mut journal.timer, || None);
+    let mut readings = Vec::new();
+    for phase in 0..2u64 {
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+        ops.journal = Some(&mut journal);
+        for key in 0..4 {
+            let key = 4 * phase + key;
+            assert_eq!(sent(&mut ops, key, fill(key, 1), &mut || {}), Some(Outcome::Acked));
+        }
+        idled(&mut ops, 64);
+        drop(ops);
+        readings.push(read(&journal));
+        journal.timer = timer;
+    }
+    let (failed, timed) = (readings[0].since(&opened), readings[1].since(&readings[0]));
+    assert!(failed["store_steps"].as_u64() > Some(0), "{failed}");
+    assert_eq!(failed["store_step_ns"], serde_json::Value::Null, "{failed}");
+    assert!(timed["store_steps"].as_u64() > Some(0), "{timed}");
+    assert!(timed["store_step_ns"].is_u64(), "{timed}");
     stop(&mut rig, tenure).unwrap();
 }
 
@@ -1266,4 +1552,87 @@ fn a_removal_acknowledged_ahead_of_a_clean_stop_misses_behind_the_warm_restart()
     drop(ops);
     stop(&mut rig, tenure).unwrap();
 }
+}
+
+#[test]
+fn a_removal_in_the_blocks_above_the_named_checkpoint_s_cut_misses_behind_the_warm_restart() {
+    let shape = planned_shape(400);
+    let scratch = Scratch::new();
+    let arena = shape.cell_arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &shape);
+    zero(&mut sim, scratch.path(), &shape).unwrap();
+    let (tick, clocks) = clocks();
+    clocks.draw(2).unwrap();
+    let mut rig = Clocked::over(&mut sim, &clocks);
+    let layout = shape.admitted().unwrap();
+    let removed = [3, KEYS - 1];
+
+    let storages = Storages::default();
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+    let storage = tenure.volume().storage();
+    let (volume, _) = tenure.parts();
+    let mut journal = Journal::begun(&mut rig, volume, (layout, None), &mut || Ok(())).unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    ops.journal = Some(&mut journal);
+    for key in 0..KEYS {
+        assert_eq!(
+            sent(&mut ops, key, fill(key, 1), &mut || {}),
+            Some(Outcome::Acked)
+        );
+    }
+    idled(&mut ops, 64);
+    drop(ops);
+    let (volume, _) = tenure.parts();
+    let mut now = || Some(tick.get());
+    let held = journal.stopped(&mut rig, volume, (&mut now, &mut || Ok(())));
+    assert_eq!(
+        held,
+        Ok(Some(Ended::Published {
+            members: KEYS as usize
+        }))
+    );
+    let (named, cut) = (journal.record().checkpoint, journal.record().cut);
+
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    ops.journal = Some(&mut journal);
+    for key in removed {
+        let acked = sent(&mut ops, KEYS + key, invalidate(key), &mut || {});
+        assert_eq!(acked, Some(Outcome::Acked), "the removal of key {key}");
+    }
+    drop(ops);
+    journal.named_alone = true;
+    super::owner::clean_stop_journaled(&mut rig, tenure, &mut journal, &mut || Ok(())).unwrap();
+    let stored = *journal.record();
+    assert_eq!(
+        (stored.checkpoint, stored.cut),
+        (named, cut),
+        "the stop publishes no later checkpoint"
+    );
+    let logged = stored.ancestry.as_slice().last().unwrap();
+    assert!(
+        logged.certified > cut,
+        "the removals stand certified above the cut {cut}: {logged:?}"
+    );
+    assert_eq!(Journal::members(storage), KEYS as usize - removed.len());
+    drop(storages);
+
+    let storages = Storages::behind(Some(stored));
+    let (record, tenure) = open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+    assert_eq!(record.open, super::owner::Opened::Warm, "{record:?}");
+    let mut tenure = tenure.unwrap();
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
+    for key in 0..KEYS {
+        let held = match removed.contains(&key) {
+            true => Outcome::Miss,
+            false => Outcome::Hit,
+        };
+        assert_eq!(
+            sent(&mut ops, key, get(key), &mut || {}),
+            Some(held),
+            "key {key}"
+        );
+    }
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
 }

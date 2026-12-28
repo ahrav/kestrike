@@ -400,9 +400,13 @@ KESTRIKE_CELL_CLOCK=scripted, since under the scripted clock no block ages and t
 Under closed the measured owner acknowledges a fill with no suffix log open. A shipped owner writes a block of
 its journal for its fills, so no fill figure and no mixed figure of a closed run is a shipped owner's.
 Under plan the volume's layout holds the plan's four checkpoint slots and its journal region, four blocks a key
-between 256 and 16384, and the volume's recovery I/O share is the plan's. A record holds at most 253952 bytes,
-one extent, since a warm load installs no object of more. One tenure's journal holds 4087460 record bytes,
-which is 42577 fills of new keys at 96 bytes a record: a load of more ends with the cut journal-full. A
+between 256 and 16384 and rounded up to the root's unit, which gives 259 to 16387 blocks, and the volume's
+recovery I/O share is the plan's. A record holds at most 253952 bytes,
+one extent, since a warm load installs no object of more. One tenure's journal ends at the first of two
+bounds. Its room is 4087460 record bytes: at most 42577 fills of new keys where each record is one part of 96
+bytes, and fewer where a record splits across two blocks and pays a part header in each. Its region is at
+most 16387 blocks: at most that many fills where each fill seals a block of its own. A load past either
+bound ends with the cut journal-full. A
 workload's durations.restart_span_s is at least twice the time that the plan's share takes to read a checkpoint
 of the population, 41 objects a unit of 4096 bytes, rounded up to a second. Each cold tenure opens its journal
 behind its open and ahead of its first request: one capture pass over its membership, its checkpoint published
@@ -410,26 +414,36 @@ to a store in memory, and the product's opening of the suffix under the plan's b
 opening stands inside the timed span. A fill is acknowledged once the journal admitted its record. Behind each
 settle the owner runs the product's store step, which certifies the written blocks and extends the reserved
 end. A fill that the journal refuses is counted by its cause, read from the log on the same turn: queue,
-certificate, or full where the journal's region, its capacity below the region's end or its room of record
-bytes is spent. In the load and the refill a refused fill is offered again at each later turn; in the other
-phases it is a refused row. A full journal ends the run with the cut journal-full and the word region, capacity
+certificate, capacity where the journal's capacity below the region's end is spent, or full where its region
+or its room of record bytes is spent. In the load and the refill a refused fill is offered again at each later
+turn, and an offer that the owner's start refuses stays pending; in the other
+phases it is a refused row. Under plan a fill of the refill that ends other than acknowledged ends the run
+with a cut that names its key, as in the load, and a cut that finds a refused fill pending names that key
+behind its own word. A full journal ends the run with the cut journal-full and the word region, capacity
 or room: the measured owner runs its capture passes between the phases, so a publication frees nothing while a
-phase runs. An invalidation ends its key's refused fill as an error. The room has no reader in this build: it is the word where the log refuses below every other bound
-and the product's own reading says that the tenure's handoff is due. Each phase's blocks are written out
-ahead of its reading in RECORD. The clean stop writes the journal's blocks and publishes a last checkpoint; a
+phase runs. An invalidation that the owner admits ends its key's refused fill as an error. The room has no reader in this build: it is the word where the log refuses below every other bound
+and the product's own reading says that the tenure's handoff is due. A phase's counts end at its last
+acknowledgment. Behind it the owner writes the journal's remaining blocks out, and RECORD states that drain
+apart, so a rate over the phase's span takes the phase's blocks alone. The clean stop writes the journal's blocks and publishes a last checkpoint; a
 stop whose last pass publishes none ends the run with the cut journal-stop and the pass's outcome. The restart
 loads the checkpoint that the store's record names, replays the blocks above its cut and opens its journal
-again.
+again. A restart whose warm load is refused opens cold and opens a new journal: RECORD's opens state it, and
+the merge takes such a unit under the class characterization alone.
 RECORD states under journal the word closed or open. Beside open it states store, the word memory, since a
 slower store lowers a journal's pace; under journal_opening the region's blocks and the recovery share's bytes
 and interval of the run's last opening; and under journal_phases, for each phase of a tenure that held a
-journal, the blocks written, the records, the publications, the passes, the quarantined slots, the store
+journal, the blocks written, the records of acknowledged operations, the publications, the passes, the
+quarantined slots, the store
 steps with their time on the owner's thread in nanoseconds, the refusals by cause, and the bytes of the fills
 that reserved storage (fill_bytes_staged) beside the bytes of those it acknowledged
 (fill_bytes_acknowledged), each fill by its metadata and body, where a samples row counts the body alone. A
-fill that the journal refuses has reserved and written its bytes, and each later offer of it counts again, so
-the first figure passes the second by the refused offers, and a share of the raw drive is formed from the
-second.
+fill that the journal refuses has reserved and written its bytes, each later offer of it that reserves storage
+counts again, and a fill whose payload write fails has reserved its bytes too, so
+the first figure passes the second by those fills, and a share of the raw drive is formed from the
+second. Each phase states its drain apart: under drain the word whole, partial where a cut ended the drain or
+none where a cut ended the phase ahead of it; under drain_us the drain's time on the run's clock, null unless
+whole; and under drain_blocks, drain_store_steps and drain_store_step_ns the blocks it wrote and the store
+steps it ran. A phase whose drain reads other than whole holds partial counts.
 KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS, KESTRIKE_CELL_CLOCK and KESTRIKE_CELL_JOURNAL are the measure
 command's own: the composed measure and the measure of io2 read none of them, compare whole, draw each body
 ahead of its fill, run five phases, attach the cases' clock, keep the journal closed and keep the harness's
