@@ -1601,8 +1601,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (session, feature) = ((50_000_000_u64, 5_000_u64), (400_000_000_u64, 2_000_u64));
     let small = most_keys(16 * GIB, 4096);
     let rests = [2_048, 200].map(|object| sized(16 * GIB, small, object).rest);
-    assert_eq!(rests, [small; 2], "the keys bind for both object sizes");
-    let by_keys = |(objects, _): (u64, u64)| objects.div_ceil(small);
+    let held = rests[0];
+    assert_eq!(rests, [held; 2], "the slots bind for both object sizes");
+    assert!(
+        (1..1_024).contains(&(small - held)),
+        "a full cache leaves the floor's slots free: {held} of {small} keys"
+    );
+    let by_keys = |(objects, _): (u64, u64)| objects.div_ceil(held);
     page.states(&format!(
         "A session store of {} objects of {} bytes takes {} changes a second, and a feature store of {} objects of \
          200 bytes takes {}. By their keys they take {} and {} owners on volumes of 16 GiB.",
