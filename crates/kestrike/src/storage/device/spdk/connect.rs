@@ -85,8 +85,7 @@ pub enum Unready {
     Reservations(SubmitRefusal),
     /// The install of an authority on a withheld attachment refused, with the refusal its checks share with the
     /// standing attach. The driver that comes back holds no authority and withholds the medium.
-    /// A fencer takes that driver and drops this reason, so the caller's connect closure records the refusal
-    /// before returning it.
+    /// A fencer takes that driver and keeps this refusal as the cause of the ready step that fails behind it.
     Install(SpdkAttachError),
 }
 
