@@ -4269,6 +4269,67 @@ fn an_owner_change_behind_the_last_owner_a_refused_tick_read_halts_the_first_fit
 }
 
 #[test]
+fn a_removed_shard_listed_again_under_another_owner_halts_nothing_for_the_owner_a_refused_tick_read()
+ {
+    use super::complete::{crowd, gone, removal};
+    use crate::failover::records::VolumeState;
+    let inventory = (State::Held, Some(Reason::Inventory));
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let extra = crowd(&mut world);
+    let mut replaced = rebuilt(pair());
+    let command = handoff(&world, 1, 7);
+    let first = tick(&mut replaced, &mut world, vec![command]).admitted;
+    world.later(1);
+    let command = handoff(&world, 2, 8);
+    let second = tick(&mut replaced, &mut world, vec![command]).admitted;
+    world.later(1);
+    world.inputs.store_alarm = true;
+    let halted = tick(&mut replaced, &mut world, Vec::new());
+    assert_eq!(read(&halted), ALARMED);
+    world.inputs.store_alarm = false;
+    let mut gate = Gate::succeeding(pair(), &replaced);
+    world.later(1);
+    let resumed = tick(&mut gate, &mut world, vec![resumption()]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(gate.rebuild([second[0]], [], None, world.now_us), Ok(()));
+    completed(&mut world, &first[0], ExitStatus::Withdrawn);
+    world.later(20);
+    world.omitted.clone_from(&extra);
+    let over = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (read(&over), gate.halt()),
+        (inventory, None),
+        "a tick refused at the bound reads the ended handoff's target as the owner of shard 1"
+    );
+    gone(&mut world, 1);
+    for (_, left) in &mut world.departed {
+        left.volume_state = Some(VolumeState::Retired);
+    }
+    world.omitted.push(shard(1));
+    world.later(1);
+    let command = removal(&world, 1);
+    let removed = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        removed.decisions,
+        [Decision::Accepted],
+        "the view omits shard 1 and every report reads its volume retired"
+    );
+    world.omitted.clear();
+    world.put(shard_record(1, 4, None));
+    world.later(1);
+    let fitting = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (read(&fitting) == TAKEOVER, gate.halt()),
+        (false, None),
+        "the first fitting tick lists the number 1 again, under host 4. The gate accepted the removal of \
+         shard 1, so the owner that a refused tick read for the removed shard is no baseline of the shard \
+         that now carries its number: {:?}",
+        read(&fitting)
+    );
+}
+
+#[test]
 fn a_completed_handoff_that_a_rebuild_ended_waits_for_a_parked_target_and_halts_for_another_owner()
 {
     use crate::failover::report::Phase;

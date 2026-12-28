@@ -3846,6 +3846,7 @@ impl Gate {
         self.owners.remove(&shard);
         self.kept.remove(&shard);
         self.debts.remove(&shard);
+        self.last_read.remove(&shard);
         if let Some(started) = self.wave.as_mut() {
             started.members.remove(&shard);
         }
