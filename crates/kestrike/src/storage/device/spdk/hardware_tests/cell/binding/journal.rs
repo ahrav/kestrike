@@ -1,14 +1,16 @@
+mod beside;
 mod pass;
 mod refused;
 
+use self::beside::Pace;
 use self::pass::{Pass, driven};
-use super::super::journal::{Admit, Clock, Counts, Ended, Planned, Refused, Stored};
+use super::super::journal::{Admit, Cause, Clock, Counts, Ended, Planned, Refused, Stored};
 use super::super::owner::{CellRig, Cut};
 use super::planned_record;
-use crate::failover::records::{CoveragePage, Layout, ShardRecord};
+use crate::failover::records::{CoveragePage, Layout, ShardRecord, UNIT_ENTRIES, delta_blocks};
 use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::retire::Target;
-use crate::host::plan::INTERVALS;
+use crate::host::plan::{INTERVALS, SLOTS};
 use crate::storage::cache::coverage::{Fencing, Interval, Progress};
 use crate::storage::checkpoint::{
     LostTries, PossiblyNamed, SuffixBounds, open_suffix, suffix_step,
@@ -17,7 +19,7 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key, Read};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::RigVolume;
-use crate::storage::{CacheVersion, CapturePolicy, Disk, EngineBudget, Storage};
+use crate::storage::{AttachShape, CacheVersion, CapturePolicy, Disk, EngineBudget, Storage};
 
 pub(crate) struct Store {
     client: Client<Shared, MemLog>,
@@ -25,6 +27,7 @@ pub(crate) struct Store {
     read: Read<ShardRecord>,
     own: Target,
     fencing: Fencing,
+    moved: (u64, u64),
     #[cfg(test)]
     shared: Shared,
 }
@@ -71,13 +74,16 @@ impl Store {
                 client.replace(&empty, value.clone()).map_err(stored_cut)?;
             }
         }
+        let alone = (volume.attach_facts()).is_some_and(|facts| super::alone(facts.kind));
         let fencing = Fencing::fenced(&mut client, read.value(), session, INTERVALS, FENCE_ROUNDS);
         Ok(Self {
             read,
-            possible: PossiblyNamed::new((seed.shard, session.get()), layout, checkpoint),
+            possible: PossiblyNamed::new((seed.shard, session.get()), layout, checkpoint)
+                .drained(alone),
             client,
             own,
             fencing: fencing.map_err(|refused| Cut::new(format!("coverage {refused:?}")))?,
+            moved: (0, 0),
             #[cfg(test)]
             shared,
         })
@@ -90,9 +96,13 @@ pub(crate) struct Journal {
     policy: CapturePolicy,
     stamp: Option<u64>,
     counts: Counts,
+    beside: Option<Pass>,
+    pace: Pace,
     /// When `cut` is `Some(entries)`, `last` models a power cut by pairing the store's existing checkpoint with `entries`, or returns `Cut` if the checkpoint is absent.
     #[cfg(test)]
     pub(crate) cut: Option<usize>,
+    #[cfg(test)]
+    pub(crate) held: bool,
 }
 
 impl Journal {
@@ -130,8 +140,13 @@ impl Journal {
         let store = Store::seeded(volume, layout, stored)?;
         admit()?;
         let at = now().ok_or_else(|| Cut::new("clock"))?;
+        let kind = volume.attach_facts().map(|facts| facts.kind);
+        let walk_slots = kind.map_or(UNIT_ENTRIES as u32, AttachShape::walk_slots);
+        let defer_blocks = delta_blocks(&layout) / SLOTS;
         let policy = CapturePolicy::new(capture, at, &mut EngineBudget::new(usize::MAX))
             .and_then(|policy| policy.in_runs(volume.pass_run()))
+            .and_then(|policy| policy.walking(walk_slots))
+            .map(|policy| policy.deferring(defer_blocks))
             .map_err(|error| Cut::new(format!("capture-policy {error:?}")))?;
         Ok(Self {
             store,
@@ -139,8 +154,12 @@ impl Journal {
             policy,
             stamp: None,
             counts: Counts::default(),
+            beside: None,
+            pace: Pace::default(),
             #[cfg(test)]
             cut: None,
+            #[cfg(test)]
+            held: false,
         })
     }
 
@@ -187,15 +206,20 @@ impl Journal {
         self.counts.passes += 1;
         let parts = (&mut self.store, &mut self.policy);
         let ended = driven(rig, volume, parts, pass, (now, admit))?;
-        match &ended {
+        self.ended(&ended);
+        Ok(Some(ended))
+    }
+
+    fn ended(&mut self, ended: &Ended) {
+        match ended {
             Ended::Published { .. } => {
                 self.counts.publications += 1;
                 self.stamp = None;
+                self.pace.published();
             }
             Ended::Quarantined(_) => self.counts.quarantined += 1,
-            Ended::Unwritten(_) => {}
+            Ended::Unwritten(_) => self.pace.unwritten(),
         }
-        Ok(Some(ended))
     }
 }
 
@@ -230,15 +254,10 @@ impl Journal {
         let (stepped, due) = suffix_step(client, possible, held, storage, self.bounds, &mut lost);
         let ended = crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC);
         *read = stepped.map_err(|refused| Cut::new(format!("suffix-step {refused:?}")))?;
-        if due.is_some() {
+        if let Some(due) = due {
             self.counts.steps += 1;
-            match began
-                .zip(ended)
-                .and_then(|(began, ended)| ended.checked_sub(began))
-            {
-                Some(ns) => self.counts.step_ns = self.counts.step_ns.saturating_add(ns),
-                None => self.counts.step_unread += 1,
-            }
+            self.pace.due |= due.publication;
+            self.spent(began.zip(ended));
         }
         let whole = due.is_some() && lost == LostTries::default();
         self.stamp = whole.then(|| storage.suffix_stamp());
@@ -251,6 +270,10 @@ impl Journal {
         let read = storage.with_suffix(|log| (log.is_open(), refused::cause(log, bounds, now)));
         let refused = match read {
             Ok((false, _)) => Refused::Closed,
+            Ok((true, Some(Cause::Capacity | Cause::Room))) if self.frees() => {
+                self.pace.due = true;
+                Refused::By(Cause::Awaited)
+            }
             Ok((true, Some(cause))) => Refused::By(cause),
             Ok((true, None)) | Err(_) => Refused::Unread,
         };
@@ -259,7 +282,23 @@ impl Journal {
     }
 
     pub(crate) fn counts(&self) -> Counts {
-        self.counts
+        let (pass_written_bytes, pass_read_bytes) = self.store.moved;
+        Counts {
+            pass_written_bytes,
+            pass_read_bytes,
+            ..self.counts
+        }
+    }
+
+    fn spent(&mut self, span: Option<(u64, u64)>) {
+        match span.and_then(|(began, ended)| ended.checked_sub(began)) {
+            Some(ns) => self.counts.step_ns = self.counts.step_ns.saturating_add(ns),
+            None => self.counts.step_unread += 1,
+        }
+    }
+
+    pub(crate) fn pace(&self) -> (u64, u32) {
+        (self.policy.paced_unit_ns(), self.policy.run_units())
     }
 
     pub(crate) fn acked(&mut self, records: u64, bytes: u64) {
@@ -315,7 +354,7 @@ impl Journal {
 
 impl Journal {
     pub(crate) fn laid(keys: u64) -> Option<(u64, u64)> {
-        use crate::host::plan::{CHANGES_A_KEY, JOURNAL_MAX, JOURNAL_MIN, SLOTS};
+        use crate::host::plan::{CHANGES_A_KEY, JOURNAL_MAX, JOURNAL_MIN};
         let blocks = keys.saturating_mul(CHANGES_A_KEY);
         Some((SLOTS, blocks.clamp(JOURNAL_MIN, JOURNAL_MAX)))
     }
@@ -340,8 +379,7 @@ impl Journal {
         facts: Option<&crate::storage::AttachFacts>,
     ) -> Option<Planned> {
         use crate::host::plan::{SUFFIX, capture, suffix_bounds};
-        use crate::storage::AttachShape;
-        let region = crate::failover::records::delta_blocks(&layout);
+        let region = delta_blocks(&layout);
         let (flush_ns, pass) = facts.map_or(
             (SUFFIX.limits.flush_ns, AttachShape::SHARED_PASS),
             |facts| {
@@ -377,6 +415,13 @@ impl Journal {
                 return Err(Cut::new(format!("read-step {failure}")));
             }
             self.certify(storage)?;
+            if self.beside.is_some() {
+                self.beside(volume, false)?;
+                (since, polls) = (std::time::Instant::now(), 0);
+                admit()?;
+                super::super::owner::idle(rig, volume, &mut out);
+                continue;
+            }
             let read = storage.with_suffix(|log| (log.is_open(), log.idle(), log.durable()));
             match read {
                 Ok((false, ..)) => return Err(Cut::new("journal: the log closed")),
@@ -457,6 +502,6 @@ impl Journal {
     }
 
     pub(crate) fn region(&self) -> u64 {
-        crate::failover::records::delta_blocks(self.store.possible.layout())
+        delta_blocks(self.store.possible.layout())
     }
 }

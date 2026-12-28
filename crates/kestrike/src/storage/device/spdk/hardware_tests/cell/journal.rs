@@ -38,6 +38,8 @@ pub(crate) enum Cause {
     Queue,
     Certificate,
     Capacity,
+    /// The capacity is spent and a capture pass can free it.
+    Awaited,
     Region,
     Room,
 }
@@ -48,7 +50,7 @@ impl Cause {
             Self::Region => Some("journal-full: region"),
             Self::Room => Some("journal-full: room"),
             Self::Capacity => Some("journal-full: capacity"),
-            Self::Queue | Self::Certificate => None,
+            Self::Queue | Self::Certificate | Self::Awaited => None,
         }
     }
 }
@@ -75,7 +77,7 @@ impl Refusals {
         let count = match refused {
             Refused::By(Cause::Queue) => &mut self.queue,
             Refused::By(Cause::Certificate) => &mut self.certificate,
-            Refused::By(Cause::Capacity) => &mut self.capacity,
+            Refused::By(Cause::Capacity | Cause::Awaited) => &mut self.capacity,
             Refused::By(Cause::Region | Cause::Room) => &mut self.full,
             Refused::Closed => &mut self.closed,
             Refused::Unread => &mut self.unread,
@@ -94,6 +96,9 @@ pub(crate) struct Counts {
     pub(crate) quarantined: u64,
     pub(crate) steps: u64,
     pub(crate) page_commits: u64,
+    pub(crate) pass_ns: u64,
+    pub(crate) pass_written_bytes: u64,
+    pub(crate) pass_read_bytes: u64,
     pub(crate) step_ns: u64,
     pub(crate) step_unread: u64,
     pub(crate) refusals: Refusals,
@@ -145,6 +150,8 @@ pub(crate) struct Opening {
     pub(crate) region: u64,
     pub(crate) share_bytes: u64,
     pub(crate) share_interval: u64,
+    pub(crate) pass_unit_ns: u64,
+    pub(crate) pass_run_units: u32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -170,6 +177,9 @@ impl Reading {
             "quarantined": now.quarantined.saturating_sub(then.quarantined),
             "store_steps": now.steps.saturating_sub(then.steps),
             "page_commits": now.page_commits.saturating_sub(then.page_commits),
+            "pass_ns": now.pass_ns.saturating_sub(then.pass_ns),
+            "pass_bytes_written": now.pass_written_bytes.saturating_sub(then.pass_written_bytes),
+            "pass_bytes_read": now.pass_read_bytes.saturating_sub(then.pass_read_bytes),
             "store_step_ns": (now.step_unread == then.step_unread)
                 .then(|| now.step_ns.saturating_sub(then.step_ns)),
             "refusals": {

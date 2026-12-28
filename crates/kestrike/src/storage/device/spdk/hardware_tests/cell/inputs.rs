@@ -447,21 +447,32 @@ invalidation is acknowledged once the store committed the write of its coverage 
 shipped owner names an INVALIDATED: its latency holds that store call, and a later open omits each version
 that the pages cover, whether or not the removal's block was written. Behind each
 settle the owner runs the product's store step, which certifies the written blocks and extends the reserved
-end. A fill that the journal refuses is counted by its cause, read from the log on the same turn: queue,
-certificate, or full where the journal's region, its capacity below the region's end or its room of record
-bytes is spent. In the load and the refill a refused fill is offered again at each later turn; in the other
-phases it is a refused row. A full journal ends the run with the cut journal-full and the word region, capacity
-or room: the measured owner runs its capture passes between the phases, so a publication frees nothing while a
-phase runs. The room has no reader in this build: it is the word where the log refuses below every other bound
-and the product's own reading says that the tenure's handoff is due. The load's blocks are written out
-ahead of the steady phase. The clean stop writes the journal's blocks, publishes a last checkpoint where a
+end, and then one step of a capture pass that runs beside the requests, one pass at a time: the policy's slots
+of the walk, the encode on a recovery helper, one command of as many checkpoint units as a maintenance buffer
+holds, its read-back, the proof, or the publication to the store. A pass begins where the store step names a
+publication due; where the owner's own rule for a pass ahead of the log's capacity and bound answers so while a
+second slot is free, fed with the blocks that entered the log over windows of 50 ms and with the time of the
+tenure's last pass; or at the capture policy's time ceiling over a log that changed. It stages into a free slot
+of the tenure's set, never into the one that the store's record names, at the pace of the device's kind and
+under the recovery share, and at the kind's faster pace while the log has no more blocks left than such a pass
+lets in. A pass that fails behind a unit write leaves its slot quarantined, and the tenure serves on. On a kind
+of device that one host alone reaches, nvme and hdd, the journal is a ring: a publication frees the blocks below
+its cut. On ebs a tenure writes each block of the region once.
+A fill that the journal refuses is counted by its cause, read from the log on the same turn: queue,
+certificate, capacity, or full where the journal's region is spent. A capacity that a pass can free counts as
+capacity, and the fill waits for that pass. In the load and the refill a refused fill is offered again at each
+later turn; in the other phases it is a refused row. A full journal that no pass can free ends the run with the
+cut journal-full and the word region, capacity or room. The room is the word where the log refuses below every
+other bound and the product's own reading says that the tenure's handoff is due. The load's blocks are written
+out ahead of the steady phase, and a pass in flight ends there. The clean stop writes the journal's blocks, publishes a last checkpoint where a
 slot is free, and the restart loads the checkpoint that the store's record names, replays the blocks above its
 cut and opens its journal again.
 RECORD states under journal the word closed or open. Beside open it states store, the word memory, since a
-slower store lowers a journal's pace; under journal_opening the region's blocks and the recovery share's bytes
-and interval of the run's last opening; and under journal_phases, for each phase of a tenure that held a
-journal, the blocks written, the records, the publications, the passes, the quarantined slots, the store
-steps with their time on the owner's thread in nanoseconds, the coverage page commits, the refusals by cause, and the bytes of the fills that the tenure staged beside the bytes of those it
+slower store lowers a journal's pace; under journal_opening the region's blocks, the recovery share's bytes
+and interval, the pass's pace in nanoseconds a unit and its run in units a command, of the run's last opening; and under journal_phases, for each phase of a tenure that held a
+journal, the blocks written, the records, the publications, the passes, the time of the passes that ended
+beside the requests in nanoseconds, the bytes that passes wrote and read back, the quarantined slots, the store
+steps with their time on the owner's thread in nanoseconds, which holds the steps of the pass, the coverage page commits, the refusals by cause, and the bytes of the fills that the tenure staged beside the bytes of those it
 acknowledged: a refused fill has written its bytes, so the drive's work is the first and a share of the raw
 drive is formed from the second.
 KESTRIKE_CELL_JOURNAL and KESTRIKE_CELL_FILLS_IN_FLIGHT are the measure command's own: the composed measure and the

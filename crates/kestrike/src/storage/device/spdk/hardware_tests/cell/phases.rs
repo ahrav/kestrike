@@ -808,10 +808,13 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let mut admit = admitting(&mut self.clock, self.plan.limit_us);
         let opened = Journal::begun(rig, volume, (layout, stored), &mut admit);
         let (tenure, journal) = live(rig, tenure, opened)?;
+        let (pass_unit_ns, pass_run_units) = journal.pace();
         self.journaled.opening = Some(Opening {
             region: journal.region(),
             share_bytes: share.bytes,
             share_interval: share.interval,
+            pass_unit_ns,
+            pass_run_units,
         });
         let opened = Reading {
             blocks: journal.blocks(tenure.volume().storage()),

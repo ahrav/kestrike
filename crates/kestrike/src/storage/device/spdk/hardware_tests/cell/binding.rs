@@ -2240,6 +2240,13 @@ pub(crate) fn paced(kind: &str) -> u64 {
     DeviceKind::parse(kind).map_or(AttachShape::SHARED_PASS.0, paced)
 }
 
+/// Whether one host alone reaches the devices of `kind`, as each row of the identity table for the kind states.
+fn alone(kind: DeviceKind) -> bool {
+    use crate::failover::records::Reach;
+    let mut rows = bind::identities().filter(|&(row, ..)| row == kind);
+    rows.all(|(kind, _, pci)| bind::identity_reach(kind, pci) != Reach::Shared)
+}
+
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
     DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
 }

@@ -1337,6 +1337,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
                     }
                 }
             }
+            stepped = stepped.and_then(|()| journal.beside(self.volume, true));
             if let Err(cut) = stepped {
                 self.ended.get_or_insert(cut.what);
             }

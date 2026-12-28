@@ -171,6 +171,8 @@ use std::time::Duration;
 
 use super::config::Config;
 use super::duties::{Composes, Filed, Periods};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use super::duties::{Ahead, blocks_let_in, publish_ahead_due};
 use super::incarnation::Serving;
 use super::lane::Plane;
 use crate::bind::{NvmeBinding, identity_reach};

@@ -1,6 +1,6 @@
 //! Capture passes for the measured owner's journal.
 //!
-//! [`Pass::step`] walks [`UNIT_ENTRIES`] slots, dispatches an encode, adopts its result, issues or completes one unit command, proves and publishes the checkpoint, or calls `finish_capture`. [`driven`] repeats these steps until the pass reaches [`Pass::Done`].
+//! [`Pass::step`] walks the policy's `walk_slots` slots, dispatches an encode, adopts its result, issues or completes one unit command, proves and publishes the checkpoint, or calls `finish_capture`. [`driven`] repeats these steps until the pass reaches [`Pass::Done`].
 //!
 //! - RESERVED-IN-THE-TENURE-SET: the journal's set reserves a free slot for the pass, so unit writes preserve every checkpoint the store's record may name.
 //! - UNWRITTEN-FREES-ITS-SLOT: a pass that ends before its first unit write releases its reservation. A pass that ends unpublished after a staged unit write quarantines its slot.
@@ -11,7 +11,6 @@ use std::time::Instant;
 use super::super::super::journal::{Admit, Clock, Ended};
 use super::super::super::owner::{CellRig, Cut, EVENTS, idle};
 use super::Store;
-use crate::failover::records::UNIT_ENTRIES;
 use crate::storage::checkpoint::{self, Checkpoint, StagedCheckpoint, publish};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::RigVolume;
@@ -110,7 +109,10 @@ impl Pass {
                 counter,
                 cut,
                 visited,
-            } => walked(volume, store, counter, (cut, visited)),
+            } => {
+                let slots = policy.walk_slots() as usize;
+                walked(volume, store, (counter, slots), (cut, visited))
+            }
             Self::Encoding { counter, members } => encoded(volume, store, (counter, members)),
             Self::Writing {
                 counter,
@@ -147,13 +149,13 @@ impl Pass {
 fn walked<D: Disk>(
     volume: &mut RigVolume<'_, '_, D>,
     store: &mut Store,
-    counter: u32,
+    (counter, most): (u32, usize),
     (mut cut, visited): (checkpoint::Cut, usize),
 ) -> Pass {
     let storage = volume.storage();
     let budget = unbounded();
     let mut copied = true;
-    let walked = storage.capture_visit(counter, UNIT_ENTRIES as usize, |entry| {
+    let walked = storage.capture_visit(counter, most, |entry| {
         copied = copied && cut.push(entry, &budget).is_ok();
     });
     let walking = |cut, slots: usize| Pass::Walking {
@@ -319,7 +321,11 @@ fn written<D: Disk>(
         }
         Unit::Written(at) => match volume.take_unit_for(&mut staged) {
             None => unit,
-            Some(UnitDone::Written { count, .. }) => Unit::Read(at, at.saturating_add(count)),
+            Some(UnitDone::Written { count, .. }) => {
+                let bytes = u64::from(count) * crate::storage::IO_UNIT as u64;
+                store.moved.0 = store.moved.0.saturating_add(bytes);
+                Unit::Read(at, at.saturating_add(count))
+            }
             Some(done) => {
                 return abandoned(
                     counter,
@@ -347,6 +353,8 @@ fn written<D: Disk>(
         Unit::Reading(at, end) => match volume.take_unit_for(&mut staged) {
             None => unit,
             Some(UnitDone::Read { .. }) => {
+                let bytes = u64::from(end.saturating_sub(at)) * crate::storage::IO_UNIT as u64;
+                store.moved.1 = store.moved.1.saturating_add(bytes);
                 match (at..end).find(|&unit| !staged.unit_verified(unit)) {
                     Some(unequal) => {
                         let step = format!("unit {unequal}: read back other bytes");
