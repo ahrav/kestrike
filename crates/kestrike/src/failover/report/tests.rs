@@ -908,10 +908,10 @@ fn assert_labels_match(
             }
             if field == "withdrawal"
                 && listed.is_some_and(|label| {
-                    ["unverified", "holder-volume", "suspend"].contains(&label)
+                    ["planned", "unverified", "holder-volume", "suspend"].contains(&label)
                 })
             {
-                // An unverified withdrawal stands under a withdrawn serving state with no flip request.
+                // Each of these withdrawals stands under a withdrawn serving state with no flip request.
                 bytes[label_offset("serving")] = code_of("serving", "withdrawn");
                 bytes[label_offset("serving") + 1] &= !4;
             }
@@ -1607,8 +1607,8 @@ fn fields_and_fixtures() {
             ..base
         }))
         .chain(WITHDRAWALS.iter().map(|&v| match v {
-            // An unverified withdrawal stands under a withdrawn serving state with no flip request.
-            Withdrawal::Unverified | Withdrawal::Suspend => VolumeEntry {
+            // Each of these withdrawals stands under a withdrawn serving state with no flip request.
+            Withdrawal::Planned | Withdrawal::Unverified | Withdrawal::Suspend => VolumeEntry {
                 withdrawal: Some(v),
                 serving: Some(serving::State::Withdrawn),
                 flip: false,
@@ -2379,7 +2379,12 @@ mod field_by_field {
         );
         let no_flip = matches!(
             withdrawal,
-            Some(Withdrawal::Unverified | Withdrawal::HolderVolume | Withdrawal::Suspend)
+            Some(
+                Withdrawal::Planned
+                    | Withdrawal::Unverified
+                    | Withdrawal::HolderVolume
+                    | Withdrawal::Suspend
+            )
         );
         if no_flip && !(withdrawn && flags & 4 == 0) {
             return Err(ReportError::Field);
@@ -2958,14 +2963,18 @@ fn mac_and_bounds() {
         0, 25, 34, 50, 55, 60, 85, 94, 103, 120, 129, 137, 206, 215, 224, 266, 270, 274, 275, 278,
         343, 351, 412, 508, 510, 525, 529, 533,
     ]);
-    // Three more edits write the flip bit and the codes of `unverified` and `suspend`. Each kind then pairs each
-    // label with every serving, flag and refusal byte, and the withdrawn kind pairs it with the flip bit.
+    // Four more edits write the flip bit and the codes of `planned`, `unverified` and `suspend`. Each kind then
+    // pairs each label with every serving, flag and refusal byte, and the withdrawn kind pairs it with the flip bit.
     let code = |label| {
         let at = WITHDRAWALS.iter().position(|&listed| listed == label);
         at.expect("a listed label") as u8 + 1
     };
-    let no_flip =
-        [Withdrawal::Unverified, Withdrawal::Suspend].map(|label| (ENTRY + 38, code(label)));
+    let no_flip = [
+        Withdrawal::Planned,
+        Withdrawal::Unverified,
+        Withdrawal::Suspend,
+    ]
+    .map(|label| (ENTRY + 38, code(label)));
     let edits: Vec<(usize, u8)> = checked
         .flat_map(|&at| [0, 1, 2, u8::MAX].map(|value| (ENTRY + at, value)))
         .chain([(ENTRY + 37, 4)])
@@ -4423,6 +4432,67 @@ fn an_unverified_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
             assert_eq!(refused, Err(SealError::Field(ReportError::Field)));
         }
     }
+}
+
+/// CLOSED-LABELS: an entry whose own withdrawal label is `planned` decodes beside the serving state `Withdrawn` or
+/// `Closed` with a clear flip bit alone. Beside each other state under either flip bit, beside no state under a clear
+/// one, and beside those two under a set one, the encoder refuses it with `Field` in the form of each schema that the
+/// reader takes, and so do the decoder and `Writer::seal`. The same entry under another label encodes, so each
+/// refusal answers the label.
+#[test]
+fn a_planned_withdrawal_decodes_only_withdrawn_or_closed_with_no_flip() {
+    use serving::State::{Closed, PreBoundary, Recovering, Serving, Withdrawn};
+    let (state, entries) = owner_serving();
+    let base = VolumeEntry {
+        retention: None,
+        witness: None,
+        ended_exit: None,
+        ..entries[0]
+    };
+    let entry = |label, serving, flip| VolumeEntry {
+        withdrawal: Some(label),
+        serving,
+        flip,
+        ..base
+    };
+    let forms = |entry: &VolumeEntry| {
+        [
+            entry.encode_as::<ENTRY_9>().err(),
+            entry.encode_as::<ENTRY_10>().err(),
+            entry.encode_as::<ENTRY_11>().err(),
+        ]
+    };
+    for serving in [Withdrawn, Closed] {
+        let planned = entry(Withdrawal::Planned, Some(serving), false);
+        assert_eq!(forms(&planned), [None; 3], "{serving:?}");
+        let bytes = planned.encode().unwrap();
+        assert_eq!(VolumeEntry::decode(&bytes), Ok(planned), "{serving:?}");
+    }
+    let rows = [
+        (None, false),
+        (Some(PreBoundary), false),
+        (Some(PreBoundary), true),
+        (Some(Recovering), false),
+        (Some(Recovering), true),
+        (Some(Serving), false),
+        (Some(Serving), true),
+        (Some(Withdrawn), true),
+        (Some(Closed), true),
+    ];
+    let answers = rows.map(|(serving, flip)| {
+        let twin = entry(Withdrawal::Unheld, serving, flip);
+        assert_eq!(forms(&twin), [None; 3], "{twin:?}");
+        let planned = entry(Withdrawal::Planned, serving, flip);
+        let decoded = VolumeEntry::decode(&entry_bytes(&planned)).err();
+        let sealed = writer(1).seal(&state, &[planned], 0, 0).err();
+        (serving, flip, forms(&planned), decoded, sealed)
+    });
+    let field = Some(ReportError::Field);
+    let refused = Some(SealError::Field(ReportError::Field));
+    assert_eq!(
+        answers,
+        rows.map(|(serving, flip)| (serving, flip, [field; 3], field, refused))
+    );
 }
 
 #[test]

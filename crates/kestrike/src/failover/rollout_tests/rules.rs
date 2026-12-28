@@ -5568,6 +5568,7 @@ fn a_transfer_keeps_its_owner_s_reported_exit_once_the_owner_stops_reporting_it(
     let first = tick(&mut gate, &mut world, vec![command]);
     let action = first.admitted[0];
     world.later(1);
+    world.entry(1).serving = Some(Serving::Withdrawn);
     world.entry(1).exit = exit(action.id, ExitStatus::Withdrawn);
     world.entry(1).withdrawal = Some(Withdrawal::Planned);
     tick(&mut gate, &mut world, Vec::new());

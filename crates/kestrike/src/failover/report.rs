@@ -445,7 +445,10 @@ labels! {
 impl Withdrawal {
     /// For matching labels, the decoder requires a clear `flip` bit and a serving state of `Withdrawn` or `Closed`.
     pub(crate) const fn decodes_withdrawn_unflipped(self) -> bool {
-        matches!(self, Self::Unverified | Self::HolderVolume | Self::Suspend)
+        matches!(
+            self,
+            Self::Planned | Self::Unverified | Self::HolderVolume | Self::Suspend
+        )
     }
 }
 
