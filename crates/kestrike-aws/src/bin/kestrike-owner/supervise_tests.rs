@@ -764,7 +764,8 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
 /// WORDS-RUN-NOTHING-REFUSED: each of the four words ends with status 2 and runs nothing, neither the bind
 /// command nor a request of the unit nor a wait, for a command line of another form, with the usage text;
 /// for a `start` whose bind program is no absolute path, the same; for a `start` or a `stop` whose FILE
-/// is a configuration that loads and is no `<i>.conf` of the unit's directory, or whose stem holds a
+/// is a configuration that loads and is no `<i>.conf` of the unit's directory, by its place or by its
+/// ending, `owner.bak` and `owner` in that directory among them, or whose stem holds a
 /// letter no unit's name takes, with the line that says so; and for a configuration that is refused, one
 /// whose key file stands under the kill file's name in its state directory among them, with the loader's
 /// refusal. A first word that is none of the four is no word of the exercise. A `start` that ran its bind
@@ -828,10 +829,15 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
     }
     let spaced = files.join("owner 1.conf");
     std::fs::copy(config, &spaced).expect("a second name of the configuration");
+    let (backup, bare) = (files.join("owner.bak"), files.join("owner"));
+    for copy in [&backup, &bare] {
+        std::fs::copy(config, copy).expect("a name of the configuration with another ending");
+    }
     let named: &dyn Fn(&Path) -> PathBuf = &|state| state.join(KILL_NAME);
     let (kill_files, kill_state, unplaced) = lab_host("exercise-unplaced", Some(named));
     let text = |file: &Path| file.to_str().expect("a path of text").to_owned();
     let (elsewhere, spaced) = (text(&elsewhere), text(&spaced));
+    let (backup, bare) = (text(&backup), text(&bare));
     let (absent, unplaced) = (text(&files.join("absent.conf")), text(&unplaced));
     let no_unit = format!("FILE is no <i>.conf of {}", files.display());
     let entry = "an entry of the owner's state directory";
@@ -840,6 +846,10 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         ("stop", &files, &elsewhere, no_unit.as_str()),
         ("start", &files, &spaced, no_unit.as_str()),
         ("stop", &files, &spaced, no_unit.as_str()),
+        ("start", &files, &backup, no_unit.as_str()),
+        ("stop", &files, &backup, no_unit.as_str()),
+        ("start", &files, &bare, no_unit.as_str()),
+        ("stop", &files, &bare, no_unit.as_str()),
         ("start", &files, &absent, ""),
         ("kill", &files, &absent, ""),
         ("supervised-restart", &files, &absent, ""),
