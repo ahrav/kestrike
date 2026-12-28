@@ -223,22 +223,24 @@ states a figure for the network traffic of a role.
 A client process reaches the hosts its one slot lists, an owner and where
 listed its standby, of one shard
 ([One owner a process](agents/hosted-client.md#one-owner-a-process-and-what-one-owner-holds)),
-and an owner's plan admits 2 clients, so at most 2 client processes read one
-owner. Two is a value of this plan and no limit of the product: the plan
+and an owner's plan admits 4 clients, so at most 4 client processes read one
+owner. Four is a value of this plan and no limit of the product: the plan
 gives an owner a table of 12 request slots and each of two clients a share of 6, and
-no key of an owner's configuration sets either. The owner file's loader takes
-862 `client.<n>` lines, and the plan refuses the third client ahead of the
+no key of an owner's configuration sets either. Three or four clients divide
+the same table at a share of 3 each. The owner file's loader takes
+862 `client.<n>` lines, and the plan refuses the fifth client ahead of the
 owner's start:
 
 ```text
-the values of client are refused: endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the configuration sets them
+the values of client are refused: 5 clients at a PUT share of 1 each pass the owner's 4 PUT records, which admit 4 clients; the records and the share are values of this plan, and no key of the configuration sets them
 ```
 
-A client's session gets 6 request slots. The owner holds a client's gets
+The session of one of at most two clients gets 6 request slots. The owner holds a client's gets
 and its puts on places of their own: 4 places for the gets of each of two
 clients, 8 for the gets of an owner's one client, and 2 for a client's
 puts. The owner holds 4 puts in all, so two clients that each hold 2 fill
-that cap. A get past its client's places ends in pressure and a put past
+that cap. Each of three or four clients gets a session of 3 request slots,
+2 places for its gets and 1 for a put. A get past its client's places ends in pressure and a put past
 them ends `Failed`, each with status 7, whatever the other kind holds. A get
 that ended keeps its place until the owner's port has returned the buffers
 its bytes left in, so a client whose gets end faster than those buffers
@@ -271,10 +273,10 @@ The owner takes 16 datagrams in a poll and sends as many.
 So a service whose hosts each read every key does not fit. The service
 routes each key to a process of that key's owner: which owner holds a key is
 the service's to decide, and the shard number a client declares places no
-key. A zone of N owners is read by at most 2 client processes for each
+key. A zone of N owners is read by at most 4 client processes for each
 owner, each on one owner's share of the keys. A host that reads N shards
 runs N client processes, each with a network interface, an arena and a
-polling CPU of its own, and no more than 2 hosts read a whole zone that way.
+polling CPU of its own, and no more than 4 hosts read a whole zone that way.
 
 ## How a tenure ends
 
@@ -555,8 +557,8 @@ steps for both.
 
 - Serve a service as one cache: a client process reaches the hosts of one
   shard, and the service places each key.
-- Serve more than 2 client processes from one owner under this plan, so no
-  more than 2 hosts read a whole zone.
+- Serve more than 4 client processes from one owner under this plan, so no
+  more than 4 hosts read a whole zone.
 - Hold an object above 253,952 bytes with its metadata, whatever the count
   of owners.
 - Rest more objects on a larger volume once the keys bind.
@@ -589,9 +591,9 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   from 100 to 256,000 and at most 1,000 for each GiB
   (`crates/kestrike-aws/src/ec2/actions.rs`), so at most 64,000 on 64 GiB.
   No document states what an owner needs.
-- **Clients.** At most 222 client processes read the zone, 2 for each
+- **Clients.** At most 444 client processes read the zone, 4 for each
   owner. A host that reads every owner runs 111 client processes, with 111
-  network interfaces and 111 polling CPUs, and no more than 2 hosts do. A
+  network interfaces and 111 polling CPUs, and no more than 4 hosts do. A
   service of more hosts routes each key to a process of its owner.
 - **First protection.** The loop admits 16 new attach starts in 600 s, so
   the first standbys of 111 shards take at least 7 such windows.

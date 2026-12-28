@@ -51,7 +51,9 @@ use crate::host::{Exit, HostGate, Rerun};
 use crate::index::KeyHasher;
 use crate::native::{Burst, EnaPort, PacketMempool, SOURCE_PORTS, Station, Wire as Addressing};
 use crate::net::link::{Faults, LinkEnd, Net, network};
-use crate::net::owner_tests::{Mux, OWNER, PRINCIPALS, entries, sourced_client, sourced_client_of};
+use crate::net::owner_tests::{
+    CROWD, Mux, OWNER, crowd_entries, sourced_client, sourced_client_of,
+};
 use crate::net::{
     Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
     Status, UploadOutcome,
@@ -646,18 +648,75 @@ fn a_port_the_wire_refuses_is_refused_with_the_wires_keys() {
     );
 }
 
-/// The wire admits overlapping port ranges at distinct IP addresses, so the third client reaches the endpoint constructor's request-slot check.
+/// A client count whose PUT shares pass the owner's PUT records is refused with the clients' key, in the plan's
+/// words, ahead of the endpoint's constructor and of the owner's start. The plan divides its four PUT records
+/// among its clients, one a client from the third on, so the fifth client's share passes them.
 #[test]
-fn a_client_count_the_endpoint_refuses_is_refused_with_the_clients_key() {
-    let mut crowded = configured();
-    crowded.clients.push(Peer {
-        principal: 13,
-        address: "10.0.0.13:4102".parse().unwrap(),
-    });
-    let words = "endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table \
-        of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the \
-        configuration sets them";
-    assert_eq!(refusal(&crowded), (vec!["client"], words.to_owned()));
+fn a_client_count_the_put_records_do_not_cover_is_refused_with_the_clients_key() {
+    let words = "5 clients at a PUT share of 1 each pass the owner's 4 PUT records, which admit 4 clients; the \
+        records and the share are values of this plan, and no key of the configuration sets them";
+    assert_eq!(refusal(&crowd(5)), (vec!["client"], words.to_owned()));
+}
+
+/// The lab configuration with `clients` clients, each at an address of its own and each a PUT principal.
+fn crowd(clients: u8) -> Config {
+    let client = |n: u8| Peer {
+        principal: 11 + u32::from(n),
+        address: format!("10.0.0.{}:{}", 11 + n, 4100 + u16::from(n))
+            .parse()
+            .unwrap(),
+    };
+    let clients: Vec<Peer> = (0..clients).map(client).collect();
+    Config {
+        put: clients.iter().map(|client| client.principal).collect(),
+        clients,
+        ..configured()
+    }
+}
+
+/// Three and four clients plan on the request table, the arena, the layout and the budgets of two, with the
+/// same caps on each device kind. The plan divides its eight GET records and its four PUT records among its
+/// clients: two GET places and one PUT for each of three or four, in sessions of three slots, where each of
+/// two holds four GET places and two PUTs in a session of six. A plan that kept the share of six for every
+/// count past one refuses the third client at the endpoint's constructor.
+#[test]
+fn three_and_four_clients_divide_the_request_table_of_two() {
+    let shape = |plan: &Plan| {
+        let owner = plan.owner;
+        let places = owner.peer_requests - owner.peer_put_reserve;
+        let session = (owner.caps.slots, owner.serve.slots);
+        (
+            places,
+            owner.put.peer_puts,
+            session,
+            owner.follow.peer_followers,
+        )
+    };
+    let charge = |plan: &Plan| {
+        let arena = plan.dataplane().arena.validate();
+        arena.expect("the arena validates").charge()
+    };
+    let sums = |plan: &Plan| (plan.allowance(), plan.headroom(), plan.budgets());
+    let pair = planned(&crowd(2)).expect("two clients plan");
+    assert_eq!(shape(&pair), (4, 2, (6, 6), 4));
+    assert_eq!((pair.owner.request_slots, pair.owner.put.puts), (12, 4));
+    for clients in [3, 4] {
+        let plan = planned(&crowd(clients)).expect("the clients plan");
+        assert_eq!(shape(&plan), (2, 1, (3, 3), 2), "{clients} clients");
+        assert_eq!(
+            (plan.owner.request_slots, plan.owner.put.puts),
+            (12, 4),
+            "{clients} clients"
+        );
+        assert_eq!(charge(&plan), charge(&pair), "{clients} clients");
+        assert_eq!(plan.layout(), pair.layout(), "{clients} clients");
+        assert_eq!(sums(&plan), sums(&pair), "{clients} clients");
+        for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
+            let on =
+                planned_on(&crowd(clients), kind).expect("the clients plan on each device kind");
+            assert_eq!(on.owner, plan.owner, "{clients} clients on {kind:?}");
+        }
+    }
 }
 
 /// The dataplane's DMA policy admits a host without an IOMMU exactly where the configuration lists its host:
@@ -768,8 +827,7 @@ fn a_reservation_command_count_that_leaves_a_write_no_slot_is_refused_ahead_of_t
 /// refused in the plan's words, which name the share and say that no key sets the reservation commands'
 /// count. Five leave two, and the two clients plan. A plan that held the count to the attach's rule alone
 /// admits six commands beside two clients, and the owner's start then refuses its PUT slots. Three clients
-/// beside six commands pass the write share too, and are refused by the endpoint's constructor, whose check
-/// stands ahead: a plan that judged the write share first would answer in its own words.
+/// beside six commands are refused in the same words, at their own count.
 #[test]
 fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
     let sized = |commands, clients: usize| {
@@ -798,9 +856,9 @@ fn a_client_count_past_the_write_share_is_refused_with_the_clients_key() {
         read, 1 metadata and 6 reservation commands: each client's PUT needs a write command; the reservation \
         commands' count is the command reserve, which no key of the configuration sets";
     assert_eq!(refusal(&sized(6, 2)), (vec!["client"], words.to_owned()));
-    let words = "endpoint config: PeerRequests: 3 clients at a share of 6 request slots each pass the owner's table \
-        of 12, which admits 2 clients; the table and the share are values of this plan, and no key of the \
-        configuration sets them";
+    let words = "3 clients pass the write share of 1 that the command table of 16 slots leaves beside its 8 \
+        read, 1 metadata and 6 reservation commands: each client's PUT needs a write command; the reservation \
+        commands' count is the command reserve, which no key of the configuration sets";
     assert_eq!(refusal(&sized(6, 3)), (vec!["client"], words.to_owned()));
 }
 
@@ -1743,7 +1801,7 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let kept = KEPT.get().unwrap_or(caps.batch);
     let wire = Wire::holding(128 + kept);
     let receive = wire.reserving(kept);
-    let entries = entries();
+    let entries = crowd_entries();
     let slots = SLOTS.get();
     let window = WINDOW.get();
     let board = slots.unwrap_or(4);
@@ -1776,10 +1834,10 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
     let endpoint = Endpoint {
         config: caps,
         keys: Keys {
-            principals: &PRINCIPALS[..peers],
+            principals: &CROWD[..peers],
             entries: &entries[..peers],
             epoch: 1,
-            put: &PRINCIPALS[..peers],
+            put: &CROWD[..peers],
         },
         transport: Mux::new(owner_ends),
         receive: &receive,
@@ -4645,17 +4703,25 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
     assert_eq!(more, warm, "the warm plan with one entry more");
 }
 
-#[test]
-fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
-    let config = six_keys();
+/// A fresh tenure of `clients` clients over six keys of the plan's owner. The first client publishes four
+/// objects. Each client then keeps `places` GETs of those objects in flight for 400 rounds, and the tenure
+/// stops once each GET sent has ended. Returns each client's ends and the most GETs it held in flight at the
+/// end of a round.
+fn gets_in_flight(clients: u8, places: usize) -> (Vec<Vec<Fetched>>, Vec<usize>) {
+    let peers = usize::from(clients);
+    let crowd = crowd(clients);
+    let config = Config {
+        clients: crowd.clients,
+        put: crowd.put,
+        ..six_keys()
+    };
     let plan = planned(&config).expect("the configuration plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let object = vec![0x5A_u8; 1024];
     let (mut upload, mut published, mut rounds) = (None, 0_u8, 0_u32);
-    let mut flights: [Vec<RequestId>; 2] = [Vec::new(), Vec::new()];
-    // Each client's ends, and the most GETs it held in flight at the end of a round.
-    let mut ends: [Vec<Fetched>; 2] = [Vec::new(), Vec::new()];
-    let (mut sent, mut peaks) = (0_u8, [0_usize; 2]);
+    let mut flights: Vec<Vec<RequestId>> = vec![Vec::new(); peers];
+    let mut ends: Vec<Vec<Fetched>> = vec![Vec::new(); peers];
+    let (mut sent, mut peaks) = (0_u8, vec![0_usize; peers]);
     let script = &mut |round: &mut Round<'_, '_>| {
         if published < 4 {
             let key = object_key(published + 1);
@@ -4665,7 +4731,6 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
             return;
         }
         rounds += 1;
-        // GETs are sent for 400 rounds, and the tenure stops once each GET sent has ended.
         let sending = rounds <= 400;
         for (peer, client) in round.clients.iter_mut().enumerate() {
             let flights = &mut flights[peer];
@@ -4675,7 +4740,7 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
                 ends[peer].extend(outcome);
                 outcome.is_none() || !client.retire(id)
             });
-            while sending && flights.len() < 4 {
+            while sending && flights.len() < places {
                 let key = object_key(sent % 4 + 1);
                 let Ok(id) = client.get(key, 1 << 16, 1 << 20, round.now, 2_000_000) else {
                     break;
@@ -4690,12 +4755,135 @@ fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
         }
     };
     let fresh = (Role::Fresh, &volume);
-    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (peers, false), script);
     assert_eq!(exit, Exit::Stopped);
+    (ends, peaks)
+}
+
+#[test]
+fn two_clients_with_four_gets_in_flight_each_are_refused_none() {
+    let (ends, peaks) = gets_in_flight(2, 4);
     assert_eq!(peaks, [4, 4]);
     for ends in &ends {
         assert!(ends.len() > 100, "{}", ends.len());
         assert_eq!(*ends, vec![Fetched::Complete; ends.len()]);
+    }
+}
+
+/// Three and four clients each keep the two GET places of their share in flight, and every GET of every client
+/// ends complete, as many for each place as a client of the two-client owner ends for each of its four. A plan
+/// that refuses the third client starts no such tenure, an owner that held a client of three or four to one
+/// GET place ends its second GET in request pressure, and an owner that served one client ahead of another
+/// ends fewer GETs for the one behind.
+#[test]
+fn three_and_four_clients_with_two_gets_in_flight_each_are_refused_none() {
+    let (pair, _) = gets_in_flight(2, 4);
+    let a_place = pair[0].len() / 4;
+    for clients in [3, 4] {
+        let (ends, peaks) = gets_in_flight(clients, 2);
+        assert_eq!(peaks, vec![2; usize::from(clients)], "{clients} clients");
+        for ends in &ends {
+            assert_eq!(ends.len(), 2 * a_place, "{clients} clients");
+            assert_eq!(
+                *ends,
+                vec![Fetched::Complete; ends.len()],
+                "{clients} clients"
+            );
+        }
+    }
+}
+
+/// A session of one of four clients holds three requests, and the owner holds two GET places for it: of three
+/// GETs a client keeps in flight, each one that finds both places taken ends in request pressure, and the
+/// client ends as many GETs complete as with two in flight. An owner that gave a client's GETs its whole share
+/// of three refuses none.
+#[test]
+fn a_get_past_the_two_places_of_one_of_four_clients_ends_in_request_pressure() {
+    let (within, _) = gets_in_flight(4, 2);
+    let (ends, peaks) = gets_in_flight(4, 3);
+    assert_eq!(peaks, [3; 4]);
+    let pressure = Fetched::Pressure(Status::RequestPressure);
+    for (ends, within) in ends.iter().zip(&within) {
+        let refused = ends.iter().filter(|end| **end == pressure).count();
+        let complete = ends.iter().filter(|end| **end == Fetched::Complete).count();
+        assert_eq!(refused + complete, ends.len(), "{ends:?}");
+        assert_eq!(complete, within.len(), "{refused} refused");
+        assert!(refused > 0, "{complete} complete");
+    }
+}
+
+/// Each of four clients keeps two GETs in flight beside one PUT at a time, which takes the owner's twelve
+/// request slots: every GET ends complete and every PUT publishes. An owner that counted a client's PUT
+/// against its GET places, or a client's GETs against its PUT, ends one of them in request pressure, and a
+/// plan whose clients' PUT shares passed the owner's four PUT records is refused at the owner's start.
+#[test]
+fn four_clients_with_two_gets_in_flight_beside_a_put_each_are_refused_none() {
+    const CLIENTS: usize = 4;
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        ..crowd(CLIENTS as u8)
+    };
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let (mut seed, mut seeded, mut rounds) = (None, 0_u8, 0_u32);
+    let mut uploads: Vec<Upload> = vec![None; CLIENTS];
+    let mut puts: Vec<Vec<UploadOutcome>> = vec![Vec::new(); CLIENTS];
+    let mut flights: Vec<Vec<RequestId>> = vec![Vec::new(); CLIENTS];
+    let mut gets: Vec<Vec<Fetched>> = vec![Vec::new(); CLIENTS];
+    // Whether every client held two GETs and a PUT at the end of one round.
+    let (mut sent, mut full) = (0_u8, false);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if seeded < 4 {
+            let key = object_key(seeded + 1);
+            let client = &mut round.clients[0];
+            let (outcome, _) = put(client, &mut seed, (key, 0), &object, round.now);
+            seeded += u8::from(outcome == Some(UploadOutcome::Published));
+            return;
+        }
+        rounds += 1;
+        let sending = rounds <= 400;
+        for (peer, client) in round.clients.iter_mut().enumerate() {
+            let flights = &mut flights[peer];
+            flights.retain(|&id| {
+                while client.take(id).is_some() {}
+                let outcome = client.outcome(id);
+                gets[peer].extend(outcome);
+                outcome.is_none() || !client.retire(id)
+            });
+            while sending && flights.len() < 2 {
+                let key = object_key(sent % 4 + 1);
+                let Ok(id) = client.get(key, 1 << 16, 1 << 20, round.now, 2_000_000) else {
+                    break;
+                };
+                sent = sent.wrapping_add(1);
+                flights.push(id);
+            }
+            if sending || uploads[peer].is_some() {
+                let key = turning_key((peer as u32) << 20 | puts[peer].len() as u32);
+                let (outcome, _) = put(client, &mut uploads[peer], (key, 0), &object, round.now);
+                puts[peer].extend(outcome);
+            }
+        }
+        full |=
+            flights.iter().all(|flights| flights.len() == 2) && uploads.iter().all(Option::is_some);
+        if !sending && flights.iter().all(Vec::is_empty) && uploads.iter().all(Option::is_none) {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (CLIENTS, false), script);
+    assert_eq!(exit, Exit::Stopped);
+    assert!(full, "each client held two GETs and a PUT at once");
+    for (gets, puts) in gets.iter().zip(&puts) {
+        assert!(
+            gets.len() > 100 && puts.len() > 20,
+            "{} GETs, {} PUTs",
+            gets.len(),
+            puts.len()
+        );
+        assert_eq!(*gets, vec![Fetched::Complete; gets.len()]);
+        assert_eq!(*puts, vec![UploadOutcome::Published; puts.len()]);
     }
 }
 

@@ -2,7 +2,9 @@
 //! the owner's configuration: the storage's sizing with its index, the volume's metadata prefix, the arena's
 //! pools, the endpoint's fixed memory, the wire's ports and client addresses, and the serving values of the
 //! start's incarnation with their capture policy and roll cap. The owner endpoint's caps
-//! stand here as constants but one: the endpoint's constructor judges their request shares, the endpoint's
+//! stand here as constants but two: a client's shares of the request table, which follow the count of
+//! configured clients (`shares`), and the maintenance work. The endpoint's constructor judges the request
+//! shares, the owner's own comparison the PUT shares, the endpoint's
 //! start judges the rest against the attached volume, and the maintenance work is the storage's minimum, which
 //! [`Plan::owner`] takes from the initialized storage.
 //!
@@ -26,7 +28,8 @@
 //!   volume's, the last two by checked conversions that no value fails on the 64-bit targets the storage builds
 //!   for; a warm load's guard above the plan's own limit and a sizing that keeps no object at rest, under the
 //!   three sizing keys; under the reservation pool's key, a reservation report above the storage driver's
-//!   largest command; and, under the clients' key, a client count the write share of the command table does
+//!   largest command; and, under the clients' key, a client count whose PUT shares pass the owner's PUT
+//!   records and one the write share of the command table does
 //!   not cover. A reservation command count that leaves a write no slot is refused with no key: the count is
 //!   the command reserve, which no key of the configuration sets, and the refusal's printed form says so. The
 //!   refusals at the engine budget or guard limit name the configuration keys that lower the charge.
@@ -240,9 +243,10 @@ const WARM_READS: u64 = 2;
 const CHUNK: u32 = 8192;
 /// The owner budgets eight slots for GETs across all peers.
 const GETS: u32 = 8;
-/// PUT records the owner holds in all, and for one peer.
+/// PUT records the owner holds in all, and the most one peer holds.
 const PUTS: u32 = 4;
 const PEER_PUTS: u32 = 2;
+/// The most GETs a session holds, and the most of one peer's GETs that wait behind a fill.
 const SESSION_GETS: u32 = 4;
 /// The owner uses this total as its `request_slots` limit.
 const REQUESTS: u32 = GETS + PUTS;
@@ -535,12 +539,26 @@ fn arena_of<'p>(storage: &ValidatedConfig, pools: &'p [PoolSpec]) -> BufferConfi
     }
 }
 
+/// A client's GET places and its PUT share where the configuration lists `clients` clients: the owner's
+/// [`GETS`] GET records and its [`PUTS`] PUT records divided among them, each share at least one and the PUT
+/// share at most [`PEER_PUTS`]. One client holds every GET record, two hold four each, and three or four hold
+/// two each beside one PUT. A fifth client's PUT share would pass [`PUTS`], which [`Plan::of`] refuses.
+fn shares(clients: usize) -> (u32, u32) {
+    let clients = u32::try_from(clients).unwrap_or(u32::MAX).max(1);
+    (
+        (GETS / clients).max(1),
+        (PUTS / clients).clamp(1, PEER_PUTS),
+    )
+}
+
 fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
-    let peer_gets = if clients <= 1 { GETS } else { GETS / 2 };
+    let (peer_gets, peer_puts) = shares(clients);
+    // A session holds no more than its client's share of the table.
+    let session = (SESSION_GETS + PEER_PUTS).min(peer_gets + peer_puts);
     OwnerConfig {
         endpoint,
         caps: Caps {
-            slots: SESSION_GETS + PEER_PUTS,
+            slots: session,
             window: 16,
         },
         serve: ServeConfig {
@@ -549,7 +567,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
             linger_us: 50_000,
             rate_per_sec: 10_000_000,
             burst: 64,
-            slots: SESSION_GETS + PEER_PUTS,
+            slots: session,
             replies: 12,
             max_wait_us: 30_000_000,
         },
@@ -557,15 +575,15 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
         lookup_retries: 3,
         lookup_work: 1024,
         request_slots: REQUESTS,
-        peer_requests: peer_gets + PEER_PUTS,
+        peer_requests: peer_gets + peer_puts,
         get_reserve: 1,
         peer_get_reserve: 1,
-        peer_put_reserve: PEER_PUTS,
+        peer_put_reserve: peer_puts,
         maintain_work: 0,
         caller_maintains: false,
         put: PutConfig {
             puts: PUTS,
-            peer_puts: PEER_PUTS,
+            peer_puts,
             run_waiters: 2,
             get_backlog: u32::MAX,
             commands: 8,
@@ -578,7 +596,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
         follow: FollowConfig {
             followers: GETS,
             fill_followers: 2,
-            peer_followers: SESSION_GETS,
+            peer_followers: SESSION_GETS.min(peer_gets),
             wake: 4,
         },
     }
@@ -735,7 +753,8 @@ impl Plan {
     ///   words; then the reservation pool's key for a report above the storage driver's largest command, in the
     ///   plan's words, and for arena pools [`BufferConfig::validate`] refuses, which no value of that key
     ///   reaches behind the report's check.
-    /// - The clients' key for an endpoint shape [`EndpointConfig::validate`] refuses; then for a client count
+    /// - The clients' key for a client count whose PUT shares pass the owner's PUT records, in the plan's
+    ///   words; for an endpoint shape [`EndpointConfig::validate`] refuses; then for a client count
     ///   that passes the write share the command table leaves beside its read, metadata and reservation
     ///   commands, in the plan's words.
     /// - The wire's keys for a port or a client address [`Wire::new`] refuses.
@@ -904,13 +923,26 @@ impl Plan {
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
+        let clients = u16::try_from(planned.peers.len()).unwrap_or(u16::MAX);
+        // The owner's start refuses peers whose PUT shares pass its PUT cap, so the plan asks the owner's own
+        // comparison of the shares it divided, ahead of the endpoint's request shares.
+        let put = planned.owner.put;
+        if !put.shares_fit(clients) {
+            return Err(refused(&CLIENTS)(format!(
+                "{clients} clients at a PUT share of {} each pass the owner's {} PUT records, which admit {} \
+                 clients; the records and the share are values of this plan, and no key of the configuration \
+                 sets them",
+                put.peer_puts,
+                put.puts,
+                put.puts.checked_div(put.peer_puts).unwrap_or(0)
+            )));
+        }
         planned.endpoint(&arena).map_err(refused(&CLIENTS))?;
         // The owner's start refuses PUT slots over a write share that does not cover its peers, a write command
         // for each client. The share is what the depth leaves beside the three shares, which the attach's
         // comparison above holds under the depth, so the plan asks the owner's own comparison here.
         let writes =
             u64::from(depth) - u64::from(reads) - u64::from(metadata) - u64::from(reserved);
-        let clients = u16::try_from(planned.peers.len()).unwrap_or(u16::MAX);
         if !planned.owner.put.write_share_covers(writes, clients) {
             return Err(refused(&CLIENTS)(format!(
                 "{clients} clients pass the write share of {writes} that the command table of {depth} slots \

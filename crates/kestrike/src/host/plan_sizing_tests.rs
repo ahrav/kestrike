@@ -457,8 +457,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let admitted =
         (1..=8).take_while(|clients| Plan::of(&crowd(*clients), CpuSet::empty(), None).is_ok());
     let admitted = admitted.count();
-    let third = Plan::of(&crowd(3), CpuSet::empty(), None).unwrap_err();
-    assert_eq!(third.keys, ["client"]);
+    let past = Plan::of(&crowd(admitted as u8 + 1), CpuSet::empty(), None).unwrap_err();
+    assert_eq!(past.keys, ["client"]);
     assert!(
         Sizing::of(GIB, 1024, 253_888, ENGINE_BYTES).is_ok(),
         "the three values plan"
@@ -472,10 +472,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "the plan gives an owner a table of {} request slots and each of two clients a share of {}, and no key",
         pair.owner.request_slots, pair.owner.peer_requests
     ));
+    let most =
+        Plan::of(&crowd(admitted as u8), CpuSet::empty(), None).expect("the most clients plan");
+    let three = Plan::of(&crowd(3), CpuSet::empty(), None).expect("three clients plan");
+    assert_eq!((admitted, three.owner), (4, most.owner));
+    assert_eq!(most.owner.request_slots, pair.owner.request_slots);
+    page.states(&format!(
+        "Three or four clients divide the same table at a share of {} each.",
+        most.owner.peer_requests
+    ));
     page.states(&format!(
         "The owner file's loader takes {CLIENTS_MAX} `client.<n>` lines"
     ));
-    let refusal = third.to_string();
+    let refusal = past.to_string();
     assert!(
         page.raw.lines().any(|line| line == refusal),
         "the page quotes on one line: {refusal}"
@@ -486,7 +495,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (owner, put) = (&plan.owner, plan.owner.put);
     assert_eq!(pair.owner.peer_put_reserve, put.peer_puts);
     page.states(&format!(
-        "A client's session gets {} request slots. The owner holds a client's gets and its puts on places of \
+        "The session of one of at most two clients gets {} request slots. The owner holds a client's gets \
+         and its puts on places of \
          their own: {} places for the gets of each of two clients, {} for the gets of an owner's one client, \
          and {} for a client's puts. The owner holds {} puts in all, so two clients that each hold {} fill \
          that cap.",
@@ -497,7 +507,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         put.puts,
         put.peer_puts
     ));
-    assert_eq!(admitted as u32 * put.peer_puts, put.puts);
+    assert_eq!(admitted as u32 * most.owner.put.peer_puts, put.puts);
+    page.states(&format!(
+        "Each of three or four clients gets a session of {} request slots, {} places for its gets and {} \
+         for a put.",
+        most.owner.caps.slots,
+        gets(&most),
+        most.owner.put.peer_puts
+    ));
     let records = plan.index.fills();
     assert_eq!(records, [put.puts as usize]);
     assert_eq!(crate::net::Status::StoragePressure as u16, 9);

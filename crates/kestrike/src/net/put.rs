@@ -60,12 +60,18 @@ impl PutConfig {
         self.puts == 0 || write_cap >= u64::from(peers)
     }
 
+    /// Whether the PUT shares of `peers` peers lie within `puts`. The owner's start asks it of its peers, and
+    /// code that divides a PUT cap among configured clients ahead of a start asks it of their count.
+    pub(crate) fn shares_fit(&self, peers: u16) -> bool {
+        u64::from(peers) * u64::from(self.peer_puts) <= u64::from(self.puts)
+    }
+
     pub(super) fn fits(
         &self,
         (peers, slots): (u16, u32),
         (data_cap, write_cap, segment_len, joins): (u32, u64, usize, bool),
     ) -> bool {
-        u64::from(peers) * u64::from(self.peer_puts) <= u64::from(self.puts)
+        self.shares_fit(peers)
             && self.puts <= slots
             && u64::from(self.puts) * u64::from(self.window) <= u64::from(data_cap)
             && self.publish_tries > 0

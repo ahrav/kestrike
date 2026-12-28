@@ -37,8 +37,10 @@ use crate::oracle::Obligation::{Bytes, Isolation, Resources};
 use crate::sim::round::{Act, Actor, afresh, push_each, round};
 
 pub(super) const ENDPOINT: u32 = 0x00E1_0001;
-pub(crate) const PRINCIPALS: [u32; 2] = [0x0C11, 0x0C12];
-const KEYS: [[u8; 32]; 2] = [[0x6B; 32], [0x6C; 32]];
+/// The principals of up to four clients of one owner; the first two are [`PRINCIPALS`].
+pub(crate) const CROWD: [u32; 4] = [0x0C11, 0x0C12, 0x0C13, 0x0C14];
+pub(crate) const PRINCIPALS: [u32; 2] = [CROWD[0], CROWD[1]];
+const KEYS: [[u8; 32]; 4] = [[0x6B; 32], [0x6C; 32], [0x6D; 32], [0x6E; 32]];
 pub(super) const CAPS: Caps = Caps {
     slots: 4,
     window: 4,
@@ -134,7 +136,7 @@ pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
 pub(super) fn client_config(peer: usize) -> ClientConfig {
     ClientConfig {
         endpoint: ENDPOINT,
-        principal: PRINCIPALS[peer],
+        principal: CROWD[peer],
         caps: CAPS,
         fetch: FetchConfig {
             retry_us: 3_000,
@@ -153,16 +155,16 @@ pub(super) fn client_config(peer: usize) -> ClientConfig {
 }
 
 pub(crate) fn entries() -> [KeyEntry<'static>; 2] {
-    [
-        KeyEntry {
-            principal: PRINCIPALS[0],
-            key: &KEYS[0],
-        },
-        KeyEntry {
-            principal: PRINCIPALS[1],
-            key: &KEYS[1],
-        },
-    ]
+    let [first, second, ..] = crowd_entries();
+    [first, second]
+}
+
+/// The key entry of each principal of [`CROWD`].
+pub(crate) fn crowd_entries() -> [KeyEntry<'static>; 4] {
+    std::array::from_fn(|peer| KeyEntry {
+        principal: CROWD[peer],
+        key: &KEYS[peer],
+    })
 }
 
 pub(super) fn pool() -> PacketPool<'static> {
@@ -597,7 +599,7 @@ pub(crate) fn configured_client<'m>(
         sources,
         routes,
     };
-    let key = [entries()[peer]];
+    let key = [crowd_entries()[peer]];
     Client::initialize_with_nonce(
         config,
         memory,
