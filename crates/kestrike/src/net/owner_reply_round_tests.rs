@@ -1317,16 +1317,16 @@ fn two_peers_that_open_in_turn_share_a_transport_that_takes_one_datagram_a_batch
     });
 }
 
-/// When a HOLDER uses the turn's only datagram and the data round sends zero frames, the data round leads the next turn. Across six such one-datagram turns, the transport sends three HOLDERs and three INVALIDATEDs.
 #[test]
 fn control_replies_and_the_data_round_share_a_transport_that_takes_one_datagram_a_turn() {
     scene_with(OWNER, &PRINCIPALS, |mut scene| {
         install_view(&mut scene);
-        let (_covered, asked) = acknowledged_answers(&mut scene, 3);
+        let (_covered, asked) = acknowledged_answers(&mut scene, 4);
         let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
         let mut toward = [Vec::new(), Vec::new()];
-        for _ in 0..6 {
+        for _ in 0..8 {
             asks(&mut scene, 0, Kind::WhoHolds);
+            hello(&mut scene, 1);
             scene.owner.transport.room = Some(1);
             scene.turns(1);
             for peer in [0, 1] {
@@ -1336,10 +1336,11 @@ fn control_replies_and_the_data_round_share_a_transport_that_takes_one_datagram_
         assert_eq!(
             (
                 of_kind(&toward[0], Kind::Holder).len(),
+                of_kind(&toward[1], Kind::Challenge).len(),
                 invalidated(&toward[1])
             ),
-            (3, asked),
-            "six turns of one datagram each send three HOLDERs and the three INVALIDATED in order"
+            (2, 2, asked),
+            "eight turns of one datagram each send two HOLDERs, two CHALLENGEs and the four INVALIDATED in order"
         );
     });
 }
