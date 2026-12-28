@@ -1,3 +1,4 @@
+mod acts;
 mod count;
 #[cfg(test)]
 mod count_tests;
@@ -17,6 +18,9 @@ mod record;
 mod record_tests;
 #[cfg(test)]
 mod refusals_tests;
+mod verdict;
+#[cfg(test)]
+mod verdict_tests;
 #[cfg(test)]
 mod window;
 #[cfg(test)]
@@ -25,3 +29,6 @@ mod window_tests;
 pub(super) use judge::entered;
 #[cfg(not(test))]
 pub(super) use judge::main;
+pub(super) use verdict::entered as acts_entered;
+#[cfg(not(test))]
+pub(super) use verdict::main as acts_main;

@@ -87,6 +87,9 @@ pub fn measure() -> ! {
     if siblings::entered(std::env::args_os()) {
         siblings::main()
     }
+    if siblings::acts_entered(std::env::args_os()) {
+        siblings::acts_main()
+    }
     cell::subcommands::main()
 }
 
