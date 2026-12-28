@@ -3543,30 +3543,47 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
     ))
 }
 
-/// [`recorded`] for a case that attaches as `entry` and as no other, held to that entry on both sides of the
-/// write ([`held_to_entry`]): the case's check ahead of its environment's start
-/// ([`fence_premise::start_behind`]). A local record that stands in the directory is held to the entry first,
-/// so a directory of another attach entry is refused ahead of `connect`, the case's connection to the metadata
-/// service, and with no file written or changed. Returns the connected metadata.
+/// [`recorded`] for a case that attaches as `entry` and as no other: the case's check ahead of its
+/// environment's start ([`fence_premise::start_behind`]). Three holds stand ahead of `connect`, the case's
+/// connection to the metadata service, and of any write, in this order. The state directory passes the owner
+/// lock's rule: a 0700 directory of this user outside `/run`. A local record that stands is the entry's
+/// ([`held_to_entry`]). An `assignment` file that stands verifies under the directory's host key and carries
+/// the entry's key incarnation; a directory with no such file, an empty one or one with a host key alone,
+/// passes this hold and is written as [`recorded`] writes it. Behind the write the local record is held to
+/// the entry again.
 ///
 /// # Errors
 ///
-/// The refusal of [`held_to_entry`], ahead of the write or behind it.
+/// In words: the directory the rule refuses, the refusal of [`held_to_entry`] ahead of the write or behind
+/// it, an assignment that does not verify, and the key incarnation it carries where that is not the entry's.
 #[cfg(test)]
 fn recorded_as<M: crate::bind::Metadata>(
     lock: &mut OwnerLock,
     host: &Host,
     entry: u32,
     connect: impl FnOnce() -> M,
-) -> Result<M, String> {
+) -> Result<(), String> {
     use crate::failover::restart::{Local, LocalSource};
+    lock.check_authority_directory().map_err(|error| {
+        format!("not a 0700 state directory of this user outside /run: {error:?}")
+    })?;
     if lock.local() != Err(Local::Absent) {
         held_to_entry(lock, entry)?;
     }
-    let metadata = connect();
-    recorded(lock, host, &metadata, entry);
-    held_to_entry(lock, entry)?;
-    Ok(metadata)
+    if lock.state_dir().join("assignment").exists() {
+        let signed = lock.verified_assignment().map_err(|error| {
+            format!("the state directory's assignment does not verify: {error:?}")
+        })?;
+        let held = signed.fields().incarnation.get();
+        if entry.checked_add(1) != Some(held) {
+            return Err(format!(
+                "the state directory's assignment carries key incarnation {held}, and this run attaches as \
+                 entry {entry}, whose key incarnation is one above its number"
+            ));
+        }
+    }
+    recorded(lock, host, &connect(), entry);
+    held_to_entry(lock, entry)
 }
 
 /// A production attach reaches Live and round-trips a record on the bound volume: the state directory holds a host

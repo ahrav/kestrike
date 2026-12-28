@@ -846,7 +846,7 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
     let host = Host::system();
     let check = || recorded_as(&mut lock, &host, 0, || Imds::connect(60).unwrap());
     let behind = start_behind(check, || super::super::started(&mappings));
-    let (metadata, env) = behind.unwrap_or_else(|why| panic!("{why}"));
+    let ((), env) = behind.unwrap_or_else(|why| panic!("{why}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {
         allow_no_iommu: true,
@@ -864,6 +864,7 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
         limits: limits(),
     };
     let (summary, dropped) = on_stderr(&started, |console| {
+        let metadata = Imds::connect(60).unwrap();
         hold::<Spdk>(station, &metadata, seconds, console)
     });
     drop(guard);
