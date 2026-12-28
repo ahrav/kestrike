@@ -5555,11 +5555,19 @@ fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
         let pairs = named.iter().filter(|token| **token == "pair").count();
         assert_eq!(pairs, 1, "{named:?}");
     }
-    let drawn = body(device, "\npub(crate) fn authorities(", "\n}\n").concat();
+    let drawn = body(device, "\nfn authorities_of(", "\n}\n").concat();
+    let arms =
+        "letdraw=matchbounded{true=>super::binding::draw_bounded,false=>super::binding::draw,};";
+    assert_eq!(drawn.matches(arms).count(), 1, "{drawn}");
     let draw = "letpair=crate::storage::gate_fixture::own();\
-                catch_unwind(AssertUnwindSafe(||super::binding::draw(&mutlock.0,pair)))";
+                catch_unwind(AssertUnwindSafe(||draw(&mutlock.0,pair)))";
     assert_eq!(drawn.matches(draw).count(), 1, "{drawn}");
     assert_eq!(drawn.matches("pair").count(), 2, "{drawn}");
+    let unbounded = body(device, "\npub(crate) fn authorities(", "\n}\n").concat();
+    assert!(
+        unbounded.ends_with("{authorities_of(lock,count,false)"),
+        "{unbounded}"
+    );
 }
 
 #[test]

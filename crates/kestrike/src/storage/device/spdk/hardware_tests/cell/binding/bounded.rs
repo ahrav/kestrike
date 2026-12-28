@@ -1,8 +1,8 @@
 //! Each turn, a rig checks the measured owner's serving window and tallies observed Report renewals.
 //!
-//! On shared reach, the measured owner's attach-gate Report opens a boot-clock window with bounds from [`bounded_limits`]. A Report each period renews the window. The fixture's pair holds the registration.
+//! On shared reach, the measured owner's attach-gate Report opens a boot-clock window under the bounds of [`draw_bounded`]. A Report each period renews the window. The fixture's pair holds the registration.
 //!
-//! - ONE-LOOK: [`window_ended`] returns a stop reason only for `Basis::Report`. A `Withdrawn` machine yields [`SERVING_WITHDRAWN`]. A `Recovering` or `Serving` machine yields [`WINDOW_CLOSED`] when `now >= end` and `end` exists. A missed Report deadline alone leaves the run active, and a closed volume yields `None`.
+//! - ONE-LOOK: [`window_ended`] returns a stop reason only for `Basis::Report`. A `Withdrawn` machine yields [`SERVING_WITHDRAWN`]. A `Recovering` or `Serving` machine yields [`WINDOW_CLOSED`] when `now >= end` and `end` exists. A missed Report deadline alone leaves the run active, and a `Closed` machine yields `None`.
 //! - TALLY: the thread's tally holds what the looks observed since the last [`serving_member`].
 
 use std::cell::RefCell;
@@ -23,11 +23,11 @@ thread_local! {
 struct Tally {
     /// The Report period of the last volume a look judged, `None` before one.
     period_us: Option<u64>,
-    /// The token of the last look's tenure, with that tenure's Report counts and window start at that look.
+    /// The token of the last look's tenure, with that tenure's Report counts at that look and the last window start a look read in it.
     tenure: Option<(Token, ReportCounts, Option<u64>)>,
     /// The summed Report counts of the tenures that ended before `tenure`.
     earlier: ReportCounts,
-    /// The microseconds from each window start to the look that first read it.
+    /// The microseconds from each window start to the look that first read it: one entry for each certified Report a look observed.
     answers_us: Vec<u64>,
     /// `gap_us` tracks the largest gap between consecutive observed window starts within a tenure.
     gap_us: u64,
@@ -102,7 +102,7 @@ pub(crate) fn window_ended<P: Platform, D: Disk>(
 
 /// `p99` returns the nearest-rank 99th percentile of an ascending slice, or `None` for an empty one.
 fn p99(sorted: &[u64]) -> Option<u64> {
-    let rank = (sorted.len() * 99).div_ceil(100);
+    let rank = sorted.len().saturating_mul(99).div_ceil(100);
     sorted.get(rank.checked_sub(1)?).copied()
 }
 

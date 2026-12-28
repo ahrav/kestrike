@@ -37,7 +37,7 @@ fn locked(record: &Record) -> (BuildScratch, OwnerLock) {
     (scratch, lock)
 }
 
-/// The first authority a bench draws, with the limits its rig starts a driver under. `bounded` gives the bench the measure command's word.
+/// The first authority a bench draws, with the limits the rig starts that session's driver under. `bounded` gives the bench the measure command's word.
 fn drawn(bounded: bool) -> (ServingAuthority, ReservationLimits) {
     let (_scratch, mut lock) = locked(&Record::sample());
     let (env, arena) = (
@@ -62,9 +62,12 @@ fn drawn(bounded: bool) -> (ServingAuthority, ReservationLimits) {
         bench.bounded();
     }
     bench.draw(1).expect("a draw");
-    let limits = bench.sessions.limits().map_or_else(device::limits, Ok);
-    let authority = bench.sessions.take().pop_front().expect("a session");
-    (authority.expect("an authority"), limits.expect("limits"))
+    let session = bench.sessions.drawn.pop_front().expect("a session");
+    drop(bench);
+    let session = session.expect("a drawn session");
+    let limits = session.limits().map_or_else(device::limits, Ok);
+    let authority = session.take(&lock).expect("an authority").authority;
+    (authority, limits.expect("limits"))
 }
 
 fn served<'s, 'a>(

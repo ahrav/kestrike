@@ -402,11 +402,17 @@ pub(crate) fn unbound(env: Environment) -> Result<(), String> {
 pub(crate) struct Queued {
     drawn: super::binding::Draw,
     of: u64,
+    limits: Option<ReservationLimits>,
 }
 
 impl Queued {
     pub(crate) fn take(self, lock: &OwnerLock) -> Result<super::binding::Tenancy, String> {
         self.drawn.take(&lock.0)
+    }
+
+    /// The reservation limits the driver of this session's attach starts under: the bounded tenancy's for a session of the measure command's draw, `None` for the rig's own.
+    pub(crate) fn limits(&self) -> Option<ReservationLimits> {
+        self.limits
     }
 }
 
@@ -451,25 +457,30 @@ fn latest(lock: &OwnerLock) -> Option<u64> {
 }
 
 pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result<Queued, Refused>> {
-    authorities_by(lock, count, super::binding::draw)
+    authorities_of(lock, count, false)
 }
 
-/// The sessions of `count` draws under `lock`, each made by `draw`: the binding file's `draw`, or its `draw_bounded` for a measured owner.
-fn authorities_by(
+/// The sessions of `count` draws under `lock`. `bounded` selects the measure command's draw, the binding file's `draw_bounded`, and gives each session that tenancy's limits.
+fn authorities_of(
     lock: &mut OwnerLock,
     count: usize,
-    draw: fn(&mut crate::bind::OwnerLock, Pair) -> super::binding::Draw,
+    bounded: bool,
 ) -> VecDeque<Result<Queued, Refused>> {
     if count == 0 {
         return VecDeque::new();
     }
     let admitted = drawable(lock).and_then(|()| begun(lock));
+    let draw = match bounded {
+        true => super::binding::draw_bounded,
+        false => super::binding::draw,
+    };
+    let limits = bounded.then(super::binding::bounded_limits);
     (0..count)
         .map(|_| {
             let of = admitted.clone()?;
             let pair = crate::storage::gate_fixture::own();
             catch_unwind(AssertUnwindSafe(|| draw(&mut lock.0, pair)))
-                .map(|drawn| Queued { drawn, of })
+                .map(|drawn| Queued { drawn, of, limits })
                 .map_err(|panic| refused_draw(panic.as_ref()))
         })
         .collect()
@@ -537,7 +548,7 @@ impl<'b> Lent<'b> {
 pub(crate) struct Sessions<'b> {
     lock: &'b mut OwnerLock,
     pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
-    /// Set by [`Bound::bounded`]: each draw then makes sessions of the bounded tenancy, and [`Self::limits`] states the limits their drivers start under.
+    /// Set by [`Bound::bounded`]: each draw then makes sessions of the bounded tenancy.
     bounded: bool,
 }
 
@@ -548,11 +559,6 @@ impl<'b> Sessions<'b> {
             drawn: VecDeque::new(),
             bounded: false,
         }
-    }
-
-    /// The reservation limits a rig over these sessions starts its drivers under, `None` for the rig's own.
-    pub(crate) fn limits(&self) -> Option<ReservationLimits> {
-        (self.bounded).then(super::binding::bounded_limits)
     }
 
     pub(crate) fn lent(&mut self) -> (&OwnerLock, VecDeque<Result<Queued, Refused>>) {
@@ -579,11 +585,8 @@ impl<'b> Sessions<'b> {
         super::binding::state_held(Some(lock), lock.0.state_dir()).map_err(Cut::new)?;
         let held = super::binding::held_state(lock);
         let named = held == lock.0.state_dir();
-        let by = match self.bounded {
-            true => super::binding::draw_bounded,
-            false => super::binding::draw,
-        };
-        let draw = || authorities_by(lock, count, by);
+        let bounded = self.bounded;
+        let draw = || authorities_of(lock, count, bounded);
         self.drawn = match named {
             true => drawn_behind_zero(&held, draw)?,
             false => drawn_behind_held_zero(&held, draw)?,
@@ -645,7 +648,6 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         stretch: Stretch,
     ) -> Result<(), Cut> {
         self.stopped()?;
-        let limits = self.sessions.limits();
         let (lock, authorities) = self.sessions.lent();
         let mut rig = Spdk {
             lock,
@@ -667,7 +669,7 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
-            limits,
+            limits: None,
         };
         let ended = run.stretch(&mut rig, stretch);
         self.unstopped = !rig.idle();
@@ -1005,6 +1007,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         let drawn = (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))?;
+        self.limits = drawn.limits().or(self.limits);
         let lock = self.lock;
         let drawn = catch_unwind(AssertUnwindSafe(|| tenancy(lock, drawn)))
             .map_err(|_| Refused::new("store"))??;
