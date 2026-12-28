@@ -1789,12 +1789,13 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
 }
 
 type Named = Option<(ShardGeneration, ActivatedEpoch)>;
+type Carried = Option<(Named, Option<u8>)>;
 
 /// `Heard` pairs tenure-end observations with sealed reports to check which failed-write counts reach
 /// `write-failed`.
 struct Heard {
     ends: Vec<(u64, Named)>,
-    reports: Vec<(u64, Option<(Named, Option<u8>)>)>,
+    reports: Vec<(u64, Carried)>,
     fired: usize,
 }
 
@@ -1941,8 +1942,7 @@ fn each_tenure_of_165_s_that_ends_on_failed_writes_fires_write_failed_once_at_a_
     const S: u64 = 1_000_000;
     let heard = heard(12, 165 * S, 30 * S);
     for (end, tenure) in &heard.ends {
-        let counted =
-            |(_, entry): &&(u64, Option<(Named, Option<u8>)>)| *entry == Some((*tenure, Some(3)));
+        let counted = |(_, entry): &&(u64, Carried)| *entry == Some((*tenure, Some(3)));
         let carrying: Vec<u64> = (heard.reports.iter())
             .filter(counted)
             .map(|(at, _)| *at)
@@ -1965,7 +1965,8 @@ fn the_control_that_keeps_a_last_status_for_refused_capture_starts_alone_seals_f
     use crate::host::agent::tests::planted;
 
     const S: u64 = 1_000_000;
-    let counted = |(_, entry): &&(u64, Option<(Named, Option<u8>)>)| matches!(entry, Some((_, Some(count))) if *count > 0);
+    let counted =
+        |(_, entry): &&(u64, Carried)| matches!(entry, Some((_, Some(count))) if *count > 0);
     let short = planted("refused-alone", || heard(60, 1_170_000, 30 * S));
     let first = short.ends[0].0;
     let behind = short.reports.iter().filter(|(at, _)| *at >= first);
