@@ -16,7 +16,7 @@ use super::super::device::{
     DeviceStatus, DmaRange, QuiesceStatus, RefusalReason, SubmitRefusal,
 };
 #[cfg(test)]
-use super::super::device::{Disk, ReservationCommand};
+use super::super::device::{Disk, Operation, ReservationCommand};
 use crate::failover::evidence::Pair;
 #[cfg(test)]
 use crate::failover::evidence::RESERVATION_CONFLICT;
@@ -460,6 +460,12 @@ pub(crate) struct Registry {
     /// While set, a preempt that names its issuer's own key ends every registration under that key, the issuer's
     /// included, and sets `rtype` to 0 if the removal leaves no holder.
     pub(crate) preempt_unregisters: bool,
+    /// While set, a reservation command waits behind the data commands this simulated device held when the
+    /// driver took it: it completes once the device delivered as many reads and writes as it had accepted by
+    /// then.
+    pub(crate) behind: Option<super::super::device::sim::SimControl>,
+    /// The Reports the host doubles completed.
+    pub(crate) answered: usize,
 }
 
 /// The test's handle on a [`Reserving`] driver's registry.
@@ -480,6 +486,9 @@ pub(crate) struct Reserving {
     limits: Option<ReservationLimits>,
     /// This host's reservation commands awaiting their completion.
     pending: VecDeque<(CommandToken, ReservationCommand, DmaRange)>,
+    /// For each command of `pending`, the data commands the device of [`Registry::behind`] had accepted when the
+    /// driver took it, zero with no such device.
+    marks: VecDeque<usize>,
     /// Set once the inner device proved its stop; every later reservation submit refuses `DeviceGone`.
     stopped: bool,
     drained: bool,
@@ -535,6 +544,12 @@ fn trace(event: PickEvent) {
     });
 }
 
+/// The reads and writes `device` delivered over its life.
+#[cfg(test)]
+fn data_commands_ended(device: &super::super::device::sim::SimControl) -> usize {
+    device.delivered(Operation::Read) + device.delivered(Operation::Write)
+}
+
 /// `inner` with an empty registrant table, and the handle on it.
 #[cfg(test)]
 pub(crate) fn reserving(inner: SimDisk) -> (Reserving, Control) {
@@ -587,6 +602,8 @@ impl Default for Registry {
             held: 0,
             unrung: false,
             preempt_unregisters: false,
+            behind: None,
+            answered: 0,
         }
     }
 }
@@ -607,6 +624,7 @@ pub(crate) fn reserving_as(
         cntlid,
         limits: Some(limits()),
         pending: VecDeque::new(),
+        marks: VecDeque::new(),
         stopped: false,
         drained: false,
         admitted: false,
@@ -832,9 +850,15 @@ impl Reserving {
         let mut registry = self.registry.borrow_mut();
         crate::instrument::unmeasured(|| {
             while registry.budget != Some(0) && sink.remaining() > 0 {
+                let ended = registry.behind.as_ref().map(data_commands_ended);
+                if (self.marks.front().zip(ended)).is_some_and(|(mark, ended)| *mark > ended) {
+                    break;
+                }
                 let Some((token, command, memory)) = self.pending.pop_front() else {
                     break;
                 };
+                self.marks.pop_front();
+                registry.answered += usize::from(command.is_report());
                 if matches!(command, ReservationCommand::Report { .. })
                     && let Some((control, pair)) = registry.reach_at_report.take()
                 {
@@ -1024,6 +1048,11 @@ unsafe impl Disk for Reserving {
             registry.log.push(command);
             registry.issuers.push(own);
             self.pending.push_back((token, command, memory));
+            let accepted = |device: &super::super::device::sim::SimControl| {
+                device.accepted(Operation::Read) + device.accepted(Operation::Write)
+            };
+            self.marks
+                .push_back(registry.behind.as_ref().map_or(0, accepted));
         });
         if let Some(control) = registry.gone_at_submit.take() {
             control.set_gone();
@@ -1048,6 +1077,7 @@ unsafe impl Disk for Reserving {
         let status = self.inner.quiesce();
         if status == QuiesceStatus::Stopped {
             self.pending.clear();
+            self.marks.clear();
             self.stopped = true;
         }
         status
