@@ -2729,12 +2729,15 @@ fn a_batch_reaches_the_wire_in_groups_of_at_most_sixty_four() {
 }
 
 #[test]
-fn the_store_client_of_a_table_reads_seventy_pages_in_a_group_of_sixty_four_and_one_of_six() {
+fn the_store_client_of_a_table_reads_seventy_records_of_no_stated_size_in_groups_of_sixteen_and_its_class_states_64_requests_and_6553600_bytes_a_call()
+ {
     let fake = FakeTable::new();
     let groups = Arc::new(Mutex::new(Vec::new()));
     let wire = Groups(fake.clone(), Arc::clone(&groups));
     let table = Table::open(store_client(wire, "fake", DEADLINE), NAME).unwrap();
-    let mut client = StoreClient::open(Dynamo(table), Log::default()).unwrap();
+    let class = Dynamo(table);
+    assert_eq!((class.at_once(), class.call_bytes()), (64, 6_553_600));
+    let mut client = StoreClient::open(class, Log::default()).unwrap();
     let created = client.create_shard(ShardRecord {
         pages: NonZeroU16::new(70).unwrap(),
         ..record()
@@ -2744,7 +2747,7 @@ fn the_store_client_of_a_table_reads_seventy_pages_in_a_group_of_sixty_four_and_
     let keys: Vec<Key> = (0..70).map(|page| Key::Page(shard(), page)).collect();
     let read = client.read_all::<CoveragePage>(&keys);
     assert!(read.iter().all(Result::is_ok), "{read:?}");
-    assert_eq!(*groups.lock().unwrap(), [64, 6]);
+    assert_eq!(*groups.lock().unwrap(), [16, 16, 16, 16, 6]);
 }
 
 struct Unsending(FakeTable);

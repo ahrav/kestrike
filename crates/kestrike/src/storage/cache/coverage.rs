@@ -1686,7 +1686,19 @@ impl Coverage {
             return;
         }
         let (chunks, _) = value.entries.as_chunks::<ENTRY_LEN>();
-        self.reserve(chunks.len());
+        let mut more = chunks.len();
+        if self.full + self.deleted + more > self.limit() {
+            more = chunks
+                .iter()
+                .filter(|chunk| {
+                    let (key, interval) =
+                        entry_of(chunk).expect("entries_on checked every interval");
+                    let held = |other| interval.within(other);
+                    self.find(&key, self.hash(&key), held).is_none()
+                })
+                .count();
+        }
+        self.reserve(more);
         let mut hashes = [KeyHash(0); 32];
         for batch in chunks.chunks(hashes.len()) {
             for (hash, chunk) in hashes.iter_mut().zip(batch) {
@@ -2495,8 +2507,9 @@ impl Fencing {
             .map(|&page| Key::Page(self.shard, page))
             .collect();
         let mut refusal = None;
+        let bytes = self.coverage.limits.page_bytes;
         let mut shown = unfenced.iter();
-        let reads = client.read_until(&keys, |read| {
+        let reads = client.read_until(&keys, bytes, |read| {
             let page = *shown
                 .next()
                 .expect("the client shows one read for each key");
@@ -2528,13 +2541,16 @@ impl Fencing {
             return self.latched(Err(withdraw));
         }
         let own = self.own;
-        let written = client.replace_all(basis.iter().map(|(_, read)| {
-            let next = CoveragePage {
-                fence: own,
-                ..read.value().clone()
-            };
-            (read, next)
-        }));
+        let written = client.replace_within(
+            bytes,
+            basis.iter().map(|(_, read)| {
+                let next = CoveragePage {
+                    fence: own,
+                    ..read.value().clone()
+                };
+                (read, next)
+            }),
+        );
         Arc::make_mut(&mut self.coverage).reserve_for(written.iter().flatten().map(Read::value));
         let mut passed = Passed {
             written: basis.len(),
