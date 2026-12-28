@@ -176,6 +176,7 @@ fn started(pool: &Path, owner: &str) -> io::Result<HeldMemory> {
         _ => {}
     }
     let (owner, at) = own(&above, pool, OsStr::new(owner))?;
+    super::owner_budgets::names_held(&at)?;
     let numbers = owner.names_where(|_| true)?;
     let highest = numbers
         .iter()

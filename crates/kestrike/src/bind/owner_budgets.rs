@@ -1,21 +1,20 @@
 //! The host's table of owner budgets: one entry in the device lock directory for each running owner.
 //!
 //! - BUDGETS-SUMMED: [`OwnerBudgets::enter`] holds [`TABLE_LOCK`] from the directory listing through its
-//!   entry write. It adds the caller's bytes to the bytes of each entry whose owner runs and makes the
-//!   caller's entry only when the sum is at most the host's `MemTotal`. A later call counts an earlier
-//!   caller's bytes while that caller holds its entry's lock.
+//!   entry write. It adds the caller's bytes to the bytes of each counted entry and makes the
+//!   caller's entry only when the sum is at most the host's `MemTotal`.
 //! - ENTRY-HELD: an owner holds an exclusive lock on its entry's open file while its [`OwnerBudgets`] lives.
-//!   The kernel ends that lock when the owner's process ends. `enter` removes each entry whose lock it
-//!   takes, so the sum counts the locked entries.
+//!   The kernel ends that lock when the owner's process ends. `enter` counts each locked entry.
 
-use std::ffi::OsStr;
+use std::cell::RefCell;
+use std::ffi::{OsStr, OsString};
 use std::fmt::{self, Display};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,7 +39,56 @@ const TABLE_POLL: Duration = Duration::from_millis(5);
 /// ENTRY-HELD: one owner's entry in the host's table. The entry's lock lasts as long as its open file.
 #[derive(Debug)]
 pub struct OwnerBudgets {
-    _file: File,
+    file: File,
+}
+
+struct Entered {
+    table: HeldDirectory,
+    name: String,
+    inode: u64,
+    named: bool,
+}
+
+thread_local! {
+    static ENTERED: RefCell<Option<Entered>> = const { RefCell::new(None) };
+}
+
+impl Drop for OwnerBudgets {
+    fn drop(&mut self) {
+        let inode = self.file.metadata().ok().map(|found| found.ino());
+        ENTERED.with_borrow_mut(|entered| {
+            if entered.as_ref().map(|entered| entered.inode) == inode {
+                *entered = None;
+            }
+        });
+    }
+}
+
+pub(super) fn names_held(dir: &Path) -> io::Result<()> {
+    ENTERED.with_borrow_mut(|entered| {
+        let Some(entered) = entered.as_mut().filter(|entered| !entered.named) else {
+            return Ok(());
+        };
+        let line = format!("{}\n", dir.as_os_str().as_bytes().escape_ascii());
+        let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_NOFOLLOW;
+        let mut entry = entered.table.entry(OsStr::new(&entered.name), flags, 0)?;
+        let found = entry.metadata()?;
+        let whole = u64::try_from(line.len())
+            .ok()
+            .and_then(|line| found.len().checked_add(line));
+        let whole = whole.is_some_and(|whole| whole <= ENTRY_BYTES) && dir.is_absolute();
+        if found.ino() != entered.inode || !whole {
+            let refused = format!(
+                "the entry {} takes no held directory: it is another file than this owner's, the two exceed \
+                 {ENTRY_BYTES} bytes, or the directory's path is relative",
+                entered.name
+            );
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, refused));
+        }
+        entry.write_all(line.as_bytes())?;
+        entered.named = true;
+        Ok(())
+    })
 }
 
 /// [`OwnerBudgets::enter`] returns a `BudgetsRefusal` when it refuses a start.
@@ -140,8 +188,15 @@ impl OwnerBudgets {
         }
         #[cfg(test)]
         super::replay_control::act_ahead_of("budgetsSummed");
-        let file = made(&table, &taken, &line).map_err(BudgetsRefusal::Table)?;
-        Ok(Self { _file: file })
+        let (file, name) = made(&table, &taken, &line).map_err(BudgetsRefusal::Table)?;
+        let inode = file.metadata().map_err(BudgetsRefusal::Table)?.ino();
+        ENTERED.set(Some(Entered {
+            table,
+            name,
+            inode,
+            named: false,
+        }));
+        Ok(Self { file })
     }
 }
 
@@ -176,11 +231,75 @@ fn number(name: &[u8]) -> Option<u32> {
     super::canonical_number(name.strip_prefix(ENTRY_PREFIX.as_bytes())?)
 }
 
-fn read(text: &str) -> Option<(String, u64)> {
-    let (bytes, name) = text.strip_suffix('\n')?.split_once(' ')?;
+struct Entry {
+    owner: String,
+    bytes: u64,
+    held: Option<PathBuf>,
+}
+
+fn read(text: &str) -> Option<Entry> {
+    let printable =
+        |text: &str| !text.is_empty() && text.bytes().all(|byte| (0x20..=0x7e).contains(&byte));
+    let (first, rest) = text.split_once('\n')?;
+    let (bytes, name) = first.split_once(' ')?;
     let bytes = super::canonical_number(bytes.as_bytes())?;
-    let printable = name.bytes().all(|byte| (0x20..=0x7e).contains(&byte));
-    (!name.is_empty() && printable).then(|| (name.to_owned(), bytes))
+    let held = match rest {
+        "" => None,
+        rest => {
+            let line = rest.strip_suffix('\n').filter(|line| printable(line))?;
+            let held = unescaped(line).filter(|held| held.first() == Some(&b'/'))?;
+            Some(PathBuf::from(OsString::from_vec(held)))
+        }
+    };
+    printable(name).then(|| Entry {
+        owner: name.to_owned(),
+        bytes,
+        held,
+    })
+}
+
+fn unescaped(line: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(line.len());
+    let mut rest = line.as_bytes();
+    while let [first, tail @ ..] = rest {
+        let (byte, tail) = match (first, tail) {
+            (b'\\', [b'x', high, low, tail @ ..]) => {
+                let digits = std::str::from_utf8(&[*high, *low]).ok()?.to_owned();
+                (u8::from_str_radix(&digits, 16).ok()?, tail)
+            }
+            (b'\\', [b't', tail @ ..]) => (b'\t', tail),
+            (b'\\', [b'r', tail @ ..]) => (b'\r', tail),
+            (b'\\', [b'n', tail @ ..]) => (b'\n', tail),
+            (b'\\', [escaped @ (b'\'' | b'"' | b'\\'), tail @ ..]) => (*escaped, tail),
+            (b'\\', _) => return None,
+            (plain, tail) => (*plain, tail),
+        };
+        bytes.push(byte);
+        rest = tail;
+    }
+    (bytes.escape_ascii().to_string() == line).then_some(bytes)
+}
+
+/// `stands` treats `NotFound` when opening `dir` as empty and every other read error as evidence of an entry.
+fn stands(dir: &Path) -> bool {
+    let starts = match fs::read_dir(dir) {
+        Ok(starts) => starts,
+        Err(error) => return error.kind() != io::ErrorKind::NotFound,
+    };
+    for start in starts {
+        let Ok(start) = start else {
+            return true;
+        };
+        match fs::read_dir(start.path()) {
+            Ok(mut files) => {
+                if files.next().is_some() {
+                    return true;
+                }
+            }
+            Err(_) => return true,
+        }
+    }
+    false
 }
 
 struct Standing {
@@ -199,25 +318,47 @@ fn standing(table: &HeldDirectory) -> io::Result<Standing> {
     for at in numbers {
         let name = format!("{ENTRY_PREFIX}{at}");
         let entry = table.regular(OsStr::new(&name), false)?;
-        match entry.try_lock() {
-            Ok(()) => table.unlink(OsStr::new(&name))?,
-            Err(TryLockError::WouldBlock) => {
-                let line = Host::fitting(&entry, ENTRY_BYTES)?.and_then(|text| read(&text));
-                let Some(owner) = line else {
-                    let malformed =
-                        format!("the locked entry {name} holds another text than one line");
-                    return Err(io::Error::new(io::ErrorKind::InvalidData, malformed));
-                };
-                owners.push(owner);
+        let ended = match entry.try_lock() {
+            Ok(()) => true,
+            Err(TryLockError::WouldBlock) => false,
+            Err(TryLockError::Error(error)) => return Err(error),
+        };
+        // When `Host::fitting` fails for an ended owner, the next start removes the entry and counts zero bytes for it.
+        let text = match Host::fitting(&entry, ENTRY_BYTES) {
+            Ok(text) => text,
+            Err(_) if ended => None,
+            Err(error) => return Err(error),
+        };
+        let read = text.and_then(|text| read(&text));
+        match (ended, read) {
+            (false, Some(Entry { owner, bytes, .. })) => {
+                owners.push((owner, bytes));
                 taken.push(at);
             }
-            Err(TryLockError::Error(error)) => return Err(error),
+            (false, None) => {
+                let malformed =
+                    format!("the locked entry {name} holds another text than an entry's");
+                return Err(io::Error::new(io::ErrorKind::InvalidData, malformed));
+            }
+            (
+                true,
+                Some(Entry {
+                    owner,
+                    bytes,
+                    held: Some(dir),
+                }),
+            ) if stands(&dir) => {
+                let ended = format!("{owner} (ended, its files stand under {})", dir.display());
+                owners.push((ended, bytes));
+                taken.push(at);
+            }
+            (true, _) => table.unlink(OsStr::new(&name))?,
         }
     }
     Ok(Standing { owners, taken })
 }
 
-fn made(table: &HeldDirectory, taken: &[u32], line: &str) -> io::Result<File> {
+fn made(table: &HeldDirectory, taken: &[u32], line: &str) -> io::Result<(File, String)> {
     let free = (0..=u32::MAX).find(|at| !taken.contains(at));
     let free = free.ok_or_else(|| io::Error::other("every entry number is taken"))?;
     let name = format!("{ENTRY_PREFIX}{free}");
@@ -231,5 +372,5 @@ fn made(table: &HeldDirectory, taken: &[u32], line: &str) -> io::Result<File> {
         TryLockError::Error(error) => error,
     })?;
     entry.write_all(line.as_bytes())?;
-    Ok(entry)
+    Ok((entry, name))
 }
