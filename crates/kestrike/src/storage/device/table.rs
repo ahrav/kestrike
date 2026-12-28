@@ -636,6 +636,65 @@ const HOLD_BYTES: usize = 16;
 
 const _: () = assert!(LIST_HOLDS == 0x1f);
 
+/// A write list's references in arrival order, with each reference's identity bytes and list entry.
+/// [`CommandTable::list`] checks and adds a reference; [`CommandTable::submit_write_list`] adds the buffer's head and tail.
+pub struct ListRun<'a> {
+    holds: Vec<NicHold<'a>>,
+    /// `pieces[0]` reserves the head slot, `pieces[1..=holds.len()]` stores the reference ranges in arrival order, and `pieces[holds.len() + 1]` reserves the tail slot.
+    pieces: Box<[DmaRange]>,
+    /// Each reference's [`HOLD_BYTES`] in arrival order: incarnation, buffer index, then pool kind number.
+    identities: Box<[u8]>,
+    /// The sum of the references' lengths.
+    bytes: u32,
+    /// The header bytes that [`CommandTable::front`] writes ahead of the first reference; zero once written.
+    front: u32,
+    /// The pools of the table that checked the references.
+    pools: Option<&'a Pools>,
+}
+
+impl<'a> ListRun<'a> {
+    /// A run that holds at most `min(pieces, LIST_HOLDS)` references.
+    pub fn with_capacity(pieces: usize) -> Self {
+        let pieces = pieces.min(LIST_HOLDS);
+        let unlisted = DmaRange::new(NonNull::dangling(), 0, 0);
+        Self {
+            holds: Vec::with_capacity(pieces),
+            pieces: vec![unlisted; pieces + 2].into_boxed_slice(),
+            identities: vec![0; pieces * HOLD_BYTES].into_boxed_slice(),
+            bytes: 0,
+            front: 0,
+            pools: None,
+        }
+    }
+
+    /// Heap bytes that [`with_capacity`](Self::with_capacity) allocates for `pieces`.
+    pub fn heap_bytes(pieces: usize) -> usize {
+        let pieces = pieces.min(LIST_HOLDS);
+        pieces * (size_of::<NicHold<'_>>() + size_of::<DmaRange>() + HOLD_BYTES)
+            + 2 * size_of::<DmaRange>()
+    }
+
+    pub fn len(&self) -> usize {
+        self.holds.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.holds.is_empty()
+    }
+
+    /// The drain yields references in arrival order when iterated forward and leaves the run empty.
+    pub fn drain(&mut self) -> std::vec::Drain<'_, NicHold<'a>> {
+        (self.bytes, self.front) = (0, 0);
+        self.holds.drain(..)
+    }
+
+    /// Clearing the run preserves its association with `pools`.
+    pub fn clear(&mut self) {
+        (self.bytes, self.front) = (0, 0);
+        self.holds.clear();
+    }
+}
+
 /// The count of whole runs of [`RUN`] records at the start of `records` that hold no command.
 /// Always inlined: the scan runs inside the drain's loop, which lets the compiler keep the loop's cursor and counts in registers across it.
 #[inline(always)]
@@ -864,6 +923,12 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         }
     }
 
+    pub fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        if custody::admits_submit(self.admission) {
+            self.disk.write_lane(lane);
+        }
+    }
+
     pub fn writes_apart(&self) -> bool {
         self.disk.writes_apart()
     }
@@ -946,37 +1011,122 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         self.submit_command(Operation::Write, buffer, device, None, true)
     }
 
+    /// Checks `hold` and adds it to `run` with its identity bytes and list entry.
+    ///
+    /// # Errors
+    ///
+    /// Each refusal returns `hold` and leaves `run` unchanged. `TooLong`: the run is full or adding `hold` would exceed the device's maximum transfer. `ForeignArena`: `hold` belongs to a pool outside `self.pools`, or `run.pools` identifies a different `Pools` instance. `Unaligned`: the offset or length has a nonzero remainder modulo [`IO_UNIT`], or the length is zero.
+    pub fn list(
+        &self,
+        run: &mut ListRun<'a>,
+        hold: NicHold<'a>,
+    ) -> Result<(), (NicHold<'a>, Refusal)> {
+        self.listed(run, hold, false)
+    }
+
+    /// Like [`list`](Self::list), but uses [`NicHold::pad_back`] to extend the reference to an [`IO_UNIT`] boundary. `TooLong` and `ForeignArena` return `hold` before padding, preserving its range and buffer bytes.
+    pub fn list_padded(
+        &self,
+        run: &mut ListRun<'a>,
+        hold: NicHold<'a>,
+    ) -> Result<(), (NicHold<'a>, Refusal)> {
+        self.listed(run, hold, true)
+    }
+
+    /// `front` prepends `header` to the first reference and lists the extended range. It returns `false` and leaves `run` unchanged if `run.holds` is empty, `run.front` is zero, `header.len()` differs from `run.front`, or [`NicHold::put_front`] refuses the header.
+    pub fn front(&self, run: &mut ListRun<'a>, header: &[u8]) -> bool {
+        let Some(first) = run.holds.first_mut() else {
+            return false;
+        };
+        if run.front == 0 || header.len() != run.front as usize || !first.put_front(header) {
+            return false;
+        }
+        run.pieces[1] = first.memory();
+        run.bytes += std::mem::take(&mut run.front);
+        true
+    }
+
+    fn listed(
+        &self,
+        run: &mut ListRun<'a>,
+        mut hold: NicHold<'a>,
+        pad: bool,
+    ) -> Result<(), (NicHold<'a>, Refusal)> {
+        let unit = IO_UNIT as u32;
+        let (offset, len) = hold.span();
+        let count = run.holds.len();
+        let front = match count {
+            0 if !pad => hold.fronting(),
+            _ => 0,
+        };
+        let padded = match pad {
+            true => len.checked_next_multiple_of(unit),
+            false => Some(len),
+        };
+        let bytes = padded
+            .and_then(|len| run.bytes.checked_add(len))
+            .filter(|sum| {
+                (sum.checked_add(run.front + front))
+                    .is_some_and(|sum| sum <= self.geometry.max_transfer())
+            });
+        let room = count + 2 < run.pieces.len() && count < run.holds.capacity();
+        let (Some(bytes), true) = (bytes, room) else {
+            return Err((hold, Refusal::TooLong));
+        };
+        let checked = run
+            .pools
+            .is_none_or(|pools| std::ptr::eq(pools, self.pools));
+        if !checked || !hold.belongs_to(self.pools) {
+            return Err((hold, Refusal::ForeignArena));
+        }
+        if pad && !hold.pad_back() {
+            return Err((hold, Refusal::Unaligned));
+        }
+        let (offset, len) = match pad {
+            true => hold.span(),
+            false => (offset - front, len + front),
+        };
+        if !offset.is_multiple_of(unit) || !len.is_multiple_of(unit) || len == 0 {
+            return Err((hold, Refusal::Unaligned));
+        }
+        let (kind, index, incarnation) = hold.identity();
+        let place = &mut run.identities[count * HOLD_BYTES..(count + 1) * HOLD_BYTES];
+        place[..8].copy_from_slice(&incarnation.to_le_bytes());
+        place[8..12].copy_from_slice(&index.to_le_bytes());
+        place[12..].copy_from_slice(&(kind.index() as u32).to_le_bytes());
+        run.pieces[count + 1] = hold.memory();
+        run.bytes = bytes;
+        run.front += front;
+        run.pools = Some(self.pools);
+        run.holds.push(hold);
+        Ok(())
+    }
+
     pub fn submit_write_list(
         &mut self,
         buffer: Buffer<'a>,
         head: u32,
-        holds: &mut Vec<NicHold<'a>>,
+        run: &mut ListRun<'a>,
         tail: Range<u32>,
         device: DeviceRange,
     ) -> Result<CommandToken, Rejected<'a>> {
-        if holds.is_empty() && tail.is_empty() && head == device.byte_len() {
+        if run.holds.is_empty() && tail.is_empty() && head == device.byte_len() {
             return self.submit_write(buffer, device);
         }
-        if let Err(refusal) = self.check_list(&buffer, head, holds, &tail, device) {
+        if let Err(refusal) = self.check_list(&buffer, head, run, &tail, device) {
             return Err(Rejected { buffer, refusal });
         }
         let full = self.free.len() as u32 + self.reservation_pending <= self.reservation_share;
-        let Some(slot) = self.free.pop().filter(|_| !full) else {
+        let Some(slot) = (!full).then(|| self.free.pop()).flatten() else {
             let refusal = Refusal::TableFull {
                 abandoned: self.abandoned,
             };
             return Err(Rejected { buffer, refusal });
         };
         let mut buffer = buffer;
-        let count = holds.len();
+        let count = run.holds.len();
         let identities = head as usize..head as usize + count * HOLD_BYTES;
-        let (places, _) = buffer.bytes_mut()[identities].as_chunks_mut::<HOLD_BYTES>();
-        for (hold, place) in holds.iter().zip(places) {
-            let (kind, index, incarnation) = hold.identity();
-            place[..8].copy_from_slice(&incarnation.to_le_bytes());
-            place[8..12].copy_from_slice(&index.to_le_bytes());
-            place[12..].copy_from_slice(&(kind.index() as u32).to_le_bytes());
-        }
+        buffer.bytes_mut()[identities].copy_from_slice(&run.identities[..count * HOLD_BYTES]);
         let Ok(whole) = buffer.range(IO_UNIT as u32) else {
             unreachable!("a pool buffer holds one unit")
         };
@@ -987,14 +1137,13 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             };
             DmaRange::new(addr, whole.offset() + at as usize, len)
         };
-        let mut pieces = [whole; LIST_HOLDS + 2];
-        let mut listed = 0;
-        let lent = holds.iter().map(NicHold::memory);
-        let first = (head > 0).then(|| own(0, head));
-        let last = (!tail.is_empty()).then(|| own(tail.start, tail.end - tail.start));
-        for piece in first.into_iter().chain(lent).chain(last) {
-            pieces[listed] = piece;
-            listed += 1;
+        let (first, mut end) = (usize::from(head == 0), count + 1);
+        if head > 0 {
+            run.pieces[0] = own(0, head);
+        }
+        if !tail.is_empty() {
+            run.pieces[end] = own(tail.start, tail.end - tail.start);
+            end += 1;
         }
         let record = &mut self.records[usize::from(slot)];
         let token = custody::next_token(record.token.raw())
@@ -1010,23 +1159,25 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             reservation: false,
             list: (count as u8, head),
         };
-        let kept = ManuallyDrop::new(std::mem::take(holds));
-        // SAFETY: The reservation owns `buffer`, and `next_token` gives the free slot a fresh generation. Each `NicHold` keeps its buffer off the free stack and its handle's mutable view closed until the table returns the reference at the command's terminal event or a proven stop. `check_list` verifies that each piece's buffer offset and length are multiples of `IO_UNIT` and that the lengths sum to `device.byte_len()`.
+        let kept = ManuallyDrop::new(std::mem::take(&mut run.holds));
+        let listed = std::mem::take(&mut run.bytes);
+        // SAFETY: The reservation owns `buffer`, and `next_token` gives the free slot a fresh generation. Each `NicHold` keeps its buffer off the free stack and its handle's mutable view closed until the table returns the reference at the command's terminal event or a proven stop. `list` verified that each reference's pool is one of the table's and that its buffer offset and length are multiples of `IO_UNIT`. `check_list` verifies that the head and the tail lie on multiples of `IO_UNIT` and that the lengths sum to `device.byte_len()`.
         let result = unsafe {
             self.disk
-                .submit_write_list(token, device, &pieces[..listed])
+                .submit_write_list(token, device, &run.pieces[first..end])
         };
         let mut kept = ManuallyDrop::into_inner(kept);
         match result {
             Ok(()) => {
                 reservation.accept();
                 kept.drain(..).for_each(|hold| _ = hold.into_raw());
-                *holds = kept;
+                run.holds = kept;
                 self.admission = custody::relayed(self.admission, self.reported_loss());
                 Ok(token)
             }
             Err(refusal) => {
-                *holds = kept;
+                run.holds = kept;
+                run.bytes = listed;
                 let buffer = reservation.refuse(refusal.reason == RefusalReason::DeviceGone);
                 self.release(slot);
                 Err(Rejected {
@@ -1041,7 +1192,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         &self,
         buffer: &Buffer<'a>,
         head: u32,
-        holds: &[NicHold<'a>],
+        run: &ListRun<'a>,
         tail: &Range<u32>,
         device: DeviceRange,
     ) -> Result<(), Refusal> {
@@ -1056,31 +1207,34 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         if device.end() > self.geometry.capacity() {
             return Err(Refusal::OutOfCapacity);
         }
-        if device.byte_len() > self.geometry.max_transfer() || holds.len() > LIST_HOLDS {
+        let count = run.holds.len();
+        if device.byte_len() > self.geometry.max_transfer() || count > LIST_HOLDS {
             return Err(Refusal::TooLong);
         }
         let room = match tail.is_empty() {
             true => buffer.capacity() as u64,
             false => u64::from(tail.start),
         };
-        if u64::from(head) + (holds.len() * HOLD_BYTES) as u64 > room
+        if u64::from(head) + (count * HOLD_BYTES) as u64 > room
             || tail.end as usize > buffer.capacity()
         {
             return Err(Refusal::SpanTooLong);
         }
-        if holds.iter().any(|hold| !hold.belongs_to(self.pools)) {
+        if count > 0
+            && !run
+                .pools
+                .is_some_and(|pools| std::ptr::eq(pools, self.pools))
+        {
             return Err(Refusal::ForeignArena);
         }
         let whole = |offset: u32, len: u32| offset.is_multiple_of(unit) && len.is_multiple_of(unit);
-        let sum = holds.iter().try_fold(u64::from(head), |sum, hold| {
-            let (offset, len) = hold.span();
-            (whole(offset, len) && len > 0).then(|| sum + u64::from(len))
-        });
-        let sum = sum.map(|sum| sum + u64::from(tail.end.saturating_sub(tail.start)));
+        let sum =
+            u64::from(head) + u64::from(run.bytes) + u64::from(tail.end.saturating_sub(tail.start));
         if !whole(head, tail.start)
             || !whole(tail.end, 0)
+            || run.front != 0
             || !device.byte_len().is_multiple_of(self.geometry.block_size())
-            || sum != Some(u64::from(device.byte_len()))
+            || sum != u64::from(device.byte_len())
         {
             return Err(Refusal::Unaligned);
         }

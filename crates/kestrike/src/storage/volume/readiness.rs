@@ -9,6 +9,7 @@ use super::super::owner::Storage;
 use super::super::readiness::{Event, ReadinessError, State};
 use super::attach::Volume;
 use super::report::RecoveryPhase;
+use std::sync::atomic::Ordering;
 
 impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// `readiness` reads the volume's recovery readiness.
@@ -22,6 +23,35 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub(crate) fn replaced(&mut self) {
         self.storage.readiness.replace(false);
+    }
+
+    pub(crate) fn lend_ahead(&mut self, ahead: bool) {
+        self.ahead = ahead;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lends_ahead(&self) -> bool {
+        self.ahead
+    }
+
+    pub(crate) fn certify_to(&mut self, end: u64) {
+        (self.journal_words.certain).fetch_max(end, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn certified_to(&self) -> u64 {
+        self.journal_words.certain.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn certain(&self) -> bool {
+        let words = self.journal_words;
+        words.freed.load(Ordering::Acquire) <= words.certain.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn sends_ahead(&mut self) -> bool {
+        let ahead = self.ahead && self.certain();
+        self.report.lends_checked += u64::from(!ahead);
+        ahead
     }
 
     /// `begin_replay` begins replay under a subscription to `feed` resuming after feed position `from`, zero before the first event. The volume recovers no feed position, so a subscription of another feed contract, or one resuming past zero, withholds the attempt; a matching one over zero admitted bindings reaches `Live`, and one over the warm bootstrap's restored bindings enters `Replaying`, which [`complete_replay`](Self::complete_replay) ends.

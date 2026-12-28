@@ -222,6 +222,7 @@ pub struct VolumeReport {
     /// Write commands submitted as a write list; each also counts in `writes_submitted`.
     pub write_lists: u64,
     pub write_lists_copied: u64,
+    pub lends_checked: u64,
     /// Read commands that ended short; each also counts in `reads_failed`.
     pub short: u64,
     /// Counts reads with `ReadStatus::Complete`.
@@ -411,6 +412,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// The physical-clock provider attach took, read by a publication made a millisecond or more of the monotonic clock after the latest reading's sample.
     pub(super) clock: Clock,
     pub(super) closed: bool,
+    pub(super) ahead: bool,
     /// Sticky once the table's admission was seen `Lost` or a driver call unwound; each tick and each `close` latch it first, because a proven stop moves the table's admission from `Lost` to `Stopped`.
     pub(super) lost: bool,
     /// The flag stays set during a tick, `close`'s quiesce, and each driver loss query outside a tick. If any of those operations unwinds, the flag stays set and marks the volume lost. [`is_lost`](Volume::is_lost) uses a `Cell` to set the flag through `&self`.
@@ -725,6 +727,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             report: VolumeReport::default(),
             clock: Clock::new(clock),
             closed: false,
+            ahead: false,
             lost: false,
             armed: Cell::new(false),
             quiesced: false,

@@ -810,6 +810,8 @@
 {"enum":"storage::writable::ReceiveError","variant":"Refused","sites":[["storage/writable.rs","ReceiveError::of_submit","call"]],"state":"unreached","count":0,"measured":"function-not-entered","reason":"function-not-entered:submit-refusal"},
 {"enum":"storage::writable::ReceiveError","variant":"Revoked","sites":[["net/owner.rs","Owner::receive_fill","path"],["storage/writable.rs","WritableFill::receive_piece","path"]],"state":"reached","count":9},
 {"enum":"storage::writable::ReceiveError","variant":"ForeignVolume","sites":[["storage/writable.rs","WritableFill::receive_piece","path"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:single-storage-owner"},
-{"enum":"storage::writable::ReceiveError","variant":"Budget","sites":[["storage/writable.rs","submit_segment","call"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:write-command-budget"}
+{"enum":"storage::writable::ReceiveError","variant":"Budget","sites":[["storage/writable.rs","submit_segment","call"]],"state":"unreached","count":0,"measured":"not-constructed","reason":"not-constructed:write-command-budget"},
+{"enum":"storage::writable::ReceiveError","variant":"Refuted","sites":[["storage/writable.rs","WritableFill::lend","path"],["storage/writable.rs","WritableFill::receive_piece","path"]],"state":"unmeasured"},
+{"enum":"storage::writable::ReceiveError","variant":"Owed","sites":[["storage/writable.rs","WritableFill::receive_piece","path"],["storage/writable.rs","flush","path"]],"state":"unmeasured"}
 ]
 }

@@ -5613,6 +5613,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.replaced();
     }
 
+    #[cfg(test)]
+    pub(crate) fn certified_to(&self) -> u64 {
+        self.volume.certified_to()
+    }
+
+    pub(crate) fn certify_to(&mut self, end: u64) {
+        self.volume.certify_to(end);
+    }
+
+    pub(crate) fn lend_ahead(&mut self, ahead: bool) {
+        self.volume.lend_ahead(ahead);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lends_ahead(&self) -> bool {
+        self.volume.lends_ahead()
+    }
+
     /// Begins replay once readiness reads `Loaded`, under a subscription to `feed` resuming after position `from`,
     /// as [`Volume::begin_replay`](crate::storage::Volume::begin_replay) does.
     ///

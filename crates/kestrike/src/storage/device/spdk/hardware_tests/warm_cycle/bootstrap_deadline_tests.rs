@@ -1349,7 +1349,8 @@ fn the_timing_driver_times_a_write_list_as_one_write_and_counts_no_failure_for_a
             .unwrap();
         let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
         let piece = packet.source(IO_UNIT..2 * IO_UNIT).unwrap();
-        let mut holds = vec![piece.hold().unwrap()];
+        let mut holds = crate::storage::device::ListRun::with_capacity(1);
+        assert!(table.list(&mut holds, piece.hold().unwrap()).is_ok());
         let lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
         let two = DeviceRange::new(0, 2 * IO_UNIT as u32).unwrap();
         let sent = table

@@ -1605,7 +1605,7 @@
   {"case": "the_committed_blocker_runbook_states_the_data_unit_that_a_tenure_loses_and_what_holds_its_restored_entries",
    "document": "crates/kestrike/src/host/duties.rs",
    "region": [],
-   "in": ["                let committed = published.is_ok();\n                self.published(possible, staged, published);\n                if committed {\n                    owner.replaced();",
+   "in": ["                let committed = published.is_ok();\n                let adopted = published.as_ref().ok().map(|read| *read.value());\n                self.published(possible, staged, published);\n                if committed {\n                    owner.replaced();",
           "            Err(WriteRefused::Chain) if next == Open::Opened && self.reopens() => {"]},
   {"case": "the_committed_blocker_runbook_states_the_data_unit_that_a_tenure_loses_and_what_holds_its_restored_entries",
    "document": "crates/kestrike/src/storage/device/status.rs",

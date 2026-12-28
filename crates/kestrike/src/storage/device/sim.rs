@@ -698,6 +698,8 @@ struct Core {
     loss_queries: usize,
     apart: bool,
     apart_writes: usize,
+    lane: Option<(u32, u64)>,
+    named_writes: usize,
     /// Commands accepted and device completions delivered over the device's life, by operation, read first; unlike the event ring they never drop an entry.
     accepted: [usize; 2],
     delivered: [usize; 2],
@@ -1063,6 +1065,8 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         loss_queries: 0,
         apart: false,
         apart_writes: 0,
+        lane: None,
+        named_writes: 0,
         accepted: [0; 2],
         delivered: [0; 2],
         delivered_injections: 0,
@@ -2093,9 +2097,10 @@ unsafe impl Disk for SimDisk {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
-        self.0
-            .borrow_mut()
-            .submit(Operation::Write, token, device, memory)
+        let mut core = self.0.borrow_mut();
+        core.submit(Operation::Write, token, device, memory)?;
+        core.named_writes += usize::from(core.lane.is_some());
+        Ok(())
     }
 
     unsafe fn submit_write_apart(
@@ -2107,6 +2112,7 @@ unsafe impl Disk for SimDisk {
         let mut core = self.0.borrow_mut();
         core.submit(Operation::Write, token, device, memory)?;
         core.apart_writes += 1;
+        core.named_writes += usize::from(core.lane.is_some());
         Ok(())
     }
 
@@ -2135,6 +2141,7 @@ unsafe impl Disk for SimDisk {
         let addr = std::ptr::NonNull::from(&gathered[..]).cast();
         let memory = DmaRange::new(addr, first.offset(), len);
         core.submit(Operation::Write, token, device, memory)?;
+        core.named_writes += usize::from(core.lane.is_some());
         if let Some(command) = core.pending.last_mut() {
             command.gathered = Some(gathered);
         }
@@ -2241,6 +2248,10 @@ unsafe impl Disk for SimDisk {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.1.as_ref()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.0.borrow_mut().lane = lane;
     }
 
     fn writes_apart(&self) -> bool {
@@ -2549,6 +2560,11 @@ impl SimControl {
     /// [`Disk::lost`] calls the disk half has received.
     pub(crate) fn apart_writes(&self) -> usize {
         self.0.borrow().apart_writes
+    }
+
+    pub(crate) fn named_writes(&self) -> (usize, Option<(u32, u64)>) {
+        let core = self.0.borrow();
+        (core.named_writes, core.lane)
     }
 
     pub(crate) fn set_apart(&self, apart: bool) {

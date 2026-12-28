@@ -28,15 +28,21 @@ use crate::index::ShardIndex;
 
 use super::super::Storage;
 use super::super::budget::WorkBudget;
+use super::super::device::{BufferArena, PoolKind};
 use super::super::publication_tests::{drain as serve, publish as fill};
 use super::super::publish_tests::key;
 use super::super::record::Crc32c;
 use super::super::recovery::LSN_SHIFT;
 use super::super::store_tests::shard;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{Device, arena_with};
+use super::super::volume_fixture::{BUFFER, Device, ample_io, arena_with, writes};
+use super::super::writable_tests::reserve;
+use super::super::{IO_UNIT, ReceiveError};
 use super::bootstrap_tests::tick;
-use super::warm_sim::{SUFFIX_LIMITS, cold, layout, predecessor_session, storage};
+use super::warm_sim::{SUFFIX_LIMITS, cold, layout, predecessor_session, storage, storage_bodied};
+
+/// Each fixture record chunk holds `CHUNK` payload bytes.
+const CHUNK: usize = 8192;
 
 /// Opens `storage`'s suffix log under the tenure's session over `[0, 16)`, and returns whether admission opened.
 fn open(storage: &Storage<TestPlatform>) -> bool {
@@ -267,5 +273,158 @@ fn a_slot_removed_with_no_suffix_returns_at_the_next_slot_service() {
     assert!(
         free_after > free_before,
         "the next slot service returned the removed slot's units: {free_before} then {free_after}"
+    );
+}
+
+/// `Uncounted` stores the optional refusal for each lend, the cumulative write-command count since the first lend began, sampled after each lend, and the fill extent's starting unit.
+type Uncounted = (Vec<Option<ReceiveError>>, Vec<usize>, u64);
+
+fn first_unit(storage: &Storage<TestPlatform>, slot: usize) -> u64 {
+    storage.live_pool().unwrap().records()[slot]
+        .locator()
+        .start_unit()
+}
+
+fn lent_uncounted<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    buffers: &'a BufferArena<TestPlatform>,
+    n: u8,
+    payload: &[u8],
+) -> Uncounted {
+    let crc = Crc32c::detect();
+    let mut fill = reserve(storage, &key(n), 0, payload.len()).expect("the fill reserves");
+    let place = first_unit(storage, fill.id().slot_index());
+    let first = fill.lends(&dev.volume).expect("the fill lends");
+    let before = writes(&dev.control);
+    let (mut held, mut answers, mut sent) = (Vec::new(), Vec::new(), Vec::new());
+    let mut at = 0;
+    while at < payload.len() {
+        let end = (at + if at == 0 { first } else { CHUNK }).min(payload.len());
+        let body = &payload[at..end];
+        let mut packet = buffers.acquire(PoolKind::ReadResponse).unwrap();
+        packet.bytes_mut()[IO_UNIT..IO_UNIT + body.len()].copy_from_slice(body);
+        let piece = packet.source(IO_UNIT..IO_UNIT + body.len()).unwrap();
+        let piece = piece.hold().unwrap();
+        let offered = fill.lend(&mut dev.volume, piece, crc.checksum(body), &mut ample_io());
+        answers.push(offered.err().map(|(_, refusal)| refusal));
+        sent.push(writes(&dev.control) - before);
+        held.push(packet);
+        at = end;
+    }
+    fill.abort();
+    for _ in 0..64 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    drop(held);
+    serve(storage);
+    (answers, sent, place)
+}
+
+const CHECKED_FIRST: ([Option<ReceiveError>; 5], [usize; 5]) =
+    ([None, None, None, None, Some(ReceiveError::Owed)], [0; 5]);
+
+/// With the suffix open, the durable prefix advances past the five-chunk object's REMOVE block. Slot service releases the object's units, and a second fill reuses them for five uncounted lends.
+#[test]
+fn a_fill_over_units_a_removal_above_the_certified_end_freed_sends_no_command_ahead_of_its_count() {
+    let len = 2 * BUFFER as usize + 6000;
+    let storage = storage_bodied(64, len);
+    let buffers = arena_with(8, 9);
+    let mut dev = cold(&storage, &buffers);
+    let opened = open(&storage);
+    dev.volume.lend_ahead(true);
+
+    let lease = fill(&storage, &mut dev, &key(1), &vec![0x11; len]);
+    let stood = (lease.as_ref().ok()).map(|lease| first_unit(&storage, lease.id().slot_index()));
+    drop(lease);
+    let first = stood.is_some() && settle(&storage, &mut dev);
+    serve(&storage);
+    let invalidated = removal(&storage, &mut dev, Change::Invalidate(1));
+    let (answers, sent, place) = lent_uncounted(&storage, &mut dev, &buffers, 2, &vec![0x22; len]);
+
+    drop(dev);
+    drop(buffers);
+    drop(storage);
+
+    assert!(opened, "premise: the suffix log opened");
+    assert!(
+        first,
+        "premise: the first object published and its INSERT block persisted"
+    );
+    check("invalidation", &invalidated);
+    assert_eq!(
+        Some(place),
+        stood,
+        "premise: the fill took the units that the removed object held"
+    );
+    assert_eq!(
+        (&answers[..], &sent[..]),
+        (&CHECKED_FIRST.0[..], &CHECKED_FIRST.1[..]),
+        "no write command left behind a piece, and the piece behind the held segment was refused"
+    );
+}
+
+fn fills<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    buffers: &'a BufferArena<TestPlatform>,
+    n: u8,
+    payload: &[u8],
+) -> (Vec<Option<ReceiveError>>, Vec<usize>, u64) {
+    let (answers, sent, _) = lent_uncounted(storage, dev, buffers, n, payload);
+    (answers, sent, dev.volume.report().lends_checked)
+}
+
+const AHEAD: ([Option<ReceiveError>; 5], [usize; 5]) = ([None; 5], [0, 0, 0, 1, 2]);
+
+#[test]
+fn a_fill_sends_its_commands_ahead_once_the_certified_end_passes_each_returned_removal() {
+    let len = 2 * BUFFER as usize + 6000;
+    let storage = storage_bodied(64, len);
+    let buffers = arena_with(8, 9);
+    let mut dev = cold(&storage, &buffers);
+    let opened = open(&storage);
+    dev.volume.lend_ahead(true);
+    let payload = vec![0x22; len];
+    let mut shown = Vec::new();
+
+    shown.push(fills(&storage, &mut dev, &buffers, 10, &payload));
+    let first = publish(&storage, &mut dev, 1, &[1; 40]) && settle(&storage, &mut dev);
+    let second = publish(&storage, &mut dev, 3, &[3; 40]) && settle(&storage, &mut dev);
+    serve(&storage);
+    let invalidated = removal(&storage, &mut dev, Change::Invalidate(1));
+    shown.push(fills(&storage, &mut dev, &buffers, 11, &payload));
+    let replaced = removal(&storage, &mut dev, Change::Replace(3, 0x33));
+    dev.volume.certify_to(invalidated.lsn + 1);
+    shown.push(fills(&storage, &mut dev, &buffers, 12, &payload));
+    dev.volume.certify_to(replaced.lsn);
+    shown.push(fills(&storage, &mut dev, &buffers, 13, &payload));
+    dev.volume.certify_to(replaced.lsn + 1);
+    shown.push(fills(&storage, &mut dev, &buffers, 14, &payload));
+    dev.volume.certify_to(invalidated.lsn);
+    shown.push(fills(&storage, &mut dev, &buffers, 15, &payload));
+
+    drop(dev);
+    drop(buffers);
+    drop(storage);
+
+    assert!(
+        opened && first && second,
+        "premise: the suffix opened and both keys published"
+    );
+    check("invalidation", &invalidated);
+    check("replacement", &replaced);
+    assert!(
+        invalidated.lsn < replaced.lsn,
+        "premise: the REPLACE's block lies behind the REMOVE's"
+    );
+    let ahead = |checked: u64| (AHEAD.0.to_vec(), AHEAD.1.to_vec(), checked);
+    let held = |checked: u64| (CHECKED_FIRST.0.to_vec(), CHECKED_FIRST.1.to_vec(), checked);
+    let expected = [ahead(0), held(1), held(2), held(3), ahead(3), ahead(3)];
+    assert_eq!(
+        shown, expected,
+        "the answers, the commands behind each piece and the count of fills checked first: with nothing returned, \
+         behind the REMOVE's return, with the end past the REMOVE alone, with the end at the REPLACE's block, \
+         with the end past it, and behind a lower end"
     );
 }
