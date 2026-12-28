@@ -32,26 +32,6 @@ thread_local! {
 
 thread_local! {
     pub(super) static STOPPED_OPEN: Cell<bool> = const { Cell::new(false) };
-    static TURNS: Cell<bool> = const { Cell::new(false) };
-}
-
-pub(crate) struct Turning;
-
-impl Turning {
-    pub(crate) fn begin() -> Self {
-        TURNS.with(|cell| cell.set(true));
-        Self
-    }
-}
-
-impl Drop for Turning {
-    fn drop(&mut self) {
-        TURNS.with(|cell| cell.set(false));
-    }
-}
-
-pub(super) fn turning() -> bool {
-    TURNS.with(Cell::get)
 }
 
 /// Whether the planted open stops on a `Chain` refusal of the suffix reservation, as a Confirm's refusal does.

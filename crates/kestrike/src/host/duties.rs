@@ -204,7 +204,7 @@ use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
 use crate::failover::records::{
-    Host, Layout, NamedCheckpoint, Reach, ShardRecord, VolumeRecord, VolumeState,
+    Host, Layout, NamedCheckpoint, ShardRecord, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Enumeration, Gauge};
 use crate::failover::retire::{Target, Trigger};
@@ -1492,10 +1492,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let session = owner.tenure().get();
             let named = record.checkpoint;
             let tenure = (owner.tenure().shard(), session);
-            let alone = record.reach != Reach::Shared;
-            #[cfg(test)]
-            let alone = alone || roll_tests::turning();
-            let set = PossiblyNamed::new(tenure, layout, named).drained(alone);
+            let set = PossiblyNamed::new(tenure, layout, named).drained(true);
             self.possible = Set::Here(set);
         }
         self.read = Some(shard);

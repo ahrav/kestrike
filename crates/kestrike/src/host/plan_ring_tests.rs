@@ -223,7 +223,6 @@ fn turned_over(
 }
 
 fn a_tenure_of_shared_reach_turns(standby: bool) {
-    let _turning = roll_tests::Turning::begin();
     let shared = shared_reach(64, standby);
     let slots = shared.1.layout().slots;
     let left = turned_over(&shared, Role::Fresh, (8 * 259, None));
@@ -261,7 +260,6 @@ fn a_tenure_of_shared_reach_with_no_standby_named_takes_200_changes_a_second_thr
 
 #[test]
 fn a_stray_in_the_third_region_of_a_tenure_of_shared_reach_ends_its_turns_and_the_tenure_rolls() {
-    let _turning = roll_tests::Turning::begin();
     let shared = shared_reach(64, true);
     let left = turned_over(&shared, Role::Fresh, (8 * 259, Some(2 * 259 + 100)));
     assert_eq!(

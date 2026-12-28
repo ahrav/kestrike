@@ -4539,7 +4539,6 @@ fn an_older_block_unit_and_payload_planted_over_the_later_one_on_a_shared_volume
  {
     use crate::failover::records::FIRST_SLOT_UNIT;
     use crate::storage::warm_sim::block_unit;
-    let _turning = crate::host::duties::roll_tests::Turning::begin();
     let shape = Shape {
         cover: true,
         replace: true,
@@ -4681,7 +4680,6 @@ fn an_older_block_unit_and_payload_planted_over_the_later_one_on_a_shared_volume
 #[test]
 fn a_takeover_behind_a_cut_at_every_round_of_a_shared_tenure_that_turns_serves_a_durable_prefix_of_the_ledger()
  {
-    let _turning = crate::host::duties::roll_tests::Turning::begin();
     let shape = Shape {
         cover: true,
         replace: true,

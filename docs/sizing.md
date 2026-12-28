@@ -444,9 +444,8 @@ out before one starts
 ## How a tenure ends
 
 A roll is a planned restart of the owner, which ends its tenure. Two things
-make a roll due on a shard of shared reach, and on a shard of single reach
-once a write of the tenure's metadata area ended without a completion that
-the device posted:
+make a roll due once a write of the tenure's metadata area ended without a
+completion that the device posted with success, on a shard of every reach:
 
 - **The checkpoint slots.** The layout holds 4 checkpoint slots, and a
   tenure publishes each checkpoint into a slot it has not named before. A
@@ -541,7 +540,7 @@ the device posted:
   more it starts warm and holds memory it did not charge, and no row of the
   format set refuses that pair.
   A checkpoint pass is due ahead of the blocks, as the paragraphs on the
-  end of a tenure state below, and on a shard of single reach the settled
+  end of a tenure state below, and the settled
   publication of that pass gives the tenure the blocks below its cut again.
   While the pass runs the tenure takes the blocks that were left and refuses
   each change past them, until the publication settles. On the plan's
@@ -664,7 +663,9 @@ budget. With no standby named the roll starts 50 seconds behind the open at
 the least, and a tenure whose blocks end sooner takes no change from its last
 block until then.
 
-So the delta blocks bound what an owner takes in the long run:
+So the delta blocks bound what an owner takes in the long run. The first
+two entries hold for a tenure that takes each block once, which is a tenure
+behind such a write:
 
 - **With a standby named** a tenure's blocks bound no rate. The owner takes
   changes at the pace of its device and its store, and each 16,355 blocks
@@ -681,7 +682,7 @@ So the delta blocks bound what an owner takes in the long run:
   Past that pace the tenure reaches its last
   block, and until its roll each PUT ends failed and each removal that
   needs a record is refused.
-- **On a shard of single reach** a tenure takes each delta block and each
+- **On a shard of every reach** a tenure takes each delta block and each
   checkpoint slot again once its own settled checkpoint no longer needs it,
   so neither the blocks nor the slots end the tenure. A checkpoint pass is
   due ahead of the last block the settled cut allows by the blocks that a
@@ -689,7 +690,9 @@ So the delta blocks bound what an owner takes in the long run:
   whose region holds 1,024 blocks or more, and the
   settled publication of that pass gives the tenure the region's blocks
   above its cut. This rests on the premise COMPLETED-LANDS-NO-LATER of
-  [the storage assumptions](storage-assumptions.md), and it ends for a
+  [the storage assumptions](storage-assumptions.md), which is taken for the
+  owner's own writes on a drive of its host and on an `io2` volume that a
+  second host can attach, and it ends for a
   tenure with the first write of its metadata area that ends without a
   completion the device posted: that tenure holds each block and each slot
   once from there on, and its roll is due that margin ahead of its last
