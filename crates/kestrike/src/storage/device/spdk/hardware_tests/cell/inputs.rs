@@ -429,6 +429,11 @@ count times the largest record of a class is above 2^30 bytes, the owner's stage
 storage sized for the count is above the tenure's engine budget. The last two are checked again on the plan
 sized from the tape, behind the bind with exit 1.
 RECORD states the count under fills_in_flight.
+RECORD states under recovery_share the recovery I/O share that each tenure's storage stood under, as bytes,
+interval and owners. With no shape record and the shipped clock provider it is the share of the host's plan
+for the workload's kind, against which checkpoint writes are charged as the product's are. Under the
+scripted clock, whose polls read tick 0, and beside a shape record it is the fixture's share of 1099511627776
+bytes a tick, which never binds.
 RECORD states under journal the word closed, since the measured owner acknowledges a fill with no suffix log
 open. A shipped owner writes a block of its journal for its fills, so no fill figure and no mixed figure of
 this command is a shipped owner's.

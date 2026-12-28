@@ -4796,6 +4796,21 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
     let run = (&inputs, "made");
     let attached = Attached::scripted();
     let plain = cell_ended(run, Ok(&ran), released(), judge, provenance(), attached);
+    assert_eq!(plain.record.get("recovery_share"), None, "no share stated");
+    let share = crate::storage::HostShare {
+        bytes: 64 << 20,
+        interval: 1_000_000,
+        owners: 1,
+    };
+    let shared = Attached {
+        recovery_share: Some(share),
+        ..Attached::scripted()
+    };
+    let shared = cell_ended(run, Ok(&ran), released(), judge, provenance(), shared);
+    assert_eq!(
+        shared.record["recovery_share"],
+        serde_json::json!({"bytes": 67_108_864, "interval": 1_000_000, "owners": 1})
+    );
     let member = |end: &super::record::Ended, name: &str| end.record[name].clone();
     assert_eq!(
         (ran.concurrency, member(&plain, "concurrency")),
@@ -4840,6 +4855,7 @@ fn the_record_states_the_clock_the_compare_the_phases_and_the_journal() {
         pool_bytes: Some(1 << 31),
         concurrency: None,
         fills_in_flight: None,
+        recovery_share: None,
         compare: "edges",
         end: super::phases::End::Saturation,
         serving: None,

@@ -135,6 +135,7 @@ pub(crate) struct Attached {
     pub(crate) pool_bytes: Option<u64>,
     pub(crate) concurrency: Option<u32>,
     pub(crate) fills_in_flight: Option<u32>,
+    pub(crate) recovery_share: Option<crate::storage::HostShare>,
 }
 
 pub(crate) const JOURNAL: &str = "closed";
@@ -154,6 +155,7 @@ impl Attached {
             pool_bytes: None,
             concurrency: None,
             fills_in_flight: None,
+            recovery_share: None,
         }
     }
 
@@ -402,6 +404,9 @@ fn ended_with(
     record["concurrency"] = json!(slots);
     let fills = ran.map(|ran| ran.fills).or(attached.fills_in_flight);
     record["fills_in_flight"] = json!(fills);
+    if let Some(share) = attached.recovery_share {
+        record["recovery_share"] = super::shape::share_json(share);
+    }
     record["journal"] = json!(JOURNAL);
     if let Some(serving) = attached.serving {
         record["serving"] = serving;

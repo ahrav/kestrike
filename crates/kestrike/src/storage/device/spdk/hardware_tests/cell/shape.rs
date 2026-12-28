@@ -161,6 +161,10 @@ pub(crate) fn mask_of(node: u32) -> Result<NodeMask, String> {
     NodeMask::from_nodes(&[node as usize]).ok_or_else(|| format!("node {node}"))
 }
 
+pub(crate) fn share_json(share: crate::storage::HostShare) -> Value {
+    json!({"bytes": share.bytes, "interval": share.interval, "owners": share.owners})
+}
+
 pub(crate) fn arena_pages(pools: &ValidatedBufferConfig) -> u64 {
     let page = crate::storage::os::HugepageSize::TwoMiB.bytes();
     pools.backing_len().div_ceil(page) as u64
@@ -172,6 +176,7 @@ pub(crate) struct Record {
     sha256: String,
     values: Values,
     tick: TickConfig,
+    share: Option<crate::storage::HostShare>,
 }
 
 fn whole<T>(field: &Field<'_>, high: T) -> Result<T, String>
@@ -235,6 +240,7 @@ impl Record {
             sha256: sha256_of(bytes),
             values,
             tick: TICK,
+            share: None,
         })
     }
 
@@ -272,6 +278,14 @@ impl Record {
 
     pub(crate) fn tick(&self) -> TickConfig {
         self.tick
+    }
+
+    pub(crate) fn shared(self, share: Option<crate::storage::HostShare>) -> Self {
+        Self { share, ..self }
+    }
+
+    pub(crate) fn share(&self) -> Option<crate::storage::HostShare> {
+        self.share
     }
 
     pub(crate) fn json(&self) -> Value {

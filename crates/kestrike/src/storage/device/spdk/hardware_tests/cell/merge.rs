@@ -75,7 +75,7 @@ staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
-merge's twenty-three keys, in at most 1048576 bytes, of the merge's form, whose compared keys other than form
+merge's twenty-four keys, in at most 1048576 bytes, of the merge's form, whose compared keys other than form
 are null
 where units lists no unit and, where it lists one, of the type and the form the merge admits in a unit's record: a
 run of 1 to 64 letters, digits, ., _ or -, a kind of 1 to 32 lowercase letters, digits or -, a class of baseline,
@@ -83,7 +83,9 @@ noise, characterization or candidate, a seed under 16777216, a commit of 40 lowe
 workload_sha256, an executable_sha256 and a tools_sha256 of 64, a clock of scripted, segment or
 segment-untrusted, a compare of whole or
 edges, with edges beside the class characterization alone, a pool_bytes of null beside whole and of a count
-above 0 beside edges, a concurrency and a fills_in_flight above 0, a journal of closed or open, and a shape
+above 0 beside edges, a concurrency and a fills_in_flight above 0, a journal of closed or open, a
+recovery_share of null, which reads as not stated, or of bytes, an interval and owners above 0 with at most
+128 owners, and a shape
 that is
 null where unit 1's
 shape_sha256 is null and otherwise one whose sha256 is that digest and whose members the rules below admit, whose
@@ -192,7 +194,8 @@ a run where the merge's read of its own executable fails, where no cell-record t
 run's directory;
 units that differ in form, run,
 cycle, kind, class, seed, commit, executable_sha256, tools_sha256, workload_sha256 or the members of shape,
-in clock, compare, pool_bytes, concurrency, fills_in_flight or journal,
+in clock, compare, pool_bytes, concurrency, fills_in_flight, journal or recovery_share, where a unit's
+record that holds no recovery_share reads as not stated and a recovery_share of null is refused,
 or whose identities differ in bytes;
 units whose loads differ in rows or in filled bytes, which one seed and one workload make alike; two
 units of one
@@ -251,7 +254,7 @@ opens in the place of a closed standard descriptor: the merge prints RECORD ther
 
 const UNITS_MAX: usize = 64;
 pub(crate) const BOUND_PPM: u64 = 250_000;
-pub(crate) const COMPARED: [&str; 17] = [
+pub(crate) const COMPARED: [&str; 18] = [
     "form",
     "run",
     "cycle",
@@ -269,6 +272,7 @@ pub(crate) const COMPARED: [&str; 17] = [
     "concurrency",
     "fills_in_flight",
     "journal",
+    "recovery_share",
 ];
 const PHASE_LINES_MAX: u64 = 2 * 96;
 const LOAD: usize = 0;
@@ -546,6 +550,7 @@ fn unitless(mut record: Value) -> Value {
     fields.entry("pool_bytes").or_insert(Value::Null);
     fields.entry("concurrency").or_insert(Value::Null);
     fields.entry("fills_in_flight").or_insert(Value::Null);
+    fields.entry("recovery_share").or_insert(Value::Null);
     record
 }
 
@@ -629,6 +634,11 @@ fn served<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Se
 /// With `default` and `deserialize_with = "joined"`, the derive decodes a missing key to `None`; `joined` rejects an explicit `null`.
 fn joined<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<u32>, D::Error> {
     u32::deserialize(source).map(Some)
+}
+
+/// With `default` and `deserialize_with = "paced"`, the derive decodes a missing key to `None`; `paced` rejects an explicit `null`.
+fn paced<'de, D: serde::Deserializer<'de>>(source: D) -> Result<Option<Keyed<Shared>>, D::Error> {
+    Keyed::deserialize(source).map(Some)
 }
 
 /// `Keyed<T>` decodes `T` from a JSON object alone. A derived struct decoder also reads an array as the struct's members in declaration order.
@@ -787,6 +797,21 @@ pub(crate) struct Generated {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Shared {
+    bytes: u64,
+    interval: u64,
+    owners: u32,
+}
+
+fn shared(share: Option<&Keyed<Shared>>) -> bool {
+    let most = crate::storage::recovery::io_share::MAX_OWNERS;
+    share.is_none_or(|Keyed(share)| {
+        share.bytes > 0 && share.interval > 0 && (1..=most).contains(&share.owners)
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Pages {
     share: u64,
     arena: u64,
@@ -894,6 +919,8 @@ struct Record {
     concurrency: Option<u32>,
     #[serde(deserialize_with = "stated")]
     fills_in_flight: Option<u32>,
+    #[serde(default, deserialize_with = "paced")]
+    recovery_share: Option<Keyed<Shared>>,
     phases: Vec<String>,
     journal: String,
     cpus: Keyed<Owned>,
@@ -1035,6 +1062,8 @@ struct Merged {
     fills_in_flight: Option<u32>,
     #[serde(deserialize_with = "stated")]
     journal: Option<String>,
+    #[serde(deserialize_with = "stated")]
+    recovery_share: Option<Keyed<Shared>>,
     units: Vec<Keyed<MergedUnit>>,
     phases: Vec<Keyed<MergedPhase>>,
     bound_ppm: u64,
@@ -1097,6 +1126,7 @@ impl Merged {
                 self.concurrency.is_none(),
                 self.fills_in_flight.is_none(),
                 self.journal.is_none(),
+                self.recovery_share.is_none(),
             ];
             return unstated.iter().all(|&none| none);
         };
@@ -1109,7 +1139,8 @@ impl Merged {
             && (self.compare.as_deref()).is_some_and(|compare| drawn(compare, self.pool_bytes))
             && self.concurrency.is_some_and(|slots| slots > 0)
             && self.fills_in_flight.is_some_and(|fills| fills > 0)
-            && self.journal.as_deref().is_some_and(journaled);
+            && self.journal.as_deref().is_some_and(journaled)
+            && shared(self.recovery_share.as_ref());
         if !owned {
             return false;
         }
@@ -1521,6 +1552,7 @@ impl Record {
             && drawn(&self.compare, self.pool_bytes)
             && self.concurrency.is_some_and(|slots| slots > 0)
             && self.fills_in_flight.is_some_and(|fills| fills > 0)
+            && shared(self.recovery_share.as_ref())
             && caused(
                 self.clock == "segment-untrusted",
                 self.clock_cause.as_deref(),

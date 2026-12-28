@@ -3038,7 +3038,9 @@ pub(crate) fn checked_over(
     workload.held(&plan.shape)?;
     plan.shape.record = match (inputs.shape.as_deref(), arena) {
         (Some(path), _) => Some(recorded(path)?),
-        (None, Arena::Cell) => Record::selected(&workload.kind)?,
+        (None, Arena::Cell) => {
+            Record::selected(&workload.kind)?.map(|record| paced(record, &workload.kind, clock))
+        }
         #[cfg(test)]
         (None, Arena::Stand) => None,
     };
@@ -3349,6 +3351,13 @@ pub(crate) const SEALED_FILLS: &str = "unset beside the classes candidate, basel
 
 pub(crate) const FILLS_SHAPED: &str =
     "a count beside a shape record or a workload of a kind the product selects a shape for";
+
+pub(crate) fn paced(record: Record, kind: &str, clock: Provider) -> Record {
+    match clock {
+        Provider::Segment => record.shared(binding::share(kind)),
+        Provider::Scripted => record,
+    }
+}
 
 pub(crate) fn fills_of(
     word: Option<u32>,
@@ -3754,6 +3763,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             pool_bytes,
             concurrency: Some(plan.shape.concurrency),
             fills_in_flight: Some(plan.fills.unwrap_or(plan.shape.concurrency)),
+            recovery_share: plan.shape.recovery_share().ok(),
         },
     );
     let locked = sealing.is_some();
