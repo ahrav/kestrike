@@ -8,8 +8,8 @@
 use super::super::budget::WorkBudget;
 use super::super::seeded::SplitMix64;
 use super::{
-    ExtentAllocator, ExtentLocator, ExtentRefusal, ExtentRoot, HeldPhase, RunNode, index_capacity,
-    index_table_nodes, space_words,
+    ExtentAllocator, ExtentLocator, ExtentRefusal, ExtentRoot, HeldPhase, HoldFloor, RunNode,
+    index_capacity, index_table_nodes, space_words,
 };
 
 const METADATA_UNITS: u64 = 3;
@@ -269,4 +269,32 @@ fn a_restore_keeps_the_rule_and_starts_at_the_longest_free_run() {
     assert_eq!(allocator.cursor(), None);
     assert_eq!(reserve(&mut allocator, 4), Some(40));
     assert_eq!(allocator.cursor(), None);
+}
+
+/// A hold keeps its extent's units taken, as a failed write's extent stays. Placements adjoin up to the held
+/// extent, and the extent that the run before it cannot hold continues behind it.
+#[test]
+fn placements_pass_a_held_extent() {
+    let mut tables = Tables::new(400, 64);
+    let mut allocator = tables.ordered();
+    assert_eq!(reserve(&mut allocator, 100), Some(0));
+    assert_eq!(reserve(&mut allocator, 10), Some(100));
+    let held = ExtentLocator::new(100, 10).expect("inside the limits");
+    assert_eq!(
+        allocator.hold(held, HeldPhase::Reserved, 0, HoldFloor::default()),
+        Ok(true)
+    );
+    release(&mut allocator, 0, 100);
+    // Units 0..100 and 110..400 are free, 100..110 are held, and the cursor stands at 110.
+    for start in [110, 169, 228, 287] {
+        assert_eq!(reserve(&mut allocator, 59), Some(start));
+    }
+    // 346..400 holds 54 units, so the next extent of 59 wraps to unit 0.
+    assert_eq!(reserve(&mut allocator, 59), Some(0));
+    assert_eq!(reserve(&mut allocator, 30), Some(59));
+    // 89..100 holds 11 units ahead of the held extent: 20 units continue behind it.
+    assert_eq!(reserve(&mut allocator, 20), Some(346));
+    assert_eq!(reserve(&mut allocator, 11), Some(366));
+    assert_eq!(allocator.free_set(), vec![(89, 11), (377, 23)]);
+    allocator.check(METADATA_UNITS);
 }
