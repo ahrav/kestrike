@@ -760,7 +760,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     ([RB-activation check 12.14](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)); it is the
     cause only where every earlier check of the reader's verdict passed, and it reads at a reading across which
     that time moved: where the daemon started again at that reading, where another program writes the segment's
-    file, or where the file was removed or its mode or owner changed; and it reads at every reading where that file stands on another file system than a tmpfs (`stat -f -c %T` on the segment's path prints the type);
+    file, or where the file was removed or its mode or owner changed; and it reads at every reading where that file stands on another file system than a tmpfs (`stat -f -c %T` on the segment's path, run in the owner process's mount view, prints the type), until the segment stands on a tmpfs and the owner process has started again;
   - a reading outside the contract: a status other than synchronized or free-running, a passed void-after
     instant, disruption support off, no snapshot behind the reader's floor, a segment of another layout version,
     a reading in the future or a malformed body, a bound that overflows when grown included, no consistent
@@ -819,7 +819,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   `blocked` are what the one sample showed and pass nothing; a run with no bound whose reading is untrusted and
   that no wait changes prints read 3 with its cause and no word `blocked`, and is recorded as failed: on either
   target at a segment of another layout version or with disruption support off, and on AArch64 where the
-  recorded process lives with a digest outside the table or the probe's build holds a table with no entry; a trusted
+  recorded process lives with a digest outside the table or the probe's build holds a table with no entry, and on x86-64 at a reading whose cause is `UnorderedWriter` where the segment's file stands on another file system than a tmpfs; a trusted
   reading that is wider does not end the wait, and a wait that reaches the bound with no such verdict is recorded as failed at that bound: a reading that ends at the bound itself ended inside the wait, and one that ends past it is no verdict.
   On an AArch64 host the wait ends at once where the probe's reader finds a record whose process lives and whose digest is no entry of the table of audited executables (`writer=unaudited`), or where the probe's build holds a table with no entry: no verdict of that reader reads
   trusted there, so read 3 is recorded as failed, with the cause it gives: the reader's floor where no

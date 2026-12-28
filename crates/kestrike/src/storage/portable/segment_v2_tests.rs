@@ -3200,6 +3200,33 @@ fn a_segment_on_a_file_system_that_outlives_a_boot_reads_unordered_at_every_read
     }
 }
 
+/// For the on-disk segment, the reader reports `NoWriterUpdate` for a body older than its floor, so a start keeps waiting. The reader reports `UnorderedWriter` for the daemon's next publication, which ends the wait.
+#[test]
+fn a_body_older_than_the_floor_on_such_a_file_system_leaves_the_wait_open_until_a_publication() {
+    use super::clock::PhysicalClock;
+
+    let live = Live::on_disk("segment-v2-disk-floor");
+    live.device();
+    live.publish(2);
+    std::thread::sleep(TICKS);
+    let mut reader = super::segment_v2::SegmentV2::stamped(
+        std::fs::File::open(&live.segment).ok(),
+        std::fs::File::open(&live.marker).ok(),
+        3,
+        100_000_000,
+    );
+    let reading = reader.read();
+    assert_eq!(cause(reading), Some(Untrusted::NoWriterUpdate));
+    assert!(
+        !reader.settled(&reading),
+        "a start waits for the daemon's next publication"
+    );
+    live.publish(4);
+    let reading = reader.read();
+    assert_eq!(cause(reading), Some(Untrusted::UnorderedWriter));
+    assert!(reader.settled(&reading), "a start waits for no later trust");
+}
+
 /// A later write can share the segment's `ctime` within one coarse clock tick. Matching clock samples before the host opens and after `writer_stores_ordered` returns establish that the call ran within that tick.
 #[test]
 fn a_host_asked_inside_the_clock_value_of_a_write_answers_unordered() {

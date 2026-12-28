@@ -359,7 +359,9 @@ impl<H: Host> Reader<H> {
             Trust::Untrusted(cause) => cause,
         };
         !self.host.awaits()
-            || self.host.admits_none()
+            || (self.host.admits_none()
+                && (self.host.writer() != ClockWriter::Target
+                    || cause == Untrusted::UnorderedWriter))
             || self.host.writer() == ClockWriter::Unaudited
             || matches!(
                 cause,
