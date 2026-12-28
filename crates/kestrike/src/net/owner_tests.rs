@@ -73,11 +73,12 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         puts: 2,
         peer_puts: 1,
         run_waiters: 2,
+        run_wait_us: 30_000_000,
         get_backlog: u32::MAX,
         commands: 8,
         command_bytes: 1 << 20,
         window: 4,
-        copy_bytes: (BATCH * super::geometry::FRAGMENT_LEN) as usize,
+        copy_bytes: ((BATCH + 1) * super::geometry::FRAGMENT_LEN) as usize,
         publish_tries: 4,
         publish_work: 1 << 12,
     },
@@ -92,6 +93,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
 pub(super) const ONE_REPLY_RING: OwnerConfig = OwnerConfig {
     serve: ServeConfig {
         replies: 1,
+        max_wait_us: super::serve::READ_ANSWER_US,
         ..OWNER.serve
     },
     follow: FollowConfig::OFF,
@@ -118,6 +120,7 @@ pub(crate) const WIDE_OWNER: OwnerConfig = OwnerConfig {
     },
     serve: ServeConfig {
         slots: 40,
+        replies: 40,
         ..OWNER.serve
     },
     request_slots: 40,
@@ -4620,7 +4623,7 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
             Some("ParkedAnswers { replies: 1, peer_followers: 3 }"),
         ),
         // Joins off under the first row's ring and peer cap: the start compares neither.
-        (1, joins(0, 2), None),
+        (1, joins(0, 2), Some("ReplyRing { replies: 1, floor: 2 }")),
     ];
     for (replies, follow, refusal) in rows {
         let config = OwnerConfig {

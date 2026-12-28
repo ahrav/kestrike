@@ -71,7 +71,8 @@ use crate::failover::records::{Layout, Suffix};
 /// blocks already pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuffixLimits {
-    /// An open block is sealed once its oldest record is this old.
+    /// With the sealed queue empty, `flush_due` seals the open block when its oldest record reaches or exceeds
+    /// `flush_ns` nanoseconds of age.
     pub flush_ns: u64,
     /// Most blocks not yet durable, the open block included.
     pub queue_blocks: usize,
@@ -632,9 +633,11 @@ impl SuffixLog {
         self.head
     }
 
-    /// Seals the open block when its oldest record has waited the flush interval.
+    /// Seals the open block when its oldest record has waited the flush interval and no sealed block awaits
+    /// durability.
     pub fn flush_due(&mut self, now: u64) {
         if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
+            && self.sealed.is_empty()
             && now.saturating_sub(opened) >= limits.flush_ns
         {
             self.seal_cut();
