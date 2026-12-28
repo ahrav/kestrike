@@ -164,3 +164,55 @@ fn a_pool_of_residents_past_their_lifetime_takes_two_fills_a_call_that_is_funded
         totals.evicted
     );
 }
+
+#[test]
+fn a_largest_fill_gets_its_run_inside_the_owner_s_hold_while_small_fills_and_expiry_go_on() {
+    let (storage, _) = expired_pool(8);
+    let least = storage.maintain_minimum();
+    let bytes = FOUR_SIZES[3];
+    let mut next = 2 * RESIDENTS;
+    let (mut held, mut beside, mut served) = (0, 0, false);
+    while held < HOLD {
+        if storage.reserve(Some(0), Some(bytes), &mut work()).is_ok() {
+            served = true;
+            break;
+        }
+        for _ in 0..2 {
+            if let Ok(mut claim) = storage.reserve(Some(0), Some(100), &mut work()) {
+                claim.mark_written();
+                let Ok(completed) = claim.complete(numbered(next), u64::MAX, &mut work()) else {
+                    panic!("fill {next} completes");
+                };
+                completed
+                    .publish(TRIES, &mut work())
+                    .expect("a published fill");
+                next += 1;
+            }
+        }
+        let placed = storage.maintain_totals().placed;
+        let Ok(Maintained::Open(report)) = storage.maintain(&mut WorkBudget::new(least)) else {
+            panic!("an open call");
+        };
+        beside += usize::from(report.expired != 0 && storage.maintain_totals().placed != placed);
+        held += 1;
+    }
+    let totals = storage.maintain_totals();
+    assert!(
+        served,
+        "no run of {LARGEST_UNITS} units behind {HOLD} calls, {} residents expired and {} evicted, {} of them by \
+         place. The wrong form repeats the expiry step in a call in which the window has its span chosen, so the \
+         call's allowance ends there, the slot service returns half as many slots a call, and the window's \
+         victims wait behind the expired residents' slots: {:?}",
+        totals.expired,
+        totals.evicted,
+        totals.placed,
+        storage.domain_report()
+    );
+    assert!(
+        beside != 0,
+        "no call expired a resident and evicted one by place, of {held} calls with {} residents expired and {} \
+         evicted by place. The wrong form leaves the Expiry stage out while the window has its span chosen",
+        totals.expired,
+        totals.placed
+    );
+}

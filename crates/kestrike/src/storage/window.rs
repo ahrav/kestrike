@@ -132,6 +132,10 @@ impl Window {
         }
     }
 
+    pub(super) fn chosen(&self) -> bool {
+        matches!(self.phase, Phase::Commit | Phase::Wait)
+    }
+
     pub(super) fn end(&mut self) {
         self.phase = Phase::Idle;
         self.tried = 0;

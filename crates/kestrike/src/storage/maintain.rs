@@ -1075,6 +1075,7 @@ impl<P: Platform> Storage<P> {
             );
             let again = recorded
                 && !self.closed().load(Ordering::Relaxed)
+                && !self.maintain.window().chosen()
                 && self.queue_admits_repeat() == Ok(true)
                 && budget.remaining() >= minimum;
             if !again {
