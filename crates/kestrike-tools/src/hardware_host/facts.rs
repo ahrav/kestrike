@@ -253,6 +253,7 @@ pub(crate) fn read_within(path: &Path, most: usize) -> Result<Option<Text>, TooL
 
 /// Why [`text_within`] has no text of a path that it does not find absent.
 enum Unread {
+    /// The target is no regular file, or its status, open, read or close failed.
     Failed,
     TooLong,
 }
