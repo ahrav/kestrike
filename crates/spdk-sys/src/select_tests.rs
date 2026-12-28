@@ -9206,17 +9206,16 @@ fn build_refusal(metadata: &OsStr, stub: Option<&Path>) -> String {
 }
 
 /// A directory of `tree` whose `pkg-config` runs the shell text `body` for the query `query`,
-/// where `$real` names the program of that name on the test process's `PATH` and `"$@"` the
-/// query, and hands every other query to that program.
+/// where `$real` names the program of that name that the `PATH` behind the stand-in's own entry
+/// finds, as the shell finds a program, and `"$@"` the query, and hands every other query to
+/// that program. The stand-in's directory is the first entry of the `PATH` it runs under, as
+/// [`build_refusal`] puts it: the stand-in takes that one entry off before it looks.
 fn answering(tree: &Tree, query: &str, body: &str) -> PathBuf {
-    let inherited = std::env::var_os("PATH").unwrap();
-    let mut named = std::env::split_paths(&inherited).map(|entry| entry.join("pkg-config"));
-    let real = named.find(|file| file.is_file()).unwrap();
-    let real = real.to_str().filter(|path| !path.contains('\'')).unwrap();
     let stub = tree.0.join("stub");
     std::fs::create_dir(&stub).unwrap();
     let text = std::format!(
-        "real='{real}'\nif [ \"$*\" = '{query}' ]; then\n{body}\nfi\nexec \"$real\" \"$@\"\n"
+        "PATH=${{PATH#*:}}\nreal=$(type -P pkg-config) || exit\nif [ \"$*\" = '{query}' ]; \
+         then\n{body}\nfi\nexec \"$real\" \"$@\"\n"
     );
     executable(&stub, "pkg-config", &text);
     stub
