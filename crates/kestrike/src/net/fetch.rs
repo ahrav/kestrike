@@ -637,6 +637,10 @@ impl Fetch {
             && self.manifest.is_none_or(|bound| bound == manifest)
     }
 
+    fn final_ack_due(&self) -> bool {
+        self.ack_due && self.outcome == Some(Outcome::Complete)
+    }
+
     /// The window entry of fragment `index`, which [`fits`](Self::fits) placed within one window above the base.
     fn entry_of(&self, index: u32, window: u32) -> usize {
         wrap(self.base_at + (index - self.base), window) as usize
@@ -1138,6 +1142,19 @@ impl<'p> FetchCore<'p> {
         }
         let manifest = manifest_of(header);
         let window = self.config.window;
+        if fetch.manifest.is_none() && fetch.fits(header, manifest) {
+            if fetch.first_get_due() {
+                self.report.dropped += 1;
+                return;
+            }
+            if manifest.metadata_len > fetch.metadata_cap || manifest.body_len > fetch.body_cap {
+                self.finish(requests, id, Status::TooLarge, Decider::Cancel);
+                return;
+            }
+            fetch.manifest = Some(manifest);
+            fetch.get_due = false;
+            fetch.attempts = 0;
+        }
         let held = if fetch.fits(header, manifest) {
             let at = entries(id, window).start + fetch.entry_of(header.index, window);
             hold(&mut self.held[at], lease, manifest)
@@ -1149,7 +1166,9 @@ impl<'p> FetchCore<'p> {
             Hold::Dropped => {
                 self.report.dropped += 1;
                 // A fragment below the base is a resend: the owner missed the ACK that covers it.
-                if header.index < fetch.base && fetch.outcome.is_none() {
+                if header.index < fetch.base
+                    && matches!(fetch.outcome, None | Some(Outcome::Complete))
+                {
                     fetch.ack_due = true;
                     self.marked.set(id.slot());
                 } else if fetch.outcome.is_some() && fetch.cancel_due.is_none() {
@@ -1184,6 +1203,13 @@ impl<'p> FetchCore<'p> {
             self.marked.set(id.slot());
         } else {
             advance(fetch, &self.held[entries(id, window)], &self.marked, id);
+        }
+        if fetch
+            .manifest
+            .is_some_and(|bound| bound.count() > 0 && fetch.base == bound.count())
+        {
+            fetch.decide(Outcome::Complete, Decider::Owner, now_us);
+            self.count(Outcome::Complete, Decider::Owner);
         }
         fetch.track_gap(now_us);
         self.retime(id.slot(), fetch);
@@ -1386,10 +1412,9 @@ impl<'p> FetchCore<'p> {
     /// Retires request `id` after its outcome is decided and any CANCEL is sent. Retirement drops unclaimed fragments and frees the wire slot for the peer's next request. Issued leases remain valid. Returns whether the entry was retired.
     pub fn close(&mut self, requests: &mut ClientRequests<'p>, id: RequestId) -> bool {
         self.check_pair(requests);
-        let Some(fetch) = requests
-            .fetch(id)
-            .filter(|fetch| fetch.outcome.is_some() && fetch.cancel_due.is_none())
-        else {
+        let Some(fetch) = requests.fetch(id).filter(|fetch| {
+            fetch.outcome.is_some() && fetch.cancel_due.is_none() && !fetch.final_ack_due()
+        }) else {
             return false;
         };
         let window = &mut self.held[entries(id, self.config.window)];
@@ -1544,7 +1569,7 @@ impl<'p> FetchCore<'p> {
             return false;
         };
         if fetch.outcome.is_some() {
-            return fetch.cancel_due.is_some();
+            return fetch.cancel_due.is_some() || fetch.final_ack_due();
         }
         fetch.get_due || fetch.ack_due || fetch.grant_due(fetch.grant(self.releases.released(id)))
     }
@@ -1977,7 +2002,10 @@ impl Due {
             return Some(Self::Cancel(status));
         }
         if fetch.outcome.is_some() {
-            return None;
+            return fetch
+                .manifest
+                .filter(|_| fetch.final_ack_due())
+                .map(Self::Ack);
         }
         if fetch.get_due {
             return Some(Self::Get);

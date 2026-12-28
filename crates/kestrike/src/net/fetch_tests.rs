@@ -1433,6 +1433,81 @@ fn forged_early_release_and_double_credit_create_no_capacity() {
     assert_eq!(more, [2, 3]);
 }
 
+/// Fragment 1 binds the manifest on arrival. Fragment 0 advances the receipt base to the fragment count (2), setting the outcome to `Complete`. `close` succeeds only after the send callback passed to `poll` accepts the ACK with base 2.
+#[test]
+fn the_first_fragment_binds_the_manifest_and_the_last_one_ends_the_request() {
+    let crc = Crc32c::detect();
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let mut client =
+        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let id = client
+        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let mut asks = Vec::new();
+    client.poll(0, 4, |ask| {
+        asks.push(ask.header);
+        true
+    });
+    assert_eq!(asks[0].kind, Kind::Get);
+    let data = |index: u32| {
+        let start = index as usize * 8192;
+        let end = (start + 8192).min(9000);
+        let body: Vec<u8> = (start..end).map(|n| n as u8).collect();
+        let header = Header {
+            kind: Kind::Data,
+            allocation: 9,
+            total: 9000,
+            metadata_len: 0,
+            body_len: 9000,
+            index,
+            count: 2,
+            offset: start as u64,
+            grant: 0,
+            remaining_ms: 0,
+            ..asks[0]
+        };
+        let bytes = datagram(crc, header, 3, 1, [&body, &[]]);
+        let lease = lease_of(&pool, &bytes);
+        (parse(crc, &bytes, false).unwrap().header(), lease)
+    };
+    let (header, lease) = data(1);
+    client.data(SESSION, &header, lease, 0);
+    assert!(client.take(id).is_none(), "fragment 0 is still owed");
+    assert_eq!(client.outcome(id), None);
+    let (header, lease) = data(0);
+    client.data(SESSION, &header, lease, 0);
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    let mut bytes = Vec::new();
+    while let Some(fragment) = client.take(id) {
+        assert_eq!(
+            fragment.manifest(),
+            Manifest {
+                allocation: 9,
+                metadata_len: 0,
+                body_len: 9000,
+            }
+        );
+        bytes.extend_from_slice(fragment.bytes());
+    }
+    let object: Vec<u8> = (0..9000).map(|n| n as u8).collect();
+    assert_eq!(bytes, object);
+    assert!(!client.close(id), "the final ACK is due");
+    assert_eq!(client.poll(0, 4, |_| false), 0);
+    assert!(!client.close(id), "a send that takes nothing leaves it due");
+    asks.clear();
+    client.poll(0, 4, |ask| {
+        asks.push(ask.header);
+        true
+    });
+    let acks: Vec<_> = (asks.iter())
+        .map(|ask| (ask.kind, ask.index, ask.count, ask.allocation, ask.total))
+        .collect();
+    assert_eq!(acks, [(Kind::Ack, 2, 2, 9, 9000)]);
+    assert!(client.close(id), "the slot is free behind the final ACK");
+}
+
 /// DATA that arrives before START waits unexposed and unacknowledged until a matching START exposes it; a held fragment, a later START or later DATA naming another manifest is dropped; COMPLETE before every fragment leaves the request open.
 #[test]
 fn pre_start_data_waits_for_a_matching_start() {

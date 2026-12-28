@@ -3608,6 +3608,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 match header.kind {
                     Kind::Get => {
                         self.report.get_frames += 1;
+                        // Release ended requests whose reads the volume confirms have drained so their slots are available for GET admission.
+                        if self.requests.census().draining > 0 {
+                            self.release();
+                        }
                         let outcome = self
                             .serve
                             .get(&mut self.requests, *session, &header, now_us);

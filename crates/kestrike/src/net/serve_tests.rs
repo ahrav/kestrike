@@ -734,9 +734,9 @@ fn ready_requests_send_within_two_polls_beside_a_batch_two_reply_flood() {
     core.check_indexes();
 }
 
-/// For a scripted read of two buffers, the core sends START, every DATA fragment with at most two slices, and COMPLETE only after the final ACK; DATA bytes match the payload.
+/// The core waits for `ReadEnd::Complete` before sending the final DATA fragment. An ACK whose base equals the fragment count ends the request.
 #[test]
-fn a_scripted_read_sends_start_data_and_complete() {
+fn a_scripted_read_sends_its_fragments_and_ends_at_the_final_ack() {
     let mut core = core();
     let request = get(1, 0, 8);
     let id = started(&mut core, &request, 8);
@@ -755,35 +755,47 @@ fn a_scripted_read_sends_start_data_and_complete() {
         "two buffers counting the outstanding command"
     );
     assert!(core.chunk(id, manifest, 12_000..20_000, data[12_000..].into(), &[], 0));
-    core.read_done(id, ReadEnd::Complete(manifest), 0);
-    let sent = poll(&mut core, 0);
+    let mut sent = poll(&mut core, 0);
     assert_eq!(
         kinds(&sent),
-        [
-            (Kind::Start, 0),
-            (Kind::Data, 0),
-            (Kind::Data, 1),
-            (Kind::Data, 2)
-        ]
+        [(Kind::Data, 0), (Kind::Data, 1)],
+        "fragment 2, the last, waits for the read's end"
+    );
+    core.read_done(id, ReadEnd::Complete(manifest), 0);
+    sent.extend(poll(&mut core, 0));
+    assert_eq!(
+        kinds(&sent),
+        [(Kind::Data, 0), (Kind::Data, 1), (Kind::Data, 2)]
     );
     let mut body = Vec::new();
-    for frame in &sent[1..] {
+    for frame in &sent {
         assert!(frame.slices <= 2);
         assert_eq!(frame.header.offset, u64::from(frame.header.index) * 8192);
         assert_eq!(frame.header.count, 3);
         assert_eq!(frame.header.request, request.request);
+        assert_eq!(
+            (
+                frame.header.allocation,
+                frame.header.metadata_len,
+                frame.header.body_len
+            ),
+            (7, 1000, 19_000),
+            "each fragment names the manifest"
+        );
         body.extend_from_slice(&frame.bytes);
     }
-    assert_eq!(sent[2].slices, 2, "fragment 1 crosses the buffer boundary");
+    assert_eq!(sent[1].slices, 2, "fragment 1 crosses the buffer boundary");
     assert_eq!(body, data);
-    assert!(
-        poll(&mut core, 0).is_empty(),
-        "COMPLETE waits for the final ACK"
-    );
+    assert!(poll(&mut core, 0).is_empty());
+    assert!(!core.is_ended(id), "the request waits for the final ACK");
     core.ack(session(8), &ack(&request, &manifest, 3, 11), 0);
     assert_eq!(core.retained(id), 0);
-    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 3)]);
-    assert!(core.is_ended(id));
+    assert!(core.is_ended(id), "the final ACK ends the request");
+    assert_eq!(core.report().completed, 1);
+    assert!(
+        poll(&mut core, 0).is_empty(),
+        "the owner sends no frame behind the final ACK"
+    );
     assert_eq!(
         core.release_drained(|_| false),
         0,

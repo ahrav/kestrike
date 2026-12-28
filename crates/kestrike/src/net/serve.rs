@@ -452,8 +452,11 @@ impl<C: Chunk> Serve<C> {
             return true;
         };
         match candidate_frame(self) {
-            Some(Next::Data { offset, len, .. }) => {
-                cover(self.held_chunks(), &(offset..offset + u64::from(len))).is_none()
+            Some(Next::Data {
+                index, offset, len, ..
+            }) => {
+                index + 1 == manifest.count()
+                    || cover(self.held_chunks(), &(offset..offset + u64::from(len))).is_none()
             }
             Some(Next::Error(_) | Next::Start | Next::Complete) => false,
             None => self.next >= manifest.count(),
@@ -521,6 +524,8 @@ pub struct ServeReport {
     pub refused_by_status: [u64; STATUSES],
     /// `refused_pressure` splits the `RequestPressure` entry of `refused_by_status` by cause.
     pub refused_pressure: PressureRefusals,
+    /// `refused_draining` counts the `RequestPressure` refusals of a GET that arrived while an ended request still drained.
+    pub refused_draining: u64,
 }
 
 /// `busy` counts [`NamespaceRefusal::Busy`](super::NamespaceRefusal::Busy) refusals for GETs; `peer` and `table` count [`RequestPressure::Peer`] and [`RequestPressure::Table`] refusals, respectively. When the namespace has capacity, `reads` counts GET refusals at the read-backed limit, and `peer` also counts GET refusals when the requesting peer holds `get_places` live GET records.
@@ -1111,6 +1116,7 @@ impl ServeCore {
                     }
                     Err(_) => self.report.refused_pressure.table += 1,
                 }
+                self.report.refused_draining += u64::from(requests.census().draining > 0);
                 // The refusal settles the identity, so no retransmission starts
                 // a read the refused client never drives. On a free slot a
                 // retransmission replays the refusal. On a slot a request
@@ -1508,7 +1514,7 @@ impl ServeCore {
         true
     }
 
-    /// Fixes request `id`'s manifest from its first verified event and queues START; refuses a manifest above the GET's caps.
+    /// `bind` queues START for an empty manifest. For a nonempty manifest, it marks START acknowledged so DATA can proceed.
     #[inline]
     fn bind<C: Chunk, F>(
         &mut self,
@@ -1534,13 +1540,15 @@ impl ServeCore {
                     return false;
                 }
                 serve.manifest = Some(manifest);
-                serve.start_due = true;
+                serve.start_due = manifest.count() == 0;
+                // For a nonempty manifest, the first expected receipt acknowledges DATA.
+                serve.start_acked = manifest.count() > 0;
                 if manifest.count() > 1 {
                     let slot = usize::from(id.slot());
                     self.long[slot / 64] |= 1 << (slot % 64);
                 }
                 // The request now waits on the START receipt; a disarmed request arms its retry from its last progress.
-                if std::mem::take(&mut serve.disarmed) {
+                if serve.start_due && std::mem::take(&mut serve.disarmed) {
                     let retry_at = serve.retry_from_progress(self.config.retry_us);
                     self.arm(id, retry_at);
                 }
@@ -1577,7 +1585,7 @@ impl ServeCore {
                 self.end_read_wait(serve, now_us);
                 serve.complete_due |= serve
                     .manifest
-                    .is_some_and(|m| serve.base == m.count() && serve.start_acked);
+                    .is_some_and(|m| m.count() == 0 && serve.start_acked);
                 self.mark(id);
             }
             ReadEnd::Failed(status) => self.end(requests, id, Some(status), now_us),
@@ -1694,15 +1702,23 @@ impl ServeCore {
             serve.hole_rounds = (serve.hole_rounds + 1).min(HOLE_GUARD_DOUBLINGS);
         }
         let holding = serve.reap();
-        if serve.base == manifest.count() {
+        let received = serve.base == manifest.count();
+        if received {
             let slot = usize::from(table.slot());
             self.long[slot / 64] &= !(1 << (slot % 64));
-            if serve.read_complete {
+            if manifest.count() == 0 && serve.read_complete {
                 serve.complete_due = true;
             }
         }
         self.mark(table);
         self.set_holding(usize::from(table.slot()), holding);
+        if received && manifest.count() > 0 {
+            // The ACK confirms receipt of every fragment. Since the server stages the last fragment only after the read completes, this ACK also establishes request completion.
+            self.report.completed += 1;
+            self.end_silently(requests, table, Terminal::Complete(manifest), now_us);
+            unbind_sent(requests, table);
+            return None;
+        }
         if earlier {
             self.arm(table, now_us.saturating_add(self.config.retry_us));
         }
@@ -2497,7 +2513,11 @@ impl ServeCore {
         };
         // A DATA fragment stages only while every byte of it is retained. The slice borrows the chunks alone, so the pieces stay usable while the body crc reads the zero runs.
         let held = &serve.chunks[..usize::from(serve.held).min(HELD_CHUNKS)];
+        let count = serve.manifest.map_or(0, |manifest| manifest.count());
         let pieces = match next {
+            Next::Data { index, .. } if index + 1 == count && !serve.read_complete => {
+                return Step::Idle;
+            }
             Next::Data { offset, len, .. } => {
                 match cover(held, &(offset..offset + u64::from(len))) {
                     Some(pieces) => Some(pieces),
@@ -3291,7 +3311,14 @@ fn candidate_frame<C: AsRef<[u8]>>(serve: &Serve<C>) -> Option<Next> {
 #[cfg(test)]
 fn next_frame<C: AsRef<[u8]>>(serve: &Serve<C>) -> Option<Next> {
     let next = candidate_frame(serve)?;
-    if let Next::Data { offset, len, .. } = next {
+    if let Next::Data {
+        index, offset, len, ..
+    } = next
+    {
+        let count = serve.manifest.map_or(0, |manifest| manifest.count());
+        if index + 1 == count && !serve.read_complete {
+            return None;
+        }
         cover(serve.held_chunks(), &(offset..offset + u64::from(len)))?;
     }
     Some(next)
