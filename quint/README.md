@@ -4765,14 +4765,15 @@ a pass. It leaves out the distance to the head and joins the view with the
 duties' read.
 
 The membership rests on the sealed block and on the certify through the head.
-Three searches of a changed model, run by hand, held `HandoffCutIsExact` with
+Three searches of a changed model, run by hand on the model's text ahead of the
+closed end and of the ring, held `HandoffCutIsExact` with
 the other conditions taken out one at a time, each for ten turns behind a
 prefix of its own: a transfer over an earlier tenure's checkpoint (430,387
 distinct states), a pass left under way whose publish lands behind the stop or
 behind the transfer (305,994), and fills admitted until all mutations stop
 (678,327). So these conditions keep the order of the exit's record writes and
 bound its work, as the distance to the head bounds the suffix that the target
-replays. A fourth search by hand, of the unchanged model behind three blocks
+replays. A fourth search by hand, of that same text unchanged behind three blocks
 above the cut, held `safety` and reached the recovery there (514,907), at a
 distance where the code runs a pass.
 
@@ -5165,7 +5166,7 @@ under the builds that [Close of admission](#close-of-admission) names. The model
 is a file of its own because the former projection over `preserve.qnt` stood at
 19.9 of the 20,000,000 characters that Apalache takes for one case, and that
 model writes a fill's bytes and publishes its entry in one step. A case over
-`attempt.qnt` with the first module of `suffix.qnt` makes about 14.5 million.
+`attempt.qnt` with the first module of `suffix.qnt` makes about 15.7 million.
 
 What the module leaves out: one fill is open at a time, and a fill of a key with a
 live entry waits for its removal. The read holds no short or failed command, no

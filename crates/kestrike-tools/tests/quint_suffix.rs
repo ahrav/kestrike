@@ -47,13 +47,13 @@ const PROVENANCE: &str = r#"{
         "quint/check.py":"8747df080ea10438b2836b802fe1524cc37038d0",
         "quint/suffix_check.py":"470c4c1ec6b82bcc86154e779538364ed708b53b",
         "quint/tenure_check.py":"58142041de519358e8daf0b15e22077888bfc561",
-        "quint/suffix.qnt":"50037cae1c43476ec8c977b40155d6fd35301037"
+        "quint/suffix.qnt":"ff9d519da6c82876103d6f9c1cbba8ca17520c97"
     },
     "again":{
-        "commit":"e28376ad3bb99f977aadd0547478bae10294ff92",
+        "commit":"4164d2e8442e3bb610413c8cbb35a92295bba655",
         "paths":["quint/suffix.qnt"],
-        "rows":"the digest of the suffix.qnt copy in each row's results and files; and in the roster row the probe, the property, the bound, the trace length and the digests of case.qnt and of quint.log of suffix-mutant-transfer-before-publish, the absence of suffix-mutant-transfer-on-earlier-publish and the count of outcomes",
-        "command":"the digests of the input texts that the tool's `quint-check cases` lists for each case at commit, and blobs names the model's blob there; the probe of suffix-mutant-transfer-before-publish prints the count of states that its recipe there gives, one more than its actions, and every other part of each row stands as recorded"
+        "rows":"the digest of the suffix.qnt copy in each row's results and files; and in the roster row the probe, the bound, the depth or the trace length and the digests of case.qnt and of quint.log of suffix-run-damagedTombReused, suffix-run-removedAgain, the reach twin of each and suffix-mutant-forgets-damaged-tombstone; the same parts and the property of suffix-mutant-transfer-before-publish, the absence of suffix-mutant-transfer-on-earlier-publish and the count of outcomes",
+        "command":"the digests of the input texts that the tool's `quint-check cases` lists for each case at commit, where the suffix model holds the closed end, the three roads of a planned transfer and the steps of a tenure whose ring turns, and blobs names the blob of the model's first module there; the probes of the six cases print the depth or the count of states that the case's recipe there gives, one more than its actions, and every other part of each row stands as recorded"
     }
 }"#;
 const ROSTER_LEN: usize = 119;
