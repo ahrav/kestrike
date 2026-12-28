@@ -5247,7 +5247,7 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
             (WINDOWS, READ_LEN as usize),
         )
         .unwrap()
-            + replay_bytes(blocks).unwrap();
+            + replay_bytes(blocks, limits.extents).unwrap();
         let reader = |budget: &EngineBudget| {
             SlotReader::new(
                 Crc32c::detect(),
@@ -5279,7 +5279,7 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
             (held, READ_LEN as usize),
         )
         .unwrap()
-            + replay_bytes(blocks).unwrap();
+            + replay_bytes(blocks, limits.extents).unwrap();
         // In order, the replay lands before any slot window; at random, between them; with destination jobs held
         // until every read landed, after every slot window, which then reach their seals unclassified.
         // Schedule 3 flips another byte of the suffix's last block on each issue of its read.
@@ -5330,7 +5330,7 @@ fn the_suffix_charge_covers_a_dense_suffix_and_a_short_budget_refuses_memory() {
                 "{what}: peak {peak} within the charge {reached} of the windows the slot spans"
             );
             assert!(
-                peak <= bare + replay_bytes(blocks).unwrap(),
+                peak <= bare + replay_bytes(blocks, limits.extents).unwrap(),
                 "{what}: peak {peak} within the replay's charge above the slot's own peak {bare}"
             );
             match schedule {
@@ -8671,8 +8671,9 @@ fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end() {
         (WINDOWS, READ_LEN as usize),
     );
     let slot = slot.expect("premise: the slot's charge fits");
-    let charge =
-        |blocks: u64| slot + replay_bytes(blocks).expect("premise: the replay's charge fits");
+    let charge = |blocks: u64| {
+        slot + replay_bytes(blocks, limits.extents).expect("premise: the replay's charge fits")
+    };
     assert_eq!(
         (whole, reader.bytes()),
         (charge(first.end - first.start), charge(1)),
