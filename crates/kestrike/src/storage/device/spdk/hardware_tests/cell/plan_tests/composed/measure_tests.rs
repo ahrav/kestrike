@@ -283,6 +283,93 @@ fn with_no_shape_named_the_input_check_takes_the_product_s_shape_of_the_file_s_k
 }
 
 #[test]
+fn under_the_planned_turn_the_input_check_takes_the_product_s_shape_with_a_fill_record_for_each_put_and_the_attach_runs_it()
+ {
+    use super::cell::clocked::{Clocked, Clocks};
+    use super::cell::owner::{CellRig, shut};
+    use super::cell::shape::{Record, Values};
+    use super::cell::sim::Sim;
+    use super::rig::{Composed, Opening};
+    use crate::storage::test_platform::TestPlatform;
+    use crate::storage::volume_fixture::facts_for;
+    use crate::storage::{AttachFacts, QueueGrant};
+    fn facts_of(word: &str, capacity: u64) -> Option<AttachFacts> {
+        let (kind, shape) = crate::host::plan::planned_shape(word);
+        let mut facts = facts_for(capacity, shape.buffer_bytes);
+        facts.kind = kind;
+        facts.identify.grant(QueueGrant {
+            entries: 128,
+            commands: 96,
+            pairs: crate::storage::AttachShape::queue_pairs(kind),
+        });
+        Some(facts)
+    }
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let members = [
+        "\"kind\": \"made-composed\"",
+        "\"concurrency\": 2",
+        "\"retired_units\": 150",
+    ];
+    for member in members {
+        assert_eq!(WORKLOAD.matches(member).count(), 1, "{member}");
+    }
+    for word in ["ebs", "nvme", "hdd"] {
+        let turn = binding::owner_turn(word).unwrap();
+        let product = Record::selected(word).unwrap().unwrap().values();
+        let (gets, puts) = (product.read_ops, turn.puts);
+        if word == "ebs" {
+            assert_eq!((gets, puts, product.write_buffers), (8, 4, Some(8)));
+        }
+        let retired = (u64::from(gets) + 1) * 64;
+        let text = WORKLOAD
+            .replace(members[0], &format!("\"kind\": \"{word}\""))
+            .replace(members[1], &format!("\"concurrency\": {gets}"))
+            .replace(members[2], &format!("\"retired_units\": {retired}"));
+        let workload = scratch.path().join(format!("{word}-turn.json"));
+        std::fs::write(&workload, text).unwrap();
+        let path = workload.to_str().unwrap();
+        let changes = [
+            ("WORKLOAD", path),
+            ("TURN", "plan"),
+            ("CLASS", "characterization"),
+        ];
+        let changed = given(&whole, &changes);
+        let read = on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
+            .unwrap_or_else(|why| panic!("{word}: {why}"));
+        let shape = read.plan.shape;
+        let filled = Values {
+            fills: Some(puts),
+            ..product
+        };
+        assert_eq!(shape.values(), filled, "{word}");
+
+        let arena = shape.cell_arena(TestPlatform::heap(4096));
+        let storage = shape.storage(false).unwrap();
+        let mut rig = Sim::shaped(&arena, &shape);
+        rig.facts = Some(match word {
+            "nvme" => |capacity| facts_of("nvme", capacity),
+            "hdd" => |capacity| facts_of("hdd", capacity),
+            _ => |capacity| facts_of("ebs", capacity),
+        });
+        let clocks = Clocks::scripted();
+        let mut wrapped = Composed::over(&mut rig, &shape, read.composed.member);
+        wrapped.turn = Some(turn);
+        let mut wrapped = wrapped.clocked(Some(&clocks));
+        wrapped.opening(false);
+        let mut clocked = Clocked::over(&mut wrapped, &clocks);
+        let authority = clocked.authority().unwrap();
+        let volume = (clocked.try_attach(&storage, authority))
+            .unwrap_or_else(|refused| panic!("{word}: {:?}", refused.reason));
+        shut(&mut clocked, volume).unwrap();
+        let (shape_run, shape_product) = clocks.compared().expect("both objects");
+        assert_eq!(shape_run, shape_product, "{word}");
+        assert_eq!(shape_run["read_ops"], gets, "{word}");
+        assert_eq!(clocks.selected(), Some(true), "{word}");
+    }
+}
+
+#[test]
 fn the_input_check_refuses_an_input_that_crosses_a_link_at_the_composed_file_s_name() {
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);
