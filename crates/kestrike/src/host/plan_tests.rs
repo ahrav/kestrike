@@ -6886,3 +6886,128 @@ fn a_fill_of_five_units_taken_from_the_kept_run_is_found_behind_the_run_s_repair
         &each[13..]
     );
 }
+
+#[test]
+fn the_plan_gives_each_put_a_waiting_place_for_the_span_of_a_client_s_resends() {
+    for clients in [1, 2] {
+        let put = super::owner(OWNER.endpoint, clients).put;
+        assert_eq!(
+            put.run_waiters, put.puts,
+            "{clients} clients: each PUT the owner admits may wait for its run; the wrong form holds fewer \
+             places than PUTs and refuses a fill for the count of waiters"
+        );
+        assert_eq!(
+            put.run_wait_us, 60_000,
+            "{clients} clients: twenty sends of a shipped client's PREPARE, 3 ms apart, which leaves the \
+             owner's answer one retry time inside the client's ladder of 63 ms"
+        );
+    }
+}
+
+#[test]
+fn two_clients_with_two_fills_each_at_the_cap_publish_every_fill_over_a_pool_of_one_unit_objects() {
+    const FILLS: usize = 8;
+    let payload = 8192_u64;
+    let sized = |volume_bytes| Config {
+        endpoint: OWNER.endpoint,
+        keys_max: payload,
+        volume_bytes,
+        ..configured()
+    };
+    let prefix = planned(&sized(1 << 30))
+        .expect("the keys plan")
+        .layout()
+        .units;
+    let config = sized((prefix + payload) * IO_UNIT as u64);
+    let plan = planned(&config).expect("the sizing plans");
+    let mut volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; LARGEST];
+    let (mut rounds, mut open, mut pooled) = (0_u64, false, 0_u64);
+    let (mut upload, mut cut) = (None, None::<Volume>);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open && rounds % 50 == 0 {
+            open = last_suffix(&volume).is_some();
+        }
+        if !open || cut.is_some() {
+            return;
+        }
+        if pooled > payload {
+            if journal_at_rest(round) {
+                round.control.cut(7);
+                cut = Some(volume.copied());
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        // The pool's one-unit objects, then one object at the cap, which the warm load reads as its kept run.
+        let body = if pooled < payload { 1024 } else { LARGEST };
+        let (key, sized) = (turning_key(pooled as u32), (&object[..body], 3_600_000));
+        match put_for(
+            &mut round.clients[0],
+            &mut upload,
+            (key, 0),
+            sized,
+            round.now,
+        )
+        .0
+        {
+            None => {}
+            Some(UploadOutcome::Published) => pooled += 1,
+            Some(other) => panic!("PUT {pooled} of the pool ended {other:?}"),
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    volume = cut.expect("the first tenure ended at its journal's rest behind the pool");
+    let before = last_suffix(&volume);
+    let (mut rounds, mut open) = (0_u64, false);
+    let mut lanes: [(Upload, Vec<UploadOutcome>); 4] = Default::default();
+    let (mut pool, mut made) = (0, (0, 0));
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open && rounds % 50 == 0 {
+            let last = last_suffix(&volume);
+            open = last.is_some() && last != before;
+            let domain = round.storage.domain_report().expect("a live storage");
+            (pool, made.0) = (domain.members, round.storage.maintain_totals().evicted);
+        }
+        if !open {
+            return;
+        }
+        for (lane, (upload, ended)) in lanes.iter_mut().enumerate() {
+            if ended.len() == FILLS {
+                continue;
+            }
+            let key = turning_key(1 << 20 | (lane * FILLS + ended.len()) as u32);
+            // Sixteen steps a round keep the client's window of sixteen fragments full.
+            for _ in 0..16 {
+                let (sized, client) = ((&object[..], 3_600_000), &mut round.clients[lane % 2]);
+                if let Some(outcome) = put_for(client, upload, (key, 0), sized, round.now).0 {
+                    ended.push(outcome);
+                    break;
+                }
+            }
+        }
+        if lanes.iter().all(|(_, ended)| ended.len() == FILLS) {
+            made.1 = round.storage.maintain_totals().evicted;
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let warm = (Role::Restart, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, warm, (2, true), script);
+    assert_eq!(exit, Exit::Stopped);
+    assert!(
+        pool >= 7_300 && made.1 - made.0 >= 63 * (4 * FILLS as u64 - 13),
+        "premise: a pool of {pool} one-unit objects, whose free units hold twelve fills at the cap at the \
+         most, so the window makes the run of each fill behind them: {made:?} members evicted"
+    );
+    for (lane, (_, ended)) in lanes.iter().enumerate() {
+        assert_eq!(
+            *ended,
+            vec![UploadOutcome::Published; FILLS],
+            "lane {lane}: each of the four fills that stand at once waits for the run the window makes; the \
+             wrong form holds two waiting places for four PUTs and refuses the third fill that finds no run"
+        );
+    }
+}

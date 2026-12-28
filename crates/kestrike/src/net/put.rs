@@ -5,7 +5,7 @@
 //! - GET backlog: the request table counts active and draining GETs. The backlog check rejects a BEGIN with `RequestPressure` when the total reaches [`PutConfig::get_backlog`] and `2 * peers` times the issuing peer's count of them reaches `get_backlog` too. Rejection precedes allocation of a request slot, lane, or fill record. Existing PUTs continue, and a peer whose own count falls short passes this check whatever GETs the other peers hold.
 //! - Reserves: [`OwnerConfig`](super::owner::OwnerConfig) bounds `puts` by `request_slots - get_reserve` and `peer_puts` by `peer_requests - peer_get_reserve`. These caps include draining PUTs to preserve GET headroom; each retired request slot reduces that headroom by one.
 //! - Write commands: each peer's share is the volume's write share divided among the peers, rounded down. A turn lends: a PUT takes any write command the volume admits (WRITE-ROOM), so a peer's uploads use the commands other peers leave idle. A turn in which a PUT with a write to submit or an object to prime, of a peer holding fewer commands than its share, finds no command it may take, because the volume admits none, the turn's budget is spent, the device refuses its submit, the volume's READ-ORDER holds its write back, the pool gate its locator is read under is busy or its receive is refused for want of a receive-write buffer or takes part of its bytes and stops for want of one with no command submitted, is followed by a turn that lends nothing, in which a PUT takes a command only while its peer holds fewer than its share. A PUT whose every unit is submitted waits for its terminals and asks for no command. So from the turn after such a peer first finds none, and while a PUT of a peer below its share ends each turn with a write to submit and no command for it, every command goes to a peer below its share. Such a peer waits for a command for at most the terminals of the commands held beyond the other peers' shares and for the budget that earlier admissions of peers below their shares take; a wait for a buffer, the device or the pool gate lasts until the buffer frees, the device accepts or the gate quiets, or until the waiting PUT ends, and that PUT keeps from lending only the turn after each turn in which it found none. One such turn follows even a wait that ends in the turn it began: under [`PutConfig::commands`] of two or more, a turn in which the device refuses a submit can retry it with a command the turn has left, and when the device accepts the retry or the retry ends the PUT, the next turn lends nothing and that wait keeps no later turn from lending. At a nonzero `write_join`, the owner flushes the runs a turn's fills open behind that turn's progress pass, and a PUT takes a command only within [`Volume::turn_write_room`], so every write command a turn submits, by a flush or a fill, counts against that turn's [`PutConfig::commands`].
-//! - Order: each PUT slot retains its rank from admission until record release. Ranks increase in BEGIN admission order. Each progress pass reads only waiting PUTs' ranks and visits those PUTs in rank order. Among PUTs admitted by the write-command rule, earlier admissions receive write commands, the turn's copy and command-byte budgets, and free runs first, so a later admission copies a held fragment from what the earlier admissions' held fragments leave of those budgets. PREPARE reserves and primes a one-extent PUT or starts placement of a larger PUT. A DATA resend incurs its comparison cost at receipt, before the turn's progress pass.
+//! - Order: each PUT slot retains its rank from admission until record release. Ranks increase in BEGIN admission order. Each progress pass reads only waiting PUTs' ranks and visits those PUTs in rank order. Among PUTs admitted by the write-command rule, earlier admissions receive write commands, the turn's copy and command-byte budgets, and free runs first, so a later admission copies a held fragment from what the earlier admissions' held fragments leave of those budgets. PREPARE reserves and primes a one-extent PUT or starts placement of a larger PUT. A one-extent PREPARE that arrives while `report.run_waiters` is at least one and below `config.run_waiters` registers as a run waiter instead, and claims on later progress passes. A DATA resend incurs its comparison cost at receipt, before the turn's progress pass.
 //! - Wire bindings: a PUT ERROR that tells the client its upload ended names the record's table handle, so the PUT's wire binding frees once that ERROR enters the sent prefix: the ERROR the end queues, and, while the ended record still holds the binding, the replay of its retained terminal or the `UnknownOutcome` that answers a frame after the row expired. An ended PUT whose writes are still outstanding then drains unbound, keeping its table slot, lane, peer share and write custody until `release`. A PUT whose client was sent no such ERROR keeps its binding until release. A PUT RESULT names no record: the call that queues it releases the record and its binding, before the reply can be sent.
 //! - Run waiters: `report.run_waiters` counts the PUTs whose claim or builder waits for a free run. `start_run_wait` admits a waiter only while the count is below `config.run_waiters`, and otherwise ends the PUT in the same turn. A waiter's retry that clears the wait and `end` on an admitted waiter each lower the count once.
 
@@ -150,8 +150,12 @@ pub struct PutRow {
 
 enum Stage<'s, 'a, P: Platform> {
     Authority(FillAttempt<'s, P>),
-    /// The claim waits for a free run large enough to satisfy `admitted.units()`.
-    Claiming(FillAttempt<'s, P>, crate::storage::Admitted),
+    /// `Claiming` retains the attempt for retry and its last refusal for status reporting. A `PayloadFull` refusal marks the waiter with `admitted.units()`.
+    Claiming(
+        FillAttempt<'s, P>,
+        crate::storage::Admitted,
+        FillReserveError,
+    ),
     /// An object of several extents whose placement continues on progress turns, each funded with the reservation work.
     Placing(PlacingFill<'s, P>),
     Priming(WritableFill<'s, 'a, P>),
@@ -165,7 +169,7 @@ impl<P: Platform> Stage<'_, '_, P> {
     /// A waiting claim or placement needs a free run of the returned size, in units.
     fn run_wait(&self) -> Option<u64> {
         match self {
-            Self::Claiming(_, admitted) => Some(admitted.units()),
+            Self::Claiming(_, admitted, _) => Some(admitted.units()),
             Self::Placing(placing) if placing.waiting() => Some(placing.wait_units()),
             _ => None,
         }
@@ -1417,7 +1421,8 @@ impl<'m> PutCore<'m> {
         put.fingerprint.shape = Some(shape);
         self.report.begin_to_prepare_us += now_us.saturating_sub(put.begun_us);
         put.prepared_turn = self.turn_number;
-        match reserve(put, volume, shape, (tries, work)) {
+        let queued = (1..self.config.run_waiters).contains(&self.report.run_waiters);
+        match reserve(put, volume, shape, (tries, work), queued) {
             Ok(()) => {
                 put.window = window.min(session.caps.window);
                 put.granted = put.fingerprint.manifest().count().min(put.window);
@@ -1518,7 +1523,7 @@ impl<'m> PutCore<'m> {
         if put.prepared_turn == turn || !matches!(put.stage, Some(Stage::Claiming(..))) {
             return;
         }
-        let Some(Stage::Claiming(attempt, admitted)) = put.stage.take() else {
+        let Some(Stage::Claiming(attempt, admitted, _)) = put.stage.take() else {
             return;
         };
         let units = admitted.units();
@@ -1528,10 +1533,16 @@ impl<'m> PutCore<'m> {
         );
         let mut budget = WorkBudget::new(work);
         match attempt.reserve_or_keep(admitted, lengths.0, lengths.1, tries, &mut budget) {
-            Err((_, Some(attempt))) => {
-                put.stage = Some(Stage::Claiming(attempt, admitted));
-                self.report.run_waits += 1;
-                self.mark_waiter(table.slot(), units);
+            Err((refusal, Some(attempt))) => {
+                put.stage = Some(Stage::Claiming(attempt, admitted, refusal));
+                match refusal {
+                    FillReserveError::PayloadFull => {
+                        self.report.run_waits += 1;
+                        self.mark_waiter(table.slot(), units);
+                    }
+                    FillReserveError::Contended => self.report.place_waits += 1,
+                    _ => self.report.run_waits += 1,
+                }
             }
             claimed => {
                 self.report.run_waiters -= 1;
@@ -1571,7 +1582,7 @@ impl<'m> PutCore<'m> {
         if let Some(put) = requests.put_mut(table) {
             match put.stage.take() {
                 Some(Stage::Placing(placing)) => placing.end(),
-                Some(Stage::Claiming(attempt, _)) => attempt.abort(),
+                Some(Stage::Claiming(attempt, ..)) => attempt.abort(),
                 _ => {}
             }
         }
@@ -1818,7 +1829,7 @@ impl<'m> PutCore<'m> {
         put.held = 0;
         match put.stage.take() {
             Some(Stage::Authority(attempt)) => attempt.abort(),
-            Some(Stage::Claiming(attempt, admitted)) => {
+            Some(Stage::Claiming(attempt, admitted, _)) => {
                 self.report.run_waiters -= 1;
                 attempt.abort();
                 self.unmark_waiter(table.slot(), admitted.units());
@@ -1884,6 +1895,9 @@ impl<'m> PutCore<'m> {
                 continue;
             }
             let status = match &put.stage {
+                Some(Stage::Claiming(.., refusal)) => {
+                    self.reserve_status(ReserveRefusal::Fill(*refusal))
+                }
                 Some(stage) if stage.run_wait().is_some() => {
                     self.reserve_status(ReserveRefusal::Fill(FillReserveError::PayloadFull))
                 }
@@ -2754,6 +2768,7 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
     volume: &Volume<'s, 'a, P, D>,
     shape: Shape,
     (tries, work): (usize, usize),
+    queued: bool,
 ) -> Result<(), ReserveRefusal> {
     let storage = volume.storage();
     let lengths = (
@@ -2786,10 +2801,19 @@ fn reserve<'s, 'a, P: Platform, D: Disk>(
     };
     let mut budget = WorkBudget::new(work);
     let stage = if admitted.extents() == 1 {
-        match attempt.reserve_or_keep(admitted, lengths.0, lengths.1, tries, &mut budget) {
+        // A queued PREPARE defers its claim to give waiting PUTs priority.
+        let claimed = if queued {
+            Err((FillReserveError::PayloadFull, Some(attempt)))
+        } else {
+            attempt.reserve_or_keep(admitted, lengths.0, lengths.1, tries, &mut budget)
+        };
+        match claimed {
             Ok(fill) => Stage::Priming(fill),
-            Err((_, Some(attempt))) => Stage::Claiming(attempt, admitted),
-            Err((error, None)) => return Err(ReserveRefusal::Fill(error)),
+            Err((
+                refusal @ (FillReserveError::PayloadFull | FillReserveError::CleanReserve),
+                Some(attempt),
+            )) => Stage::Claiming(attempt, admitted, refusal),
+            Err((error, _)) => return Err(ReserveRefusal::Fill(error)),
         }
     } else {
         // The placement spans progress turns, each funded with one reservation work, so an object of any admitted size is placed under the per-call bound. The PREPARE places what the promise left it; a short remainder, as the shard hold after a completed placement, waits for a turn's fresh work, and a placement that finds no free run waits until a run forms or the deadline, or ends its PUT at PREPARE when the run-waiter cap is reached.

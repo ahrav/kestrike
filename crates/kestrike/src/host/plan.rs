@@ -574,7 +574,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
         put: PutConfig {
             puts: PUTS,
             peer_puts: PEER_PUTS,
-            run_waiters: 2,
+            run_waiters: PUTS,
             run_wait_us: u64::from(UPLOAD_ATTEMPTS) * UPLOAD_RETRY_US,
             get_backlog: u32::MAX,
             commands: 8,

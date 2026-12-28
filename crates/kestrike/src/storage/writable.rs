@@ -401,7 +401,7 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
     ///
     /// # Errors
     ///
-    /// If a single-extent `claim` returns `PayloadFull`, `reserve_or_keep` returns `(PayloadFull, Some(attempt))`. The attempt holds only its occupied record. The owner can retry when a free run becomes available or drop the attempt to depart the record. For every other failure, `reserve_or_keep` consumes the attempt and returns `(error, None)`.
+    /// If a single-extent `claim` returns `PayloadFull`, `CleanReserve`, `RetiredPressure`, or `Contended`, `reserve_or_keep` returns `(refusal, Some(attempt))`. The attempt retains only its occupied record, so the owner can retry the claim or drop the attempt to release the record. Every other failure consumes the attempt and returns `(error, None)`.
     #[inline(always)]
     pub fn reserve_or_keep<'a>(
         self,
@@ -431,9 +431,14 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         // Held without a destructor, like the record, so no unwinding path drops it by address; a refusal disposes of it explicitly, and a panic in the revalidation leaves the extent charged and the record occupied.
         let reservation = match claimed {
             Ok(reservation) => ManuallyDrop::new(reservation),
-            Err(FillReserveError::PayloadFull) => {
+            Err(
+                refusal @ (FillReserveError::PayloadFull
+                | FillReserveError::CleanReserve
+                | FillReserveError::RetiredPressure
+                | FillReserveError::Contended),
+            ) => {
                 let kept = Self::from_record(storage, record);
-                return Err((FillReserveError::PayloadFull, Some(kept)));
+                return Err((refusal, Some(kept)));
             }
             Err(error) => {
                 record.depart();
