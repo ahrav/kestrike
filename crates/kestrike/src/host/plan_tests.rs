@@ -7202,3 +7202,6 @@ fn two_clients_with_two_fills_each_at_the_cap_publish_every_fill_over_a_pool_of_
         );
     }
 }
+
+#[path = "outside_window_scene_tests.rs"]
+mod outside_window_scene;
