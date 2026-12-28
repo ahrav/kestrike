@@ -778,7 +778,9 @@ key: a reader merges no two directories' files and reads none as a whole
 host's. It holds the last report installed, which stays behind a stop, a
 `reset`, a start that built no agent and a failed install, so a reader judges
 whether it is current by the writer boot, the sequence and the stamp its bytes
-carry.
+carry. Its `other_version_statuses` reads 0 whatever the supervisor's shell
+counted: the supervisor hands its agent no count, so the 0 is no count of
+refused statuses.
 
 ### Reading a store record
 
