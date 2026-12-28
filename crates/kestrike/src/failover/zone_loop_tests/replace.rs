@@ -5264,10 +5264,16 @@ enum Between {
     /// A listing the loop refuses: two rows of the debt's volume that differ, one of them on the debtor's
     /// instance.
     TwoForms,
+    /// A listing the source refuses, behind a row that showed the debt's volume in use with an entry that holds
+    /// no instance and, behind that entry, its debtor's instance.
+    Mixed,
     /// A listing the source refuses, behind a row that showed the debt's volume on the zone's other instance.
     OtherInstance,
     /// A listing the source refuses, behind a row that showed another volume on the debtor's instance.
     OtherVolume,
+    /// A listing the source refuses, behind two rows: the debt's volume on the zone's other instance, and
+    /// another volume on the debtor's instance.
+    Crossed,
     /// A listing the source refuses, with no sighting.
     Unsighted,
     /// A listing the source refuses, behind a row of the debt's volume that reads in use with no instance.
@@ -5313,14 +5319,21 @@ fn refused_between(between: Between) -> (Cell, Host, Vec<(u32, Option<Host>)>) {
             world.faults.surveys.push_back(rows);
             None
         }
+        Between::Mixed => Some(vec![(
+            first,
+            vec![String::new(), instance.as_str().to_owned()],
+        )]),
         Between::OtherInstance => Some(on(first, other.as_str())),
         Between::OtherVolume => Some(on(second, instance.as_str())),
+        Between::Crossed => {
+            Some([on(first, other.as_str()), on(second, instance.as_str())].concat())
+        }
         Between::Unsighted => Some(Vec::new()),
         Between::Unreadable => Some(on(first, "")),
     };
     let again = sightings
         .clone()
-        .filter(|_| !matches!(between, Between::Sighted));
+        .filter(|_| !matches!(between, Between::Sighted | Between::Mixed));
     if let Some(sightings) = sightings {
         (world.faults.volumes, world.faults.sightings) = (true, sightings);
     }
@@ -5347,12 +5360,13 @@ fn refused_between(between: Between) -> (Cell, Host, Vec<(u32, Option<Host>)>) {
 /// listings a settle time apart that omit the instance, starts the pair again, so the debt stands at the second
 /// of them and ends a settle time behind it. The first row fails under a loop that hands a refused listing's
 /// sightings to no debt, where the debt ends at the second whole listing. The second row fails under a loop that
-/// reads the sightings its source kept and not the rows of a listing it refuses itself. Both fail under a loop
-/// that counts the refused listing as the pair's first absence, where the debt ends one tick behind the second
-/// whole listing.
+/// reads the sightings its source kept and not the rows of a listing it refuses itself. The third row fails
+/// under a loop that reads a sighting's first entry alone, and under one that lets an entry with no instance
+/// void its sighting. The first row also fails under a loop that counts the refused listing as the pair's first
+/// absence, where the debt ends one tick behind the second whole listing.
 #[test]
 fn a_refused_listing_that_sights_the_instance_between_two_that_omit_it_starts_the_pair_again() {
-    for between in [Between::Sighted, Between::TwoForms] {
+    for between in [Between::Sighted, Between::TwoForms, Between::Mixed] {
         let (mut cell, owner, second) = refused_between(between);
         let held = [(1, Some(owner)), (3, None)];
         let free = [(1, Some(owner)), (3, Some(owner))];
@@ -5373,14 +5387,15 @@ fn a_refused_listing_that_sights_the_instance_between_two_that_omit_it_starts_th
 /// A refused listing that showed no attachment of the debt's volume to its debtor leaves the pair as it stood,
 /// so the second of two whole listings a settle time apart that omit the instance ends the debt. The rows fail,
 /// in their order, under a loop that starts the pair again for a sighting of the volume on another instance,
-/// for a sighting of its debtor's instance on another volume, for any refused listing, and for an entry that
-/// holds no readable instance.
+/// for a sighting of its debtor's instance on another volume, for the volume in one row of a reply and the
+/// instance in another, for any refused listing, and for an entry that holds no readable instance.
 #[test]
 fn a_refused_listing_without_a_sighting_of_the_instance_leaves_the_pair_of_omitting_listings_as_it_stands()
  {
     for between in [
         Between::OtherInstance,
         Between::OtherVolume,
+        Between::Crossed,
         Between::Unsighted,
         Between::Unreadable,
     ] {
