@@ -1060,10 +1060,12 @@ fn filled_record(samples: &str, phases: &[&str], commands: &str) -> String {
     let phases: Vec<String> = phases.iter().map(|phase| format!("\"{phase}\"")).collect();
     format!(
         concat!(
-            "{{\"run\":\"made-run-2\",\"seed\":7,\"kind\":\"made-filled\",\"commit\":\"0123abc\",",
+            "{{\"form\":1,\"run\":\"made-run-2\",\"seed\":7,\"kind\":\"made-filled\",\"commit\":\"0123abc\",",
             "\"executable_sha256\":null,",
             "\"workload_sha256\":\"7798aea9d7a6c73aa2c3d77b35b80d35724bad1b433061815783ec9ef20c5c61\",",
             "\"samples_sha256\":\"{samples}\",\"shape\":null,\"compare\":\"whole\",\"clock\":\"scripted\",",
+            "\"shape_selected\":true,\"shape_run\":{{\"queue_pairs\":8}},\"shape_product\":{{\"queue_pairs\":8}},",
+            "\"clock_cause\":null,",
             "\"journal\":\"closed\",\"phases\":[{phases}],\"cut\":null,\"exit\":0,",
             "\"full\":{{\"drive\":{{\"serial\":\"vol0\",\"namespace\":\"1\"}},\"boot\":\"b\",\"span_bytes\":16777216,",
             "\"condition\":\"c\",\"marks\":\"m\",\"settings\":{{\"ends\":\"{ends}\",\"fills\":[\"reads\"],\"fills_s\":1,",
@@ -1104,6 +1106,53 @@ fn the_filled_run_s_files_give_a_record_with_its_phase_of_fills_and_no_judgment(
     let saturation = "\"saturation\",\"open\":0,\"evicted\":106,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":2243,\"write_commands\":525,\"hit_bytes\":33889199,\"fill_bytes\":7986592,\"elapsed_us\":1015500";
     let fills = "\"fills-reads\",\"open\":0,\"evicted\":825,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":3371,\"hit_bytes\":0,\"fill_bytes\":50600235,\"elapsed_us\":1001250";
     assert_eq!(entries, [load, steady, saturation, fills]);
+    let product = "\"shape\":null,\"shape_selected\":true,\"shape_run\":{\"queue_pairs\":8},\"shape_product\":{\"queue_pairs\":8},\"compare\":\"whole\",\"clock\":\"scripted\",\"clock_cause\":null,";
+    assert_eq!(head.matches(product).count(), 1, "{head}");
+    let fewer = changed(
+        &record,
+        "\"shape_selected\":true,\"shape_run\":{\"queue_pairs\":8}",
+        "\"shape_selected\":false,\"shape_run\":{\"queue_pairs\":2}",
+    );
+    let line = files.recorded(&fewer).unwrap();
+    let other = "\"shape\":null,\"shape_selected\":false,\"shape_run\":{\"queue_pairs\":2},\"shape_product\":{\"queue_pairs\":8},";
+    assert_eq!(line.matches(other).count(), 1, "{line}");
+    let unknown = changed(
+        &record,
+        "\"shape_selected\":true,\"shape_run\":{\"queue_pairs\":8},\"shape_product\":{\"queue_pairs\":8}",
+        "\"shape_selected\":null,\"shape_run\":null,\"shape_product\":null",
+    );
+    let line = files.recorded(&unknown).unwrap();
+    let absent = "\"shape_selected\":null,\"shape_run\":null,\"shape_product\":null,";
+    assert_eq!(line.matches(absent).count(), 1, "{line}");
+    let another = "the record states another form than 1";
+    for form in ["\"form\":2,", "\"form\":\"1\",", ""] {
+        let formed = changed(&record, "\"form\":1,", form);
+        assert_eq!(files.recorded(&formed), Err(another.to_owned()), "{form}");
+    }
+    let form =
+        |member: &str| format!("the record: the member {member} is missing or of another form");
+    for (member, from, to) in [
+        (
+            "shape_selected",
+            "\"shape_selected\":true,",
+            "\"shape_selected\":\"true\",",
+        ),
+        ("shape_selected", "\"shape_selected\":true,", ""),
+        (
+            "shape_run",
+            "\"shape_run\":{\"queue_pairs\":8}",
+            "\"shape_run\":8",
+        ),
+        (
+            "shape_product",
+            "\"shape_product\":{\"queue_pairs\":8},",
+            "",
+        ),
+        ("clock_cause", "\"clock_cause\":null,", "\"clock_cause\":0,"),
+    ] {
+        let formed = changed(&record, from, to);
+        assert_eq!(files.recorded(&formed), Err(form(member)), "{to}");
+    }
     let unevicted = Files {
         composed: changed(&files.composed, "\"evicted\":825,", "\"evicted\":0,"),
         ..filled()
@@ -1161,6 +1210,20 @@ fn a_short_run_of_three_phases_gives_a_record_and_one_with_mismatched_gets_is_re
     assert_eq!(
         short.refusal(),
         "the composed file holds fewer than five closed phases"
+    );
+    let timed = changed(&record, ASKED_NONE, "\"fills\":[],\"fills_s\":120");
+    let settings = "the record's full.settings state another end, other phases of fills or other units than the composed file holds";
+    assert_eq!(short.recorded(&timed), Err(settings.to_owned()));
+    let whole = Files {
+        samples: files().samples,
+        composed: short.composed.clone(),
+        workload: short.workload.clone(),
+    };
+    let phases = "the samples file holds other phases than the composed file's sampled phases";
+    assert_eq!(
+        whole.recorded(&short_record(&whole.samples)),
+        Err(phases.to_owned()),
+        "five sampled phases beside three phase lines"
     );
     let two: String = (short.composed.split_inclusive('\n').take(10)).collect();
     let two = Files {
@@ -1368,7 +1431,12 @@ fn a_record_of_another_run_digest_cut_or_phases_or_with_a_member_missing_or_twic
         ),
         ("\"min_free_slots\":65", "\"min_free_slots\":64"),
         ("\"retired_units\":150", "\"retired_units\":151"),
+        ("\"reserve_units\":1,", "\"reserve_units\":2,"),
         ("\"low_units\":249", "\"low_units\":250"),
+        (
+            "\"attach_budget_bytes\":268435456",
+            "\"attach_budget_bytes\":268435457",
+        ),
     ] {
         assert_eq!(refused(from, to), settings, "{to}");
     }
