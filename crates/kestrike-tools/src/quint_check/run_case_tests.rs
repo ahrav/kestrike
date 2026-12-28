@@ -1030,7 +1030,7 @@ fn a_caller_s_force_color_reaches_no_quint_command_of_the_runner() {
 #[test]
 fn the_suffix_replay_s_result_states_each_trace_s_bounds_in_the_place_of_the_case_s_constants() {
     let bin = Scratch::new("quint-cargo");
-    let report = "core replay: traces=30 actions=130 agreement=all\ntest result: ok. 1 passed;";
+    let report = "core replay: traces=30 actions=221 agreement=all\ntest result: ok. 1 passed;";
     script(
         &bin.0.join("cargo"),
         &format!("#!/bin/sh\necho '{report}'\n"),
@@ -1049,5 +1049,5 @@ fn the_suffix_replay_s_result_states_each_trace_s_bounds_in_the_place_of_the_cas
     assert_eq!(result.get("constants"), None);
     let bounds = object(result.get("trace_bounds").unwrap());
     let own = json::line_sorted(bounds.get("uncertifiedCap").unwrap());
-    assert_eq!(own, r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 7}"#);
+    assert_eq!(own, r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 9}"#);
 }
