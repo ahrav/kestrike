@@ -1948,6 +1948,83 @@ fn a_held_sample_is_judged_by_each_reading_s_own_clocks() {
     assert_eq!(reader.host_mut().segment_reads, sampled);
 }
 
+/// A snapshot that one reading found ahead of its monotonic sample is trusted by no later reading, on a host with no recorded writer and on one that admits its writer. The coarse clock that stamps `as_of` never leads the fine one, so an `as_of` ahead of the sample dates nothing, and the body stood in the segment at construction: once the clock passes that `as_of` the same bytes read as no writer update, and as suspended behind a detected suspend, also where the reading that detected the suspend read another update. A later update is judged by its own `as_of`, also one below the refused `as_of`.
+#[test]
+fn a_snapshot_that_a_reading_found_ahead_of_the_clock_is_trusted_by_no_later_reading() {
+    const SECOND: u64 = NANOS_PER_SECOND;
+    let refused = |recorded: Option<ClockWriter>| {
+        let now = Rc::new(Cell::new(CONSTRUCTED));
+        let host = Fake {
+            recorded,
+            ..ticking(update(4, CONSTRUCTED + SECOND), &now)
+        };
+        let mut reader =
+            Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Malformed),
+            "writer {recorded:?}: an `as_of` one second ahead of the reading's monotonic sample"
+        );
+        (reader, now)
+    };
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let (mut reader, now) = refused(recorded);
+        for seconds in [2, 3] {
+            now.set(CONSTRUCTED + seconds * SECOND);
+            assert_eq!(
+                cause(reader.read()),
+                Some(Untrusted::NoWriterUpdate),
+                "writer {recorded:?}: the refused bytes {seconds} s behind construction, with no update between"
+            );
+        }
+        reader.host_mut().current = Some(image(update(6, CONSTRUCTED + 500 * MS)));
+        assert_eq!(
+            cause(reader.read()),
+            None,
+            "writer {recorded:?}: an update dated behind construction and below the refused `as_of`"
+        );
+        reader.host_mut().current = Some(image(update(8, CONSTRUCTED + 3 * SECOND)));
+        now.set(CONSTRUCTED + 4 * SECOND);
+        assert_eq!(
+            cause(reader.read()),
+            None,
+            "writer {recorded:?}: an update dated above the refused `as_of`"
+        );
+
+        let (mut reader, now) = refused(recorded);
+        reader.host_mut().slept = 3_600 * SECOND;
+        now.set(CONSTRUCTED + 500 * MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Malformed),
+            "writer {recorded:?}: the same bytes, still ahead, at the reading that detects an hour's suspend"
+        );
+        now.set(CONSTRUCTED + 2 * SECOND);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}: the refused bytes behind the detected suspend, with no update between"
+        );
+
+        let (mut reader, now) = refused(recorded);
+        reader.host_mut().slept = 3_600 * SECOND;
+        reader.host_mut().current = Some(image(update(6, CONSTRUCTED + 250 * MS)));
+        now.set(CONSTRUCTED + 500 * MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}: another update, dated below the reading that detects the suspend"
+        );
+        reader.host_mut().current = Some(image(update(4, CONSTRUCTED + SECOND)));
+        now.set(CONSTRUCTED + 2 * SECOND);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}: the refused generation and body again, behind a suspend detected over another update"
+        );
+    }
+}
+
 #[test]
 fn a_sample_longer_than_one_second_fails_its_attempt_on_a_recorded_host() {
     let newer = Fields {
