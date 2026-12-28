@@ -237,6 +237,45 @@ fn an_ended_exit_decodes_in_one_form_alone() {
     }
     let uncaused = changed(&|part| part[25] = 0).unwrap().unwrap();
     assert_eq!(uncaused.withdrawal, None);
+    for (schema, withdrawals) in [(10, 18), (11, 19)] {
+        let read = |at: usize, code: u8| match schema {
+            10 => ended_with::<ENTRY_10>(&carrying, at, code),
+            _ => ended_with::<ENTRY_11>(&carrying, at, code),
+        };
+        for code in 0..=u8::MAX {
+            let at = usize::from(code).checked_sub(1);
+            let expected = match at.and_then(|at| EXITS[..16].get(at)) {
+                Some(_) if [1, 2, 6, 7, 8, 9].contains(&code) => Err(ReportError::Field),
+                Some(status) => Ok(Some(ended(*status))),
+                None => Err(ReportError::Flag),
+            };
+            assert_eq!(read(0, code), expected, "schema {schema}: exit {code}");
+            let caused = |withdrawal| EndedExit {
+                withdrawal,
+                ..ended(ExitStatus::Exited)
+            };
+            let expected = match at.map(|at| WITHDRAWALS[..withdrawals].get(at)) {
+                None => Ok(Some(caused(None))),
+                Some(Some(cause)) => Ok(Some(caused(Some(*cause)))),
+                Some(None) => Err(ReportError::Flag),
+            };
+            assert_eq!(
+                read(25, code),
+                expected,
+                "schema {schema}: withdrawal {code}"
+            );
+        }
+    }
+}
+
+fn ended_with<const N: usize>(
+    carrying: &VolumeEntry,
+    at: usize,
+    code: u8,
+) -> Result<Option<EndedExit>, ReportError> {
+    let mut bytes = carrying.encode_as::<N>().unwrap();
+    bytes[ENTRY_9 + at] = code;
+    VolumeEntry::decode_as(&bytes).map(|entry| entry.ended_exit)
 }
 
 #[test]

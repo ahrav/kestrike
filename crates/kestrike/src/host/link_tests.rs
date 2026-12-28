@@ -846,6 +846,10 @@ fn an_inbound_message_is_written_under_each_version_the_link_reads_and_under_no_
                 Inbound::Request(request),
                 vec![0, low, 4, 0, 3, 0xAB, 0xCD, 0xEF],
             ),
+            (
+                Inbound::Peer { read_at: Some(9) },
+                vec![0, low, 3, 1, 0, 0, 0, 0, 0, 0, 0, 9],
+            ),
         ];
         for (message, expected) in rows {
             let mut out = [0; NOMINATE_LEN];
