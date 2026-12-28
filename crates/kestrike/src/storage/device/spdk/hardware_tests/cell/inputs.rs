@@ -416,7 +416,7 @@ RECORD states under journal the word closed or open. Beside open it states store
 slower store lowers a journal's pace; under journal_opening the region's blocks and the recovery share's bytes
 and interval of the run's last opening; and under journal_phases, for each phase of a tenure that held a
 journal, the blocks written, the records, the publications, the passes, the quarantined slots, the store
-steps, the refusals by cause, and the bytes of the fills that the tenure staged beside the bytes of those it
+steps with their time on the owner's thread in nanoseconds, the refusals by cause, and the bytes of the fills that the tenure staged beside the bytes of those it
 acknowledged: a refused fill has written its bytes, so the drive's work is the first and a share of the raw
 drive is formed from the second.
 KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS, KESTRIKE_CELL_CLOCK and KESTRIKE_CELL_JOURNAL are the measure

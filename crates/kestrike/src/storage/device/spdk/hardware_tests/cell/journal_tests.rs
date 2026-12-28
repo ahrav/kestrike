@@ -697,6 +697,11 @@ fn a_run_under_the_plan_s_journal_ends_whole_and_its_restart_opens_warm_from_the
     assert_eq!((resumed.passes, resumed.publications), (0, 0), "a warm tenure publishes none at its opening");
     assert_eq!(restart.records, 1, "the restart's one fill of a new key");
     assert_eq!(counts(7).records, plan.population);
+    let load = ran.journal.phases[1].1.since(&ran.journal.phases[0].1);
+    assert_eq!(load["records"], plan.population);
+    assert_eq!(load["publications"], 0, "the opening's publication stands ahead of the load");
+    assert!(load["store_step_ns"].as_u64() > Some(0), "{load}");
+    assert_eq!(load["fill_bytes_acknowledged"], load["fill_bytes_staged"]);
 }
 
 fn planned_shape(keys: u64) -> Shape {
@@ -789,7 +794,11 @@ fn a_steady_phase_of_hits_alone_behind_a_load_writes_no_block() {
     assert_eq!((load.0, steady.0), ("load", "steady"));
     assert_eq!(load.1.counts.records, plan.population);
     assert!(load.1.blocks > Some(0), "{load:?}");
-    assert_eq!(steady.1, load.1, "the steady phase's three hits");
+    let written = |reading: super::journal::Reading| {
+        let counts = reading.counts;
+        (reading.blocks, counts.records, counts.staged_bytes, counts.steps)
+    };
+    assert_eq!(written(steady.1), written(load.1), "the steady phase's three hits");
 }
 
 #[test]

@@ -80,6 +80,10 @@ pub(crate) struct Counts {
     pub(crate) publications: u64,
     pub(crate) quarantined: u64,
     pub(crate) steps: u64,
+    /// The time of the store steps on the owner's thread, in nanoseconds of `CLOCK_MONOTONIC`.
+    pub(crate) step_ns: u64,
+    /// Whether a reading of the clock around a store step failed, which leaves `step_ns` unknown.
+    pub(crate) step_unread: bool,
     pub(crate) refusals: Refusals,
 }
 
@@ -155,6 +159,7 @@ impl Reading {
             "passes": now.passes.saturating_sub(then.passes),
             "quarantined": now.quarantined.saturating_sub(then.quarantined),
             "store_steps": now.steps.saturating_sub(then.steps),
+            "store_step_ns": (!now.step_unread).then(|| now.step_ns.saturating_sub(then.step_ns)),
             "refusals": {
                 "queue": refused.queue.saturating_sub(before.queue),
                 "certificate": refused.certificate.saturating_sub(before.certificate),

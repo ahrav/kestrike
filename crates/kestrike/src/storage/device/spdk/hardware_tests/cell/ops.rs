@@ -1108,10 +1108,13 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
-        if let Some(journal) = self.journal.as_deref_mut()
-            && let Err(cut) = journal.certify(self.storage)
-        {
-            self.ended.get_or_insert(cut.what);
+        if let Some(journal) = self.journal.as_deref_mut() {
+            let began = clock_ns();
+            let stepped = journal.certify(self.storage);
+            journal.timed(began.zip(clock_ns()));
+            if let Err(cut) = stepped {
+                self.ended.get_or_insert(cut.what);
+            }
         }
         let journaled = match self.settling.is_empty() {
             true => Some(false),

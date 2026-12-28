@@ -220,6 +220,14 @@ impl Journal {
         self.counts.acked_bytes = self.counts.acked_bytes.saturating_add(bytes);
     }
 
+    pub(crate) fn timed(&mut self, span: Option<(u64, u64)>) {
+        let spent = span.and_then(|(began, ended)| ended.checked_sub(began));
+        match spent {
+            Some(ns) => self.counts.step_ns = self.counts.step_ns.saturating_add(ns),
+            None => self.counts.step_unread = true,
+        }
+    }
+
     pub(crate) fn staged(&mut self, bytes: u64) {
         self.counts.staged_bytes = self.counts.staged_bytes.saturating_add(bytes);
     }

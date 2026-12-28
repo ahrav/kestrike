@@ -2351,6 +2351,10 @@ impl Journal {
         match *self {}
     }
 
+    pub(crate) fn timed(&mut self, _span: Option<(u64, u64)>) {
+        match *self {}
+    }
+
     pub(crate) fn record(&self) -> &crate::failover::records::ShardRecord {
         match *self {}
     }
