@@ -50,6 +50,11 @@ fn mappings_bytes() -> Vec<u8> {
     bytes
 }
 
+fn format_5_bytes(record: &[u8], marks: &str) -> Vec<u8> {
+    let text = std::str::from_utf8(record).unwrap();
+    (replaced_once(text, "format=4\n", "format=5\n") + marks).into_bytes()
+}
+
 /// The encoder's bytes of a record with an ENI and one next hop. Under `edit` the one text of the record that
 /// reads as its first word is replaced by its second, and no other byte differs: the record's proof refuses a
 /// file that is whole otherwise.
@@ -97,7 +102,7 @@ enum Swept {
 
 type Plant = fn(&Path);
 
-const ROWS: [(&str, Plant, Swept); 32] = [
+const ROWS: [(&str, Plant, Swept); 35] = [
     ("mappings.tmp", |at| private(at, b""), Swept::Removed),
     (
         "mappings.tmp",
@@ -160,6 +165,21 @@ const ROWS: [(&str, Plant, Swept); 32] = [
     (
         "mappings.tmp",
         |at| private(at, b"format=5\n"),
+        Swept::Kept(PROOF),
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, &format_5_bytes(&mappings_bytes(), "nvme.mark=4711\n")),
+        Swept::Removed,
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, &format_5_bytes(&mappings_bytes(), "")),
+        Swept::Kept(PROOF),
+    ),
+    (
+        "mappings.tmp",
+        |at| private(at, b"format=6\n"),
         Swept::Kept(PROOF),
     ),
     (
@@ -816,6 +836,13 @@ fn the_owner_lock_keeps_a_whole_staged_record_that_no_admitted_record_beside_it_
     };
     let rows = [
         ("the directory's volume", &own, 0o600, &later, None),
+        (
+            "the directory's volume in two records of format 5",
+            &format_5_bytes(&own, "nvme.mark=4711\n"),
+            0o600,
+            &format_5_bytes(&later, "nvme.mark=4711\n"),
+            None,
+        ),
         (
             "a record beside it that its group can write",
             &own,

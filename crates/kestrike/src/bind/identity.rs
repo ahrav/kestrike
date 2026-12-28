@@ -24,7 +24,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use super::canonical_number;
 use super::changes::{Changes, Pass};
-use super::held_directory::{Place, opened_path, reopened_regular};
+use super::held_directory::{HeldDirectory, Place, link_target, opened_path, reopened_regular};
 use super::host::{
     Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of, volume_id_of,
 };
@@ -2663,20 +2663,60 @@ impl Host {
         Self::read(self.kernel(entry).ok()?)
     }
 
-    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
-        let (resolved, pin) = super::binder::pinned(entry)?;
+    pub(super) fn held(&self, entry: &Path) -> io::Result<File> {
+        let pinned = super::binder::pinned(entry);
         let table = self.mount_table()?;
         let mounts = Mounts::of(&table, self)?;
         self.shown(&mounts, entry)?;
+        let (resolved, pin) = match pinned {
+            Ok(pinned) => pinned,
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
+                let (above, name) = HeldDirectory::split(entry)?;
+                let above = HeldDirectory::duplicate(self.held(above)?.as_fd())?;
+                above.pinned(name)?;
+                return Err(io::Error::other("the entry's lookup ended at no object"));
+            }
+            Err(unread) => return Err(unread),
+        };
         if !self.stands(&mounts, entry, &resolved, &pin) {
             return Err(io::Error::other("a mount covers the entry"));
         }
         #[cfg(test)]
         JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
+        Ok(pin)
+    }
+
+    pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
+        let pin = self.held(entry)?;
         let file = reopened_regular(entry.as_os_str(), &pin, false)?;
         let text = Self::fitting(file, limit)?;
         let text = text.ok_or_else(|| io::Error::other("the file exceeds its bound"))?;
         Ok(text.trim().to_owned())
+    }
+
+    pub(super) fn shown_names(&self, entry: &Path) -> io::Result<Vec<OsString>> {
+        HeldDirectory::duplicate(self.held(entry)?.as_fd())?.names()
+    }
+
+    /// `shown_target` reads the symbolic link at `link` through a
+    /// descriptor of the link.
+    ///
+    /// # Errors
+    ///
+    /// `shown_target` returns `InvalidInput` when the entry is not a
+    /// symbolic link.
+    pub(super) fn shown_target(&self, mounts: &Mounts<'_>, link: &Path) -> io::Result<PathBuf> {
+        self.shown(mounts, link)?;
+        let (above, name) = HeldDirectory::split(link)?;
+        let pin = HeldDirectory::duplicate(self.held(above)?.as_fd())?.placed(name)?;
+        if !pin.metadata()?.file_type().is_symlink() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        link_target(&pin)
+    }
+
+    pub(super) fn kernel_target(&self, link: &Path) -> io::Result<PathBuf> {
+        self.shown_target(&Mounts::of(&self.mount_table()?, self)?, link)
     }
 
     fn stands(&self, mounts: &Mounts<'_>, entry: &Path, resolved: &Path, pin: &File) -> bool {

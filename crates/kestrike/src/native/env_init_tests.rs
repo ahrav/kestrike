@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use spdk_sys as sys;
 
-use super::{EnvConfig, EnvError, EnvSteps, Environment, Finalizer, PciAddress, Reservation};
+use super::{
+    EnvConfig, EnvError, EnvSteps, Environment, Files, Finalizer, PciAddress, Reservation, placed,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -26,6 +28,7 @@ struct Options {
     core_mask: String,
     main_core: i32,
     shm_id: i32,
+    single_segments: bool,
     hugedir: String,
     env_context: String,
     no_pci: bool,
@@ -112,6 +115,7 @@ impl EnvSteps for Script {
                 core_mask: text(opts.core_mask),
                 main_core: opts.main_core,
                 shm_id: opts.shm_id,
+                single_segments: opts.hugepage_single_segments,
                 hugedir: text(opts.hugedir),
                 env_context: text(opts.env_context.cast_const().cast()),
                 no_pci: opts.no_pci,
@@ -324,6 +328,7 @@ fn options(allowed: &[PciAddress]) -> Options {
         core_mask: format!("[{CORE}]"),
         main_core: i32::try_from(CORE).unwrap(),
         shm_id: -1,
+        single_segments: false,
         hugedir: "/dev/hugepages".into(),
         env_context: "--log-level=pmd.net.ena.driver:info".into(),
         no_pci: allowed.is_empty(),
@@ -715,4 +720,61 @@ fn a_start_that_unwinds_ends_its_hold_and_a_full_buffer_s_refused_lines_are_coun
         assert!(lines.lines().all(|held| held.len() == 1023), "{lines}");
         assert_eq!(count, "kestrike: the held log's buffer refused 6 lines\n");
     });
+}
+
+#[test]
+fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_no_shared_id() {
+    let held = Path::new("/dev/hugepages/kestrike-held-1-2/0");
+    let config = EnvConfig {
+        hugepage_dir: held,
+        ..config(&ALLOWED)
+    };
+    let mut script = Script::healthy(CORE);
+    Environment::initialize_files(&config, &mut script, None, None, Files::Named).unwrap();
+    let named = Options {
+        hugedir: held.to_str().unwrap().to_owned(),
+        single_segments: true,
+        ..options(&ALLOWED)
+    };
+    assert_eq!(script.options, Some(named));
+
+    let mut script = Script::healthy(CORE);
+    Environment::initialize_files(&config, &mut script, None, None, Files::Unlinked).unwrap();
+    let unlinked = script.options.unwrap();
+    assert!(!unlinked.single_segments && unlinked.shm_id == -1);
+}
+
+#[test]
+fn a_held_start_places_the_library_in_its_directory_with_named_files_and_no_start_leaves_the_pool()
+{
+    let scratch = crate::bind::ScratchStart::new("env-placed");
+    let pool = EnvConfig {
+        hugepage_dir: scratch.pool(),
+        ..config(&ALLOWED)
+    };
+    let (unheld, files) = placed(&pool, None).unwrap();
+    assert_eq!(
+        (unheld.hugepage_dir, files),
+        (scratch.pool(), Files::Unlinked)
+    );
+
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let (held, files) = placed(&pool, Some(&start)).unwrap();
+    let made = start
+        .made()
+        .expect("the placement makes the start's directory");
+    assert_eq!((held.hugepage_dir, files), (made.path(), Files::Named));
+    assert_ne!(
+        held.hugepage_dir,
+        scratch.pool(),
+        "the library is told the start's directory"
+    );
+    assert_eq!(
+        (held.core, held.allowed.len()),
+        (pool.core, pool.allowed.len())
+    );
+
+    let absent = scratch.pool().join("absent");
+    let unmade = scratch.lock.held_start(&absent).unwrap();
+    assert_eq!(placed(&pool, Some(&unmade)).err(), Some(EnvError::Config));
 }

@@ -6347,73 +6347,79 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
             use super::store::tests::shard_record;
             use crate::failover::records::Reach;
             use crate::storage::device::{Live, recorded_attach};
-            const BDF: &str = "0000:5d:12.0";
-            let mut setup = recorded_attach(1, Live::Recorded, BDF);
-            let host = setup.host().clone();
-            let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
-            let (nvme, reach, prepared, claim) =
-                super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
-            assert_eq!(reach, Reach::Instance, "premise: a store of single reach");
-            let claim = claim.expect("premise: the open of a single-reach store takes the claim");
-            let mut steps = SingleReach {
-                shipped: shipped_under(&setup, &nvme, (None, claim)),
-                built: Steps::new(BDF, &[], &Log::default()),
-            };
-            let built = super::bound::first_build(&mut steps).expect("the first build");
-            let (mut client, mut written) = (None, Vec::new());
-            let env = Environment::detached();
-            let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
-            let bound = BoundConfig {
-                run: Duration::from_millis(200),
-                ..QUICK_BOUND
-            };
-            let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
-            let outcome = super::bound::attach_and_bump(
-                &env,
-                built,
-                &mut steps,
-                PATIENT,
-                (wide, prepared, &mut client, line),
-                &bound,
-                &mut written,
-            )
-            .map(|(outcome, _watchdog, arena)| {
-                assert_eq!(release(arena), Ok(()));
-                outcome
-            });
-            assert_eq!(
-                outcome,
-                Ok(Ok(Some(SoakFailure::NeverServing))),
-                "the silent device ends no command, so the run closes short of serving"
-            );
-            let persisted = shard_record(&setup.state);
-            assert_eq!(
-                (persisted.generation.get(), persisted.attempts),
-                (1, 1),
-                "the persisted bump"
-            );
-            let written = String::from_utf8(written).expect("a receipt of text");
-            assert_eq!(
-                written.lines().next(),
-                Some("{\"tenure_session\": 4294967298}"),
-                "the receipt's first line names the session g * 2^32 + 2E of generation 1 and E = 1"
-            );
-            let commands = calls();
-            let submits = commands
-                .iter()
-                .filter(|call| **call == Call::Submit)
-                .count();
-            assert!(
-                submits > 0,
-                "the loop read the shard record through the run's store handle, which opened the record window \
-                 for the volume's first medium command"
-            );
-            assert_eq!(
-                gate_commands(),
-                [0; 3],
-                "a run on single reach sends no reservation command"
-            );
-            assert!(!scripted_attached(BDF), "the driver detached");
+            let rows = [
+                (1, "0000:5d:12.0", Reach::Instance),
+                (3, "0000:5d:12.1", Reach::Attached),
+            ];
+            for (row, bdf, single) in rows {
+                let mut setup = recorded_attach(row, Live::Recorded, bdf);
+                let host = setup.host().clone();
+                let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
+                let (nvme, reach, prepared, claim) =
+                    super::bound::store_prepared(&host, &mut setup.lock, nvme).unwrap();
+                assert_eq!(reach, single, "premise: a store of single reach");
+                let claim =
+                    claim.expect("premise: the open of a single-reach store takes the claim");
+                let mut steps = SingleReach {
+                    shipped: shipped_under(&setup, &nvme, (None, claim)),
+                    built: Steps::new(bdf, &[], &Log::default()),
+                };
+                let built = super::bound::first_build(&mut steps).expect("the first build");
+                let (mut client, mut written) = (None, Vec::new());
+                let env = Environment::detached();
+                let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
+                let bound = BoundConfig {
+                    run: Duration::from_millis(200),
+                    ..QUICK_BOUND
+                };
+                let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
+                let outcome = super::bound::attach_and_bump(
+                    &env,
+                    built,
+                    &mut steps,
+                    PATIENT,
+                    (wide, prepared, &mut client, line),
+                    &bound,
+                    &mut written,
+                )
+                .map(|(outcome, _watchdog, arena)| {
+                    assert_eq!(release(arena), Ok(()));
+                    outcome
+                });
+                assert_eq!(
+                    outcome,
+                    Ok(Ok(Some(SoakFailure::NeverServing))),
+                    "{single:?}: the run closes short of serving inside its 200 ms"
+                );
+                let persisted = shard_record(&setup.state);
+                assert_eq!(
+                    (persisted.generation.get(), persisted.attempts),
+                    (1, 1),
+                    "{single:?}: the persisted bump"
+                );
+                let written = String::from_utf8(written).expect("a receipt of text");
+                assert_eq!(
+                    written.lines().next(),
+                    Some("{\"tenure_session\": 4294967298}"),
+                    "{single:?}: the receipt's first line names the session g * 2^32 + 2E of generation 1 and E = 1"
+                );
+                let commands = calls();
+                let submits = commands
+                    .iter()
+                    .filter(|call| **call == Call::Submit)
+                    .count();
+                assert!(
+                    submits > 0,
+                    "{single:?}: the loop read the shard record through the run's store handle, which opened the \
+                     record window for the volume's first medium command"
+                );
+                assert_eq!(
+                    gate_commands(),
+                    [0; 3],
+                    "{single:?}: a run on single reach sends no reservation command"
+                );
+                assert!(!scripted_attached(bdf), "{single:?}: the driver detached");
+            }
         },
     );
 }
