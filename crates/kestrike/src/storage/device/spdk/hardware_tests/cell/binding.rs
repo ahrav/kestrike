@@ -2263,7 +2263,11 @@ pub(crate) fn buffers(kind: &str) -> Option<(u32, u32)> {
 }
 
 pub(crate) fn puts(kind: &str) -> Option<u32> {
-    DeviceKind::parse(kind).map(|kind| plan_of(kind).shaped().puts)
+    let puts = |kind| match kind {
+        DeviceKind::Hdd => super::shape::SMALL,
+        _ => plan_of(kind).shaped().puts,
+    };
+    DeviceKind::parse(kind).map(puts)
 }
 
 pub(crate) fn gets(kind: &str) -> Option<u32> {
@@ -2376,7 +2380,7 @@ pub(crate) fn plan_marked(
     keys: usize,
     (requests, puts): (u32, u32),
 ) -> Result<(crate::storage::ValidatedConfig, serde_json::Value), String> {
-    let (_, config) = crate::host::plan::watermarked(config, keys, (requests, puts))?;
+    let (_, config) = crate::host::plan::watermarked(config, keys, (requests, (puts, 0)))?;
     let stated = config.volume().maintenance.map(|marks| {
         serde_json::json!({
             "low_units": marks.low_units,

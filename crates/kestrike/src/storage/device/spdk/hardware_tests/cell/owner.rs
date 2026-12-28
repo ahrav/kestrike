@@ -492,7 +492,7 @@ impl Shape {
         let limits = [slots; SHARDS];
         // The loop starts a fill in the turn that ended the last one, ahead of the maintenance call that returns the
         // ended fill's record, so the table holds a record for each fill in flight and one for each that just ended.
-        let fills = [2 * filling.max(1) as usize; SHARDS];
+        let fills = [(filling.max(1) + filling.min(64)) as usize; SHARDS];
         let index = IndexConfig {
             shards: ShardLimits::Explicit(&limits),
             load: Ratio {

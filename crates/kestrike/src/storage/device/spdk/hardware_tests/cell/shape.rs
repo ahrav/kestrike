@@ -145,7 +145,9 @@ impl Values {
             pool(PoolKind::ReceiveWrite, receive, self.buffer_bytes),
             pool(PoolKind::Maintenance, maintenance, self.buffer_bytes),
             pool(PoolKind::Reservation, 2, IO_UNIT as u32),
+            pool(PoolKind::ReceiveSmall, SMALL, crate::storage::SMALL_EXTENT),
         ];
+        let pools = &pools[..pools.len() - usize::from(self.write_join == 0)];
         let nodes = match mask_of(node) {
             Ok(nodes) => nodes,
             Err(refused) => return Some(Err(format!("arena: {refused}"))),
@@ -153,12 +155,15 @@ impl Values {
         let config = BufferConfig {
             hugepage: crate::storage::os::HugepageSize::TwoMiB,
             nodes,
-            pools: &pools,
+            pools,
         };
         let validated = config.validate();
         Some(validated.map_err(|error| format!("arena config: {error:?}")))
     }
 }
+
+/// The small PUTs of an `hdd` plan of 524,224 keys or more.
+pub(crate) const SMALL: u32 = 224;
 
 pub(crate) fn mask_of(node: u32) -> Result<NodeMask, String> {
     NodeMask::from_nodes(&[node as usize]).ok_or_else(|| format!("node {node}"))
