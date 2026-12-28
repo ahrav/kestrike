@@ -2154,8 +2154,9 @@ fn each_manifest_form_that_enables_measure_is_a_gap_of_its_own() {
 /// reversal through the census of the binaries to the loop that refuses
 /// one holding the catalog's mark or the control mark. A copy of the scan with one step commented out,
 /// a forward needle, a loop over part of the list or a binary skipped
-/// fails this guard. This reads the code's shape; the scan's own run reads
-/// the binaries.
+/// fails this guard. Each table the scan admits is the manifest's whole
+/// table of that binary, read up to the next header. This reads the code's
+/// shape; the scan's own run reads the binaries.
 #[test]
 fn the_scans_search_for_the_mark() {
     let scan =

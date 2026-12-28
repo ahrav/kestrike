@@ -2,8 +2,9 @@
 //! further words or none, the two digests of the owner's patch set as the run's order states
 //! them. `load` is the same run, for the exercise of an owner's loss under a client's load.
 //!
-//! A run reads its settings file, its plan and its tape, starts the hosted client, waits for
-//! the first active session, creates the samples file and drives the tape through the adapter.
+//! A run sets its core limit, reads its settings file, its plan and its tape, starts the hosted
+//! client, waits for the first active session, creates the samples file and drives the tape
+//! through the adapter.
 //! Behind the driver's return it prints one line for each measured phase the driver began,
 //! `statuses`, the phase's word and the phase's failed puts by wire status as a JSON object, in
 //! which `none` names the puts that failed with no status: a completion that read failed with

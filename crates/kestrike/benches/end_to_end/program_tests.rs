@@ -1,6 +1,7 @@
 //! The program's cases over the double: the first activation, the run of a small tape through
-//! the driver and the adapter, the lines the program prints and its exit status. The tape is
-//! the fixture's: `fixture/workload.json` with the plan and the tape that the tools crate's
+//! the driver and the adapter, the lines the program prints and its exit status; and with no
+//! double, the entry ahead of the client's start, the words and a sentence's delivery. The tape
+//! is the fixture's: `fixture/workload.json` with the plan and the tape that the tools crate's
 //! `measure-drive plan` and `measure-tape tape` give for it at seed 1. Its steady section holds
 //! 40 GETs, 35 of them of the eight keys of the load and one of each of five new keys.
 
