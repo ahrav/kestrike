@@ -3170,7 +3170,7 @@ const EVERY_LISTING_MOVED: [(u32, u32); 6] = [(0, 1), (1, 2), (2, 3), (3, 4), (4
 /// kernel returned it to successive listings. Each read is its own pipe, renamed over the path once the reader
 /// holds the pipe before it, so no read sees another's bytes. A read past the last finds a file of one unparsable
 /// line.
-fn table_reads(fixture: &Fixture, relative: &str, reads: &[&str]) -> TableReads {
+pub(super) fn table_reads(fixture: &Fixture, relative: &str, reads: &[&str]) -> TableReads {
     use std::io::Write as _;
     let path = fixture.root.join(relative);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3202,20 +3202,25 @@ fn table_reads(fixture: &Fixture, relative: &str, reads: &[&str]) -> TableReads 
 }
 
 /// The reads [`table_reads`] hands out.
-struct TableReads {
+pub(super) struct TableReads {
     feeder: std::thread::JoinHandle<()>,
     table: std::path::PathBuf,
 }
 
 impl TableReads {
-    /// Ends the reads and asserts the code under test took each of them and none past the last.
-    fn all_taken(self) {
+    /// Ends the reads and returns how many of them the code under test left untaken.
+    pub(super) fn left(self) -> usize {
         let mut left = 0;
         while fs::read_to_string(&self.table).unwrap() != PAST_THE_LAST {
             left += 1;
         }
         self.feeder.join().unwrap();
-        assert_eq!(left, 0, "reads the code left untaken");
+        left
+    }
+
+    /// Ends the reads and asserts the code under test took each of them and none past the last.
+    fn all_taken(self) {
+        assert_eq!(self.left(), 0, "reads the code left untaken");
     }
 }
 
@@ -3223,7 +3228,7 @@ impl TableReads {
 const PAST_THE_LAST: &str = "read past the last\n";
 
 /// `proc/net/rt6_stats` holding `entries` routes after `discarded` deletions.
-fn rt6_stats(entries: u32, discarded: u32) -> String {
+pub(super) fn rt6_stats(entries: u32, discarded: u32) -> String {
     format!("0003 0002 0000 {entries:04x} 0000 0000 {discarded:04x}\n")
 }
 
@@ -3308,7 +3313,9 @@ fn an_ipv6_default_route_a_listing_lost_to_a_deletion_still_refuses() {
 /// a census that moved are not believed even when two agree. A healthy device whose one address a listing shows
 /// twice, as an address that arrives in its bucket makes it, passes once two listings agree, and so does a table
 /// that two listings under a still census agree lacks the second address. A change across every listing refuses as
-/// unverifiable, and so does a table without its census.
+/// unverifiable, and so does a table without its census. A capture that passes the address table reads the census
+/// twice more, around the one answer the fake kernel gives for the IPv6 program, and the rows that pass script
+/// those two reads still.
 #[test]
 fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_capture() {
     let fixture = Fixture::new(512);
@@ -3322,8 +3329,9 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
     let twice = format!("{other}{own}{own}");
     const IPV6: Result<(), EniError> = Err(EniError::Unverifiable("ipv6"));
     const ADDRESSES: Result<(), EniError> = Err(EniError::Unverifiable("addresses"));
-    // A capture in a namespace that holds an IPv6 address takes its IPv6 routes from `ip`, so one that
-    // passes the address table reads no further census.
+    // A capture in a namespace that holds an IPv6 address takes its IPv6 routes from `ip`, whose listings
+    // it holds to the census: one that passes the address table reads the census ahead of the IPv6
+    // program's answer and behind it, and no further.
     let cases: [Listings<'_, Result<(), EniError>>; 6] = [
         (&[&lost, &whole, &whole], &[(0, 0), (0, 0), (0, 0)], IPV6),
         (
@@ -3332,8 +3340,12 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
             IPV6,
         ),
         (&[&lost, &whole, &whole], &[(0, 1), (1, 1), (1, 1)], IPV6),
-        (&[&twice, &lost, &lost], &[(0, 1), (1, 1), (1, 1)], Ok(())),
-        (&[&lost, &lost], &[(0, 0), (0, 0)], Ok(())),
+        (
+            &[&twice, &lost, &lost],
+            &[(0, 1), (1, 1), (1, 1), (1, 1)],
+            Ok(()),
+        ),
+        (&[&lost, &lost], &[(0, 0), (0, 0), (0, 0)], Ok(())),
         (&[lost.as_str(); 6], &EVERY_LISTING_MOVED, ADDRESSES),
     ];
     for (at, (tables, listings, answer)) in cases.into_iter().enumerate() {
@@ -3365,6 +3377,54 @@ fn a_second_link_local_address_a_listing_lost_to_a_deletion_still_refuses_the_ca
     fixture.file("proc/thread-self/net/if_inet6", &lost);
     fs::remove_file(fixture.root.join("proc/thread-self/net/rt6_stats")).unwrap();
     assert_eq!(fixture.host.net_state(&kernel, "ens6").map(drop), ADDRESSES);
+}
+
+/// A capture counts the listings of its IPv6 program only under a still route census, as it counts a listing of
+/// the address table: the kernel resumes a listing of the IPv6 routes that spans several replies at the root once
+/// the tree changed, and passes over a route that stood throughout where another left meanwhile, so two listings
+/// that agree can both lack it. The address table settles in two listings under a still census. The fake kernel
+/// then gives the IPv6 program's listings in one answer, and the capture reads the census ahead of that answer
+/// and behind it. Across a deletion the census counts, which leaves the count of routes as it was, the answer
+/// does not count and the fake has no second one: the capture refuses with `ip`. So it does where the census
+/// cannot be read around the answer, here as a file of one line that holds no seven counts. Under a still census
+/// the same answer passes, and the capture takes those two reads and no third. A capture that read no census
+/// around its IPv6 program, or held the count of routes alone, would pass the first row.
+#[test]
+fn a_capture_counts_its_ipv6_listings_only_under_a_still_route_census() {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    let addresses = format!(
+        "00000000000000000000000000000001 01 80 10 80       lo\n\
+         fe80{}5 03 40 20 80     ens6\n",
+        "0".repeat(27)
+    );
+    const IP: Result<(), EniError> = Err(EniError::Unverifiable("ip"));
+    let rows: [(&[(u32, u32)], Result<(), EniError>, &str); 3] = [
+        (
+            &[(0, 0), (0, 0), (0, 1)],
+            IP,
+            "across a deletion the census counts",
+        ),
+        (&[(0, 0), (0, 0)], IP, "beside a census that cannot be read"),
+        (&[(0, 0), (0, 0), (0, 0)], Ok(()), "under a still census"),
+    ];
+    for (listings, answer, row) in rows {
+        let censuses = censuses(listings);
+        let census: Vec<&str> = censuses.iter().map(String::as_str).collect();
+        let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &census);
+        let table = table_reads(
+            &fixture,
+            "proc/thread-self/net/if_inet6",
+            &[&addresses, &addresses],
+        );
+        assert_eq!(
+            fixture.host.net_state(&kernel, "ens6").map(drop),
+            answer,
+            "the IPv6 program's one answer {row}"
+        );
+        table.all_taken();
+        stats.all_taken();
+    }
 }
 
 /// Census reads around four listings, as the kernel gave them around a listing that lost a route: the first moved
@@ -5930,11 +5990,12 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     );
     listings.all_taken();
     let (fixture, kernel) = namespace();
-    // The address table settles in two listings under a still census. Each of the six listings of the
+    // The address table settles in two listings under a still census, and the IPv6 program's one answer
+    // stands under a still census of its own two reads. Each of the six listings of the
     // routes then stands across a deletion the census counts. A seventh listing stands ready behind them
     // under a still census of its own, so a capture that took it would read it whole.
     let listings = table_reads(&fixture, LISTING, &[roots.as_str(); 7]);
-    let mut moved = vec![(0, 0), (0, 0)];
+    let mut moved = vec![(0, 0), (0, 0), (0, 0)];
     moved.extend(EVERY_LISTING_MOVED);
     moved.push((6, 6));
     let moved = censuses(&moved);
@@ -5960,11 +6021,12 @@ fn the_capture_reads_the_kernel_s_ipv6_routes_uncovered_settled_and_behind_its_i
     listings.all_taken();
     stats.all_taken();
     let (fixture, kernel) = namespace();
-    // The address table settles in two listings under a still census. The first listing of the routes
+    // The address table settles in two listings under a still census, and the IPv6 program's one answer
+    // stands under a still census of its own two reads. The first listing of the routes
     // stands under a still census, the second across a deletion the census counts, and the third and
     // the fourth under a still census again.
     let listings = table_reads(&fixture, LISTING, &[&roots, &roots, &closing, &closing]);
-    let agreed = censuses(&[(0, 0), (0, 0), (0, 0), (0, 1), (1, 1), (1, 1)]);
+    let agreed = censuses(&[(0, 0), (0, 0), (0, 0), (0, 0), (0, 1), (1, 1), (1, 1)]);
     let census: Vec<&str> = agreed.iter().map(String::as_str).collect();
     let stats = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &census);
     assert_eq!(

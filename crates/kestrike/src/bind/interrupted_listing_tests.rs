@@ -45,6 +45,12 @@
 //! names and whole on the others. The runner starts those stand-ins while
 //! the case's fixture lives, so each of those cases runs in a child of its
 //! own.
+//!
+//! A capture also holds the listings of its IPv6 program to the route
+//! census: it counts a run only where the census, read ahead of the first
+//! run and behind each run, stood still across it. The last case scripts
+//! that census read by read, as a file of the fixture's `proc` that hands
+//! each read the next of the case's texts.
 
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
@@ -58,6 +64,7 @@ use super::binder::{BindError, BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{ALLOWLISTED, PEERS, bind_eni, new_binder, observed};
 use super::eni::EniError;
 use super::eni_classes_tests::{COMPLETE6, DERIVED6, ROUTES6};
+use super::eni_tests::{rt6_stats, table_reads};
 use super::fixture::{
     ENI, ENI_BDF, ENS6_LOCAL, FakeKernel, FakeMetadata, Fixture, LOOPBACK6_LOCAL, ROUTE_READ,
     spawn_quiet,
@@ -83,8 +90,9 @@ const STAND_IN: &str = "cat; [ -z \"$1\" ] || printf '%s\\n' \"$1\" >&2";
 /// holds its second argument. Its third argument names the torn runs among
 /// those the file counts: `first` for the first run alone, `odd` for the
 /// first, the third and every other odd run, `later` for every run behind
-/// the first, `second-fourth` for the second and the fourth run alone; any
-/// other word tears no run. A torn run prints what `ip`
+/// the first, `second-fourth` for the second and the fourth run alone,
+/// `twice` for the first and the second run alone, `every` for every run;
+/// any other word tears no run. A torn run prints what `ip`
 /// prints of a listing in which a removal between two replies made the
 /// kernel pass over a route that stood throughout: every other line, and
 /// nothing on its standard error. The entry whose removal tore such a run
@@ -105,7 +113,7 @@ const TORN: &str = "runs=0; [ -f \"$1\" ] && runs=$(wc -l < \"$1\"); echo run >>
      *) cat ;; esac; }; \
      case \"$3:$((runs % 2)):$runs\" in \
      first:0:0 | odd:0:* | ticking-odd:0:* | ticking-first:0:0 | later:*:[!0]* \
-     | second-fourth:1:[13] | not-second:0:* | not-second:1:[!1]*) \
+     | second-fourth:1:[13] | not-second:0:* | not-second:1:[!1]* | twice:?:[01] | every:*) \
      grep -v -F -- \"$2\" ;; \
      *) cat ;; esac | moved \"$3\"";
 
@@ -938,10 +946,19 @@ fn bound_beside(
     stand_ins: Vec<(Read, Box<dyn Started>)>,
     torn: impl FnOnce(&Fixture, &FakeKernel) -> Option<Torn>,
 ) -> (Bound, Vec<usize>) {
-    let fixture = Fixture::new(4096);
+    bound_on(&Fixture::new(4096), stand_ins, torn)
+}
+
+/// Binds the ENI of `fixture`, a fixture the case made and may have
+/// scripted, as [`bound_beside`] binds that of its own.
+fn bound_on(
+    fixture: &Fixture,
+    stand_ins: Vec<(Read, Box<dyn Started>)>,
+    torn: impl FnOnce(&Fixture, &FakeKernel) -> Option<Torn>,
+) -> (Bound, Vec<usize>) {
     let kernel = FakeKernel::new(&fixture.host);
-    let torn = torn(&fixture, &kernel);
-    let binder = stood_in(&fixture, kernel, stand_ins, torn);
+    let torn = torn(fixture, &kernel);
+    let binder = stood_in(fixture, kernel, stand_ins, torn);
     let manifest = Fixture::manifest_of(&binder.host);
     let metadata = FakeMetadata::new();
     let request = BindRequest {
@@ -961,7 +978,7 @@ fn bound_beside(
         answer,
         wrote: !binder.kernel.inner.writes.borrow().is_empty(),
         recorded: mappings_path(&fixture.state_dir()).exists(),
-        driver: observed(&fixture, ENI_BDF).0,
+        driver: observed(fixture, ENI_BDF).0,
         unused: binder.kernel.unused(),
         ended: binder.kernel.ended.take(),
     };
@@ -1245,29 +1262,37 @@ const EXPIRING6: &str = "2001:db8:5::/64 dev ens5 proto ra metric 100 expires 30
 /// lists it refuses the bind with `"routes"`.
 const HELD6: &str = "2001:db8:50::/64 dev ens6 metric 1024 pref medium";
 
+/// Scripts `fixture` and `kernel` as a host with IPv6 whose complete IPv6
+/// listing is `complete`. The ENI holds its one link-local address and the
+/// kernel's own entries for it, which a capture admits.
+fn with_ipv6(fixture: &Fixture, kernel: &FakeKernel, complete: String) {
+    fixture.file(
+        "proc/thread-self/net/if_inet6",
+        "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
+    );
+    let mut outputs = kernel.outputs.borrow_mut();
+    outputs.insert(ROUTES6.to_owned(), Some(DERIVED6.to_owned()));
+    outputs.insert(COMPLETE6.to_owned(), Some(complete));
+    let rules = "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n";
+    outputs.insert("ip -6 -o rule show".to_owned(), Some(rules.to_owned()));
+}
+
 /// Binds the fixture's ENI on a host with IPv6 whose complete IPv6 listing
 /// holds [`EXPIRING6`] from the start, and [`HELD6`] behind it where
 /// `held` is set, with each IPv6 listing run of a capture going through a
 /// [`TORN`] stand-in that leaves [`HELD6`] out on the runs `runs` names.
-/// The ENI holds its one link-local address and the kernel's own entries
-/// for it, which a capture admits.
 fn bound_beside_an_expiring_route(held: bool, runs: &'static str) -> (Bound, Vec<usize>) {
     bound_beside(Vec::new(), |fixture, kernel| {
-        fixture.file(
-            "proc/thread-self/net/if_inet6",
-            "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
-        );
-        let mut outputs = kernel.outputs.borrow_mut();
-        outputs.insert(ROUTES6.to_owned(), Some(DERIVED6.to_owned()));
         let held = if held {
             format!("{HELD6}\n")
         } else {
             String::new()
         };
-        let complete = format!("{EXPIRING6}\n{held}{LOOPBACK6_LOCAL}");
-        outputs.insert(COMPLETE6.to_owned(), Some(complete));
-        let rules = "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n";
-        outputs.insert("ip -6 -o rule show".to_owned(), Some(rules.to_owned()));
+        with_ipv6(
+            fixture,
+            kernel,
+            format!("{EXPIRING6}\n{held}{LOOPBACK6_LOCAL}"),
+        );
         Some(Torn::of(fixture, Read::Capture6, HELD6, runs))
     })
 }
@@ -1820,6 +1845,131 @@ fn a_bind_whose_capture_s_first_run_is_torn_beside_a_moving_lifetime_is_judged_b
             (unverifiable("routes"), false, false, Some("ena"), vec![3]),
             "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
              IPv6 listing run of a capture)"
+        );
+    });
+}
+
+/// How many reads of a still census stand ready behind the reads a case
+/// scripts around the IPv6 program of one capture. A bind that passed that
+/// capture reads the census again at its second capture and takes of
+/// these, so the case then shows a bind and no census that ran out.
+const STILL_BEHIND: usize = 8;
+
+/// Binds the fixture's ENI on a host with IPv6 whose complete IPv6 listing
+/// holds [`HELD6`] from the start, with each IPv6 listing run of a capture
+/// going through a [`TORN`] stand-in that leaves that route out on the
+/// runs `runs` names, under a route census scripted read by read. The
+/// address table of a capture settles in two listings, which take four
+/// reads of a census that counts no deletion. Each read behind those holds
+/// the count of deletions `deletions` gives for it, in order: the read
+/// ahead of the IPv6 program's first run, then the read behind each of its
+/// runs. The count of routes stands in every read. [`STILL_BEHIND`] reads
+/// of the last count stand ready behind them. Returns what the bind
+/// showed, the count of the stand-in's runs for each IPv6 listing run of a
+/// capture, and how many of the scripted reads the bind left untaken.
+fn bound_under_a_census(runs: &'static str, deletions: &[u32]) -> (Bound, Vec<usize>, usize) {
+    let fixture = Fixture::new(4096);
+    let last = deletions[deletions.len() - 1];
+    let reads: Vec<String> = ([0; 4].iter().chain(deletions))
+        .chain(&[last; STILL_BEHIND])
+        .map(|&deleted| rt6_stats(2, deleted))
+        .collect();
+    let reads: Vec<&str> = reads.iter().map(String::as_str).collect();
+    let census = table_reads(&fixture, "proc/thread-self/net/rt6_stats", &reads);
+    let (seen, ran) = bound_on(&fixture, Vec::new(), |fixture, kernel| {
+        with_ipv6(fixture, kernel, format!("{HELD6}\n{LOOPBACK6_LOCAL}"));
+        Some(Torn::of(fixture, Read::Capture6, HELD6, runs))
+    });
+    (seen, ran, census.left())
+}
+
+/// A capture counts a run of its IPv6 program toward the agreement only
+/// under a still route census, read ahead of the first run and behind each
+/// run. The kernel begins a listing of the IPv6 routes again at the root
+/// once the tree changed between two of its replies and passes over the
+/// routes it had counted, so a route that stood throughout is lost where
+/// another left meanwhile, and two runs can each lose it and agree. Every
+/// such loss has a deletion ahead of it, which the census counts. A route
+/// that the complete IPv6 listing names under the ENI stands on the host
+/// from the start, and each row scripts the census read by read: only its
+/// count of deletions moves, and its count of routes stands.
+///
+/// In the first row the first two runs print the listings without the
+/// route, each across a deletion, and the third and the fourth print them
+/// whole under a still census. The capture takes neither of the first two,
+/// reads on, judges the whole listing and refuses the bind with `"routes"`
+/// behind four runs. A capture that read no census around its IPv6 program
+/// would take the first two runs, which agree, and bind; so would one that
+/// held the count of routes alone.
+///
+/// In the second row every run prints the listings without the route,
+/// each across a deletion. No two of the six runs stand under a still
+/// census, so the read fails and the bind is refused with `"ip"`.
+///
+/// In the third row the first run alone prints the route, across a
+/// deletion, and every later run lacks it under a still census. The first
+/// run does not count, and its lines still bind the answer: the runs that
+/// agree lack a line it printed, so the read fails behind six runs and the
+/// bind is refused with `"ip"`. A read that dropped the lines of a run the
+/// census moved across would take the second and the third run and bind.
+///
+/// In the fourth row every run prints the listings whole and the census
+/// moves across the second run alone. The first and the third run stand
+/// under a still census and agree, so the capture judges the listing
+/// behind three runs: a run the census moved across costs one further
+/// run. A read that counted the second run would end behind two runs, and
+/// one that began its agreement again behind it would take four.
+///
+/// Each bind is refused before any driver write and with no record, and
+/// takes the census reads of its one capture and none of those that stand
+/// ready behind them.
+#[test]
+fn a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run() {
+    let id = "bind::interrupted_listing_tests::\
+              a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run";
+    exact_child::run(id, ALONE, || {
+        let rows: [(&'static str, &[u32], &'static str, usize, Ended); 4] = [
+            ("twice", &[0, 1, 2, 2, 2], "routes", 4, Ended::Listed),
+            ("every", &[0, 1, 2, 3, 4, 5, 6], "ip", 6, Ended::Unsettled),
+            ("later", &[0, 1, 1, 1, 1, 1, 1], "ip", 6, Ended::Unsettled),
+            ("never", &[0, 0, 1, 1], "routes", 3, Ended::Listed),
+        ];
+        let mut ended = Vec::new();
+        let (mut shown, mut expected) = (Vec::new(), Vec::new());
+        for (runs, deletions, refusal, ran, end) in rows {
+            let (seen, taken, untaken) = bound_under_a_census(runs, deletions);
+            ended.extend(seen.ended.clone());
+            shown.push((
+                runs,
+                seen.answer,
+                seen.wrote,
+                seen.recorded,
+                seen.driver,
+                taken,
+                untaken,
+                seen.ended,
+            ));
+            expected.push((
+                runs,
+                unverifiable(refusal),
+                false,
+                false,
+                Some("ena".to_owned()),
+                vec![ran],
+                STILL_BEHIND,
+                vec![(Read::Capture6, end)],
+            ));
+        }
+        assert_eq!(
+            shown,
+            expected,
+            "{}",
+            failure(
+                &ended,
+                "for each row: (the torn runs, the answer, a driver write, a record, the ENI's \
+                 driver, the stand-in's runs for each IPv6 listing run of a capture, the scripted \
+                 census reads left untaken, how each such listing run ended)"
+            )
         );
     });
 }
