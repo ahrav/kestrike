@@ -5216,6 +5216,20 @@ fn a_cancel_the_deadline_a_later_generation_a_repeat_and_the_session_s_end_each_
     }
 }
 
+#[test]
+fn an_older_get_behind_a_waiting_later_generation_is_refused_and_the_later_one_keeps_its_cell() {
+    let mut core = core();
+    let draining = share_with_a_draining_record(&mut core);
+    assert_eq!(core.get(session(1), &get(2, 3, 1), 7), GetOutcome::Waiting);
+    let older = core.get(session(1), &get(2, 2, 1), 8);
+    assert_eq!(older, GetOutcome::Refused(Status::RequestPressure));
+    assert_eq!(core.serve.waiting(), 1);
+    assert_eq!(core.release_at(9, |id| id == draining), 1);
+    let handed = core.take_woken().map(|(_, _, _, deadline_us)| deadline_us);
+    assert_eq!(handed, Some(100_007), "the later generation's deadline");
+    core.check_indexes();
+}
+
 /// At a full share, a fresh GET can wait when its peer has more draining records than waiting GETs.
 #[test]
 fn a_peer_waits_behind_its_own_draining_records_with_one_get_for_each() {

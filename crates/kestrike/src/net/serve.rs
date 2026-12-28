@@ -1156,7 +1156,7 @@ impl ServeCore {
         };
         let table = match admitted {
             Ok(Some(table)) => {
-                self.leave(session.peer, id, false);
+                self.leave(session.peer, id, true);
                 table
             }
             Err(Refusal::Outside) => return self.refuse(&ask, Status::InvalidRequest),
@@ -1243,9 +1243,14 @@ impl ServeCore {
         let Some(at) = self.cell(peer, wire.slot()) else {
             return false;
         };
-        if let Some(kept) = self.waiting[at].take() {
+        if let Some(kept) = self.waiting[at] {
+            let kept = RequestId::from_wire(kept.request).generation();
+            if kept > wire.generation() {
+                return false;
+            }
+            self.waiting[at] = None;
             self.waiters -= 1;
-            if kept.request == ask.request {
+            if kept == wire.generation() {
                 return false;
             }
         }
