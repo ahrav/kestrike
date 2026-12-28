@@ -3595,3 +3595,55 @@ fn a_remove_and_a_replace_past_the_blocks_whose_records_a_suffix_is_charged_for_
     let short = medium.replay(&[], 0, &[suffix(0, 1_027, 1_027)]);
     assert_eq!(short.entries, vec![removed, old]);
 }
+
+#[test]
+fn a_block_of_the_turn_before_on_its_unit_is_a_hole_under_a_suffix_that_starts_at_its_cut() {
+    const J: u64 = 4;
+    let (a, b, c) = (wide(0, 0, 1), wide(1, 8, 1), wide(2, 16, 1));
+    let turned = |certified: u64| {
+        let mut medium = Medium::default();
+        medium.write(4, packed(4, &[Record::Insert(a.clone())]));
+        // LSN 5 takes the unit of LSN 1, which still holds the same session's block of the turn before.
+        medium.write(5, packed(5 - J, &[Record::Insert(b.clone())]));
+        medium.write(6, packed(6 - J, &[Record::Insert(c.clone())]));
+        medium.replay_in(J, &[], 4, &[suffix(4, certified, 4 + J)], |_| true)
+    };
+    let above = turned(5);
+    assert_eq!(above.entries, vec![a.clone()]);
+    assert!(above.report.damage.is_empty() && above.installable());
+    assert_eq!(above.report.tails.len(), 1);
+    assert_eq!(above.report.tails[0].lsn, 5);
+    assert!(matches!(above.report.tails[0].cause, BlockHole::Header(_)));
+    let below = turned(6);
+    assert_eq!(below.entries, vec![a]);
+    assert!(below.report.tails.is_empty() && !below.installable());
+    assert_eq!(below.report.damage.len(), 1);
+    assert_eq!(below.report.damage[0].lsn, 5);
+    assert!(matches!(below.report.damage[0].cause, BlockHole::Header(_)));
+}
+
+#[test]
+fn a_suffix_that_starts_at_its_cut_is_read_to_an_end_past_the_region_s_blocks_from_its_old_start() {
+    const J: u64 = 4;
+    let entries: Vec<CaptureEntry> = (6..9).map(|lsn| wide(lsn as usize, 8 * lsn, 1)).collect();
+    let mut medium = Medium::default();
+    for (lsn, entry) in (6..9).zip(&entries) {
+        let record = Record::Insert(entry.clone());
+        medium.write(lsn, packed_at(block(lsn), [(lsn - 6, &record)]));
+    }
+    // LSN 9 takes the unit of LSN 5, which still holds the block of the turn before.
+    medium.write(9, packed(9 - J, &[Record::Insert(wide(20, 160, 1))]));
+    let load = medium.replay_in(J, &[], 6, &[suffix(6, 9, 10)], |_| true);
+    assert_eq!(load.entries, entries);
+    assert!(load.installable() && load.report.overlong == 0);
+    assert_eq!(load.report.tails.len(), 1);
+    assert_eq!(load.report.tails[0].lsn, 9);
+    // The same blocks under a suffix that kept a start of 2: its region ends at 2 + J, the cut.
+    let kept = medium.replay_in(J, &[], 6, &[suffix(2, 9, 10)], |_| true);
+    assert_eq!(kept.entries, Vec::new());
+    assert_eq!(
+        (kept.report.overlong, kept.report.unread.as_slice()),
+        (1, &[6][..])
+    );
+    assert!(!kept.installable());
+}

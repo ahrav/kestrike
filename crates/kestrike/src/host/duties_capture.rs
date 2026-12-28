@@ -42,8 +42,9 @@
 //!   released bytes.
 //! - `SideListCoversSnapshot`: [`Duties::capturing`] admits a policy whose side list holds at least
 //!   `min(n_max, slot_bound)` entries, the most members of one pass's snapshot. An owner removes up to
-//!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits [`UNIT_ENTRIES`] slots
-//!   a turn, so removals ahead of the cursor can reach every member of the snapshot.
+//!   [`INVALIDATIONS`] residents a turn through its held INVALIDATE pairs and the walk visits the policy's
+//!   `walk_slots` a turn, [`UNIT_ENTRIES`] or [`WALK_SLOTS_MOST`], so removals ahead of the cursor can reach every member
+//!   of the snapshot.
 //! - The epoch the owner thread reads before the submit is the one [`checkpoint::publish`] requires its caller to
 //!   read at the call. A pass starts only once the open reached `Opened`, which follows `Live`; a storage attaches
 //!   once, and its attach, every restored install and its load commit run before `Live`. So no replacement of the
@@ -67,7 +68,7 @@ use crate::storage::checkpoint::{
 use crate::storage::store::{Read, Store, WatermarkLog};
 use crate::storage::{
     CaptureError, CapturePolicy, Disk, Encode, Encoded, EngineBudget, Leftovers, Panicked,
-    Platform, Readiness, SideMark, UnitDone, UnitRefused, Unvisited,
+    Platform, Readiness, SideMark, UnitDone, UnitRefused, Unvisited, WALK_SLOTS_MOST,
 };
 
 /// The pass retries three consecutive failed commands or mismatches and abandons on the fourth. A read-back resets
@@ -76,7 +77,7 @@ const UNIT_RETRIES: u32 = 3;
 
 /// An owner's held INVALIDATE pairs number at least the slots the walk visits in a turn, the order
 /// `SideListCoversSnapshot` rests on.
-const _: () = assert!(INVALIDATIONS >= UNIT_ENTRIES as usize);
+const _: () = assert!(INVALIDATIONS >= WALK_SLOTS_MOST as usize);
 
 /// A tenure's capture policy and pass, the budget the walk's copy of a cut and each encode's input and units are
 /// checked against, and the counts [`Duties::captures`] reports.
@@ -162,7 +163,7 @@ pub(super) struct Capture {
 #[derive(Debug)]
 pub(super) enum Pass {
     Idle,
-    /// The walk visits [`UNIT_ENTRIES`] slots a turn into `cut`.
+    /// The walk visits the policy's `walk_slots` slots a turn into `cut`.
     Walking {
         counter: u32,
         cut: Cut,
@@ -686,9 +687,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let read = storage.with_suffix_counted(|log| {
             let at = (log.head(), log.paid());
             let bytes = (log.payload_ahead(), log.payload_left(), log.cut());
-            (at, log.headroom(), bytes, log.exit_reach())
+            let room = (log.headroom(), log.turning());
+            (at, room, bytes, log.exit_reach())
         });
-        let ((head, paid), room, (ahead, unpaid, kept), reach) = match read {
+        let ((head, paid), (room, turning), (ahead, unpaid, kept), reach) = match read {
             Ok(read) => read,
             Err(CaptureError::Unavailable) => return Err(CaptureError::Unavailable),
             Err(_) => return Ok(false),
@@ -749,8 +751,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let paced_us = capture.policy.paced_unit_ns().div_ceil(1_000);
                 let shared_us = owner.unit_share_span(units.saturating_mul(2));
                 let written_us = units.saturating_mul(paced_us).max(shared_us);
-                let slots = (capture.policy.n_max() as u64).div_ceil(UNIT_ENTRIES);
-                let walked_us = slots.saturating_mul(turn_us);
+                let walk_slots = u64::from(capture.policy.walk_slots());
+                let walks = (capture.policy.n_max() as u64).div_ceil(walk_slots);
+                let walked_us = walks.saturating_mul(turn_us);
                 u128::from(trips_us)
                     .saturating_add(u128::from(walked_us))
                     .saturating_add(u128::from(written_us))
@@ -769,7 +772,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let bytes_in = running.1.max(last.1).max(earlier.1);
         let lets = blocks_in.saturating_add(margin);
         let outside = unpublished || behind.is_some_and(|behind| behind > reach);
-        let for_capacity = unpublished && short > margin;
+        let for_capacity = match turning {
+            // A log that turns has no bound: each pass leads the capacity by the blocks it lets in and the margin,
+            // once the capacity counts the cut the record names.
+            Some(floor) => {
+                let counted = cut.is_some_and(|cut| cut <= floor);
+                (unpublished || counted) && left <= lets
+            }
+            None => unpublished && short > margin,
+        };
         let edge = reach.min(blocks_in.saturating_mul(2).saturating_add(margin));
         let for_bound = outside && lets <= reach.saturating_mul(2) && to_bound <= edge;
         let seen = [running_window, capture.rates[0], capture.rates[1]];
@@ -899,7 +910,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 budget
             }
         };
-        match walk_turn(owner.storage(), held, counter, cut) {
+        let slots = self.counts().policy.walk_slots() as usize;
+        match walk_turn(owner.storage(), held, (counter, slots), cut) {
             Walked::More(cut) => Pass::Walking { counter, cut },
             Walked::Done(cut, input) => Pass::Walked {
                 counter,
@@ -1459,7 +1471,7 @@ pub(super) fn turn_budget(budget: EngineBudget, kept: usize, cut: &Cut) -> Optio
     })
 }
 
-/// Visits one batch of slots, then, once the cursor passed the last slot, takes the side list. The copy packs each
+/// Visits one batch of `slots` slots, then, once the cursor passed the last slot, takes the side list. The copy packs each
 /// member into word chunks of a fixed size, so a turn's copy moves no member of an earlier turn, and it reserves a
 /// chunk only when the budget holds the copy with it: a copy the budget or the allocator cannot hold ends the pass
 /// abandoned. The side list's entries move into the cut under the policy's own charge. The encode later checks the
@@ -1467,11 +1479,11 @@ pub(super) fn turn_budget(budget: EngineBudget, kept: usize, cut: &Cut) -> Optio
 pub(super) fn walk_turn<P: Platform>(
     storage: &crate::storage::Storage<P>,
     budget: EngineBudget,
-    counter: u32,
+    (counter, slots): (u32, usize),
     mut cut: Cut,
 ) -> Walked {
     let mut copied = true;
-    let visited = storage.capture_visit_marked(counter, UNIT_ENTRIES as usize, |entry| {
+    let visited = storage.capture_visit_marked(counter, slots, |entry| {
         copied = copied && cut.push(entry, &budget).is_ok();
     });
     match visited {

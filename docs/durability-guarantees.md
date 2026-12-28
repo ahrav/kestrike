@@ -1503,8 +1503,8 @@ object's absence is accounted to it.
   proof, the refused span runs from
   the retry's start until the open that runs again behind a committed Publish opens the log; the tree sizes two
   parts of it in work, gives its unit writes a floor in time and gives no part of it an upper bound in time.
-  The walk visits every slot of the pool, at most 41 a turn and none on a turn whose visit the storage answers
-  unavailable,
+  The walk visits every slot of the pool, at most 41 a turn, or 410 under the plan of an instance NVMe drive, and
+  none on a turn whose visit the storage answers unavailable,
   whatever the tenure stored (`crates/kestrike/src/host/duties_capture.rs`, `Pass::Walking`:
   "The walk visits [`UNIT_ENTRIES`] slots a turn into `cut`."). The pass writes and reads back its units
   one command at a time (the module's documentation:

@@ -1342,6 +1342,21 @@
      "path": "crates/kestrike/src/soak/bound.rs",
      "symbol": "pub(super) fn started_within",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/boot_mark.rs",
+     "symbol": "pub enum BootMarkRefusal",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/spdk/marked_start.rs",
+     "symbol": "pub fn quiet_boot",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/supervise/shell.rs",
+     "symbol": "pub const POLICY",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2700,6 +2715,7 @@
     "publication-stuck",
     "replacement-exhausted",
     "replacement-issued",
+    "replacement-refused",
     "retention-damage",
     "suffix-backlog-full",
     "suffix-flush-lag"

@@ -418,8 +418,8 @@ fn sealed_entries(driver: &Driver) -> Vec<VolumeEntry> {
 }
 
 /// A tenure the production serving duties run at a full chain owes the Publish that reopens its log. While every
-/// capture start is refused, each status reads `publication_due` true beside a full ancestry gauge and an
-/// unavailable suffix backlog, and the history fires `chain-at-cap` and `publication-stuck`, once each. Its twin,
+/// capture start is refused, each status reports `publication_due` as true, full ancestry, and an unavailable
+/// suffix backlog. Its twin,
 /// whose capture publishes, opens its log over a record that names the tenure's suffix alone and fires
 /// `chain-at-cap` once, on the reports before the Publish, and no `publication-stuck`.
 #[test]
@@ -432,7 +432,7 @@ fn a_duties_run_tenure_at_a_full_chain_fires_publication_stuck_while_its_publica
     assert_eq!((open, chain), (false, MAX_CHAIN), "the held publication");
     assert_eq!(
         listed(&held.fired(&shipped)),
-        ["chain-at-cap", "publication-stuck"],
+        ["chain-at-cap", "publication-stuck", "replacement-refused"],
         "the held publication"
     );
     let entries = sealed_entries(&held);
