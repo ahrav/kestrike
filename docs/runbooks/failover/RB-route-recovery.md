@@ -756,11 +756,11 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     behind each word. Each act that readme names beside a word changes the host and is no part of this step,
     which reads alone: the escalation carries the word;
   - the writer's order on x86-64: the shipped reader trusts no reading there across a change of the status-change
-    time of the segment's file
+    time of the segment's file, and none over a file on another file system than a tmpfs
     ([RB-activation check 12.14](RB-activation.md#step-12-a-warm-restart-reads-a-trusted-clock)); it is the
     cause only where every earlier check of the reader's verdict passed, and it reads at a reading across which
     that time moved: where the daemon started again at that reading, where another program writes the segment's
-    file, or where that file stands on another file system than a tmpfs;
+    file, or where the file was removed or its mode or owner changed; and it reads at every reading where that file stands on another file system than a tmpfs (`stat -f -c %T` on the segment's path prints the type);
   - a reading outside the contract: a status other than synchronized or free-running, a passed void-after
     instant, disruption support off, no snapshot behind the reader's floor, a segment of another layout version,
     a reading in the future or a malformed body, a bound that overflows when grown included, no consistent
