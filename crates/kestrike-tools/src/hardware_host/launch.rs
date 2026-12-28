@@ -128,7 +128,11 @@ pub fn git_revision_until<E>(
     if let Err(error) = admitted {
         return Ok(Err(RevisionError::Start(error)));
     }
-    let started = crate::git::spawned(environ, "git", |command| {
+    let environ = match crate::kani::top::bounded(top, environ) {
+        Ok(environ) => environ,
+        Err(reason) => return Ok(Err(RevisionError::Start(io::Error::other(reason)))),
+    };
+    let started = crate::git::spawned(&environ, "git", |command| {
         command
             .arg("-C")
             .arg(top.join("scripts"))

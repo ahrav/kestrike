@@ -18,9 +18,7 @@
         "witness": "neverClosedReleaseRecovered"
       },
       "bounds": "class bounded check; the constants its instance module binds when the model lands, within 12 steps",
-      "hypotheses": [
-        "d-closed-release-then-claim-then-crash"
-      ],
+      "hypotheses": [],
       "rationale": "The outcome needs a release, a claim, a crash and a recovery across two tenures, and the suffix model holds the release rule and the recovery."
     },
     {
@@ -41,60 +39,11 @@
         "witness": "neverStaleLandingOnReusedUnit"
       },
       "bounds": "class bounded check; the constants its projection module binds when the model lands, within 12 joint steps",
-      "hypotheses": [
-        "d-stale-payload-attempt-lands-on-reused-unit"
-      ],
+      "hypotheses": [],
       "rationale": "The suffix model leaves the stale payload attempt to the preservation model's barrier, and a join composes the two at one interleaving abstraction."
     }
   ],
-  "hypotheses": [
-    {
-      "id": "d-closed-release-then-claim-then-crash",
-      "text": "A removal is recorded and its block is not yet persisted. Admission closes. Service returns the slot's extent. A reservation commits on that extent and its fill writes it. The owner crashes. The next tenure's load restores the removed entry onto bytes of the later fill.",
-      "evidence": [
-        {
-          "path": "crates/kestrike/src/storage/recovery/durable.rs",
-          "line": 64,
-          "quote": "&& (closed || position == NO_RECORD || (position != UNSTAGED && (position >> 32) < prefix))"
-        },
-        {
-          "path": "crates/kestrike/src/storage/release.rs",
-          "line": 1299,
-          "quote": "if reusable(refs as u64, position, self.prefix, self.closed) {"
-        },
-        {
-          "path": "crates/kestrike/src/storage/durable_prefix_model.rs",
-          "line": 7,
-          "quote": "Admission stays open, so the close waiver is out of the kernel."
-        }
-      ],
-      "confidence": "low",
-      "state": "open"
-    },
-    {
-      "id": "d-stale-payload-attempt-lands-on-reused-unit",
-      "text": "A fill's payload write is accepted. The entry is removed, its removal persists, and the unit returns. A later fill of the same tenure takes the unit and publishes. The earlier attempt lands on the unit. A hit or a recovery then reads the earlier attempt's bytes for the later entry.",
-      "evidence": [
-        {
-          "path": "quint/README.md",
-          "line": 3511,
-          "quote": "the model has no quarantine for a stale payload attempt"
-        },
-        {
-          "path": "quint/README.md",
-          "line": 2651,
-          "quote": "Without `END`, a live older attempt can revert a reused payload"
-        },
-        {
-          "path": "crates/kestrike/src/storage/checkpoint.rs",
-          "line": 13,
-          "quote": "no in-tenure barrier ends such attempts"
-        }
-      ],
-      "confidence": "medium",
-      "state": "open"
-    }
-  ],
+  "hypotheses": [],
   "properties": [
     {
       "id": "d-closed-release-takes-no-claim",
@@ -126,6 +75,14 @@
     }
   ],
   "uncovered": [
+    {
+      "item": "d-answered-closed-release-then-claim-then-crash",
+      "why": "The question of the hypothesis d-closed-release-then-claim-then-crash is answered, and the hypothesis left this file: the history is not reachable. It ends at its fourth step, the reservation that commits on the returned extent. Service returns a slot whose removal is not durable only when it reads admission closed under the pool gate (reusable in crates/kestrike/src/storage/recovery/durable.rs, called by Walk::visit in crates/kestrike/src/storage/release.rs). A one-extent claim reads that cutoff again under the same gate, and nothing reopens it. A placement of a promised object reads no cutoff and can take the extent, but its fill is refused at the shard hold ahead of every device write. Held by the repository's workspace lane, class simulation result over the simulated device and the store double, crash and warm load included: records return-under-closed-admission-recovers-intact and placement-behind-a-close-writes-no-returned-unit, and beside them the test storage::volume::warm::suffix_sim_tests::a_reservation_paused_ahead_of_its_gate_try_takes_no_extent_that_a_closed_service_returned, which rejects a claim that judges a cutoff sample taken ahead of the gate. The refusal at the shard hold is held apart from these by the record fill-cutoff-refusal-takes-no-credit-and-names-no-place, class unit-test result on test builds, one thread, one tenure, no device. No model and no loom kernel holds the closed return, so the property d-closed-release-takes-no-claim stays unchecked."
+    },
+    {
+      "item": "d-answered-stale-payload-attempt-lands-on-reused-unit",
+      "why": "The question of the hypothesis d-stale-payload-attempt-lands-on-reused-unit is answered, and the hypothesis left this file: the history is not reachable as written. A write right in the slot's count keeps the unit from returning until the command's terminal, and a landing behind that terminal is outside the device's contract, the premise d-premise-end. If the device breaks that contract, the read refuses: a landed header by the identity check, and a landed payload by the chunk's crc32c, apart from a collision of that checksum. The later fill is then lost, and no byte of the earlier attempt is returned as its content. Held by the repository's workspace lane, class simulation result over the simulated device: records held-write-extent-refuses-reservation and stale-attempt-on-a-reused-extent-serves-no-byte, and beside them the tests storage::volume::write_tests::a_stale_payload_attempt_on_an_extent_reused_under_its_key_ends_the_read_at_the_first_chunk_it_landed_on and storage::sequence_write_tests::a_stale_header_landed_on_a_later_extent_ends_the_read_behind_the_extents_ahead_of_it. No model holds the join of the two protocols, so the property d-stale-payload-attempt-serves-no-hit stays unchecked."
+    },
     {
       "item": "d-premise-end",
       "why": "END is a premise about the volume's reservation service. No backend can establish a property of the device. It stands as an external assumption."
@@ -172,7 +129,7 @@
     },
     {
       "item": "d-standing-preserve-barrier-gated-reuse-model",
-      "why": "Held by the repository's quint lane, class bounded check, quint/preserve.qnt at BOUND = 9: two keys, three payload units, three checkpoint slots, a journal of two blocks, with its two damage cases at BOUND = 8 and each run at its recipe's length; the model frees a quarantined unit inside a tenure only at its barrier, while the code runs no in-tenure barrier; the hypothesis d-stale-payload-attempt-lands-on-reused-unit states that case; the model quarantines the row units of every slot that a Publish's settling acknowledgment drops from the possibly named set, and of no slot that leaves the set at a recovery or a fallback, while the code leaves free the slot named at the tenure's start when it leaves the set, since no attempt of that tenure reached it; the record's entry of excluded names these two differences beside the difference in the reuse of journal blocks, the fence's two further premises, the durable lineage registrant set and the all-registrant refinement, and the second hypothesis. A second check by the formal binary is out of scope. Record preserve-barrier-gated-reuse-model, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's quint lane, class bounded check, quint/preserve.qnt at BOUND = 9: two keys, three payload units, three checkpoint slots, a journal of two blocks, with its two damage cases at BOUND = 8 and each run at its recipe's length; the model frees a quarantined unit inside a tenure only at its barrier, while the code runs no in-tenure barrier; the entry d-answered-stale-payload-attempt-lands-on-reused-unit states that case; the model quarantines the row units of every slot that a Publish's settling acknowledgment drops from the possibly named set, and of no slot that leaves the set at a recovery or a fallback, while the code leaves free the slot named at the tenure's start when it leaves the set, since no attempt of that tenure reached it; the record's entry of excluded names these two differences beside the difference in the reuse of journal blocks, the fence's two further premises, the durable lineage registrant set and the all-registrant refinement, and the case of the entry d-answered-closed-release-then-claim-then-crash. A second check by the formal binary is out of scope. Record preserve-barrier-gated-reuse-model, cited under excluded of verification/checkpoint-recovery/ledger.json."
     },
     {
       "item": "d-standing-reclaim-slot-reuse-model",
@@ -180,7 +137,7 @@
     },
     {
       "item": "d-standing-reuse-needs-no-refs-and-a-durable-retire-verified",
-      "why": "Held by the repository's verus lane, class proven, every input of durable::reusable, and every input of durable::position with an LSN at or below LSN_LIMIT, which its requires clause admits; the proof judges the contracts alone, and the call of reusable in Walk::visit stays with the workspace reuse tests. `reusable` admits a retired slot only at zero rights. With admission open it admits `NO_RECORD` at any prefix; otherwise the position must not be `UNSTAGED` and its block LSN must be below the loaded prefix. With admission closed it admits any position at zero rights. Admission by this predicate does not itself return the slot. The case of the hypothesis d-closed-release-then-claim-then-crash starts from a return under closed admission. Verus is verify-only in the formal binary. Record reuse-needs-no-refs-and-a-durable-retire-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's verus lane, class proven, every input of durable::reusable, and every input of durable::position with an LSN at or below LSN_LIMIT, which its requires clause admits; the proof judges the contracts alone, and the call of reusable in Walk::visit stays with the workspace reuse tests. `reusable` admits a retired slot only at zero rights. With admission open it admits `NO_RECORD` at any prefix; otherwise the position must not be `UNSTAGED` and its block LSN must be below the loaded prefix. With admission closed it admits any position at zero rights. Admission by this predicate does not itself return the slot. The case of the entry d-answered-closed-release-then-claim-then-crash starts from a return under closed admission. Verus is verify-only in the formal binary. Record reuse-needs-no-refs-and-a-durable-retire-verified, cited under excluded of verification/checkpoint-recovery/ledger.json."
     }
   ]
 }

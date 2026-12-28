@@ -9,6 +9,7 @@ use crate::host::recover::Recovery;
 use crate::storage::activation::Fault as Refused;
 use crate::storage::device::sim::{Fault, Fill};
 use crate::storage::foreign_images::{Held, images};
+use crate::storage::store::sim::Arm;
 use crate::storage::{DeviceStatus, HeldBack, MetadataOutcome, Unwritten};
 
 const LOOK_SPAN: usize = 262_144;
@@ -246,6 +247,30 @@ fn a_fresh_acquisition_ends_at_its_look_with_the_check_its_image_states_and_at_a
     let read = Check::Read(Failed(Some(failing)));
     assert_eq!((exit, cause), (unactivated, Some(Cause::Fresh(read))));
     assert!(changed.is_empty(), "a failed read of root slot A");
+}
+
+#[test]
+fn a_fresh_acquisition_that_settled_its_first_bump_ends_over_foreign_bytes_as_an_undisturbed_one() {
+    let (plan, bytes) = small_plan();
+    let lost = |volume: &Volume| {
+        (0..3).for_each(|_| volume.store.schedule(Arm::Pass));
+        volume.store.schedule(Arm::Timeout { commit: false });
+    };
+    let mut held = 0;
+    for index in 0..images(IO_UNIT).len() {
+        let (name, verdict, undisturbed) = laid(&plan, bytes, index);
+        if verdict == Held::Formats {
+            continue;
+        }
+        let (_, _, settled) = laid(&plan, bytes, index);
+        lost(&settled);
+        let end = acquisition(&plan, bytes, &settled, Vec::new());
+        assert_eq!(settled.shard().attempts, 1, "{name}: the second bump");
+        assert_eq!(end, acquisition(&plan, bytes, &undisturbed, Vec::new()));
+        assert_eq!(end.2, Vec::<usize>::new(), "{name}: a byte changed");
+        held += 1;
+    }
+    assert_eq!(held, 35);
 }
 
 const ANOTHER_VERSION: u16 = 0x8001;
