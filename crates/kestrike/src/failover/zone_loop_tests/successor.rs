@@ -2456,24 +2456,42 @@ fn a_standby_slow_by_one_retry_states_its_nomination_inside_the_bound() {
 
 #[test]
 fn a_failed_report_read_counts_no_time_and_names_no_stalled_standby() {
-    let (mut cell, owner, standby) = orphaned();
-    assert_eq!(rows(&mut cell, 4), [PROTECTED; 4]);
-    cell.fixture.world.faults.reports.insert(standby);
-    assert_eq!(rows(&mut cell, 2), [PROTECTED; 2]);
-    cell.fixture.world.faults.reports.clear();
-    assert_eq!(rows(&mut cell, DUE - 4), [PROTECTED; DUE - 4]);
-    assert_eq!(rows(&mut cell, 2), [STALLED; 2]);
-    cell.fixture.world.faults.reports.insert(standby);
-    assert_eq!(rows(&mut cell, 1), [PROTECTED]);
-    cell.fixture
-        .world
-        .faults
-        .reports
-        .extend((1..=6).map(crate::failover::sim::host));
-    assert_eq!(rows(&mut cell, 1), [PROTECTED]);
-    cell.fixture.world.faults.reports.clear();
-    until_lost(&mut cell, owner);
-    assert_eq!(rows(&mut cell, 1), [STALLED]);
+    type Plant = fn(&mut Cell, Host);
+    let plants: [(&str, Plant); 2] = [
+        ("a source that gives no answer", |cell, standby| {
+            cell.fixture.world.faults.reports.insert(standby);
+        }),
+        ("a report whose seal does not verify", |cell, standby| {
+            cell.silent.push(standby.get());
+            let bytes = cell.fixture.world.reports.get_mut(&standby);
+            let bytes = bytes.expect("the standby's publication");
+            *bytes.last_mut().expect("a sealed report") ^= 1;
+        }),
+    ];
+    for (name, plant) in plants {
+        let (mut cell, owner, standby) = orphaned();
+        let restore = |cell: &mut Cell| {
+            cell.fixture.world.faults.reports.clear();
+            cell.silent.retain(|silent| *silent != standby.get());
+        };
+        assert_eq!(rows(&mut cell, 4), [PROTECTED; 4], "{name}");
+        plant(&mut cell, standby);
+        assert_eq!(rows(&mut cell, 2), [PROTECTED; 2], "{name}");
+        restore(&mut cell);
+        assert_eq!(rows(&mut cell, DUE - 4), [PROTECTED; DUE - 4], "{name}");
+        assert_eq!(rows(&mut cell, 2), [STALLED; 2], "{name}");
+        plant(&mut cell, standby);
+        assert_eq!(rows(&mut cell, 1), [PROTECTED], "{name}");
+        cell.fixture
+            .world
+            .faults
+            .reports
+            .extend((1..=6).map(crate::failover::sim::host));
+        assert_eq!(rows(&mut cell, 1), [PROTECTED], "{name}");
+        restore(&mut cell);
+        until_lost(&mut cell, owner);
+        assert_eq!(rows(&mut cell, 1), [STALLED], "{name}");
+    }
 }
 
 mod kept_attach;
