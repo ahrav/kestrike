@@ -5,6 +5,8 @@ mod custody;
 mod measuring;
 mod recipe;
 mod samples;
+#[path = "../../src/sha256.rs"]
+mod sha256;
 mod system;
 mod tree;
 
@@ -36,12 +38,16 @@ const USAGE: &str = "\
 usage: check build [--survey] <recipe>
        check verify --bytes <n> --seed <n> --limit-s <n>
 Run from the root of the checkout as root on the cell.
-`build` reads the measure build line of the recipe's section \"A later build of the kind\" and builds
+`build` reads the measure build line of the recipe's section \"A later build of the kind\", builds the
+binary kestrike-measure with that line's arguments and holds it to the tool measure-symbols. It builds
 through the link CAMPAIGN_PERF_BUILD_LINK names, an absolute path in normal form in a directory that
-its owner alone writes; it keeps <link>.lock and <link>.staged beside the link, and holds
-target/campaign-perf.lock of the checkout while it runs. It publishes the measure executable,
-kestrike-tools, this check and the driver under target/campaign-perf/, and with --survey the first
-three alone. It publishes those three before the driver step and exits 1 for a refused build.
+its owner alone writes; it keeps <link>.lock beside the link, renames <link>.staged into the link's
+place, and holds target/campaign-perf.lock of the checkout while it runs. It refuses a checkout whose
+Cargo configuration changes the compiler, its flags, the profile or the lock file. It publishes the
+measure executable, kestrike-tools and this check under target/campaign-perf/ once measure-symbols
+has passed the measure, and none of the three otherwise. It then builds and publishes the driver, and
+stops ahead of it with --survey. It exits 1 for a refused build, and a refused driver step leaves the
+first three published.
 `verify` makes one measure run on the volume CAMPAIGN_PERF_DEVICE names and overwrites that volume's
 metadata units and the workload's objects inside --bytes: name a disposable volume of this cell alone,
 with its serial as /sys/block/<name>/device/serial states it in CAMPAIGN_PERF_VOLUME. It reads
