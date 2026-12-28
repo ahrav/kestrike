@@ -4247,6 +4247,7 @@ struct Fleet<'c> {
     duty_counts: DutyCounts,
     /// The volume-record writes of every tenure's serving duties that are drops of ended pairs, by key.
     duty_drops: DutyDrops,
+    duty_moves: DutyMoves,
     /// The stale read the serving duties' store serves next, and whether it served one.
     stale_read: StaleRead,
     /// Each serving-duty write whose reply was unknown, by key, with whether it changed the value it conditioned on.
@@ -4627,6 +4628,7 @@ impl<'c> Fleet<'c> {
             degraded: Default::default(),
             duty_counts: DutyCounts::default(),
             duty_drops: DutyDrops::default(),
+            duty_moves: DutyMoves::default(),
             stale_read: StaleRead::default(),
             duty_unknowns: DutyUnknowns::default(),
             faulted: None,
@@ -6434,6 +6436,7 @@ impl<'c> Fleet<'c> {
             inner: DutyCounted {
                 counts: counts.keys.clone(),
                 drops: DutyDrops::default(),
+                moves: DutyMoves::default(),
                 unknowns: DutyUnknowns::default(),
                 ends: waves::EndAt::default(),
                 fault: handoff_faults::FaultHook::default(),
@@ -6457,6 +6460,7 @@ impl<'c> Fleet<'c> {
             inner: self.store.clone(),
             counts: self.duty_counts.clone(),
             drops: self.duty_drops.clone(),
+            moves: self.duty_moves.clone(),
             unknowns: self.duty_unknowns.clone(),
             stale: StaleRead::default(),
             ends: self.waves.ends.clone(),
@@ -6470,6 +6474,7 @@ impl<'c> Fleet<'c> {
     fn duty_views(&self, at: usize) -> oracles::Views {
         let counts = self.duty_counts.borrow();
         let drops = self.duty_drops.borrow();
+        let moves = self.duty_moves.borrow();
         let cell = &self.cells[at];
         let mut views = oracles::Views::default();
         for key in cell.keys() {
@@ -6485,6 +6490,7 @@ impl<'c> Fleet<'c> {
             };
             *read += reads;
             views.drops += dropped;
+            views.moved += moves.count(&key);
             views.writes += writes - dropped;
         }
         views
@@ -6529,6 +6535,7 @@ impl<'c> Fleet<'c> {
                     other: now.other - then.other,
                     writes: now.writes - then.writes,
                     drops: now.drops - then.drops,
+                    moved: now.moved - then.moved,
                     rounds: self.round - neighbor.round,
                     faulted,
                     splits,
@@ -7393,6 +7400,28 @@ fn duties_acknowledged_each(
 pub(crate) type DutyCounts =
     std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<Key, (u64, u64)>>>;
 
+#[derive(Debug, Default)]
+pub(crate) struct Moves {
+    held: std::collections::BTreeMap<Key, (crate::storage::store::Version, u64)>,
+    batch: bool,
+    pending: Option<Key>,
+}
+
+impl Moves {
+    pub(crate) fn count(&self, key: &Key) -> u64 {
+        self.held.get(key).map_or(0, |held| held.1)
+    }
+
+    fn raise(&mut self, key: &Key, version: crate::storage::store::Version) -> bool {
+        let above = (self.held.get(key)).is_none_or(|held| version > held.0);
+        let held = self.held.entry(*key).or_insert((version, 0));
+        held.0 = held.0.max(version);
+        above
+    }
+}
+
+pub(crate) type DutyMoves = std::rc::Rc<std::cell::RefCell<Moves>>;
+
 /// The serving duties' volume-record writes that are drops of ended pairs ([`drops_ended_pairs`]), by key: their
 /// count, and each recorded pair the committed ones removed, in commit order.
 pub(crate) type DutyDrops =
@@ -7485,6 +7514,7 @@ pub(crate) struct DutyCounted {
     pub(crate) inner: Shared,
     pub(crate) counts: DutyCounts,
     pub(crate) drops: DutyDrops,
+    pub(crate) moves: DutyMoves,
     pub(crate) unknowns: DutyUnknowns,
     pub(crate) stale: StaleRead,
     /// The transfer whose target's attach this store ends just before the transfer write, in the planned handoff's
@@ -7504,6 +7534,12 @@ impl Store for DutyCounted {
         self.counts.borrow_mut().entry(*key).or_default().0 += 1;
         // An unavailable reply stands, and the aim waits for a read that returns a value.
         let read = Ok(self.inner.read(key)?);
+        if let (Key::Volume(_), Ok(Some(item))) = (key, &read) {
+            let mut moves = self.moves.borrow_mut();
+            if moves.raise(key, item.version) && moves.batch {
+                moves.pending = Some(*key);
+            }
+        }
         let aimed = match (key, self.stale.aimed.get()) {
             (Key::Page(shard, _), Some((of, Stale::Page))) => (*shard == of).then_some(Stale::Page),
             (Key::Shard(shard), Some((of, Stale::Record))) => {
@@ -7531,6 +7567,7 @@ impl Store for DutyCounted {
             current.value = other.encode();
             self.stale.aimed.set(None);
             self.stale.served.set(true);
+            self.moves.borrow_mut().pending = None;
             return Ok(Some(current));
         }
         let at = match aimed {
@@ -7543,7 +7580,19 @@ impl Store for DutyCounted {
         };
         self.stale.aimed.set(None);
         self.stale.served.set(true);
+        self.moves.borrow_mut().pending = None;
         Ok(Some(earlier))
+    }
+
+    fn read_all(
+        &mut self,
+        keys: &[Key],
+    ) -> Vec<Result<Option<Item>, crate::storage::store::Unavailable>> {
+        use crate::storage::store::sim::Armed;
+        self.batch(true);
+        let reads = keys.iter().map(|key| self.read(key)).collect();
+        self.batch(false);
+        reads
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -7580,6 +7629,9 @@ impl Store for DutyCounted {
             handoff_faults::Act::Answer(outcome) => outcome,
         };
         handoff_faults::answered(&self.fault, before, &self.inner, key, outcome);
+        if let (Key::Volume(_), Outcome::Committed(version)) = (key, outcome) {
+            self.moves.borrow_mut().raise(key, version);
+        }
         if let Some(read) = drop {
             // The store committed this drop inside this call when the key's versions grew and the last holds the
             // drop's bytes. The reply does not say: a commit can come with an unknown reply and a `Committed` reply
@@ -7613,6 +7665,16 @@ impl crate::storage::store::sim::Armed for DutyCounted {
     fn disarm(&mut self, before: usize) {
         self.inner.disarm(before);
     }
+
+    fn batch(&mut self, open: bool) {
+        let mut moves = self.moves.borrow_mut();
+        moves.batch = open;
+        if let Some(key) = moves.pending.take().filter(|_| !open)
+            && let Some(held) = moves.held.get_mut(&key)
+        {
+            held.1 += 1;
+        }
+    }
 }
 
 /// The store of a tenure's serving duties inside its holder host's store outages: inside an outage window of
@@ -7635,6 +7697,18 @@ impl<S: Store> Store for HostOut<S> {
         match self.out() {
             true => Err(crate::storage::store::Unavailable),
             false => self.inner.read(key),
+        }
+    }
+
+    fn read_all(
+        &mut self,
+        keys: &[Key],
+    ) -> Vec<Result<Option<Item>, crate::storage::store::Unavailable>> {
+        match self.out() {
+            true => (keys.iter())
+                .map(|_| Err(crate::storage::store::Unavailable))
+                .collect(),
+            false => self.inner.read_all(keys),
         }
     }
 

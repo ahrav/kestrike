@@ -12,7 +12,7 @@ use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 
 /// `VERSION` identifies the rules [`graded`] uses to grade an admitted action.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

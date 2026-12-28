@@ -3,12 +3,12 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 56 |
+| Revision | 58 |
 | Status | DRAFT |
 | Outcome | After diagnosis of the zone, either the held replacement is released once and goes on to start the shard cold on a new volume, or the hold stays and no later create, spare naming or flip advances it. Behind a shard row that reads `RetirementRequested` a release ends otherwise: the row stays as it reads and the release shows in the receipt alone, no replacement advances while the request stands (`assess` and `replacements` in `failover/zone_loop/plan.rs`), and step 3 of [RB-retirement](RB-retirement.md) decides by the receipt's phase, so that behind its exit B the flip raises the shard record to the receipt's generation, the released replacement creates no volume and the shard goes on with the spare as its active volume, and behind neither exit the receipt stays released, counts as one of the zone's `replacements_inflight_max` replacements in flight while the request stands, so that another shard's released replacement at `Open` waits behind it, and goes on only once the request ends. A receipt held at `Created` records its volume, which is no orphan. A receipt held at `Issued` records the attempt's token and no volume: a volume its create made carries that token in the tag `kestrike:create-token`, and a repeat under the token returns that volume while EC2 retains the token, for a time EC2 does not state; once EC2 drops the token a repeat makes another volume under it, and once the receipt records one of the token's volumes, each other volume under the token is a candidate of the orphan cleanup ([RB-orphan-cleanup](RB-orphan-cleanup.md)). For a volume lost alone, the operator watches the replacement the loop provisions and acts on nothing; a replacement that has not completed within `{replacement_wait}` is escalated. For a shard of single reach a volume in state `error` by itself is no loss: the shard keeps it, its row reads `Protected`, or `Initial` at `E = 0`, while its owner's host answers, and `LossUnconfirmed` while it does not, the escalation is recorded, and the page stays with the table of the device guide's step G1. With the evidence of a lost tenure, step L1 watches the replacement on a listed disk, and step L2 lists a disk where none fits. For an exhausted generation, the operator confirms the record's generation and escalates; nothing is provisioned. |
 | Applies to / excludes | A replacement receipt held by CORRELATED-HOLD: a volume lost beside another impaired or lost volume of the zone. Its last three sections cover a loss observed alone, which provisions without an operator, a lost disk that one host reaches, and an exhausted generation. |
 | Entry conditions | One of the entry points below. |
-| Global abort | At step 4 and at every retry of it: the zone diagnosis is incomplete, the requester is the approver, or the receipt names another replacement than the one diagnosed. The release checks the last of the three only against the request it is given: `Reconciler::release_hold` (`failover/reconcile.rs`) reads the receipt alone, refuses `ReconcileError::Stale` for a request that differs from the receipt's, and reads no diagnosis and no person. So step 4's Precondition and Target proof hold the three before each attempt. At any step: the volume's contents matter to a rehearsal. Steps 1 to 3 run before the diagnosis is complete, since they produce it: they write nothing, and a held receipt stays held under any later decision for its replacement until `release_hold` (`Reconciler::replacement`, same file). The read-only steps of a volume lost alone (step A1) and of an exhausted generation (step X1) run with the zone diagnosis incomplete. |
+| Global abort | At step 4 and at every retry of it: the zone diagnosis is incomplete, the requester is the approver, or the receipt names another replacement than the one diagnosed. The release checks the last of the three only against the request it is given: `Reconciler::release_hold` (`failover/reconcile.rs`) reads the receipt alone, refuses `ReconcileError::Stale` for a request, a cause or an attempt that differs from the receipt's, and reads no diagnosis and no person. So step 4's Precondition and Target proof hold the three before each attempt. At any step: the volume's contents matter to a rehearsal. Steps 1 to 3 run before the diagnosis is complete, since they produce it: they write nothing, and a held receipt stays held under any later decision for its replacement until `release_hold` (`Reconciler::replacement`, same file). The read-only steps of a volume lost alone (step A1) and of an exhausted generation (step X1) run with the zone diagnosis incomplete. |
 | Required access | `{state_dir}`; `{store_read_role}`; `{ec2_read_role}`; for steps L1 and L2, `{report_viewer}`, `{directory_file}`, with the sudo right to read it as `{reconciler_user}`, and the zone's directory lock `{directory_lock}` on `{reconciler_host}`. The release command's access, and the access of step L2's bind on the disk's host: `TBD - BLOCKS EXECUTION`. The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` for the read-only steps of a volume lost alone, a lost disk that one host reaches and an exhausted generation, steps A1, L1 and X1. For step L2, `{oncall}` requests and `{approver}`, a different person, approves. The decision of step X2 reads `TBD - BLOCKS EXECUTION`, as its effect does: no code or owner ruling names an exit for a shard at its last generation or who decides it, and `{oncall}` escalates to `{escalation_owner}`. For the release, `{oncall}` requests and `{approver}`, a different person, approves. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED; the effect of step X2 reads `TBD - BLOCKS EXECUTION` |
@@ -19,8 +19,14 @@
 | Evidence | Each volume's EC2 status, the receipt before and after, both persons' names, in `{evidence_store}`; for a volume lost alone and an exhausted generation, the shard rows, the record read and the escalation record, and for step X1 the lines the read printed where the record was not read or decoded and the gauge with its tick where it refuted the row. |
 
 Why the release is IRREVERSIBLE: a released receipt stays unheld for every later attempt of its replacement
-(`failover/loss.rs`, CORRELATED-HOLD), and the replacement's owner activates by the fresh path at `E = 0`, a cold
-start on a new volume. Nothing returns the shard to its retained volume after that.
+under the cause it was released for (`failover/loss.rs`, CORRELATED-HOLD), and the replacement's owner activates
+by the fresh path at `E = 0`, a cold start on a new volume. Nothing returns the shard to its retained volume after
+that. One write ends a release: a receipt whose `cause:` reads `owner-lost-unfenced` and that ends, since the
+record's owner fenced page 0, the record names another owner, or the active volume is lost while the loop holds
+no release for that cause, is written again with `cause: loss`, `held: false` and `released: false`
+(`Reconciler::end_exit` and `Reconciler::abandon` in `failover/reconcile.rs`). A volume loss behind it is held on
+its own evidence, and that hold takes a diagnosis and a release of its own: the release of the ended receipt,
+sent again, is refused `Stale`.
 
 ## What the code does
 
@@ -143,12 +149,16 @@ pending receipt step 2 admits, does not wait for it.
 - **Precondition:** step 1.
 - **Target proof:** the item `replacement#<shard>` of the held shard.
 - **Action:** read and decode the receipt ([reading a store record](README.md#reading-a-store-record)): its
-  `request` (namespace, shard, generation), `attempt`, `phase`, `held` and `released`. Read the shard record
+  `request` (namespace, shard, generation), `attempt`, `phase`, `held`, `released` and `cause`. Read the shard record
   `shard#<shard>` beside it, for its generation and its reach. Beside a record whose `reach:` line reads `attached` or
   `instance`, hold the receipt's `judged:` line to the record's `owner:`, `attempts:` and `label:` lines: the owner and
   the attempt are equal, and the label's word is `committed` where the record's label reads committed and
   `uncommitted` where it reads pending or `none`, as in `judged: owner 11 attempts 3 label committed` beside
   `owner: 11`, `attempts: 3` and a `label:` line that opens with `committed`.
+  The release of step 4 names the request and the cause read here: a receipt whose `cause:` reads
+  `owner-lost-unfenced` was held by
+  [RB-route-ownership step U3](RB-route-ownership.md#step-u3-read-the-cause-of-a-candidates-receipts), over an
+  active volume that can read available, and step 4 takes that step's diagnosis in place of step 3's.
 - **Expected invariant:** `held: true`, `released: false`, and the request's generation is one above the shard
   record's; and the shard record states shared reach (`Reach::Shared`), or it states single reach and the receipt's
   mark reads as the record does.
@@ -247,7 +257,9 @@ pending receipt step 2 admits, does not wait for it.
 ### Step 4: Release the hold
 
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
-- **Precondition:** step 3 concluded the volume is lost; `{approver}` is not the requester. On a shard of shared
+- **Precondition:** step 3 concluded the volume is lost, or, for a receipt whose `cause:` reads
+  `owner-lost-unfenced`, step U3 of [RB-route-ownership](RB-route-ownership.md) concluded the release;
+  `{approver}` is not the requester. On a shard of shared
   reach whose row reads `RetirementRequested` on step 1's reads or on their repeat for the Target proof, this
   step releases every held receipt whose request's generation is one above the shard record's, at `Open`, at
   `Issued` and at `Created` alike, once step 3 found the shard's active volume lost and the Target proof holds:
@@ -256,9 +268,13 @@ pending receipt step 2 admits, does not wait for it.
   issue no release: the hold stays, and the request goes to `{escalation_owner}` with the receipt and the shard
   record.
 - **Target proof:** read now, right before this attempt and before every retry of it: the receipt names the request
-  of step 2 (namespace, shard, generation) and still reads `held: true`; the shard record is one generation below
+  of step 2 (namespace, shard, generation), states the `cause:` and the `attempt:` step 2 read and still reads `held: true`; the shard record is one generation below
   the request and states shared reach, or states single reach and reads as the receipt's mark does (step 2), read again now; step 1's reads repeated now still show the held volume lost; and both persons confirm that step 3's
-  diagnosis still applies to the same namespace, shard, active volume and request. If any read moved, is
+  diagnosis still applies to the same namespace, shard, active volume and request. For a receipt whose `cause:`
+  reads `owner-lost-unfenced` the proof of a lost volume does not apply: in its place the shard record still
+  names the owner and the attempt counter of the `cause:` line, and both persons confirm that step U3's
+  diagnosis of the lost owners still applies. A receipt that states another cause than the one diagnosed is
+  another hold: release nothing and return to step 2. If any read moved, is
   incomplete, or the diagnosis changed, keep the hold and return to step 3.
   One more read applies only to a shard whose row reads `RetirementRequested`, or last read it, with a
   `foreign-format` request that step 3 of [RB-retirement](RB-retirement.md#step-3-choose-the-exit) holds at its
@@ -267,10 +283,11 @@ pending receipt step 2 admits, does not wait for it.
   entry still raises that request, and escalate to `{escalation_owner}`; a missing or unread owner entry of
   such a shard keeps its receipt held. For every other shard this target proof is the list above alone.
 - **Action:** `TBD - BLOCKS EXECUTION`. The release is `Reconciler::release_hold(&OperatorRelease, request)`
-  (`failover/reconcile.rs`); `OperatorRelease` has a test-only constructor and no production command reaches the
+  (`failover/reconcile.rs`), whose `request` is a `HoldId`: the request, the cause and the attempt of step 2's receipt; `OperatorRelease` has a test-only constructor and no production command reaches the
   step. The change that opens the production gate adds the command ([RB-activation](RB-activation.md)).
 - **Expected invariant:** the write is one exact-version replace of the receipt. A request naming another
-  replacement is refused `ReconcileError::Stale` and changes nothing; a receipt that is not held returns unchanged.
+  replacement, or another cause or attempt than the receipt states, is refused `ReconcileError::Stale` and changes nothing;
+  a receipt that is not held returns unchanged.
 - **Timeout:** one store request.
 - **Deviation:** `Stale`: reread the receipt and return to step 2. A store error: the outcome can be unknown, and
   an unknown write may still commit after a later read (SERIAL-ISSUE in `storage/store/client.rs`). Reread:
@@ -280,7 +297,7 @@ pending receipt step 2 admits, does not wait for it.
   receipt versions read, never as a hold that stays.
 - **Retry or reconcile:** read the receipt first; never repeat a committed release. A receipt that still reads
   held takes the full target proof again before a retry.
-- **Rollback or roll-forward:** none. A released receipt stays unheld for later attempts.
+- **Rollback or roll-forward:** none. A released receipt stays unheld for later attempts under its cause.
 - **Evidence:** both persons, the receipt versions before and after.
 
 ### Step 5: Watch the replacement

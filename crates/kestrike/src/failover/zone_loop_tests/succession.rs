@@ -1,9 +1,9 @@
 use crate::failover::loss::tests::{Plant, with_plant};
 use crate::failover::loss::{Decision, Phase, Receipt};
-use crate::failover::reconcile::{Leftovers, ReconcileError, StandbyGate};
+use crate::failover::reconcile::{Leftovers, ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
-    EventKind, Execution, Label, LabelState, Reach, ShardRecord, TenureBinding, VolumeId,
-    VolumeRecord, VolumeState,
+    Ancestry, CoveragePage, ERA, EventKind, Execution, Label, LabelState, Reach, ShardRecord,
+    TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Ended, Metadata, Phase as OwnerPhase, VolumeEntry};
 use crate::failover::sim::{host, layout};
@@ -18,8 +18,9 @@ use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::succession::{Crossing, Drive, crossing, drive};
 use crate::host::duties::tests::rewrite;
-use crate::storage::store::Key;
-use crate::storage::store::sim::Arm;
+use crate::net::ownership::ShardGeneration;
+use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Shared};
+use crate::storage::store::{Client, Key};
 
 use super::actuate::{Cell, Site, stored};
 use super::config::config_of;
@@ -234,6 +235,61 @@ fn an_ended_instance_moves_its_shard_once_and_the_marked_receipt_takes_no_unit_b
         cell.run_until(12, |cell| cell.fixture.world.provider.calls > 0);
         assert_eq!(receipt(&cell, 1).unwrap(), kept, "{reach:?}");
         assert_eq!(cell.shard(1).generation.get(), FIRST + 1, "{reach:?}");
+        cell.clean();
+    }
+}
+
+fn created_first(cell: &mut Cell, number: u32, reach: Reach) {
+    let store = Shared::new();
+    let held = cell.shard(number);
+    let record = ShardRecord {
+        generation: ShardGeneration::new(1).unwrap(),
+        attempts: 0,
+        spare: None,
+        standby: None,
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        label: None,
+        binding: None,
+        reach,
+        ..held
+    };
+    let named = Some(instance(record.owner.get()));
+    let client = Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap();
+    let made = Reconciler::new(client).create_first(record, layout(), ERA, named);
+    let made = *made.unwrap().value();
+    let first: VolumeRecord = stored(&store, Key::Volume(record.active));
+    rewrite::<ShardRecord>(cell.store(), Key::Shard(id(number)), |_| made);
+    rewrite::<VolumeRecord>(cell.store(), Key::Volume(record.active), |_| first);
+    for page in 0..record.pages.get() {
+        let key = Key::Page(id(number), page);
+        if cell.store().0.borrow().current(&key).is_some() {
+            rewrite::<CoveragePage>(cell.store(), key, |_| CoveragePage::default());
+        }
+    }
+}
+
+#[test]
+fn an_instance_that_ends_ahead_of_its_shard_s_first_start_moves_the_shard_once() {
+    for reach in SINGLE {
+        let mut cell = cell_of(&[reach, Reach::Shared]);
+        let (own, free) = (own_disk(1, reach), disk(4, "vol-0b1", NEEDED, reach));
+        created_first(&mut cell, 1, reach);
+        offer(&mut cell, &[own, free]);
+        ticks(&mut cell, 4);
+        assert_eq!(receipt(&cell, 1), None, "{reach:?}: a running instance");
+        assert_eq!(cell.shard(1).attempts, 0, "premise: no start");
+        end_owner(&mut cell, 1);
+        let run = ticks(&mut cell, 60);
+        let effects: Vec<Replaced> = (run.iter())
+            .flat_map(|(_, outcomes)| steps_of(outcomes, 1))
+            .filter_map(|(_, replaced)| replaced)
+            .collect();
+        let flips = effects.iter().filter(|made| **made == Replaced::Flipped);
+        assert_eq!(flips.count(), 1, "{reach:?}: {effects:?}");
+        moved_to(&cell, 1, &free, 2);
+        assert!(retired(&cell, own.volume), "{reach:?}");
         cell.clean();
     }
 }
@@ -1197,11 +1253,57 @@ fn a_neighbor_impaired_behind_the_mark_latches_the_hold_while_the_evidence_stand
     let zone = survey.observation().zone.as_ref().unwrap();
     let records = zone.shards[0].records.as_ref().unwrap().as_ref().unwrap();
     assert!(records.judgement.others > 0, "premise: a counted neighbor");
-    assert!(!cell.zone.hold_due(records), "the shared latch is not due");
+    assert!(
+        !cell.zone.hold_due(zone, records),
+        "the shared latch is not due"
+    );
     offer(&mut cell, &[own, free]);
     ticks(&mut cell, 6);
     moved_to(&cell, 1, &free, FIRST + 1);
     assert!(!receipt(&cell, 1).unwrap().held);
+    cell.clean();
+}
+
+#[test]
+fn a_tried_latch_whose_receipt_moved_on_yields_the_tick_s_write_to_another_shard() {
+    let reaches = [Reach::Attached, Reach::Shared, Reach::Instance];
+    let mut cell = cell_over(&reaches, |mut config| {
+        config.replacements_inflight_max = 3;
+        config.writes_per_tick = 1;
+        config.validate().unwrap()
+    });
+    let owned = [own_disk(1, reaches[0]), own_disk(3, reaches[2])];
+    offer(&mut cell, &owned);
+    cell.run_until(80, |cell| cell.shard(2).standby.is_some());
+    end_owner(&mut cell, 1);
+    cell.run_until(8, |cell| receipt(cell, 1).is_some());
+    assert!(!receipt(&cell, 1).unwrap().held, "premise: a lone loss");
+    cell.faults.borrow_mut().unwritten = vec![Key::Replacement(id(1))];
+    impair_neighbor(&mut cell);
+    let lost = (0..8).any(|_| {
+        let outcomes = cell.tick().1;
+        steps_of(&outcomes, 1) == [(Verdict::Wait(Reason::Unknown), None)]
+    });
+    assert!(lost, "premise: a latch whose write is lost");
+    cell.faults.borrow_mut().unwritten.clear();
+    rewrite::<Receipt>(cell.store(), Key::Replacement(id(1)), |receipt| Receipt {
+        phase: Phase::Issued,
+        ..receipt
+    });
+    end_owner(&mut cell, 3);
+    let outcomes = cell.tick().1;
+    let claims = matches!(
+        steps_of(&outcomes, 3)[..],
+        [(
+            Verdict::Advance,
+            Some(Replaced::Decided(Decision::Provision(_)))
+        )]
+    );
+    assert!(claims, "{:?}", steps_of(&outcomes, 3));
+    assert!(
+        receipt(&cell, 1).unwrap().held,
+        "the latch takes no write of the tick"
+    );
     cell.clean();
 }
 
@@ -1715,6 +1817,71 @@ fn a_host_whose_listed_disk_a_receipt_names_takes_no_standby_role_past_its_cap()
             let owns = record_of(&cell, free.volume).is_some();
             assert!(!(stands && owns), "lead {lead}, tick {tick}: two roles");
         }
+    }
+}
+
+#[test]
+fn a_held_receipt_of_a_created_disk_keeps_its_host_s_last_role_until_the_release() {
+    let cases = SINGLE
+        .into_iter()
+        .flat_map(|reach| [(reach, false), (reach, true)]);
+    for (reach, created) in cases {
+        let mut cell = cell_of(&[reach, Reach::Shared]);
+        let own = own_disk(1, reach);
+        offer(&mut cell, &[own]);
+        cell.run_until(80, |cell| cell.shard(2).standby.is_some());
+        let standby = cell.shard(2).standby.unwrap();
+        let number = if standby == host(4) { 5 } else { 4 };
+        let free = disk(number, "vol-0b1", NEEDED, reach);
+        let kept = [free.host, standby, cell.shard(1).owner, cell.shard(2).owner];
+        for number in (1..=HOSTS).filter(|&number| !kept.contains(&host(number))) {
+            cell.drain(host(number));
+        }
+        let listing = cell.fixture.listing.as_mut().unwrap();
+        listing.version += 1;
+        listing.host_roles_max = 1;
+        offer(&mut cell, &[own, free]);
+        end_owner(&mut cell, 1);
+        if !created {
+            let from = cell.faults.borrow().effects();
+            cell.faults.borrow_mut().at = Some((from + 3, Arm::Timeout { commit: false }));
+        }
+        cell.run_until(12, |cell| match created {
+            true => receipt(cell, 1).is_some_and(|receipt| receipt.phase.volume().is_some()),
+            false => cell.restarts == 1,
+        });
+        let phase = receipt(&cell, 1).unwrap().phase;
+        assert_eq!(phase == Phase::Issued, !created, "{reach:?}: premise");
+        let made = record_of(&cell, free.volume).unwrap();
+        assert!(made.events.is_empty(), "{reach:?}: premise: no event");
+        let hold = |receipt: Receipt| Receipt {
+            held: true,
+            ..receipt
+        };
+        rewrite::<Receipt>(cell.store(), Key::Replacement(id(1)), hold);
+        cell.lose(standby.get());
+        let elsewhere = |cell: &Cell, when: &str| {
+            let census = super::actuate::census_of(cell.store()).unwrap();
+            let slot = census.slot(id(2)).map(|slot| slot.host);
+            let roles = [slot, cell.shard(2).standby];
+            assert!(
+                !roles.contains(&Some(free.host)),
+                "{reach:?}, created {created}: {when}"
+            );
+        };
+        for _ in 0..40 {
+            cell.tick();
+            elsewhere(&cell, "under the hold");
+        }
+        let gate = crate::failover::reconcile::OperatorRelease::diagnosed();
+        let request = receipt(&cell, 1).unwrap().request;
+        reconciler(cell.store())
+            .release_hold(&gate, request)
+            .unwrap();
+        ticks(&mut cell, 6);
+        moved_to(&cell, 1, &free, FIRST + 1);
+        elsewhere(&cell, "behind the release");
+        cell.clean();
     }
 }
 

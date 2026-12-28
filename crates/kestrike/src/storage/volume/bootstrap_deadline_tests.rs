@@ -541,6 +541,12 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
         })
     });
     held_as_it_stood("a slot B candidate read", seen);
+    let seen = cold(&media(MEDIA), |storage, volume, control| {
+        held_past(storage, volume, control, None, |volume, _, submitted| {
+            submitted.reads && matches!(volume.metadata.phase, Phase::Again { .. })
+        })
+    });
+    held_as_it_stood("a second read of a block", seen);
     drop(held);
     let seen = warm(BlockWrite::Sealed, true, |storage, volume, control| {
         held_past(
@@ -566,7 +572,7 @@ fn each_kind_of_bootstrap_command_held_past_the_bound_ends_the_open_held_and_dec
             |volume, before, submitted| {
                 submitted.reads
                     && submitted.start == 0
-                    && root_reads(before) == 7
+                    && root_reads(before) == 10
                     && volume.metadata.confirming
             },
         )
@@ -3633,6 +3639,8 @@ fn the_reserving_doubles_unrung_mode_rings_a_command_at_its_own_drivers_next_pic
     let (other_disk, other_control) = device_with(8, BUFFER);
     let mut driver = reserving_as(disk, &shared, own(), 10);
     let mut other = reserving_as(other_disk, &shared, c_pair(), 11);
+    driver.admit_medium(&crate::storage::Fenced::assumed_for(own()));
+    other.admit_medium(&crate::storage::Fenced::assumed_for(c_pair()));
     shared.borrow_mut().unrung = true;
     let tokens = [1, 2, 3, 4].map(CommandToken::from_raw);
     let posted = |control: &SimControl| {

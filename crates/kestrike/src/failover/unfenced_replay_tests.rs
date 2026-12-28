@@ -155,7 +155,8 @@ impl Side {
                 old.replace(&page, covered).unwrap();
             }
             (("owner", 1), ..) | (("loop", _), "idle" | "shard" | "detach", "" | "begin") => {}
-            (("loop", _), "page", "") if next == Some("seal") => {}
+            (("loop", _), "page", "") if next == Some("back") => {}
+            (("loop", _), "back", "") => {}
             (("loop", _), "page", "") | (("loop", _), "seal", "ok") => {
                 assert_eq!(seal(&self.store), Ok(PageZero::Sealed));
             }

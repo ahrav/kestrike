@@ -483,7 +483,7 @@ impl Replay {
         let staged = (tenure.dev.volume).stage_unit_read(&tenure.possible, (slot, unit));
         staged.map_err(|error| format!("unit read {error:?}"))?;
         let done = tenure.ticked(|dev| dev.volume.take_unit_for(stage));
-        if done != Some(UnitDone::Read { slot, unit }) {
+        if done != Some(UnitDone::Read { slot, unit, count }) {
             return Err(format!("unit read {done:?}"));
         }
         Ok(())

@@ -112,7 +112,7 @@
 //! not roll either, whatever the record names.
 //!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
-//! bounds' margins and no more than 1,024, and for every sizing three blocks more, by which the root's unit
+//! bounds' margins, and for every sizing three blocks more, by which the root's unit
 //! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
 //! tenure publishes, and under the plan's flush interval of one nanosecond a block is sealed at the poll behind
 //! its first record: the records that one poll gathers, or that wait behind a journal write in flight, share a
@@ -124,19 +124,9 @@
 //! blocks ahead of the bound, where one starts, and otherwise by the process's stop. The next incarnation's log
 //! opens behind a checkpoint of its own, which the capture policy starts for the publication the suffix asks,
 //! and its tenure then holds the region's blocks again from the predecessor's end, as far as the shard's
-//! sequence of blocks reaches; a case of this module holds a restart at the bound that takes a PUT again. A
-//! sizing of 256 keys or fewer therefore holds four changes a key of one client in one tenure that does not
-//! roll. A larger sizing, the lab configuration's 1,024 keys among them, takes 1,027 such changes a tenure, and
-//! four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm attach's bounds
+//! sequence of blocks reaches; a case of this module holds a restart at the bound that takes a PUT again.
+//! The ceiling stands where the warm attach's bounds
 //! fit the start's budget, as the text on that charge above states.
-//!
-//! A session holds four request slots and a peer's share of the owner's table of eight is four, so the share
-//! refuses no GET that a client's session lets it send once the peer's earlier requests have left the table, and
-//! two peers take the whole table; a case holds two clients with four hits in flight each. Three rules of the
-//! endpoint end a request inside a session's slots as request pressure all the same, each under a value this
-//! module gives: a request that ended keeps its share until its read has drained and its transmit buffers have
-//! returned; a peer holds one PUT at a time and the owner two; and a GET that joins a fill is held to the
-//! follower caps, two a fill, two a peer and four in all.
 //!
 //! What the terms cost, and what stands open:
 //!
@@ -236,12 +226,11 @@ const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncer
 /// a block each.
 const CHANGES_A_KEY: u64 = 4;
 /// The most delta blocks a layout asks, ahead of those three. A warm attach charges the start's budget
-/// ([`BUDGET`]) the storage's replay bound for each block between the record's cut and the end of its last
-/// suffix, and a tenure that fills its region behind its last publication leaves all of them, so the region
+/// ([`BUDGET`]) the storage's replay bound, so the region
 /// stays where that bound, the warm attach's other bounds and the capture policy's side list fit the budget
 /// together; a case of this module holds the sum with the storage's own estimate of the slot decode and the
 /// replay.
-const JOURNAL_MAX: u64 = 1024;
+const JOURNAL_MAX: u64 = 16_384;
 /// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
 const SPARE: u32 = 64;
 /// The widest guard a warm load's input holds, in bytes.
@@ -253,13 +242,18 @@ const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; 
     smaller `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner; on \
     one device a `volume_bytes` below the device's size is admitted, and the rest of the device then stays \
     unused";
-/// The length of a maintenance buffer and of a packet receive buffer, a multiple of the record's chunk length.
+/// The length of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
+const WARM_READS: u64 = 2;
 const CHUNK: u32 = 8192;
-/// Request slots of the owner's table: a session's four for each of two peers. Two limits of the storage's
-/// configuration follow the count: its lease credits, twice the slots and 16 more, 32, and the rights one
-/// object's holders take, one more than the slots, 9.
-const REQUESTS: u32 = 8;
+/// The owner budgets eight slots for GETs across all peers.
+const GETS: u32 = 8;
+/// PUT records the owner holds in all, and for one peer.
+const PUTS: u32 = 4;
+const PEER_PUTS: u32 = 2;
+const SESSION_GETS: u32 = 4;
+/// The owner uses this total as its `request_slots` limit.
+const REQUESTS: u32 = GETS + PUTS;
 /// Fill records of an index shard: a PUT takes one at its BEGIN, and maintenance returns it behind the fill. The
 /// volume's attach asks a receive-write buffer for each record and one more, so the eight receive-write buffers
 /// of the plan's arena admit seven records at the most.
@@ -435,14 +429,24 @@ fn capture(slots: usize) -> CaptureConfig {
     }
 }
 
-/// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the warm
-/// load's windows and for its guard, which holds a bit for each slot and each payload unit in words of 64.
+/// Each maintenance buffer in the plan's arena holds `buffer_bytes` bytes, the attach shape's command length.
+fn warm_windows(buffer_bytes: u32) -> usize {
+    (READ_LEN / u64::from(buffer_bytes)).max(WARM_READS) as usize
+}
+
+/// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
+/// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
+/// each payload unit in words of 64.
 ///
 /// # Errors
 ///
 /// The plan's words for a guard above [`GUARD_LIMIT`], with the two counts and the keys that lower each.
-fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits, String> {
-    let window = (BUFFER_BYTES as usize).min(READ_LEN as usize);
+fn recovery(
+    cpus: CpuSet,
+    slots: usize,
+    payload: usize,
+    buffer_bytes: u32,
+) -> Result<RecoveryLimits, String> {
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
         .and_then(|words| words.checked_mul(8))
         .filter(|&guard| guard <= GUARD_LIMIT);
@@ -456,7 +460,7 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
-    let (funded, output_bytes) = windows(window);
+    let (funded, output_bytes) = windows(buffer_bytes);
     Ok(RecoveryLimits {
         cpus,
         helpers: 2,
@@ -472,26 +476,21 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
     })
 }
 
-/// Returns the input bytes beyond the guard and the output bytes that fund the warm load's read windows of
-/// `window` bytes.
-fn windows(window: usize) -> (usize, usize) {
-    let funded = (8 * 4096).max(window);
+/// Returns the input bytes beyond the guard and the output bytes that fund the warm load's [`warm_windows`] of
+/// `buffer_bytes` each.
+fn windows(buffer_bytes: u32) -> (usize, usize) {
+    let window = (buffer_bytes as usize).min(READ_LEN as usize);
+    let funded = warm_windows(buffer_bytes) * window;
     (funded, funded.saturating_mul(24))
 }
 
-/// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
-/// four, the slots of its session, and PUTs hold two, with one slot of each share kept for GETs. A session's
-/// slots and a peer's share are equal, so the share refuses no GET of a session whose earlier requests have left
-/// the table; the PUT caps, the follower caps and a request that ended and still holds its read or a transmit
-/// buffer each refuse inside it, as the module's text states. Two peers take the whole table, and [`Plan::of`]
-/// hands the shares to the endpoint's constructor beside the client count. The maintenance work stands at zero
-/// here: it is the storage's to state, and [`Plan::owner`] takes it from the storage.
-fn owner(endpoint: u32) -> OwnerConfig {
+fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
+    let peer_gets = if clients <= 1 { GETS } else { GETS / 2 };
     OwnerConfig {
         endpoint,
         caps: Caps {
-            slots: 4,
-            window: 4,
+            slots: SESSION_GETS + PEER_PUTS,
+            window: 16,
         },
         serve: ServeConfig {
             retry_us: 2_000,
@@ -499,35 +498,36 @@ fn owner(endpoint: u32) -> OwnerConfig {
             linger_us: 50_000,
             rate_per_sec: 10_000_000,
             burst: 64,
-            slots: 4,
-            replies: 8,
+            slots: SESSION_GETS + PEER_PUTS,
+            replies: 12,
             max_wait_us: 30_000_000,
         },
-        batch: 8,
+        batch: 16,
         lookup_retries: 3,
         lookup_work: 1024,
         request_slots: REQUESTS,
-        peer_requests: 4,
+        peer_requests: peer_gets + PEER_PUTS,
         get_reserve: 1,
         peer_get_reserve: 1,
+        peer_put_reserve: PEER_PUTS,
         maintain_work: 0,
         caller_maintains: false,
         put: PutConfig {
-            puts: 2,
-            peer_puts: 1,
+            puts: PUTS,
+            peer_puts: PEER_PUTS,
             run_waiters: 2,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: 1 << 20,
-            window: 4,
+            window: 16,
             copy_bytes: 1 << 16,
             publish_tries: 4,
             publish_work: 1 << 12,
         },
         follow: FollowConfig {
-            followers: 4,
+            followers: GETS,
             fill_followers: 2,
-            peer_followers: 2,
+            peer_followers: SESSION_GETS,
             wake: 4,
         },
     }
@@ -708,7 +708,7 @@ impl Plan {
                 config.object_bytes
             ))
         })?;
-        let caps = owner(config.endpoint);
+        let caps = owner(config.endpoint, config.clients.len());
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
@@ -750,7 +750,8 @@ impl Plan {
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,
-            recovery: self::recovery(recovery, slots, payload).map_err(&sizing)?,
+            recovery: self::recovery(recovery, slots, payload, shape.buffer_bytes)
+                .map_err(&sizing)?,
         };
         let storage = StorageConfig {
             page_size: 4096,
@@ -915,11 +916,12 @@ impl Plan {
     /// The headroom bounds a pass's copy of its cut and its stage's units, apart from the start's budget, at that
     /// budget's size.
     pub fn serving(&self, plane: Plane, periods: Periods) -> Serving {
+        let run_units = self.shape.buffer_bytes / IO_UNIT as u32;
         Serving {
             plane: Some(plane),
             bounds: SUFFIX,
             periods,
-            capture: Some((self.capture, EngineBudget::new(BUDGET))),
+            capture: Some((self.capture, EngineBudget::new(BUDGET), run_units)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,
@@ -1024,7 +1026,11 @@ impl Plan {
             let (recorded, planned) = (volume.layout, self.layout);
             let way = match self.keys_of(&recorded) {
                 Some(keys) => format!("a `keys_max` of {keys} plans the recorded layout"),
-                None => "no `keys_max` plans the recorded layout at this `object_bytes`".to_owned(),
+                None => format!(
+                    "no `keys_max` plans the recorded layout at this `object_bytes`; its delta region holds {} \
+                     blocks",
+                    crate::failover::records::delta_blocks(&recorded)
+                ),
             };
             return Err(format!(
                 "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; {way}"
@@ -1052,9 +1058,9 @@ fn node_zero() -> NodeMask {
     nodes
 }
 
-/// The arena's pools: the volume's read and receive-write buffers, each of the attach shape's length, its
-/// maintenance buffer, `commands` buffers for the reservation commands, each long enough for a report of
-/// `report` bytes, and the two packet kinds.
+/// The arena's pools: the volume's read and receive-write buffers and its maintenance buffers, one for each of
+/// the warm load's [`warm_windows`], each of the attach shape's length, `commands` buffers for the reservation
+/// commands, each long enough for a report of `report` bytes, and the two packet kinds.
 fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
@@ -1065,7 +1071,11 @@ fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     vec![
         pool(PoolKind::ReadResponse, 64, buffer_bytes),
         pool(PoolKind::ReceiveWrite, 8, buffer_bytes),
-        pool(PoolKind::Maintenance, 1, BUFFER_BYTES),
+        pool(
+            PoolKind::Maintenance,
+            warm_windows(buffer_bytes) as u32,
+            buffer_bytes,
+        ),
         pool(PoolKind::PacketReceive, RECEIVE.0, BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),
         pool(PoolKind::PacketHeader, 512, 4096),

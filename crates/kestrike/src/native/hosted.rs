@@ -1,5 +1,6 @@
-//! The hosted client: the library a service links to reach one owner
-//! endpoint, and the steps of the program `kestrike-client` over it.
+//! The hosted client: the library a service links to reach the endpoints
+//! of one slot, an owner and its standbys, and the steps of the program
+//! `kestrike-client` over it.
 //!
 //! The library is this module's public surface. [`start`] takes a
 //! [`Config`] and gives a [`Runtime`], the one owner of the polling thread
@@ -270,7 +271,8 @@
 //!   the native libraries' queued lines: at most `SAID`, where the polling
 //!   thread polls no port.
 //!   Between its first stage and its end record's
-//!   publication a start writes no line on the error stream, and its one
+//!   publication a start writes no line on the error stream, the kept
+//!   log of a start asked to contain apart, which is named below, and its one
 //!   line on the output stream there, the ready line of a `serve`, goes
 //!   out with its flush on a helper thread that the start waits on for at
 //!   most `TOLD`. A line that did not go out whole in that time, by the
@@ -290,14 +292,35 @@
 //!   ahead of the start's own lines: the start has its environment stage
 //!   keep that log in place of the stage's echo of it, so that it stands
 //!   with the start's own lines, behind the end record. A start whose supervisor is asked to
-//!   contain publishes no end record and none of the lines behind it, so
-//!   a contained start writes none of that log. A start that ends at or
+//!   contain publishes no end record and none of the lines behind it. Its
+//!   supervisor writes that log itself ahead of its park, through a
+//!   handle of the error stream of its own: line by line on a helper
+//!   thread that the asking thread waits on for at most `SAID`, and the
+//!   park follows whatever the write did. The supervisor makes that
+//!   helper where it is built, ahead of every stage of the start, and
+//!   nothing is allocated between the request to contain and the park,
+//!   on the asking thread or on the helper: a refused allocation ends a
+//!   Rust process, and the park is there to keep this one and the memory
+//!   its device may still reach. So a contained start's log goes
+//!   out whole, cut or not at all inside that bound, and the park, the
+//!   missing end record and the held locks are the same in each case. The
+//!   helper begins no line past the bound; the one line it was inside at
+//!   the bound can go out behind the park's notice, or between two parts
+//!   of that notice, where the stream takes
+//!   it later. The
+//!   log goes out once: the stages and the supervisor share its one slot,
+//!   and the one that takes it first writes it. A start that ends at or
 //!   behind its environment's native initialization with no stop of its
 //!   port proven, a served start's stop and a refused start alike, has
 //!   its function shown stopped on its polling thread: its bus mastering
 //!   cleared and read back where the start is shown to control the
 //!   function, and read, with nothing written, where it is not, and
-//!   behind either no request of the function's own pending. Where
+//!   behind either no request of the function's own pending. A start
+//!   that its registration or its port's attach refuses is asked for
+//!   that inside its release, ahead of everything the release gives
+//!   back, and where it is not shown its release is held at the port's
+//!   stop, which its end record then names as held; every other end is
+//!   asked where the bring-up's call returns. Where
 //!   that is not shown the start makes its attempt at its end record, as
 //!   a start that returns writes it, and
 //!   then parks its starter for good in place of ending, whether or not
@@ -314,8 +337,9 @@
 //!   ignores SIGXFSZ from ahead of its streams and locks, so a write of a
 //!   line or a record that meets the process's file size limit fails as
 //!   a write and ends no start by a signal. The helper threads write
-//!   three kinds of line: the two of a start behind its guard, its ready
-//!   line and its last lines, and the usage of refused words. Each helper
+//!   four kinds of line: the two of a start behind its guard, its ready
+//!   line and its last lines, the kept native log of a start asked to
+//!   contain, and the usage of refused words. Each helper
 //!   blocks SIGXFSZ, SIGPIPE and SIGTTOU on itself ahead of
 //!   its first write and for its life, whatever dispositions the
 //!   process has: such a line to a pipe whose reader closed fails as a
@@ -364,7 +388,9 @@
 //! `start-fail` takes the same words, reads the same key file and builds
 //! the same client, and fails at its stations ahead of any session, so it
 //! sends nothing and listens on no socket. Asked to contain,
-//! the start's supervisor parks the asking thread, the polling thread,
+//! the start's supervisor writes the environment's kept native log on the
+//! error stream, inside the bound SIGNAL gives that write, and then parks
+//! the asking thread, the polling thread or a watchdog's,
 //! with the process's memory held, and the starter waits on it for good;
 //! a start that ended with no stop of its port proven and whose network
 //! function was not shown stopped, its bus mastering off and no request
@@ -389,12 +415,14 @@ use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 use kept_threads::{Kept, forget_payload};
 
-use super::bringup::{self, DataplaneConfig, Held, Native, ReleaseReport, Stages};
+use super::bringup::{self, DataplaneConfig, Held, KeptLog, Native, ReleaseReport, Stages};
 use super::dataplane::DataplaneError;
 use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
@@ -404,7 +432,8 @@ use crate::bind::{
     Alias, BootMarkRefusal, HeldDirectory, Host, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError,
     Misplaced, OtherDirectory, OwnerLock, Trusted,
 };
-use crate::host::keys::PrincipalKeys;
+use crate::host::config::FileError;
+use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::net::driver::INVALIDATED_INBOX;
 use crate::net::serving::Serving;
 use crate::net::{CONFIRM_REPEATS, Caps, ClientConfig, FetchConfig, UploadConfig};
@@ -506,7 +535,11 @@ const TOLD: Duration = Duration::from_secs(2);
 /// streams that take its last lines, and how long a step whose words are
 /// refused waits on the error stream that takes its usage: the time the
 /// environment gives the native libraries' last lines as well, and one
-/// value for all three.
+/// value for all three. For a start
+/// asked to contain it is both bounds of the write of the kept native log
+/// ahead of the park ([`Logged::write_log`]): how long the asking thread
+/// waits on that write, and the point past which the write begins no
+/// further line; a line begun inside it can still go out later.
 const SAID: Duration = super::log::LAST_LINES;
 /// The program's name, which opens each of its lines on the error stream.
 const PROGRAM: &str = "kestrike-client";
@@ -523,7 +556,7 @@ const UNBACKED: &str = "none";
 /// The window of the program's client: the fragments one request holds, in
 /// its session's caps and in its fetch core, whose boxes are the words'
 /// slots times this.
-const WINDOW: u32 = 4;
+const WINDOW: u32 = 16;
 /// The retry time of the program's client for its uploads, with the
 /// resends of an upload's frame, and its retry time for the handshake,
 /// each time in microseconds.
@@ -822,7 +855,8 @@ pub(crate) fn credential(words: &Start) -> Result<Credential, String> {
     let principals = [words.principal];
     let keys = match (admitted.held, HeldDirectory::split(&words.key_file)) {
         (Ok(held), Ok((_, name))) => PrincipalKeys::load_in(&held, name, &principals, &[]),
-        _ => PrincipalKeys::load(&words.key_file, &principals, &[]),
+        (Err(_), _) => Err(KeysError::File(FileError::Open)),
+        (Ok(_), Err(_)) => Err(KeysError::File(FileError::Kind)),
     };
     let keys = keys.map_err(|error| refused(&format_args!("{error:?}")))?;
     keys.with_view(|view| {
@@ -1730,16 +1764,242 @@ impl Observer for Probe {
     }
 }
 
-/// The start's supervisor. Asked to contain, by the port behind an unproven
-/// stop, by a recovery of the transport or by the teardown watchdog, it
-/// parks the asking thread for good: the process keeps its memory held,
-/// publishes no end record and writes none of the environment's native log,
-/// which the start keeps for the lines behind that record.
+/// The park of a start asked to contain, and the public start's
+/// supervisor. Asked to contain, by the port behind an unproven stop, by a
+/// recovery of the transport or by the teardown watchdog, it parks the
+/// asking thread for good: the process keeps its memory held and publishes
+/// no end record. It writes none of the environment's native log: the
+/// program's supervisor, [`Logged`], writes that log ahead of this park,
+/// and the public start, which watches nothing, writes none of it.
 struct Parked;
 
 impl Supervisor for Parked {
     fn contain(&self) {
         hold_once("a stop of the client's dataplane stayed unproven or passed its deadline");
+    }
+}
+
+/// The program's supervisor: [`Parked`] behind the environment's kept
+/// native log. It shares the slot the start's stages keep that log in and
+/// gives a handle of its own of the error stream to the helper of its
+/// log, a thread it makes where it is built, ahead of every stage of the
+/// start and so ahead of the port's attach. Asked to contain, it
+/// sets SIGINT, SIGHUP and SIGQUIT ignored, as the park does, so that none
+/// of them ends the process inside the write's bound; it then has the
+/// helper write the log ([`write_log`](Self::write_log)) and parks the
+/// asking thread, whatever the write did. So the drivers' probe report of
+/// a start that publishes no end record reaches the unit's journal as a
+/// best effort. The start's mark of the boot was laid ahead of its arena
+/// and stands through both.
+///
+/// Nothing is allocated behind the request to contain, on the asking
+/// thread or on the helper: the helper, its name, its stream and what the
+/// two threads share are made ahead, the request is a change of a value
+/// under a lock and a wake of the helper, the log is taken out of its
+/// slot whole and written from itself, and the asking thread waits by a
+/// timed park. A refused allocation ends a Rust process, and this path
+/// leads to the park that keeps the process and the memory its device may
+/// still reach. This guards against no kill of the process and not against
+/// the kernel's own memory killer.
+pub(crate) struct Logged {
+    /// What this supervisor and the helper of its log share.
+    hand: Arc<Hand>,
+    /// The helper of the log, from its start to this supervisor's drop;
+    /// `None` where its thread could not start, and the log is then not
+    /// written.
+    helper: Option<JoinHandle<()>>,
+}
+
+/// What the program's supervisor and the helper of its log share: the one
+/// request the helper waits for, and whether the helper has answered it.
+#[derive(Default)]
+struct Hand {
+    /// The request, made once, by the first containment or by the
+    /// supervisor's drop. The lock is held for a read or a change of the
+    /// request alone, never across a write or a wait.
+    asked: Mutex<Asked>,
+    /// Set by the helper where it stands at its wait, with its thread's
+    /// start behind it: the supervisor is built only behind this, so what
+    /// a thread's start allocates is allocated ahead of every request.
+    ready: AtomicBool,
+    /// Set by the helper once it has let its stream go behind a request
+    /// to write: from then on the helper stands outside every write and
+    /// every flush, and a join of it waits for its exit alone.
+    written: AtomicBool,
+}
+
+/// What the helper of a supervisor's log was asked.
+#[derive(Default)]
+enum Asked {
+    /// Nothing yet: the helper waits, parked.
+    #[default]
+    Nothing,
+    /// To write the kept log, beginning no line past `until`, and to wake
+    /// `asker` where the write has ended.
+    Write { until: Instant, asker: Thread },
+    /// To end with no line written: the start finished with no
+    /// containment.
+    End,
+}
+
+impl Logged {
+    /// The supervisor over `kept`, the slot the start's stages fill, and
+    /// `err`, a handle of the error stream no other writer of the start
+    /// holds. The helper of the log starts here and takes both with it,
+    /// and this returns once the helper stands at its wait: a thread's
+    /// start allocates on the new thread, and none of that may fall
+    /// behind a request to contain. Where the helper's thread cannot
+    /// start, the supervisor parks with no line
+    /// written, and `err` is dropped here.
+    pub(crate) fn over(kept: KeptLog, err: Stream) -> Self {
+        let hand = Arc::new(Hand::default());
+        let helper = {
+            let (hand, maker) = (Arc::clone(&hand), std::thread::current());
+            let helper = std::thread::Builder::new().name(format!("{PROGRAM}-log"));
+            helper.spawn(move || write_when_asked(&hand, &kept, err, &maker))
+        };
+        let helper = helper.ok();
+        while helper.is_some() && !hand.ready.load(Ordering::Acquire) {
+            std::thread::park();
+        }
+        Self { hand, helper }
+    }
+
+    /// SIGNAL: the write ahead of the park, a function of its own beside
+    /// it. It asks the helper of the log, which stands ready since the
+    /// supervisor was built, to take the kept log out of the slot and
+    /// write it line by line through the supervisor's handle of the error
+    /// stream, and the asking thread waits on the helper for at most
+    /// [`SAID`], by a timed park: a stream that takes no byte, a write
+    /// the stream refuses and a helper that is not there each leave the
+    /// log cut or unwritten and keep the asking thread from its park no
+    /// longer than that. The request and the wait allocate nothing
+    /// ([`Logged`]). A line the stream refuses ends the write: the helper
+    /// begins no line behind it, since the stream can have taken a part
+    /// of the refused line, which the next line would then follow on the
+    /// same line. Each line is written and flushed ahead of the next, so
+    /// a stream that buffers holds one line at the most where the write
+    /// ends. The bound cuts the log as well, and it is one deadline for
+    /// both threads, read once where the write is asked: the helper
+    /// begins no
+    /// line past it, by its own clock. A helper still inside a line's
+    /// write or its flush at the bound is left running, with its handle kept and never
+    /// joined inside its write, so that one line can go out behind the
+    /// park's notice where the stream takes it later, or between two
+    /// parts of that notice, which the park writes through the process's
+    /// standard error and not in one write; no line follows
+    /// it.
+    ///
+    /// The log goes out once. The slot's lock gives it to one taker, the
+    /// helper or the stages' own take behind a release, so a containment
+    /// behind a start's last lines finds no log and writes nothing. The
+    /// helper takes one request: a second containment asks nothing, waits
+    /// for nothing and parks. The write holds
+    /// no lock across a write of a line or across the wait, takes no
+    /// stream of the start's last lines and joins no helper of theirs. It
+    /// reads no record.
+    pub(crate) fn write_log(&self) {
+        let Some(helper) = &self.helper else {
+            return;
+        };
+        let Some(until) = Instant::now().checked_add(SAID) else {
+            return;
+        };
+        {
+            let mut asked = shared(&self.hand.asked);
+            if !matches!(*asked, Asked::Nothing) {
+                return;
+            }
+            let asker = std::thread::current();
+            *asked = Asked::Write { until, asker };
+        }
+        helper.thread().unpark();
+        while !self.hand.written.load(Ordering::Acquire) {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::park_timeout(left);
+        }
+    }
+}
+
+/// The helper of a supervisor's log, on a thread of its own from the
+/// supervisor's making on. It blocks SIGXFSZ, SIGPIPE and SIGTTOU on
+/// itself, as each helper of a start's lines does ([`within`]), tells
+/// `maker`, the thread that builds its supervisor, that it stands ready,
+/// and waits,
+/// parked, for the one request `hand` gives it. Asked to end, it returns
+/// with no line written. Asked to write, it takes the kept log out of
+/// `kept` and writes it through `err` as [`Logged::write_log`] states,
+/// lets `err` go, marks the write ended and wakes the asking thread; a
+/// helper that could not block the three signals writes no line and does
+/// the rest. It allocates nothing behind the request: the log leaves its
+/// slot whole, and each line is written from the log itself.
+fn write_when_asked(hand: &Hand, kept: &KeptLog, mut err: Stream, maker: &Thread) {
+    let blocked = write_signals_blocked();
+    hand.ready.store(true, Ordering::Release);
+    maker.unpark();
+    let (until, asker) = loop {
+        match &*shared(&hand.asked) {
+            Asked::Nothing => {}
+            Asked::Write { until, asker } => break (*until, asker.clone()),
+            Asked::End => return,
+        }
+        std::thread::park();
+    };
+    if blocked && let Some(log) = kept.take() {
+        // Each line is a part of the kept log with its line feed, which the slot's fill gave the last line: no line is copied here.
+        for line in log.split_inclusive('\n') {
+            if Instant::now() > until {
+                break;
+            }
+            if (err.write_all(line.as_bytes()).and_then(|()| err.flush())).is_err() {
+                break;
+            }
+        }
+    }
+    // The stream goes ahead of the mark: a stream whose drop writes, as one that buffers does, keeps the mark unset while it does.
+    drop(err);
+    hand.written.store(true, Ordering::Release);
+    asker.unpark();
+}
+
+impl Drop for Logged {
+    /// Ends the helper of the log and joins it where it stands outside
+    /// every write: a start that finished with no containment asks the
+    /// helper to end, and a helper that has marked its write ended is at
+    /// its return. A helper that was asked to write and has not marked
+    /// the write ended can stand inside a line's write for good, so its
+    /// handle goes to [`HELPERS`], undropped and unjoined, as the handle
+    /// of a lines' helper that passed its bound stays there.
+    fn drop(&mut self) {
+        let Some(helper) = self.helper.take() else {
+            return;
+        };
+        let unasked = {
+            let mut asked = shared(&self.hand.asked);
+            let unasked = matches!(*asked, Asked::Nothing);
+            if unasked {
+                *asked = Asked::End;
+            }
+            unasked
+        };
+        if unasked || self.hand.written.load(Ordering::Acquire) {
+            helper.thread().unpark();
+            forget_payload(helper.join());
+        } else {
+            HELPERS.keep([helper]);
+        }
+    }
+}
+
+impl Supervisor for Logged {
+    fn contain(&self) {
+        // The park ignores the terminal's signals where it begins; the write stands ahead of it for up to its bound, so they are ignored from here.
+        crate::net::serving::ignore_terminal_signals();
+        self.write_log();
+        Parked.contain();
     }
 }
 
@@ -1840,6 +2100,18 @@ impl Streams {
             swept: Box::new(File::from(swept)),
         })
     }
+
+    /// A further duplicate of the process's standard error, which the
+    /// start's supervisor owns: a containment writes through it and takes
+    /// no stream of the start's own lines.
+    ///
+    /// # Errors
+    ///
+    /// The error of a descriptor that could not be duplicated.
+    fn contained() -> std::io::Result<Stream> {
+        let err = std::io::stderr().as_fd().try_clone_to_owned()?;
+        Ok(Box::new(File::from(err)))
+    }
 }
 
 /// The handles of the lines' helpers, each kept from its thread's start. A
@@ -1849,7 +2121,10 @@ impl Streams {
 /// joined while it stands inside a write or a flush. A process that exits
 /// with the handle of an ended helper still here has detached nothing and
 /// joined nothing inside a write: that is the state this list keeps,
-/// though a thread sanitizer names such a thread leaked.
+/// though a thread sanitizer names such a thread leaked. The drop of a
+/// program's supervisor hands the helper of its log here as well, where
+/// that helper was asked to write and has not marked its write ended
+/// ([`Logged`]).
 pub(crate) static HELPERS: Kept<()> = Kept::new();
 
 /// The step of the lines' helper: runs `job` and sends what it returned on
@@ -2101,7 +2376,7 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
     }
     told("host").then(|| {
         format!(
-            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable; the mappings {file:?} were held against no identity: "
+            "the host: its instance and boot identities could not be read as `kestrike-bind` reads them: the board asset tag's file or the boot ID's is unreadable or stands under a mount, or the mount table is unreadable or fails its check; the mappings {file:?} were held against no identity: "
         )
     })
 }
@@ -2142,7 +2417,9 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// device may
 /// still reach memory the process hands back at its exit. The attempt at
 /// the end record comes first, with `failed` and `held` as a start that
-/// returns has them, and the calling thread then parks for good whether or not
+/// returns has them, `held` naming the port's stop for a start refused at
+/// its registration or its port's attach whose release is held there with
+/// nothing given back, and the calling thread then parks for good whether or not
 /// that attempt published the record, as the supervisor parks a thread
 /// asked to contain, so the process keeps that memory and its locks. An
 /// unwind of the calling thread behind such a start parks it as well,
@@ -2271,7 +2548,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&times);
     let published = record.publish(state, END);
-    // RECORDS: the attempt at the end record comes first, so the exercise reads the start's and the release's results where that attempt published the record. Where the runtime read the start's network function as in reach, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory of the environment's, and an exit would hand that memory back. The reading is the runtime's own, made on the polling thread where the bring-up's call returned, for a start that stopped as for one that was refused; the polling thread armed this thread's half of the hold there, and the half parks the thread where it drops.
+    // RECORDS: the attempt at the end record comes first, so the exercise reads the start's and the release's results where that attempt published the record. Where the runtime read the start's network function as in reach, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory of the environment's, and an exit would hand that memory back. The reading is the runtime's own, made on the polling thread where the bring-up's call returned, for a start that stopped as for one that was refused, and it reads the release's own ask for a start that its registration or its port's attach refused; the polling thread armed this thread's half of the hold there, and the half parks the thread where it drops.
     drop(pays);
     let line = |(Unserved::Unready(line) | Unserved::Failed(line))| line;
     let mut unsaid: Vec<String> = unserved.into_iter().map(line).collect();
@@ -2784,7 +3061,9 @@ pub(crate) fn admitted_on(
 /// A start over the process's native stages: what [`admitted_on`] gives on the running host, with
 /// `wait` as the bound of its wait for the state directory's lock, then
 /// the guarded start over [`native_bench`] with `streams` as its
-/// output. A start refused ahead of its first count, the guard's refusal
+/// output and, beside them, the handle of the error stream its supervisor
+/// writes the kept native log through where it is asked to contain. A
+/// start refused ahead of its first count, the guard's refusal
 /// included, gives its locks back ahead of its line on the error stream.
 pub(crate) fn native(
     kind: Kind,
@@ -2792,9 +3071,9 @@ pub(crate) fn native(
     wait: Duration,
     notify: Option<&OsStr>,
     counts: &Counts,
-    streams: Streams,
+    (streams, contained): (Streams, Stream),
 ) -> u8 {
-    let bench = || native_bench(spdk_sys::RTE_MAX_LCORE);
+    let bench = move || native_bench(spdk_sys::RTE_MAX_LCORE, contained);
     let stages = (Environment::reserve, bench);
     native_on(
         &Host::system(),
@@ -2851,15 +3130,19 @@ pub(crate) fn native_on<P: Platform, S: Stages<P>>(
 /// builds for itself: its own placement on a CPU below `limit`, the native
 /// environment's bound on a core's number, as the library's start places
 /// its polling thread, then [`native_stages`], the running host's platform,
-/// the parking supervisor and the port's own transport for its driver. The
+/// the supervisor that parks behind those stages' kept log, which it
+/// writes through `contained`, its own handle of the error stream
+/// ([`Logged`]), and the port's own transport for its driver. The
 /// placement stands first, ahead of the
 /// bring-up's read of the thread's CPU.
-pub(crate) fn native_bench(limit: u32) -> Bench<Native, LinuxPlatform> {
+pub(crate) fn native_bench(limit: u32, contained: Stream) -> Bench<Native, LinuxPlatform> {
+    let stages = native_stages();
+    let supervisor = Arc::new(Logged::over(stages.kept_log(), contained));
     Bench {
         placed: runtime::placed(limit),
-        stages: native_stages(),
+        stages,
         platform: LinuxPlatform,
-        supervisor: Arc::new(Parked),
+        supervisor,
         wire: Wire::Port,
         #[cfg(test)]
         between: Box::new(|_| {}),
@@ -2870,7 +3153,8 @@ pub(crate) fn native_bench(limit: u32) -> Bench<Native, LinuxPlatform> {
 
 /// SIGNAL: the stages [`native`] has its polling thread build, the process's
 /// native calls in the form that keeps the environment's native log: their
-/// environment stage puts that log aside for the start's last lines and
+/// environment stage puts that log aside, for the start's last lines or
+/// for its supervisor's write ahead of a park, and
 /// writes none of it to the error stream while the start holds its arena
 /// and its locks.
 pub(crate) fn native_stages() -> Native {
@@ -3150,6 +3434,10 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     };
     match step {
         Step::Start(kind, words) => {
+            // CORE: a successful `setrlimit` call sets both `RLIMIT_CORE` limits to 1 byte.
+            if let Err(error) = crate::soak::core_bounded() {
+                return failed(format_args!("the core limit: {error}"));
+            }
             // SIGNAL: a write at the process's file size limit comes back to the start as that write's error, so the start ends by its record and status. Set ahead of the streams and of every lock.
             if let Err(error) = crate::soak::limits_as_errors() {
                 return failed(format_args!("the file size limit's signal: {error}"));
@@ -3159,7 +3447,9 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
                 return failed(format_args!("SIGTERM: {error}"));
             }
             // SIGNAL: the start writes through duplicates of its own, taken here, ahead of every lock and stage.
-            let streams = match Streams::standard() {
+            let streams =
+                Streams::standard().and_then(|streams| Ok((streams, Streams::contained()?)));
+            let streams = match streams {
                 Ok(streams) => streams,
                 Err(error) => return failed(format_args!("the output streams: {error}")),
             };

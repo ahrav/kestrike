@@ -1,6 +1,6 @@
 //! The plan of the journal tenure: its layout, the storage over it and the bounds of its suffix. The layout is the cell's with journal blocks for a stated count of fill records in the place of the cell's delta units, the volume is planned over that layout's units, and the pool over the shape's keys.
 //!
-//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so the journal region of a tenure planned for a count has room for the records of that many fills. The log also refuses an append whose last block would pass `QUEUE_BLOCKS` unwritten blocks, the open block counted once, whatever room the region has; a record that fits the room of the last allowed block passes that bound, and the log's other refusals still hold for it. A capture pass that starts while the log's open block holds a record seals that block short, and each such pass takes at most one block above [`blocks`].
+//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so the journal region of a tenure planned for a count has room for the records of that many fills. The log also refuses an append whose last block would pass `QUEUE_BLOCKS` unwritten blocks, the open block counted once, whatever room the region has; a record that fits the room of the last allowed block passes that bound, and the log's other refusals still hold for it. A capture pass that starts while the log's open block holds a record seals that block short, and each such pass takes at most one block above [`blocks`]. The product's log admits the parts of one tenure up to `suffix_payload_cap()` bytes and refuses each append past that cap, whatever blocks the region has, so one tenure records at most `suffix_payload_cap() / record` fills ([`record`]).
 //! - ONE-RESERVATION: the reserved step and the uncertified bound of [`Planned::bounds`] are the layout's journal blocks, so the suffix's opening reserves the whole region, and the tenure certifies and extends nothing behind it.
 
 use super::super::cell::ops::SHARDS;
@@ -39,13 +39,18 @@ fn extents(shape: &Shape) -> Result<usize, String> {
     Ok(shape.largest()?.div_ceil(EXTENT_PAYLOAD as usize) + 1)
 }
 
+/// [`record`] sizes a fill as a REPLACE with a part header and [`extents`] extent words.
+pub(super) fn record(shape: &Shape) -> Result<usize, String> {
+    Ok(PART_HEADER + REMOVE_BYTES + INSERT_BYTES + 8 * extents(shape)?)
+}
+
 /// The journal blocks that hold `records` records of fills of `shape`, each counted as a REPLACE of [`extents`] extent words, in blocks of the narrower of the two block encodings that seal when they are full, and one block at the least.
 ///
 /// # Errors
 ///
 /// The cell's refusal of the shape's largest class, or `records: the journal's bytes` for a count whose bytes pass `u64`.
 pub(crate) fn blocks(shape: &Shape, records: u64) -> Result<u64, String> {
-    let record = PART_HEADER + REMOVE_BYTES + INSERT_BYTES + 8 * extents(shape)?;
+    let record = record(shape)?;
     let room = room_under(BlockWrite::Atomic).min(room_under(BlockWrite::Sealed)) - BLOCK_SPARE;
     let bytes = records.checked_mul(record as u64);
     let bytes = bytes.ok_or("records: the journal's bytes")?;

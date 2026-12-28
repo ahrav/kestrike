@@ -243,7 +243,7 @@
 //!   `release_evicted` clears the evicted bit only when it is set. The linked bit is the single authority,
 //!   so each incarnation unlinks once and a stale park, which changes no bit
 //!   of the word, never unlinks the current occupant; a free slot is never
-//!   linked. A registered hit, scalar or batch element,
+//!   linked. A registered hit
 //!   records SIEVE's visited bit in the retain's exchange that takes its
 //!   right, and a refusal before the retain records nothing. No correctness
 //!   check reads the bit. The `policy` module states why a reused slot never
@@ -357,13 +357,6 @@
 //!   and the displaced object retires as a replaced incumbent. Invalidation
 //!   removes every visible object with the key's fingerprint, whichever key
 //!   it was published under, so it may remove another key's object as well.
-//! - A batch ([`Registration::lookup_batch`]) is the scalar lookup applied in
-//!   input order to `n <= BatchMax` keys and `n` empty caller-owned slots:
-//!   one pin, one set of attempts, one right and one witness per element,
-//!   with earlier leases kept across later refusals, and one structural
-//!   refusal before any element when the width, the lengths, an occupied
-//!   slot, the prepaid overhead or the cutoff forbids the call. The scalar
-//!   scratch is reused across elements.
 //! - An index pair is one 8-byte word: the key's 16-bit tag, a slot and the
 //!   low 16 bits of its incarnation. It names an [`AllocationId`] only when
 //!   the slot lies below the slot count and its current incarnation carries
@@ -621,18 +614,6 @@ mod attempt_tests;
     not(loom)
 ))]
 mod barrier_tests;
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-mod batch;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod batch_elements_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod batch_lookahead_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod batch_prepayment_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod batch_spent_budget_tests;
-#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod batch_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod begin_fill_gate_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1103,6 +1084,10 @@ mod waiting_flag_refusal_tests;
 mod walk_link_tests;
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
 mod weak_memory_tests;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod window;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod window_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod witness_tests;
 mod word;
@@ -1153,8 +1138,6 @@ pub use attempt::{
     BeginError, CacheVersion, FILL_SERVICE_PER_RECORD, FillAttempt, FillServiceError,
     FillServiceReport,
 };
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use batch::{BatchError, BatchSlot};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use builder::{Builder, PromiseError};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1314,6 +1297,10 @@ pub(crate) use recovery::checkpoint::{
     KEPT_VERSION as CHECKPOINT_KEPT_VERSION, KEYED_VERSION as CHECKPOINT_KEYED_VERSION,
     LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM,
     WRITTEN_VERSION as CHECKPOINT_WRITTEN_VERSION,
+};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::delta::{
+    PAYLOAD_BLOCKS as SUFFIX_PAYLOAD_BLOCKS, payload_cap as suffix_payload_cap, room as delta_room,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};

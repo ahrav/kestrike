@@ -791,6 +791,7 @@ fn served(mut stage: crate::host::serve::loop_tests::Stage<'_>) -> Served {
     let warm = owner.warm_committed();
     let mut ended = Vec::new();
     let mut pending = None;
+    let mut bytes = Vec::new();
     let _ = stage.serve(
         |rounds, _, stop| {
             let active = rounds.client.borrow().state() == crate::net::SessionState::Active;
@@ -798,9 +799,11 @@ fn served(mut stage: crate::host::serve::loop_tests::Stage<'_>) -> Served {
                 pending = Some(rounds.get(ended.len() as u8 + 1));
             }
             if let Some(id) = pending
-                && let Some(outcome) = rounds.fetched(id, &mut Vec::new())
+                && let Some(outcome) = rounds.fetched(id, &mut bytes)
             {
-                ended.push(outcome == crate::net::Outcome::Complete);
+                let held = crate::host::duties::capture_tests::replaced(ended.len() as u8 + 1);
+                let whole = std::mem::take(&mut bytes) == held;
+                ended.push(outcome == crate::net::Outcome::Complete && whole);
                 pending = None;
             }
             if ended.len() == 4 {
