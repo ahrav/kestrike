@@ -2379,6 +2379,11 @@
      "path": "crates/kestrike/src/net/owner.rs",
      "symbol": "pub enum DropReason",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/bind/supervise/shell.rs",
+     "symbol": "fn framed",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2388,6 +2393,7 @@
     "handoff-due",
     "report-label",
     "report-schema",
+    "statuses-other-version",
     "wave-halted",
     "wave-held"
    ],
@@ -2479,8 +2485,10 @@
     "block-disputed",
     "owner-report-stale",
     "read-defect",
+    "read-failed",
     "unit-disputed",
-    "volume-lost"
+    "volume-lost",
+    "write-failed"
    ],
    "status": "DRAFT",
    "verified_sha256": null,
@@ -2650,6 +2658,16 @@
     {
      "path": "crates/kestrike/src/host/duties_capture.rs",
      "symbol": "pub(super) fn stage_refused",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/agent.rs",
+     "symbol": "fn keep_refused",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/capture.rs",
+     "symbol": "pub fn hold_capture",
      "sha256": null
     },
     {
@@ -2909,6 +2927,11 @@
     {
      "path": "crates/kestrike/src/host/exit.rs",
      "symbol": "pub enum Rerun",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/incarnation.rs",
+     "symbol": "pub fn begin",
      "sha256": null
     },
     {

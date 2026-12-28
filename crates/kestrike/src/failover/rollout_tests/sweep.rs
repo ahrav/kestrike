@@ -560,7 +560,7 @@ fn resumed(published: &[VolumeEntry]) -> Vec<VolumeEntry> {
 enum Releases {
     Every,
     Never,
-    Present(usize),
+    Present([usize; PERIODS_US.len()]),
 }
 
 /// What each history's runs read: its releases, whether every run halts `takeover` once, and whether every run
@@ -574,10 +574,12 @@ fn expected(history: &History) -> (Releases, bool, bool) {
     let good = history.moved == Moved::Transfer && history.label == Some(Ended::RoleChanged);
     let releases = match history.twist {
         Twist::OtherOperation | Twist::DiesWithdrawn | Twist::Resumes => Releases::Never,
-        Twist::AgentRestart => Releases::Present(1),
-        _ if history.moved == Moved::Transfer && history.schema == 9 => Releases::Present(40),
+        Twist::AgentRestart => Releases::Present([0, 1, 0, 0]),
+        _ if history.moved == Moved::Transfer && history.schema == 9 => {
+            Releases::Present([10, 10, 10, 10])
+        }
         _ if history.moved == Moved::Takeover && history.schema == 9 && !overtaken => {
-            Releases::Present(40)
+            Releases::Present([10, 10, 10, 10])
         }
         _ if good => Releases::Every,
         _ => Releases::Never,
@@ -597,8 +599,8 @@ fn the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved
         };
         let name = history.name;
         let (releases, halts, tickets) = expected(&history);
-        let mut released_in = 0;
-        for period_us in PERIODS_US {
+        let mut released_in = [0; PERIODS_US.len()];
+        for (at_period, period_us) in PERIODS_US.into_iter().enumerate() {
             let phases = period_us / TURN_US;
             for (each, lost) in [(false, false), (true, false), (false, true), (true, true)] {
                 for phase in 0..phases {
@@ -621,13 +623,16 @@ fn the_gate_releases_a_handoff_over_sealed_reports_only_where_the_transfer_moved
                     assert_eq!(ran.takeover, usize::from(halts), "{tag}: {ran:?}");
                     assert_eq!(ran.halts, ran.takeover, "{tag}: {ran:?}");
                     assert_eq!(ran.tickets, usize::from(tickets), "{tag}: {ran:?}");
-                    released_in += usize::from(ran.released);
+                    released_in[at_period] += usize::from(ran.released);
                     runs += 1;
                 }
             }
         }
-        if let Releases::Present(count) = releases {
-            assert_eq!(released_in, count, "{name}: its releases of 308 runs");
+        if let Releases::Present(counts) = releases {
+            assert_eq!(
+                released_in, counts,
+                "{name}: its releases of the 16, 52, 80 and 160 runs at each report period"
+            );
         }
     }
     assert_eq!(runs, 23 * 308);

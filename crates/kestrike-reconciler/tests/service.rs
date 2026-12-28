@@ -33,6 +33,19 @@ mod local_fs;
 )]
 mod version;
 
+#[path = "../../kestrike/tests/support/format_set_word.rs"]
+#[allow(
+    dead_code,
+    reason = "this crate builds no kestrike-inspect, so the target runs no format-compare"
+)]
+mod format_set_word;
+
+#[path = "../../kestrike/tests/support/format_set_refusal.rs"]
+mod format_set_refusal;
+
+#[path = "../../kestrike/tests/support/file_size_limit.rs"]
+mod file_size_limit;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -781,13 +794,16 @@ mod init {
 
     #[test]
     fn an_init_over_a_kept_staged_watermark_exits_4_naming_it_and_both_files_stay() {
+        use std::os::unix::fs::PermissionsExt;
         let scratch = Scratch::new("init-staged");
         let config = scratch.config(|_| {});
         let first = command("init", &config);
         assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
         let state = scratch.path().join("state");
         let recorded = fs::read(state.join("watermark")).unwrap();
-        fs::write(state.join("watermark.tmp"), b"a cut watermark").unwrap();
+        let staged = state.join("watermark.tmp");
+        fs::write(&staged, b"a cut watermark").unwrap();
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o600)).unwrap();
         let second = command("init", &config);
         assert_eq!(second.status.code(), Some(4), "{}", stderr(&second));
         let named = format!(
@@ -1256,7 +1272,8 @@ mod init {
         kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] \
         [--retire <host>]... [--uncompared]\n       \
         kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
-        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n";
+        --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
+        kestrike-reconciler format-set\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1395,7 +1412,7 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names each command on a line of its own.
+    /// usage names the seven operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1439,6 +1456,7 @@ mod init {
             &["run", "--config", "--version"],
             &["init", "-V", "--config", "/nonexistent"],
             &["actuate", "--version"],
+            &["format-set", "--version"],
         ] {
             let mut args: Vec<&std::ffi::OsStr> = words.iter().map(AsRef::as_ref).collect();
             version::assert_answer("kestrike-reconciler", &formats, &answered(&args), &args);
@@ -1513,7 +1531,7 @@ mod marks {
         let rows: [(&str, &[u8], String); 3] = [
             ("format 2", MARKED, format!("format 2, marks: 4\n{LISTED}")),
             ("format 3", WIDE, format!("format 3, marks: 4\n{LISTED}")),
-            ("no mark", &empty, "format 2, marks: 0\n".to_owned()),
+            ("no mark", &empty, "format 3, marks: 0\n".to_owned()),
         ];
         for (case, bytes, text) in rows {
             assert_eq!(
@@ -1602,6 +1620,63 @@ mod marks {
                     file.display()
                 )
             )
+        );
+    }
+}
+
+/// `format-set` through the binary.
+mod format_set {
+    use super::*;
+
+    /// `kestrike-reconciler format-set` prints the set the program's build declares, under the SHA-256 of its
+    /// own file, and exits 0, and the reader of one set, which the inspector's `format-compare` reads its
+    /// files through, takes the text back. It reads no configuration: the run is given none, in an
+    /// environment that names none, and a `format-set` that loaded one would end 2 as `init`, `run`,
+    /// `verdict`, `check` and `install` do with no `--config`; `marks <file>` takes none and ends 0 over a file
+    /// it reads whole. A copy that may not read its own file prints no set and ends 2.
+    #[test]
+    fn format_set_prints_the_reconciler_s_set_and_reads_no_configuration() {
+        let reconciler: &Path = env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref();
+        format_set_word::printed_set(reconciler, "kestrike-reconciler");
+        format_set_word::an_unread_executable_prints_no_set(reconciler, "kestrike-reconciler");
+    }
+
+    /// `format-set` takes no argument: with a configuration named behind it the command line is refused with
+    /// exit 2, the refusal and the usage on standard error and no set, and the named file is not read, so the
+    /// refusal is the same for a file that does not exist. A word behind `format-set` other than `--version`
+    /// and `-V`, which answer the version, ends 2 where the refusal cannot be written as well, on a device
+    /// that takes no byte and at the process's file size limit, where no signal ends the run. The word
+    /// `build` is an unknown command, with exit 2 and no set: a reconciler that answered it with its set
+    /// would print one.
+    #[test]
+    fn format_set_with_a_configuration_behind_it_exits_2_with_the_usage_and_no_set() {
+        format_set_refusal::ends_2_where_standard_error_takes_no_byte(
+            env!("CARGO_BIN_EXE_kestrike-reconciler").as_ref(),
+        );
+        let output = command("format-set", Path::new("/nonexistent/config.json"));
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            stderr(&output),
+            "kestrike-reconciler: `format-set` takes no argument\n\
+             usage: kestrike-reconciler init --config <file>\n       \
+             kestrike-reconciler run --config <file>\n       \
+             kestrike-reconciler verdict --config <file>\n       \
+             kestrike-reconciler marks <file>\n       \
+             kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 \
+             <digest>] [--retire <host>]... [--uncompared]\n       \
+             kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
+             --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
+             [--uncompared]\n       \
+             kestrike-reconciler format-set\n"
+        );
+        let unknown = binary(&["build".as_ref()]);
+        assert_eq!(unknown.status.code(), Some(2));
+        assert!(unknown.stdout.is_empty());
+        assert!(
+            stderr(&unknown).starts_with("kestrike-reconciler: unknown command \"build\"\n"),
+            "{}",
+            stderr(&unknown)
         );
     }
 }
@@ -1882,7 +1957,8 @@ mod check {
                      --prior-sha256 <digest>] [--retire <host>]... [--uncompared]\n       \
                      kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
                      <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
-                     [--uncompared]\n";
+                     [--uncompared]\n       \
+                     kestrike-reconciler format-set\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -2729,6 +2805,8 @@ mod install {
             assert!(Instant::now() < until && child.running(), "{}", log());
             std::thread::sleep(Duration::from_millis(10));
         }
+        let printed = status_lines(&site.scratch).len();
+        await_line(&site.scratch, printed + 2, |_| true);
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         let named = "the directory lists 3 shards and the census cap stays 2";
@@ -3115,9 +3193,9 @@ mod runs {
     /// the first shard's key, the fault and the count of both shards' sends; and under zone listings that fail it
     /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
     /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost`, the client
-    /// retries the census or record read once while the tick's `Resends` permits. Tick `n`
-    /// starts at the shard of index `(n - 1) % 2` (READ-ROTATION), so the first failed shard read alternates
-    /// between the two shards.
+    /// retries the census or record read once while the tick's `Resends` permits. A tick whose shard reads
+    /// fail leaves both shards unread, so the next tick starts at the other shard (READ-ROTATION), and the first
+    /// failed shard read alternates between the two shards.
     ///
     /// The last document's rows that read `Unavailable` name the fault where every failed store read of the tick
     /// returned one, and read `Unavailable` alone where the two shards' reads returned two faults; failed
@@ -5074,13 +5152,11 @@ mod long_ticks {
         raise_us: u64,
         fails: u8,
         unread: bool,
-        /// The clock simulates a one-time loop pause of `idle_us` microseconds after the fourth store read: at
-        /// the first clock reading after the initial post-read clock reading that finds the watermark file unchanged.
         idle_us: u64,
-        /// The first `quick` reads of shard 3's record fail at once.
         quick: u8,
         /// `lost_us` sets the total duration of a failed read, including `read_us`; 0 selects `DEADLINE_US`.
         lost_us: u64,
+        grouped: bool,
     }
 
     pub(super) fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
@@ -5111,8 +5187,6 @@ mod long_ticks {
         extra: Rc<Cell<u64>>,
         shape: Shape,
         items: BTreeMap<String, Item>,
-        /// When `idle_us > 0`, the fourth store read sets `idle` to 1. The next clock reading sets `idle` to 2; the
-        /// following reading that finds the watermark file unchanged adds `idle_us` to `extra` and sets `idle` to 3.
         idle: Rc<Cell<u8>>,
     }
 
@@ -5122,10 +5196,10 @@ mod long_ticks {
             if self.reads.get() == 3 {
                 self.extra.set(self.extra.get() + self.shape.pause_us);
             }
-            if self.reads.get() == 4 && self.shape.idle_us > 0 {
+            if self.reads.get() == 1 && self.shape.idle_us > 0 {
                 self.idle.set(1);
             }
-            if self.shape.quick > 0 && key == "shard#3" {
+            if self.shape.quick > 0 && key == "replacement#3" {
                 self.shape.quick -= 1;
                 return Err(Fault::Transport);
             }
@@ -5140,6 +5214,19 @@ mod long_ticks {
                 return Err(Fault::Transport);
             }
             Ok(self.items.get(key).cloned())
+        }
+
+        fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
+            if !self.shape.grouped {
+                return keys.iter().map(|key| self.get(key)).collect();
+            }
+            self.reads.set(self.reads.get() + 1);
+            let held = |key: &String| Ok(self.items.get(key).cloned());
+            keys.iter().map(held).collect()
+        }
+
+        fn at_once(&self) -> usize {
+            64
         }
 
         fn write(&mut self, _: &str, _: &Write) -> Result<Version, Fault> {
@@ -5462,17 +5549,40 @@ mod long_ticks {
     }
 
     #[test]
+    fn a_tick_over_1_000_shards_sends_its_3_001_reads_in_190_calls() {
+        let shape = Shape {
+            read_us: 7_000,
+            grouped: true,
+            ..Shape::default()
+        };
+        let (code, log, _) = run("long-ticks-groups", 1_000, TICK_US, shape);
+        assert_eq!(code, Some(0), "{log}");
+        for tick in 1..=LAST_TICK {
+            let raises = if tick == 1 { 63 } else { 0 };
+            let overrun = format!(
+                "tick {tick} took 1330000 us, longer than tick_us (1000000 us): instances 0 us, volumes 0 us, \
+                 store 1330000 us in 3001 reads, watermark 0 us in {raises} raises, store calls: 190\n"
+            );
+            assert!(
+                log.contains(&overrun),
+                "one call for the census and three for each of 63 groups of sixteen shards, 7 ms each, under \
+                 an exchange that admits 64 reads at once: {log}"
+            );
+        }
+    }
+
+    #[test]
     fn a_tick_that_stood_still_between_two_reads_restarts_the_error_run() {
         let base = Shape {
             read_us: READ_US,
             ..Shape::default()
         };
-        let bound_us = 2 * DEADLINE_US + TICK_US - READ_US;
+        let bound_us = 2 * DEADLINE_US + TICK_US - 2 * READ_US;
         let stood = |pause_us| Shape { pause_us, ..base };
         let lost = |fails| Shape { fails, ..base };
         let failed = ["VolumeImpaired", UNDECIDED, "Replacing", "Replacing"];
         let shapes = [
-            ("still-hour", stood(3_600_000_000), Err(3_600_400_000_u64)),
+            ("still-hour", stood(3_600_000_000), Err(3_600_800_000_u64)),
             ("still-past", stood(bound_us + 1), Err(21_000_001)),
             ("still-bound", stood(bound_us), Ok(CONTINUED)),
             ("still-deadline", lost(2), Ok(failed)),
@@ -5493,13 +5603,14 @@ mod long_ticks {
                             assert_eq!(seconds, 0, "{name}: {log}");
                             continue;
                         }
-                        1 => (8, 2, ""),
+                        1 => (8, 1, ""),
                         _ => (6, 1, "; 2 reads of this source failed in the tick"),
                     };
                     let took = sends * READ_US + u64::from(shape.fails) * (DEADLINE_US - READ_US);
                     let overrun = format!(
                         "tick 1 took {took} us, longer than tick_us ({TICK_US} us): instances 0 us, volumes 0 us, \
-                         store {took} us in {sends} reads, watermark 0 us in {raises} raises, second sends: 1\n"
+                         store {took} us in {sends} reads, watermark 0 us in {raises} raises, second sends: 1, \
+                         store calls: 5\n"
                     );
                     assert!(log.contains(&overrun), "{name}: {log}");
                     assert_eq!(seconds, 1, "{name}: {log}");
@@ -5535,7 +5646,10 @@ mod long_ticks {
         assert_eq!(code, Some(0), "{log}");
         let first = log.lines().find(|line| line.contains("tick 1 took "));
         let first = first.unwrap_or_else(|| panic!("no line of tick 1: {log}"));
-        assert!(first.ends_with(", second sends: 2"), "{log}");
+        assert!(
+            first.ends_with(", second sends: 2, store calls: 6"),
+            "{log}"
+        );
         assert_eq!(log.matches("second sends").count(), 1, "{log}");
     }
 
@@ -5684,9 +5798,9 @@ mod long_ticks {
             (
                 "overrun-watermark",
                 Shape { raise_us, ..slow },
-                [6_800_000, 2_800_000],
+                [4_800_000, 2_800_000],
                 "instances 0 us, volumes 0 us, store 2800000 us in 7 reads",
-                2 * raise_us,
+                raise_us,
             ),
             (
                 "overrun-store",
@@ -5721,12 +5835,12 @@ mod long_ticks {
             assert_eq!(code, Some(0), "{name}: {log}");
             for tick in 1..=LAST_TICK {
                 let (took_us, watermark) = match tick {
-                    1 => (took_us[0], format!("watermark {raised_us} us in 2 raises")),
+                    1 => (took_us[0], format!("watermark {raised_us} us in 1 raises")),
                     _ => (took_us[1], "watermark 0 us in 0 raises".to_owned()),
                 };
                 let overrun = format!(
                     "kestrike-reconciler: tick {tick} took {took_us} us, longer than tick_us (1000000 us): \
-                     {sources}, {watermark}\n"
+                     {sources}, {watermark}, store calls: 4\n"
                 );
                 assert!(log.contains(&overrun), "{name}: {overrun}: {log}");
             }

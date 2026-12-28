@@ -1244,7 +1244,7 @@ fn simulate(seed: u64, reach: &mut Reach) -> Result<(), String> {
         // The suffix-only replay and each checkpoint entry's patch fate compose the batch replay's entries; the ghost's
         // check runs first, so a planted defect it catches reports the ghost's property.
         let (live, _, patch, _) = super::delta_replay::patch(
-            crate::storage::device::BlockWrite::Atomic,
+            (crate::storage::device::BlockWrite::Atomic, 1),
             reader,
             (&layout(blocks), &super::delta_replay_tests::limits()),
             cut,
@@ -2099,22 +2099,28 @@ fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
 #[test]
 fn an_open_log_is_empty_from_its_head_while_its_open_block_holds_no_record() {
     let mut log = open(10, 20, 20);
-    assert!(log.empty_from(10), "a log with no record");
-    assert!(!log.empty_from(9) && !log.empty_from(11));
+    assert_eq!(log.blocks_from(10), Some(0), "a log with no record");
+    assert_eq!((log.blocks_from(9), log.blocks_from(11)), (Some(1), None));
     log.append(0, &insert(0, 0)).unwrap();
-    assert!(!log.empty_from(10), "a record waits in the open block");
+    assert_eq!(log.blocks_from(10), Some(1), "the open block's record");
     let cut = log.seal_cut();
     assert_eq!(cut, 11);
-    assert!(log.empty_from(cut), "block 10 holds the one record");
-    assert!(!log.empty_from(10));
+    assert_eq!(log.blocks_from(cut), Some(0), "block 10 holds the record");
+    assert_eq!(log.blocks_from(10), Some(1));
     assert_eq!(write_next(&mut log), 10);
-    assert!(log.empty_from(cut), "the write of block 10 moves no record");
+    assert_eq!(log.blocks_from(cut), Some(0), "the write moves no record");
     log.append(1, &insert(1, 8)).unwrap();
-    assert!(!log.empty_from(cut), "a record at the cut");
+    assert_eq!(log.blocks_from(cut), Some(1), "a record at the cut");
+    assert_eq!(
+        log.blocks_from(10),
+        Some(2),
+        "the sealed block 10 and the open block 11"
+    );
     log.close();
-    assert!(!log.empty_from(log.head()), "a closed log");
-    assert!(
-        !SuffixLog::default().empty_from(0),
+    assert_eq!(log.blocks_from(log.head()), None, "a closed log");
+    assert_eq!(
+        SuffixLog::default().blocks_from(0),
+        None,
         "a log that never opened"
     );
 }
@@ -2191,6 +2197,158 @@ fn a_tenure_s_records_fill_each_block_of_its_region_to_the_last() {
         log.append(3, &insert(41 * J)),
         Err(SuffixRefusal::Exhausted)
     );
+}
+
+/// Appends `record(n)` for each `n` below `count`, writing the sealed blocks each time the queue refuses, and returns
+/// the appends the log took ahead of its first other refusal.
+fn appended(log: &mut SuffixLog, count: u64, record: impl Fn(u64) -> Record) -> u64 {
+    let mut taken = 0;
+    while taken < count {
+        match log.append(1, &record(taken)) {
+            Ok(_) => taken += 1,
+            Err(SuffixRefusal::Queue) => {
+                while let Some((lsn, _)) = take(log) {
+                    log.written(lsn);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    taken
+}
+
+/// `widest_left()` counts widest records whose last block lies strictly below both the reserved end and the
+/// certified end plus `uncertified`.
+#[test]
+fn the_log_admits_each_widest_record_it_counts_as_left_below_its_reserved_end_and_its_uncertified_end()
+ {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 1 << 40,
+    };
+    assert_eq!((widest_span(), room()), (5, 3_980));
+    // A record's last block lies five blocks past the head at the most and below the reserved end, so five blocks
+    // hold no record for certain, six hold one and eleven two. The capacity of 1,027 blocks lies past each end.
+    for (reserved, counted) in [(1, 0), (5, 0), (6, 1), (10, 1), (11, 2), (64, 12)] {
+        let log = opened((limits, 1_027), (0, reserved), 0);
+        assert_eq!(log.widest_left(), counted, "{reserved} blocks reserved");
+    }
+    // From each fill of the open block, ahead of each reserved end, the log takes every record it counted.
+    for reserved in 1..=24 {
+        for small in [0, 1, 20, 40, 41] {
+            let mut log = opened((limits, 1_027), (0, reserved), 0);
+            let filled = appended(&mut log, small, |n| insert(n as usize, 8 * n));
+            assert_eq!(filled, small, "41 INSERTs fit one block");
+            let counted = log.widest_left();
+            let taken = appended(&mut log, u64::MAX, |_| widest());
+            assert!(
+                taken >= counted,
+                "{counted} counted and {taken} taken behind {small} INSERTs under {reserved} blocks"
+            );
+            assert_eq!(
+                log.widest_left(),
+                0,
+                "a refused record leaves no counted one"
+            );
+        }
+    }
+    for (uncertified, counted) in [(6, 1), (16, 3)] {
+        let limits = SuffixLimits {
+            uncertified,
+            ..limits
+        };
+        let mut log = opened((limits, 1_027), (0, 64), 0);
+        assert_eq!(
+            log.widest_left(),
+            counted,
+            "64 blocks reserved and {uncertified} admitted past the certified end"
+        );
+        let taken = appended(&mut log, u64::MAX, |_| widest());
+        assert!(
+            taken >= counted,
+            "{counted} counted and {taken} taken under {uncertified} blocks past the certified end"
+        );
+        assert_eq!(
+            (log.append(1, &widest()), log.widest_left()),
+            (Err(SuffixRefusal::Uncertified), 0),
+            "{uncertified} blocks: a refused record leaves no counted one"
+        );
+    }
+    // The answer for PUTs is the count's for an open log: eleven blocks hold the records of two PUTs and not of
+    // three. A log whose admission is closed gives no answer of its ends, and refuses at the record itself.
+    let mut log = opened((limits, 1_027), (0, 11), 0);
+    assert_eq!((log.admits_puts(2), log.admits_puts(3)), (true, false));
+    log.close();
+    assert!(log.admits_puts(3), "a closed log");
+    assert_eq!(log.append(1, &widest()), Err(SuffixRefusal::Closed));
+    let mut unopened = SuffixLog::default();
+    unopened.require();
+    assert!(unopened.admits_puts(1), "a required log that never opened");
+}
+
+/// The step's rule reads what a PUT asked. The wrong form leaves the step to the margin alone: twelve PUTs that
+/// lack one block of their 61 then wait while the head stands 28 blocks ahead of the margin, and no step comes.
+#[test]
+fn a_put_short_of_the_reserved_end_makes_a_step_due_ahead_of_the_margin_where_one_step_holds_its_ask()
+ {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 64,
+    };
+    // A shared volume's bounds: a step records 64 blocks past the head and is due 32 blocks ahead of the
+    // reserved end. Twelve widest records and a block are 61 blocks and thirteen are 66.
+    let (step, margin) = (64, 32);
+    for at_capacity in [false, true] {
+        let blocks = if at_capacity { 64 } else { 1_027 };
+        let mut log = opened((limits, blocks), (0, 64), 0);
+        assert!(log.admits_puts(12), "64 blocks hold twelve records");
+        for lsn in 0..4 {
+            assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+        }
+        let stamp = log.ends_stamp();
+        assert_eq!(log.extension(step, margin), None, "premise: 60 blocks left");
+        assert!(!log.admits_puts(13));
+        assert_eq!(
+            (log.extension(step, margin), log.ends_stamp()),
+            (None, stamp),
+            "an ask of 66 blocks, past the 64 the log admits ahead of its certified end, makes no step due"
+        );
+        assert!(!log.admits_puts(12), "61 blocks asked of 60");
+        if at_capacity {
+            assert_eq!(
+                (log.extension(step, margin), log.ends_stamp()),
+                (None, stamp),
+                "a reserved end at the capacity has nothing to ask of a step"
+            );
+            continue;
+        }
+        assert_eq!(
+            log.extension(60, margin),
+            None,
+            "a step of 60 blocks ends at the reserved end, below the ask"
+        );
+        assert_eq!(
+            log.extension(step, margin),
+            Some(68),
+            "the ask ends at block 65, past the reserved end, and a step from the head holds it"
+        );
+        assert_ne!(
+            log.ends_stamp(),
+            stamp,
+            "the stamp tells the duties to look"
+        );
+        log.certified(4);
+        log.extend(68);
+        assert!(
+            log.admits_puts(12),
+            "the step certified the four written blocks and reserved 68"
+        );
+        assert_eq!(log.extension(step, margin), None, "the ask is met");
+    }
 }
 
 /// Appends one INSERT to `log` as block `lsn`, seals it and writes every sealed block.
@@ -2289,6 +2447,30 @@ fn a_block_s_failed_write_and_a_stray_of_the_metadata_area_each_end_the_ring_at_
         log.covered(11);
         refused(&mut log, 0, &insert(12, 96), SuffixRefusal::Exhausted);
     }
+}
+
+#[test]
+fn behind_a_stray_in_its_first_region_the_headroom_counts_the_blocks_the_log_still_takes() {
+    let mut log = opened((LIMITS, 8), (2, 10), 2);
+    log.turns();
+    for lsn in 2..5 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    log.covered(4);
+    log.extend(20);
+    assert_eq!(log.capacity(), 12, "the floor's 4 and the region's 8");
+    assert_eq!(log.headroom(), Some((7, LSN_LIMIT + 1 - 12)));
+    log.strayed();
+    assert_eq!(
+        log.headroom(),
+        Some((5, 0)),
+        "the bound is the start's 2 and the region's 8, below the capacity of 12, and the head stands at 5"
+    );
+    for lsn in 5..10 {
+        assert_eq!(one_block(&mut log, lsn), Ok(position(lsn, 0)));
+    }
+    refused(&mut log, 0, &insert(10, 80), SuffixRefusal::Exhausted);
+    assert_eq!(log.headroom(), Some((0, 0)));
 }
 
 #[test]

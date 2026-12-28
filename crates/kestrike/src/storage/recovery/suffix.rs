@@ -84,8 +84,13 @@ impl SuffixLimits {
     }
 }
 
+/// The blocks past its first that the widest record spans under either block write, computed once for the process:
+/// the search visits every fill of an open block.
 pub fn widest_span() -> u64 {
-    Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
+    static SPAN: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        Packer::widest(BlockWrite::Atomic).max(Packer::widest(BlockWrite::Sealed)) as u64
+    });
+    *SPAN
 }
 
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first
@@ -105,7 +110,7 @@ pub enum SuffixRefusal {
     /// The record never fits: no body, more blocks than the queue, the region or the uncertified bound holds, or
     /// parts past `u16::MAX`.
     Body,
-    /// The record's last block would pass the tenure's `J` blocks, which a handoff to a new tenure clears, or
+    /// The record's last block would pass the tenure's bound, which a handoff to a new tenure clears, or
     /// `LSN_LIMIT`.
     Exhausted,
     /// The record's last block would reach or exceed `capacity`. Raising the settled floor can free capacity up to the
@@ -137,6 +142,13 @@ thread_local! {
     /// A planted defect: the capacity ignores the floor, so the tenure's blocks reuse units of history a replay of
     /// the settled record still reads, as a release of that history by elapsed time would allow.
     pub(crate) static FLOORLESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SEALED_CUT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `sealed_cut` returns the cut that the last [`SuffixLog::seal_cut`] on this thread returned.
+#[cfg(test)]
+pub(crate) fn sealed_cut() -> u64 {
+    SEALED_CUT.with(std::cell::Cell::get)
 }
 
 /// A sealed block awaiting durability, with the time its first record was appended. The delta writer's
@@ -192,6 +204,9 @@ pub struct SuffixLog {
     durable: u64,
     /// The end the store records as certified for this tenure's suffix.
     certified: u64,
+    /// `asked` holds the most blocks past the head that an [`admits_puts`](Self::admits_puts) call found short
+    /// since the last [`extend`](Self::extend), which clears it.
+    asked: u32,
     ring: Ring,
 }
 
@@ -347,7 +362,6 @@ impl SuffixLog {
         (self.open, self.opened, self.packer) = (None, None, packer);
     }
 
-    /// Raises the capacity to `min(floor, start) + J` for `floor`, the floor a settled record names.
     pub fn covered(&mut self, floor: u64) {
         #[cfg(test)]
         let floor = if FLOORLESS.with(std::cell::Cell::get) {
@@ -368,6 +382,7 @@ impl SuffixLog {
     /// Raises the reserved end to `end`, bounded by the capacity, after the store recorded it.
     pub fn extend(&mut self, end: u64) {
         self.reserved = self.reserved.max(end.min(self.capacity));
+        self.asked = 0;
     }
 
     /// The LSN of the open block: the next block sealed takes it.
@@ -439,8 +454,11 @@ impl SuffixLog {
         self.opened.is_none() && self.sealed.is_empty()
     }
 
-    pub fn empty_from(&self, cut: u64) -> bool {
-        self.open.is_some() && self.opened.is_none() && self.head == cut
+    /// A start replays `head - cut` sealed blocks plus the open block if it holds a record. `blocks_from` returns
+    /// `None` if the log is closed or `head < cut`.
+    pub fn blocks_from(&self, cut: u64) -> Option<u64> {
+        let sealed = self.head.checked_sub(cut)?;
+        (self.open.is_some()).then(|| sealed.saturating_add(u64::from(self.opened.is_some())))
     }
 
     /// Returns `true` when a sealed block awaits its write and the outstanding write count is zero.
@@ -481,7 +499,6 @@ impl SuffixLog {
         self.region.2
     }
 
-    /// The highest end the log admits: `min(floor, start) + J` for the settled floor.
     #[cfg(test)]
     pub fn capacity(&self) -> u64 {
         self.capacity
@@ -495,6 +512,35 @@ impl SuffixLog {
         })
     }
 
+    /// `widest_left()` counts widest records whose last block lies strictly below both the reserved end and the
+    /// certified end plus `uncertified`. A record moves the head by at most [`widest_span`] blocks, so `k` records
+    /// fit when `k * widest_span()` is strictly less than the distance from `head` to the smaller end.
+    pub fn widest_left(&self) -> u64 {
+        let uncertified = self.open.map_or(0, |(limits, _)| limits.uncertified);
+        let end = (self.reserved).min(self.certified.saturating_add(uncertified));
+        end.saturating_sub(self.head).saturating_sub(1) / widest_span()
+    }
+
+    /// Whether an open log has room, ahead of its capacity and its reserved end, for the records of `puts` PUTs that
+    /// hold a place: a record of the widest body for each ([`widest_left`](Self::widest_left)), which holds a
+    /// publication's record of any shape and, in the blocks it leaves of that span, the removals that an eviction
+    /// for the PUT's units appends. The answer is of those ends alone: a log whose admission is closed reads `true`,
+    /// and refuses or leaves unrecorded each publication at the publication itself.
+    pub fn admits_puts(&mut self, puts: u64) -> bool {
+        let Some((limits, _)) = self.open else {
+            return true;
+        };
+        if self.widest_left() >= puts {
+            return true;
+        }
+        let blocks = puts.saturating_mul(widest_span()).saturating_add(1);
+        if self.reserved < self.capacity && blocks <= limits.uncertified {
+            let blocks = u32::try_from(blocks).unwrap_or(u32::MAX);
+            self.asked = self.asked.max(blocks);
+        }
+        false
+    }
+
     /// The tenure's bound: `J` blocks from its start, at most `LSN_LIMIT + 1`.
     fn exhausted(&self, j: u64) -> u64 {
         match self.ring {
@@ -503,8 +549,6 @@ impl SuffixLog {
         }
     }
 
-    /// The tenure's bound over the region's `J` blocks, which a close keeps: `J` blocks from the log's start, at most
-    /// `LSN_LIMIT + 1`.
     pub fn bound(&self) -> u64 {
         self.exhausted(self.region.0)
     }
@@ -521,8 +565,9 @@ impl SuffixLog {
 
     pub fn headroom(&self) -> Option<(u64, u64)> {
         let (_, j) = self.open?;
-        let short = self.exhausted(j).saturating_sub(self.capacity);
-        Some((self.capacity.saturating_sub(self.head), short))
+        let bound = self.exhausted(j);
+        let short = bound.saturating_sub(self.capacity);
+        Some((self.capacity.min(bound).saturating_sub(self.head), short))
     }
 
     /// Whether the tenure should record a higher reserved end: the head is within `margin` blocks of it and the
@@ -540,9 +585,11 @@ impl SuffixLog {
 
     pub fn extension_at(&self, (head, durable): (u64, u64), step: u64, margin: u64) -> Option<u64> {
         let end = head.saturating_add(step).min(self.capacity);
+        let asked = head.saturating_add(u64::from(self.asked));
+        let asked = self.reserved < asked && asked <= end;
         let near = self.open.is_some()
             && self.reserved < self.capacity
-            && head.saturating_add(margin) >= self.reserved;
+            && (asked || head.saturating_add(margin) >= self.reserved);
         let due = near || self.certification_due_at((head, durable), margin);
         (due && end > self.reserved).then_some(end)
     }
@@ -558,10 +605,15 @@ impl SuffixLog {
         })
     }
 
-    /// Different stamps imply that `head`, `durable`, `certified`, `reserved`, or `capacity` changed between reads.
     pub fn ends_stamp(&self) -> u64 {
-        [self.durable, self.certified, self.reserved, self.capacity]
-            .iter()
+        let ends = [
+            self.durable,
+            self.certified,
+            self.reserved,
+            self.capacity,
+            u64::from(self.asked) << 32,
+        ];
+        ends.iter()
             .fold(self.head, |sum, end| sum.wrapping_add(*end))
     }
 
@@ -649,6 +701,8 @@ impl SuffixLog {
     /// Seals the open block and returns the cut: the head, which every later record lies at or above.
     pub fn seal_cut(&mut self) -> u64 {
         self.seal();
+        #[cfg(test)]
+        SEALED_CUT.with(|cut| cut.set(self.head));
         self.head
     }
 

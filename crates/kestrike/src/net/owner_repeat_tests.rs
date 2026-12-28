@@ -363,3 +363,47 @@ fn a_repeat_on_a_page_saturated_in_memory_is_answered_while_the_store_is_away() 
         assert_eq!(scene.owner.held_invalidations(), 2);
     });
 }
+
+thread_local! {
+    /// `HELD_SCANS` counts calls to `Owner::hold_invalidation` that scan the held list on this thread.
+    pub(super) static HELD_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn an_entry_that_equals_no_held_row_scans_no_held_row() {
+    crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(409_600));
+    scene(&PRINCIPALS, |mut scene| {
+        let (_store, mut client) = fenced(&mut scene);
+        HELD_SCANS.with(|scans| scans.set(0));
+        let scans = || HELD_SCANS.with(std::cell::Cell::get);
+        for name in 100..164 {
+            let mut budget = WorkBudget::new(1 << 12);
+            (scene.owner)
+                .invalidate_interval(&wide_key(name), versions(3, 5), 4, &mut budget)
+                .unwrap();
+        }
+        wire_invalidate_over(&mut scene, 1, 2, 1, (3, 5));
+        assert_eq!(
+            (scene.owner.held_invalidations(), scans()),
+            (65, 0),
+            "65 entries, each equal to no held row"
+        );
+        let resend = wire_invalidate_over(&mut scene, 1, 3, 1, (3, 5));
+        let mut budget = WorkBudget::new(1 << 12);
+        let joined =
+            (scene.owner).invalidate_interval(&wide_key(100), versions(3, 5), 4, &mut budget);
+        assert!(matches!(joined, Ok(None)), "{joined:?}");
+        assert_eq!(
+            (scene.owner.held_invalidations(), scans()),
+            (65, 2),
+            "a held entry joins its row"
+        );
+        let mut acknowledged = Vec::new();
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        scene.turns(4);
+        assert_eq!(acknowledged.len(), 65);
+        assert_eq!(invalidated_toward(&mut scene, 1), [resend.request]);
+    });
+}
