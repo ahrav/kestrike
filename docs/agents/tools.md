@@ -836,7 +836,7 @@ laid this way under five recordings: the 44 input rows of `coverage_recorded.jso
 of its copy of the model from the tool's `quint-check cases` at that commit, the two command rows the
 copy's byte length as well, and each keeps every other part of its first record.
 The suffix model whose load reads a suffix that a later one follows below its certified end alone was
-laid this way under four recordings, with the `quint/joins.qnt` that carries its three further
+laid this way under four recordings, with the `quint/joins.qnt` that carries its four further
 variables: the 120 input rows of `suffix_recorded.json`, its refusal rows that render the model and the
 fields of eight of its case rows, whose two runs, their reach twins and one mutant take other recipes and
 whose three further mutants replace other text;

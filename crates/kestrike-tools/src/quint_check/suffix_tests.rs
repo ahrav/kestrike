@@ -172,8 +172,8 @@ type Further = (&'static str, &'static str, usize, &'static [&'static str]);
 
 const CLOSED_CASES: &[Further] = &[
     ("typecheck", "", 0, &[]),
-    ("unit-one-first-safety", "closedSafety", 13, &[]),
-    ("other-first-safety", "closedSafety", 13, &[]),
+    ("first-entry-on-unit-one-safety", "closedSafety", 13, &[]),
+    ("first-entry-on-unit-two-safety", "closedSafety", 13, &[]),
     (
         "reach-neverClosedReleaseRecovered",
         "neverClosedReleaseRecovered",

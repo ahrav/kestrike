@@ -487,6 +487,7 @@ const MODELS: [(&str, &[&str]); 51] = [
             "ClosedReturnUngranted",
             "ClosedReturnUntaken",
             "ColdOpenIsEmpty",
+            "DrainedEntryRetained",
             "DroppedNeverReturns",
             "HandoffCutIsExact",
             "HistoryNotReused",

@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-const CITED: [(&str, &str, &str); 89] = [
+const CITED: [(&str, &str, &str); 92] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -962,6 +962,11 @@ const CITED: [(&str, &str, &str); 89] = [
         "violation ClosedReleaseUnclaimed",
     ),
     (
+        "suffix-closed-admission-model",
+        "suffix-closed-mutant-capture-starts-behind-the-drain",
+        "violation DrainedEntryRetained",
+    ),
+    (
         "suffix-closed-end-model",
         "suffix-mutant-open-tail",
         "violation ClosedEndExact",
@@ -997,8 +1002,18 @@ const CITED: [(&str, &str, &str); 89] = [
         "violation ClosedEndExact",
     ),
     (
+        "suffix-closed-end-model",
+        "suffix-mutant-refused-load-writes-an-end",
+        "violation ClosedEndExact",
+    ),
+    (
         "suffix-stale-attempt-reused-unit-model",
-        "suffix-attempt-mutant-return-asks-no-right",
+        "suffix-attempt-mutant-visit-asks-no-right",
+        "violation ReturnMeetsNoRight",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-visit-and-return-ask-no-right",
         "violation FreeHoldsNoCommand",
     ),
     (
@@ -1008,7 +1023,7 @@ const CITED: [(&str, &str, &str); 89] = [
     ),
     (
         "suffix-stale-attempt-reused-unit-model",
-        "suffix-attempt-mutant-return-asks-no-right-and-loses-the-entry",
+        "suffix-attempt-mutant-right-ends-at-the-first-terminal-and-loses-the-entry",
         "violation KeptContractKeepsEntry",
     ),
     (

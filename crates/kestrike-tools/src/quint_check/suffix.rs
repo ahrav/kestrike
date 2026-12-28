@@ -387,10 +387,11 @@ const HANDOFF_WITNESSES: &[&str] = &[
 
 const CLOSED: &str = "suffix-closed-";
 const CLOSED_PROPERTY: &str = "ClosedReleaseUnclaimed";
-/// Two searches part the schedules by their first step, so together they take every schedule up to the bound.
+/// Two searches part the schedules by the unit of the run's first entry, so together they take every schedule up to the
+/// bound.
 const CLOSED_HALVES: [(&str, &str); 2] = [
-    ("unit-one-first-safety", "unitOneFirst"),
-    ("other-first-safety", "otherFirst"),
+    ("first-entry-on-unit-one-safety", "firstOnUnitOne"),
+    ("first-entry-on-unit-two-safety", "firstOnUnitTwo"),
 ];
 const CLOSED_WITNESSES: &[&str] = &[
     "neverClosedReleaseRecovered",

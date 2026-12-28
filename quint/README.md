@@ -4379,8 +4379,8 @@ follows.
 | `TransferAtCertifiedHead` | The planned transfer follows a certify through the head, the durable end of the sealed suffix, with no record in the open block (failover-completion FP-HAND-06). `transfer-at-durable-head`, whose transfer needs only the durable end at the head, breaks it at the transfer while X's durable REMOVE is uncertified, a state whose recovery still replays the REMOVE, and `transfer-with-open-block` breaks it at the transfer with X's REMOVE in the open block. |
 | `TransferFollowsPublish` | At the planned transfer the exit has published its checkpoint after fills stopped (the ghost `drainPublished`), and every block on the medium from the cut on holds REMOVE records alone: the drain's checkpoint holds every entry the recovery loads, and the suffix past it only removes (failover-completion FP-HAND-06). `transfer-before-publish`, whose mutations stop before the drain's publish, and `fill-after-stop`, whose fill is admitted after that publish, each leave X's INSERT above the cut and break it at the transfer. `transfer-on-earlier-publish`, whose mutations stop before the drain's publish under a checkpoint published before fills stopped, leaves X's REMOVE alone above that cut and breaks it at the transfer. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 170 cases, nine of them
-over the second module, `suffixClosed`, and sixteen over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 175 cases, twelve of them
+over the second module, `suffixClosed`, and seventeen over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
 where it is 2. `suffix-safety` checks
@@ -4456,6 +4456,7 @@ recipe.
 | `end-read-again-at-the-write` | `ClosedEndExact`: the write raises the end to what the medium holds then, a block that landed behind the load included. |
 | `closed-insert-skipped` | `ClosedEndExact`: a load leaves the INSERTs of every suffix but the last out of its inserted set, while the medium and the end stand. |
 | `load-ignores-its-damage` | `ClosedEndExact`: a load over a damaged block below a closed end installs what it computed and serves. |
+| `refused-load-writes-an-end` | `ClosedEndExact`: a load that is refused for damage below A's closed end still raises B's certified end to the block that it read whole. |
 | `cut-at-publish` | `RecoveredIntact`: a pass's cut taken at its publication instead of its start skips the recorded REMOVE of its snapshot member. |
 | `cap-skipped` | `UncertifiedBounded`: an append past the certified end plus the cap is admitted. |
 | `fallback-keeps-base` | `NoResurrection`: a fallback that keeps the checkpoint with its name and clears the chain lets the next open load X under its whole REMOVE. |
@@ -4544,6 +4545,12 @@ excluded set, by suffix, and `departed` names each suffix from which a later loa
 took anything else. Both are read from the sets that the replay fills and not from
 the medium.
 
+The property asks three things of a refused load, each by itself: the record's cut
+and its ancestry, with each suffix's start, certified end and reserved end, stand as
+the load read them (the ghost `damagedRead`); it installs no entry; and it hands on
+no end. The first is a comparison of its own because a load with its two writes in
+one step can change the record and leave no end owed.
+
 | Step | In the model | In the code |
 |---|---|---|
 | Load | `load(late)`: the fence ends every pending attempt but the one of `late`, and the end that the load established for the chain's last suffix is owed. | the warm load; `certified` in `storage/volume/warm.rs` |
@@ -4601,6 +4608,16 @@ prefix does not cover the block of the removal (`service`), and the close's own
 drain takes an entry out with no record in the journal (`drain`). A crash can
 bring either entry back, so its bytes must stand until the tenure ends.
 
+An entry that leaves the membership is retired under its own id with the position
+that its unit waits for: the last block of its removal's record, or none behind the
+drain. A terminal moves the durable prefix over a block (`learn`, or `complete` with
+the landing) and returns no unit. `service` samples the prefix and the close and
+returns one retired entry's unit, where the prefix covers its position or the
+admission is closed (`retire_held` in `storage/allocation.rs`, `Walk::visit` in
+`storage/release.rs`). The two samples and the return are one step here and several
+in the code. Neither sample can turn back, so a return that an older sample admits is
+one that a later step still admits.
+
 A fill that runs in steps is a claim. The code reads the close at four of its
 steps, and each reading but the first owes one rule by itself:
 
@@ -4612,31 +4629,54 @@ steps, and each reading but the first owes one rule by itself:
 | `grant` | under the shard's gate | `ClosedReturnUngranted`: no claim and no placement gets the writable grant of such a unit | `check` in `storage/writable.rs` |
 | `write` | ahead of the first write | `ClosedReleaseUnclaimed`: such a unit holds its last owner's bytes until the tenure ends, so no later fill of the tenure writes it | `receive_piece` in `storage/writable.rs` and, for a joined run, `ending_before_submit` in `storage/volume/write.rs` |
 
-`closedSafety` is the three rules with the `safety` of `suffix`, checked in every
+A drained entry stays in the set that a crash recovers, and a checkpoint of the
+membership behind the drain leaves it out. The code bars that checkpoint, and the
+module holds the same rule:
+
+| Step | Rule | In the code |
+|---|---|---|
+| `drain` | The first one of a tenure sets a mark that no action of the tenure clears. | `Capture::drained` in `storage/recovery/capture.rs`, called by `clear_member` in `storage/remove.rs` |
+| `publish`, `startPass` | Neither starts behind the mark. | `Capture::start`, which refuses `Drained` |
+| `drain` with a pass in flight | A pass whose snapshot holds the drained entry publishes no more, unless it had proved its cut. | `Capture::left` and `Capture::intact` |
+| `prove`, then `publishPass` | A cut proved ahead of the drain is published behind it, and its snapshot holds the entry. `publishPass` alone takes the proof with no stop before the store write. | `prove` in `host/duties_capture.rs` |
+
+`DrainedEntryRetained` says what the rule owes: a recovery loads each entry that the
+lost tenure's drain took out and whose INSERT was sealed, apart from the losses that
+`Retained` admits. `Retained` itself reads the entries live at the last durable block
+or checkpoint, so a checkpoint that leaves the drained entry out takes it from that
+set as well.
+
+`closedSafety` is the four rules with the `safety` of `suffix`, checked in every
 state up to 12 steps from the initial one, at `UNCERTIFIED` 4 and with every
-action of the free scheduler. The bounds stand in the module's own text, so its
-cases bind none. A block lands in one step (`land`) and the durable prefix passes
-it in another (`learn`), or both come in one (`complete`); a return asks for the
-prefix, so a REMOVE that landed and whose terminal the tenure has not seen still
-counts as not durable.
+action of the free scheduler. Two searches share the schedules by the unit of the
+run's first entry (`firstOnUnitOne`, `firstOnUnitTwo`); a schedule with no entry
+stands in both. The bounds stand in the module's own text, so its cases bind none. A
+return asks for the prefix, so a REMOVE that landed and whose terminal the tenure has
+not seen still counts as not durable, although a load could read it.
 
 | Case | Outcome |
 |---|---|
 | `closed-typecheck` | `quint typecheck` passes on the whole file. |
-| `closed-safety` | `closedSafety` holds: 35,525,540 distinct states, depth 13. |
+| `closed-first-entry-on-unit-one-safety` | `closedSafety` holds for each schedule whose first entry takes unit 1: 20,173,323 distinct states, depth 13. |
+| `closed-first-entry-on-unit-two-safety` | `closedSafety` holds for each schedule whose first entry takes unit 2: 20,173,323 distinct states, depth 13. |
 | `closed-reach-neverClosedReleaseRecovered` | A recovery loads an entry whose REMOVE was recorded and whose unit the lost tenure returned under its closed admission, in 8 steps. |
 | `closed-reach-neverDrainedReleaseRecovered` | The same for an entry that the drain took out with no record, in 8 steps. |
+| `closed-proved-cut-reach-neverDrainedEntryInCheckpoint` | A pass proves its cut, the drain takes an entry of its snapshot out, the pass publishes, and a recovery loads that entry from the checkpoint, in 10 steps. |
 | `closed-mutant-close-read-ahead-of-the-gate-alone` | A claim samples the close ahead of the gate and does not read it again: it takes the returned unit, which breaks `ClosedReturnUntaken`. |
 | `closed-mutant-placement-granted-with-the-close-unread` | A grant that reads no close gives a placement the returned unit of a drained entry, which breaks `ClosedReturnUngranted`. |
 | `closed-mutant-placement-writes-with-the-close-unread` | With the readings at the grant and at the write both left out, a placement writes the returned unit in 10 steps, which breaks `ClosedReleaseUnclaimed`. |
-| `closed-gate-unread-writes-nothing` | With the reading under the pool's gate left out, `ClosedReleaseUnclaimed` still holds in all 5,008,277 states up to 10 steps: the grant refuses. |
-| `closed-grant-unread-writes-nothing` | With the reading at the grant left out, `ClosedReleaseUnclaimed` still holds in all 5,018,303 states up to 10 steps: the write refuses. |
+| `closed-mutant-capture-starts-behind-the-drain` | A capture that starts behind the drain publishes a checkpoint without the drained entry, and the recovery loses it, which breaks `DrainedEntryRetained` in 8 steps. |
+| `closed-gate-unread-writes-nothing` | With the reading under the pool's gate left out, `ClosedReleaseUnclaimed` still holds in all 5,682,938 states up to 10 steps: the grant refuses. |
+| `closed-grant-unread-writes-nothing` | With the reading at the grant left out, `ClosedReleaseUnclaimed` still holds in all 5,694,431 states up to 10 steps: the write refuses. |
 
-So a defect at one reading alone lets a claim hold a unit it must not hold, and
-the readings behind it still keep the write off.
+The controls of `take` and of `grant` leave one reading out each, and the control of
+the write leaves out two. So a defect at one reading alone lets a claim hold a unit it
+must not hold, and the readings behind it still keep the write off. The bar on a pass
+that lost a member of its snapshot has no control: the snapshot is taken whole at the
+start here, so its checkpoint would still hold the entry.
 
-`closed-safety` took 625 seconds at eight workers in one run beside two other
-runs, on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
+The two searches took 467 and 460 seconds at eight workers, each beside the other
+and a third run, on a 32-vCPU Graviton4 (Neoverse V2) host under Quint 0.33.0 and Apalache 0.62.1 with
 that host's aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1.
 
 What the module leaves out: one claim runs at a time, ends at its write or at a
@@ -4646,8 +4686,9 @@ admission is open. A claim meets no budget, no busy gate and no reserve, and
 no refusal for want of a free unit. The code's `close` can run again and changes
 nothing; the module has no second close. A removed entry's unit returns whole, at
 zero rights, behind its own removal's block, where the code may hold it for a
-later one. A capture behind the drain leaves the drained entry out. Each reading,
-the close and the return are single steps, so no memory ordering is checked.
+later one. For a joined run the one reading at `write` stands for two of the code's,
+at the receive and at the submission. Each reading, the close and the return are
+single steps, so no memory ordering is checked.
 Slot rights, leases, grace and the planned exit's actions are absent. No trace
 ties the module to the code: the records `return-under-closed-admission-recovers-intact` and
 `placement-behind-a-close-writes-no-returned-unit` hold the code's histories.
@@ -4666,11 +4707,12 @@ the recovery, and holds by itself what that module's `fill` does in one step.
 
 | Step | In the model | In the code |
 |---|---|---|
-| Submit | `begin` submits the command of the fill's bytes, `sendHeader` that of its header. The first command on a unit counts a write right in its slot. | `receive_piece` in `storage/writable.rs`; `word::install` in `storage/volume/write.rs` |
-| Terminal | `terminal(c)`; the last one takes the right away. | `end_member` in `storage/volume/write.rs` |
-| Publication | `publish`, behind both terminals: the suffix's INSERT append | `WritableFill::publish` in `storage/publication.rs` |
+| Submit | `begin` submits the command of the fill's bytes, `sendHeader` that of its header. The first command of a fill counts a write right of its allocation. | `receive_piece` in `storage/writable.rs`; `word::install` in `storage/volume/write.rs` |
+| Terminal | `terminal(c)`; the last one of the fill's own commands takes its right away. | `end_member` in `storage/volume/write.rs` |
+| Publication | `publish`, behind both terminals and with the fill's own right gone: the suffix's INSERT append | `WritableFill::publish` in `storage/publication.rs` |
 | End without an entry | `abort`, at every point behind the first submission | the fill's drop or `abort` in `storage/writable.rs` |
-| Return | `giveBack(u)`: no right is counted, and no removal of the unit's entry waits for a durable block. An ended fill wrote no record, so its unit waits for the right alone. | `Walk::visit` in `storage/release.rs` |
+| Visit | the first check of `giveBack(u)`: the allocation that held the unit counts no right, and no removal of its entry waits for a durable block. An ended fill wrote no record, so its unit waits for the right alone. | `Walk::visit` in `storage/release.rs` |
+| Return | the second check of `giveBack(u)`: a right still counted there fails closed, and the unit stays out. | the assertions of `return_extent` and `return_last` in `storage/reserve.rs`, which stand in every build and poison the pool's gate |
 | Landing | `land(c)`: a command's bytes land ahead of its terminal, or again behind it, which breaks the device's contract | the device |
 | Read | `take(k)` fills a buffer with the unit's header and bytes; `answer` asks both questions of that buffer and hands off that buffer's bytes or nothing. | `claimed_layout` and `check_header` in `storage/record/header.rs`, the chunk table and the hand-off in `storage/volume/tick.rs` |
 | Recovery | `recover`: the fence ends every command, and the suffix's recovery installs entries from the records. It reads no payload. | the warm load, `storage/volume/warm.rs` |
@@ -4679,8 +4721,13 @@ A header names a key and an allocation and stores a checksum; the bytes on the
 unit are a number of their own. The premise CHECKSUM says that two fills' bytes
 have two checksums, so a stored one tells old bytes from new.
 
+The read is one full buffer: a well-formed header image, of the entry's own fill or
+of another, and one chunk. It succeeds as a command, and the two questions alone
+decide its end.
+
 | Property | Statement |
 |---|---|
+| `ReturnMeetsNoRight` | Slot service passes no unit to the return while the allocation that held it counts a right. |
 | `FreeHoldsNoCommand` | No unit is free while a command on it is outstanding. |
 | `StaleAttemptServesNoHit` | A read hands off the bytes that the entry's own fill wrote, or nothing, in the filling tenure and in the one that recovered the entry. |
 | `KeptContractKeepsEntry` | While no ended command lands again, the unit of a live entry holds the entry's own header and bytes. |
@@ -4691,7 +4738,7 @@ stale landing changes the medium and no record. The read of that entry refuses.
 The suffix's own `safety` speaks of that model's bytes and says nothing of the
 medium here.
 
-`attempt-safety` checks the four properties with the suffix's `safety` in every
+`attempt-safety` checks the five properties with the suffix's `safety` in every
 state up to 18 steps from the initial one. `attempt-removed-safety` checks them
 for 14 steps behind a root of 11: an entry is published, removed by a durable
 REMOVE, and its unit is free again. Every read ends its run, since it changes
@@ -4700,21 +4747,22 @@ nothing that a later step depends on.
 | Case | Outcome |
 |---|---|
 | `attempt-typecheck` | `quint typecheck` passes. |
-| `attempt-safety` | `attemptSafety` holds: 8,587,070 distinct states, depth 19, 276 seconds. |
-| `attempt-removed-safety` | `attemptSafety` holds: 1,539,749 distinct states, depth 26, 68 seconds. |
+| `attempt-safety` | `attemptSafety` holds: 8,587,070 distinct states, depth 19, 302 seconds. |
+| `attempt-removed-safety` | `attemptSafety` holds: 1,539,749 distinct states, depth 26, 97 seconds. |
 | `attempt-reach-neverFreshHit` | A read hands off an entry's bytes from a unit that an earlier attempt wrote, in 11 steps. |
 | `attempt-reach-neverRecoveredHit` | A read behind a recovery hands off the entry's bytes, in 11 steps. |
 | `attempt-reach-neverOldBytesRefused` | The entry's own header stands over an earlier fill's bytes, and the read refuses by the checksum, in 12 steps. |
 | `attempt-reach-neverOldHeaderRefused` | An earlier fill's header and bytes of the same key stand there, their checksum agrees, and the read refuses by the allocation, in 15 steps. |
 | `attempt-reach-neverRecoveredOldBytesRefused` | A recovery installs an entry over an earlier fill's bytes, and the read of it refuses, in 16 steps. |
 | `attempt-removed-reach-neverRecoveredOldBytesRefused` | The same behind the root, in 23 steps. |
-| `attempt-mutant-return-asks-no-right` | Slot service frees an ended fill's unit under its outstanding command, which breaks `FreeHoldsNoCommand` at the return, in 3 steps. |
-| `attempt-mutant-right-ends-at-the-first-terminal` | The right ends with one of two commands outstanding, which breaks `FreeHoldsNoCommand` at the return. |
-| `attempt-mutant-return-asks-no-right-and-loses-the-entry` | Under the first fault the ended fill's bytes land over the later entry, which breaks `KeptContractKeepsEntry`. |
+| `attempt-mutant-visit-asks-no-right` | Slot service asks an ended fill's unit for no right while its command is outstanding: the return's own check fails closed, which breaks `ReturnMeetsNoRight` in 3 steps, and no unit is freed. |
+| `attempt-mutant-visit-and-return-ask-no-right` | Two faults: with both checks left out the unit is freed under its command, which breaks `FreeHoldsNoCommand`. |
+| `attempt-mutant-right-ends-at-the-first-terminal` | One fault that both checks pass: the right ends with one of two commands outstanding, which breaks `FreeHoldsNoCommand` at the return. |
+| `attempt-mutant-right-ends-at-the-first-terminal-and-loses-the-entry` | Under that one fault a later fill publishes with its own right gone, and the ended fill's header lands over the entry, which breaks `KeptContractKeepsEntry`. |
 | `attempt-mutant-read-asks-no-checksum` | The old bytes under the entry's own header are handed off, which breaks `StaleAttemptServesNoHit`. |
 | `attempt-mutant-read-asks-the-key-alone` | The old header with the old bytes, under the same key, is taken for the entry's, which breaks `StaleAttemptServesNoHit`. A read that asks no identity at all hands off the same bytes. |
 | `attempt-mutant-hand-off-reads-the-unit-again` | A read that checks its buffer and hands off what the unit holds then breaks `StaleAttemptServesNoHit`. |
-| `attempt-early-return-serves-no-hit` | Under the first fault `StaleAttemptServesNoHit` still holds in all 1,421,822 states up to 12 steps: an early return costs the later entry and serves no old byte. |
+| `attempt-early-return-serves-no-hit` | With both checks left out `StaleAttemptServesNoHit` still holds in all 1,421,822 states up to 12 steps: an early return can cost the later entry its hit and serves no old byte. Where the earlier attempt ends before the later fill writes, that entry still hits. |
 
 The seconds are from runs at eight workers beside other runs, on the host and
 under the builds that [Close of admission](#close-of-admission) names. The model
@@ -4723,14 +4771,17 @@ is a file of its own because the former projection over `preserve.qnt` stood at
 model writes a fill's bytes and publishes its entry in one step. A case over
 `attempt.qnt` with the first module of `suffix.qnt` makes about 14.5 million.
 
-What the module leaves out: one fill is open at a time, and a fill of a key with
-a live entry waits for its removal. A unit holds one checksummed chunk, so a read
-that hands off good chunks ahead of a refused one is absent. A header's session
-and cache version, a failed terminal, a refused or unwound submission, commands
-joined into one, reader leases and objects of several extents are absent. One
-tenure fills and one recovery runs, and only reads run behind it. Replacements,
-split records, capture passes, certification and block damage stay with the
-suffix model's own cases. No trace ties the module to the code.
+What the module leaves out: one fill is open at a time, and a fill of a key with a
+live entry waits for its removal. The read holds no short or failed command, no
+damaged header, no typed refusal and no custody of its buffer, and a unit holds
+one checksummed chunk, so a read that hands off good chunks ahead of a refused one
+is absent (`storage/volume/tick.rs`). The write right is the one right counted:
+the code returns a slot at no right of any kind. A header's session and cache
+version, a failed terminal, a refused or unwound submission, commands joined into
+one, reader leases and objects of several extents are absent. One tenure fills and
+one recovery runs, and only reads run behind it. Replacements, split records,
+capture passes, certification and block damage stay with the suffix model's own
+cases. No trace ties the module to the code.
 
 ### Replay against the suffix log
 
@@ -4901,9 +4952,11 @@ each:
 | A load that | Compared |
 |---|---|
 | opens | the entries it installed, by slot, session, version and unit; whether a lookup of each key finds one; the ends it hands on; its count of closed suffixes; and behind the recorded suffix, the range, the head and the capacity of the storage's open log |
-| is refused | the outcome `Unloadable` with a count of suffix damage; that no slot holds an entry; that no end is handed on; and that the record stands as it did ahead of the load |
+| is refused | that no slot holds an entry; that no end is handed on; and that the record stands as it did ahead of the load |
 
-At every state, that of a refused load among them, it compares the stored cut and
+Which of the two a load is, the replay reads from the model's `phase` and holds to the
+outcome of the warm load, `Unloadable` for `refused`; and it holds the model's
+`damage` to whether that load counted suffix damage. At every state, that of a refused load among them, it compares the stored cut and
 the stored ancestry, with each suffix's session, start, certified end and reserved
 end. All 283 steps agree. In `landBeforeRaise` a block lands between a load and its
 first store write, and the stored end is the one from the load.
@@ -4931,9 +4984,11 @@ A replay with the plant `OpenTail`, which reads a followed suffix whole, fails
 `removedAgain` at state 14 and `splitAtClosedEnd` at state 10 on the installed
 entries. A driver that hands `open_suffix` no ends, or an end one block past the
 hole, fails `chainABC` at state 5 on the stored ancestry, one that reads the end
-again from the medium at the first store write fails `landBeforeRaise` at state 9 on
-it, and one that drops the block which lands behind the load fails `stopBetweenWrites` at state 11 on the
-installed entries. The replay is a simulation result over these schedules. It runs
+again from the simulated medium at the first store write, block by block, fails
+`landBeforeRaise` at state 9 on it, and one that drops the block which lands behind the load fails `stopBetweenWrites` at state 11 on the
+installed entries. A trace of `damageBelowClosedEnd` whose last phase is altered to
+`serving` fails at that state on the outcome, although its cut, ancestry, live set and
+owed end are those of the refusal. The replay is a simulation result over these schedules. It runs
 one restart path, the owner's own on a volume of shared reach, under
 `BlockWrite::Atomic`.
 

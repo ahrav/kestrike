@@ -643,7 +643,8 @@ module suffix {
 ///
 /// A drained entry stays in the set that a crash recovers, so a checkpoint without it would lose it. The first drain of
 /// a tenure therefore bars every later capture, and it bars a pass in flight whose snapshot holds the drained entry,
-/// unless the pass had proved its cut (`prove`). `publishPass` takes that proof with no stop before the store write.
+/// unless the pass had proved its cut (`prove`). `publishPass` publishes a cut that `prove` proved, or proves the cut
+/// itself with no stop before the store write.
 ///
 /// The suffix's `fill` and `replace` stand for the fills that end while admission is open. One claim runs at a time. It
 /// ends at its write or at a refusal, gives its unit back in that step and publishes no entry. With no unit free, `take`
@@ -848,9 +849,10 @@ module suffixClosed {
     nondet u = S::UNITS.oneOf()
     any { service(u), take(u), place(u) },
   }
-  /// `step` in two halves: each schedule whose first step fills unit 1, and each other one.
-  action unitOneFirst = all { turn != 1 or S::live.exists(r => r.unit == 1), step }
-  action otherFirst = all { turn != 1 or not(S::live.exists(r => r.unit == 1)), step }
+  /// `step` in two halves, by the unit of the run's first entry, which every later state names. A schedule with no entry
+  /// stands in both.
+  action firstOnUnitOne = all { S::ever.forall(r => r.id != 1 or r.unit == 1), step }
+  action firstOnUnitTwo = all { S::ever.forall(r => r.id != 1 or r.unit == 2), step }
 
   /// The units that the running tenure returned behind its close.
   val returnedHere: Set[int] = returned.filter(p => p.session == S::session).map(p => p.unit)
