@@ -535,7 +535,12 @@ fn a_cut_creation_s_shard_is_created_under_a_new_volume_name_and_its_fresh_start
             let principal = AsProvisioner(store.clone());
             let client = Client::open(principal, MemLog::default()).unwrap();
             let layout = fresh_fixture::volume_record().layout;
-            Reconciler::new(client).create_first(record, layout, ERA)
+            Reconciler::new(client).create_first(
+                record,
+                layout,
+                ERA,
+                Some(fresh_fixture::holder().instance),
+            )
         };
         let stored = || store.0.borrow().current(&Key::Volume(cut.active)).cloned();
         for arm in [Arm::Pass, Arm::Pass, Arm::Unavailable] {

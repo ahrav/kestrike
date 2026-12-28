@@ -48,6 +48,19 @@
 //!   a descriptor. That no other process has the lock file open is the
 //!   operator's to show, by the read of the lock file's descriptors in
 //!   `docs/runbooks/failover/RB-bind-volume.md`.
+//! - LOCK-NAME: the directory owner keeps `bind.lock` in place while a
+//!   process may hold the lock. `acquire` leaves `bind.lock` in place
+//!   whether it creates the entry or finds it. Holding the file's lock,
+//!   `acquire` checks whether `bind.lock` in the held directory still
+//!   names the locked file. If the name links another file or no file,
+//!   `acquire` unlocks the file after each mismatch and returns an error
+//!   carrying [`LockNameRefusal`] after `LOCK_TRIES` consecutive
+//!   mismatches. `acquire` then places a read lock on `DIRECTORY_BYTE`
+//!   of the held directory and returns an error carrying
+//!   [`DirectoryLockRefusal`] if another open of the directory holds a
+//!   conflicting lock on that byte. A holder retains its
+//!   `DIRECTORY_BYTE` read lock after removal, renaming, or replacement
+//!   of `bind.lock`.
 //!
 //! Each PCI address has one exclusive device lock, `<bdf>.lock`, named by the
 //! address's canonical sysfs name. Every holder of a
@@ -158,8 +171,9 @@
 //!   for up to the tool runner's cleanup bound, a deadline that the
 //!   runner reads between its waits: behind it the bind leaves that
 //!   `ip` unreaped, the first run of a settled listing run of the system
-//!   kernel's `start_settled_listing`, a listing run that writes nothing
-//!   and holds no file of the lock
+//!   kernel's `start_settled_listing` or the address listing's plain
+//!   listing run of its `start_listing`, each a listing run that writes
+//!   nothing and holds no file of the lock
 //!   (`Drop for Running` in `tool.rs`).
 //!   It keeps it through the read of the loaded
 //!   modules and the three driver writes of the move, which the kernel
@@ -241,6 +255,17 @@ fn authority_record(name: &[u8]) -> bool {
                     .iter()
                     .all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         })
+}
+
+/// `swept_name` is true for a staging name of [`OWNER_RECORDS`]: a record name that one of those families
+/// recognizes as it stands, followed by the staging suffix byte for byte. The owner-directory sweep unlinks an
+/// eligible file at such a name alone and keeps an entry of every other spelling, so a caller that must not lose
+/// a file to an acquisition of the owner lock holds the file's name against this rule. The predicate reads the
+/// name and no file: it is also true for an entry the sweep would keep, such as a link or a file of two names.
+#[cfg(test)]
+pub(crate) fn swept_name(name: &[u8]) -> bool {
+    let record = name.strip_suffix(super::mappings::STAGING_SUFFIX.as_bytes());
+    record.is_some_and(|record| OWNER_RECORDS.iter().any(|family| (family.names)(record)))
 }
 
 /// For a digest-named stage, removal requires the stage's record name to match `refusal_name` or
@@ -522,6 +547,16 @@ impl OwnerLock {
     ///   link on a `nosymfollow` mount.
     /// - `PermissionDenied` where the held directory's own descriptor reads a file system type that
     ///   `local_fs::local` refuses, or where that read fails, ahead of any `bind.lock` entry.
+    /// - If the metadata read on the opened directory fails, the caller receives that error.
+    /// - If opening `/proc/sys/kernel/overflowuid` fails, the returned error preserves the open error's kind.
+    ///   If the open succeeds and the read fails with `NotFound`, the caller receives `Other`. If the file
+    ///   holds text other than decimal digits and one line feed, the caller receives `InvalidData`. Each of
+    ///   these errors carries [`OverflowUserRefusal`], and its message names the path.
+    /// - If the directory's owner is the kernel's overflow user ID, the caller receives `PermissionDenied`
+    ///   carrying [`OverflowUserRefusal`] before `acquire` opens the lock entry.
+    /// - When `bind.lock` is absent, `acquire` first reads `/proc/thread-self` and returns the read error if
+    ///   the read fails. If the caller differs from the directory's owner, `acquire` returns
+    ///   `PermissionDenied` before creating `bind.lock`.
     /// - For an entry that stands, the error of its pin, which follows no final link, then the error of the
     ///   pin's metadata read; then, read on the pin with no open for data, `ELOOP` for a symbolic link and
     ///   `PermissionDenied` for every other entry that is no regular file, a FIFO with or without a reader
@@ -560,6 +595,18 @@ impl OwnerLock {
 
     pub(crate) fn acquire_unswept(state_dir: &Path) -> io::Result<Self> {
         Self::acquire_for(state_dir, None, false)
+    }
+
+    pub(crate) fn vacant(state_dir: &Path) -> bool {
+        let absent = |directory: &HeldDirectory, name: &str| {
+            let looked = directory.link_metadata(OsStr::new(name));
+            looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        };
+        HeldDirectory::open(state_dir).is_ok_and(|directory| {
+            directory.is_local()
+                && absent(&directory, LOCK_NAME)
+                && absent(&directory, MAPPINGS_NAME)
+        })
     }
 
     pub(crate) fn acquire_held(held: &HeldDirectory, state_dir: &Path) -> io::Result<Self> {
@@ -1089,6 +1136,9 @@ impl DeviceLock {
     ///   `/proc` or the kernel predates Linux 3.17.
     /// - `InvalidInput` when `bdf` is not a canonical PCI address: `dddd:bb:dd.f` in lowercase hexadecimal with the
     ///   device below 32 and the function below 8.
+    /// - If opening `/proc/sys/kernel/overflowuid` fails, the returned error preserves the open error's kind.
+    ///   If the open succeeds and the read fails with `NotFound`, the caller receives `Other`. Both error
+    ///   messages name the path.
     /// - `InvalidData` when `/proc/sys/kernel/overflowuid` holds text other than decimal digits and one line feed.
     /// - `PermissionDenied` when the expected owner is the kernel's overflow user ID. Every check above runs before
     ///   `dir` is touched.
@@ -1158,7 +1208,7 @@ impl DeviceLock {
 ///
 /// Those [`DeviceLock::acquire`] lists from the read of `/proc/sys/kernel/overflowuid` to the errors of the entry's
 /// pin, open and create, in that order.
-fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File> {
+pub(super) fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File> {
     if owner == overflow_uid()? {
         return Err(OverflowUserRefusal::error(
             Path::new(OVERFLOW_UID),

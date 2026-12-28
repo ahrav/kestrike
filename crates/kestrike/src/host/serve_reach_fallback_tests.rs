@@ -1469,7 +1469,7 @@ fn on_a_sealed_area_coverage_withdrawn_across_the_confirming_reads_completion_ke
         let mut in_flight = false;
         let rising = inline(|| {
             loop {
-                if !in_flight && root_reads(&control) == 8 {
+                if !in_flight && root_reads(&control) == 11 {
                     in_flight = true;
                     let warm = owner.recovery_report().warm;
                     assert_eq!(
@@ -1490,7 +1490,7 @@ fn on_a_sealed_area_coverage_withdrawn_across_the_confirming_reads_completion_ke
         let exit = Exit::Held { recovery: target };
         assert_eq!(rising, Rising::Short(exit.clone()), "{lost:?}");
         assert!(in_flight, "premise: {lost:?}: a confirming read");
-        assert_eq!(root_reads(&control), 8, "{lost:?}: the root reads");
+        assert_eq!(root_reads(&control), 11, "{lost:?}: the root reads");
         assert!(
             owner.recovery_report().warm.cold_root,
             "{lost:?}: the volume stores its answer at the whole confirming read and reads no coverage"
@@ -1644,3 +1644,6 @@ fn a_single_reach_restart_whose_warm_plan_passes_the_budget_drops_under_a_commit
         assert_eq!(shard_now(&world.store).1, kept, "{finding:?}");
     }
 }
+
+#[path = "serve_reach_other_position_tests.rs"]
+mod other_position;

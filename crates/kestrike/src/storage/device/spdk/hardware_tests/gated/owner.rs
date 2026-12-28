@@ -50,7 +50,7 @@ use super::super::cell::channel::{Desk, Server, Stamp};
 use super::super::cell::commands::{self, Put, told};
 use super::super::cell::device::{Spdk, no_iommu_allowed, noted, requested};
 use super::super::cell::exercise::{
-    CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S, held, ordinals,
+    CHECKPOINT_US_PER_LIMIT_S, DRAIN_US_PER_LIMIT_S, held, ordinals, record_name,
 };
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::Stopped;
@@ -81,7 +81,7 @@ use crate::failover::report::{Ended, RecoveryRefusal, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::failover::single_reach::SingleReachCheck;
 use crate::host::cause::Cause;
-use crate::host::duties::{Open, Periods};
+use crate::host::duties::{Open, Periods, STATUS_US};
 use crate::host::fallback::Fallback;
 use crate::host::fencer::{Admitted, Connect, Kept};
 use crate::host::incarnation::{
@@ -120,7 +120,7 @@ pub(crate) const FRESH_REFUSED: &str = "the cache's fresh attach refused the dev
 pub(crate) const SHAPE_REFUSED: &str = "attach-shape";
 const WORDS: (&str, &str) = ("gated", "store");
 pub(crate) const WINDOW_US: u64 = 10_000_000;
-const REPORT_PERIOD_US: u64 = 100_000;
+pub(crate) const REPORT_PERIOD_US: u64 = 100_000;
 const VIEW_US: u64 = 50_000;
 const LISTING_US: u64 = 1_000_000;
 const STORE_DEADLINE_US: u64 = 5_000;
@@ -970,6 +970,20 @@ impl Scope<'_> {
             .any(|ordinal| matches!(held(&self.dir, WORDS.0, ordinal, &base), Ok(Some(_))))
     }
 
+    fn stated(&self, status: &Status, ended: bool) {
+        let name = record_name(super::status::STATUS, self.ordinal);
+        let of = (self.run.as_str(), self.cycle, self.ordinal);
+        let written = super::status::kept((status, ended), of)
+            .map_err(|error| format!("{error:?}"))
+            .and_then(|line| {
+                (self.written(&name, line.as_bytes(), Put::Replacing))
+                    .map_err(|error| record_error(&error))
+            });
+        if let Err(why) = written {
+            told(format_args!("{name}: {why}"));
+        }
+    }
+
     fn noted(&self, record: &ShardRecord) {
         let generation = record.generation.get();
         let session = (u32::try_from(generation).ok())
@@ -1068,13 +1082,15 @@ fn seed<S: Store, L: WatermarkLog>(
     client: Client<S, L>,
     record: ShardRecord,
     layout: Layout,
+    holder: &Holder,
 ) -> Result<Vec<String>, Ending> {
     let shard = record.shard.get();
     let pages = (0..record.pages.get()).map(|page| format!("page-{shard}-{page}"));
     let seeded = (pages.chain([format!("shard-{shard}")]))
         .chain([format!("volume-{}", record.active.as_str())])
         .collect();
-    match Reconciler::new(client).create_first(record, layout, ERA) {
+    let named = (record.reach != Reach::Shared).then_some(holder.instance);
+    match Reconciler::new(client).create_first(record, layout, ERA, named) {
         Ok(_) => Ok(seeded),
         Err(ReconcileError::Store(error)) => Err(Ending::clean(store_code(&error))),
         Err(error) => Err(Ending::clean(format!(
@@ -1084,7 +1100,8 @@ fn seed<S: Store, L: WatermarkLog>(
     }
 }
 
-/// Binds the volume record's first attach to the holder's instance. `expected` is the volume record the caller
+/// Binds the volume record's first attach to the holder's instance; the seed of a disk that one host reaches
+/// has named it already. `expected` is the volume record the caller
 /// holds the write to: the one the seed wrote, as [`records`] states it, for the seeding start, and the one the
 /// survey read and [`unbound`] judged for a later start. The read that the write is conditioned on is held to
 /// its shard and its events: a record that names another shard or holds other events was replaced behind the
@@ -1461,10 +1478,17 @@ fn prepared(
             let storage = carried(&sized.layout)?;
             pooled(arena, &storage)?;
             let (record, provisioned) = records((shard, &holder, namespace), sized);
-            let seeded = seed(client, ShardRecord { reach, ..record }, sized.layout)?;
+            let seeded = seed(
+                client,
+                ShardRecord { reach, ..record },
+                sized.layout,
+                &holder,
+            )?;
             started(&seeded, false)?;
             client = (crate::soak::gated_client(lock).map_err(Ending::named("store"))?).0;
-            bind(&mut client, &holder, &provisioned)?;
+            if reach == Reach::Shared {
+                bind(&mut client, &holder, &provisioned)?;
+            }
             (false, seeded, Some(storage))
         }
         Err(error) => return Err(Ending::clean(store_code(&error))),
@@ -1704,6 +1728,7 @@ pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> O
     (config.request_slots, config.peer_requests) = (slots, slots);
     (config.get_reserve, config.peer_get_reserve) = (backed, backed);
     (config.caps.slots, config.serve.slots) = (slots, slots);
+    config.serve.replies = config.serve.replies.max(slots);
     (
         config.put.puts,
         config.put.peer_puts,
@@ -2037,10 +2062,10 @@ where
             plane: None,
             bounds: BOUNDS,
             periods,
-            capture: Some((captured, EngineBudget::unlimited())),
+            capture: Some((captured, EngineBudget::unlimited(), 1)),
             roll: None,
             requests: None,
-            status_us: None,
+            status_us: Some(STATUS_US),
             next_start: None,
         },
         stop: &halt,
@@ -2202,6 +2227,7 @@ where
             None => released,
         }
     };
+    let latest = Cell::new(None);
     let (incarnated, write) = std::thread::scope(|threads| {
         let waiting = Cell::new(gated.successor.is_some_and(Taking::waits));
         let (submit, submitted) = mpsc::channel::<(u64, Accepted, Option<String>, clock::Stated)>();
@@ -2222,6 +2248,18 @@ where
             drop(report.send(written));
         };
         let write = RefCell::new(Write::Idle);
+        let (state, stated) = mpsc::channel::<Status>();
+        let keeper = move || {
+            while let Ok(first) = stated.recv() {
+                scope.stated(&stated.try_iter().last().unwrap_or(first), false);
+            }
+        };
+        let kept = std::thread::Builder::new()
+            .name("status-record-writer".to_owned())
+            .spawn_scoped(threads, keeper);
+        if let Err(error) = kept {
+            told(format_args!("status record writer {:?}", error.kind()));
+        }
         // The owner is `Live`: the writer thread, the operations' wire and the store lane start here.
         let lane = |client: &mut Option<_>| {
             live.set(true);
@@ -2293,6 +2331,10 @@ where
             starts,
             |owner, duties, now| {
                 dutied.set(true);
+                if let Some(status) = link.status.take() {
+                    latest.set(Some(status));
+                    let _ = state.send(status);
+                }
                 installed.set(owner.recovery_report().warm.installed);
                 let mut serving = serving.borrow_mut();
                 let mut write = write.borrow_mut();
@@ -2396,7 +2438,7 @@ where
                 true
             },
         );
-        drop(submit);
+        drop((submit, state));
         let mut write = write.into_inner();
         if let Write::Running = write {
             let lost = |_| Err("open record writer".to_owned());
@@ -2422,7 +2464,11 @@ where
     if read == Some(Role::Unnamed) && waited {
         return Err(clocked(Ending::clean(WAITS)));
     }
-    PARKED.set(Some((left, link.status.take())));
+    let last = link.status.take();
+    PARKED.set(Some((left, last)));
+    if let Some(status) = last.or(handed.get().flatten()).or(latest.get()) {
+        scope.stated(&status, true);
+    }
     if fallback.is_some() {
         UNBROUGHT_EXIT.set(Some(exit.clone()));
     }

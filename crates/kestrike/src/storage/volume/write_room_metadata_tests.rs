@@ -257,7 +257,11 @@ fn writes_holding_the_write_share_leave_no_room_while_a_metadata_command_claims_
     assert_eq!(
         seen.ended,
         Some((
-            Some(UnitDone::Read { slot: 0, unit: 0 }),
+            Some(UnitDone::Read {
+                slot: 0,
+                unit: 0,
+                count: 1
+            }),
             Attempt {
                 room: METADATA + READS - 1,
                 outcome: Ok(IO_UNIT as u32),

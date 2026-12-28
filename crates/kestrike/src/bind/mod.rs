@@ -120,8 +120,11 @@
 //!   tools with a cleared environment and a fixed search path.
 //!   A bind and a release that name an ENI run under an `ip` of iproute2
 //!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
-//!   other `ip` process and a release ahead of its first driver write, and
-//!   a release reads each of its two link listings in the closed form of the
+//!   other `ip` process and a release ahead of its first driver write. A
+//!   bind reads its capture's address listing and the two listings of each
+//!   neighbor read, the proxy entries
+//!   of every device and the ordinary entries of the ENI's, and
+//!   a release reads each of its two link listings, in the closed form of the
 //!   tool's JSON that `listing` states, which refuses every other text.
 //!   [`Host::check_wc_mapping`] checks the ENA's write-combining BAR mapping
 //!   once `vfio-pci` holds the ENA and the poll-mode driver has probed it:
@@ -275,6 +278,9 @@
 //!   function's wait and parent check. It signals through that descriptor
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
 //!   (`supervise`, `descriptor`).
+//! - The device lock directory holds one locked budget entry per running
+//!   owner. `owner_budgets` rejects a start if adding the owner's budget
+//!   would push the total above the host's `MemTotal`.
 
 mod aside;
 #[cfg(test)]
@@ -302,6 +308,8 @@ mod boot_mark;
 mod boot_mark_tests;
 #[cfg(test)]
 mod capture_closing_tests;
+#[cfg(test)]
+mod capture_listing_tests;
 #[cfg(test)]
 mod changed_pci_identity_tests;
 mod changes;
@@ -343,6 +351,8 @@ mod expected_identity_tests;
 mod fake_disk;
 #[cfg(test)]
 mod fake_links;
+#[cfg(test)]
+mod fake_neighbors;
 #[cfg(test)]
 mod fault_tests;
 #[cfg(any(test, feature = "measure"))]
@@ -407,6 +417,8 @@ mod metadata_tests;
 #[cfg(test)]
 mod mount_order_tests;
 #[cfg(test)]
+mod neighbor_listing_tests;
+#[cfg(test)]
 mod network_tests;
 #[cfg(test)]
 mod next_hop_recheck_tests;
@@ -414,6 +426,9 @@ mod next_hop_recheck_tests;
 mod next_hop_refusal_tests;
 #[cfg(test)]
 mod other_format_tests;
+mod owner_budgets;
+#[cfg(test)]
+mod owner_budgets_tests;
 #[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
@@ -441,6 +456,8 @@ mod release_retry_record_tests;
 mod release_same_key_tests;
 #[cfg(test)]
 mod release_two_owners_tests;
+#[cfg(test)]
+mod release_volume_tests;
 #[cfg(test)]
 mod reloaded_module_tests;
 #[cfg(test)]
@@ -517,6 +534,7 @@ pub(crate) use authority::{
 };
 #[cfg(test)]
 pub(crate) use authority::{authority_directory, private_read};
+pub(crate) use behind_open::Opened;
 #[cfg(test)]
 pub(crate) use behind_open::STAND_IN_READ;
 pub use binder::SESSION_SPAN;
@@ -529,7 +547,7 @@ pub use binder::{
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
-pub(crate) use binder::{Trusted, VFIO};
+pub(crate) use binder::{Trusted, VFIO, owned};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
@@ -558,6 +576,8 @@ pub(crate) use identity::{
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
+#[cfg(test)]
+pub(crate) use lock::swept_name;
 pub use lock::{
     DEVICE_LOCKS, DeviceLock, DirectoryLockRefusal, LOCK_NAME, LockNameRefusal, LockOwnerRefusal,
     OverflowUserRefusal, OwnerLock, path_still_names,
@@ -577,6 +597,7 @@ pub(crate) use mappings::{
 };
 pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
+pub use owner_budgets::{BudgetsRefusal, OwnerBudgets};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

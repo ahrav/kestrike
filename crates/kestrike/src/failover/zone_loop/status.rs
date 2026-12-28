@@ -21,9 +21,9 @@
 //!   is unknown, and the plan withholds that step. `Protected` and `Enrolling` otherwise carry
 //!   the shard's host-side blocker, `RestartHeld`, `RecordedHolderHold`, `DeviceFailureHold` or `SelfSuspect`, in
 //!   that order, when it has one. A
-//!   `Protected` shard whose owner reads lost carries `QuorumUnreachable` when its named standby's possible probers
+//!   `Protected` shard whose owner `plan::gone` reads gone carries `QuorumUnreachable` when its named standby's possible probers
 //!   span fewer partitions than any detector quorum counts (QUORUM-PREMISE in `plan`), after the standby's own
-//!   `SelfSuspect` and ahead of the owner-side holds of the lost owner's last report. A census slot host that reports the device-failure hold on the active volume gives its `Enrolling` shard
+//!   `SelfSuspect` and ahead of the owner-side holds of that owner's last report. A census slot host that reports the device-failure hold on the active volume gives its `Enrolling` shard
 //!   `DeviceFailureHold`, after `ControlPlaneUnavailable` and ahead of the host-side blocker. A census slot host that
 //!   displaces a live named standby (SLOT-HOST in `plan`) gives its `Enrolling` shard the blocker `Zone::choose`
 //!   returns for that host, after `DeviceFailureHold` and ahead of the host-side blocker. An `Enrolling` shard in
@@ -116,12 +116,14 @@ pub enum ShardState {
     /// The need has no host to enroll; the blocker names the filter or the evidence that left none.
     NoCandidate,
     /// `Closed` applies when either condition holds:
-    /// - [`Attach::of`](crate::failover::standbys::Attach::of) returns `Closed` for the host of the shard's current
-    ///   census slot, or for every candidate host that reached the attach check when the shard has no current slot;
+    /// - [`Closed::reserving`] names a bound, or a pending receipt's flip is owed the row the attach would take, for
+    ///   the host of the shard's current census slot, or for every candidate host that reached the attach check when
+    ///   the shard has no current slot;
     ///   the slot's host, or the lowest-numbered such candidate, names the cause. A stale slot's live incumbent
     ///   that has not failed is the one candidate, so its bound names the cause. Each host classified as `Closed`
     ///   needs a new attach that the active volume blocks, or holds an unpaired live attach that cannot enroll: the
-    ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair.
+    ///   recorded pairs reach the pair cap, or its derived key is absent or held by a recorded pair. Or its attach
+    ///   leaves the volume's record no row for a mark the takeover fence owes.
     /// - The active volume's record blocks census reservations: it is neither fresh nor active, or its provisioned
     ///   origin changed. Such a shard names no cause.
     Closed,
@@ -418,7 +420,8 @@ pub struct ShardStatus {
     /// a slot for it.
     pub target: Option<Target>,
     /// The bound the shard's active volume stands at for the host the plan judged, when the plan reads the shard
-    /// [`ShardState::Closed`] for that reason (`zone_loop::plan::ShardPlan::closed`).
+    /// [`ShardState::Closed`] for that reason, or `EntryCap` on a `Protected` or an `Enrolling` row that waits for a
+    /// row of the volume's record (`zone_loop::plan::ShardPlan::closed`).
     pub closed: Option<Closed>,
     /// The age of the shard's open exposure clock, `Some(0)` on the tick that opens it, and `None` while the clock is
     /// closed.
@@ -484,6 +487,7 @@ pub struct Exposure {
 #[derive(Debug, Clone, Copy)]
 struct Served {
     target: Target,
+    /// The `read_us` of the `serve` call that opened this entry.
     since_us: u64,
     waits: bool,
 }

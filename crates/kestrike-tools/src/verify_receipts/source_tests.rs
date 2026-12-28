@@ -3,12 +3,15 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use super::source::{bounded_text, crate_source};
+use super::fault::Fault;
+use super::source::{SOURCE_BYTES, bounded_text, crate_source};
+use super::test_support::{BUFFER_NO_ROOM, ROOM, padded};
 use super::world_rules::rule_texts;
+use crate::heap::{limited, refusals};
 use crate::json::Text;
 use crate::paths::tests::Scratch;
 
-fn fault<T>(result: Result<T, super::fault::Fault>) -> String {
+fn fault<T>(result: Result<T, Fault>) -> String {
     match result {
         Ok(_) => panic!("the call returns a fault"),
         Err(fault) => fault.to_string(),
@@ -60,6 +63,38 @@ fn a_source_is_read_under_its_directory_and_its_byte_bound_as_utf8() {
             "Unreadable: {} cannot be read: [Errno 21] Is a directory",
             under.display()
         )
+    );
+}
+
+/// A source whose read buffer finds no room is a fault of the read and no unreadable source:
+/// the file stands under the byte bound with spaces behind it up to twice the thread's limit,
+/// so the buffer is refused the one reservation that would take it past the limit. The read
+/// ends with the fault of a bounded read that found no room, an `OSError` that names the
+/// path and that reservation, through `bounded_text` and through `crate_source` alike; with
+/// the limit lifted the same file is read whole. The models, the regressions and the module
+/// walk read through this one reader and take the class `Unreadable` alone as a word on the
+/// file, so a reader that gives the refused reservation that class has the model or the test
+/// refused and the included file skipped.
+#[test]
+fn a_source_whose_read_buffer_finds_no_room_is_a_fault_of_the_read_and_no_unreadable_source() {
+    let scratch = Scratch::new("source-no-room");
+    let under = scratch.0.join("crate");
+    fs::create_dir(&under).unwrap();
+    let wide = under.join("wide.rs");
+    fs::write(&wide, padded("fn f() {}\n")).unwrap();
+    let text = || bounded_text(&wide, &under, SOURCE_BYTES).map(|(text, _)| text.len());
+    let source = || crate_source(&wide, &under).map(|source| source.text.len());
+    let room = format!("OSError: {}: {BUFFER_NO_ROOM}", wide.display());
+    let said = |read: Result<usize, Fault>| read.map_err(|fault| fault.to_string());
+    assert_eq!((said(text()), said(source())), (Ok(2 * ROOM), Ok(2 * ROOM)));
+    let under_limit = (
+        refusals(|| limited(ROOM, || said(text()))),
+        refusals(|| limited(ROOM, || said(source()))),
+    );
+    assert_eq!(
+        under_limit,
+        ((Err(room.clone()), 1), (Err(room), 1)),
+        "through bounded_text, then through crate_source"
     );
 }
 

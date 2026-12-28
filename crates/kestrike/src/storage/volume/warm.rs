@@ -99,7 +99,8 @@
 //! - BOUNDED: the stage refuses a load whose [`warm_bytes`] the engine budget cannot hold; the conversion holds the
 //!   load's own entries and hands the consumed chunks to helper jobs that free them after the commit or a refused
 //!   conversion; each install
-//!   tick takes at most [`INSTALL_RUN`] entries per lane and each publication tick as many pairs per destination; the
+//!   tick takes at most [`INSTALL_RUN`] entries per lane, the last install tick also reads each slot's word at most
+//!   once in the search for the policy list's tail, and each publication tick takes as many pairs per destination; the
 //!   marks walk the bitmap once, and the allocator's hold resets the allocator's tables and walks its runs twice, to
 //!   check and count them and to build the free index. A withdrawal waits for the hold in progress: at most that
 //!   reset and those walks, one install tick, or the commit's ledger read and readiness event. The decode keeps at most
@@ -537,6 +538,7 @@ pub(super) struct Converted {
 }
 
 impl Converted {
+    /// If `cause` is `Some(c)` and `c.droppable()` is true, `refuse` stores the refusal and cause only in an empty refusal slot and returns `false`. Otherwise, `refuse` stores both unconditionally and returns `true`.
     fn refuse(&mut self, refusal: LoadRefusal, cause: Option<LoadCause>) -> bool {
         let holds = !cause.is_some_and(LoadCause::droppable);
         if holds || self.refusal.is_none() {
@@ -574,6 +576,9 @@ thread_local! {
     /// [`PortableExpiry::ABSENT`] as a member that never expires, though its units may hold a later fill's record.
     pub(crate) static RETAIN_ABSENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static KEPT_PAIRS_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This thread's negative control makes `Unrestorable` for a withheld entry take precedence over
+    /// `OtherEncoding` in `stage_warm`.
+    pub(crate) static WITHHELD_AHEAD_OF_ENCODING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A whole withdrawal runs just before a stage's pool-gate try-lock.
     pub(super) static WITHDRAW_BEFORE_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A withdrawal's compare-and-swap lands inside the commit's hold, after its admission read.
@@ -1288,6 +1293,7 @@ pub(super) struct Warm {
     sample: (Option<u64>, Reading),
     /// Conversions dispatched and not yet landed.
     converting: usize,
+    /// `deferred` retains the first `Unloadable` piece refusal with a droppable cause, along with that cause.
     deferred: Option<(LoadRefusal, Option<LoadCause>)>,
     units: usize,
     payload: usize,
@@ -1446,6 +1452,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Ok(()) => None,
         };
+        #[cfg(test)]
+        let refused = match refused {
+            Some((LoadRefusal::OtherEncoding, _))
+                if WITHHELD_AHEAD_OF_ENCODING.with(std::cell::Cell::get)
+                    && (load.slot_withheld > 0 || !suffix.withheld.is_empty()) =>
+            {
+                Some((LoadRefusal::Unrestorable, Some(LoadCause::Saved)))
+            }
+            refused => refused,
+        };
         let slots = self.descriptor.slot_count;
         let lanes = (self.storage.recovery.helpers as usize).max(1);
         let payload_units = self.descriptor.geometry.payload_units();
@@ -1457,7 +1473,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let clock = clock_verdict(&self.storage.clock, &sample);
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
         // `convert` omits an absent pair at every clock reading, so the clock's refusal applies only to a load that
-        // may hold a present pair: in an entry the replay kept or dropped, or on a damaged unit.
+        // may hold a present pair: in an entry the replay kept or dropped, or on a failed or lost data unit.
         let judges = || {
             let paired = || load.shards.iter().flatten().any(Chunk::paired);
             #[cfg(test)]

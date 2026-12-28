@@ -1983,10 +1983,12 @@ fn the_answered_write_takes_the_steps_of_write_kept_and_hands_back_the_file_it_s
                 Ok(file) => (Some(file), Ok(())),
                 Err(error) => (None, Err(error)),
             },
-            true => match Mappings::write_kept_answered(&path, b"the written record") {
-                Ok((file, answer)) => (Some(file), answer),
-                Err(error) => (None, Err(error)),
-            },
+            true => {
+                match Mappings::write_kept_answered(&path, b"the written record", &mut |_| ()) {
+                    Ok((file, answer)) => (Some(file), answer),
+                    Err(error) => (None, Err(error)),
+                }
+            }
         });
         let named = fs::symlink_metadata(&path).map(identity).unwrap();
         let bytes = fs::read(&path).unwrap();
@@ -2247,6 +2249,102 @@ fn a_renewal_returns_a_file_that_holds_no_lock() {
         (renewed, free),
         (Ok(()), true),
         "(the renewal, a lock request on the record's name while the renewal's file is open)"
+    );
+}
+
+#[test]
+fn a_path_write_refuses_a_leftover_that_gained_bytes_between_its_first_read_and_its_lock() {
+    use std::io::Write;
+    let dir = scratch("gained");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    Mappings::write_bytes(&path, b"the earlier record").unwrap();
+    fs::write(&staging, b"").unwrap();
+    let at = staging.clone();
+    super::mappings::SAMPLED.set(Some(Box::new(move || {
+        let mut writer = fs::OpenOptions::new().write(true).open(&at).unwrap();
+        writer.try_lock().unwrap();
+        writer.write_all(b"a whole record").unwrap();
+        writer.unlock().unwrap();
+    })));
+    let mut told = Vec::new();
+    let written = Mappings::write_kept_answered(&path, b"the next record", &mut |line| {
+        told.push(line);
+    });
+    let reached = super::mappings::SAMPLED.take().is_none();
+    let left = (fs::read(&path).unwrap(), fs::read(&staging).ok());
+    fs::remove_dir_all(&dir).unwrap();
+    let refused = written
+        .map(drop)
+        .expect_err("a leftover with bytes refuses the write");
+    let named = format!(
+        "the staging name \"record.tmp\" in {} holds an entry this write did not make: a file of 14 bytes, \
+         where the write removes an empty file alone; the write leaves that entry and the record as they stand",
+        dir.display()
+    );
+    assert!(reached, "the clearing read the leftover's length");
+    assert_eq!(
+        (refused.kind(), refused.to_string(), told),
+        (
+            std::io::ErrorKind::AlreadyExists,
+            named,
+            Vec::<String>::new()
+        ),
+        "(the refusal's kind, its text, the lines told)"
+    );
+    assert_eq!(
+        left,
+        (
+            b"the earlier record".to_vec(),
+            Some(b"a whole record".to_vec())
+        ),
+        "(the record, the leftover)"
+    );
+}
+
+#[test]
+fn an_answered_path_write_tells_the_removal_of_an_empty_leftover_behind_its_write() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("told");
+    let (path, staging) = (dir.join("record"), dir.join("record.tmp"));
+    let told = std::cell::RefCell::new(Vec::new());
+    let write = |bytes: &[u8]| {
+        let mut tell = |line: String| {
+            let recorded = fs::read(&path).ok();
+            told.borrow_mut().push((line, recorded));
+        };
+        let written = Mappings::write_kept_answered(&path, bytes, &mut tell);
+        written.map(|(_, answer)| answer.map_err(|error| error.to_string()))
+    };
+    let first = write(b"the first record").map_err(|error| error.to_string());
+    fs::write(&staging, b"").unwrap();
+    let user = fs::metadata(&staging).unwrap().uid();
+    let second = write(b"the second record").map_err(|error| error.to_string());
+    fs::write(&staging, b"bytes").unwrap();
+    let third = write(b"the third record").map(drop);
+    let left = (fs::read(&path).unwrap(), fs::read(&staging).ok());
+    fs::remove_dir_all(&dir).unwrap();
+    let removed = format!(
+        "removed the staging entry \"record.tmp\" in {}: a file of user {user} with one name, empty",
+        dir.display()
+    );
+    assert_eq!(
+        (first, second, third.map_err(|error| error.kind())),
+        (
+            Ok(Ok(())),
+            Ok(Ok(())),
+            Err(std::io::ErrorKind::AlreadyExists)
+        ),
+        "(a write with no leftover, a write over an empty leftover, a write over a leftover with bytes)"
+    );
+    assert_eq!(
+        told.into_inner(),
+        [(removed, Some(b"the second record".to_vec()))],
+        "(each line told, the record's bytes when it was told)"
+    );
+    assert_eq!(
+        left,
+        (b"the second record".to_vec(), Some(b"bytes".to_vec())),
+        "(the record, the leftover with bytes)"
     );
 }
 
@@ -2718,6 +2816,78 @@ fn a_create_only_write_links_its_staged_file_at_mode_0600_and_sets_a_mode_change
                 ],
                 "(the form, a mode widened behind the link, the staged file's mode behind its link, the \
                  published file's mode, the staging name behind the write)"
+            );
+        },
+    );
+}
+
+fn unnamed_in(dir: &std::path::Path) -> Vec<(u32, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    let mut within = dir.as_os_str().as_bytes().to_vec();
+    within.extend_from_slice(b"/#");
+    let mut found = Vec::new();
+    for descriptor in fs::read_dir("/proc/self/fd").unwrap() {
+        let descriptor = descriptor.unwrap().path();
+        let Ok(target) = fs::read_link(&descriptor) else {
+            continue;
+        };
+        if target.as_os_str().as_bytes().starts_with(&within) {
+            let file = fs::metadata(&descriptor).unwrap();
+            found.push((file.mode() & 0o7777, file.len()));
+        }
+    }
+    found
+}
+
+#[test]
+fn a_private_write_holds_its_unnamed_staged_file_at_mode_0600_at_its_first_byte() {
+    crate::exact_child::run(
+        "bind::mappings_tests::a_private_write_holds_its_unnamed_staged_file_at_mode_0600_at_its_first_byte",
+        std::time::Duration::from_secs(60),
+        || {
+            use super::held_directory::HeldDirectory;
+            use super::record_step::{RecordStep, scripted_run};
+            const WRITTEN: &[u8] = b"the written record";
+            let mut seen = Vec::new();
+            for form in ["create_bytes", "create_bytes_in", "write_private"] {
+                let dir = scratch(&format!("first-byte-{form}"));
+                let earlier = narrowing_mask(&dir);
+                let held = HeldDirectory::open(&dir).unwrap();
+                let record = dir.join("record");
+                let at_write = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let (looked, within) = (std::rc::Rc::clone(&at_write), dir.clone());
+                let observe = move |step: RecordStep| {
+                    if step == RecordStep::Write {
+                        looked.borrow_mut().push(unnamed_in(&within));
+                    }
+                };
+                let (written, _) = scripted_run(&[], observe, || match form {
+                    "create_bytes" => Mappings::create_bytes(&record, WRITTEN),
+                    "create_bytes_in" => {
+                        Mappings::create_bytes_in(&held, "record".as_ref(), WRITTEN)
+                    }
+                    _ => Mappings::write_private(&record, WRITTEN).map(drop),
+                });
+                // SAFETY: `umask` reads no memory, and the child runs this one test, so no other test sees the
+                // changed mask.
+                unsafe { libc::umask(earlier) };
+                written.unwrap_or_else(|refused| panic!("{form}: {refused}"));
+                let first = at_write.borrow().first().cloned();
+                seen.push((form, first, fs::read(&record).unwrap() == WRITTEN));
+                drop(held);
+                fs::remove_dir_all(dir).unwrap();
+            }
+            let unwritten = Some(vec![(0o600, 0)]);
+            assert_eq!(
+                seen,
+                [
+                    ("create_bytes", unwritten.clone(), true),
+                    ("create_bytes_in", unwritten.clone(), true),
+                    ("write_private", unwritten, true),
+                ],
+                "(the form, the mode and the length of each unnamed file of the directory at the write's \
+                 first byte, the record holds the written bytes)"
             );
         },
     );

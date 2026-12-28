@@ -216,6 +216,11 @@ pub static FLOORS: LazyLock<Value> = LazyLock::new(|| {
 /// The SHA-256 of no bytes, in lower-case hexadecimal.
 pub const NO_PATCH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+/// The last policy version whose campaigns leave the target out of their id. A campaign whose own
+/// policy pin names a later version derives its id from its target's class, field and projected
+/// stratum as well.
+pub(super) const LAST_TARGETLESS: u64 = 6;
+
 pub const GATE_PROVENANCE: [&str; 8] = [
     "manifest_sha256",
     "judge_sha256",

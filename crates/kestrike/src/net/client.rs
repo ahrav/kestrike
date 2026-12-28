@@ -231,6 +231,8 @@ pub struct PollReport {
     pub other_version: Option<OtherVersion>,
     /// The poll counts each HOLDER frame a shard route takes only in `holders`.
     pub holders: u32,
+    /// The poll reports `withheld = true` only when it first withholds the active session and ends its GETs and uploads because the shard route does not bind its tenure.
+    pub withheld: bool,
     /// GETs this poll decided, whose terminal observations [`Client::terminal`] then gives. A GET that
     /// [`Client::cancel`] or [`Client::close`] ends counts in the fetch report's outcomes alone.
     /// The close consumes the client with that report, so callers read [`Client::fetch_report`] before closing.
@@ -901,7 +903,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         self.refused_retry_us = None;
         self.fetch.expire(&mut self.requests, now_us);
         self.receive_batch(now_us, report);
-        self.withhold_unrouted();
+        report.withheld = self.withhold_unrouted();
         self.fetch.tick(&mut self.requests, now_us);
         self.upload
             .tick(&mut self.requests, now_us, &report.accepted);
@@ -914,17 +916,18 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         report.decided = u32::try_from(self.fetch.decided() - decided).unwrap_or(u32::MAX);
     }
 
-    fn withhold_unrouted(&mut self) {
+    /// When the shard route stops admitting the active session's tenure, `withhold_unrouted` ends the session's GETs and uploads. It returns `true` only on the transition to `withheld = true`. A later call clears `withheld` if the route binds that tenure again.
+    fn withhold_unrouted(&mut self) -> bool {
         if self.withheld {
             self.withheld = match (self.shard, self.sessions.tenure(OWNER)) {
                 (Some(shard), Some(tenure)) => !self.routes.binds(shard, tenure),
                 _ => self.sessions.active(OWNER).is_some(),
             };
-            return;
+            return false;
         }
         // A session the route admits is active and keeps its requests.
         if self.routable() {
-            return;
+            return false;
         }
         if let Some(session) = self.sessions.active(OWNER) {
             end_requests(
@@ -935,6 +938,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             );
             self.withheld = true;
         }
+        self.withheld
     }
 
     fn receive_batch(&mut self, now_us: u64, report: &mut PollReport) {
@@ -1507,7 +1511,7 @@ impl<'m> Inbox<'_, 'm> {
     /// One parsed datagram authenticated alone; `None` for a frame that failed to authenticate. The caller dispatches and completes it as it does each frame of a verified pair, decoding the header `finish` takes from the authenticated frame at the call site.
     fn alone<'f, 'b>(&self, frame: &'f Frame<'b>) -> Option<Authenticated<'f, 'b>> {
         self.ring
-            .authenticate(frame, OWNER, self.endpoint, Direction::OwnerToClient)
+            .authenticate_with_crc(frame, OWNER, self.endpoint, Direction::OwnerToClient)
             .ok()
     }
 
@@ -1623,9 +1627,8 @@ impl<'m> Inbox<'_, 'm> {
                 match header.kind {
                     Kind::Start => self.fetch.start(self.requests, session, &header, now_us),
                     Kind::Data => {
-                        // The request check precedes the body crc: a fragment the window refuses drops before its body is summed, and a frame whose body crc failed drops after the session admitted it, so its sequence counts as seen.
                         let wanted = self.fetch.wants(self.requests, session, &header);
-                        if wanted.is_some() && frame.frame().check_body(self.crc).is_err() {
+                        if wanted.is_some() && frame.check_body(self.crc).is_err() {
                             return Taken::Dropped;
                         }
                         return Taken::Data(session, wanted);

@@ -1334,6 +1334,11 @@ fn extending(limit_s: u64) -> std::io::Result<Extending> {
 
 /// `entered` admits one owner of start `ordinal` under the owner lock, where `ordinal` names the last start, and
 /// records its entry ahead of the owner's first device step so that every later owner of `ordinal` is refused.
+/// The last start is the highest start record. An entry above it at the name of a record that only an owner
+/// writes is of a later start whose own record is gone, so `entered` refuses it ahead of the tenure record with
+/// the code `history`, tells the line of `none_above` and returns that line as the refusal's reason. It reads
+/// the start's own records first: an entry of any type at one of their names answers `entered`, also one that
+/// the listing of `none_above` would refuse.
 pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<OwnerLock, Refused> {
     let dir = base.state.as_path();
     if let Err(reason) = super::binding::state_held(Some(&lock), dir) {
@@ -1342,6 +1347,13 @@ pub(crate) fn entered(base: &Base, ordinal: u64, lock: OwnerLock) -> Result<Owne
     }
     is_last(last_start(dir), ordinal)?;
     unentered(dir, ordinal).map_err(|_| Refused::new("entered"))?;
+    if let Err(reason) = super::units::none_above(dir, ordinal) {
+        told(format_args!("{reason}"));
+        return Err(Refused {
+            reason: Some(reason),
+            ..Refused::new("history")
+        });
+    }
     if let Err(reason) = reserved(dir, "the owner", OWNER_RESERVE) {
         drop(lock);
         told(format_args!("{reason}"));
@@ -1846,11 +1858,6 @@ fn tenure(
     let mut clock = clock_us;
     let mut windowed = Windowed::of(&mut clock, base.limit_s, hand.stop_asked);
     let (record, tenure) = open(&mut rig, dir, shape, &storages, &mut windowed);
-    #[cfg(test)]
-    let record = {
-        let held = || super::binding::shard_held(&lock.0);
-        super::returned::refused(exercise, (serial, binder.stated_volume()), held, record)
-    };
     reported(&mut rig.started);
     let row = record.row(warm_reads_peak(&record, tenure.as_ref()));
     let noted = announced_row(base, ordinal, row, workload_sha256);
@@ -2442,7 +2449,7 @@ pub(crate) fn start_as<U: Units>(
 }
 
 /// `worded` returns the workload's kind word and the SHA-256 of the one snapshot the word was read from.
-fn worded(exercise: &Exercise) -> Result<(String, String), String> {
+pub(crate) fn worded(exercise: &Exercise) -> Result<(String, String), String> {
     let workload = admitted_workload(exercise)?;
     let (word, _, _) = exercise.kinded(&workload, None)?;
     Ok((word, sha256_of(&workload)))
@@ -2575,8 +2582,12 @@ pub(crate) fn launched(
         let probed = probed.and_then(|device| super::replace::unfinished(base).map(|()| device));
         #[cfg(test)]
         let probed = {
-            let (given, volume) = ((base, exercise.event), binder.stated_volume());
-            super::replace::succeeded(probed, given, volume, lock, &replaced)
+            let parks = (
+                binder.case() == super::binding::PARKS,
+                binder.stated_volume(),
+            );
+            let held = || super::binding::shard_held(&lock.0);
+            super::replace::slotted(probed, (base, exercise.event), parks, &held, &replaced)
         };
         #[cfg(test)]
         let probed = super::returned::readmitted(probed, (base, exercise.event), &replaced);
@@ -2626,8 +2637,6 @@ pub(crate) fn launched(
         units,
         &clock_us,
     );
-    #[cfg(test)]
-    super::replace::reported(&unopened);
     drop(cycle);
     exit_told(unopened)
 }
@@ -3320,6 +3329,7 @@ pub(crate) fn filled_by<C: Call>(
     let dir = exercise.base.state.as_path();
     let filled = connect(exercise, &pattern, &opening).map_err(|error| (1, error));
     let filled = filled.and_then(|mut call| {
+        let said = super::said::Deferred::begin();
         let admitted = roomed(&exercise.base, "fill", FILL_RESERVE)?;
         let held = follows.map_or_else(|| blank_book(dir, &exercise.header()), Ok);
         let written = held.and_then(|book| {
@@ -3331,6 +3341,7 @@ pub(crate) fn filled_by<C: Call>(
             Ok(book)
         });
         drop(admitted);
+        drop(said);
         let mut book = written.map_err(|error| (1, error))?;
         let session = opening.session.ok_or("the open record names no session");
         session
@@ -3639,6 +3650,7 @@ pub(crate) fn checked<'p, C: Call>(
     out: &mut impl Write,
     publisher: impl Into<Seam<'p>>,
 ) -> i32 {
+    let _said = super::said::Deferred::begin();
     let Seam { publisher, kept } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
@@ -3662,6 +3674,7 @@ pub(crate) fn checked<'p, C: Call>(
         let pattern = successor_pattern(pattern, &opening, peer.as_ref().map(beside))?;
         let (pattern, changed) = super::returned::patterned(exercise, pattern)?;
         let returned = super::returned::recorded(exercise, last, &opening, changed.as_ref());
+        let opening = super::returned::tenured(exercise, opening, changed.as_ref());
         Ok((
             pattern,
             opening,
@@ -3710,7 +3723,7 @@ pub(crate) fn checked<'p, C: Call>(
     if let Some(why) = strayed {
         return failed(&why);
     }
-    if let Err(reason) = super::replace::witnessed(exercise, &pattern, &ledger) {
+    if let Err(reason) = super::replace::witnessed(exercise, last, &pattern, &ledger) {
         return usage(&reason);
     }
     let start_us = start_reading(&start, seen.boot.as_deref(), seen.host_time);
