@@ -85,7 +85,7 @@ struct Turns {
     left_behind: Option<LeftBehind>,
 }
 
-/// What a case reads behind the return of the polling side's body, where the driver is closed or dropped, and ahead of the pools' release: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, `None` where the board took no fresh fetch core to read them through.
+/// What a case reads behind the return of the polling side's body and ahead of the pools' release: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, `None` where the board took no fresh fetch core to read them through.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LeftBehind {

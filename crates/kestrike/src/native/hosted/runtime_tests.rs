@@ -808,7 +808,7 @@ fn link_start(
                     gate.pass();
                 },
             );
-            // The body has returned and its driver is closed; the link's end, the view and the arena still stand.
+            // The body has returned; the link's end, the view and the arena still stand.
             returned(shell, &charged, view, releases);
             if let Err((stage, cause)) = served {
                 let release = Ok(ReleaseReport::default());

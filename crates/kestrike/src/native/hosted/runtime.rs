@@ -1285,7 +1285,7 @@ pub(crate) fn source_slots<P: Platform>(arena: &BufferArena<P>) -> u32 {
     (arena.config().pool(PoolKind::ReadResponse).count).min(1 << 16)
 }
 
-/// A case's read of what the body left behind its return, noted in the shell: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, read through a fetch core built over that board once the driver is gone. The call stands behind the body's return, where the driver is closed or dropped, and ahead of the release of the pools.
+/// A case's read of what the body left behind its return, noted in the shell: the data leases the receive view still counts, and the receive boxes the release board still counts as reserved, read through a fetch core built over that board, which takes none while a driver the body left standing holds it. The call stands behind the body's return and ahead of the release of the pools.
 #[cfg(test)]
 pub(crate) fn returned(
     shell: &Shell,
