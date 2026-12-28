@@ -102,8 +102,8 @@
     {
       "id": "a-captured-address-release-cannot-replay-refuses-the-eni",
       "property": "a-captured-address-release-cannot-replay-refuses-the-eni",
-      "transition": "Host::net_state over one ip address line whose address word holds #, holds a NUL or opens with a quote, and over an ordinary one",
-      "invariant": "release replays each address through ip -batch, so a captured address holding a word ip -batch would not replay as itself refuses as Unverifiable with the detail addresses; an ordinary address is recorded as the specification release replays",
+      "transition": "Host::net_state over the device's address listing with one address whose member local holds #, holds a NUL or opens with a quote, and over an ordinary one",
+      "invariant": "release replays each address through ip -batch, so a captured address holding a word ip -batch would not replay as itself refuses as Unverifiable, with the detail addresses for a # and for an opening quote and with the detail ip for a NUL, a raw control byte that puts the address listing outside the closed form; an ordinary address is recorded as the specification release replays",
       "job": "workspace",
       "tests": [
         "bind::eni_tests::an_unreplayable_captured_address_word_refuses",

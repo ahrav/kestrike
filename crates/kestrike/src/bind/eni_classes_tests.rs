@@ -1242,7 +1242,7 @@ fn a_name_whose_mac_changes_while_a_listing_runs_hands_out_no_state_and_no_class
 }
 
 #[test]
-fn the_capture_and_the_classes_read_the_address_listing_of_an_interface_named_inet() {
+fn the_capture_and_the_classes_read_the_address_line_of_an_interface_named_inet() {
     let fixture = Fixture::new(512);
     let net = fixture.host.sys.join("class/net");
     std::fs::rename(net.join("ens6"), net.join("inet")).unwrap();
