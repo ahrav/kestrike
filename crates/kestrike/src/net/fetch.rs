@@ -815,7 +815,6 @@ pub struct FetchCore<'p> {
     board: u64,
     /// The slots whose request may have a CANCEL, GET or ACK to send; `poll` visits only these and the slots the board marks.
     marked: Marks,
-    /// Since the last [`drain_touched`](Self::drain_touched), `touched` holds each slot where the core stored a fragment of the slot's GET, a START advanced its base, or the core counted its outcome.
     touched: Marks,
     /// Boxes the live requests reserve: the sum of their initial grants.
     promised: u32,
