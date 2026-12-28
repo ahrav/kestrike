@@ -460,6 +460,22 @@ pub(crate) fn current_cpu() -> Option<u32> {
     cpu_in(Host::regular("/proc/thread-self/stat".as_ref()).ok()?)
 }
 
+pub(crate) fn core_below(limit: u32) -> Result<u32, String> {
+    let running = current_cpu().ok_or("the current CPU")?;
+    if running < limit {
+        return Ok(running);
+    }
+    let allowed = CpuSet::current().map_err(|error| format!("environment core: {error}"))?;
+    let mut cpus = allowed.cpus().filter_map(|cpu| u32::try_from(cpu).ok());
+    cpus.find(|&cpu| cpu < limit).ok_or_else(|| {
+        format!(
+            "environment core: this thread runs on CPU {running} and may use no CPU below {limit}, the native \
+             environment's limit on a core's number; allow the run a CPU below {limit} and one CPU more, and run \
+             again"
+        )
+    })
+}
+
 pub(super) fn cpu_in(stat: impl std::io::Read) -> Option<u32> {
     let bytes = Host::bytes_within(stat, STAT_BYTES).ok()??;
     let close = bytes.iter().rposition(|&byte| byte == b')')?;

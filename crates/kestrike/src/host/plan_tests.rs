@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     BUDGET, COVERAGE_SHARE, Hosted, INTERVALS, Plan, Reader, Refused, SUFFIX, TICK,
-    coverage_ceiling, recovery_cpus,
+    coverage_ceiling, recovery_cpus, recovery_cpus_below,
 };
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
@@ -982,6 +982,54 @@ fn the_recovery_cpus_leave_out_the_one_cpu_the_read_returns_as_the_owner_s() {
         let refused = recovery_cpus().expect_err("a thread of one CPU has no recovery CPU");
         let words = format!("recovery CPUs: none apart from the owner's CPU {owner}");
         assert_eq!(refused, words);
+    });
+    case.join().expect("the case's thread");
+}
+
+/// The owner's CPU is one the native environment takes. A thread that runs on the higher of its two CPUs, read
+/// under a limit of that CPU's number, gets the lower CPU as the owner's and the higher as its recovery set.
+/// Bound to the higher CPU alone it is permitted no CPU below the limit, and the read ends with the words that
+/// name the CPU it runs on and the limit. A read that returns the CPU the thread runs on gives the first thread
+/// the higher CPU, which the environment refuses.
+#[test]
+fn the_owner_s_cpu_lies_below_the_environment_s_limit_and_a_thread_with_none_below_it_ends_by_name()
+{
+    let case = std::thread::spawn(|| {
+        let permitted = CpuSet::current().expect("the thread's affinity mask");
+        let (Some(low), Some(high)) = (permitted.cpus().next(), permitted.cpus().last()) else {
+            panic!("the thread is permitted a CPU");
+        };
+        if low == high {
+            crate::bind::fixture::not_run("the case needs two CPUs its thread may use");
+            return;
+        }
+        let bind = |cpus: &[usize]| {
+            let set = CpuSet::from_cpus(cpus).expect("CPUs of the mask");
+            set.apply_current().expect("the bind");
+        };
+        let (lower, higher) = (low as u32, high as u32);
+        let read = (0..1000).find_map(|_| {
+            bind(&[high]);
+            bind(&[low, high]);
+            let ahead = crate::soak::current_cpu();
+            let read = recovery_cpus_below(higher);
+            (ahead == Some(higher) && crate::soak::current_cpu() == Some(higher)).then_some(read)
+        });
+        let read =
+            read.expect("premise: a thread bound to its higher CPU and then to both runs on it");
+        let other = CpuSet::from_cpus(&[high]).expect("a CPU of the mask");
+        assert_eq!(
+            read,
+            Ok((other, lower)),
+            "the limit is CPU {high}, where the thread runs"
+        );
+        bind(&[high]);
+        let words = format!(
+            "recovery CPUs: environment core: this thread runs on CPU {high} and may use no CPU below {high}, \
+             the native environment's limit on a core's number; allow the run a CPU below {high} and one CPU \
+             more, and run again"
+        );
+        assert_eq!(recovery_cpus_below(higher), Err(words));
     });
     case.join().expect("the case's thread");
 }
