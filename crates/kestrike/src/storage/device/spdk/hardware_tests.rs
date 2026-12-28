@@ -3556,16 +3556,17 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
 /// assignment's instance, volume and attachment. An attach entry's key incarnation is the same on every
 /// volume and instance, so a directory that a run of the entry filled for another volume or instance
 /// carries it, and the attach behind the case refuses such a directory only behind the environment's start.
-/// A directory with no `assignment` file, an empty one or one with a host key alone, passes the assignment's
-/// holds and is written as [`recorded`] writes it. Behind the write the local record is held to the entry
-/// again.
+/// A local record that stands with no `assignment` file beside it is refused: no assignment owns it. A
+/// directory with no `assignment` file and no local record, an empty directory or one that holds a host key
+/// alone, passes the assignment's holds and is written as [`recorded`] writes it. Behind the write the local
+/// record is held to the entry again.
 ///
 /// # Errors
 ///
 /// In words: the directory the rule refuses, the refusal of [`held_to_entry`] ahead of the write or behind
 /// it, an assignment that does not verify, the key incarnation it carries where that is not the entry's, the
-/// instance or the volume it names where that is not the host's or the mappings', and a local record it does
-/// not own.
+/// instance or the volume it names where that is not the host's or the mappings', a local record it does
+/// not own, and a local record that stands with no assignment.
 ///
 /// # Panics
 ///
@@ -3585,7 +3586,8 @@ fn recorded_as<M: crate::bind::Metadata>(
     lock.check_authority_directory().map_err(|error| {
         format!("not a 0700 state directory of this user outside /run: {error:?}")
     })?;
-    if lock.local() != Err(Local::Absent) {
+    let stands = lock.local() != Err(Local::Absent);
+    if stands {
         held_to_entry(lock, entry)?;
     }
     if lock.state_dir().join("assignment").exists() {
@@ -3629,6 +3631,10 @@ fn recorded_as<M: crate::bind::Metadata>(
                 )
             })?;
         }
+    } else if stands {
+        return Err(
+            "the state directory holds a local record and no assignment that owns it".to_owned(),
+        );
     }
     recorded(lock, host, &connect(), entry);
     held_to_entry(lock, entry)
