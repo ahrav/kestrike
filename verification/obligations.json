@@ -24975,8 +24975,8 @@
     {
       "id": "serve-search-due-get-stages-within-k-under-reply-pressure",
       "property": "u10-p-serve-ready-request-stages-within-k",
-      "transition": "the finite ServeCore search at a batch of two from the fresh core at depth 7, no fault and no advance, where the staging lookahead polls a copy six times and before each poll the other peer queues every refusal the full table draws",
-      "invariant": "at every searched state where a live GET has an unsent delivered fragment inside its grant, its peer's pacer holds eight tokens, the shaper is unshaped with no refused frame waiting and the sender takes every staged frame, a DATA frame for that fragment stages within six polls while, whenever every table slot holds a GET, the other peer queues a refusal on each of its free lanes before each poll; the search stores 880 states that a poll reached whose batch replies filled while a request was due, and a core that stages replies first after such a poll starves a due GET",
+      "transition": "the finite ServeCore search at a batch of two from the fresh core at depth 7, no fault and no advance, where the staging lookahead polls a copy four times and before each poll the other peer queues every refusal the full table draws",
+      "invariant": "at every searched state where a live GET has an unsent delivered fragment inside its grant, whose read ended where the fragment is the manifest's last, its peer's pacer holds eight tokens, the shaper is unshaped with no refused frame waiting and the sender takes every staged frame, a DATA frame for that fragment stages within four polls while, whenever every table slot holds a GET, the other peer queues a refusal on each of its free lanes before each poll; the search stores 720 states that a poll reached whose batch replies filled while a request was due, and a core that stages replies first after such a poll starves a due GET",
       "job": "search-nightly",
       "tests": [
         "net::serve_search_tests::the_pressed_search_exhausts_its_bound"
@@ -24987,7 +24987,7 @@
           "violation": "lane 3 starved under reply pressure after 7 actions"
         }
       ],
-      "reference": "the search's pinned totals and its pinned, printed activation count; the bound derived in the test from the batch, the two table slots and START before DATA, met at its last poll by the ordinary lane's duplicated-GET witness; the activation count also witnesses u10-p-serve-search-reaches-reply-saturation and the staging order u10-serve-rounds-visit-each-peer-and-ready-slot-once"
+      "reference": "the search's pinned totals and its pinned, printed activation count; the bound derived in the test from the batch, the two table slots and a resent fragment before the due one, met at its last poll by the ordinary lane's duplicated-GET witness; the activation count also witnesses u10-p-serve-search-reaches-reply-saturation and the staging order u10-serve-rounds-visit-each-peer-and-ready-slot-once"
     },
     {
       "id": "serve-search-exhausts-its-completed-held-bound",

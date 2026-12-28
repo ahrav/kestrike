@@ -15,11 +15,12 @@ use crate::storage::{EngineBudget, SourceRange};
 
 use super::datagram::PeerId;
 use super::frame::{Header, Kind, Status};
+use super::namespace::{Operation, Route};
 use super::pace::Shaper;
 use super::requests::{RequestId, RequestTable};
 use super::serve::{Chunk, GetOutcome, Manifest, ReadEnd, Retained, ServeConfig};
 use super::serve_tests::{CONFIG, Core, Tx, ack, get, session, shaped_core};
-use super::served::{Request, Requests};
+use super::served::{Outcome, Request, Requests};
 use super::session::Admitted;
 
 /// Peers, wire slots per peer and request-table slots of the searched core.
@@ -159,8 +160,6 @@ pub(super) struct World {
     /// The terminal of every live or released GET that reached one, ordered
     /// by `(peer, request)`.
     pub(super) settled: Vec<Settled>,
-    /// Whether each lane's GET sent COMPLETE while the device held one of
-    /// its chunks.
     pub(super) completed_held: [bool; LANES],
     /// Frames and releases that break each terminal rule.
     pub(super) broken: Broken,
@@ -173,8 +172,6 @@ pub(super) struct World {
 /// Counts of frames and releases that break each terminal rule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Broken {
-    /// COMPLETE frames sent before the read ended and the client's ACK
-    /// reported every fragment received.
     pub(super) early: u32,
     /// ERROR frames sent as the first terminal of a GET whose read ended
     /// and whose client reported every fragment received.
@@ -205,19 +202,14 @@ impl Broken {
 pub(super) enum Plant {
     #[default]
     None,
-    /// The core stages COMPLETE ahead of every DATA frame.
     EarlyComplete,
     /// The core stages every terminal frame twice.
     DoubleTerminal,
     /// The core releases every ended GET at a drain, its held chunks
     /// included.
     HeldRelease,
-    /// The core ends each GET at its COMPLETE, and the COMPLETE frame stays
-    /// inside the core.
     SilentComplete,
     ErrorForComplete,
-    /// The core's COMPLETE frames carry another allocation than the bound
-    /// object's.
     WrongManifest,
     /// The core sends a replay whose manifest differs from the settled
     /// terminal's manifest.
@@ -231,12 +223,15 @@ pub(super) enum Plant {
     RepliesFirst,
 }
 
-/// A terminal frame's logical result: its kind, an ERROR's status, a
-/// COMPLETE's manifest, and the GET's key. The replay rule holds a terminal
-/// answering an owed replay to the result the GET settled with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum End {
+    Complete,
+    Error,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Logical {
-    pub(super) kind: Kind,
+    pub(super) end: End,
     pub(super) status: u16,
     pub(super) allocation: u64,
     pub(super) metadata_len: u32,
@@ -247,7 +242,7 @@ pub(super) struct Logical {
 impl Logical {
     fn of(header: &Header) -> Self {
         Self {
-            kind: header.kind,
+            end: End::Error,
             status: header.status,
             allocation: header.allocation,
             metadata_len: header.metadata_len,
@@ -256,20 +251,17 @@ impl Logical {
         }
     }
 
-    /// The logical result a terminal of `kind` and `status` carries for the
-    /// GET `request`: the bound object's manifest under COMPLETE, and the
-    /// request's key.
-    fn of_get(kind: Kind, status: u16, request: &Header) -> Self {
-        let manifest = match kind {
-            Kind::Complete => MANIFEST,
-            _ => Manifest {
+    fn of_get(end: End, status: u16, request: &Header) -> Self {
+        let manifest = match end {
+            End::Complete => MANIFEST,
+            End::Error => Manifest {
                 allocation: 0,
                 metadata_len: 0,
                 body_len: 0,
             },
         };
         Self {
-            kind,
+            end,
             status,
             allocation: manifest.allocation,
             metadata_len: manifest.metadata_len,
@@ -281,7 +273,18 @@ impl Logical {
     /// The result the terminal monitor records when a CANCEL ends the GET
     /// `request`.
     fn cancelled(request: &Header) -> Self {
-        Self::of_get(Kind::Error, Status::Cancelled as u16, request)
+        Self::of_get(End::Error, Status::Cancelled as u16, request)
+    }
+
+    fn completed(manifest: Manifest, key: [u8; 32]) -> Self {
+        Self {
+            end: End::Complete,
+            status: 0,
+            allocation: manifest.allocation,
+            metadata_len: manifest.metadata_len,
+            body_len: manifest.body_len,
+            key,
+        }
     }
 }
 
@@ -292,9 +295,6 @@ impl Logical {
 pub(super) struct Settled {
     pub(super) peer: PeerId,
     pub(super) request: u64,
-    /// The first COMPLETE or ERROR frame sent for the GET, or, for a GET
-    /// its client's CANCEL ended, the cancelled ERROR the core caches and
-    /// replays to a duplicate.
     pub(super) terminal: Logical,
     /// Replays the core queued and kept for the GET after its terminal,
     /// each of which a further terminal frame answers.
@@ -307,10 +307,10 @@ impl World {
             .binary_search_by_key(&(peer, request), |settled| (settled.peer, settled.request))
     }
 
-    pub(super) fn terminal(&self, lane: usize) -> Option<Kind> {
+    pub(super) fn terminal(&self, lane: usize) -> Option<End> {
         let live = self.live[lane]?;
         let at = self.settled_at(peer(lane), live.request.request).ok()?;
-        Some(self.settled[at].terminal.kind)
+        Some(self.settled[at].terminal.end)
     }
 
     fn settle(&mut self, peer: PeerId, request: u64, terminal: Logical) {
@@ -326,7 +326,9 @@ impl World {
     }
 
     pub(super) fn owe(&mut self, peer: PeerId, request: u64, queued: u8) {
-        if let Ok(at) = self.settled_at(peer, request) {
+        if let Ok(at) = self.settled_at(peer, request)
+            && self.settled[at].terminal.end == End::Error
+        {
             let owed = &mut self.settled[at].owed;
             *owed = owed.saturating_add(queued);
         }
@@ -341,13 +343,13 @@ fn terminal(
     (peer, request, terminal): (PeerId, u64, Logical),
     live: Option<(usize, Live, bool)>,
 ) {
-    let complete = terminal.kind == Kind::Complete;
+    let complete = terminal.end == End::Complete;
     let first = world.settled_at(peer, request).is_err();
     if let Some((lane, live, ended)) = live {
         let ready = live.read_ended && live.acked >= MANIFEST.count();
         world.broken.early += u32::from(complete && !ready);
         world.broken.errored += u32::from(!complete && ready && first);
-        let expected = Logical::of_get(terminal.kind, terminal.status, &live.request);
+        let expected = Logical::of_get(terminal.end, terminal.status, &live.request);
         world.broken.mismatched += u32::from(first && terminal != expected);
         world.broken.unended += u32::from(!ended);
         world.completed_held[lane] |= complete && world.holds[lane] > 0;
@@ -370,6 +372,21 @@ fn terminal(
 fn replays<C: Chunk>(core: &Core<C>) -> (u64, u64) {
     let report = core.report();
     (report.replays, report.dropped_replies)
+}
+
+fn retained<C: Chunk>(core: &Core<C>, lane: usize, request: &Header) -> Option<Logical> {
+    let wire = RequestId::from_wire(request.request);
+    let Route::Same {
+        cached: Some(row), ..
+    } = core.requests.lookup(peer(lane), wire, Operation::Get)
+    else {
+        return None;
+    };
+    let Outcome::Get(row) = row.outcome else {
+        return None;
+    };
+    let (manifest, key) = row.completed()?;
+    Some(Logical::completed(manifest, key))
 }
 
 /// Counts the replays the core queued and kept since [`replays`] read
@@ -594,6 +611,7 @@ pub(super) fn apply<C: Chunk + Hold + for<'a> Retained<'a>>(
         Action::Ack(lane, base, grant, mask) => {
             node.budgets.faults -= u8::from(mask != 0);
             let replays = replays(core);
+            let completed = core.report().completed;
             let live = world.live[lane].as_mut().expect("a live GET");
             live.acked = base;
             live.grant = grant;
@@ -603,6 +621,30 @@ pub(super) fn apply<C: Chunk + Hold + for<'a> Retained<'a>>(
             };
             core.ack(admitted(lane), &header, now);
             owe(world, core, lane, replays);
+            let live = world.live[lane].expect("a live GET");
+            let counted = core.report().completed > completed;
+            let at = (peer(lane), live.request.request);
+            let retained = retained(core, lane, &live.request);
+            world.broken.mismatched += u32::from(counted && retained.is_none());
+            let kept = retained.unwrap_or(Logical::of_get(End::Complete, 0, &live.request));
+            let error = Logical::of_get(End::Error, Status::TimedOut as u16, &live.request);
+            let unsettled = world.settled_at(at.0, at.1).is_err();
+            let seen: &[Logical] = match world.plant {
+                Plant::EarlyComplete if unsettled => &[kept],
+                Plant::SilentComplete => &[],
+                Plant::DoubleTerminal if counted => &[kept; 2],
+                Plant::ErrorForComplete if counted => &[error],
+                Plant::WrongManifest if counted => &[Logical {
+                    allocation: kept.allocation ^ 1,
+                    ..kept
+                }],
+                _ if counted => &[kept],
+                _ => &[],
+            };
+            for &logical in seen {
+                let ended = core.requests.get_is_ended(live.id);
+                terminal(world, (at.0, at.1, logical), Some((lane, live, ended)));
+            }
         }
         Action::StaleAck(lane) => {
             node.budgets.faults -= 1;
@@ -644,7 +686,7 @@ pub(super) fn apply<C: Chunk + Hold + for<'a> Retained<'a>>(
                 let start = u64::from(live.delivered) * CHUNK;
                 let chunk = chunk(start);
                 let device = chunk.hold().get();
-                if core.chunk(live.id, MANIFEST, start..start + CHUNK, chunk, &[], now) {
+                if core.chunk_open(live.id, MANIFEST, start..start + CHUNK, chunk, &[], now) {
                     world.holds[lane] += u8::from(device);
                 }
                 live.delivered += 1;
@@ -704,12 +746,8 @@ pub(super) fn apply<C: Chunk + Hold + for<'a> Retained<'a>>(
                         });
                         let settled = world.settled_at(out.peer, header.request).is_ok();
                         let frames: &[Kind] = match (plant, kind) {
-                            (Plant::EarlyComplete, Kind::Data) => &[Kind::Complete, Kind::Data],
-                            (Plant::DataAfterTerminal, Kind::Complete) if settled => &[Kind::Data],
-                            (Plant::DoubleTerminal, Kind::Complete) => &[Kind::Complete; 2],
+                            (Plant::DataAfterTerminal, Kind::Error) if settled => &[Kind::Data],
                             (Plant::DoubleTerminal, Kind::Error) => &[Kind::Error; 2],
-                            (Plant::ErrorForComplete, Kind::Complete) => &[Kind::Error],
-                            (Plant::SilentComplete, Kind::Complete) => &[],
                             _ => std::slice::from_ref(&kind),
                         };
                         for &frame in frames {
@@ -718,16 +756,10 @@ pub(super) fn apply<C: Chunk + Hold + for<'a> Retained<'a>>(
                                 .push((out.peer, frame, header.request, header.index));
                             let at = (out.peer, header.request);
                             match frame {
-                                Kind::Complete | Kind::Error => {
-                                    let mut terminal = Logical {
-                                        kind: frame,
-                                        ..Logical::of(&header)
-                                    };
+                                Kind::Error => {
+                                    let mut terminal = Logical::of(&header);
                                     let replay = world.settled_at(at.0, at.1).is_ok();
                                     if plant == Plant::ConflictingReplay && replay {
-                                        terminal.allocation ^= 1;
-                                    }
-                                    if plant == Plant::WrongManifest && frame == Kind::Complete {
                                         terminal.allocation ^= 1;
                                     }
                                     terminals.push((at, terminal, lane));

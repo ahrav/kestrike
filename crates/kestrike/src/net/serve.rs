@@ -197,6 +197,16 @@ pub struct GetRow {
     terminal: Terminal,
 }
 
+#[cfg(test)]
+impl GetRow {
+    pub(super) fn completed(&self) -> Option<(Manifest, [u8; 32])> {
+        match self.terminal {
+            Terminal::Complete(manifest) => Some((manifest, self.fingerprint.key)),
+            _ => None,
+        }
+    }
+}
+
 /// A frame the core sends: the request fields of its header, the session epoch it is bound to, and its payload pieces, borrowed from retained chunks until the send returns.
 /// A piece from a chunk that can be a transmit source carries its source range as well as its bytes.
 /// The caller fills the principal, key epoch, boot nonces, sequence and the header epoch from `epoch`, then tags it.
