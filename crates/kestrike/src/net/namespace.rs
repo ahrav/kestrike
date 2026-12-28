@@ -474,6 +474,45 @@ impl<R: Operated, T: Operated + Copy> Namespace<R, T> {
         Ok(id)
     }
 
+    /// For an unbound slot, `readmit` binds the wire identity at the watermark to a new table handle and returns that handle. It preserves the watermark and the `REFUSED` bits.
+    ///
+    /// # Errors
+    ///
+    /// Checked in order:
+    /// - `Outside`: the peer or wire slot lies outside the namespace.
+    /// - `Busy`: a request holds the binding.
+    /// - `Stale`: the generation differs from the watermark.
+    /// - `Pressure`: the peer's share or the table is full.
+    pub(super) fn readmit(
+        &mut self,
+        peer: PeerId,
+        wire: RequestId,
+        build: impl FnOnce() -> R,
+    ) -> Result<RequestId, Refusal> {
+        let at = self.at(peer, wire.slot()).ok_or(Refusal::Outside)?;
+        let seen = self.marks[at].seen;
+        if seen & BOUND != 0 {
+            return Err(Refusal::Busy);
+        }
+        if seen & WATERMARK != wire.generation() + 1 {
+            return Err(Refusal::Stale);
+        }
+        self.table.room(peer).map_err(Refusal::Pressure)?;
+        let record = build();
+        let put = match record.operation() {
+            Operation::Get => 0,
+            Operation::Put => BOUND_PUT,
+        };
+        let Ok(id) = self.table.admit(peer, record) else {
+            unreachable!("the table has room for the peer")
+        };
+        self.marks[at] = Mark {
+            seen: (wire.generation() + 1) | BOUND | put | (seen & REFUSED),
+            active: id.wire(),
+        };
+        Ok(id)
+    }
+
     /// Replaces the retained row when `peer`'s wire `slot` still binds table handle `id`
     /// and that record belongs to `peer`. A mismatched binding preserves the row.
     /// The caller supplies the request's operation, session epoch and expiry.

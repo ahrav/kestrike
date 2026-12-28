@@ -546,6 +546,14 @@ impl Fetch {
                 .is_some_and(|manifest| self.base == manifest.count())
     }
 
+    fn final_ack(&self) -> bool {
+        crate::probe::link_five()
+            && matches!(self.outcome, None | Some(Outcome::Complete))
+            && self
+                .manifest
+                .is_some_and(|manifest| manifest.count() > 0 && self.base == manifest.count())
+    }
+
     /// When the current gap next queues a gap ACK, or `None` outside a gap.
     fn gap_due(&self) -> Option<u64> {
         let wait = if self.gap_reported {
@@ -1181,7 +1189,7 @@ impl<'p> FetchCore<'p> {
                     );
                 }
                 // A fragment below the base is a resend: the owner missed the ACK that covers it.
-                if header.index < fetch.base && fetch.outcome.is_none() {
+                if header.index < fetch.base && (fetch.outcome.is_none() || fetch.final_ack()) {
                     fetch.ack_due = true;
                     self.marked.set(id.slot());
                 } else if fetch.outcome.is_some() && fetch.cancel_due.is_none() {
@@ -1205,7 +1213,11 @@ impl<'p> FetchCore<'p> {
             fetch.ack_due = true;
             self.marked.set(id.slot());
         }
-        if crate::probe::bind_at_data() && fetch.manifest.is_none() && !fetch.first_get_due() {
+        let folds = crate::probe::one_frame() && manifest.count() == 1;
+        if (crate::probe::bind_at_data() || crate::probe::link_five() || folds)
+            && fetch.manifest.is_none()
+            && !fetch.first_get_due()
+        {
             // When `bind_at_data()` binds a manifest within the request's metadata and body caps, the request discards held fragments for other manifests.
             if manifest.metadata_len > fetch.metadata_cap || manifest.body_len > fetch.body_cap {
                 self.finish(requests, id, Status::TooLarge, Decider::Cancel);
@@ -1213,7 +1225,7 @@ impl<'p> FetchCore<'p> {
             }
             fetch.manifest = Some(manifest);
             fetch.get_due = false;
-            fetch.ack_due = true;
+            fetch.ack_due |= !crate::probe::link_five();
             fetch.attempts = 0;
             self.marked.set(id.slot());
             let entries = &mut self.held[entries(id, window)];
@@ -1244,6 +1256,19 @@ impl<'p> FetchCore<'p> {
             self.marked.set(id.slot());
         } else {
             advance(fetch, &self.held[entries(id, window)], &self.marked, id);
+        }
+        if fetch.final_ack() && fetch.outcome.is_none() {
+            fetch.ack_due = true;
+            fetch.decide(Outcome::Complete, Decider::Owner, now_us);
+            self.count(Outcome::Complete, Decider::Owner);
+            self.marked.set(id.slot());
+        }
+        if folds && fetch.base == 1 && fetch.outcome.is_none() {
+            fetch.ack_due = false;
+            fetch.decide(Outcome::Complete, Decider::Owner, now_us);
+            self.count(Outcome::Complete, Decider::Owner);
+            self.timers.set(usize::from(id.slot()), None);
+            return;
         }
         fetch.track_gap(now_us);
         self.retime(id.slot(), fetch);
@@ -1446,10 +1471,11 @@ impl<'p> FetchCore<'p> {
     /// Retires request `id` after its outcome is decided and any CANCEL is sent. Retirement drops unclaimed fragments and frees the wire slot for the peer's next request. Issued leases remain valid. Returns whether the entry was retired.
     pub fn close(&mut self, requests: &mut ClientRequests<'p>, id: RequestId) -> bool {
         self.check_pair(requests);
-        let Some(fetch) = requests
-            .fetch(id)
-            .filter(|fetch| fetch.outcome.is_some() && fetch.cancel_due.is_none())
-        else {
+        let Some(fetch) = requests.fetch(id).filter(|fetch| {
+            fetch.outcome.is_some()
+                && fetch.cancel_due.is_none()
+                && !(fetch.final_ack() && fetch.ack_due)
+        }) else {
             return false;
         };
         let window = &mut self.held[entries(id, self.config.window)];
@@ -1604,7 +1630,7 @@ impl<'p> FetchCore<'p> {
             return false;
         };
         if fetch.outcome.is_some() {
-            return fetch.cancel_due.is_some();
+            return fetch.cancel_due.is_some() || (fetch.final_ack() && fetch.ack_due);
         }
         fetch.get_due || fetch.ack_due || fetch.grant_due(fetch.grant(self.releases.released(id)))
     }
@@ -2037,7 +2063,10 @@ impl Due {
             return Some(Self::Cancel(status));
         }
         if fetch.outcome.is_some() {
-            return None;
+            return match fetch.manifest {
+                Some(manifest) if fetch.final_ack() && fetch.ack_due => Some(Self::Ack(manifest)),
+                _ => None,
+            };
         }
         if fetch.get_due {
             return Some(Self::Get);

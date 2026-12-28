@@ -452,8 +452,11 @@ impl<C: Chunk> Serve<C> {
             return true;
         };
         match candidate_frame(self) {
-            Some(Next::Data { offset, len, .. }) => {
-                cover(self.held_chunks(), &(offset..offset + u64::from(len))).is_none()
+            Some(Next::Data {
+                index, offset, len, ..
+            }) => {
+                (crate::probe::link_five() && index + 1 == manifest.count())
+                    || cover(self.held_chunks(), &(offset..offset + u64::from(len))).is_none()
             }
             Some(Next::Error(_) | Next::Start | Next::Complete) => false,
             None => self.next >= manifest.count(),
@@ -1049,11 +1052,27 @@ impl ServeCore {
             );
             return self.refuse(&ask, Status::InvalidRequest);
         }
+        let mut again = false;
         match requests.route(session.peer, id, Operation::Get) {
             Route::Outside => return self.refuse(&ask, Status::InvalidRequest),
             Route::Older | Route::WrongOperation => return GetOutcome::Dropped,
             Route::Same { active, cached } => {
-                return self.duplicate(requests, &ask, active, cached, now_us);
+                // With `one_frame()` enabled, a matching GET retry for a completed single-frame transfer is eligible for readmission so the owner can resend a missed DATA frame.
+                again = crate::probe::one_frame()
+                    && active.is_none()
+                    && matches!(
+                        cached.and_then(|row| row.current(session.epoch, now_us)),
+                        Some(Outcome::Get(GetRow {
+                            fingerprint: kept,
+                            terminal: Terminal::Complete(manifest),
+                        })) if kept == fingerprint && manifest.count() == 1
+                    );
+                if !again {
+                    return self.duplicate(requests, &ask, active, cached, now_us);
+                }
+                self.report.duplicates += 1;
+                crate::probe::count(crate::probe::C_DUPLICATES, 1);
+                crate::probe::count(crate::probe::C_READ_AGAIN, 1);
             }
             Route::Fresh => {}
         }
@@ -1090,7 +1109,11 @@ impl ServeCore {
         };
         // The bound stands behind the namespace's own checks: at the bound the namespace is asked first, and its refusal answers where it has one, so a table whose every slot a read backs is refused as it is without the bound.
         let admitted = if self.gets < self.read_backed {
-            requests.admit(session.peer, id, serve).map(Some)
+            if again {
+                requests.readmit(session.peer, id, serve).map(Some)
+            } else {
+                requests.admit(session.peer, id, serve).map(Some)
+            }
         } else {
             requests.admissible(session.peer, id).map(|()| None)
         };
@@ -1101,12 +1124,22 @@ impl ServeCore {
             Err(Refusal::Exhausted) => return self.refuse(&ask, Status::CounterExhausted),
             refused @ (Ok(None) | Err(Refusal::Busy | Refusal::Pressure(_))) => {
                 match refused {
-                    Ok(_) => self.report.refused_pressure.reads += 1,
-                    Err(Refusal::Busy) => self.report.refused_pressure.busy += 1,
+                    Ok(_) => {
+                        self.report.refused_pressure.reads += 1;
+                        crate::probe::count(crate::probe::C_REFUSED_READS, 1);
+                    }
+                    Err(Refusal::Busy) => {
+                        self.report.refused_pressure.busy += 1;
+                        crate::probe::count(crate::probe::C_REFUSED_BUSY, 1);
+                    }
                     Err(Refusal::Pressure(RequestPressure::Peer)) => {
                         self.report.refused_pressure.peer += 1;
+                        crate::probe::count(crate::probe::C_REFUSED_PEER, 1);
                     }
-                    Err(_) => self.report.refused_pressure.table += 1,
+                    Err(_) => {
+                        self.report.refused_pressure.table += 1;
+                        crate::probe::count(crate::probe::C_REFUSED_TABLE, 1);
+                    }
                 }
                 // The refusal settles the identity, so no retransmission starts
                 // a read the refused client never drives. On a free slot a
@@ -1126,6 +1159,7 @@ impl ServeCore {
                         }),
                     }),
                 );
+                crate::probe::count(crate::probe::C_REFUSED_PRESSURE, 1);
                 return self.refuse(&ask, Status::RequestPressure);
             }
         };
@@ -1532,14 +1566,16 @@ impl ServeCore {
                     return false;
                 }
                 serve.manifest = Some(manifest);
-                serve.start_due = true;
+                let lean = crate::probe::link_five() && manifest.count() > 0;
+                serve.start_due = !lean;
+                serve.start_acked = lean;
                 crate::probe::sh_bound(usize::from(id.slot()), manifest.count());
                 if manifest.count() > crate::probe::short_max().max(1) {
                     let slot = usize::from(id.slot());
                     self.long[slot / 64] |= 1 << (slot % 64);
                 }
                 // The request now waits on the START receipt; a disarmed request arms its retry from its last progress.
-                if std::mem::take(&mut serve.disarmed) {
+                if serve.start_due && std::mem::take(&mut serve.disarmed) {
                     let retry_at = serve.retry_from_progress(self.config.retry_us);
                     self.arm(id, retry_at);
                 }
@@ -1574,9 +1610,11 @@ impl ServeCore {
             ReadEnd::Complete(_) => {
                 serve.read_complete = true;
                 self.end_read_wait(serve, now_us);
-                serve.complete_due |= serve
-                    .manifest
-                    .is_some_and(|m| serve.base == m.count() && serve.start_acked);
+                serve.complete_due |= serve.manifest.is_some_and(|m| {
+                    serve.base == m.count()
+                        && serve.start_acked
+                        && !(crate::probe::link_five() && m.count() > 0)
+                });
                 self.mark(id);
             }
             ReadEnd::Failed(status) => self.end(requests, id, Some(status), now_us),
@@ -1694,15 +1732,24 @@ impl ServeCore {
             serve.hole_rounds = (serve.hole_rounds + 1).min(HOLE_GUARD_DOUBLINGS);
         }
         let holding = serve.reap();
-        if serve.base == manifest.count() {
+        let received = serve.base == manifest.count();
+        let lean = crate::probe::link_five() && manifest.count() > 0;
+        if received {
             let slot = usize::from(table.slot());
             self.long[slot / 64] &= !(1 << (slot % 64));
-            if serve.read_complete {
+            if serve.read_complete && !lean {
                 serve.complete_due = true;
             }
         }
         self.mark(table);
         self.set_holding(usize::from(table.slot()), holding);
+        if received && lean {
+            self.report.completed += 1;
+            crate::probe::count(crate::probe::C_LEAN_ENDS, 1);
+            self.end_silently(requests, table, Terminal::Complete(manifest), now_us);
+            unbind_sent(requests, table);
+            return None;
+        }
         if earlier {
             self.arm(table, now_us.saturating_add(self.config.retry_us));
         }
@@ -2360,6 +2407,19 @@ impl ServeCore {
                     self.report.errors += 1;
                     self.report.errors_by_status[status as usize - 1] += 1;
                 }
+                Source::Data {
+                    id, hole: false, ..
+                } if crate::probe::one_frame() => {
+                    if let Some(manifest) = requests
+                        .serve(id)
+                        .and_then(|serve| serve.manifest)
+                        .filter(|manifest| manifest.count() == 1)
+                    {
+                        self.report.completed += 1;
+                        self.end_silently(requests, id, Terminal::Complete(manifest), now_us);
+                        unbind_sent(requests, id);
+                    }
+                }
                 Source::Data { hole: true, .. } => {
                     self.report.hole_resends += 1;
                     crate::probe::count(crate::probe::C_HOLE_RESENDS, 1);
@@ -2509,7 +2569,13 @@ impl ServeCore {
         };
         // A DATA fragment stages only while every byte of it is retained. The slice borrows the chunks alone, so the pieces stay usable while the body crc reads the zero runs.
         let held = &serve.chunks[..usize::from(serve.held).min(HELD_CHUNKS)];
+        let count = serve.manifest.map_or(0, |manifest| manifest.count());
         let pieces = match next {
+            Next::Data { index, .. }
+                if crate::probe::link_five() && index + 1 == count && !serve.read_complete =>
+            {
+                return Step::Idle;
+            }
             Next::Data { offset, len, .. } => {
                 match cover(held, &(offset..offset + u64::from(len))) {
                     Some(pieces) => Some(pieces),
@@ -3263,7 +3329,13 @@ fn candidate_frame<C: AsRef<[u8]>>(serve: &Serve<C>) -> Option<Next> {
     }
     let manifest = serve.manifest?;
     if serve.start_due {
-        return Some(Next::Start);
+        if !crate::probe::one_frame() || manifest.count() != 1 {
+            return Some(Next::Start);
+        }
+        // When `one_frame()` is set, a one-fragment request uses DATA as its opening frame after the read completes.
+        if !serve.read_complete {
+            return None;
+        }
     }
     if serve.complete_due {
         return Some(Next::Complete);

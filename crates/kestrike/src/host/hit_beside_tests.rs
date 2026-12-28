@@ -20,6 +20,8 @@
 //!
 //! `HB_K` sets GET concurrency, `HB_SIZE` sets body size in bytes, and `HB_HITS` sets the number of measured hits after `HB_WARM` warm-up hits.
 //!
+//! The serve core counts pressure refusals by cause: `refused_reads`, `refused_busy`, `refused_peer` and `refused_table`.
+//!
 //! For the same workload, estimate nanoseconds per probe interval as (`own_per_hit` with all probes − baseline `own_per_hit`) / probe intervals per hit with all probes.
 
 use std::sync::atomic::Ordering;
@@ -712,7 +714,7 @@ impl Script {
     fn describe(&self, plan: &Plan) {
         let volume = plan.storage.volume();
         println!(
-            "HD3 {} metric=config depth={} queue={} read_ops={} read_commands={} read_ahead={} warm={} hits_max={} fills_max={} turns_max={} passes={} lead={} probes={} pace_one={} residents={} fill_bytes={} duties={}",
+            "HD3 {} metric=config depth={} queue={} read_ops={} read_commands={} read_ahead={} warm={} hits_max={} fills_max={} turns_max={} passes={} lead={} probes={} pace_one={} residents={} fill_bytes={} duties={} one_frame={} link_five={} release_ahead={}",
             self.head(),
             plan.depth(),
             plan.spdk().queue_depth,
@@ -730,6 +732,9 @@ impl Script {
             self.residents,
             self.fill_body.len(),
             probe::with_duties(),
+            probe::one_frame(),
+            probe::link_five(),
+            probe::release_ahead(),
         );
     }
 }

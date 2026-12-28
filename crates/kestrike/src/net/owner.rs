@@ -3667,6 +3667,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 match header.kind {
                     Kind::Get => {
                         self.report.get_frames += 1;
+                        if crate::probe::release_ahead() && self.requests.census().draining > 0 {
+                            crate::probe::count(crate::probe::C_RELEASE_AHEAD, 1);
+                            self.release();
+                        }
                         let outcome = self
                             .serve
                             .get(&mut self.requests, *session, &header, now_us);

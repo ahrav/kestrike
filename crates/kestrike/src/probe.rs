@@ -256,7 +256,7 @@ pub fn turns() -> (u64, u64) {
 }
 
 // Counters: plain event counts, always on.
-pub const C: usize = 22;
+pub const C: usize = 30;
 pub const C_SENT: usize = 0;
 pub const C_RECV: usize = 1;
 pub const C_BUSY_SHARE: usize = 2;
@@ -279,6 +279,14 @@ pub const C_RETRIES: usize = 18;
 pub const C_HOLE_RESENDS: usize = 19;
 pub const C_DUPLICATES: usize = 20;
 pub const C_REPLAYS: usize = 21;
+pub const C_LEAN_ENDS: usize = 22;
+pub const C_REFUSED_PRESSURE: usize = 23;
+pub const C_RELEASE_AHEAD: usize = 24;
+pub const C_REFUSED_READS: usize = 25;
+pub const C_REFUSED_BUSY: usize = 26;
+pub const C_REFUSED_PEER: usize = 27;
+pub const C_REFUSED_TABLE: usize = 28;
+pub const C_READ_AGAIN: usize = 29;
 
 pub const COUNT_NAMES: [&str; C] = [
     "frames_sent",
@@ -303,6 +311,14 @@ pub const COUNT_NAMES: [&str; C] = [
     "hole_resends",
     "serve_duplicates",
     "serve_replays",
+    "lean_ends",
+    "refused_pressure",
+    "release_ahead",
+    "refused_reads",
+    "refused_busy",
+    "refused_peer",
+    "refused_table",
+    "read_again",
 ];
 
 thread_local! {
@@ -1721,6 +1737,12 @@ pub fn bind_at_data() -> bool {
     flag(&SET, "HB_BIND_AT_DATA")
 }
 
+#[inline(always)]
+pub fn link_five() -> bool {
+    static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    flag(&SET, "HB_LINK_FIVE")
+}
+
 /// A request that holds every fragment and awaits its COMPLETE sends its ACK again on the gap's timers.
 #[inline(always)]
 pub fn terminal_ack() -> bool {
@@ -1732,4 +1754,17 @@ pub fn terminal_ack() -> bool {
 pub fn read_buffers_or(own: u32) -> u32 {
     static SET: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     env_or(&SET, "HB_READ_BUFFERS", u64::from(own)) as u32
+}
+
+#[inline(always)]
+pub fn release_ahead() -> bool {
+    static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    flag(&SET, "HB_RELEASE_AHEAD")
+}
+
+/// A GET hit of one fragment sends its DATA frame alone: the owner completes the request when the transport takes the frame, and the client binds the manifest from the DATA header, completes at the frame's arrival and sends its GET alone.
+#[inline(always)]
+pub fn one_frame() -> bool {
+    static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    flag(&SET, "HB_ONE_FRAME")
 }
