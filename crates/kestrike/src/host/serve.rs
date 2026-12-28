@@ -1447,7 +1447,7 @@ where
     T: Datagrams<'a>,
 {
     let mut at = from;
-    while at.saturating_sub(from) <= patience_us && writes(owner) {
+    while at.saturating_sub(from) <= patience_us && writes(owner, at) {
         let owed = owner.storage().with_suffix_counted(|log| {
             log.seal();
             log.backlog(|| None)
@@ -1464,11 +1464,15 @@ where
     at
 }
 
-fn writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(owner: &Owner<'_, 'a, '_, P, D, T>) -> bool {
+fn writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    at: u64,
+) -> bool {
     !owner.poisoned()
         && !owner.lost()
         && !owner.closing()
         && matches!(owner.authority_state(), State::Serving)
+        && (owner.window_basis() != Some(Basis::Record) || owner.record_window_open(at))
         && matches!(owner.volume_metadata_outcome(), MetadataOutcome::Open)
 }
 
