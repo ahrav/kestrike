@@ -3993,3 +3993,26 @@ fn control_the_loop_names_no_standby_beside_an_owner_whose_e_rises_each_tick() {
         );
     }
 }
+
+/// The cell seals a report each tick, so the guide's three ticks and one report period are four ticks.
+const EDGE_TICKS: usize = 4;
+
+#[test]
+fn the_loop_names_a_standby_beside_a_tenure_of_four_ticks_and_down_to_two() {
+    let unmoved = named_beside_rolls(usize::MAX, ROLL_TICKS, 60).map(|(tick, _)| tick);
+    let unmoved = unmoved.expect("premise: the loop names a standby at one tenure");
+    for period in 2..=EDGE_TICKS {
+        let late = ROLL_TICKS - period;
+        for first in 0..period {
+            let named = named_beside_rolls(first, period, 60);
+            let (tick, attempts) =
+                named.unwrap_or_else(|| panic!("a rise each {period} ticks from tick {first}"));
+            assert!(
+                tick <= unmoved + late,
+                "a rise each {period} ticks from tick {first}: named at tick {tick}, more than {late} \
+                 behind tick {unmoved}"
+            );
+            assert!(attempts > 0, "premise: `E` rose ahead of the designation");
+        }
+    }
+}
