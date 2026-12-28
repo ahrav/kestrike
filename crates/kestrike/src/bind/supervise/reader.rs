@@ -469,8 +469,8 @@ impl fmt::Display for Reading {
 
 /// Reads the supervisor's record of the state directory `state` ([`read`]). It
 /// takes no lock, so it reads beside a running supervisor, and follows no link at the record's name. It
-/// reads the record's last [`TAIL_BYTES`] at the most: a tail that begins inside the record begins inside a
-/// line, which is passed over.
+/// reads the record's last [`TAIL_BYTES`] at the most, from the first line that begins inside them, one
+/// that begins at their first byte among them: a tail that begins inside a line passes that line over.
 ///
 /// # Errors
 ///
@@ -511,8 +511,8 @@ pub(super) fn newest_run(state: &HeldDirectory) -> io::Result<Option<Run>> {
     Ok(runs.pop().filter(|_| newest))
 }
 
-/// The record's last `bound` bytes at the most, from the first line that begins inside them: a tail that
-/// begins inside the record begins inside a line, which is left out.
+/// The record's last `bound` bytes at the most, from the first line that begins inside them, one that
+/// begins at their first byte among them: a tail that begins inside a line leaves that line out.
 fn tail(state: &Path, bound: u64) -> io::Result<Vec<u8>> {
     last(
         HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?,
@@ -523,9 +523,12 @@ fn tail(state: &Path, bound: u64) -> io::Result<Vec<u8>> {
 /// [`tail`] over the opened `record`.
 fn last(mut record: File, bound: u64) -> io::Result<Vec<u8>> {
     let from = record.metadata()?.len().saturating_sub(bound);
-    record.seek(SeekFrom::Start(from))?;
+    // The byte ahead of the window is read with it: a line feed there shows a line that begins on the
+    // window's first byte, and the drain then takes that byte alone.
+    let ahead = u64::from(from > 0);
+    record.seek(SeekFrom::Start(from - ahead))?;
     let mut tail = Vec::new();
-    record.take(bound).read_to_end(&mut tail)?;
+    record.take(bound + ahead).read_to_end(&mut tail)?;
     if from > 0 {
         let first = tail.iter().position(|byte| *byte == b'\n');
         tail.drain(..first.map_or(tail.len(), |feed| feed + 1));
