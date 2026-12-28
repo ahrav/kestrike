@@ -3,7 +3,10 @@
 //!
 //! - REFUSED-BY-BOOT: an admission refuses every mark but the well-formed id of another boot beside the
 //!   well-formed id of the running one, and leaves a mark it refuses as it stood. It judges each entry at a
-//!   process's aside name the same way, ahead of the mark's name, and leaves a stale one where it stands.
+//!   process's aside name the same way, ahead of the mark's name, and leaves a stale one where it stands. It
+//!   judges an entry only as the held directory's own entry on that directory's mount: an entry on another
+//!   mount, one whose mount ID the kernel does not give and one whose mount does not read refuse the start
+//!   at the read, whatever the file there holds.
 //! - CREATE-ONLY: a lay takes a name that links nothing and leaves every entry that stands at it.
 //! - REMOVES-ITS-FILE: a lift and an admission's removal take the mark's name only while it links their file,
 //!   put back an entry of another writer that reached the name behind their look, and leave that entry at the
@@ -15,11 +18,17 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use super::authority_tests::states;
+use super::configfs_pin_tests::{
+    MOUNT_FAILED, NO_MOUNT, in_a_copy_by, mount_code, own_user_namespace,
+};
+use super::fixture::{not_run, run_body};
 use super::record_step::{Reached, RecordStep, Scripted, scripted_run};
 use super::{BootMarkRefusal, MarkedBoot, OwnerLock};
 
@@ -642,6 +651,244 @@ fn an_admission_that_cannot_list_its_directory_refuses_ahead_of_its_look_at_the_
     }
     assert_eq!(told(state.lock.admit_boot(Some(BOOT))), "ok");
     assert_eq!(state.entries(), [], "the stale mark is removed");
+}
+
+/// REFUSED-BY-BOOT on the directory's mount, for the two causes that take no mount: a mount that does not
+/// read, and a mount ID the kernel does not give. An entry is judged only as the held directory's own entry
+/// on that directory's mount, so each cause refuses the start at the read, in the entry's name and by the
+/// cause's own words, at the mark's name, at this process's aside name and at another process's, over another
+/// boot's id and over the running boot's alike: the bytes are not what refuses. No step of a removal is
+/// reached, each entry stands by its inode and its bytes, and the scripted failure of the mount's read is
+/// spent at the entry. With no entry at any name each cause admits: a name that links nothing is no mark,
+/// and the scripted failure is left unspent, since no entry's mount was compared. The causes are scripted
+/// at the two seams that stand in the held directory: the thread's next comparison of an entry's mount with
+/// its directory's fails with an input/output error, and every `statx` answer on the thread lacks its mount
+/// ID. An admission that opens an entry with no comparison of its mount with the directory's fails every row
+/// with an entry: over another boot's id it admits at an aside name and removes the entry at the mark's
+/// name, and over the running boot's id it refuses by the bytes. So does one that takes an unread or unnamed
+/// mount for a stale entry or for none.
+#[test]
+fn an_entry_whose_mount_does_not_read_or_has_no_id_refuses_the_start_in_the_entry_s_name() {
+    use super::held_directory::{UNREAD, UNREPORTED};
+    /// A cause, the seam that scripts it, whether the seam is one failure that an entry's comparison
+    /// spends, and the cause's words for an entry's name.
+    type Cause = (&'static str, fn(), bool, fn(&str) -> String);
+    let causes: [Cause; 2] = [
+        (
+            "a mount that does not read",
+            || UNREAD.set(Some(libc::EIO)),
+            true,
+            |name| {
+                let error = std::io::Error::from_raw_os_error(libc::EIO);
+                format!(
+                    "the mount of the file {name} or of its directory could not be read: {error}"
+                )
+            },
+        ),
+        (
+            "a mount ID the kernel does not give",
+            || UNREPORTED.set(libc::STATX_MNT_ID),
+            false,
+            |name| {
+                format!("the kernel reports no mount ID for the file {name} or for its directory")
+            },
+        ),
+    ];
+    /// Ends both seams, and answers whether a scripted failure of a mount's read was left unspent.
+    fn ended() -> bool {
+        UNREPORTED.set(0);
+        UNREAD.take().is_some()
+    }
+    let [own, other] = asides();
+    let (mut seen, mut expected) = (Vec::new(), Vec::new());
+    for (cause, arm, once, why) in causes {
+        for name in [MARK, &own, &other] {
+            for held in [EARLIER, BOOT] {
+                let state = State::new();
+                fs::write(state.dir.join(name), held).unwrap();
+                let before = state.entries();
+                arm();
+                let (answer, reached) =
+                    scripted_run(&[], |_| {}, || state.lock.admit_boot(Some(BOOT)));
+                let left = ended();
+                let row = format!("{cause} at {name} over {held}");
+                seen.push(format!(
+                    "{row}: {}; steps {:?}; a scripted failure left: {left}; every entry stands: {}",
+                    said(answer),
+                    steps(&reached),
+                    state.entries() == before
+                ));
+                expected.push(format!(
+                    "{row}: {name}: read: {}; steps []; a scripted failure left: false; every entry \
+                     stands: true",
+                    why(name)
+                ));
+            }
+        }
+        let state = State::new();
+        arm();
+        let answer = said(state.lock.admit_boot(Some(BOOT)));
+        let left = ended();
+        seen.push(format!(
+            "{cause} with no entry: {answer}; a scripted failure left: {left}; no entry: {}",
+            state.entries().is_empty()
+        ));
+        expected.push(format!(
+            "{cause} with no entry: ok; a scripted failure left: {once}; no entry: true"
+        ));
+    }
+    assert_eq!(seen, expected);
+}
+
+/// The deadline of the case that mounts, and the part of it that the case keeps behind its copy's cutoff.
+const DEADLINE: Duration = Duration::from_secs(60);
+const STOP: Duration = Duration::from_secs(10);
+/// The codes a copy exits with where a step of its own fails: the owner lock of a state directory, a
+/// descriptor's mount ID, a bound file that shows on no mount of its own, and its report.
+const NO_LOCK: i32 = 50;
+const NO_PLACE: i32 = 51;
+const NOT_COVERED: i32 = 52;
+const NO_REPORT: i32 = 53;
+
+/// The two state directories of the case that mounts, each with the name of its entry of the running boot,
+/// which a file is bound over: another process's aside name, with nothing at the mark's name, and the mark's
+/// own name.
+const COVERED: [(&str, &str); 2] = [("aside", "cell-unstopped.4294967295.aside"), ("mark", MARK)];
+
+/// The mount ID the kernel states for a descriptor of the entry at `path`, the `mnt_id` of its `fdinfo`: a
+/// read that makes no `statx`.
+fn mount_id(path: &Path) -> Result<u64, i32> {
+    let held = fs::File::open(path).map_err(|_| NO_PLACE)?;
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", held.as_raw_fd()));
+    let info = info.map_err(|_| NO_PLACE)?;
+    let id = info.lines().find_map(|line| line.strip_prefix("mnt_id:"));
+    id.and_then(|id| id.trim().parse().ok()).ok_or(NO_PLACE)
+}
+
+/// Runs in a copy, in a user namespace and a mount namespace of its own: binds the file `cover` of `root`
+/// over the entry of each state directory of [`COVERED`], takes the directory's owner lock behind the mount,
+/// so that the lock's descriptor is opened in the namespace that holds the mount, and returns four rows for
+/// each directory: whether the covering file has the directory's device number, what a read of the entry by
+/// its path gives, the words of an entry on another mount with the two mount IDs the kernel states, and the
+/// admission's answer.
+fn judged_under_mounts(root: &Path) -> Result<Vec<String>, i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    let cover = root.join("cover");
+    let mut rows = Vec::new();
+    for (state, entry) in COVERED {
+        let dir = root.join(state);
+        mount_code(&cover, &dir.join(entry), c"", libc::MS_BIND)?;
+        let lock = OwnerLock::acquire(&dir).map_err(|_| NO_LOCK)?;
+        let device = |path: &Path| fs::metadata(path).map(|meta| meta.dev());
+        let one = device(&cover).map_err(|_| NO_PLACE)? == device(&dir).map_err(|_| NO_PLACE)?;
+        let read = fs::read(dir.join(entry)).map_err(|_| NO_PLACE)?;
+        let (file, directory) = (mount_id(&dir.join(entry))?, mount_id(&dir)?);
+        if file == directory {
+            return Err(NOT_COVERED);
+        }
+        rows.extend([
+            format!("{entry}: the covering file has its directory's device number: {one}"),
+            format!("{entry}: a read by its path gives {}", String::from_utf8_lossy(&read)),
+            format!(
+                "the file {entry} stands on another mount (mount ID {file}) than its directory (mount ID \
+                 {directory})"
+            ),
+            said(lock.admit_boot(Some(BOOT))),
+        ]);
+    }
+    Ok(rows)
+}
+
+/// Writes the rows of [`judged_under_mounts`] to the file `report` of `root`, one a line, and returns the
+/// copy's exit code.
+fn reported(root: &Path) -> i32 {
+    let rows = match judged_under_mounts(root) {
+        Ok(rows) => rows,
+        Err(code) => return code,
+    };
+    let report = (fs::OpenOptions::new().write(true).create_new(true))
+        .mode(0o600)
+        .open(root.join("report"));
+    match report.and_then(|mut report| report.write_all(rows.join("\n").as_bytes())) {
+        Ok(()) => 0,
+        Err(_) => NO_REPORT,
+    }
+}
+
+/// REFUSED-BY-BOOT on the directory's mount, over a real mount. A regular file that holds another boot's id
+/// is bound over an entry that holds the running boot's, in the mount namespace of the process that starts:
+/// over an entry at another process's aside name, with nothing at the mark's name, and over the mark's own
+/// name. A read of either entry by its path gives the covering file's bytes, which read as a stale entry.
+/// The admission refuses each start at the read, in the entry's name, as an entry on another mount than its
+/// directory, with the two mount IDs the kernel states for the two descriptors. The covering file is a file
+/// of the directory's own file system, so it has the directory's device number, and the mount ID alone tells
+/// it from the entry. Read outside that namespace, where no mount covers them, each entry and the covering
+/// file stand as they stood, by their inodes and their bytes. The case mounts in a user namespace and a mount
+/// namespace of a copy's own: where its host refuses the user namespace, the wait for the copy fails with
+/// that refusal, and where it refuses the mount, the case is not run. An admission that opens an entry with no
+/// comparison of its mount with the directory's fails it: it admits the start beside the covered aside entry,
+/// and at the mark's name it goes on to the removal of a stale mark, whose rename the kernel refuses for a
+/// mount point. So does one that compares device numbers.
+#[test]
+fn a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount() {
+    run_body(
+        "bind::boot_mark_tests::a_file_mounted_over_an_entry_refuses_the_start_as_an_entry_on_another_mount",
+        DEADLINE,
+        || {
+            let owner = fs::metadata("/proc/self").unwrap().uid();
+            let root = crate::scratch::own_dir(&states(owner), "boot-mark-mount", 0o700);
+            let cover = root.join("cover");
+            fs::write(&cover, EARLIER).unwrap();
+            for (state, entry) in COVERED {
+                let dir = root.join(state);
+                fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+                drop(OwnerLock::acquire(&dir).unwrap());
+                fs::write(dir.join(entry), BOOT).unwrap();
+            }
+            let standing = || {
+                let entries = COVERED.map(|(state, _)| entries_of(&root.join(state)));
+                (entries, inode(&cover), fs::read(&cover).unwrap())
+            };
+            let before = standing();
+            let until = Instant::now() + (DEADLINE - STOP);
+            let code = in_a_copy_by(until, || reported(&root));
+            let report = fs::read_to_string(root.join("report"));
+            let after = standing();
+            fs::remove_dir_all(&root).unwrap();
+            match code {
+                0 => {}
+                NO_MOUNT => {
+                    return not_run("this host refuses a mount in a user and mount namespace");
+                }
+                MOUNT_FAILED => panic!("premise: a mount fails with an error other than a refusal"),
+                NO_LOCK => panic!("premise: the copy takes the owner lock of each state directory"),
+                NO_PLACE => panic!("premise: an entry's device and mount ID read in the copy"),
+                NOT_COVERED => panic!("premise: the bound file stands on a mount of its own"),
+                NO_REPORT => panic!("premise: the copy writes its report"),
+                code => panic!("the copy exited {code}"),
+            }
+            let report = report.expect("the copy's report");
+            let seen: Vec<&str> = report.lines().collect();
+            let mut expected = Vec::new();
+            for (at, (_, entry)) in COVERED.into_iter().enumerate() {
+                let mounts = seen.get(4 * at + 2).copied().unwrap_or_default();
+                expected.extend([
+                    format!("{entry}: the covering file has its directory's device number: true"),
+                    format!("{entry}: a read by its path gives {EARLIER}"),
+                    mounts.to_owned(),
+                    format!("{entry}: read: {mounts}"),
+                ]);
+            }
+            assert_eq!(
+                seen, expected,
+                "each start is refused at the read, in its entry's name"
+            );
+            assert!(
+                before == after,
+                "each entry and the covering file stand as they stood"
+            );
+        },
+    );
 }
 
 /// REFUSED-BY-BOOT and CREATE-ONLY across two boots: an admission removes another boot's mark behind a look,
