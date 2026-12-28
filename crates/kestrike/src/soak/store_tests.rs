@@ -4681,6 +4681,102 @@ fn a_store_value_syncs_a_new_entry_of_a_record_above_its_first_version_ahead_of_
 }
 
 #[test]
+fn a_renewal_refuses_a_record_file_whose_record_changed_behind_the_read_that_validated_it() {
+    fn put(record: &Path, slot: &[u8]) {
+        let file = OpenOptions::new().write(true).open(record).unwrap();
+        file.write_all_at(slot, 0).unwrap();
+    }
+    let key = Key::Shard(Shard::new(1).unwrap());
+    let exact = |expect: u64, value: &[u8]| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: value.to_vec(),
+    };
+    let committed = |version: u64| Outcome::Committed(Version::new(version).unwrap());
+    let mut seen = Vec::new();
+    for (current, write) in [(true, false), (true, true), (false, false), (false, true)] {
+        let state = state(&format!("renewal-changed-{current}-{write}"));
+        let record = state.join("shard-1");
+        let open = || LocalStore::over(HeldDir::open(&state).unwrap(), owner()).unwrap();
+        let mut earlier = open();
+        let made = earlier.write(&key, &Write::Create(b"one".to_vec()));
+        let first = fs::read(&record).unwrap();
+        let raised = [(1, &b"two"[..]), (2, b"three")]
+            .map(|(expect, value)| earlier.write(&key, &exact(expect, value)));
+        drop(earlier);
+        assert_eq!(
+            (made, raised),
+            (committed(1), [committed(2), committed(3)]),
+            "premise: version 3 stands in the first slot beside version 2 in the second"
+        );
+        let third = fs::read(&record).unwrap()[..SLOT_HEAD + 5].to_vec();
+        let (version, change) = match current {
+            true => (3, first),
+            false => {
+                put(&record, &first);
+                (2, third)
+            }
+        };
+        let mut left = fs::read(&record).unwrap();
+        left[..change.len()].copy_from_slice(&change);
+        let stood = fs::metadata(&record).unwrap().ino();
+        let changed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (at, ran) = (record.clone(), std::rc::Rc::clone(&changed));
+        let hook: Box<dyn FnOnce()> = Box::new(move || {
+            put(&at, &change);
+            ran.set(true);
+        });
+        let mut store = open();
+        let call = |store: &mut LocalStore| match write {
+            false => {
+                let read = store.read(&key).map(|item| item.map(|item| item.value));
+                format!("{read:?}")
+            }
+            true => format!("{:?}", store.write(&key, &exact(version, b"next"))),
+        };
+        match write {
+            false => HEADED.set(Some((SECOND, hook))),
+            true => LOADED.set(Some(hook)),
+        }
+        let refused = call(&mut store);
+        let unpublished = fs::metadata(&record).unwrap().ino() == stood
+            && fs::read(&record).unwrap() == left
+            && names(&state) == ["shard-1"];
+        let again = call(&mut store);
+        drop(store);
+        let held = open().load(&key).unwrap().unwrap();
+        remove(&state);
+        assert!(
+            changed.get(),
+            "premise: the first slot changed behind the read that validated the record"
+        );
+        let held = (held.version.get(), String::from_utf8(held.value).unwrap());
+        seen.push((refused, unpublished, again, held));
+    }
+    let row = |refused: &str, again: &str, version: u64, value: &str| {
+        let held = (version, value.to_owned());
+        (refused.to_owned(), true, again.to_owned(), held)
+    };
+    let unavailable = format!("{:?}", Err::<Option<Vec<u8>>, _>(Unavailable));
+    let read = |value: &[u8]| format!("{:?}", Ok::<_, Unavailable>(Some(value.to_vec())));
+    let unsent = format!("{:?}", Outcome::NotCommitted(Refusal::Unsent));
+    let condition = format!("{:?}", Outcome::NotCommitted(Refusal::Condition));
+    assert_eq!(
+        seen,
+        [
+            row(&unavailable, &read(b"two"), 2, "two"),
+            row(&unsent, &condition, 2, "two"),
+            row(&unavailable, &read(b"three"), 3, "three"),
+            row(&unsent, &condition, 3, "three"),
+        ],
+        "a later store value's first read and first exact write of a record whose first slot takes other \
+         bytes behind the read that validated the record, the current slot of version 3 its bytes of \
+         version 1 and then the other slot under version 2 a slot of version 3: (the call; whether the \
+         record's name keeps its file with the bytes the change left and no staging entry stands; the same \
+         call again; the record a later store value loads)"
+    );
+}
+
+#[test]
 fn a_renewal_that_fails_or_stops_at_any_of_its_steps_leaves_the_record_to_a_later_use() {
     use RecordStep::{Create, DirectoryOpen, DirectorySync, Exchange, FileSync, Link, Probe};
     use RecordStep::{Rename, Unlink, Write as Bytes};
