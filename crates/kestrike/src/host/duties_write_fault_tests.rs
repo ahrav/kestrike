@@ -44,7 +44,7 @@ use crate::storage::device::{DeviceStatus, Operation};
 use crate::storage::gate_fixture::Control;
 use crate::storage::page_coverage::Interval;
 use crate::storage::store::Client;
-use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{layout, object_key, region};
 use crate::storage::{
@@ -87,6 +87,7 @@ struct Faulting {
     from: u64,
     span: Span,
     status: DeviceStatus,
+    store: Option<Arm>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -146,6 +147,7 @@ impl Plan {
                 from,
                 span,
                 status: DeviceStatus::Kernel(-5),
+                store: None,
             }),
             ..self
         }
@@ -474,6 +476,7 @@ fn tenure(
         let mut probe_next = 0_usize;
         let (mut failed, mut first_failed, mut fault_unit) = (0_u64, None, None);
         let (failing, mut sooner_behind) = (Cell::new(false), 0_u64);
+        let store_sent = Cell::new(false);
         let mut writes = BTreeMap::new();
         let mut left = None;
         let mut mutations = Mutations::new();
@@ -524,6 +527,11 @@ fn tenure(
                         failed += 1;
                         first_failed.get_or_insert(at);
                         failing.set(true);
+                        if let Some(arm) = fault.store
+                            && !store_sent.replace(true)
+                        {
+                            requests.schedule(arm);
+                        }
                     }
                 }
                 rounds.control.clear_capture();
@@ -1785,4 +1793,89 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
         "{purges} acknowledged purges, {hits} hits, {refused_fills} refused fills, \
          {refused_removals} removals refused at the bound"
     );
+}
+
+fn beside(class: Class, arm: Arm) -> Plan {
+    Plan {
+        fault: Some(Faulting {
+            class,
+            from: 5,
+            span: Span::Block { results: 1 },
+            status: DeviceStatus::Kernel(-5),
+            store: Some(arm),
+        }),
+        ..ROLLS
+    }
+}
+
+fn one_beside(class: Class, arm: Arm) -> Result<(), String> {
+    let mut world = World::seeded(1);
+    let warm = world.held.clone();
+    let ran = world.run(Identity::owner(), beside(class, arm));
+    if ran.failed != 1 {
+        return Err(format!(
+            "{class:?} {arm:?}: the device write failed {} times",
+            ran.failed
+        ));
+    }
+    if !ran.marks.is_empty() {
+        return Err(format!("{class:?} {arm:?}: {:?}", ran.marks));
+    }
+    let met = !world.volume.0.0.borrow().drained.is_empty();
+    if matches!(arm, Arm::Delay | Arm::Duplicate) && !met {
+        return Err(format!(
+            "{class:?} {arm:?}: the unknown write never met a later request"
+        ));
+    }
+    let (_, kept) = world
+        .restart(Identity::owner(), (&ran, ran.durable), &warm)
+        .map_err(|failure| format!("{class:?} {arm:?}: {failure}"))?;
+    if kept[1] != kept[2] {
+        return Err(format!(
+            "{class:?} {arm:?}: the restart serves prefix {} of the acknowledged ledger {}",
+            kept[1], kept[2]
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_late_or_duplicated_store_answer_beside_one_failed_device_write_keeps_the_acknowledged_set() {
+    let arms = [Arm::Delay, Arm::Duplicate];
+    let classes = [Class::Payload, Class::Journal];
+    let mut done = 0_usize;
+    for class in classes {
+        for arm in arms {
+            one_beside(class, arm).unwrap_or_else(|failure| panic!("{failure}"));
+            done += 1;
+        }
+    }
+    assert_eq!(done, 4);
+}
+
+fn flip_payload(media: &Media) {
+    let mut bytes = media.borrow_mut();
+    let first = layout().units as usize;
+    let sector = 512;
+    for unit in first..bytes.len() / IO_UNIT {
+        let at = unit * IO_UNIT;
+        if at + sector <= bytes.len() {
+            for byte in &mut bytes[at..at + sector] {
+                *byte ^= 0x5a;
+            }
+        }
+    }
+}
+
+#[test]
+fn control_flipped_payload_bytes_fail_the_restart_beside_a_delayed_store_answer() {
+    let mut world = World::seeded(1);
+    let warm = world.held.clone();
+    let ran = world.run(Identity::owner(), beside(Class::Payload, Arm::Delay));
+    flip_payload(&world.volume.1);
+    let failure = match world.restart(Identity::owner(), (&ran, ran.durable), &warm) {
+        Err(failure) => failure,
+        Ok(_) => panic!("flipped payload bytes fail the restart's judgment"),
+    };
+    assert!(failure.contains("served"), "{failure}");
 }
