@@ -903,8 +903,10 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   are equal and the check in step 2 of RB-zone-hold lacks either reading (under the limits stated there; the
   first reply and the pass's document are those of that pass, and a fresh admitted sample at that `version`
   reading `holds.operator` true in the place of the review's and then the second reply are read under this lock,
-  behind the last reading of this step's target proof and behind this step's read of the hold), write nothing,
-  record no completion, release the lock and, where the sample under this lock cannot be read fresh or reads
+  behind the last reading of this step's target proof and behind this step's read of the hold; a sample under
+  this lock that reads `directory_version` null or not equal to that `version` digit for digit does not stand in
+  the place of the review's, and the check then lacks the reading of the documents), write nothing, record no
+  completion, release the lock and, where the sample under this lock cannot be read fresh or reads
   `directory_version` null, follow first the pause or the directory refusal route of step 1's Action; then run
   step 1 again, then repeat this step's full precondition once a fresh admitted sample reads true without
   calling for another read under the lock.
