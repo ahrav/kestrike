@@ -4587,7 +4587,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// them replays in a third into a bundle with the same three, and
     /// inspecting it prints the drawn topology and each coverage count its
     /// coverage event recorded, under its name in order, and the unavailable
-    /// dimensions, with no unsuccessful line. A cluster-version-end run
+    /// dimensions, with no unsuccessful line. The same bundle with one draw
+    /// changed does not replay: a fourth process reports where it diverged.
+    /// A cluster-version-end run
     /// inspects with cause unsuccessful and names the version counter's end
     /// as its unsuccessful rule.
     fn cluster_bundles_agree() -> Result<(), String> {
@@ -4650,6 +4652,33 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 "the replay bundle recorded {:?} against {:?}",
                 (again.digest, again.decisions, again.terminal),
                 loaded[0]
+            ));
+        }
+        // The control: the recorded bundle with one draw changed, the first
+        // selection among several candidates moved to the next candidate.
+        let recorded = std::fs::read(&bundle).map_err(|error| error.to_string())?;
+        let changed = crate::sim::trace::reseal(&recorded, parsed.capacity(), |records| {
+            let bound = |record: &[u8]| u64::from_le_bytes(record[13..21].try_into().unwrap());
+            let selection = (records.iter_mut())
+                .find(|record| record[0] == 3 && record[4] == 3 && bound(&record[..]) > 1)
+                .expect("a selection among several candidates");
+            let value = u64::from_le_bytes(selection[5..13].try_into().unwrap());
+            let next = (value + 1) % bound(&selection[..]);
+            selection[5..13].copy_from_slice(&next.to_le_bytes());
+        });
+        create(dir, "changed.bundle", &changed)?;
+        let (changed, output) = (dir.join("changed.bundle"), dir.join("changed.replay"));
+        let diverged = scratch.run(&[
+            "--replay".as_ref(),
+            changed.as_os_str(),
+            "--output".as_ref(),
+            output.as_os_str(),
+        ])?;
+        let printed = String::from_utf8_lossy(&diverged.stdout).into_owned();
+        if diverged.status.code() != Some(DIVERGED) || !printed.starts_with("replay: diverged") {
+            return Err(format!(
+                "the cluster bundle with one changed draw replayed {}: {printed}",
+                diverged.status
             ));
         }
         let inspected = scratch.run(&[
