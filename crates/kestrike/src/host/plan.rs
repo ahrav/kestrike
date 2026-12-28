@@ -499,7 +499,7 @@ fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
             rate_per_sec: 10_000_000,
             burst: 64,
             slots: SESSION_GETS + PEER_PUTS,
-            replies: 12,
+            replies: 2 * (SESSION_GETS + PEER_PUTS),
             max_wait_us: 30_000_000,
         },
         batch: 16,

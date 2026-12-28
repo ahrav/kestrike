@@ -5097,6 +5097,11 @@ fn the_endpoint_at_a_concurrency_of_thirty_two_under_the_product_s_shape_holds_e
         (wider(config.caps.slots), wider(config.serve.slots)),
         (40, 40),
     );
+    within(
+        "a reply for each of the peer's 32 PUTs, a PARKED answer for 2 parked GETs and 2 answers for 6 reading GETs within the reply ring",
+        (32 + 2 + 2, wider(config.serve.replies)),
+        (36, 40),
+    );
     let response = arena.config().pool(PoolKind::ReadResponse).count;
     within(
         "the slots past the PUT cap within the read operations",

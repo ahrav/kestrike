@@ -311,7 +311,7 @@ impl std::fmt::Display for OwnerError {
         match self {
             Self::ReplyRing { replies, floor } => write!(
                 f,
-                "serve.replies is {replies}, below {floor}: a peer's reply ring holds one PARKED answer for each GET the peer can hold parked behind fills and one for each {} further GETs it can have waiting on reads at once, counted over the least of peer_requests, caps.slots and the read-backed count",
+                "serve.replies is {replies}, below {floor}: a peer's reply ring holds one reply for each PUT the peer can hold (put.peer_puts), one PARKED answer for each GET the peer can hold parked behind fills and one for each {} further GETs it can have waiting on reads at once, the GETs counted over the least of the read-backed count and of peer_requests and caps.slots less those PUTs",
                 super::serve::READ_ROUNDS
             ),
             other => write!(f, "{other:?}"),
@@ -1610,7 +1610,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             return refuse(error, bundle, transport);
         }
-        let gets = share.min(config.caps.slots).min(read_backed);
+        // Each PUT a peer holds requires one reply-ring entry and occupies one request slot that would otherwise be available to GETs.
+        let places = share.min(config.caps.slots);
+        let peer_puts = config.put.peer_puts.min(places);
+        let gets = (places - peer_puts).min(read_backed);
         let follow = config.follow;
         let parked = if follow.followers == 0 {
             0
@@ -1622,7 +1625,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         } else {
             0
         };
-        let floor = parked + reading;
+        let floor = parked + reading + peer_puts;
         #[cfg(test)]
         let floor = if super::parked::planted(super::parked::Plant::RingUnchecked) {
             0
