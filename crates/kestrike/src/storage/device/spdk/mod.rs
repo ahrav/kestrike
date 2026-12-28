@@ -19,9 +19,6 @@
 //!   do not encode it; a buffer outside the installed range is
 //!   `InvalidRange`. SPDK's `-ENOMEM` is `QueueFull`, `-ENXIO` latches
 //!   `DeviceGone`, any other error is `InvalidRange`; 0 is accepted custody.
-//!   An accepted submit writes its queue entry, and the next completion poll
-//!   rings the submission doorbell once for all entries written since the
-//!   previous ring.
 //! - Native callbacks write terminals into preallocated staging records. A
 //!   pick with a full sink returns before any native call. Otherwise it
 //!   delivers at most the sink's room, polls SPDK with a nonzero limit no
