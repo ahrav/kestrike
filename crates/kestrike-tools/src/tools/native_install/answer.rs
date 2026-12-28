@@ -25,9 +25,19 @@ use crate::tools::json_field::document::Stop;
 ///
 /// # Errors
 ///
-/// `words` refuses a `query` that is none of the reader's, and an answer that the reader's
-/// check refuses, each with the reader's line.
+/// `words` refuses a `metadata` that is no UTF-8 ahead of any start of `pkg-config`: the build
+/// of `spdk-sys` refuses such a value of `SPDK_PKG_CONFIG_PATH` by the variable's name, and a
+/// script that asks through this word reads no install the build refuses to read. It refuses a
+/// `query` that is none of the reader's, and an answer that the reader's check refuses, each
+/// with the reader's line.
 pub fn words(metadata: &OsStr, query: &[OsString]) -> Result<String, Stop> {
+    if metadata.to_str().is_none() {
+        return Err(Stop::refused(format!(
+            "the metadata path `{}` is no UTF-8, and the build of spdk-sys reads no install over \
+             such a value of SPDK_PKG_CONFIG_PATH",
+            metadata.as_encoded_bytes().escape_ascii()
+        )));
+    }
     let listed = reader::listed(query).map_err(Stop::refused)?;
     let [answer] = reader::asked(metadata, &[*listed]);
     let words = answer.map_err(Stop::refused)?;

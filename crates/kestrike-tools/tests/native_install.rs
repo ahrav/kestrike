@@ -439,6 +439,52 @@ fn answer_starts_pkg_config_under_the_tool_s_path_and_the_two_search_paths_alone
     );
 }
 
+/// The word refuses a METADATA that is no UTF-8 ahead of any start of `pkg-config`, as the build
+/// of `spdk-sys` refuses such a value of `SPDK_PKG_CONFIG_PATH` by the variable's name:
+/// `regenerate.sh` and the lane ask through the word, and a word that started `pkg-config` over
+/// such a value gave them an install that the build does not read. The byte stands in a first
+/// entry, ahead of an entry that a stand-in would answer over; the stand-in leaves a mark where
+/// it starts, and none stands behind the refusal. The same value without the byte is answered.
+#[test]
+fn answer_refuses_a_metadata_path_that_is_no_utf8_ahead_of_any_start_of_pkg_config() {
+    use std::os::unix::ffi::OsStrExt;
+    let case = Case::new();
+    let started = case.0.join("started");
+    let stand_in = format!(
+        "#!/usr/bin/env bash\n: > {}\necho /x\n",
+        crate::restart::shell_word(&started)
+    );
+    crate::restart::executable(&case.0.join("pkg-config"), &stand_in);
+    let path = crate::rust_lane::led_by(&case.0);
+    let asked = |metadata: &OsStr| {
+        let mut command = Command::new(BINARY);
+        command
+            .arg(top())
+            .args(["native-install", "answer"])
+            .arg(metadata)
+            .args(["--variable=prefix", "libdpdk"])
+            .env("PATH", &path)
+            .env("HOME", &case.0);
+        let output = bounded(command, LIMIT);
+        (
+            output.status.code(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    let (code, answer, said) = asked(OsStr::from_bytes(b"/a\xff:/metadata"));
+    assert_eq!((code, answer.as_str()), (Some(1), ""), "{said}");
+    assert_eq!(
+        said,
+        "native-install: the metadata path `/a\\xff:/metadata` is no UTF-8, and the build of \
+         spdk-sys reads no install over such a value of SPDK_PKG_CONFIG_PATH\n"
+    );
+    assert!(!started.exists(), "the word started pkg-config");
+    let (code, answer, said) = asked(OsStr::new("/a:/metadata"));
+    assert_eq!((code, answer.as_str()), (Some(0), "/x\n"), "{said}");
+    assert!(started.exists(), "the stand-in was not started");
+}
+
 /// `target-line RECORD...` prints the target line of each record, one a line in the records'
 /// order: the first line that opens with `Target: `, without the carriage return that ends it
 /// ahead of its line feed, also where the record ends short of a line feed, and an empty line
