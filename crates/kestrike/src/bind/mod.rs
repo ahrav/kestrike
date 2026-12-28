@@ -276,7 +276,12 @@
 //!   `kept_threads::descriptor::of_child` opened for it, behind that
 //!   function's wait and parent check. It signals through that descriptor
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
-//!   (`supervise`, `descriptor`).
+//!   (`supervise`, `descriptor`). The kill of the lab exercise, a function
+//!   of the same module that another process than the supervisor calls,
+//!   sends that child one `SIGKILL` through a descriptor of its own, which
+//!   `kept_threads::descriptor::of_process` opened for the process ID of the
+//!   supervisor's record and which it holds to the start tick and the
+//!   command line that record states (`supervise::exercise`).
 
 mod aside;
 #[cfg(test)]
@@ -478,7 +483,8 @@ mod starts;
 #[cfg(test)]
 mod starts_tests;
 // The supervisor's shell compiles for tests and under the lab cfg alone: outside its cases its one caller is a
-// lab build of the owner binary, whose word `supervise` runs it and whose word `status` reads its record.
+// lab build of the owner binary, whose word `supervise` runs it, whose word `status` reads its record and
+// whose four words of the exercise read that record, end its child and run a bind command.
 #[cfg(any(test, kestrike_lab))]
 pub mod supervise;
 mod tool;
