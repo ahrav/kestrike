@@ -33,13 +33,21 @@ fn bounds_of(config: &Config, kind: Option<DeviceKind>) -> SuffixBounds {
 }
 
 #[test]
-fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_and_at_one_nanosecond_on_the_other_kinds()
+fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_at_two_milliseconds_on_ebs_and_at_one_nanosecond_on_hdd()
  {
     let config = configured();
     let nvme = bounds_of(&config, Some(DeviceKind::Nvme));
     assert_eq!(nvme.limits.flush_ns, 250_000);
-    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
-        assert_eq!(bounds_of(&config, kind), SUFFIX, "{kind:?}");
+    assert_eq!(bounds_of(&config, Some(DeviceKind::Hdd)), SUFFIX);
+    let gathered = SuffixBounds {
+        limits: SuffixLimits {
+            flush_ns: 2_000_000,
+            ..SUFFIX.limits
+        },
+        ..SUFFIX
+    };
+    for kind in [None, Some(DeviceKind::Ebs)] {
+        assert_eq!(bounds_of(&config, kind), gathered, "{kind:?}");
     }
 }
 
@@ -64,8 +72,8 @@ fn a_plan_of_every_kind_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_
     };
     assert_eq!(2 * (256 + 128) + 256, 1_024);
     let kinds = [
-        (None, 1),
-        (Some(DeviceKind::Ebs), 1),
+        (None, 2_000_000),
+        (Some(DeviceKind::Ebs), 2_000_000),
         (Some(DeviceKind::Hdd), 1),
         (Some(DeviceKind::Nvme), 250_000),
     ];
@@ -134,13 +142,19 @@ fn blocks_of(bounds: SuffixBounds) -> u64 {
 }
 
 #[test]
-fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_and_by_two_on_the_other_kinds()
+fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_by_two_on_hdd_and_fill_each_block_on_ebs()
  {
     let config = configured();
     let blocks = |kind| blocks_of(bounds_of(&config, kind));
     assert_eq!(blocks(Some(DeviceKind::Nvme)), CHANGES / 14);
-    for kind in [None, Some(DeviceKind::Hdd)] {
-        assert_eq!(blocks(kind), CHANGES / 2, "{kind:?}");
+    assert_eq!(blocks(Some(DeviceKind::Hdd)), CHANGES / 2);
+    for kind in [None, Some(DeviceKind::Ebs)] {
+        assert_eq!(
+            blocks(kind),
+            CHANGES.div_ceil(54),
+            "{kind:?}: two milliseconds hold a hundred of these changes and a block holds 54 of them, so each \
+             block is sealed when the 55th does not fit it and not when its first is two milliseconds old"
+        );
     }
 }
 
@@ -331,7 +345,7 @@ fn a_restart_just_above_and_just_below_1024_delta_blocks_serves_what_a_tenure_un
                 served.extend(get(client, &mut fetch, start_key(n), round.now));
                 return;
             }
-            if client.state() != SessionState::Active {
+            if client.state() != SessionState::Active || taken.is_some() {
                 return;
             }
             let object = start_object(0, u64::MAX);

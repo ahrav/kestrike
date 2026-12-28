@@ -2176,6 +2176,9 @@ pub(super) fn run_cycle_as(
         let policy = roll.map_or(1_000_000, Trigger::period);
         let mut duties = step_duties_for(&stage, Some(policy_every(policy)), identity.host);
         duties.period_only = CYCLE_PERIOD_ONLY.with(Cell::get);
+        if let Some(flush_ns) = CYCLE_FLUSH_NS.with(Cell::get) {
+            duties.bounds.limits.flush_ns = flush_ns;
+        }
         if roll.is_some_and(|roll| roll != Trigger::Abrupt && roll != Trigger::RequestedClosed) {
             duties = duties.rolling(super::roll_tests::deadline(), super::roll_tests::least_us());
         }
@@ -2268,6 +2271,8 @@ pub(super) fn run_cycle_as(
                     && !planted
                 {
                     planted = trigger.plant(&mut duties);
+                    let rests = storage.with_suffix(|log| !log.idle()) == Ok(true);
+                    CYCLE_RESTING.with(|resting| resting.set(resting.get() + u32::from(planted && rests)));
                 }
                 if published_at.is_none() && mutations >= 4 && published(&duties) > 0 {
                     published_at = Some((mutations, published(&duties)));
@@ -3916,6 +3921,10 @@ pub(super) fn default_signal() -> bool {
 
 thread_local! {
     pub(super) static CYCLE_PERIOD_ONLY: Cell<bool> = const { Cell::new(false) };
+    /// A `Some` value overrides the cycle's suffix flush interval in nanoseconds.
+    pub(super) static CYCLE_FLUSH_NS: Cell<Option<u64>> = const { Cell::new(None) };
+    /// `CYCLE_RESTING` counts successful `plant` calls whose subsequent suffix check reports a non-idle log.
+    pub(super) static CYCLE_RESTING: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Drives [`Duties::stepped`] with a committed read and no signal, the completion of a step whose sample's one try

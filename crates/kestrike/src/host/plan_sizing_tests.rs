@@ -1190,9 +1190,24 @@ fn the_sizing_page_states_the_plan_s_figures() {
         plan.serving(plane, config.periods, hosted).bounds
     };
     use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    assert_eq!([None, Some(Ebs), Some(Hdd)].map(bounds), [SUFFIX; 3]);
+    assert_eq!(bounds(Some(Hdd)), SUFFIX);
     assert_eq!(SUFFIX.limits.flush_ns, 1);
-    page.states("On an EBS volume and a rotating disk that age is one nanosecond");
+    page.states("On a rotating disk the age is one nanosecond");
+    let ebs = bounds(Some(Ebs));
+    assert_eq!(bounds(None), ebs);
+    let gather = ebs.limits.flush_ns;
+    assert_eq!(gather, 2_000_000);
+    page.states(
+        "On an EBS volume that age is two milliseconds: the records that arrive within two milliseconds of a \
+         block's first record share it",
+    );
+    let a_second = 1_000_000_000 / gather;
+    let seconds = (delta + a_second / 2) / a_second;
+    page.states(&format!(
+        "writes {a_second} blocks a second at the most, so the {} blocks of 4,096 keys or more last about \
+         {seconds} s",
+        grouped(delta)
+    ));
     let nvme = bounds(Some(Nvme));
     let wait = nvme.limits.flush_ns / 1_000;
     page.states(&format!(
