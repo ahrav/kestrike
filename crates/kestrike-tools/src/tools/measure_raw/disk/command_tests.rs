@@ -615,7 +615,7 @@ fn number_behind_a_run(path: &Path) -> Result<u64, String> {
 #[test]
 fn a_later_run_is_refused_for_what_it_finds_and_the_finished_steps_stay() {
     type Later<'c> = (&'c str, fn(&mut Cell), &'c str, usize, &'c [&'c str]);
-    let cases: [Later<'_>; 5] = [
+    let cases: [Later<'_>; 6] = [
         (
             "[ \"$count\" = 2 ] && error=5",
             |_| {},
@@ -627,6 +627,13 @@ fn a_later_run_is_refused_for_what_it_finds_and_the_finished_steps_stay() {
             "[ \"$count\" = 1 ] && lost=-1",
             |_| {},
             "2097151 discarded sectors of the 2097152",
+            1,
+            &[],
+        ),
+        (
+            "[ \"$count\" = 1 ] && lost=1",
+            |_| {},
+            "2097153 sectors discarded of 2097152",
             1,
             &[],
         ),
@@ -671,6 +678,28 @@ fn a_later_run_is_refused_for_what_it_finds_and_the_finished_steps_stay() {
             "{cause}"
         );
         assert!(items(of(&record, "rungs")).is_empty(), "{cause}");
+    }
+}
+
+#[test]
+fn each_drive_s_counters_are_held_to_its_own_work() {
+    for (behavior, cause) in [
+        (
+            "foreign 0 13 -8; foreign 1 13 8",
+            "counts 2097144 discarded sectors",
+        ),
+        (
+            "[ \"$count\" = 3 ] && { foreign 0 2 -8; foreign 1 2 8; }",
+            "counts 159992 sectors read on",
+        ),
+    ] {
+        let cell = Cell::new("measure-raw-each");
+        cell.write("behavior", &format!("{behavior}\n"));
+        let drives = format!("{} {}", cell.drive(0), cell.drive(1));
+        let line = format!("{drives} --condition fresh {COMMON} {POINT}");
+        let refusal = cell.run(Word::Point, &line).expect_err(cause);
+        assert!(refusal.contains(cause), "{cause}: {refusal}");
+        assert!(items(of(&cell.record(), "rungs")).is_empty(), "{cause}");
     }
 }
 
