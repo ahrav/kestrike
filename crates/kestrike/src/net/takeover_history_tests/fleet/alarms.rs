@@ -751,7 +751,7 @@ fn handoff_fault_rows(fault: super::handoff_faults::HandoffFault) -> &'static [&
             "wave-halted",
         ],
         HandoffFault::TransferUnknown => &["shard-silent"],
-        HandoffFault::Crash(Boundary::Withdrawn | Boundary::TransferSent) => {
+        HandoffFault::Crash(Boundary::Certified | Boundary::Withdrawn | Boundary::TransferSent) => {
             &["producer-missing", "shard-silent", "wave-halted"]
         }
         HandoffFault::UnreadTakeover => &[
