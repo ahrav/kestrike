@@ -988,7 +988,7 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
     let refused = Refused::Stops(PATIENCE);
     let first = arena_on(TestPlatform::linux(), 16, 5);
     // The first attach asks for the table of `AttachShape::EBS`, the deeper of the two a grant selects. The soak's first attach asks for that table for a record of kind `ebs` and for 24 for a record of kind `nvme`; the kind `hdd` shares the `ebs` shape as a statement of shape selection alone (`AttachShape::expected`), since the soak refuses an `hdd` record ahead of its store.
-    // `AttachShape::granted` is the rule of the second attach, here and in the soak. This case attaches again whatever the grant selects. The soak attaches again, on a kind it admits, only where the selected shape differs, its buffer still holds the record chunk, the run's ledger is admitted under it and the first controller stopped, and it serves under that attach only where the attach's own checks pass.
+    // `AttachShape::granted` is the rule of the second attach, here and in the soak. This case attaches again whatever the grant selects. The soak can then attach again, on a kind it admits, only where the selected shape differs, its buffer still holds the record chunk, the run's ledger is admitted under it and the first controller stopped, and it serves under that attach only where the attach's own checks pass.
     let deepest = u32::from(AttachShape::EBS.table_depth);
     let (registration, disk) =
         attach_as(&lock, &env, &first, config(deepest), (own, limits), refused)
@@ -2077,6 +2077,119 @@ fn a_submitted_read_with_a_rewritten_status_fails_with_that_raw_status() {
         arena.release(),
         Ok(crate::storage::Released::Complete)
     ));
+}
+
+/// The window a read that no poll rang is held through, as a multiple of the time the device took for a rung
+/// read of the same range, and that window's floor.
+#[cfg(test)]
+const UNRUNG_WINDOW: (u32, Duration) = (100, Duration::from_millis(100));
+
+/// Makes reaping polls alone until the one command the table holds out ends as the read `token`. Returns the
+/// reaping polls made and the bytes read.
+#[cfg(test)]
+fn reaped_to_its_end<N: Native>(
+    table: &mut SpdkTable<'_, '_, N>,
+    token: CommandToken,
+) -> (u64, Vec<u8>) {
+    let (begun, mut polls, mut out) = (Instant::now(), 0u64, Vec::with_capacity(1));
+    while out.is_empty() {
+        assert!(begun.elapsed() < PATIENCE, "the rung read ends");
+        table.poll_arrived(&mut out);
+        polls += 1;
+        assert!(
+            !out.is_empty() || !table.recorded_loss(),
+            "the table lost its device with the read outstanding"
+        );
+    }
+    match out.pop() {
+        Some(Terminal::Read {
+            token: ended, done, ..
+        }) if ended == token => (polls, done.bytes().to_vec()),
+        other => panic!("the read ends otherwise: {other:?}"),
+    }
+}
+
+/// A reaping poll hands over what the device finished and releases no command to it: a read that a submit
+/// wrote stays off the device through every reaping poll and goes to it at the next ordinary poll.
+///
+/// The first read is the case's own control. Its submit writes it, one ordinary poll rings it, and reaping
+/// polls alone then bring its terminal: a reaping poll hands over a rung command's completion. The time from
+/// that ring to the terminal gives the window, [`UNRUNG_WINDOW`]. The second read, of the same range, is
+/// written and not rung. Each reaping poll through the window takes no completion from the device and hands
+/// nothing over. One ordinary poll then releases it, and reaping polls alone bring its terminal, with the
+/// bytes the first read gave. A reaping poll that rang would bring the second read's terminal inside the
+/// window.
+///
+/// The `reaping polls:` line states the two times and the polls counted. Its result applies to the driver
+/// and the disk of that run.
+#[test]
+#[ignore = "needs a local NVMe disk or a disposable EBS volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound, named by KESTRIKE_MAPPINGS"]
+fn a_read_written_and_not_rung_stays_off_the_device_through_reaping_polls_until_an_ordinary_poll() {
+    let (lock, env) = bound();
+    let arena = arena_on(TestPlatform::linux(), 16, 5);
+    let (registration, disk) = start(&lock, &env, &arena);
+    let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    // Held while a read is at the device, so an unwind aborts before its buffer returns.
+    let guard = AbortOnUnwind;
+    let first = dispatch_of(&mut table, &arena, 1, 0)[0];
+    let rung = Instant::now();
+    assert_eq!(
+        table.poll(&mut Vec::with_capacity(1)).delivered,
+        0,
+        "the ordinary poll reaps ahead of its ring, so it hands over nothing of a read it releases"
+    );
+    let (control_polls, control) = reaped_to_its_end(&mut table, first);
+    let took = rung.elapsed();
+    let window = (took * UNRUNG_WINDOW.0).max(UNRUNG_WINDOW.1);
+    assert!(
+        window < PATIENCE,
+        "the window {window:?} stays inside the case's patience"
+    );
+    let second = dispatch_of(&mut table, &arena, 1, 0)[0];
+    let (written, mut held) = (Instant::now(), 0u64);
+    while written.elapsed() < window {
+        let mut none = Vec::with_capacity(1);
+        let (report, taken) = table.poll_arrived(&mut none);
+        assert_eq!(
+            (report.delivered, report.stale, taken, none.len()),
+            (0, 0, 0, 0),
+            "a reaping poll {:?} behind the submit of a read that no poll rang: (terminals delivered, stale \
+             completions, completions taken from the device, terminals handed over)",
+            written.elapsed()
+        );
+        assert!(!table.recorded_loss(), "the table lost its device");
+        held += 1;
+    }
+    assert_eq!(
+        table.poll(&mut Vec::with_capacity(1)).delivered,
+        0,
+        "the ordinary poll that releases the read hands over nothing of it"
+    );
+    let released = Instant::now();
+    let (polls, bytes) = reaped_to_its_end(&mut table, second);
+    eprintln!(
+        "reaping polls: the rung read ended {took:?} behind its ring, over {control_polls} reaping polls; the \
+         read that no poll rang stood through {held} reaping polls over {window:?}, and ended {:?} behind the \
+         ordinary poll, over {polls} reaping polls",
+        released.elapsed()
+    );
+    assert_eq!(bytes.len(), SPAN as usize);
+    assert!(
+        bytes == control,
+        "the released read gives the bytes the first read of the same range gave"
+    );
+    drop(guard);
+    let disk = shut_table(table, &arena);
+    teardown(registration, disk);
+    let watchdog = Watchdog::arm(Duration::from_secs(30), Arc::new(Unreachable)).unwrap();
+    env.finish(&watchdog).unwrap();
+    assert!(matches!(
+        arena.release(),
+        Ok(crate::storage::Released::Complete)
+    ));
+    eprintln!("no reaping poll released the read that no poll rang, and one ordinary poll did");
 }
 
 #[cfg(test)]
