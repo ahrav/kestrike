@@ -2058,7 +2058,18 @@ fn a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run
     let id = "bind::interrupted_listing_tests::\
               a_bind_whose_ipv6_capture_runs_across_a_moved_route_census_counts_no_such_run";
     exact_child::run(id, ALONE, || {
-        let rows: [(&'static str, &[u32], bool, &'static str, usize, Ended); 6] = [
+        // A row: the stand-in's torn runs, the count of deletions each census read holds, whether
+        // the two counts the census leaves out move, the refusal, the stand-in's runs and how
+        // the listing run ended.
+        type Row = (
+            &'static str,
+            &'static [u32],
+            bool,
+            &'static str,
+            usize,
+            Ended,
+        );
+        let rows: [Row; 6] = [
             ("twice", &[0, 1, 2, 2, 2], false, "routes", 4, Ended::Listed),
             (
                 "every",
