@@ -567,9 +567,14 @@ a first write that then fails is a failed receipt write.
 The bound of a receipt line does not cover the open or this check. The open
 refuses a receipt that names or links a record of the state directory or an
 entry of its `soak-store`, and a new receipt at such a record's name in any
-ASCII case. The open preserves the contents of an existing regular file and
-of a partial receipt beside it. A run refused before its first receipt
-write therefore keeps the
+ASCII case. The open also refuses every name in a directory where
+`watermark` or `shard-1` names anything but a directory, which it reads as
+a soak store of any owner or a copy of one, and such a record's name in a
+directory where `bind.lock` does. The refusal of a store names
+`soak-store/<name>` whatever the directory is called: give the receipt
+another directory. The open preserves the contents of an existing regular
+file and of a partial receipt beside it. A run refused before its first
+receipt write therefore keeps the
 receipt of an earlier run, and what an earlier run left in its partial
 receipt. When the path names no entry,
 the open creates the receipt with `O_TMPFILE` and links it at the name after
