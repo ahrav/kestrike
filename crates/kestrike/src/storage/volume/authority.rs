@@ -169,6 +169,7 @@ pub struct ServingAuthority {
     /// admits no checkpoint unit and no suffix work.
     pub(super) layout: Option<Layout>,
     pub(super) label: crate::storage::recovery::Labeled,
+    pub(super) head: Option<crate::storage::recovery::Head>,
     pub(super) store_label: crate::storage::recovery::StoreLabel,
     /// The activation's recorded pairs, which each [`Volume::owner_poll`] volume-record read replaces.
     pub(super) recorded: Option<Box<[Pair]>>,
@@ -505,6 +506,7 @@ impl ServingAuthority {
             warm: None,
             layout: None,
             label: crate::storage::recovery::Labeled::Shared,
+            head: None,
             store_label: crate::storage::recovery::StoreLabel::Unstated,
             recorded: None,
             ended_admitted: 0,
@@ -584,6 +586,10 @@ impl ServingAuthority {
 
     pub(crate) fn labeled(self, label: crate::storage::recovery::Labeled) -> Self {
         Self { label, ..self }
+    }
+
+    pub(crate) fn headed(self, head: Option<crate::storage::recovery::Head>) -> Self {
+        Self { head, ..self }
     }
 
     pub(crate) fn label(&self) -> crate::storage::recovery::Labeled {

@@ -29,9 +29,9 @@ use super::super::readiness::{Event, ReadinessError};
 use super::super::recovery::{
     Area, Decision, Elsewhere, FormatId, HeldBack, IoClass, Labeled, LoadRefusal, Looked,
     MetadataOutcome, Pattern, Persisted, Probe, Probed, ROOT_AREA, Recorded, Root, Slot,
-    StoreLabel, UNIT_BYTES, Undecodable, WIDER_READ, Wide, beside, candidates, damaged, decide,
-    decide_kept, decide_under, elsewhere, encode_in, look, patterned, probe, unowned, warm_format,
-    warm_gate_under,
+    StoreLabel, UNIT_BYTES, Undecodable, Under, WIDER_READ, Wide, beside, candidates, damaged,
+    decide, decide_kept, decide_under, elsewhere, encode_in, look, patterned, probe, unowned,
+    warm_format, warm_gate_under,
 };
 use super::attach::{Owner, Volume, map_token};
 use super::fence::{Fenced, GateStep};
@@ -427,7 +427,7 @@ pub(super) enum ScanEnd {
 
 pub(super) fn scan_end(
     pair: &(Probed, Probed),
-    label: Labeled,
+    label: impl Into<Under>,
     cold_reads: bool,
     warm: bool,
 ) -> ScanEnd {
@@ -1688,7 +1688,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         };
         let label = self.authority.label;
         let session = self.authority.session();
-        let decision = decide_under(&a, &probed, session, label);
+        let decision = decide_under(&a, &probed, session, (label, self.authority.head));
         let writes = !matches!(decision, Decision::Refused(_));
         let refused_other = |outcome: Option<MetadataOutcome>| {
             matches!(label, Labeled::Committed(_)) && outcome == Some(MetadataOutcome::OtherDevice)
@@ -1700,7 +1700,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let skips = false;
         let checks = label != Labeled::Shared && !skips;
         if self.warm_rooting() && !self.metadata.cold_reads {
-            let gated = warm_gate_under(&a, &probed, label);
+            let gated = warm_gate_under(&a, &probed, (label, self.authority.head));
             if checks && (refused_other(gated) || invalid(&a) && invalid(&probed)) {
                 if let Some((slot_b, read)) = self.metadata.held.take() {
                     self.metadata.wide_a = Some(slot_b);
@@ -1862,12 +1862,22 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let label = self.authority.label;
         let end = match found {
             Some(outcome) => ScanEnd::Refused(outcome),
-            None => scan_end(&pair, label, self.metadata.cold_reads, self.warm_rooting()),
+            None => scan_end(
+                &pair,
+                (label, self.authority.head),
+                self.metadata.cold_reads,
+                self.warm_rooting(),
+            ),
         };
         let refusal = match end {
             ScanEnd::Refused(outcome) => Some(outcome),
             ScanEnd::Decide => {
-                match decide_under(&pair.0, &pair.1, self.authority.session(), label) {
+                match decide_under(
+                    &pair.0,
+                    &pair.1,
+                    self.authority.session(),
+                    (label, self.authority.head),
+                ) {
                     Decision::Refused(outcome) => Some(outcome),
                     Decision::Reset { .. } | Decision::Unformatted => None,
                 }
@@ -1890,7 +1900,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ScanEnd::Refused(outcome) => self.end(outcome),
             ScanEnd::Rooted => {
                 let writes = !matches!(
-                    decide_under(&pair.0, &pair.1, self.authority.session(), label),
+                    decide_under(
+                        &pair.0,
+                        &pair.1,
+                        self.authority.session(),
+                        (label, self.authority.head)
+                    ),
                     Decision::Refused(_)
                 );
                 let sealed = self.metadata.area.block_write() == BlockWrite::Sealed;
@@ -1996,7 +2011,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     fn decided(&mut self, a: &Probed, b: &Probed) {
         let (session, kept) = (self.authority.session(), self.authority.store_label);
-        let decided = decide_under(a, b, session, self.authority.label);
+        let decided = decide_under(a, b, session, (self.authority.label, self.authority.head));
         match decide_kept(decided, (a, b), session, kept) {
             Decision::Reset {
                 format,

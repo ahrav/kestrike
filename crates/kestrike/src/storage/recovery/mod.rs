@@ -193,10 +193,11 @@ pub(crate) use look::{HeldBack, Looked, Unwritten};
 pub use persisted::AreaRefusal;
 pub(crate) use persisted::{Area, Persisted, Recorded};
 pub(crate) use root::{
-    Decision, Elsewhere, Labeled, Probe, Probed, ROOT_AREA, Root, StoreLabel, Wide, beside,
+    Decision, Elsewhere, Labeled, Probe, Probed, ROOT_AREA, Root, StoreLabel, Under, Wide, beside,
     candidates, damaged, decide, decide_kept, decide_under, elsewhere, encode_in, probe, unowned,
     warm_format, warm_gate_under,
 };
+pub use root::{Head, HeadSlots};
 #[cfg(test)]
 pub(crate) use root::{PROBES, decode, decode_written, encode};
 pub use session::{Session, SessionRefusal};
