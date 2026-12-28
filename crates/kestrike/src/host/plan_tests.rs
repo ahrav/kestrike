@@ -8807,7 +8807,13 @@ fn a_put_at_the_cap_as_the_first_request_behind_a_restart_is_published_and_read_
     );
 }
 
-fn fills_behind_the_pool(bodies: &[usize]) -> (usize, Vec<u64>, u32, Vec<bool>) {
+/// `seed` selects the key set for the same pool and fill workload.
+fn fills_behind_the_pool(bodies: &[usize], seed: u64) -> (usize, Vec<u64>, u32, Vec<bool>) {
+    let seeded = |index: u32| {
+        let mut key = turning_key(index);
+        key[8..16].copy_from_slice(&seed.to_le_bytes());
+        key
+    };
     let payload = 8192_u64;
     let sized = |volume_bytes| Config {
         endpoint: OWNER.endpoint,
@@ -8867,7 +8873,7 @@ fn fills_behind_the_pool(bodies: &[usize]) -> (usize, Vec<u64>, u32, Vec<bool>) 
                     }
                     return;
                 }
-                let key = (turning_key(next), 0);
+                let key = (seeded(next), 0);
                 match put(client, &mut upload, key, &object[..1024], round.now).0 {
                     None => {}
                     Some(UploadOutcome::Published) => {
@@ -8901,7 +8907,7 @@ fn fills_behind_the_pool(bodies: &[usize]) -> (usize, Vec<u64>, u32, Vec<bool>) 
                     round.stop.store(true, Ordering::Relaxed);
                     return;
                 }
-                let key = turning_key(1 << 20 | (found.len() as u32 + 1));
+                let key = seeded(1 << 20 | (found.len() as u32 + 1));
                 match get(&mut round.clients[0], &mut fetch, key, round.now) {
                     None => {}
                     Some((Fetched::Complete, _)) => found.push(true),
@@ -8917,7 +8923,7 @@ fn fills_behind_the_pool(bodies: &[usize]) -> (usize, Vec<u64>, u32, Vec<bool>) 
                 }
                 taken.push(evicted);
             }
-            let key = (turning_key(1 << 20 | taken.len() as u32), 0);
+            let key = (seeded(1 << 20 | taken.len() as u32), 0);
             let body = &object[..bodies[taken.len() - 1]];
             match put(client, &mut upload, key, body, round.now).0 {
                 None | Some(UploadOutcome::Published) => {}
@@ -8945,7 +8951,7 @@ fn fills_behind_the_pool(bodies: &[usize]) -> (usize, Vec<u64>, u32, Vec<bool>) 
 
 #[test]
 fn a_fill_at_the_cap_over_a_pool_of_one_unit_objects_takes_two_runs_of_residents_at_the_most() {
-    let (pool, each, refusals, _) = fills_behind_the_pool(&[LARGEST; 18]);
+    let (pool, each, refusals, _) = fills_behind_the_pool(&[LARGEST; 18], 0);
     assert!(
         each.iter().all(|taken| *taken <= 126),
         "each fill takes at the most the 63 residents that bring the free units back to the mark and the 63 \
@@ -9336,7 +9342,7 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
  {
     let mut bodies = vec![LARGEST; 13];
     bodies.extend([16_384; 100]);
-    let (pool, each, refusals, found) = fills_behind_the_pool(&bodies);
+    let (pool, each, refusals, found) = fills_behind_the_pool(&bodies, 0);
     assert!(
         pool >= 7_400 && found.len() == 113,
         "premise: thirteen fills at the cap, which take the free run beside the mark, and 100 of five units in a \
@@ -9352,6 +9358,42 @@ fn ninety_nine_in_a_hundred_fills_of_five_units_taken_from_the_kept_run_are_foun
          position whose youngest resident is the oldest goes, which holds no fresh fill while an older \
          resident stands beside the run: {gone} of 100 gone, {:?}, {refusals} refusals",
         &each[13..]
+    );
+}
+
+#[test]
+fn a_fill_of_five_units_behind_a_warm_load_takes_five_residents_on_each_of_ten_sets_of_keys() {
+    let mut bodies = vec![LARGEST; 13];
+    bodies.extend([16_384; 100]);
+    let bodies = bodies.as_slice();
+    let runs: Vec<_> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (1..=10_u64)
+            .map(|seed| scope.spawn(move || fills_behind_the_pool(bodies, seed)))
+            .collect();
+        (runs.into_iter())
+            .map(|run| run.join().expect("the tenures of one set of keys end"))
+            .collect()
+    });
+    let mut costs = Vec::new();
+    for (seed, (pool, each, refusals, found)) in (1..=10_u64).zip(runs) {
+        assert!(
+            pool >= 7_400 && found.len() == 113,
+            "premise, set {seed}: thirteen fills at the cap and 100 of five units in a warm tenure over a pool \
+             of {pool} one-unit objects: {} read back, {refusals} refusals",
+            found.len()
+        );
+        let gone = found[13..].iter().filter(|found| !**found).count();
+        let dearest = each[13..].iter().max().expect("100 fills of five units");
+        costs.push((gone, *dearest));
+    }
+    assert_eq!(
+        costs,
+        [(0, 5); 10],
+        "for each set of keys, the fills of five units gone of 100 and the residents that the dearest of them \
+         cost. A member that the warm load restored is old to the window, so a fill's run is made from the \
+         five one-unit residents beside the free units. With the load's clock left out of the bound, the \
+         half of the loaded pool with the higher steps is new to the window, no span is clear of it and the \
+         round yields"
     );
 }
 
