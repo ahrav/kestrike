@@ -341,3 +341,78 @@ fn a_joined_run_waits_sealed_while_a_read_command_stands() {
         (0, accepted + 1)
     );
 }
+
+#[test]
+fn a_run_that_the_count_would_hold_is_sealed_where_a_read_command_stands_and_goes_out_when_the_read_ends()
+ {
+    use super::write::{HOLD_WRITES, RunState};
+    for reading in [false, true] {
+        let storage = storage_changed(2, |config| {
+            config.write_join = BUFFER;
+            config.slot_count = 2 * HOLD_WRITES as usize + 4;
+        })
+        .expect("valid");
+        let arena = arena_with(4, HOLD_WRITES + 6);
+        let (mut volume, control) = attach_rotating(&storage, &arena);
+        storage.platform.ticks(&[Some(SAMPLE)]);
+        let sets: Vec<_> = (0..2 * HOLD_WRITES + 1)
+            .map(|_| write_set(&storage, &mut volume, 1))
+            .collect();
+        assert!(
+            volume.write_room() > HOLD_WRITES,
+            "premise: the writes' room holds the count and a run"
+        );
+        let accepted = control.accepted(Operation::Write);
+        for at in 0..HOLD_WRITES as usize {
+            assert_eq!(attempt(&mut volume, &arena, sets[2 * at].1), SENT);
+            volume.flush_writes();
+            control.hold(last_submitted(&control));
+        }
+        assert_eq!(
+            (
+                control.accepted(Operation::Write) - accepted,
+                volume.waiting_runs()
+            ),
+            (HOLD_WRITES as usize, 0),
+            "premise: the count of writes stands at the device"
+        );
+        let standing = reading.then(|| read_held(&storage, &mut volume, &control, 0));
+        let last = sets[2 * HOLD_WRITES as usize].1;
+        assert_eq!(
+            attempt(&mut volume, &arena, last),
+            SENT,
+            "the segment opens a run"
+        );
+        volume.flush_writes();
+        let newest = volume.runs[*volume.open_runs.back().expect("a run waits") as usize].state;
+        let (state, kept) = if reading {
+            (RunState::Sealed, 1)
+        } else {
+            (RunState::Open, 0)
+        };
+        assert_eq!(
+            (
+                newest,
+                control.accepted(Operation::Write) - accepted,
+                volume.report().writes_kept_back
+            ),
+            (state, HOLD_WRITES as usize, kept),
+            "reading {reading}: the round seals the run that the count alone would hold open"
+        );
+        let Some(standing) = standing else {
+            continue;
+        };
+        let mut out = Vec::with_capacity(16);
+        end_read(&mut volume, &control, standing, &mut out);
+        step(&mut volume, &control, &mut out);
+        assert_eq!(
+            (
+                volume.waiting_runs(),
+                control.accepted(Operation::Write) - accepted,
+                control.outstanding()
+            ),
+            (0, HOLD_WRITES as usize + 1, HOLD_WRITES as usize + 1),
+            "the sealed run goes out behind the read, with the count still at the device"
+        );
+    }
+}
