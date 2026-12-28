@@ -145,7 +145,7 @@ writes of the evicted objects come on top.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
-  charge of 196,402,448 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,402,480 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -196,18 +196,18 @@ start the records of 1,027 blocks a suffix and no coverage, and its
 allowance stood at 1,073,741,824 bytes for every sizing the absent
 `engine_bytes` admits.
 On a volume of 64 GiB with objects of 1,024 bytes the allowance is
-1,073,741,824 bytes at 4,096 keys and at 99,000, 1,408,914,299 at 1,000,000
-and 1,713,256,966 at 1,817,612, the most keys the absent `engine_bytes`
+1,073,741,824 bytes at 4,096 keys and at 99,000, 1,408,914,291 at 1,000,000
+and 1,713,256,958 at 1,817,612, the most keys the absent `engine_bytes`
 admits there.
 An owner of 99,000 keys or fewer asks what it asked under the earlier
 charge.
-28 owners of 1,000,000 keys ask 9,384,829,300 bytes more for their starts
-than under that charge, and 219 such owners 73,402,772,025.
+28 owners of 1,000,000 keys ask 9,384,829,076 bytes more for their starts
+than under that charge, and 219 such owners 73,402,770,273.
 
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+3,109,428,528 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
 allowance is about 8,488 MB, the capture's headroom 3,880,034,268 bytes
 and the sum about 16,663 MB.
 
@@ -347,8 +347,8 @@ each takes:
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
   stand beside that sum. Near the most keys of the first table a warm
   start's charges pass the start budget: at 1,834,944 keys of 1,024 bytes
-  on 1 GiB the start's allowance is 1,713,057,147 bytes and the three
-  budgets hold 3,055,234,427 bytes. A larger owner's three budgets are larger, and so
+  on 1 GiB the start's allowance is 1,713,057,139 bytes and the three
+  budgets hold 3,055,234,419 bytes. A larger owner's three budgets are larger, and so
   is the start budget of an owner whose entries, beside a full delta region
   and the coverage's share, lift a warm start's charges
   past that size ([A larger owner](#a-larger-owner)). An owner's coverage stands beside both: at most
@@ -681,7 +681,7 @@ the device posted:
   the layout of a volume in service stands as it is. The blocks above the
   certified end are those a
   restart may read as the unflushed tail: a block there that the device
-  lost, with no whole block of the tenure behind it, costs the tenure's
+  lost, with no whole block of a later write command behind it, costs the tenure's
   records from that block on and holds no load, so a plan can lose the
   records of 256 blocks that way, and of 64 in the smaller region.
   Runs of this journal on a simulated device that answers a block's write
@@ -717,6 +717,21 @@ the device posted:
   blocks a second at each pace: the records gather behind
   the write in flight, so the EBS volume and the rotating disk keep their
   age.
+  On a rotating disk one write command carries up to 64 sealed blocks
+  (`suffix_run` in `crates/kestrike/src/storage/device/shape.rs`). A sealed
+  block waits up to 215 milliseconds for more and goes at once when 64
+  blocks wait, at a pass's cut, at a planned exit, when half the queue's
+  blocks wait and when the Headroom stage waits for a retired extent. A
+  plan on a rotating disk whose delta region holds 1,024 blocks or more
+  lets 144 sealed blocks await their write, where a plan on a device of
+  another kind lets 8. On the plan's
+  simulated disk, which answered each command in 3,356 microseconds, 7,150
+  fills a second filled 306 blocks a second. With one block a command and
+  the bounds of 8 and 64 blocks the journal made 294 commands a second and
+  refused 5 percent of the fills at its queue. With 64 blocks a command it
+  made 5 commands a second and refused none, and a record's block was
+  durable 108 milliseconds behind the record at the median and 213 at the
+  most. One run each; no device ran for these figures.
   With blocks sealed at one nanosecond, one client that holds 64 changes in
   flight and a store that takes 10 milliseconds a call, the bounds of 64
   blocks failed 56 PUTs in 100 behind their bytes and the bounds of 256
@@ -1441,7 +1456,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   hosts in all, or 26 to keep a standby for each shard with one host lost.
   Where they have three colors, 23 hosts and 24 are enough. A host of 10
   roles takes 11 network
-  interfaces, 11 CPUs, 10 volume attachments, 30,554,342,460 bytes of memory
+  interfaces, 11 CPUs, 10 volume attachments, 30,554,342,380 bytes of memory
   and 210 hugepages of 2 MiB, beside what the native environment takes. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.

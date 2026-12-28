@@ -22,7 +22,7 @@ type Row = (&'static str, (u32, u32), (u32, u32));
 
 const LANDED: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
-    ("VolumeRecord", (2, 5), (2, 4)),
+    ("VolumeRecord", (2, 5), (2, 5)),
     ("CoveragePage", (1, 1), (1, 1)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),
@@ -30,14 +30,14 @@ const LANDED: &[Row] = &[
     ("Activation", (1, 1), (1, 1)),
     ("RecordHeader", (3, 3), (3, 3)),
     ("RecoveryBlock", (32772, 32773), (32772, 32773)),
-    ("CheckpointUnit", (0, 2), (2, 2)),
-    ("Watermark", (2, 3), (2, 2)),
+    ("CheckpointUnit", (0, 3), (2, 2)),
+    ("Watermark", (2, 3), (3, 3)),
     ("Assignment", (3, 3), (3, 3)),
     ("Frame", (4, 4), (4, 4)),
     ("ClockContract", (2, 2), (2, 2)),
-    ("Mappings", (4, 4), (4, 4)),
-    ("Link", (10, 12), (12, 12)),
-    ("Report", (9, 11), (11, 11)),
+    ("Mappings", (4, 5), (4, 4)),
+    ("Link", (10, 13), (13, 13)),
+    ("Report", (9, 12), (12, 12)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -77,7 +77,7 @@ const TABLE: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (2, u32::MAX), (2, 2)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 1), (0, 0)),
+    ("SuffixRun", (0, 2), (2, 2)),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +163,7 @@ const MAPPINGS_READER: Versions = Versions {
     writes: (4, 4),
 };
 
-const BREAKS: [Break; 34] = [
+const BREAKS: [Break; 35] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -502,6 +502,21 @@ const BREAKS: [Break; 34] = [
             road: GRADE_ROAD,
         },
     },
+    Break {
+        family: "SuffixRun",
+        change: "block-names-its-command",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (0, 1),
+                writes: (0, 0),
+            },
+            after: Versions {
+                reads: (0, 2),
+                writes: (2, 2),
+            },
+            work: "format-step-migrations",
+        },
+    },
 ];
 
 fn named(name: &str) -> Option<Family> {
@@ -826,7 +841,7 @@ fn the_checkpoint_unit_s_break_ends_at_the_reader_s_row_and_this_build_reads_wha
         writes: (3, 3),
     };
     assert_eq!(ends, [reader]);
-    assert_eq!(landed, Some(keyed));
+    assert_eq!(landed, Some(current));
     assert_eq!((current.reads, current.writes), ((0, 3), (2, 2)));
     let without: Vec<Break> = (BREAKS.into_iter())
         .filter(|each| each.family != name)
@@ -1043,37 +1058,45 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
 }
 
 #[test]
-fn a_build_that_writes_runs_stands_beside_this_build_and_is_refused_beside_one_that_reads_single_blocks()
- {
+fn this_build_writes_named_runs_and_is_refused_beside_each_build_that_reads_run_forms_below_2() {
     let current = FormatSet::current();
     let run = Family::SuffixRun;
     let row = current.versions(run);
-    assert_eq!((row.reads, row.writes), ((0, 1), (0, 0)));
+    assert_eq!((row.reads, row.writes), ((0, 2), (2, 2)));
     let with = |row: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[run.position()] = row;
         FormatSet::new(rows).expect("a set that reads what it writes")
     };
-    let writer = with(Versions {
+    let reader = with(Versions {
+        reads: (0, 2),
+        writes: (0, 0),
+    });
+    let by_distance = with(Versions {
         reads: (0, 1),
-        writes: (1, 1),
+        writes: (0, 0),
     });
     let single = with(Versions::one(0));
     for rollback in [false, true] {
-        assert_eq!(compatible(&current, &writer, rollback), Ok(()));
-        assert_eq!(compatible(&writer, &current, rollback), Ok(()));
-        assert_eq!(compatible(&current, &single, rollback), Ok(()));
-        assert_eq!(compatible(&single, &current, rollback), Ok(()));
-        assert_eq!(
-            compatible(&writer, &single, rollback),
-            Err(FormatRefusal::TargetReads(run)),
-            "a rollback or a start from a writer of runs to a reader of single blocks"
-        );
-        assert_eq!(
-            compatible(&single, &writer, rollback),
-            Err(FormatRefusal::PresentReads(run)),
-            "a start or a rollback over a reader of single blocks"
-        );
+        assert_eq!(compatible(&current, &reader, rollback), Ok(()));
+        assert_eq!(compatible(&reader, &current, rollback), Ok(()));
+        assert_eq!(compatible(&by_distance, &single, rollback), Ok(()));
+        assert_eq!(compatible(&single, &by_distance, rollback), Ok(()));
+        for (earlier, named) in [
+            (&by_distance, "run forms 0 to 1"),
+            (&single, "single blocks"),
+        ] {
+            assert_eq!(
+                compatible(&current, earlier, rollback),
+                Err(FormatRefusal::TargetReads(run)),
+                "a rollback or a start from this build to a reader of {named}"
+            );
+            assert_eq!(
+                compatible(earlier, &current, rollback),
+                Err(FormatRefusal::PresentReads(run)),
+                "a start or a rollback of this build over a reader of {named}"
+            );
+        }
     }
 }
 
