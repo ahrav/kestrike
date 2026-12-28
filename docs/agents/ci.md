@@ -1407,8 +1407,8 @@ when the step's test selection or the nightly pin changes.
   of that host's seconds over the 193 harnesses of its nightly run of
   2026-11-20. The heavy runner's limits are a four-CPU quota on eight
   processors, the 11 GiB memory-high threshold and the 12 GiB maximum. The
-  `pr` profile holds 52 harnesses. With no memory bound the lane's run of
-  42 of them, build included, took 527 seconds and its verification 779
+  `pr` profile holds the harnesses of the declaration's list `pr`. With no
+  memory bound the lane's run of 42 of them, build included, took 527 seconds and its verification 779
   CPU-seconds. In that run the
   longest harness was the ownership round-trip proof,
   `net::ownership::verification::ownership_fields_round_trip_at_every_byte_and_close_flags_state_and_reserved_bytes`,
@@ -1421,8 +1421,8 @@ when the step's test selection or the nightly pin changes.
   peaked at 10.1 to 10.7 GiB, and at four workers they reached the threshold
   in three of four runs with two arenas and were killed for memory in both
   runs with the allocator's default arenas. The `scheduled` profile holds
-  236 harnesses, the deploy gate's `room` harness among them, which verifies
-  in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
+  those of `pr` and its own, the deploy gate's `room` harness among them, which
+  verifies in 14 seconds on an aarch64 host. At three workers under the four-CPU quota
   with a 40 GiB memory maximum the command over 222 of them, build included,
   took 184 minutes, its
   verification 32,267 CPU-seconds, and it peaked at 14.6 GiB; at four
@@ -1453,9 +1453,11 @@ when the step's test selection or the nightly pin changes.
   CPU-seconds of verification. The scheduled total rests on no figure of that
   host: it holds twice the longest scheduled run on the runner class. A
   `scheduled` run that reaches the total is judged a timeout and credits no
-  record. The declared cut is 41 batches now, since the four harnesses over
+  record. The declared cut has grown past those 35 batches: the four harnesses over
   the standby credit of the pending count and the sealed unit's spread and
-  gather proof each run alone; no `scheduled` run has measured it. That proof,
+  gather proof each run alone.
+  `bash scripts/tool.sh judge-kani batches --profile scheduled` prints the
+  cut, a batch a line; no `scheduled` run has measured it. That proof,
   `storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail`,
   stands in `scheduled` alone at weight 14: on 2026-12-05, measured alone
   under the lane's CBMC argument on a 32-vCPU Graviton4 share, its CBMC
@@ -1465,9 +1467,8 @@ when the step's test selection or the nightly pin changes.
   the proof and its control in `failover::serving::record_window_kani`,
   are declared for `scheduled` alone, the profile their record names for
   its credit: under the `pr` budget of 39 the first batch would take both
-  with no other harness moved. At weight 1 they join the third `scheduled` batch, which then
-  holds eight harnesses, and the cut stays 41 batches with every other
-  harness in its batch. Measured alone on 2026-12-06 on a 16-vCPU Graviton4
+  with no other harness moved. At weight 1 they share one `scheduled` batch
+  with other harnesses. Measured alone on 2026-12-06 on a 16-vCPU Graviton4
   share, three runs each, their CBMC processes took a median of 286 and 7
   seconds at peaks of 1.40 and 0.38 GiB, with results of 530 and 27 MB.
   A revision is fit for
@@ -1561,16 +1562,16 @@ when the step's test selection or the nightly pin changes.
   x86-64 with eight processors. This repository states no swap setting of
   the runner; these runs had no swap.
   With the stamp predicate's four harnesses and the single-reach
-  generation proof together, the profile holds 52 harnesses. The budget of
-  39 cuts five batches of 13, 8, 2, 13 and 16. The first batch holds two
+  generation proof together, the profile held 52 harnesses. The budget of
+  39 cut five batches of 13, 8, 2, 13 and 16. The first batch held two
   proofs of weight 14, the tenure writers' proof
   (`every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e`)
   beside the ancestry codec proof
   (`ancestry_codec_admits_exactly_ordered_bounded_chains`), and the last
-  holds the four stamp harnesses, where the ownership round-trip
-  proof stays alone of its weight. At each budget from 42 to 56 a batch
-  holds three proofs of weight 14, and at 40 and 41 the fourth of five
-  batches holds the ownership proof beside the inverted-role control.
+  held the four stamp harnesses, where the ownership round-trip
+  proof stood alone of its weight. At each budget from 42 to 56 a batch
+  held three proofs of weight 14, and at 40 and 41 the fourth of five
+  batches held the ownership proof beside the inverted-role control.
   With the tenure writers' proof at weight 1, the 52 harnesses cut five
   batches of 17, 4, 2, 13 and 16 at that budget: the 48-harness cut with
   the four stamp harnesses in its last batch.
@@ -2556,7 +2557,11 @@ first sequence's run ended at a case of `cell_unit` that has since been
 fitted to the runtime, after 752.0 s, and gives no third figure. The same
 build read 29 to 45 percent apart between two of the sequences, so each
 deadline rests on the longest reading and none on a difference between
-them. The workflow's step holds 320 minutes and the job 445. The LSE flag satisfies the aarch64 build guard. The sanitizer
+them. On 27 December 2026 the run read 2,065 s on a host of the same kind
+that ran up to eight lanes at once, over 10,413 passed tests with no report
+file. `TSAN_RUN_MINUTES` stays at 178: it holds ten times the longest run
+of a host with nothing beside it, and five times this one, which is enough
+under that load. The workflow's step holds 320 minutes and the job 445. The LSE flag satisfies the aarch64 build guard. The sanitizer
 replaces each atomic `load`, `store`, `swap` and `compare_exchange`, and each
 `fetch_add`, `fetch_sub`, `fetch_and`, `fetch_or`, `fetch_xor` and
 `fetch_nand`, with a call into its runtime. The pinned toolchain's pass leaves
@@ -8502,6 +8507,19 @@ process read 14,667 MiB in `build`, 16,386 in `build-net`, 13,843 in
 `build-failover`, 11,984 in `build-storage` and 12,301 in `build-cell`, so
 under a 12 GiB maximum the kernel can kill four of the five and under 16 GiB
 `build-net`, whatever their deadlines.
+
+The compilers of other lanes pass 12 GiB as well. On 27 December 2026, at
+`main`'s commit `b047608e67`, on an aarch64 host of 32 CPUs (Neoverse V2) with
+no memory maximum and up to eight lanes at once, each lane at four Cargo jobs,
+the largest single process of a lane's step read 14,151 MiB in `loom`,
+15,168 in `search` and 15,239 in `search-nightly`, three lanes of the service
+of 12 GiB, and 14,599 in `tag-compare-aarch64`, 15,590 in `isa-aarch64`,
+15,595 in `barriers` and 21,634 in the ThreadSanitizer step, which run on
+aarch64 registrations. Each is one run of the lane, or for `loom` the highest
+of its 20 modules' runs. At those readings a maximum of 12 GiB can end each of
+the seven, and one of 16 GiB the ThreadSanitizer step. No run of them stood
+under a memory maximum, and none was on x86-64.
+
 With
 every unit test in the library's target no profile
 setting for debug info, codegen units, incremental state or LTO took off
