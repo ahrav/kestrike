@@ -676,9 +676,10 @@ neither one of the ENI's addresses nor inside a prefix route the kernel
 adds with an address or a link-scope or host-scope route that release
 replays first; a route with `onlink` needs neither, and its IPv4 gateway
 must be no address of the ENI, no broadcast address of one, and no
-address that the capture's route listing shows under a `local`,
-`broadcast`, `anycast` or `multicast` entry of the local table on
-another interface, each of which the kernel refuses at the release; an
+address whose entry of the local table in the capture's route listing,
+under the longest prefix that holds it, is a `local`, `broadcast`,
+`anycast` or `multicast` entry of another interface, each of which the
+kernel refuses at the release; an
 address that another interface takes behind the capture refuses the
 release's replay all the same; an IPv6 gateway
 must be link-local or `onlink`, on an ENI whose MTU is at least 1280 and
@@ -907,7 +908,7 @@ apart:
 | 0 | go | A bind or a release that completes, a release with no `--volume` that finds no `mappings`, at its read under the owner lock or, in a directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. |
-| 75 | again | A bind that `Lock(Kind(WouldBlock))` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
+| 75 | again | A bind that `Lock(Kind(WouldBlock))` or `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
 
 A `--move-kept` run ends at 0, 1 or 3, as stated below. Its status 1
 behind `Lock(Kind(WouldBlock))` is the one status 1 that is run again,
@@ -1286,7 +1287,11 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   with its mappings file and a `kestrike-soak` run. Its remedy leaves
   `bind.lock` in place. It names a further bind only once a holder that
   is a bind or a release of the directory has ended, and the escalation
-  behind any other holder and for a refused release. Any other error
+  behind any other holder and for a refused release.
+  `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })` stands
+  for another holder of the lock that a bind, a release and a client
+  place on the state directory itself behind the file's, with exit 75 at
+  a bind and exit 1 at a release. Any other error
   stands for a check, a read or a create
   that failed on the way to the lock. An error that carries a text
   names the check in it, as a lock directory of another owner does. A
