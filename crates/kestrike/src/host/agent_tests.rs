@@ -4199,34 +4199,68 @@ fn requests_at_a_quorum_of_max_probers_keep_seven_places_and_rotate_the_eighth()
     let mut watch = bounds();
     watch.detect.hosts = 64;
     watch.arbiter.k = MAX_PROBERS;
-    let mut agent = probing_agent_bounded(OWN, &placement, &records, &[], watch);
-    let mut eighth = std::collections::BTreeSet::new();
-    let mut replies = Vec::new();
-    for now in (10..=180).step_by(10) {
-        let out = at(&mut agent, now, &replies);
-        let asked = asked_by(&out);
-        let answering = asked.iter().filter(|prober| (20..28).contains(*prober));
-        replies = answering
-            .map(|&prober| answer(sent_request(&out, prober), prober, host(OWN), SILENT))
-            .collect();
-        if now > 30 && !asked.is_empty() {
-            assert_eq!(
-                asked[..7],
-                [20, 21, 22, 23, 24, 25, 26],
-                "the kept places at {now}"
-            );
-            eighth.extend(asked[7..].iter().copied());
+    type Row = (&'static str, Option<u64>, u64, [u64; 7], &'static [u64]);
+    let rows: [Row; 2] = [
+        (
+            "hosts 20 to 27 answer each request they receive DEAD, so a request leaves every window from 30 on: \
+             hosts 20 to 26 keep a place, and the eighth place asks host 27 for the counts 1 to 7 and hosts 28 \
+             to 35 for the counts 8 to 15, which are the requests of 110 to 180",
+            None,
+            180,
+            [20, 21, 22, 23, 24, 25, 26],
+            &[27, 28, 29, 30, 31, 32, 33, 34, 35],
+        ),
+        (
+            "host 27 answers ALIVE behind the DEAD answers of hosts 20 to 26, so each cycle is vetoed and a \
+             request leaves every third window: host 27 keeps the ALIVE place and hosts 20 to 25 the six DEAD \
+             places beside it, and the eighth place asks host 26 for the counts 1 to 6 and hosts 28 to 35 for \
+             the counts 7 to 15, which are the requests of 240 to 480",
+            Some(27),
+            480,
+            [20, 21, 22, 23, 24, 25, 27],
+            &[26, 28, 29, 30, 31, 32, 33, 34, 35],
+        ),
+    ];
+    for (name, alive, until, kept, rotating) in rows {
+        let mut agent = probing_agent_bounded(OWN, &placement, &records, &[], watch);
+        let mut eighth = std::collections::BTreeSet::new();
+        let mut replies = Vec::new();
+        for now in (10..=until).step_by(10) {
+            let out = at(&mut agent, now, &replies);
+            let asked = asked_by(&out);
+            let mut answering: Vec<u64> = (asked.iter().copied())
+                .filter(|prober| (20..28).contains(prober))
+                .collect();
+            answering.sort_by_key(|&prober| Some(prober) == alive);
+            replies = (answering.into_iter())
+                .map(|prober| {
+                    let reading = match Some(prober) == alive {
+                        true => Reading::Alive,
+                        false => SILENT,
+                    };
+                    answer(sent_request(&out, prober), prober, host(OWN), reading)
+                })
+                .collect();
+            if now > 30 && !asked.is_empty() {
+                let other: Vec<u64> = (asked.iter().copied())
+                    .filter(|prober| !kept.contains(prober))
+                    .collect();
+                assert_eq!(
+                    (asked.len(), other.len()),
+                    (MAX_PROBERS, 1),
+                    "the kept places at {now}: {asked:?}"
+                );
+                eighth.extend(other);
+            }
         }
+        assert_eq!(
+            eighth.into_iter().collect::<Vec<u64>>(),
+            rotating,
+            "sixteen partitions of one host under a quorum of MAX_PROBERS, where the eighth place's window \
+             moves by one group a request, so the request with count n asks the first host from group n % 16 \
+             on that keeps no place: {name}"
+        );
     }
-    assert_eq!(
-        eighth.into_iter().collect::<Vec<u64>>(),
-        (27..36).collect::<Vec<_>>(),
-        "sixteen partitions of one host under a quorum of MAX_PROBERS, hosts 20 to 27 answering each request \
-         they receive DEAD, so a request leaves every window from 30 on: hosts 20 to 26 keep a place and the \
-         eighth place's window moves by one group a request, so the request with count n asks the first host \
-         from group n % 16 on that keeps no place, host 27 for the counts 1 to 7 and hosts 28 to 35 for the \
-         counts 8 to 15, which are the requests of 110 to 180"
-    );
 }
 
 #[test]
