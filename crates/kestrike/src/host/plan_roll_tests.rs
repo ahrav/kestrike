@@ -2,25 +2,27 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::{
-    ALLOWANCE, JUDGE, LAB, LINES, Plan, READS, READS_FROM, REFUSED, Round, Stepping, Volume, WORDS,
-    configured, cpus, get, journal_at_rest, media, nvme_facts, planned, planned_on, put,
-    single_reach_served, six_keys, tenure, tenure_by_margin, tenure_under,
+    ALLOWANCE, JUDGE, LAB, LINES, Plan, READS, READS_FROM, REFUSED, REQUESTS, Round, Stepping,
+    Volume, WORDS, configured, cpus, get, journal_at_rest, media, nvme_facts, opened, planned,
+    planned_on, put, single_reach_served, six_keys, tenure, tenure_by_margin, tenure_under,
 };
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
-use crate::failover::planned::ExitKind;
+use crate::failover::planned::{ExitKind, Kind};
 use crate::failover::records::{Reach, VolumeRecord, delta_blocks};
+use crate::failover::report::Resume;
 use crate::failover::single_reach::tests::{created, first_generation, single};
 use crate::failover::takeover::tests::{d_host, designate};
 use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
-use crate::host::duties::roll_tests;
+use crate::host::duties::{roll_tests, transfer_tests};
 use crate::host::fencer_tests::shared_table;
 use crate::host::plan::judged;
 use crate::host::recover::Role;
@@ -1216,4 +1218,210 @@ fn a_pace_that_returns_behind_a_rest_under_the_bound_is_read_in_a_quarter_view_p
              a quarter view period at the least"
         );
     }
+}
+
+const RESIDENTS: u64 = 8;
+const INSIDE_ROUNDS: u64 = 3;
+
+#[derive(Debug)]
+struct Requested {
+    exit: Exit,
+    started: (u32, Option<ExitKind>),
+    resumed: Option<Resume>,
+    named: [Option<(u64, u32)>; 2],
+    beside: Option<UploadOutcome>,
+    installed: u64,
+    read: Vec<(Fetched, bool)>,
+}
+
+fn restart_requested(deadline_us: u32, behind_the_pass: bool) -> Requested {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max: 32_768,
+        object_bytes: 4 << 10,
+        ..configured()
+    };
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the sizing plans");
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let served = |held: (Role, &Volume), script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>)| {
+        let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+        let serving = (1, Some(LAB));
+        single_reach_served(device, &plan, config.volume_bytes, held, serving, script)
+    };
+    let named = |volume: &Volume| {
+        let checkpoint = volume.shard().checkpoint;
+        checkpoint.map(|named| (named.session, named.capture))
+    };
+
+    let (mut upload, mut filled) = (None, 0_u64);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if !opened(&volume) {
+            return;
+        }
+        if filled == RESIDENTS {
+            if journal_at_rest(round) {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        let resident = (key(filled), 1);
+        let client = &mut round.clients[0];
+        match put(client, &mut upload, resident, &object(filled, 1), round.now).0 {
+            None => {}
+            Some(UploadOutcome::Published) => filled += 1,
+            Some(other) => panic!("resident {filled} ended {other:?}"),
+        }
+    };
+    assert_eq!(served((Role::Fresh, &volume), script), Exit::Stopped);
+
+    roll_tests::reset();
+    REQUESTS.set(Some(Vec::new()));
+    let opening = named(&volume);
+    let (mut at_the_request, mut beside, mut upload) = (None, None, None);
+    let (mut open_rounds, mut cut) = (0_u64, None::<Volume>);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        if cut.is_some() || round.storage.with_suffix(|log| log.is_open()) != Ok(true) {
+            return;
+        }
+        if at_the_request.is_none() {
+            open_rounds += 1;
+            let due = match behind_the_pass {
+                true => named(&volume) != opening && journal_at_rest(round),
+                false => open_rounds > INSIDE_ROUNDS,
+            };
+            if !due {
+                return;
+            }
+            let deadline = NonZeroU32::new(deadline_us).expect("a deadline above zero");
+            let request = transfer_tests::sealed_by(&volume.shard(), Kind::Restart, 1, deadline);
+            REQUESTS.with_borrow_mut(|requests| requests.as_mut().expect("a list").push(request));
+            at_the_request = Some(named(&volume));
+            return;
+        }
+        if behind_the_pass {
+            return;
+        }
+        if beside.is_none() {
+            let fill = (key(RESIDENTS), 1);
+            let client = &mut round.clients[0];
+            beside = put(client, &mut upload, fill, &object(RESIDENTS, 1), round.now).0;
+        }
+        if roll_tests::resumes() > 0 && beside.is_some() && journal_at_rest(round) {
+            round.control.cut(7);
+            cut = Some(volume.copied());
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let exit = served((Role::Restart, &volume), script);
+    REQUESTS.set(None);
+    let held = cut.as_ref().unwrap_or(&volume);
+    let left = named(held);
+
+    let wanted = RESIDENTS + u64::from(beside == Some(UploadOutcome::Published));
+    let (mut fetch, mut read, mut installed) = (None, Vec::new(), 0);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        installed = round.installed;
+        let n = read.len() as u64;
+        if n == wanted {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        let got = get(&mut round.clients[0], &mut fetch, key(n), round.now);
+        read.extend(got.map(|(outcome, bytes)| (outcome, bytes == object(n, 1))));
+    };
+    assert_eq!(served((Role::Restart, held), script), Exit::Stopped);
+    Requested {
+        exit,
+        started: (roll_tests::starts(), roll_tests::started_kind()),
+        resumed: roll_tests::resumed_reason(),
+        named: [at_the_request.flatten(), left],
+        beside,
+        installed,
+        read,
+    }
+}
+
+#[test]
+fn a_restart_asked_of_an_nvme_owner_behind_its_publication_runs_no_pass_and_the_next_start_opens_warm()
+ {
+    let left = restart_requested(u32::MAX, true);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "{left:?}");
+    assert_eq!(
+        (left.started, left.resumed),
+        ((1, Some(ExitKind::Restart)), None),
+        "{left:?}"
+    );
+    assert!(
+        left.named[0].is_some() && left.named[0] == left.named[1],
+        "the record names behind the exit the checkpoint it named at the request: {left:?}"
+    );
+    assert_eq!(
+        left.installed, RESIDENTS,
+        "the next start installs the residents of that checkpoint: {left:?}"
+    );
+    let served = vec![(Fetched::Complete, true); RESIDENTS as usize];
+    assert_eq!(left.read, served, "{left:?}");
+}
+
+#[test]
+fn a_restart_asked_inside_the_pass_at_an_nvme_owner_s_open_ends_planned_behind_that_pass() {
+    let left = restart_requested(u32::MAX, false);
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned), "{left:?}");
+    assert_eq!(
+        (left.started, left.resumed),
+        ((1, Some(ExitKind::Restart)), None),
+        "{left:?}"
+    );
+    assert_eq!(
+        left.beside,
+        Some(UploadOutcome::Published),
+        "a fill begun behind the request publishes while the request waits for the pass: {left:?}"
+    );
+    let [Some((predecessor, _)), Some((session, capture))] = left.named else {
+        panic!("the record names a checkpoint at the request and behind the exit: {left:?}");
+    };
+    assert!(
+        predecessor < session && capture == 1,
+        "the exit leaves over the first publication of its tenure, the pass at the open: {left:?}"
+    );
+    assert_eq!(left.installed, RESIDENTS + 1, "{left:?}");
+    let served = vec![(Fetched::Complete, true); RESIDENTS as usize + 1];
+    assert_eq!(left.read, served, "{left:?}");
+}
+
+#[test]
+fn a_restart_asked_with_more_than_its_deadline_of_a_pass_left_resumes_with_fills_open_and_a_kill_behind_it_starts_warm()
+ {
+    const DEADLINE_US: u32 = 2_000;
+    let left = restart_requested(DEADLINE_US, false);
+    assert_eq!(
+        (left.started, left.resumed),
+        ((0, None), Some(Resume::Deadline)),
+        "the request waits for the pass, starts no exit and resumes at its deadline: {left:?}"
+    );
+    assert_eq!(
+        left.beside,
+        Some(UploadOutcome::Published),
+        "a fill begun behind the request publishes: {left:?}"
+    );
+    assert!(
+        left.named[0].is_some() && left.named[0] == left.named[1],
+        "premise: the kill lands inside the pass, so the record names the predecessor's checkpoint: {left:?}"
+    );
+    assert_eq!(left.installed, RESIDENTS + 1, "{left:?}");
+    let served = vec![(Fetched::Complete, true); RESIDENTS as usize + 1];
+    assert_eq!(
+        left.read, served,
+        "the start behind the kill serves each resident and the fill from that checkpoint and the journals: \
+         {left:?}"
+    );
 }

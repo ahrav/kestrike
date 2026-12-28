@@ -2228,6 +2228,7 @@ thread_local! {
     static WORDS: RefCell<Option<String>> = const { RefCell::new(None) };
     static TOLD: RefCell<Option<(&'static str, Option<String>)>> = const { RefCell::new(None) };
     static LINES: RefCell<Vec<(&'static str, Option<String>)>> = const { RefCell::new(Vec::new()) };
+    static REQUESTS: RefCell<Option<Vec<Vec<u8>>>> = const { RefCell::new(None) };
 }
 
 fn served<D: Disk, S: Store, L: WatermarkLog>(
@@ -2407,6 +2408,9 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             }
             if let Some((cap, least_us)) = roll {
                 duties.set_rolling(cap, least_us);
+                if REQUESTS.with_borrow(Option::is_some) {
+                    duties.set_requesting(crate::host::duties::transfer_tests::key(), cap);
+                }
             }
             if let Some(next) = next_start {
                 duties.set_composing(next);
@@ -2468,6 +2472,11 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                     let duties = duties.as_mut()?;
                     if store_us == 0 {
                         answered(now);
+                        REQUESTS.with_borrow_mut(|requests| {
+                            for request in requests.iter_mut().flat_map(|list| list.drain(..)) {
+                                crate::host::duties::transfer_tests::deliver(duties, &request);
+                            }
+                        });
                         let exit = duties.turn(owner, now);
                         REFUSED.set(duties.start_refused());
                         WORDS.set(duties.start_words().map(str::to_owned));
