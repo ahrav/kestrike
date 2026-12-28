@@ -891,6 +891,11 @@ pub(crate) fn inherited(record: &ShardRecord, session: u64) -> bool {
         || (record.ancestry.as_slice().iter()).any(|suffix| suffix.session != session)
 }
 
+pub(crate) fn certain_end(record: &ShardRecord, session: u64) -> u64 {
+    let own = (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
+    own.map_or(record.cut, |own| own.certified.max(record.cut))
+}
+
 fn own_last(record: &ShardRecord, session: u64) -> Option<Suffix> {
     let last = record.ancestry.as_slice().last().copied();
     last.filter(|last| last.session == session)

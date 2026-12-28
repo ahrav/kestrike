@@ -2608,7 +2608,6 @@ impl<'m> PutCore<'m> {
         let written = self.report.write_commands;
         let kept = volume.counters().writes_kept_back;
         let offered = piece.len();
-        let lent_piece = matches!(piece, Piece::Lent(..));
         let result = self.funded(commands, |call| match piece {
             Piece::Copied(bytes, Some(checksum)) => {
                 fill.receive_verified(volume, bytes, checksum, call)
@@ -2627,7 +2626,7 @@ impl<'m> PutCore<'m> {
         self.report.order_waits += kept;
         self.report.receive_waits += u64::from(waits && kept == 0);
         let submit_refused = result.is_ok() && fill.submit_refused();
-        let refused = submit_refused && !(lent_piece && !volume.lends_ahead());
+        let refused = submit_refused;
         let starved = !refused
             && self.report.write_commands == written
             && result.as_ref().is_ok_and(|&taken| taken < offered);
@@ -3477,7 +3476,8 @@ fn receive_status(error: ReceiveError) -> Status {
     match error {
         ReceiveError::Closed => Status::Closed,
         ReceiveError::Revoked | ReceiveError::Bootstrapping => Status::Contended,
-        ReceiveError::Refused(_) | ReceiveError::Refuted => Status::DeviceError,
+        ReceiveError::Refused(_) => Status::DeviceError,
+        ReceiveError::Refuted => Status::IntegrityError,
         ReceiveError::Budget(_)
         | ReceiveError::PoolExhausted
         | ReceiveError::TableFull
