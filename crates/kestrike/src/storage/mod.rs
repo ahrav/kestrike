@@ -1195,6 +1195,8 @@ pub use device::{
     AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub use device::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Roots, Seat, SeatPhase, Turn};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
     LatencyBin, LatencyHistogram, LimitsError, LineagePreempt, Reading, ReportError,

@@ -47,11 +47,11 @@ use super::checks::{
     recorded_geometry, recorded_identity, recorded_namespace, refusal_for,
 };
 use super::connect::{Inspected, Within};
-use super::holder::{Holder, Sole};
+use super::holder::{Holder, SeatPhase, Sole};
 use super::limits::{Limits, LimitsError, NamespaceFacts, Slice, completion_cap};
 use super::native::{Native, Spdk};
 use super::place::place;
-use super::staging::{self, Slots, Staging};
+use super::staging::{self, Held, Slots, Staging};
 use super::statistics::{
     LOG_PAGE, PAGE_LEN, Shared, StatisticsFailure, StatisticsHandle, StatisticsReceipt, parse,
 };
@@ -70,6 +70,9 @@ use crate::native::{
 #[cfg(any(test, feature = "measure"))]
 const CANARY: CommandToken = CommandToken::from_raw(u64::MAX);
 
+#[path = "drive.rs"]
+pub(super) mod drive;
+
 /// A running driver samples its controller's PCI removal flag once per `PICKS_PER_REMOVAL_READ` picks with room in
 /// the sink.
 pub(super) const PICKS_PER_REMOVAL_READ: u32 = 64;
@@ -80,7 +83,7 @@ const PICKS_BEFORE_REMOVAL_READ: u32 = PICKS_PER_REMOVAL_READ - 1;
 /// Controller addresses a driver in this process attached. SPDK hands a
 /// second connect to an attached controller the same controller, so a
 /// second driver would share its queues and reset; attach refuses it.
-/// Each owner process serves one volume with its own controller.
+/// `ATTACHED` tracks controller addresses with an active attachment in this process.
 /// Under a layer whose [`Native::one_controller`] returns `true`, the set holds one address of that layer at a
 /// time, the one `SOLE` names.
 static ATTACHED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
@@ -385,7 +388,6 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     ns: NonNull<sys::spdk_nvme_ns>,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
     turn: usize,
-    held: Vec<HeldRead>,
     /// The controller's PCI device, which SPDK keeps allocated until the controller detaches.
     pci: NonNull<sys::spdk_pci_device>,
     /// The picks with room in their sink that remain before the next removal-flag read.
@@ -457,9 +459,9 @@ impl<N: Native, H: Holder> std::fmt::Debug for SpdkDisk<'_, N, H> {
 impl<N: Native, H: Holder> Drop for SpdkDisk<'_, N, H> {
     fn drop(&mut self) {
         if self.state != State::Detached {
-            // The controller stays attached to this process, so its host-wide device lock stays held until the
-            // process exits and the kernel closes the descriptor.
-            if let Some(device) = self.device.take() {
+            // When `H::DRIVER` is true and the controller remains attached, the kernel holds the device lock until
+            // process exit closes the descriptor.
+            if let Some(device) = self.device.take().filter(|_| H::DRIVER) {
                 std::mem::forget(device);
             }
             return;
@@ -513,15 +515,6 @@ impl Drop for Custody<'_> {
 
 fn refusal(reason: RefusalReason, code: Option<i32>) -> SubmitRefusal {
     SubmitRefusal { reason, code }
-}
-
-#[derive(Clone, Copy)]
-struct HeldRead {
-    index: u32,
-    pair: usize,
-    lba: u64,
-    count: u32,
-    payload: *mut c_void,
 }
 
 /// Whether `memory` lies in the arena backing at `base` with `extent` bytes:
@@ -1029,6 +1022,8 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             // and the NVMe base specification (2.0c, section 5.2) has the controller report an uncleared notice at most
             // once, until the driver's own read of the list behind a statistics page clears it (`read_changed_list`).
             opts.disable_read_changed_ns_list_log_page = 1;
+            opts.transport_retry_count = 0;
+            opts.keep_alive_timeout_ms = 0;
             super::connect::admit_within(
                 deadline,
                 "the attach outlived its deadline ahead of its connect",
@@ -1611,7 +1606,6 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             ns: configured.ns,
             pairs: configured.pairs,
             turn: 0,
-            held: Vec::with_capacity(configured.limits.depth as usize),
             pci: configured.pci,
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(configured.slots),
@@ -2038,7 +2032,6 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
                 .map(|handle| NonNull::new(handle).unwrap())
                 .collect(),
             turn: 0,
-            held: Vec::with_capacity(limits.depth as usize),
             pci: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_DEVICE)).unwrap(),
             picks_to_removal_read: PICKS_BEFORE_REMOVAL_READ,
             slots: Some(slots),
@@ -2548,6 +2541,52 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         }
     }
 
+    /// `drain` quiesces the driver under the holder's controller authority.
+    /// During stopping, `drain` releases held reads. It calls `drive::poll_out` once when the holder reports neither
+    /// disable nor loss, `quiet()` is false, and `accepted() != certified()`.
+    fn drain(&mut self) -> QuiesceStatus {
+        if matches!(self.state, State::Stopped | State::Detached) {
+            return QuiesceStatus::Stopped;
+        }
+        self.state = State::Stopping;
+        self.holder.turned(SeatPhase::Stopping);
+        self.staging().drop_held();
+        if !self.holder.disabled() {
+            let open = |staging: &Staging| staging.accepted() != staging.certified();
+            let quiet = |holder: &H| holder.loss_seen().is_some() || holder.quiet();
+            let mut polled = Ok(());
+            if !quiet(&self.holder) && open(self.staging()) {
+                let (ctrlr, depth) = (self.ctrlr, self.limits.depth);
+                let Some(slots) = &mut self.slots else {
+                    unreachable!("slots live until the driver detaches")
+                };
+                // SAFETY: the controller is attached, and this thread alone uses the driver's pairs and cell.
+                polled = unsafe { drive::poll_out::<N>(ctrlr, &self.pairs, slots, depth) };
+                if let Err(code) = polled {
+                    self.holder.lost(ControllerEvent::Reset, code);
+                }
+                if let Some(event) = self.staging().event {
+                    self.holder.lost(event, None);
+                }
+            }
+            let ended = polled.is_ok() && !open(self.staging());
+            let failed = ended && self.staging().failed_write;
+            if failed || quiet(&self.holder) {
+                self.holder.turned(SeatPhase::Quiet);
+            }
+            if failed {
+                return QuiesceStatus::Failed(None);
+            }
+            if !ended || quiet(&self.holder) {
+                return QuiesceStatus::Pending;
+            }
+        }
+        self.staging().discard();
+        self.state = State::Stopped;
+        self.holder.turned(SeatPhase::Drained);
+        QuiesceStatus::Stopped
+    }
+
     /// Whether an attach authority still withholds the driver's reads and writes, until a gate pass for the own pair
     /// admits them.
     pub fn medium_withheld(&self) -> bool {
@@ -2822,7 +2861,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         let payload = memory.addr().as_ptr().cast::<c_void>();
         if !write && self.facts.kind == DeviceKind::Nvme {
             (self.staging()).keep_read(index, (device.start(), device.end()));
-            self.held.push(HeldRead {
+            self.staging().held.push(Held {
                 index,
                 pair: placed,
                 lba,
@@ -2868,23 +2907,25 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     }
 
     fn submit_held(&mut self) {
-        while let Some(read) = self.held.pop() {
+        while let Some(read) = self.staging().held.pop() {
             if self.state == State::Running && !self.ready.get() {
                 self.state = State::Gone(Some(libc::ESTALE));
                 self.loss.latch();
             }
-            if self.state != State::Running {
-                self.held.clear();
-                return;
-            }
-            let rc = self.native_read(read);
-            if rc != 0 {
+            if self.state == State::Running {
+                let rc = self.native_read(read);
+                if rc == 0 {
+                    continue;
+                }
                 self.failed(ControllerEvent::Reset, Some(-rc));
             }
+            // Staging retains ownership of `read` when the controller skips submission or `native_read` returns a nonzero status.
+            self.staging().held.push(read);
+            return;
         }
     }
 
-    fn native_read(&mut self, read: HeldRead) -> i32 {
+    fn native_read(&mut self, read: Held) -> i32 {
         let Some(slots) = &self.slots else {
             unreachable!("slots live until the driver detaches")
         };
@@ -3172,6 +3213,9 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.drained = false;
+        if let Some(event) = self.holder.loss_seen() {
+            self.failed(event, None);
+        }
         if sink.remaining() == 0 {
             return;
         }
@@ -3179,9 +3223,6 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
             self.read_removal_flag();
         } else {
             self.picks_to_removal_read -= 1;
-        }
-        if let Some(event) = self.holder.loss_seen() {
-            self.failed(event, None);
         }
         self.submit_held();
         if self.staging().certified() > 0 {
@@ -3244,11 +3285,11 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     }
 
     fn lost(&self) -> bool {
-        matches!(self.state, State::Gone(_))
+        matches!(self.state, State::Gone(_)) || self.holder.loss_seen().is_some()
     }
 
     fn loss_word(&self) -> Option<super::super::disk::LossWord> {
-        Some(self.loss.word())
+        Some(self.holder.word(self.loss.word()))
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
@@ -3261,7 +3302,7 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     /// included, every later call reports `Pending`.
     fn quiesce(&mut self) -> QuiesceStatus {
         if !H::DRIVER {
-            return QuiesceStatus::Failed(None);
+            return self.drain();
         }
         match self.state {
             State::Stopped | State::Detached => return QuiesceStatus::Stopped,
@@ -3287,7 +3328,6 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         // SAFETY: the controller is disabled, so it no longer reads the queues or the arena; freeing aborts every record, which the discard below supersedes.
         (self.pairs.iter()).for_each(|pair| _ = unsafe { N::free_io_qpair(pair.as_ptr()) });
         self.staging().discard();
-        self.held.clear();
         self.state = State::Stopped;
         self.abandon_statistics();
         self.statistics.stop();

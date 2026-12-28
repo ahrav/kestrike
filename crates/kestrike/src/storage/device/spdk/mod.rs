@@ -159,6 +159,7 @@ pub use disk::BoundClaim;
 pub use disk::CanaryError;
 #[cfg(test)]
 pub(super) use disk::DriverWitness;
+pub use disk::drive::{DRAIN_BOUND_US, Drive, LendRefusal, Lent, Roots, Seat, Turn};
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 pub(crate) use disk_tests::{Call, Scripted, calls, pause};
@@ -167,6 +168,7 @@ pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use hardware_tests::measure;
+pub use holder::SeatPhase;
 pub(crate) use limits::MAX_COMMAND;
 pub use limits::{LimitsError, Slice};
 #[cfg(any(test, kestrike_lab))]
