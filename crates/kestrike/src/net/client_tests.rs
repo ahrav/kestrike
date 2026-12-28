@@ -12,6 +12,7 @@ use super::client::{
     AdmissionRefusals, Client, ClientConfig, ClientError, ClientMemory, ClientRefusal, GetRefused,
     SessionState,
 };
+use super::client_namespace::ClientRequests;
 use super::datagram::{DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
 use super::ena_hardware_tests::hex;
 use super::fetch::{Decider, FetchConfig, Outcome, OutcomeCounts, Releases, Terminal};
@@ -23,7 +24,7 @@ use super::requests::{RequestId, RequestTable};
 use super::serve::{GetOutcome, Manifest, ReadEnd, ServeConfig, header};
 use super::serve_tests::Core;
 use super::session::{Bootstrap, CONFIRM_REPEATS, Caps, Role, Sessions};
-use super::upload::UploadOutcome;
+use super::upload::{UploadCore, UploadOutcome};
 
 const ENDPOINT: u32 = 0x00E1_0001;
 const PRINCIPAL: u32 = 0x0000_0C11;
@@ -4106,6 +4107,20 @@ fn a_poll_of_one_get_and_one_ack_sends_the_pinned_datagrams() {
     assert!(sent.iter().all(|datagram| datagram.len() == HEADER_LEN));
     let sent: Vec<_> = sent.iter().map(|datagram| hex(datagram)).collect();
     assert_eq!(sent, ACK_THEN_GET);
+}
+
+/// A client's charge function sizes its wire slots by the peers and one peer's share and its upload core by the table's slots, at a shape whose three counts differ: each figure is held to the size function its own constructor charges by, called with the counts by name. A hosted start gives its one peer the whole table, so its cases cannot tell the upload core's slots from a peer's share, nor the wire slots' peers from either; a charge function that handed a part the wrong count passes them and fails here.
+#[test]
+fn a_client_s_charges_size_its_wire_slots_and_its_upload_core_by_their_own_counts() {
+    let (slots, peers, share) = (8, 2, 3);
+    let (_, wires, upload) = CONFIG.charges(slots, peers, share);
+    assert_eq!(wires, ClientRequests::charge_of(peers, share, slots));
+    assert_eq!(upload, UploadCore::charge(slots));
+    // The shape tells the counts apart: neither figure is the same under another of the three counts.
+    assert_ne!(upload, UploadCore::charge(share));
+    assert_ne!(upload, UploadCore::charge(u32::from(peers)));
+    assert_ne!(wires, ClientRequests::charge_of(1, share, slots));
+    assert_ne!(wires, ClientRequests::charge_of(peers, 1, slots));
 }
 
 /// The kind, request and sequence of each datagram in flight toward the owner; the link keeps them.
