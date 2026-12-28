@@ -335,6 +335,35 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.answered((token, Operation::Write, len), at, sent)
     }
 
+    unsafe fn submit_write_apart(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        self.callers(token)?;
+        let (len, at) = (device.byte_len(), (self.now)());
+        // SAFETY: The caller must satisfy the inner driver's `submit_write_apart` preconditions for the unchanged `token`, `device`, and `memory`.
+        let sent = unsafe { self.disk.submit_write_apart(token, device, memory) };
+        self.answered((token, Operation::Write, len), at, sent)
+    }
+
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        self.callers(token)?;
+        let (len, at) = (device.byte_len(), (self.now)());
+        // SAFETY: The caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+        let sent = unsafe { self.disk.submit_write_list(token, device, pieces) };
+        if sent.is_err_and(|refusal| refusal.reason == RefusalReason::Unsupported) {
+            return sent;
+        }
+        self.answered((token, Operation::Write, len), at, sent)
+    }
+
     fn reservation_limits(&self) -> Option<ReservationLimits> {
         self.disk.reservation_limits()
     }
@@ -420,6 +449,10 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn writes_apart(&self) -> bool {
+        self.disk.writes_apart()
     }
 }
 

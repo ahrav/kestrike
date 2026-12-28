@@ -742,6 +742,11 @@ const RANGE_HELD: SubmitRefusal = SubmitRefusal {
     code: None,
 };
 
+const UNLISTED: SubmitRefusal = SubmitRefusal {
+    reason: RefusalReason::Unsupported,
+    code: None,
+};
+
 /// Why an arming is void behind a write's submit that unwound in the driver, as the arming's `unheld`
 /// line states it.
 const UNWOUND: &str = "the submit of an earlier write unwound, and the driver may hold that write";
@@ -1911,6 +1916,27 @@ impl<D: Disk> HoldAt<D> {
         // writer and of a live reference for this call, and the slice ends before the inner driver receives the
         // range.
         let bytes = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) };
+        self.lined(device, bytes)
+    }
+
+    /// # Safety
+    ///
+    /// The caller holds `submit_write_list`'s preconditions for `pieces`: each piece's bytes are mapped and no
+    /// path writes them during the call.
+    unsafe fn stated_list(&mut self, device: DeviceRange, pieces: &[DmaRange]) -> Option<u64> {
+        let mut bytes = Vec::with_capacity(device.byte_len() as usize);
+        for piece in pieces {
+            let len = piece.byte_len() as usize;
+            // SAFETY: The caller keeps the piece's `len` bytes mapped, initialized and free of a writer for this
+            // call, and the slice ends with this copy.
+            bytes.extend_from_slice(unsafe {
+                std::slice::from_raw_parts(piece.addr().as_ptr(), len)
+            });
+        }
+        self.lined(device, &bytes)
+    }
+
+    fn lined(&mut self, device: DeviceRange, bytes: &[u8]) -> Option<u64> {
         let digests: Vec<String> = bytes.chunks(PIECE).map(sha256_of).collect();
         // Whether the write carries the profile's claim of one unit that lands whole or not at all.
         let qualified = (self.profile.as_ref()).is_some_and(|profile| profile.qualifies(device));
@@ -2358,6 +2384,51 @@ impl<D: Disk> HoldAt<D> {
         }
         self.forget(|passed| passed.token == token);
     }
+
+    fn passed_on(
+        &mut self,
+        (token, device, number): (CommandToken, DeviceRange, u64),
+        inner: impl FnOnce(&mut D) -> Result<(), SubmitRefusal>,
+    ) -> Result<(), SubmitRefusal> {
+        // Recording the write before `inner` lets `passed` identify a later completion if submission unwinds.
+        let len = device.byte_len();
+        self.passed.push(Passed { token, number, len });
+        let disk = &mut self.disk;
+        let inner = std::panic::AssertUnwindSafe(|| inner(disk));
+        let submitted = match std::panic::catch_unwind(inner) {
+            Ok(submitted) => submitted,
+            Err(unwound) => {
+                // When submission unwinds, the driver may already have accepted the write (I10). An arming that
+                // has yet to land a write keeps its existing void reason or takes `UNWOUND`. The caller receives
+                // the original unwind, and `passed` retains the write's entry.
+                let mut writes = self.writes.borrow_mut();
+                let armed = writes.hold.as_mut().filter(|hold| hold.landing.is_none());
+                if let Some(hold) = armed {
+                    hold.void.get_or_insert(UNWOUND);
+                }
+                drop(writes);
+                std::panic::resume_unwind(unwound);
+            }
+        };
+        match submitted {
+            // An accepted write counts among the writes ahead of an armed hold.
+            Ok(()) => {
+                if let Some(hold) = self.writes.borrow_mut().hold.as_mut() {
+                    hold.passed(number, (device.start(), device.byte_len()));
+                }
+            }
+            Err(refusal) => {
+                self.forget(|passed| passed.number == number);
+                // The caller receives the driver's refusal even if `line` fails.
+                let line = json!({ "refused": number, "reason": format!("{:?}", refusal.reason) });
+                let _ = self.writes.borrow_mut().line(&line);
+                // A refused landed write has no completion, so its arming ends.
+                let why = format!("the driver refused the held write: {:?}", refusal.reason);
+                self.ended(Some(token), &why);
+            }
+        }
+        submitted
+    }
 }
 
 // SAFETY: `HoldAt<D>` passes each submission's arguments unchanged to the inner driver, whose contract covers the
@@ -2446,47 +2517,40 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         let Some(number) = (unsafe { self.stated(device, memory) }) else {
             return Err(LATCHED);
         };
-        // The write counts as passed on before the inner call, so a submit that unwinds leaves its completion's
-        // line owed.
-        let len = device.byte_len();
-        self.passed.push(Passed { token, number, len });
-        let disk = &mut self.disk;
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
-        let inner = || unsafe { disk.submit_write(token, device, memory) };
-        let submitted = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(inner)) {
-            Ok(submitted) => submitted,
-            Err(unwound) => {
-                // The driver may hold a write whose submit unwound (I10), and the wrapper cannot tell:
-                // the write may count among the writes ahead of the hold's or not, so the hold can no
-                // longer name its write by them. An arming that has taken no write is void; the unwind
-                // is the caller's, unchanged, and the write's entry stays for its completion's line.
-                let mut writes = self.writes.borrow_mut();
-                let armed = writes.hold.as_mut().filter(|hold| hold.landing.is_none());
-                if let Some(hold) = armed {
-                    hold.void.get_or_insert(UNWOUND);
-                }
-                drop(writes);
-                std::panic::resume_unwind(unwound);
-            }
+        let inner = |disk: &mut D| unsafe { disk.submit_write(token, device, memory) };
+        self.passed_on((token, device, number), inner)
+    }
+
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        self.reused(token);
+        let range = (device.start(), device.byte_len());
+        let (owned, taken) = {
+            let writes = self.writes.borrow();
+            let hold = writes.hold.as_ref().filter(|_| !writes.latched);
+            (
+                hold.is_some() && writes.owns(range),
+                hold.is_some_and(|hold| hold.takes(range)),
+            )
         };
-        match submitted {
-            // The driver took the write: it counts among the writes ahead of a hold that is still armed.
-            Ok(()) => {
-                if let Some(hold) = self.writes.borrow_mut().hold.as_mut() {
-                    hold.passed(number, (device.start(), device.byte_len()));
-                }
-            }
-            Err(refusal) => {
-                self.forget(|passed| passed.number == number);
-                // The device's refusal passes on unchanged whether or not its line synced.
-                let line = json!({ "refused": number, "reason": format!("{:?}", refusal.reason) });
-                let _ = self.writes.borrow_mut().line(&line);
-                // A landed write the driver refused has no completion to withhold: the arming ends.
-                let why = format!("the driver refused the held write: {:?}", refusal.reason);
-                self.ended(Some(token), &why);
-            }
+        if owned {
+            return Err(RANGE_HELD);
         }
-        submitted
+        if taken {
+            return Err(UNLISTED);
+        }
+        // SAFETY: The caller holds `submit_write_list`'s preconditions for `pieces` through this call.
+        let Some(number) = (unsafe { self.stated_list(device, pieces) }) else {
+            return Err(LATCHED);
+        };
+        // SAFETY: The caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+        let inner = |disk: &mut D| unsafe { disk.submit_write_list(token, device, pieces) };
+        self.passed_on((token, device, number), inner)
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
@@ -2580,6 +2644,10 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.disk.attach_facts()
+    }
+
+    fn writes_apart(&self) -> bool {
+        self.disk.writes_apart()
     }
 }
 

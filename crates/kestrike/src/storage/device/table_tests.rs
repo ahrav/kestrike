@@ -3151,3 +3151,260 @@ fn the_poll_report_carries_the_recorded_pick_and_its_word() {
     drop((out, table));
     assert!(arena.release().is_ok());
 }
+
+fn lent(
+    arena: &BufferArena<TestPlatform>,
+    fill: u8,
+    units: usize,
+) -> (Buffer<'_>, super::NicHold<'_>) {
+    let mut buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    buffer.bytes_mut().fill(fill);
+    let hold = buffer.source(4096..4096 + units * 4096).unwrap();
+    let hold = hold.hold().unwrap();
+    (buffer, hold)
+}
+
+#[test]
+fn a_write_list_lands_in_piece_order_and_returns_its_references_at_the_terminal() {
+    let (arena, _log) = arena();
+    let (mut table, control) = table(&arena, 31);
+    let (first, a) = lent(&arena, 0xA1, 1);
+    let (second, b) = lent(&arena, 0xB2, 1);
+    let mut lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    for (unit, bytes) in lead.bytes_mut().chunks_mut(4096).enumerate() {
+        bytes.fill(0xC0 + unit as u8);
+    }
+    let mut holds = vec![a, b];
+    let token = table
+        .submit_write_list(lead, 4096, &mut holds, 8192..12288, block(2))
+        .unwrap();
+    assert!(holds.is_empty(), "the command took the references over");
+    assert_eq!(table.cancel(token), Err(Stale));
+    conserved(&table, &arena);
+    control.tick(1);
+    assert!(
+        first.device_held() && second.device_held(),
+        "the references stand until the terminal is delivered"
+    );
+    let events = events(&mut table, 2);
+    assert!(matches!(events[..], [Terminal::Written { token: t, .. }] if t == token));
+    assert!(!first.device_held() && !second.device_held());
+    let expected: Vec<u8> = [0xC0, 0xA1, 0xB2, 0xC2]
+        .iter()
+        .flat_map(|&byte| [byte; 4096])
+        .collect();
+    assert!(
+        control.device(2 * LEN as usize, LEN as usize) == expected,
+        "the buffer's head, the references in their order, then the buffer's tail"
+    );
+    let (third, c) = lent(&arena, 0xD4, 2);
+    let (fourth, d) = lent(&arena, 0xE5, 2);
+    let anchor = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    holds.extend([c, d]);
+    let token = table
+        .submit_write_list(anchor, 0, &mut holds, 0..0, block(3))
+        .unwrap();
+    control.tick(1);
+    let listed = self::events(&mut table, 2);
+    assert!(matches!(listed[..], [Terminal::Written { token: t, .. }] if t == token));
+    let expected: Vec<u8> = [0xD4, 0xD4, 0xE5, 0xE5]
+        .iter()
+        .flat_map(|&byte| [byte; 4096])
+        .collect();
+    assert!(
+        control.device(3 * LEN as usize, LEN as usize) == expected,
+        "a list whose buffer carries none of the command's bytes"
+    );
+    let (fifth, e) = lent(&arena, 0xF6, 1);
+    let mut ending = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    ending.bytes_mut().fill(0x17);
+    holds.push(e);
+    let two = DeviceRange::new(4 * u64::from(LEN), 2 * 4096).unwrap();
+    let token = table
+        .submit_write_list(ending, 0, &mut holds, LEN - 4096..LEN, two)
+        .unwrap();
+    control.tick(1);
+    let ended = self::events(&mut table, 2);
+    assert!(matches!(ended[..], [Terminal::Written { token: t, .. }] if t == token));
+    let expected: Vec<u8> = [0xF6, 0x17].iter().flat_map(|&byte| [byte; 4096]).collect();
+    assert!(
+        control.device(4 * LEN as usize, 2 * 4096) == expected && !fifth.device_held(),
+        "a list whose tail is the buffer's last unit"
+    );
+    conserved(&table, &arena);
+    drop((events, listed, ended, first, second, third, fourth, fifth));
+    drop((holds, table));
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_write_list_whose_drive_never_answers_keeps_its_references_until_the_proven_stop() {
+    let (arena, _log) = arena();
+    let (mut table, control) = table(&arena, 32);
+    let (packet, hold) = lent(&arena, 0x5A, 3);
+    let lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let mut holds = vec![hold];
+    let token = table
+        .submit_write_list(lead, 4096, &mut holds, 0..0, block(1))
+        .unwrap();
+    control.fault(token, Fault::DropCompletion);
+    control.tick(1);
+    let mut out = Vec::with_capacity(4);
+    for _ in 0..4 {
+        assert_eq!(table.poll(&mut out).delivered, 0);
+        assert_eq!(
+            table.quiesce(&mut out),
+            QuiesceProgress::Draining { outstanding: 1 }
+        );
+    }
+    let free = arena.report(PoolKind::ReadResponse).free;
+    drop(packet);
+    let report = arena.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (report.free, report.nic_held),
+        (free, 1),
+        "the buffer whose handle dropped stays off the free stack while the drive holds its reference"
+    );
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(
+        table.quiesce(&mut out),
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped)
+    );
+    assert!(matches!(out.pop(), Some(Terminal::Quiesced { token: t, .. }) if t == token));
+    let report = arena.report(PoolKind::ReadResponse);
+    assert_eq!((report.free, report.nic_held), (free + 1, 0));
+    drop((out, holds, table));
+    assert!(arena.release().is_ok());
+}
+
+#[test]
+fn a_refused_write_list_returns_its_buffer_and_leaves_every_reference_with_the_caller() {
+    let (arena, _log) = arena();
+    let (other, _other_log) = self::arena();
+    let (mut table, control) = table(&arena, 33);
+    let two = DeviceRange::new(0, 2 * 4096).unwrap();
+    let wide = DeviceRange::new(0, 33 * 4096).unwrap();
+    let (unit, write) = (4096..8192, PoolKind::ReceiveWrite);
+    let rows = [
+        (
+            "a piece off a unit of its buffer",
+            100..4196,
+            1,
+            write,
+            (4096, 0..0),
+            two,
+            Refusal::Unaligned,
+        ),
+        (
+            "a piece of half a unit",
+            4096..6144,
+            1,
+            write,
+            (4096, 0..0),
+            two,
+            Refusal::Unaligned,
+        ),
+        (
+            "lengths that sum to another length than the device range's",
+            unit.clone(),
+            1,
+            write,
+            (4096, 0..0),
+            block(0),
+            Refusal::Unaligned,
+        ),
+        (
+            "more references than a list holds",
+            unit.clone(),
+            32,
+            write,
+            (4096, 0..0),
+            wide,
+            Refusal::TooLong,
+        ),
+        (
+            "identities that overlap the buffer's head",
+            unit.clone(),
+            1,
+            PoolKind::Maintenance,
+            (4096, 0..0),
+            two,
+            Refusal::SpanTooLong,
+        ),
+        (
+            "identities that overlap the buffer's tail",
+            unit.clone(),
+            1,
+            write,
+            (4096, 4096..8192),
+            DeviceRange::new(0, 3 * 4096).unwrap(),
+            Refusal::SpanTooLong,
+        ),
+        (
+            "a tail that starts inside the head",
+            unit.clone(),
+            1,
+            write,
+            (8192, 4096..8192),
+            block(0),
+            Refusal::SpanTooLong,
+        ),
+        (
+            "a tail off a unit of the buffer",
+            unit,
+            1,
+            write,
+            (0, 100..4196),
+            two,
+            Refusal::Unaligned,
+        ),
+    ];
+    for (name, range, count, kind, (head, tail), device, expected) in rows {
+        let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let mut holds: Vec<_> = (0..count)
+            .map(|_| packet.source(range.clone()).unwrap().hold().unwrap())
+            .collect();
+        let lead = arena.acquire(kind).unwrap();
+        let calls = control.driver_calls();
+        let (lead, refusal) =
+            refused(table.submit_write_list(lead, head, &mut holds, tail, device));
+        assert_eq!(refusal, expected, "{name}");
+        assert_eq!(
+            (holds.len(), control.driver_calls(), table.report().pending),
+            (count, calls, 0),
+            "{name}: the references stay with the caller and the driver sees no command"
+        );
+        assert!(packet.device_held(), "{name}");
+        drop((holds, lead));
+        assert!(!packet.device_held(), "{name}");
+    }
+    let foreign = other.acquire(PoolKind::ReadResponse).unwrap();
+    let mut holds = vec![foreign.source(4096..8192).unwrap().hold().unwrap()];
+    let lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let (lead, refusal) = refused(table.submit_write_list(lead, 4096, &mut holds, 0..0, two));
+    assert_eq!((refusal, holds.len()), (Refusal::ForeignArena, 1));
+    drop(holds);
+    let scripted = SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: Some(-3),
+    };
+    let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let mut holds = vec![packet.source(4096..8192).unwrap().hold().unwrap()];
+    control.refuse_next(scripted);
+    let (lead, refusal) = refused(table.submit_write_list(lead, 4096, &mut holds, 0..0, two));
+    assert_eq!(
+        (refusal, holds.len(), table.report().pending),
+        (Refusal::Device(scripted), 1, 0),
+        "a driver's refusal leaves the reference with the caller"
+    );
+    let token = table
+        .submit_write_list(lead, 4096, &mut holds, 0..0, two)
+        .unwrap();
+    control.tick(1);
+    let events = events(&mut table, 2);
+    assert!(matches!(events[..], [Terminal::Written { token: t, .. }] if t == token));
+    assert!(!packet.device_held());
+    drop((events, packet, foreign, holds, table));
+    assert!(arena.release().is_ok());
+    assert!(other.release().is_ok());
+}

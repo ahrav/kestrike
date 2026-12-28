@@ -298,6 +298,45 @@ pub unsafe trait Disk {
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal>;
 
+    /// # Safety
+    ///
+    /// As for [`submit_write`](Self::submit_write).
+    ///
+    /// # Errors
+    ///
+    /// As for [`submit_write`](Self::submit_write).
+    unsafe fn submit_write_apart(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: The caller satisfies `submit_write`'s preconditions for the unchanged `token`, `device`, and `memory`.
+        unsafe { self.submit_write(token, device, memory) }
+    }
+
+    /// The driver submits `pieces` in order as one nonblocking write to `device`. The default implementation refuses the command with `RefusalReason::Unsupported`.
+    ///
+    /// # Safety
+    ///
+    /// Each piece meets the requirements [`submit_read`](Self::submit_read) states for its memory, and other paths may read a piece's bytes while the command is outstanding: a write only reads its memory (I3). The bytes stay unchanged until this token's completion is picked or a quiesce returns `Stopped`.
+    /// The pieces' lengths sum to `device`'s length. Every piece but the first starts at a multiple of [`IO_UNIT`](super::IO_UNIT) of the backing and every piece but the last ends at one, so one command's page list holds them.
+    ///
+    /// # Errors
+    ///
+    /// A [`SubmitRefusal`] means the driver rejected the command before device submission (I1).
+    unsafe fn submit_write_list(
+        &mut self,
+        _token: CommandToken,
+        _device: DeviceRange,
+        _pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        Err(SubmitRefusal {
+            reason: RefusalReason::Unsupported,
+            code: None,
+        })
+    }
+
     /// The driver returns the same reservation limits from driver-owned data throughout its lifetime, including after a stop.
     /// Returning `Some` requires an implementation of `submit_reservation` supporting those limits and of `check_reservation_report`.
     /// Outside test builds, the attach gate returns `Unfenced(Unsupported)` before issuing any medium command when `reservation_limits` and [`single_reach`](Self::single_reach) both return `None`.
@@ -387,6 +426,11 @@ pub unsafe trait Disk {
     /// An implementation reads only data it owns and stays callable after a stop: `CommandTable::attach_facts` calls it in every admission state, a proven stop included.
     fn attach_facts(&self) -> Option<&AttachFacts> {
         None
+    }
+
+    /// Returns `true` when [`submit_write_apart`](Self::submit_write_apart) and [`submit_write`](Self::submit_write) use separate queues.
+    fn writes_apart(&self) -> bool {
+        false
     }
 }
 

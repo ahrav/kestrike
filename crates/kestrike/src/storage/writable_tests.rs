@@ -1786,6 +1786,802 @@ fn verified_inputs_store_the_record_the_encoder_builds_wherever_chunk_ends_fall(
     }
 }
 
+type Place = fn(usize) -> usize;
+
+fn cut(len: usize, first: usize) -> Vec<std::ops::Range<usize>> {
+    let mut fragments = Vec::new();
+    let mut at = 0;
+    while at < len {
+        let end = (at + if at == 0 { first } else { CHUNK as usize }).min(len);
+        fragments.push(at..end);
+        at = end;
+    }
+    fragments
+}
+
+fn lend_one<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    buffers: &'a super::device::BufferArena<TestPlatform>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    fragment: &[u8],
+    (place, checksum): (usize, u32),
+) -> super::device::Buffer<'a> {
+    let mut out = Vec::with_capacity(16);
+    let mut buffer = buffers
+        .acquire(super::device::PoolKind::ReadResponse)
+        .unwrap();
+    buffer.bytes_mut()[place..place + fragment.len()].copy_from_slice(fragment);
+    let range = buffer.source(place..place + fragment.len()).unwrap();
+    let mut piece = range.hold().unwrap();
+    for round in 0.. {
+        assert!(round < 64, "the fill takes the fragment");
+        match fill.lend(&mut dev.volume, piece, checksum, &mut ample_io()) {
+            Ok(()) => break,
+            Err((held, ReceiveError::TableFull | ReceiveError::PoolExhausted)) => piece = held,
+            Err((_, error)) => panic!("lend refused {error:?}"),
+        }
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
+    buffer
+}
+
+/// The caller keeps the returned `ReadResponse` buffers alive until the lent writes complete.
+fn lend_all<'s, 'a>(
+    dev: &mut Device<'s, 'a>,
+    buffers: &'a super::device::BufferArena<TestPlatform>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    payload: &[u8],
+    place: impl Fn(usize) -> usize,
+) -> Vec<super::device::Buffer<'a>> {
+    let crc = Crc32c::detect();
+    let first = fill.lends(&dev.volume).unwrap();
+    let mut lent = Vec::new();
+    for (n, range) in cut(payload.len(), first).into_iter().enumerate() {
+        let fragment = &payload[range];
+        let placed = (place(n), crc.checksum(fragment));
+        lent.push(lend_one(dev, buffers, fill, fragment, placed));
+    }
+    super::volume_fixture::receive_all(fill, &mut dev.volume, &dev.control, &[], 1);
+    lent
+}
+
+/// The 8_076-byte payload fills the first fragment exactly; 8_077 leaves one byte for the second. With its header, the 32_640-byte payload ends exactly at a segment boundary.
+#[test]
+fn a_lent_record_is_the_record_the_encoder_builds_for_every_cut_of_the_payload() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let lengths = [
+        1,
+        SMALL,
+        8_076,
+        8_077,
+        8_192,
+        15_743,
+        32_640,
+        2 * BUFFER as usize + 6000,
+    ];
+    assert_eq!(
+        (first_chunk_end(8_076), 32_640 + header_bytes(32_640, CHUNK)),
+        (8_076, 2 * u64::from(BUFFER)),
+        "premise: one row is exactly the first fragment and one record ends at a segment's end"
+    );
+    let placements: [(&str, Place); 3] = [
+        ("each fragment at a unit of its buffer", |_| IO_UNIT),
+        ("each fragment off a unit", |_| 100),
+        ("every second fragment off a unit", |n| {
+            if n % 2 == 1 { IO_UNIT + 4 } else { 2 * IO_UNIT }
+        }),
+    ];
+    let rows = lengths
+        .iter()
+        .flat_map(|&len| placements.iter().map(move |&placement| (len, placement)));
+    for (n, (len, (placed, place))) in rows.enumerate() {
+        let k = key(n as u8 + 1);
+        let payload = bytes(len, 70 + n as u64);
+        let mut fill = reserve(&storage, &k, 0, len).unwrap();
+        let first = first_chunk_end(len).min(len);
+        assert_eq!(fill.lends(&dev.volume), Some(first), "len {len}");
+        let lent = lend_all(&mut dev, &buffers, &mut fill, &payload, place);
+        settle(&mut dev.volume, &dev.control);
+        assert!(fill.is_ready(&dev.volume), "len {len}, {placed}");
+        assert_eq!(
+            first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+            None,
+            "len {len}, {placed}"
+        );
+        assert!(
+            lent.iter().all(|buffer| !buffer.device_held()),
+            "len {len}, {placed}: every reference returned at its write's terminal"
+        );
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        assert!(dev.read(&lease) == payload, "len {len}, {placed}");
+        drop((lease, lent));
+        retire_all(&storage, &[k]);
+    }
+}
+
+#[test]
+fn lend_returns_a_piece_off_the_cut_and_a_piece_for_an_object_of_several_extents() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 20_000;
+    let payload = bytes(len, 90);
+    let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let crc = Crc32c::detect();
+    let mut buffer = buffers
+        .acquire(super::device::PoolKind::ReadResponse)
+        .unwrap();
+    buffer.bytes_mut()[IO_UNIT..IO_UNIT + first].copy_from_slice(&payload[..first]);
+    for (received, off) in [
+        (0, first - 1),
+        (first, 4096),
+        (first, CHUNK as usize + 4096),
+    ] {
+        if received > 0 && fill.received() == 0 {
+            let piece = buffer.source(IO_UNIT..IO_UNIT + first).unwrap();
+            let checksum = crc.checksum(&payload[..first]);
+            let lent = fill.lend(
+                &mut dev.volume,
+                piece.hold().unwrap(),
+                checksum,
+                &mut ample_io(),
+            );
+            assert!(lent.is_ok(), "the first fragment");
+        }
+        let piece = buffer
+            .source(IO_UNIT..IO_UNIT + off)
+            .unwrap()
+            .hold()
+            .unwrap();
+        let identity = piece.identity();
+        let Err((held, refusal)) = fill.lend(&mut dev.volume, piece, 0, &mut ample_io()) else {
+            panic!("a piece of {off} bytes at {received} is off the cut");
+        };
+        assert_eq!(
+            (refusal, held.identity(), fill.received()),
+            (ReceiveError::LengthExceeded, identity, received as u64),
+            "a piece of {off} bytes at {received}"
+        );
+        assert!(
+            buffer.device_held(),
+            "the returned piece counts its reference"
+        );
+        drop(held);
+        assert!(!buffer.device_held());
+    }
+    fill.abort();
+    let several = two_extents(CHUNK as u32);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&several, &buffers);
+    let admitted = admit(&several, 4, TWO_EXTENT_BODY);
+    let mut fill = begin(&several, &key(2))
+        .unwrap()
+        .reserve_storage(
+            admitted,
+            Some(4),
+            Some(TWO_EXTENT_BODY),
+            TRIES,
+            &mut budget(),
+        )
+        .unwrap();
+    assert_eq!(fill.lends(&dev.volume), None);
+    let buffer = buffers
+        .acquire(super::device::PoolKind::ReadResponse)
+        .unwrap();
+    let piece = buffer.source(IO_UNIT..3 * IO_UNIT).unwrap().hold().unwrap();
+    let refused = fill.lend(&mut dev.volume, piece, 0, &mut ample_io());
+    assert!(matches!(refused, Err((_, ReceiveError::LengthExceeded))));
+    fill.abort();
+}
+
+/// The record retains the frame's CRC32C for chunk 1. Because the lent buffer differs by one bit, the read delivers chunk 0 and reports `ChunkMismatch { index: 1 }`.
+#[test]
+fn a_byte_that_turns_in_a_lent_chunk_ahead_of_the_drive_s_read_fails_that_chunk_at_a_read() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let payload = bytes(len, 92);
+    let crc = Crc32c::detect();
+    let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let mut lent = Vec::new();
+    for (n, range) in cut(len, first).into_iter().enumerate() {
+        let carried = crc.checksum(&payload[range.clone()]);
+        let mut fragment = payload[range].to_vec();
+        if n == 1 {
+            fragment[4000] ^= 0x10;
+        }
+        lent.push(lend_one(
+            &mut dev,
+            &buffers,
+            &mut fill,
+            &fragment,
+            (IO_UNIT, carried),
+        ));
+    }
+    super::volume_fixture::receive_all(&mut fill, &mut dev.volume, &dev.control, &[], 1);
+    settle(&mut dev.volume, &dev.control);
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    let delivered = super::volume_fixture::read_back(&mut dev.volume, &dev.control, &lease);
+    assert_eq!(
+        delivered.status,
+        super::ReadStatus::ChunkMismatch { index: 1 },
+        "the record stores the checksum the frame carried, so the turned byte fails its chunk"
+    );
+    assert!(
+        delivered.bytes == payload[..first],
+        "the read hands off the chunk ahead of it alone"
+    );
+    drop((lease, lent));
+    retire_all(&storage, &[key(1)]);
+}
+
+#[test]
+fn the_copying_road_and_the_lending_road_store_the_same_bytes_for_each_class_of_the_workload() {
+    let config = StorageConfig {
+        body_cap: 241_011,
+        ..wide_config(8, 512)
+    };
+    let storage = wide_from(2, &config);
+    let buffers = arena_with(32, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let fixed = header_bytes(0, CHUNK) as usize - 4;
+    for (n, len) in [8_192, 15_743, 241_011, 8_076].into_iter().enumerate() {
+        let (copied, lent) = (key(2 * n as u8 + 1), key(2 * n as u8 + 2));
+        let payload = bytes(len, 93 + n as u64);
+        let before = dev.volume.report();
+        let mut fill = reserve(&storage, &copied, 0, len).unwrap();
+        super::volume_fixture::receive_all(
+            &mut fill,
+            &mut dev.volume,
+            &dev.control,
+            &payload,
+            1 << 20,
+        );
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(
+            first_difference_from_the_encoded_record(&storage, &dev, &fill, copied, &payload),
+            None,
+            "len {len}: the copying road"
+        );
+        let by_copy = extent(&storage, &dev.control, locator_of(&storage, &fill));
+        let commands = super::volume_fixture::writes(&dev.control);
+        fill.abort();
+        let mut fill = reserve(&storage, &lent, 0, len).unwrap();
+        let pieces = lend_all(&mut dev, &buffers, &mut fill, &payload, |_| IO_UNIT);
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(
+            first_difference_from_the_encoded_record(&storage, &dev, &fill, lent, &payload),
+            None,
+            "len {len}: the lending road"
+        );
+        let by_lend = extent(&storage, &dev.control, locator_of(&storage, &fill));
+        assert!(
+            by_copy[fixed..] == by_lend[fixed..],
+            "len {len}: the chunk table, the payload and the padding"
+        );
+        assert_eq!(
+            super::volume_fixture::writes(&dev.control) - commands,
+            commands_of(len),
+            "len {len}: the lending road sends the copying road's commands"
+        );
+        let after = dev.volume.report();
+        assert_eq!(
+            (
+                after.write_lists - before.write_lists,
+                after.write_lists_copied - before.write_lists_copied
+            ),
+            ([0, 0, 15, 0][n], 0),
+            "len {len}: the lending road's commands that carry a lent chunk, and no list copied"
+        );
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        assert!(dev.read(&lease) == payload, "len {len}");
+        drop((lease, pieces));
+        retire_all(&storage, &[copied, lent]);
+    }
+}
+
+fn commands_of(len: usize) -> usize {
+    let record = header_bytes(len as u64, CHUNK) as usize + len;
+    record.next_multiple_of(IO_UNIT).div_ceil(BUFFER as usize)
+}
+
+#[test]
+fn an_ended_fill_s_references_return_at_the_volume_s_next_poll_and_the_drive_s_at_the_terminal() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let payload = bytes(len, 94);
+    let crc = Crc32c::detect();
+    let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let before = super::volume_fixture::writes(&dev.control);
+    let mut lent = Vec::new();
+    for range in cut(len, first).into_iter().take(4) {
+        let fragment = &payload[range];
+        let placed = (IO_UNIT, crc.checksum(fragment));
+        lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+    }
+    let held = |lent: &[super::device::Buffer<'_>]| -> Vec<bool> {
+        lent.iter().map(|buffer| buffer.device_held()).collect()
+    };
+    assert_eq!(
+        (
+            super::volume_fixture::writes(&dev.control) - before,
+            held(&lent)
+        ),
+        (1, vec![false, true, true, true]),
+        "premise: the second segment's two chunks are at the drive, chunk 1 waits with the header's segment, and chunk 0 was copied"
+    );
+    fill.abort();
+    let mut out = Vec::with_capacity(16);
+    let _ = dev.volume.poll_storage(0, &mut out);
+    assert_eq!(
+        held(&lent),
+        [false, false, true, true],
+        "the volume's poll returns the reference the ended fill left with it, and the drive keeps its two"
+    );
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        held(&lent),
+        [false; 4],
+        "the write's terminal returns the drive's references"
+    );
+    drop(lent);
+    service(&storage);
+}
+
+#[test]
+fn a_fill_lends_while_ended_fills_still_hold_every_run_of_the_volume() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(16, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let crc = Crc32c::detect();
+    let mut ended = Vec::new();
+    for n in 0..2 {
+        let payload = bytes(len, 96 + n);
+        let mut fill = reserve(&storage, &key(n as u8 + 1), 0, len).unwrap();
+        let first = fill.lends(&dev.volume).unwrap();
+        for range in cut(len, first).into_iter().take(2) {
+            let fragment = &payload[range];
+            let placed = (IO_UNIT, crc.checksum(fragment));
+            ended.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+        }
+        fill.abort();
+    }
+    assert!(
+        ended[1].device_held() && ended[3].device_held(),
+        "premise: each ended fill left one reference with the volume, in the volume's two pairs of runs"
+    );
+    service(&storage);
+    let (k, payload) = (key(3), bytes(len, 98));
+    let mut fill = reserve(&storage, &k, 0, len).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let mut lent = Vec::new();
+    for range in cut(len, first).into_iter().take(2) {
+        let fragment = &payload[range];
+        let placed = (IO_UNIT, crc.checksum(fragment));
+        lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+    }
+    assert!(
+        lent[1].device_held() && !ended[1].device_held() && !ended[3].device_held(),
+        "the third fill's chunk is lent, in a pair an ended fill held, and the ended fills' references returned"
+    );
+    for range in cut(len, first).into_iter().skip(2) {
+        let fragment = &payload[range];
+        let placed = (IO_UNIT, crc.checksum(fragment));
+        lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+    }
+    super::volume_fixture::receive_all(&mut fill, &mut dev.volume, &dev.control, &[], 1);
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+        None
+    );
+    fill.abort();
+    drop((lent, ended));
+    service(&storage);
+}
+
+#[test]
+fn a_lent_fill_s_header_that_waited_for_a_command_goes_as_its_list_at_the_next_empty_offer() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let payload = bytes(len, 99);
+    let crc = Crc32c::detect();
+    let k = key(1);
+    let mut fill = reserve(&storage, &k, 0, len).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let fragments = cut(len, first);
+    assert_eq!(
+        fragments.len(),
+        5,
+        "premise: five fragments in three commands"
+    );
+    let before = dev.volume.report();
+    let mut lent = Vec::new();
+    for range in &fragments[..4] {
+        let fragment = &payload[range.clone()];
+        let placed = (IO_UNIT, crc.checksum(fragment));
+        lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+    }
+    let sent = |dev: &Device<'_, '_>| {
+        let report = dev.volume.report();
+        (
+            report.writes_submitted - before.writes_submitted,
+            report.write_lists - before.write_lists,
+        )
+    };
+    assert_eq!(sent(&dev), (1, 1), "premise: the second segment's list");
+    let last = &payload[fragments[4].clone()];
+    let mut packet = buffers
+        .acquire(super::device::PoolKind::ReadResponse)
+        .unwrap();
+    packet.bytes_mut()[IO_UNIT..IO_UNIT + last.len()].copy_from_slice(last);
+    let piece = packet.source(IO_UNIT..IO_UNIT + last.len()).unwrap();
+    let piece = piece.hold().unwrap();
+    let mut one = WorkBudget::with_io(0, 1, usize::MAX);
+    let offered = fill.lend(&mut dev.volume, piece, crc.checksum(last), &mut one);
+    assert!(offered.is_ok(), "the fill takes the last fragment");
+    assert_eq!(
+        (sent(&dev), fill.submit_refused(), one.operations_used()),
+        ((2, 1), true, 1),
+        "the call's one command is the third segment's, and the header's waits staged"
+    );
+    let mut one = WorkBudget::with_io(0, 1, usize::MAX);
+    assert_eq!(fill.receive(&mut dev.volume, &[], &mut one), Ok(0));
+    assert_eq!(
+        (sent(&dev), fill.submit_refused(), one.operations_used()),
+        ((3, 2), false, 1),
+        "the empty offer sends the header's command as the list it was refused as"
+    );
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+        None
+    );
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    assert!(dev.read(&lease) == payload);
+    drop((lease, lent, packet));
+    retire_all(&storage, &[k]);
+}
+
+fn apart<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::device::BufferArena<TestPlatform>,
+) -> Device<'s, 'a> {
+    let dev = Device::new(storage, buffers);
+    dev.control.set_apart(true);
+    dev
+}
+
+const APART: [(usize, usize); 4] = [
+    (4_096, 12_288),
+    (16_384, 16_384),
+    (32_768, 8_192),
+    (0, 4_096),
+];
+
+#[test]
+fn a_record_longer_than_one_command_tiles_its_extent_once_and_sends_its_header_s_unit_apart_last() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = apart(&storage, &buffers);
+    let crc = Crc32c::detect();
+    let rows: [(usize, &[(usize, usize)]); 4] = [
+        (16_000, &[(0, 16_384)]),
+        (16_300, &[(4_096, 12_288), (16_384, 4_096), (0, 4_096)]),
+        (32_640, &[(4_096, 12_288), (16_384, 16_384), (0, 4_096)]),
+        (38_768, &APART),
+    ];
+    let headers = rows.map(|(len, _)| header_bytes(len as u64, CHUNK));
+    assert_eq!(
+        headers,
+        [120, 120, 128, 132],
+        "premise: the records are 16_120, 16_420, 32_768 and 38_900 bytes beside a command of 16_384"
+    );
+    for (row, (len, spans)) in rows.into_iter().enumerate() {
+        for lend in [false, true] {
+            let k = key(2 * row as u8 + 1 + u8::from(lend));
+            let payload = bytes(len, 70 + row as u64);
+            let mut fill = reserve(&storage, &k, 0, len).unwrap();
+            let locator = locator_of(&storage, &fill);
+            let extent_len = locator.len_units() as usize * IO_UNIT;
+            place(&storage, &dev.control, locator, &vec![0xEE; extent_len]);
+            let (tokens, sent_apart) =
+                (write_tokens(&dev.control).len(), dev.control.apart_writes());
+            let mut lent = Vec::new();
+            if lend {
+                let first = fill.lends(&dev.volume).unwrap();
+                for range in cut(len, first) {
+                    let fragment = &payload[range];
+                    let mut packet = buffers
+                        .acquire(super::device::PoolKind::ReadResponse)
+                        .unwrap();
+                    packet.bytes_mut()[IO_UNIT..IO_UNIT + fragment.len()].copy_from_slice(fragment);
+                    let piece = packet.source(IO_UNIT..IO_UNIT + fragment.len()).unwrap();
+                    let piece = piece.hold().unwrap();
+                    let checksum = crc.checksum(fragment);
+                    let offered = fill.lend(&mut dev.volume, piece, checksum, &mut ample_io());
+                    assert!(offered.is_ok(), "len {len}: the fill takes each fragment");
+                    lent.push(packet);
+                }
+            } else {
+                assert_eq!(
+                    fill.receive(&mut dev.volume, &payload, &mut ample_io()),
+                    Ok(len)
+                );
+            }
+            let submitted = write_tokens(&dev.control)[tokens..].to_vec();
+            assert_eq!(
+                landed(&storage, &dev.control, locator, &submitted),
+                spans,
+                "len {len}, lent {lend}: each command's place and length, in the order of the submits"
+            );
+            assert_eq!(
+                dev.control.apart_writes() - sent_apart,
+                usize::from(spans.len() > 1),
+                "len {len}, lent {lend}: the header's unit alone goes apart"
+            );
+            settle(&mut dev.volume, &dev.control);
+            assert_eq!(
+                first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+                None,
+                "len {len}, lent {lend}"
+            );
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            assert!(dev.read(&lease) == payload, "len {len}, lent {lend}");
+            drop((lease, lent));
+            retire_all(&storage, &[k]);
+        }
+    }
+}
+
+#[test]
+fn a_refused_header_s_unit_is_retried_alone_with_its_bytes_unchanged() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = apart(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let payload = bytes(len, 51);
+    let k = key(1);
+    let mut fill = reserve(&storage, &k, 0, len).unwrap();
+    let locator = locator_of(&storage, &fill);
+    let extent_len = locator.len_units() as usize * IO_UNIT;
+    place(&storage, &dev.control, locator, &vec![0xEE; extent_len]);
+    let tokens = write_tokens(&dev.control).len();
+    let before = super::volume_fixture::writes(&dev.control);
+    let sent = |dev: &Device<'_, '_>| {
+        (
+            super::volume_fixture::writes(&dev.control) - before,
+            dev.control.apart_writes(),
+        )
+    };
+    let ahead = &payload[..len - 1];
+    assert_eq!(
+        fill.receive(&mut dev.volume, ahead, &mut ample_io()),
+        Ok(len - 1)
+    );
+    let mut one = WorkBudget::with_io(0, 1, usize::MAX);
+    assert_eq!(
+        fill.receive(&mut dev.volume, &payload[len - 1..], &mut one),
+        Ok(1)
+    );
+    assert_eq!(
+        sent(&dev),
+        (3, 0),
+        "premise: the three payload commands are out and the header's unit waits for a command"
+    );
+    dev.control.refuse_next(queue_full());
+    assert_eq!(
+        fill.receive(&mut dev.volume, &[], &mut ample_io()),
+        Err(ReceiveError::TableFull)
+    );
+    assert_eq!(sent(&dev), (3, 0), "the refused unit reached no device");
+    assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+    assert_eq!(sent(&dev), (4, 1), "the retry is the header's unit alone");
+    let submitted = write_tokens(&dev.control)[tokens..].to_vec();
+    assert_eq!(landed(&storage, &dev.control, locator, &submitted), APART);
+    settle(&mut dev.volume, &dev.control);
+    assert_eq!(
+        first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+        None
+    );
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    assert!(dev.read(&lease) == payload);
+    drop(lease);
+    retire_all(&storage, &[k]);
+}
+
+#[test]
+fn a_header_s_unit_that_landed_beside_a_payload_command_held_or_failed_publishes_nothing() {
+    let storage = wide(8, 8);
+    let buffers = arena_with(4, 9);
+    let mut dev = apart(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let rows = (0..3).flat_map(|command| [(command, false), (command, true)]);
+    for (n, (command, failed)) in rows.enumerate() {
+        let k = key(n as u8 + 1);
+        let payload = bytes(len, 40 + n as u64);
+        let mut fill = reserve(&storage, &k, 0, len).unwrap();
+        let locator = locator_of(&storage, &fill);
+        let tokens = write_tokens(&dev.control).len();
+        assert_eq!(
+            fill.receive(&mut dev.volume, &payload, &mut ample_io()),
+            Ok(len)
+        );
+        let sent = write_tokens(&dev.control)[tokens..].to_vec();
+        assert_eq!(
+            sent.len(),
+            4,
+            "premise: three payload commands, then the header's unit"
+        );
+        if failed {
+            let fault = Fault::Status(DeviceStatus::Kernel(-5));
+            dev.control.fault(sent[command], fault);
+        } else {
+            dev.control.hold(sent[command]);
+        }
+        let mut out = Vec::with_capacity(4);
+        for _ in 0..4 {
+            step(&mut dev.volume, &dev.control, &mut out);
+            out.clear();
+        }
+        let built = record_bytes(&storage, k, fill.id(), SESSION, &[], &payload);
+        let stored = extent(&storage, &dev.control, locator);
+        assert!(
+            stored[..IO_UNIT] == built[..IO_UNIT],
+            "premise: the header's unit landed (command {command}, failed {failed})"
+        );
+        let progress = fill.progress(&dev.volume);
+        assert_eq!(
+            (progress.failed, progress.outstanding_commands as usize),
+            (failed, usize::from(!failed)),
+            "command {command}"
+        );
+        assert!(!fill.is_ready(&dev.volume));
+        assert_eq!(
+            fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .err(),
+            Some(FillPublishError::Incomplete),
+            "command {command}, failed {failed}"
+        );
+        let mut reader = storage.register().unwrap();
+        assert_eq!(
+            lookup(&mut reader, &k, RETRIES).err(),
+            Some(super::LookupError::Missing),
+            "command {command}, failed {failed}"
+        );
+        drop(reader);
+        if !failed {
+            dev.control.release(sent[command]);
+        }
+        settle(&mut dev.volume, &dev.control);
+        service(&storage);
+    }
+}
+
+#[test]
+fn an_abort_with_the_header_s_unit_or_a_payload_command_out_keeps_the_extent_s_right_to_the_last_terminal()
+ {
+    for held in [0_usize, 3] {
+        let storage = wide(2, 8);
+        let buffers = arena_with(4, 5);
+        let mut dev = apart(&storage, &buffers);
+        let len = 2 * BUFFER as usize + 6000;
+        let mut fill = reserve(&storage, &key(1), 0, len).unwrap();
+        let slot = fill.id().slot_index();
+        let tokens = write_tokens(&dev.control).len();
+        assert_eq!(
+            fill.receive(&mut dev.volume, &bytes(len, 1), &mut ample_io()),
+            Ok(len)
+        );
+        let sent = write_tokens(&dev.control)[tokens..].to_vec();
+        assert_eq!(
+            sent.len(),
+            4,
+            "premise: three payload commands, then the header's unit"
+        );
+        dev.control.hold(sent[held]);
+        let mut out = Vec::with_capacity(4);
+        for _ in 0..4 {
+            step(&mut dev.volume, &dev.control, &mut out);
+            out.clear();
+        }
+        let out_now = fill.progress(&dev.volume).outstanding_commands as usize;
+        assert_eq!(
+            (out_now, refs(&storage, slot)),
+            (1, 1),
+            "held {held}: three commands ended and the right stays counted"
+        );
+        fill.abort();
+        let pass = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+        assert_eq!(
+            (pass.held, refs(&storage, slot)),
+            (1, 1),
+            "held {held}: the extent is held while a command is out"
+        );
+        dev.control.release(sent[held]);
+        settle(&mut dev.volume, &dev.control);
+        assert_eq!(
+            refs(&storage, slot),
+            0,
+            "held {held}: the last terminal releases the right"
+        );
+        service(&storage);
+    }
+}
+
+#[test]
+fn a_drive_that_refuses_a_list_gets_the_segment_copied_and_holds_the_same_record() {
+    let storage = wide(2, 8);
+    let buffers = arena_with(8, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 6000;
+    let payload = bytes(len, 95);
+    let crc = Crc32c::detect();
+    let k = key(1);
+    let mut fill = reserve(&storage, &k, 0, len).unwrap();
+    let first = fill.lends(&dev.volume).unwrap();
+    let mut lent = Vec::new();
+    for (n, range) in cut(len, first).into_iter().enumerate() {
+        if n == 3 {
+            dev.control.refuse_next(SubmitRefusal {
+                reason: RefusalReason::Unsupported,
+                code: None,
+            });
+        }
+        let fragment = &payload[range];
+        let placed = (IO_UNIT, crc.checksum(fragment));
+        lent.push(lend_one(&mut dev, &buffers, &mut fill, fragment, placed));
+        if n == 3 {
+            assert!(
+                !lent[2].device_held() && !lent[3].device_held(),
+                "the copied segment returned its two references at its submit"
+            );
+        }
+    }
+    super::volume_fixture::receive_all(&mut fill, &mut dev.volume, &dev.control, &[], 1);
+    settle(&mut dev.volume, &dev.control);
+    let report = dev.volume.report();
+    assert_eq!(
+        (report.write_lists, report.write_lists_copied),
+        (1, 1),
+        "the header's command went as a list, and the refused segment was copied"
+    );
+    assert_eq!(
+        first_difference_from_the_encoded_record(&storage, &dev, &fill, k, &payload),
+        None
+    );
+    let lease = fill
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    assert!(dev.read(&lease) == payload);
+    drop((lease, lent));
+    retire_all(&storage, &[k]);
+}
+
 /// A submit the device refuses at a segment's end ends a verified input there: the call returns the bytes before the segment end, and the bytes after it, which the input's crc32c also covers, then arrive through `receive`.
 /// The device still holds the record the header encoder builds, both when the bytes the call took are the longer part of the input and when they are the shorter.
 #[test]
