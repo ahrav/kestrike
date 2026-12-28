@@ -225,28 +225,43 @@ escalate to `{escalation_owner}` with the rows.
   claim of this `zone` that names the execution and was recorded under the lock, at any `version`, to every
   later holder of the lock searching by that name; where the store does not give that search or the operator
   file does not state that property itself, also where the file instead states the property of the search by
-  `zone` from a `version`, the search by name cannot be completed and the hold stays set. Where the operations
-  that this step makes in `{evidence_store}` under the lock, the claim's read-back and the search ahead of a
-  clear among them, take in sum longer than `{evidence_store_wait}`, the time that the operator file gives for
-  them, count the operation then open as not completed, also where the store answers later: leave the hold
-  unchanged, release the lock and stop. That count does not show that a claim was not recorded, and it ends no
-  claim. Where the stop past that wait ends a pass that read `zone_hold` `false` under the lock and made no
-  write of the directory file in that holding, being a pass of a run that still needs the hold, the first or a
-  repeat and whatever ordered it, of this runbook or of step 1 of RB-zone-return, or a pass of step 5 of
-  RB-zone-return, and not the read that this step's Rollback asks ahead of a restore that writes `false`, where
-  that Rollback's order holds, the pass writes no flag, makes no other write of the directory file and makes or
-  awaits no further operation in `{evidence_store}` in that holding, and nothing of it holds the zone: behind
-  the release the two persons of the step being run tell the escalation owner of the runbook being run,
-  `{escalation_owner}` of its row Escalation, who decides nothing new, what they read: the run, the step, the
-  `zone`, the `version` and the value `false` as read, that no flag was written, the operation that ran out, the
-  release and the stop, and that the zone stands with no hold while the run still needs one; with the next write
-  `{evidence_store}` takes from the run they record in its Evidence those particulars, their names and the times
-  of the stop and of the telling; no release and no stop waits for the telling, for an answer or for that
-  record, and the telling grants no leave to go on; on a return no further host starts, the return does not stop
-  the hosts already started, and its step 5 records no completion; and the run goes on only by beginning step 1
-  of the runbook being run again, behind step 5 of RB-zone-return at that runbook's step 1 and not at its step
-  5, as a whole pass under a new holding of the lock with that step's approval, proofs and reads and this
-  Action's read of a stopped run, and not before `{evidence_store}` has taken that record.
+  `zone` from a `version`, the search by name cannot be completed and the hold stays set. For every search that
+  this Action orders under the lock, the search by the execution's name, the search that reads a claim back and
+  the search ahead of a clear, the store must give one property more, of a write whose outcome is not known at
+  the release of the lock, and the operator file must state that property itself, as a property of its own: each
+  write of a claim whose outcome is not known when the lock is released, whether `{evidence_store_wait}` passed
+  with the write open, the store answered it with an error or its read-back failed, either is returned by every
+  search that a later holder of the lock makes, by the execution's name at any `version` and by the claim's
+  `zone` from its `version` or below alike, or never commits. Neither the passing of that wait nor the store's
+  silence shows that such a write will not commit. Where the store does not give that property or the operator
+  file does not state it, also where the file instead states the property of the search by `zone` from a
+  `version`, the property of the search by the execution's name or both, each of those searches cannot be
+  completed, also where it returns no claim, and the hold stays set: a run at its search by name or at its
+  read-back writes no first claim, goes on under no inherited hold and stops as this Action states for a search
+  that cannot be completed, no clear is made, and for the read that this step's Rollback asks ahead of a restore
+  that writes `false` a search that so cannot be completed is one that cannot show that there is no such run,
+  and that Rollback's order holds as it reads. Where the operations that this step makes in `{evidence_store}`
+  under the lock, the claim's read-back and the search ahead of a clear among them, take in sum longer than
+  `{evidence_store_wait}`, the time that the operator file gives for them, count the operation then open as not
+  completed, also where the store answers later: leave the hold unchanged, release the lock and stop. That count
+  does not show that a claim was not recorded, and it ends no claim. Where the stop past that wait ends a pass
+  that read `zone_hold` `false` under the lock and made no write of the directory file in that holding, being a
+  pass of a run that still needs the hold, the first or a repeat and whatever ordered it, of this runbook or of
+  step 1 of RB-zone-return, or a pass of step 5 of RB-zone-return, and not the read that this step's Rollback
+  asks ahead of a restore that writes `false`, where that Rollback's order holds, the pass writes no flag, makes
+  no other write of the directory file and makes or awaits no further operation in `{evidence_store}` in that
+  holding, and nothing of it holds the zone: behind the release the two persons of the step being run tell the
+  escalation owner of the runbook being run, `{escalation_owner}` of its row Escalation, who decides nothing
+  new, what they read: the run, the step, the `zone`, the `version` and the value `false` as read, that no flag
+  was written, the operation that ran out, the release and the stop, and that the zone stands with no hold while
+  the run still needs one; with the next write `{evidence_store}` takes from the run they record in its Evidence
+  those particulars, their names and the times of the stop and of the telling; no release and no stop waits for
+  the telling, for an answer or for that record, and the telling grants no leave to go on; on a return no
+  further host starts, the return does not stop the hosts already started, and its step 5 records no completion;
+  and the run goes on only by beginning step 1 of the runbook being run again, behind step 5 of RB-zone-return
+  at that runbook's step 1 and not at its step 5, as a whole pass under a new holding of the lock with that
+  step's approval, proofs and reads and this Action's read of a stopped run, and not before `{evidence_store}`
+  has taken that record.
   A run about to clear the hold leaves it set while one of those runs has recorded neither completion nor
   rollback, nor the abandonment that this Action states. This read stands beside the condition for an inherited
   hold and replaces none of it. Where a restore kept the hold set and the reads from the attempt through the
@@ -491,8 +506,10 @@ escalate to `{escalation_owner}` with the rows.
   If `directory_version` is null, record the displayed hold but do not rely on it or edit the hold by it: that
   tick admitted no directory, so open [RB-control-plane](RB-control-plane.md), whose step 1 reads the refusal;
   where the refused file is this run's own edit of the hold through step 1, take no repair of the directory file
-  from that runbook: its restore is step 1's, by that step's Deviation and Rollback. After the repair, take this
-  review again on a fresh document whose `directory_version` is not null before relying on the hold.
+  from that runbook: its restore is step 1's, by that step's Deviation and Rollback. Where that file is itself a
+  restore that step 1's Rollback orders, follow that Rollback, and nothing more of this rule on a null version
+  applies. After the repair, take this review again on a fresh document whose `directory_version` is not null
+  before relying on the hold.
   A row prints `need` only in state `Enrolling`, and
   the hold adds no blocker to a row it stops. `fresh-held-operator` counts a fresh need whatever the state of its
   row (`need_of` in `failover/zone_loop/plan.rs`), so read each of these rows:
