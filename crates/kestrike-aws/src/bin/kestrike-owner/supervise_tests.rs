@@ -1120,13 +1120,18 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
 /// a second apart, and ends with status 0 at the look that reads `inactive`. A unit that reads
 /// `deactivating` at each of the 360 looks ends the word with status 4 and the state it read last, and one
 /// that reads `failed` ends it with status 4 at that look; a stop the service manager refuses, and a
-/// report that standard output refuses, end it with status 1. The word runs no bind command and changes
-/// no file of the configuration's directory or of the state directory: the mappings record of the
-/// volume's binding stands as it stood.
+/// report that standard output refuses, end it with status 1. The unit's name holds the whole stem of the
+/// configuration's file: for a second name of the configuration whose stem holds a period, a hyphen and
+/// an underscore, the request and the look both name the unit of that stem, where a name cut at the
+/// stem's first period, or one name for every file, would ask another unit. The word runs no bind
+/// command and changes no file of the configuration's directory or of the state directory: the mappings
+/// record of the volume's binding stands as it stood.
 #[test]
 fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at_its_bound() {
     let (files, state, config) = lab_host("exercise-stop", None);
     let record = state.join(RECORD_NAME);
+    let dotted = files.join("lab-0.a_b.conf");
+    std::fs::copy(&config, &dotted).expect("a second name of the configuration");
     let before = snapshot([&files, &state]);
     let config = config.to_str().expect("a path of text");
     let stopped = format!("systemctl stop --no-block {OWNER_UNIT}");
@@ -1192,6 +1197,19 @@ fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at
     });
     let line = "kestrike-owner: stop: standard output refused the report: no storage space\n";
     assert_eq!((unread.status, unread.err.as_str()), (Some(1), line));
+    let inactive = Stand {
+        states: &["inactive"],
+        ..BOUND
+    };
+    let dotted = dotted.to_str().expect("a path of text");
+    let named = stood(&files, &record, &inactive, &["stop", "--config", dotted]);
+    let printed = "stop unit=kestrike-owner@lab-0.a_b.service state=inactive\n";
+    assert_eq!((named.status, named.out.as_str()), (Some(0), printed));
+    let ran = [
+        "systemctl stop --no-block kestrike-owner@lab-0.a_b.service",
+        "systemctl show --property=ActiveState --value kestrike-owner@lab-0.a_b.service",
+    ];
+    assert_eq!(named.ran, ran);
     assert_eq!(snapshot([&files, &state]), before);
     removed([files, state]);
 }
