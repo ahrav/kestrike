@@ -402,7 +402,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 .filter(|record| matches!(record.stage, Stage::Verifying(_)))
                 .map(|record| record.authority);
             let authorized = verifying.is_none_or(|authority| {
-                self.admit_authority(crate::failover::serving::Operation::Read, authority)
+                self.admit_authority_at_sample(crate::failover::serving::Operation::Read, authority)
                     .is_ok()
             });
             let Some((generation, record)) = self.reads.slot_mut(slot) else {
