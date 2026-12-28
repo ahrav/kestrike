@@ -170,7 +170,8 @@ fn an_already_started_child_drains_more_than_one_pipe_buffer_on_each_stream() {
 /// A killed child that ends between a poll and the reading that passes the limit is reaped: the
 /// reading stands ahead of the poll that finds the child ended. The clock's third reading sends
 /// the child `SIGKILL`, waits for its end, which `NOWAIT` leaves for the poll, and passes the
-/// limit. The case rejects a wait that reads the clock behind its poll: that wait answers that
+/// limit. The wait's poll consumes the exit, so a second wait through the child's pidfd answers
+/// `ECHILD`. The case rejects a wait that reads the clock behind its poll: that wait answers that
 /// the child stood unreaped.
 #[test]
 fn a_killed_child_that_ends_inside_the_reading_past_the_limit_is_reaped() {
@@ -201,6 +202,13 @@ fn a_killed_child_that_ends_inside_the_reading_past_the_limit_is_reaped() {
         "the child ended inside the reading past the limit"
     );
     assert_eq!(readings.get(), 3);
+    let pidfd = held.watch.as_ref().expect("the child's pidfd is open");
+    let asked = WaitIdOptions::EXITED | WaitIdOptions::NOHANG;
+    let left = rustix::io::retry_on_intr(|| waitid(WaitId::PidFd(pidfd.as_fd()), asked));
+    assert!(
+        matches!(left, Err(rustix::io::Errno::CHILD)),
+        "the wait left the child unreaped"
+    );
 }
 
 /// A child that still runs at the reading at the limit is given up: the wait answers `Ok(None)`
