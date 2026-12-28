@@ -2597,7 +2597,8 @@ x86-64, so they show the inputs and are no run of the lane.
    the initrd with a measured one and no memory cap of the runner, so it takes a
    listed host whose inputs or cap changed: the new measurement there is the
    operator's rule. The record's build peak was read on a host with no cap
-   and does not show that the build fits a runner's 12 GiB. A lane started on such a host builds the
+   and does not show that the build fits a runner's 12 GiB. A lane started on a host that
+   the envelope refuses builds the
    test executable, writes the combined `evidence/guest-initrd.img` and then ends
    at the envelope, so take the record's seconds and memory from runs of the lane's
    `guest-binder` command over that initrd, under the runner's quota of four CPUs
