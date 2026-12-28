@@ -1372,6 +1372,55 @@ fn a_bind_over_an_earlier_boot_s_record_of_format_5_records_the_mark_the_running
 }
 
 #[test]
+fn the_boot_s_run_binds_the_owner_who_stays_behind_a_reboot_at_each_act_of_a_planned_leaving() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let page = root.join("../../docs/runbooks/failover/RB-retirement.md");
+    let page = fs::read_to_string(page).unwrap();
+    let page: Vec<&str> = page.split_whitespace().collect();
+    let page = page.join(" ");
+    let (_, planned) = page.split_once("A leaving that is planned").unwrap();
+    let (planned, _) = (planned.split_once("Behind a detach that the listing confirms")).unwrap();
+    let mut acts = [
+        "is passed to an owner who stays, or taken off",
+        "make the release",
+        "then detach",
+    ];
+    acts.sort_by_key(|act| planned.find(act).expect(act));
+    for made in 0..=acts.len() {
+        let mut world = World::two_owners();
+        let mut served = Owner::A;
+        let mut attached = vec![(V2, Z), (V1, X)];
+        for act in &acts[..made] {
+            match *act {
+                "make the release" => {
+                    let outcome = world.release(Owner::A, true);
+                    assert_eq!(
+                        outcome.end,
+                        Some(Released::Restored),
+                        "premise: {outcome:?}"
+                    );
+                }
+                "then detach" => {
+                    world.leave(X);
+                    attached.truncate(1);
+                }
+                _ => served = Owner::B,
+            }
+        }
+        world.restarted(&attached);
+        let run = world.call(Op::Earlier(served), true);
+        let last = acts[..made].last();
+        assert_eq!(
+            run.answer, "ok",
+            "the run for {served:?} behind {last:?}: {run:?}"
+        );
+        if served == Owner::B {
+            assert_eq!(world.driver(Z), on_vfio(), "behind {last:?}");
+        }
+    }
+}
+
+#[test]
 fn a_volume_at_the_address_of_another_owner_s_departed_volume_binds_and_releases_beside_that_record()
  {
     let mut world = World::two_owners();
