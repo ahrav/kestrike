@@ -353,6 +353,16 @@ fn a_measure_changed_at_its_rename_or_behind_a_failed_sync_is_withdrawn() {
     assert_eq!(standing(&out), CORE);
     let seen = [CORE, [true; 4], CORE].map(|names| (out.clone(), names));
     assert_eq!(*syncs.seen.borrow(), seen);
+    fs::create_dir(out.join("driver")).expect("a directory at the driver's name");
+    let driven = || Ok(Some(copied("driver")));
+    let refusal = finish(&out, core(), &held, driven).expect_err("refused");
+    let (first, left) = refusal
+        .split_once("; the withdrawal behind it failed: ")
+        .expect("both faults");
+    assert!(first.contains("/driver cannot be published"), "{first}");
+    assert!(left.ends_with("/driver is a directory"), "{left}");
+    fs::remove_dir(out.join("driver")).expect("removed");
+    assert_eq!(standing(&out), CORE);
     let changed = || {
         let mut driver = copied("driver");
         driver.rename = replaced;
@@ -638,6 +648,10 @@ fn a_withdrawal_removes_the_four_names_and_refuses_a_directory() {
     let refusal = withdraw(&scratch.0, &NAMES, sync_directory).expect_err("two directories stand");
     assert_eq!(refusal.matches("is a directory").count(), 2, "{refusal}");
     assert!(!scratch.0.join("check").exists());
+    let syncs = Syncs::failing(&scratch.0, 1);
+    let refusal = withdraw(&scratch.0, &NAMES, |path| syncs.sync(path));
+    assert!(refusal.is_err(), "two directories stand");
+    assert_eq!(syncs.seen.borrow().len(), 1, "a sync behind the faults");
     let file = scratch.0.join("file");
     fs::write(&file, b"").expect("written");
     let beyond = crate::custody::remove_entry(&file.join("measure"));
@@ -1039,7 +1053,18 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
         let scratch = PathBuf::from(scratch);
         let survey = std::env::var_os(SURVEY).is_some();
         let limit = Duration::from_secs(30);
-        let result = built(&scratch.join("top"), Path::new("recipe.md"), survey, limit);
+        let top = scratch.join("top");
+        let syncs = std::cell::RefCell::new(String::new());
+        let sync = |path: &Path| {
+            let stands = |name: &str| top.join("target").join(name).exists();
+            let stand = [NATIVE, "campaign-perf-bench", "campaign-perf/measure"].map(stands);
+            let place = path.strip_prefix(&top).expect("a path of the checkout");
+            let line = format!("{} {stand:?}\n", place.display());
+            syncs.borrow_mut().push_str(&line);
+            sync_directory(path)
+        };
+        let result = built_by(&top, Path::new("recipe.md"), survey, limit, sync);
+        fs::write(scratch.join("syncs"), syncs.take()).expect("written");
         let result = result.err().unwrap_or_else(|| "built".to_owned());
         fs::write(scratch.join("result"), result).expect("written");
         return;
@@ -1082,6 +1107,20 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
         format!("{framed} | target {shown}/{target} | incremental 0")
     });
     assert_eq!(whole.cargo_runs(), runs);
+    let syncs = fs::read_to_string(whole.scratch.0.join("syncs")).expect("reads");
+    let wanted = "\
+target/campaign-perf [false, false, false]
+ [false, false, false]
+target [false, false, false]
+target [true, false, false]
+target/campaign-perf [true, false, true]
+target [true, true, true]
+target/campaign-perf [true, true, true]
+";
+    assert_eq!(
+        syncs, wanted,
+        "each new directory stands ahead of its parent's sync"
+    );
     let out = target.join("campaign-perf");
     for (name, body) in [
         ("measure", "measure\n"),

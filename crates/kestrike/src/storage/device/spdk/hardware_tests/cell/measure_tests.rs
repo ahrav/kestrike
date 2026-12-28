@@ -18,8 +18,8 @@ use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
 use super::record::{
-    Attached, Prepared, Provenance, Released, Unjudged, busy_relayed, cell_ended,
-    composed_busy_relayed, ended, ended_on, identity, membered,
+    Attached, Provenance, Released, Unjudged, busy_relayed, cell_ended, composed_busy_relayed,
+    ended, ended_on, identity, membered,
 };
 use super::samples::{FILE_LIMIT, Samples};
 use super::shape::{Arena, TABLE_DEPTH};
@@ -4622,7 +4622,7 @@ fn the_load_s_line_states_its_fills_and_their_making_each_null_where_its_nanosec
         (past, past, None, None),
     ] {
         let ran = busy(busy_us, made_us);
-        let text = super::record::fill_busy_text(&ran, Prepared::MakingAlone);
+        let text = super::record::fill_busy_text(&ran, Some(made_us));
         let text: serde_json::Value = serde_json::from_str(&text).unwrap();
         let stated = serde_json::json!({
             "phase": "load",
@@ -4636,7 +4636,7 @@ fn the_load_s_line_states_its_fills_and_their_making_each_null_where_its_nanosec
             "owner_cpu_ns": null,
         });
         assert_eq!(text, stated);
-        let composed = super::record::fill_busy_text(&ran, Prepared::WithMaintenance);
+        let composed = super::record::fill_busy_text(&ran, None);
         let composed: serde_json::Value = serde_json::from_str(&composed).unwrap();
         let mut unmade = stated;
         unmade["made_ns"] = serde_json::Value::Null;
