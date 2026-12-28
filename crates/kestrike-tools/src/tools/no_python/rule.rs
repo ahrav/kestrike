@@ -2128,7 +2128,8 @@ fn interpreted(held: &[u8]) -> bool {
 /// text: [`starts`] reads it line by line, and the two read it as they read a Rust source. A
 /// line that several of the three take is one finding: of the class of [`launches`] where that
 /// takes the line, and else a starting line. A comment line of the shell that holds a form of
-/// either of the two is a finding by that.
+/// [`launches`] is a finding by that, and so is one that holds a form of [`invokes`] outside
+/// the rule's own two directories, in which [`forms`] does not ask [`invokes`].
 /// On failure, `room` retains only the deductions for earlier findings.
 pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<Finding>, Spent> {
     let record = u64::try_from(size_of::<Finding>() + 2 * ALLOCATION).ok();
