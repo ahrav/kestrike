@@ -1,3 +1,7 @@
+//! Cases of a `Drive` and of the drivers it lends, over the scripted native layer. The holder and both owners
+//! run on one thread, which holds the layer's one script, and the end of an owner's thread is the drop of its
+//! lent driver.
+
 use std::ptr::NonNull;
 
 use super::super::super::disk_tests::{
