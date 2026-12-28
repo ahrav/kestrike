@@ -1,4 +1,4 @@
-//! Cases of the hosted runtime's containment over the bring-up's scripted stages, under a supervisor that holds the thread that asks it until the case lets it go. While it holds, a case reads what the callers were told: each request's outcome, the start's or the stop's return, and what the release did and did not run.
+//! Cases of the hosted runtime's containment over the bring-up's scripted stages, under a supervisor that holds the thread that asks it until the case lets it go. While it holds, a case reads what the callers were told: each request's outcome, the start's or the stop's return, and what the release did and did not run. One case runs over the simulated link beside an owner in place of the scripted stages: a turn's unwind with a get in flight, which reads the frames that link took.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
@@ -356,28 +356,25 @@ fn a_turn_that_unwinds_contains_the_runtime_and_its_release_still_runs_to_its_en
     assert_eq!(behind, turns, "a turn started behind the unwind");
 }
 
-/// A get in flight over the simulated link: the runtime, the gate of its polling thread and the get's ticket. The owner takes no turn behind the session's opening, so the link took the GET and nothing decides the get.
-fn get_in_flight() -> (Runtime, Arc<Gate>, Ticket) {
-    let gate: Arc<Gate> = Arc::default();
-    let runtime = link_up(None, &gate, Custody::Lent);
-    let handle = runtime.handle();
+/// A get of [`KEY`] in flight over the simulated link, behind a gate its caller holds shut: the owner takes no turn from here on, the polling thread is stepped until the link took the GET, and the get has no terminal. The gate stays shut behind the premise, so no turn runs the client's retry ladder and the get does not end by itself.
+fn get_in_flight(handle: &Handle, gate: &Gate) -> Ticket {
     gate.silent.store(true, Ordering::SeqCst);
     let sent = gate.requests.load(Ordering::SeqCst);
-    let ticket = get(&handle, KEY);
-    // The turn behind the submit offers the get to the engine, whose GET leaves in that turn's poll or the next.
-    gate.passed(4);
-    assert!(
-        gate.requests.load(Ordering::SeqCst) > sent,
-        "the premise: the link took the GET"
-    );
+    let ticket = get(handle, KEY);
+    let mut steps = 0;
+    while gate.requests.load(Ordering::SeqCst) == sent {
+        assert!(steps < 8, "the premise: the link takes the GET");
+        gate.step();
+        steps += 1;
+    }
     assert!(
         matches!(handle.take(ticket), Taken::Pending),
         "the premise: the get has no terminal"
     );
-    (runtime, gate, ticket)
+    ticket
 }
 
-/// A turn that unwinds with a get in flight closes no driver: the runtime is contained, the get reads `Contained`, and behind the body's return the link has taken no CANCEL. The premise is a stop of the same scene, whose close hands the link the get's one CANCEL.
+/// A turn that unwinds with a get in flight closes no driver: the runtime is contained, the get reads `Contained`, and behind the body's return the link has taken no CANCEL. The premise is a stop of the same scene, whose close hands the link the get's one CANCEL. In both runs the polling thread waits at its shut gate from ahead of the get's submit, is stepped to the GET, and runs on only once the stop has closed admission or the panic is planted.
 ///
 /// The case rejects a body that closes its driver behind a turn's unwind: its link takes the get's CANCEL.
 #[cfg_attr(
@@ -387,18 +384,33 @@ fn get_in_flight() -> (Runtime, Arc<Gate>, Ticket) {
 #[test]
 fn a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver() {
     let cancels = |gate: &Gate| gate.cancels.load(Ordering::SeqCst);
-    let (runtime, gate, ticket) = get_in_flight();
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
     let handle = runtime.handle();
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    let shut = gate.stall();
+    let ticket = get_in_flight(&handle, &gate);
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    drop(shut);
+    let report = stopper.join().expect("the stop returns");
+    assert_eq!(report.outcome, Outcome::Stopped);
     assert_eq!(done(handle.take(ticket)).outcome(), Outcome::Stopped);
     assert_eq!(
         cancels(&gate),
         1,
         "the premise: a stop's close hands the link the get's CANCEL"
     );
-    let (runtime, gate, ticket) = get_in_flight();
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
     let handle = runtime.handle();
+    let shut = gate.stall();
+    let ticket = get_in_flight(&handle, &gate);
     *gate.planted.lock().unwrap() = Some(Plant::TurnPanics);
+    drop(shut);
     let ended_as = done(handle.wait(ticket)).outcome();
     // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread.
     let report = runtime.stop();
