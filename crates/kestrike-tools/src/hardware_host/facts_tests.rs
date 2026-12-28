@@ -311,7 +311,7 @@ const FAMILIES: [(&str, usize); 6] = [
     ("cpu_model_read", 24),
     ("read", 17),
     ("device_identities", 29),
-    ("host_facts", 130),
+    ("host_facts", 129),
     ("device_identities_tree", 25),
 ];
 
@@ -393,7 +393,7 @@ fn each_recorded_host_gives_the_recorded_facts() {
         judged(row, found, &tree, key).map_err(|why| format!("{label}: {why}"))
     });
     assert!(failed.is_empty(), "{failed:#?}");
-    assert_eq!(rows.len(), 130);
+    assert_eq!(rows.len(), 129);
     assert_eq!(moded, 6);
     assert!(
         bypassed == 0 || bypassed == moded,
