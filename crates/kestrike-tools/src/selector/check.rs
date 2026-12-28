@@ -4396,23 +4396,43 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     keepers_outside(loaded.top)
 }
 
-/// The problems of the `unit_test!` definitions outside the four trees. The source root's
-/// `mod.rs` holds exactly one, at the file's top level in the ordinary build, that hands
-/// every test to `library_unit_test!`: it decides for each test outside the trees and for
-/// each module of `net` above that tree's own definition. No other file outside the trees
-/// defines one, since a tree can mount such a file by a path. The rule does not ask what
-/// stands above the root's definition: a module or a test there has no `unit_test!` in
-/// scope, and the build fails at its first test.
+const CARRIED: &str = " under macro_use, which carries a unit_test! the module defines over the modules declared below it";
+
+/// The problems of the `unit_test!` definitions outside the four trees, by what this rule
+/// reads. The source root's `mod.rs` holds exactly one definition, at the file's top level
+/// in the ordinary build, that hands its tests to `library_unit_test!`; no `mod` item of its
+/// top level stands under `macro_use`, which carries a module's macros out of it and over
+/// the modules declared below; and no item macro call stands below the definition, since
+/// its expansion is not read. An inner `macro_use` at the head of a tree's `mod.rs` carries
+/// that tree's definition the same way and stays unread here. No other `.rs` file outside
+/// the trees holds a definition, since a tree can mount such a file by a path. The rule
+/// does not ask what stands above the root's definition: a tree declared there decides by
+/// its own definition; any other module or test there, a module of `net` above that tree's
+/// own definition among them, has no `unit_test!` in scope, and the build fails at its
+/// first test.
 fn keepers_outside(top: &Path) -> Result<Vec<Text>, Error> {
     let source = top.join(SOURCE);
     let root = source.join("mod.rs");
     let shown = format!("{SOURCE}/mod.rs");
-    let definitions = unit_tests(&root, &rust_source(&root)?)?;
+    let text = rust_source(&root)?;
+    let tokens = tokens_of(&root, &text)?;
+    let definitions = unit_tests(&root, &text)?;
     let mut problems = match root_marker(&shown, &definitions) {
-        Ok(definition) if definition.rules == handing("library_unit_test") => Vec::new(),
+        Ok(definition) if definition.rules == handing("library_unit_test") => {
+            calls_below(&shown, &text, &tokens, definition)
+        }
         Ok(_) => vec![misplaced(&shown, ELSEWHERE)],
         Err(problem) => vec![problem],
     };
+    for line in lines(&tokens, &text, None) {
+        if line
+            .attributes
+            .iter()
+            .any(|held| held.contains("macro_use"))
+        {
+            problems.push(text!(shown, " declares the module ", line.name, CARRIED));
+        }
+    }
     let mut files = Vec::new();
     let mut pending = vec![source.clone()];
     while let Some(directory) = pending.pop() {
@@ -5829,7 +5849,8 @@ pub(crate) enum Kept {
 ///
 /// `kept` answers by the test's name, so a file that defines a `unit_test!` and is mounted
 /// at a second place is answered there by the place and not by its definition; the check
-/// refuses such a mount inside `net` and on a keeper's own chain; elsewhere the build
+/// refuses a `path` that names the keeper's own file, in any file of `net` and in the scope
+/// that declares the keeper; elsewhere the build
 /// refuses it where the file's own `super::` paths do not resolve at the second place, and
 /// clippy's lint `duplicate_mod`, which the `workspace` lane's step `clippy` runs with
 /// warnings denied, refuses a file loaded as two modules.

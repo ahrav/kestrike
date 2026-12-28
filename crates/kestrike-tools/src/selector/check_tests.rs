@@ -6120,18 +6120,36 @@ fn a_keeper_outside_the_four_trees_is_a_problem_by_name() {
     assert_eq!(rule(&scratch, super::outside_keepers), [""; 0]);
     let net = with_net(&scratch);
     let source = net.parent().expect("the source directory");
-    // The one definition of the source root's `mod.rs` decides for every test outside the trees.
+    // The one definition of the source root's `mod.rs` decides for every test outside the trees:
+    // it hands to the library's root macro, stands alone, and nothing below it can shadow it.
     let root = source.join("mod.rs");
+    let right = format!("#[cfg(test)]\n{KEEPER}");
     let handing = KEEPER.replace("library_unit_test", "net_unit_test");
-    fs::write(&root, format!("#[cfg(test)]\n{handing}")).expect("the file is written");
-    assert_eq!(
-        rule(&scratch, super::outside_keepers),
-        [
-            "the unit_test! of crates/kestrike/src/mod.rs hands its tests to another macro than \
-          library_unit_test!"
-        ]
-    );
-    fs::write(&root, format!("#[cfg(test)]\n{KEEPER}")).expect("the file is written");
+    for (text, problem) in [
+        (
+            format!("#[cfg(test)]\n{handing}"),
+            "the unit_test! of crates/kestrike/src/mod.rs hands its tests to another macro \
+             than library_unit_test!",
+        ),
+        (
+            format!("{right}#[cfg(test)]\n{handing}"),
+            "the unit_test! of crates/kestrike/src/mod.rs is one of several in its file",
+        ),
+        (
+            format!("{right}#[macro_use]\npub mod net;\n"),
+            "crates/kestrike/src/mod.rs declares the module net under macro_use, which \
+             carries a unit_test! the module defines over the modules declared below it",
+        ),
+        (
+            format!("{right}declared! {{}}\npub mod net;\n"),
+            "crates/kestrike/src/mod.rs calls the macro declared below its unit_test!, which \
+             can declare a module this check does not read",
+        ),
+    ] {
+        fs::write(&root, text).expect("the file is written");
+        assert_eq!(rule(&scratch, super::outside_keepers), [problem]);
+    }
+    fs::write(&root, format!("{right}pub mod net;\n")).expect("the file is written");
     assert_eq!(rule(&scratch, super::outside_keepers), [""; 0]);
     let elsewhere = source.join("elsewhere");
     fs::create_dir(&elsewhere).expect("the directory is made");

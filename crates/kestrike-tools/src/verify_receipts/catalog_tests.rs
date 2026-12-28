@@ -5294,7 +5294,9 @@ fn unproved(test: &str, target: &str, problem: &str) -> (String, String) {
 /// file outside the trees defines a `unit_test!`, none is proved for any test. The one
 /// `unit_test!` of the source root's `mod.rs` decides for a test outside the trees and for
 /// a module of `net` above that tree's own: where it hands its tests to another macro than
-/// the library's, or the file defines none, no target is proved to keep either. A test of a
+/// the library's, or the file defines none, or the `mod` line of `net` stands under
+/// `macro_use`, which carries that tree's definition over the modules declared below it,
+/// no target is proved to keep either. A test of a
 /// root that brings in no unit-test attribute is a standard test of its own target, and a
 /// root of another crate that brings the attribute in has no routing the check reads. A
 /// record of a lane that runs the library is held to the library's tests the same way.
@@ -5375,6 +5377,16 @@ fn a_unit_test_is_admitted_in_the_target_whose_build_keeps_it_alone() {
     let expected = [
         unproved(above, "kestrike", none),
         unproved(plain, "kestrike", none),
+    ];
+    assert_eq!(found, expected);
+    let defined = &read.iter().find(|(name, _)| *name == root).unwrap().1;
+    let carried = rooted(defined.replace("pub mod net;", "#[macro_use]\npub mod net;"));
+    let found = split_judged(&carried, &[above, plain], ("net_unit", &[]));
+    let shadowed = "crates/kestrike/src/mod.rs declares the module net under macro_use, which \
+                    carries a unit_test! the module defines over the modules declared below it";
+    let expected = [
+        unproved(above, "kestrike", shadowed),
+        unproved(plain, "kestrike", shadowed),
     ];
     assert_eq!(found, expected);
     let foreign = [
