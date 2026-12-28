@@ -931,6 +931,7 @@
         "host::incarnation::tests::a_fresh_request_parks_on_an_entry_a_report_seals",
         "host::incarnation::tests::a_bring_up_s_request_parks_on_its_own_tenure_s_entry",
         "host::incarnation::tests::a_restart_s_request_is_handed_over_and_publishes_nothing",
+        "host::incarnation::tests::uncompletable::a_restart_that_asks_to_retire_over_such_a_record_takes_no_wake_of_its_repair",
         "host::incarnation::tests::an_ended_handoff_target_that_refuses_its_restart_publishes_nothing_and_hands_over_no_diagnostic",
         "host::incarnation::tests::early_end::the_parked_status_of_a_request_to_retire_is_built_for_its_own_end_alone",
         "net::takeover_history_tests::fleet::handoff_tests::a_restart_s_handover_publishes_no_status"

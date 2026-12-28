@@ -4955,14 +4955,22 @@ fn counting_intake() -> (Intake, Rc<Cell<u32>>) {
 /// `(g, owner, E)` the acquisition read at `E = 0`. The park's first role read returns the restart role and ends
 /// the park ahead of its first period: the park offered its status once, as it began, the agent turned in no
 /// call of `park`, no report sealed the entry and no row fired.
+///
+/// The last row repeats that committed bump with the link side holding the cell from the caller's stop on, so
+/// the cell refuses the park's one offer. The park ends at the same read, and the request's status is not lost
+/// with it: the incarnation hands it back unpublished, with the target the acquisition read at `E = 0` and the
+/// entry of the refused bump, for the supervisor's hand-over. The cell still holds the run's `Starting` status,
+/// no call of `park` ran and the intake is never called. A park that dropped the status it kept at every end on
+/// a changed role, as the park of a repaired record clears its own, would pass the row above and fail this one.
 #[test]
 fn a_fresh_request_parks_on_an_entry_a_report_seals() {
     let parked_row = ("retirement-parked-fresh".to_owned(), "ticket", 1);
     let unknown_row = ("unknown-recovery-write".to_owned(), "page", 1);
     let unknown = (RecoveryCheck::Bump, Some(StoreClass::Unknown));
     // Each row: the arm the acquisition's bump meets where its reply is unknown, the entry's check and store
-    // class, the record's `E` behind the incarnation beside the `E` the request names, the rows that fire, and
-    // the park's end beside the agent's turns inside the park.
+    // class, the record's `E` behind the incarnation beside the `E` the request names, the rows that fire,
+    // the park's end beside the agent's turns inside the park, and whether the link side holds the cell from
+    // the caller's stop on.
     let rows = [
         (
             "a refused connect",
@@ -4971,6 +4979,7 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
             (1, 1),
             vec![parked_row.clone()],
             (Exit::Stopped, 8),
+            false,
         ),
         (
             "a bump of unknown reply",
@@ -4979,6 +4988,7 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
             (0, 0),
             vec![unknown_row, parked_row],
             (Exit::Stopped, 8),
+            false,
         ),
         (
             "a bump of unknown reply that committed",
@@ -4987,9 +4997,19 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
             (1, 0),
             Vec::new(),
             (Exit::Rerun(Rerun::RoleChanged), 0),
+            false,
+        ),
+        (
+            "a bump of unknown reply that committed, under a cell held from the stop on",
+            Some(Arm::Timeout { commit: true }),
+            unknown,
+            (1, 0),
+            Vec::new(),
+            (Exit::Rerun(Rerun::RoleChanged), 0),
+            true,
         ),
     ];
-    for (name, bump, (check, store), (attempts, named), fires, (left, took)) in rows {
+    for (name, bump, (check, store), (attempts, named), fires, (left, took), held) in rows {
         let world = World::fresh();
         if let Some(bump) = bump {
             // The role read takes two store requests, the sequence's step 1 two more and its enrollment one:
@@ -5003,8 +5023,16 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
         let holder = *inputs().holder();
         let (mut turn, turns) = unheld_park::watched(holder.host, &world.store, link);
         let (intake, calls) = counting_intake();
+        // The link side's hold of the cell, which the held row takes in the caller's stop and keeps.
+        let guard = Rc::new(RefCell::new(None));
+        let taken = Rc::clone(&guard);
         let drive = Drive {
             refused: bump.is_none().then_some(SpdkAttachError::Connect),
+            stopping: Box::new(move || {
+                if held {
+                    *taken.borrow_mut() = Some(link.status.hold());
+                }
+            }),
             intake,
             park: &mut turn,
             park_calls: 4,
@@ -5022,14 +5050,18 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
         };
         assert_eq!(ending.exit, Exit::Retire(target), "{name}");
         assert_eq!(ending.left, Some(left), "{name}");
-        assert!(ending.unpublished.is_none(), "{name}: the cell took it");
+        let entry = fresh_request_entry(check, store);
+        let parked = requested(target, entry);
+        assert_eq!(
+            ending.unpublished.as_deref(),
+            held.then_some(&parked),
+            "{name}: a free cell took the status, and a held one leaves it to come back unpublished"
+        );
         assert_eq!(
             (calls.get(), ending.unreceived.as_deref()),
             (0, None),
             "{name}: a fresh request is handed to no intake"
         );
-        let entry = fresh_request_entry(check, store);
-        let parked = requested(target, entry);
         let turns_read = turns.borrow();
         assert_eq!(turns_read.len(), took, "{name}");
         const { assert!(8 * STATUS_US > STALE_US + STATUS_US) };
@@ -5041,10 +5073,16 @@ fn a_fresh_request_parks_on_an_entry_a_report_seals() {
             assert_eq!(entries, &[entry], "{name}: report {at}");
         }
         assert_eq!(unheld_park::firings(&turns), fires, "{name}");
-        // A park that passed no period offered its status once, as it began, and the cell still holds it.
+        // A park that passed no period offered its status once, as it began. A free cell still holds it; a
+        // cell the link side held took no offer and still holds the run's `Starting` status.
         if took == 0 {
-            let offered = link.status.take();
-            assert_eq!(offered, Some(parked), "{name}: the one offer");
+            let starting = Status::idle(inputs().shard(), holder.volume, run(2), Phase::Starting);
+            let stands = match guard.take() {
+                Some(kept) => *kept,
+                None => link.status.take(),
+            };
+            let expected = if held { starting } else { parked };
+            assert_eq!(stands, Some(expected), "{name}: what the cell holds");
         }
     }
 }
@@ -5228,10 +5266,17 @@ fn another_type_at_the_second_report() -> World {
 /// incarnation's end; one that refuses it, and one that unwinds, leave the park and the cell as they are and the
 /// request in the end.
 ///
-/// In the last row the restart passes its first report, commits its bump and refuses at its second report, behind
+/// In the fourth row the restart passes its first report, commits its bump and refuses at its second report, behind
 /// its self preempt, on a reservation of another type. The request's target is then the record's
 /// `(g, owner, E)` behind the bump, and what the role read returned is the record's ahead of it: the two differ
 /// in `E`, so the row tells the one field from the other.
+///
+/// The row behind it runs the same refusal over a record that moved between the two reads of the restart. The
+/// vetting step, which stands behind the role read and ahead of the sequence, writes the record one attempt on
+/// under the same owner, so the sequence's own read returns `E = 5`, its bump commits `E = 6`, and the second
+/// report refuses as before. The request's target is the record's `(g, owner, E)` behind that bump, and what it
+/// observed is still what the role read returned, at `E = 4`: the two differ by two, so a value rebuilt from
+/// the target and the restart's own bump is told from the role read's.
 ///
 /// In the row behind it the caller's stop fails, as a stop that is not proven, and the intake refuses. The
 /// handover does not wait on the stop's answer: the intake is still called once behind the stop. No park follows
@@ -5246,8 +5291,8 @@ fn another_type_at_the_second_report() -> World {
 #[test]
 fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
     // Each row's world, its intake's answer, the refusal's check, the bumps the restart commits, whether the
-    // caller's stop fails, and, where the standby takes the record over behind the stop, whether the run was
-    // announced unsettled.
+    // caller's stop fails, where the standby takes the record over behind the stop, whether the run was
+    // announced unsettled, and whether the vetting step moves the record one attempt on ahead of the sequence.
     type Row = (
         fn() -> World,
         Answer,
@@ -5255,13 +5300,14 @@ fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
         u32,
         bool,
         Option<bool>,
+        bool,
     );
     let ahead = unheld_park::unrecorded_registrant;
     let not_holding = RecoveryCheck::NotHolding;
-    let rows: [Row; 7] = [
-        (ahead, Answer::Takes, not_holding, 0, false, None),
-        (ahead, Answer::Refuses, not_holding, 0, false, None),
-        (ahead, Answer::Unwinds, not_holding, 0, false, None),
+    let rows: [Row; 8] = [
+        (ahead, Answer::Takes, not_holding, 0, false, None, false),
+        (ahead, Answer::Refuses, not_holding, 0, false, None, false),
+        (ahead, Answer::Unwinds, not_holding, 0, false, None, false),
         (
             another_type_at_the_second_report,
             Answer::Takes,
@@ -5269,12 +5315,40 @@ fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
             1,
             false,
             None,
+            false,
         ),
-        (ahead, Answer::Refuses, not_holding, 0, true, None),
-        (ahead, Answer::Takes, not_holding, 0, false, Some(true)),
-        (ahead, Answer::Takes, not_holding, 0, false, Some(false)),
+        (
+            another_type_at_the_second_report,
+            Answer::Takes,
+            RecoveryCheck::NotSole,
+            1,
+            false,
+            None,
+            true,
+        ),
+        (ahead, Answer::Refuses, not_holding, 0, true, None, false),
+        (
+            ahead,
+            Answer::Takes,
+            not_holding,
+            0,
+            false,
+            Some(true),
+            false,
+        ),
+        (
+            ahead,
+            Answer::Takes,
+            not_holding,
+            0,
+            false,
+            Some(false),
+            false,
+        ),
     ];
-    for (at, (world, answer, check, bumps, unproven, moved)) in rows.into_iter().enumerate() {
+    for (at, (world, answer, check, bumps, unproven, moved, advanced)) in
+        rows.into_iter().enumerate()
+    {
         let world = world();
         let link: &'static Link = Box::leak(Box::default());
         let (shard, holder) = (inputs().shard(), *inputs().holder());
@@ -5291,7 +5365,19 @@ fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
                 .push(("park", found, held.borrow().len()));
         };
         let records = world.store.clone();
+        let advancing = world.store.clone();
+        let vet: Vet = match advanced {
+            true => Box::new(move |_, _, _, _| {
+                rewrite(&advancing, |record| ShardRecord {
+                    attempts: record.attempts + 1,
+                    ..record
+                });
+                Ok(())
+            }),
+            false => Box::new(admitted),
+        };
         let drive = Drive {
+            vet,
             stopping: Box::new(move || {
                 let seen = ("stop", cell(), stopped.borrow().len());
                 at_stop.borrow_mut().push(seen);
@@ -5335,8 +5421,8 @@ fn a_restart_s_request_is_handed_over_and_publishes_nothing() {
         };
         assert_eq!(
             (target.attempts, read.attempts),
-            (4 + bumps, 4),
-            "row {at}: premise: the bump"
+            (4 + bumps + u32::from(advanced), 4),
+            "row {at}: premise: the bump, behind the vetting step's write where it made one"
         );
         assert_eq!(ending.exit, Exit::Retire(target), "row {at}");
         let retiring = Retiring {
@@ -6788,12 +6874,26 @@ fn started_under<R: HoldSource + HoldRecords>(
 }
 
 /// An end that builds no status reads the turn clock at its start alone: the reading that dates a status is
-/// taken for an end that builds one, and for no other. A restart whose connect refuses ends held ahead of its
-/// bump, with no status to hand over, and takes one reading: a clock that fails at a second one has nothing to
-/// date there. A fresh acquisition whose connect refuses ends with a request to retire, whose parked status the
-/// second reading dates.
+/// taken for an end that builds one, and for no other. A retired role ends ahead of its sequence with no status
+/// of its own to date: it takes the start's reading alone and calls no connect. The two other rows are controls,
+/// each of an end that builds a status and takes a second reading to date it. A fresh acquisition whose connect
+/// refuses ends with a request to retire, whose parked status the second reading dates. A restart whose connect
+/// refuses ends held ahead of its bump, and the second reading dates the held status it hands over.
 #[test]
 fn an_end_that_builds_no_status_reads_the_turn_clock_at_its_start_alone() {
+    let world = World::retired();
+    let retired = started(
+        world.store.clone(),
+        &mut world.local(),
+        SpdkAttachError::Connect,
+    );
+    assert_eq!(retired.exit, Exit::Retired);
+    assert_eq!(
+        (retired.reads, retired.connects),
+        (1, 0),
+        "a retired role builds no status: it reads the clock at its start alone, and connects nothing"
+    );
+
     let world = World::fresh();
     let fresh = started(
         world.store.clone(),
