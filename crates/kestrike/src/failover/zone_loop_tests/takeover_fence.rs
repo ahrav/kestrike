@@ -1072,9 +1072,9 @@ fn a_deposed_host_whose_last_report_shows_a_serving_machine_is_no_candidate_behi
                 phase,
                 host: owner
             },
-            None
+            Some(Blocker::NoEligibleHost)
         ),
-        "a report that shows no serving machine makes the host the candidate"
+        "a report that shows no serving machine makes the host the candidate, and the zone host hold stops its new attach"
     );
     cell.clean();
 }

@@ -199,7 +199,8 @@ pub enum Blocker {
     /// freed place took the in-flight unit or the start credit that re-reservation needed.
     CensusFull,
     /// The zone has zero live, active non-owner hosts, or `Zone::opens` refuses every live candidate for a new
-    /// attach, including the census slot's own host.
+    /// attach, including the census slot's own host, or the zone host hold blocks a standby need's new attach
+    /// while the operator hold is off.
     NoEligibleHost,
     AttachClosed,
     /// Every remaining candidate lacks recovery or attachment headroom.
