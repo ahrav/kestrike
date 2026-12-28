@@ -167,8 +167,6 @@ impl Shared {
     }
 
     fn count(&mut self, owner: usize, begin_us: u64, (end_us, bytes): (u64, u64)) {
-        self.settled_bytes
-            .resize(self.settled_bytes.len().max(owner + 1), 0);
         match self.burst {
             Burst::Bytes(_) => self.ended.push((end_us, owner, bytes)),
             Burst::Seconds(seconds) => {
@@ -179,7 +177,8 @@ impl Shared {
     }
 
     fn ordered(&mut self) {
-        self.ended.sort_unstable();
+        self.ended
+            .sort_unstable_by_key(|(end_us, owner, bytes)| (*end_us, *bytes, *owner));
     }
 
     pub(super) fn settled(&self) -> Option<Settled> {
@@ -289,6 +288,7 @@ impl Latency {
 pub(super) struct Figures {
     pub(super) owners: Vec<(Unit, Verdict)>,
     pub(super) phases: [Shared; 3],
+    pub(super) extent: (u64, u64),
     pub(super) latencies: [Latency; 4],
     pub(super) delivered: usize,
     pub(super) delivered_ppm: u128,
@@ -306,7 +306,7 @@ impl Figures {
                 (PhaseName::Load, Some(bytes)) => Burst::Bytes(bytes),
                 _ => Burst::Seconds(asked.burst_s),
             },
-            settled_bytes: Vec::new(),
+            settled_bytes: vec![0; units.len()],
             ended: Vec::new(),
         });
         let mut owners = Vec::with_capacity(units.len());
@@ -314,21 +314,23 @@ impl Figures {
             let owner = judged(unit, call, &mut phases);
             owners.push(owner.map_err(|refusal| refusal.of(named))?);
         }
-        let (mut timed, mut misses) = (Vec::new(), 0);
+        let (mut timed, mut misses, mut extent) = (Vec::new(), 0, (u64::MAX, 0));
         for (at, ((unit, _), (_, named))) in owners.iter().zip(&asked.units).enumerate() {
             let samples = read(unit).map_err(|refusal| refusal.of(named))?;
+            if let [first, .., last] = samples.phases() {
+                extent = (extent.0.min(first.begin_us()), extent.1.max(last.end_us()));
+            }
             for shared in &mut phases {
                 let (steady, (begin, end)) = (shared.name == PhaseName::Steady, shared.window());
                 let rows = samples.phase(shared.name).map_or(&[][..], Phase::rows);
                 let held = |row: &&Row| (begin..=end).contains(&row.end_us());
-                let loading = shared.name == PhaseName::Load;
                 let hits_alone = shared.name == PhaseName::Saturation;
                 let mut bytes = 0;
                 for row in rows.iter().filter(held) {
                     let (fill, outcome) = (row.op() == Op::Fill, row.outcome());
                     misses += usize::from(steady && outcome == Outcome::Miss);
                     let requests = &mut shared.requests;
-                    requests.all += u64::from(loading || !fill);
+                    requests.all += u64::from(outcome != Outcome::Miss);
                     requests.refused += u64::from(outcome == Outcome::Refused);
                     requests.failed += u64::from(outcome == Outcome::Error);
                     if !matches!(outcome, Outcome::Hit | Outcome::Acked) {
@@ -368,6 +370,7 @@ impl Figures {
             delivered_ppm: delivered as u128 * u128::from(MICROS * MICROS) / due,
             latencies,
             phases,
+            extent,
             owners,
         })
     }
