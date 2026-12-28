@@ -110,7 +110,9 @@
 //! binding with the bind program's `--release --state-dir`; once the mappings file is gone it prints
 //! `observe: release status 0 ...`. A refused bind and a release that left its record print no such
 //! line. The second case runs no default build; half its time behind its readiness line it runs `kill`
-//! and `supervised-restart` and prints the kill's note and the restart's line as `observe:` lines.
+//! and `supervised-restart` and prints the kill's note and the restart's line as `observe:` lines, both
+//! behind its reading that each names the incarnation of the readiness line: witnesses of another
+//! child's kill are printed by no run.
 
 use std::io::Write as _;
 
@@ -1630,6 +1632,18 @@ fn bound(out: &str) -> Option<&str> {
     (out.lines().next()).filter(|line| line.starts_with("bind status=0 line="))
 }
 
+/// Whether the kill's witnesses name the child that the readiness line named: `serving`, the line
+/// `start volume=V incarnation=N ...`, gives the incarnation, which stands in the kill's note `note` as
+/// the word `incarnation=N` and in the restart's line `restart` as the word `killed=N`, each whole.
+fn one_child(serving: &str, note: &str, restart: &str) -> bool {
+    let holds = |line: &str, word: &str| line.split_whitespace().any(|held| held == word);
+    let named = (serving.split_whitespace()).find_map(|word| word.strip_prefix("incarnation="));
+    named.is_some_and(|incarnation| {
+        holds(note, &format!("incarnation={incarnation}"))
+            && holds(restart, &format!("killed={incarnation}"))
+    })
+}
+
 /// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
 /// the default build's refusal where `refusing` names one, the lab build's `start`, the kill and the
 /// restart's line where `kill` is set, the serve time, the unit's stop and the release of the binding.
@@ -1668,16 +1682,18 @@ fn supervised(refusing: Option<&str>, kill: bool) {
     let since = Instant::now();
     if kill {
         std::thread::sleep(serve / 2);
-        let (status, out) = ran(&binary, &["kill", "--config", &config]);
-        assert_eq!(status, Some(0), "kill: {out}");
-        eprintln!("observe: {}", out.trim_end());
-        let (status, out) = ran(&binary, &["supervised-restart", "--config", &config]);
-        assert_eq!(status, Some(0), "supervised-restart: {out}");
+        let (status, note) = ran(&binary, &["kill", "--config", &config]);
+        assert_eq!(status, Some(0), "kill: {note}");
+        let (status, restart) = ran(&binary, &["supervised-restart", "--config", &config]);
+        assert_eq!(status, Some(0), "supervised-restart: {restart}");
+        // A signal was sent: a failure here releases nothing, and the host is restored as the profile's
+        // text says.
         assert!(
-            out.contains(" killed="),
-            "the restart's line names the killed child: {out}"
+            one_child(serving, &note, &restart),
+            "the kill's note and the restart's line name the child of the readiness line: {note}{restart}"
         );
-        eprintln!("observe: {}", out.trim_end());
+        eprintln!("observe: {}", note.trim_end());
+        eprintln!("observe: {}", restart.trim_end());
     }
     std::thread::sleep(serve.saturating_sub(since.elapsed()));
     let (status, out) = ran(&binary, &["stop", "--config", &config]);
@@ -1721,5 +1737,30 @@ fn the_bind_s_witness_is_the_first_line_of_start_for_a_bind_that_ended_at_0() {
         "",
     ] {
         assert_eq!(bound(out), None, "{out:?}");
+    }
+}
+
+/// The second owner-side case prints the kill's note and the restart's line only where both name the
+/// child of the readiness line, each by a whole word. A note of a later child, a restart's line of a
+/// later child, an incarnation that only begins with the served one's digits, a restart's line with no
+/// kill, and a readiness line that names no incarnation give no witness.
+#[test]
+fn the_kill_s_witnesses_are_held_to_the_child_that_the_readiness_line_named() {
+    let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
+    let note = "kill volume=vol-0a incarnation=2 pid=41 start_us=9 before_us=20 after_us=21\n";
+    let restart = "supervised-restart volume=vol-0a killed=2 successor=3 signal_sent_us=20..21\n";
+    assert!(one_child(serving, note, restart));
+    let later = note.replace("incarnation=2", "incarnation=3");
+    let longer = note.replace("incarnation=2", "incarnation=21");
+    let other = restart.replace("killed=2", "killed=3");
+    let unkilled = "supervised-restart volume=vol-0a serving=2\n";
+    for (serving, note, restart) in [
+        (serving, later.as_str(), restart),
+        (serving, longer.as_str(), restart),
+        (serving, note, other.as_str()),
+        (serving, note, unkilled),
+        ("start volume=vol-0a", note, restart),
+    ] {
+        assert!(!one_child(serving, note, restart), "{note}{restart}");
     }
 }
