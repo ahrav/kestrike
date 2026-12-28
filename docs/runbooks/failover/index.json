@@ -569,6 +569,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -1387,6 +1392,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -1616,6 +1626,11 @@
     {
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
      "sha256": null
     },
     {
@@ -3226,6 +3241,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -3455,6 +3475,11 @@
     {
      "path": "crates/kestrike/src/failover/restart.rs",
      "symbol": "pub enum Lineage",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
      "sha256": null
     },
     {
@@ -3690,6 +3715,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/takeover.rs",
      "symbol": "pub enum Next",
      "sha256": null
@@ -3917,6 +3947,11 @@
     {
      "path": "crates/kestrike/src/failover/fresh.rs",
      "symbol": "fn settle",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/fresh.rs",
+     "symbol": "pub(super) fn close",
      "sha256": null
     },
     {
