@@ -5,6 +5,8 @@ use std::sync::atomic::Ordering;
 use super::evict::{Victim, room_beside};
 use super::held::{DIRECT_UNITS, Held};
 use super::owner::Pool;
+use super::place::PlaceLists;
+use super::slot::Record;
 use super::tables::{SlotState, Tables};
 use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};
 
@@ -166,45 +168,93 @@ impl Window {
         self.span(start, self.units);
     }
 
-    fn pass(&mut self, live: &Pool, run: usize) {
-        let records = live.records();
-        let end = self.start + u64::from(self.len);
-        let stretch = records.iter().enumerate().skip(self.cursor).take(run);
-        for (slot, record) in stretch {
-            let current = record.ident.load(Ordering::Relaxed);
-            let state = current & STATE;
-            if state == SlotState::Free.bits() || state == SlotState::Quarantined.bits() {
-                continue;
-            }
-            let Some(Held::Direct(extent)) = Held::decode(record.locator()) else {
-                continue;
-            };
-            let first = extent.start_unit();
-            let low = first.max(self.start);
-            let high = (first + u64::from(extent.len_units())).min(end);
-            if low >= high {
-                continue;
-            }
-            let incarnation = word::incarnation(current);
-            let named = matches!(
-                standing(current, incarnation),
-                Standing::Evictable | Standing::InFlight
-            );
-            let class = if named && self.count < SPAN {
-                self.holders[self.count] = Holder {
-                    slot: slot as u32,
-                    incarnation,
-                };
-                self.count += 1;
-                (self.count - 1) as u8
-            } else {
-                FIXED
-            };
-            for unit in low..high {
-                self.class[(unit - self.start) as usize] = class;
+    fn pass(&mut self, live: &Pool, run: usize) -> (usize, bool) {
+        let (records, place) = (live.records(), &live.place);
+        let mut read = 0;
+        if !place.built() {
+            read = place.build(records, run);
+            if !place.built() {
+                return (read, false);
             }
         }
-        self.cursor += run;
+        let end = self.start + u64::from(self.len);
+        let reach = self.start.saturating_sub(u64::from(DIRECT_UNITS) - 1);
+        let (first, last) = (PlaceLists::region(reach), PlaceLists::region(end - 1));
+        let mut region = first + (self.cursor >> 32);
+        let mut member = match self.cursor & (u32::MAX as usize) {
+            0 => place.first(region),
+            named => Some(named - 1),
+        };
+        loop {
+            let Some(slot) = member else {
+                if region >= last {
+                    self.order();
+                    return (read, true);
+                }
+                region += 1;
+                member = place.first(region);
+                continue;
+            };
+            if read == run {
+                self.cursor = (region - first) << 32 | (slot + 1);
+                return (read, false);
+            }
+            read += 1;
+            self.sight(slot, &records[slot], end);
+            member = place.behind(slot);
+        }
+    }
+
+    fn sight(&mut self, slot: usize, record: &Record, end: u64) {
+        let current = record.ident.load(Ordering::Relaxed);
+        let state = current & STATE;
+        if state == SlotState::Free.bits() || state == SlotState::Quarantined.bits() {
+            return;
+        }
+        let Some(Held::Direct(extent)) = Held::decode(record.locator()) else {
+            return;
+        };
+        let first = extent.start_unit();
+        let low = first.max(self.start);
+        let high = (first + u64::from(extent.len_units())).min(end);
+        if low >= high {
+            return;
+        }
+        let incarnation = word::incarnation(current);
+        let named = matches!(
+            standing(current, incarnation),
+            Standing::Evictable | Standing::InFlight
+        );
+        let class = if named && self.count < SPAN {
+            self.holders[self.count] = Holder {
+                slot: slot as u32,
+                incarnation,
+            };
+            self.count += 1;
+            (self.count - 1) as u8
+        } else {
+            FIXED
+        };
+        for unit in low..high {
+            self.class[(unit - self.start) as usize] = class;
+        }
+    }
+
+    fn order(&mut self) {
+        let count = self.count;
+        let mut by_slot: [u8; SPAN] = std::array::from_fn(|index| index as u8);
+        by_slot[..count].sort_unstable_by_key(|&index| self.holders[usize::from(index)].slot);
+        let mut renamed = [0u8; SPAN];
+        let held = self.holders;
+        for (index, &was) in by_slot[..count].iter().enumerate() {
+            renamed[usize::from(was)] = index as u8;
+            self.holders[index] = held[usize::from(was)];
+        }
+        for class in &mut self.class {
+            if usize::from(*class) < SPAN {
+                *class = renamed[usize::from(*class)];
+            }
+        }
     }
 }
 
@@ -321,10 +371,9 @@ impl Window {
             match self.phase {
                 Phase::Idle => self.open(tables, slots, units),
                 Phase::Pass => {
-                    let run = (steps - scanned).min(slots - self.cursor);
-                    self.pass(live, run);
-                    scanned += run;
-                    if self.cursor < slots {
+                    let (read, whole) = self.pass(live, steps - scanned);
+                    scanned += read;
+                    if !whole {
                         return (Stepped::Passing, scanned, None);
                     }
                     self.decide(tables, live);

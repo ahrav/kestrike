@@ -4,9 +4,12 @@ use super::IO_UNIT;
 use super::attempt_tests::invalidate;
 use super::extent::HeldPhase;
 use super::lookup_tests::{key, lookup, publish};
-use super::maintain_tests::{evicted_by, generous, resident, storage_capped, watermarks};
+use super::maintain_tests::{
+    evicted_by, generous, resident, storage_arena, storage_capped, watermarks,
+};
 use super::owner::Storage;
 use super::owner_fixture::held_units;
+use super::place::PlaceLists;
 use super::publish_tests::RETRIES;
 use super::reserve::ReserveError;
 use super::tables::release_extent;
@@ -175,20 +178,20 @@ fn a_round_of_four_spans_with_no_position_rests_for_twelve_passes_of_steps() {
         assert!(named.is_none(), "{named:?}");
         (stepped, scanned)
     };
-    let round = ROUND as usize * SLOTS / 10;
+    let members = 27;
     let rest = REST_PASSES as usize * SLOTS / 10;
-    assert_eq!((round, rest), (16, 48));
+    assert_eq!(rest, 48);
     for cycle in 0..2 {
+        let build = if cycle == 0 { SLOTS } else { 0 };
+        let records = build + ROUND as usize * members;
+        let round = records.div_ceil(10);
+        assert_eq!(round, [15, 11][cycle]);
         for n in 1..=round {
-            let stepped = match n == round {
-                true => Stepped::Resting,
-                false => Stepped::Passing,
+            let expected = match n == round {
+                true => (Stepped::Resting, records - 10 * (round - 1)),
+                false => (Stepped::Passing, 10),
             };
-            assert_eq!(
-                step(),
-                (stepped, 10),
-                "cycle {cycle}, step {n} of the round"
-            );
+            assert_eq!(step(), expected, "cycle {cycle}, step {n} of the round");
         }
         for n in 1..=rest {
             assert_eq!(
@@ -252,6 +255,156 @@ fn a_unit_that_no_slot_holds_keeps_the_window_clear_of_it() {
         taken,
         HeldPhase::Reserved,
         0,
+    );
+    access.release();
+}
+
+const WIDE_SLOTS: usize = 8192;
+const NEAR: usize = 75;
+const FAR: usize = 25;
+
+fn wide_volume() -> Storage<TestPlatform> {
+    let storage = storage_arena(
+        32 + 3 * (NEAR + FAR),
+        Some(watermarks(5, 1)),
+        KEPT as usize * IO_UNIT - 2048,
+        1,
+        0,
+        WIDE_SLOTS,
+    );
+    for n in 1..=31u8 {
+        let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
+        assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
+    }
+    for n in 0..(NEAR + FAR) as u8 {
+        let id = publish(&storage, key(100 + n), u64::MAX, &resident(3));
+        assert_eq!(held_units(&storage, id), (31 + 3 * u64::from(n), 3));
+    }
+    free(&storage, &[11, 12, 21, 26]);
+    storage
+}
+
+fn lists_equal_the_scan(storage: &Storage<TestPlatform>) {
+    let live = storage.live_pool().unwrap();
+    let access = live.lock().unwrap();
+    let scanned = PlaceLists::scanned(live.records(), live.place.cursor());
+    assert_eq!(live.place.listed(), scanned);
+    access.release();
+}
+
+#[test]
+fn a_span_s_pass_reads_the_members_of_its_regions_once_the_lists_stand() {
+    let storage = wide_volume();
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (1..=31u8)
+        .filter(|n| ![11, 12, 21, 26].contains(n))
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .collect();
+    refuse_four(&storage);
+    let live = storage.live_pool().unwrap();
+    let mut reads = Vec::new();
+    while reads.len() < 4 {
+        let mut access = live.lock().unwrap();
+        let (stepped, scanned, named) =
+            storage
+                .maintain
+                .window()
+                .step(&mut access.tables(), live, KEPT as u32, 4096);
+        access.release();
+        assert!(named.is_none(), "{named:?}");
+        if (stepped, scanned) != (Stepped::Resting, 0) {
+            reads.push((stepped, scanned));
+        }
+    }
+    let members = 27 + NEAR;
+    let round = ROUND as usize * members;
+    assert_eq!(
+        reads,
+        [
+            (Stepped::Passing, 4096),
+            (Stepped::Passing, 4096),
+            (Stepped::Resting, round),
+            (Stepped::Resting, round)
+        ],
+        "two calls list the 8,192 slots; from then on a round of four spans reads the {members} holders \
+         that start in the span's region four times and none of the {FAR} holders of the next region"
+    );
+    lists_equal_the_scan(&storage);
+    drop(leases);
+}
+
+#[test]
+fn the_lists_follow_each_fill_and_each_return_behind_the_build_s_cursor() {
+    let storage = wide_volume();
+    let live = storage.live_pool().unwrap();
+    lists_equal_the_scan(&storage);
+    let access = live.lock().unwrap();
+    assert_eq!(live.place.build(live.records(), 64), 64);
+    access.release();
+    assert!(live.place.cursor() == 64 && !live.place.built());
+    lists_equal_the_scan(&storage);
+    free(&storage, &[1, 2, 100, 101, 150, 174, 175, 199]);
+    for n in 200..=215u8 {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+    lists_equal_the_scan(&storage);
+    let access = live.lock().unwrap();
+    assert_eq!(
+        live.place.build(live.records(), WIDE_SLOTS),
+        WIDE_SLOTS - 64
+    );
+    access.release();
+    assert!(live.place.built());
+    lists_equal_the_scan(&storage);
+    for n in 216..=221u8 {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+    lists_equal_the_scan(&storage);
+    let evicted = evicted_by(&storage, 60);
+    assert!(
+        evicted >= 1,
+        "premise: a volume under its low-unit mark evicts: {evicted}"
+    );
+    let _ = storage.certify(&mut generous()).unwrap();
+    storage.service(&mut generous()).unwrap();
+    lists_equal_the_scan(&storage);
+    let listed: usize = (live.place.listed().iter())
+        .map(|(_, slots)| slots.len())
+        .sum();
+    assert!(
+        listed >= 100,
+        "premise: the lists hold the residents: {listed}"
+    );
+}
+
+#[test]
+fn the_return_of_a_slot_that_no_list_holds_leaves_the_lists_as_they_stood() {
+    let storage = wide_volume();
+    let live = storage.live_pool().unwrap();
+    let access = live.lock().unwrap();
+    live.place.build(live.records(), WIDE_SLOTS);
+    let before = live.place.listed();
+    let (free, sole) = (WIDE_SLOTS - 1, before[1].1[0]);
+    assert!(
+        before.iter().all(|(_, slots)| !slots.contains(&free)),
+        "premise: the last slot holds nothing"
+    );
+    for start in [0, 5, 256, 300] {
+        live.place.unlink(free, start);
+    }
+    assert_eq!(live.place.listed(), before);
+    live.place.unlink(sole, 256);
+    let after = live.place.listed();
+    assert_eq!(
+        (after[1].1.len() + 1, after[0].1.len()),
+        (before[1].1.len(), before[0].1.len()),
+        "a listed slot leaves its own region's list"
+    );
+    live.place.unlink(sole, 256);
+    assert_eq!(
+        live.place.listed(),
+        after,
+        "a second return finds it in no list"
     );
     access.release();
 }

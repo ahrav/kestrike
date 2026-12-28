@@ -900,6 +900,10 @@ impl Plan {
         self.layout
     }
 
+    pub fn place_bytes(&self) -> usize {
+        self.storage.place_bytes()
+    }
+
     pub fn depth(&self) -> u16 {
         self.shape.table_depth
     }

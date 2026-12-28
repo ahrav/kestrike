@@ -6194,3 +6194,35 @@ fn a_full_owner_of_66_560_slots_evicts_until_65_slots_are_free() {
         "one victim leaves and its slot returns"
     );
 }
+
+#[test]
+fn a_volume_at_its_most_keys_plans_with_its_lists_by_place_outside_the_engine_budget() {
+    let (keys, payload_slack) = (1_834_944_u64, 256_u64);
+    let config = Config {
+        volume_bytes: 4 << 30,
+        keys_max: keys,
+        object_bytes: 4_096,
+        ..configured()
+    };
+    let plan = planned(&config).expect("4 GiB plans at its most keys");
+    let above = planned(&Config {
+        keys_max: keys + 1,
+        ..config.clone()
+    });
+    assert!(
+        above.is_err_and(|refused| refused.refusal.contains("EngineBudgetExceeded")),
+        "one key more passes the engine budget, as before the lists"
+    );
+    let slots = plan.layout().entries as u64;
+    let payload = plan.storage.geometry().payload_units();
+    let regions = payload.div_ceil(256);
+    assert_eq!(plan.place_bytes() as u64, 40 + 8 * slots + 4 * regions);
+    assert!(
+        regions * 256 < payload + payload_slack && (plan.place_bytes() as u64) < BUDGET as u64 / 64,
+        "{} bytes of lists for {slots} slots and {payload} units",
+        plan.place_bytes()
+    );
+    let storage = plan.storage(TestPlatform::heap(4096));
+    let storage = storage.expect("the storage initializes inside its engine budget");
+    assert!(storage.init_peak() <= 1 << 28);
+}

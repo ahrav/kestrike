@@ -157,6 +157,7 @@ pub(super) struct Pool {
     /// the storage's life. The close service reads it without the gate.
     pub(super) warm_hold: AtomicBool,
     pub(super) failed_writes: super::failed_writes::FailedWrites,
+    pub(super) place: super::place::PlaceLists,
 }
 
 impl Pool {
