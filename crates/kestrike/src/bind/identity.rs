@@ -2466,10 +2466,23 @@ impl Host {
     ///
     /// An error when the table cannot be read.
     pub(super) fn mount_table(&self) -> io::Result<String> {
+        let mut table = self.mount_table_read()?;
+        for _ in 1..MOUNT_TABLE_READS {
+            if !lists_an_id_twice(&table) {
+                break;
+            }
+            table = self.mount_table_read()?;
+        }
+        Ok(table)
+    }
+
+    fn mount_table_read(&self) -> io::Result<String> {
         let path = self.proc.join("thread-self/mountinfo");
-        let table = Self::regular(&path)
-            .and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES))
-            .map_err(|error| io::Error::other(UnreadMountTable(path, error)))?;
+        let read =
+            Self::regular(&path).and_then(|table| Self::bytes_within(table, MOUNT_TABLE_BYTES));
+        #[cfg(test)]
+        TABLE_READ.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(&path)));
+        let table = read.map_err(|error| io::Error::other(UnreadMountTable(path, error)))?;
         let table = table.ok_or_else(|| {
             io::Error::other(format!("the mount table exceeds {MOUNT_TABLE_BYTES} bytes"))
         })?;
@@ -4161,6 +4174,7 @@ type Judged = Box<dyn FnMut(&Path)>;
 #[cfg(test)]
 thread_local! {
     pub(super) static JUDGED: RefCell<Option<Judged>> = const { RefCell::new(None) };
+    pub(super) static TABLE_READ: RefCell<Option<Judged>> = const { RefCell::new(None) };
     /// The number of `statx` records [`mount_id`] still hands to the calling
     /// thread whole, ahead of the mask bits a case
     /// [withholds](super::held_directory::UNREPORTED). Each record it hands
@@ -4168,6 +4182,19 @@ thread_local! {
     /// a field from a later read of one call alone, and reads zero behind
     /// the call where the reads ahead of that one were made.
     pub(super) static SPARED: Cell<u32> = const { Cell::new(0) };
+}
+
+const MOUNT_TABLE_READS: usize = 3;
+
+/// Whether each record of `mounts` parses and two records share a mount ID.
+fn lists_an_id_twice(mounts: &str) -> bool {
+    let ids: Option<Vec<u64>> = records(mounts)
+        .map(|record| record.map(|mount| mount.id))
+        .collect();
+    ids.is_some_and(|mut ids| {
+        ids.sort_unstable();
+        ids.windows(2).any(|pair| pair[0] == pair[1])
+    })
 }
 
 /// `Mount` borrows fields from one `mountinfo` record, preserving any

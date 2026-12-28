@@ -59,7 +59,13 @@ start toward a successor needs and which of it this tree gives no place for.
 
 `--mappings` names the file `kestrike-bind` wrote on this instance during
 the present boot. A start refuses mappings of another instance and of
-another boot. Its line for another boot clears no release and no bind: the
+another boot. Over a file of mappings format 5 it also refuses, with
+`Inventory("function")` and ahead of every open of the function, an
+interface that was exchanged at the recorded address inside the boot: the
+file states the inode number of the bound function's directory under
+`/sys/bus/pci/devices`, and the function there shows another. The way on is a
+reboot and a bind behind it: this start bars every release and bind on this
+boot. Its line for another boot clears no release and no bind: the
 Entry conditions of `docs/runbooks/failover/RB-bind-volume.md` say when this
 host may take either. The unit `crates/kestrike/kestrike-bind.service` binds
 an owner's volume, and its ENI with it, again at each boot, as that
@@ -125,6 +131,36 @@ pages ahead of a start and 2,101 with the dataplane up: a drop of eleven on
 the host. That is one run on one host and no peak. A start
 records the drop across its environment's stage as `share` in its `end`
 record.
+
+On a host with no guest IOMMU nothing pins these pages, and the network
+device keeps the physical address of each. Such a host runs with two
+settings, under which its kernel moves no huge page by itself. A start
+refuses the host without them, at exit status 1 and ahead of every stage.
+The program writes the refusal on standard error as one line, which starts
+`kestrike-client: the start failed: Dma(` and holds
+`no IOMMU pins a huge page here`, what stood and the act. A service that
+links the hosted client reads the same words in the `cause` of its start's
+error, with no `kestrike-client: the start failed: ` ahead of them, and a
+caller of the C library reads the number `KESTRIKE_START_STAGE_THREAD` and
+no words. The two settings, each with its act:
+
+- the kernel has no contiguous memory: take `numa_cma=` off the kernel's
+  command line, add `cma=0` there and boot the host. `CmaTotal` of
+  `/proc/meminfo` then reads `0 kB`;
+- the kernel offlines no page softly: `vm.enable_soft_offline = 0` in a file
+  under `/etc/sysctl.d`, and `sysctl -w vm.enable_soft_offline=0` for the
+  boot that runs.
+
+A line that says a setting `gives no reading` shows no open road: the start
+did not read the kernel's own file, and the line names the cause. A mount
+stands over `/proc/meminfo` or over a file of `/proc/sys/vm`, as a container
+that lays a file of its own there makes, or the text is malformed, or the
+read failed. Neither act above lifts that refusal. Lift the cause that the
+line names, and start the client where the kernel's own file reads.
+
+"A host whose kernel can move its huge pages" in
+`docs/runbooks/failover/RB-bind-volume.md` holds the order for a host that
+already stands. A host with a guest IOMMU needs neither setting.
 
 The counts are the host's. They show a start's own pages only while each
 pool keeps its size (`nr_hugepages`), holds and allows no surplus page
