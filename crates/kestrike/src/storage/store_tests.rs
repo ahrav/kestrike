@@ -76,6 +76,16 @@ pub(crate) fn client(store: &Shared) -> Client<Shared, MemLog> {
     Client::open(store.clone(), MemLog::default()).unwrap()
 }
 
+/// The store checks `read.version()` and treats `next.encode()` as opaque bytes.
+pub(crate) fn overwrite(store: &Shared, read: &Read<ShardRecord>, next: &ShardRecord) {
+    let write = Write::Exact {
+        expect: read.version(),
+        value: next.encode(),
+    };
+    let outcome = store.clone().write(&Key::Shard(next.shard), &write);
+    assert!(matches!(outcome, Outcome::Committed(_)));
+}
+
 /// The single-reach form of `record`: `Reach::Instance`, with no spare and no standby.
 pub(crate) fn instance_reach(record: ShardRecord) -> ShardRecord {
     ShardRecord {

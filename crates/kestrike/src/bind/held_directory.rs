@@ -48,6 +48,7 @@ pub(crate) enum Misplaced {
     /// mount ID or inode.
     NoMountId(OsString),
     /// The parent directory's open or a mount ID read failed with the held error.
+    /// `reopened_for`, `HeldDirectory::link` and `reaches_held` hold an `Other` error here when they reach another file.
     Unread(OsString, io::Error),
 }
 
