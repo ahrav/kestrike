@@ -1381,11 +1381,12 @@ fn a_roll_behind_a_try_that_ended_at_its_deadline_takes_the_checkpoint_of_that_t
         assert_eq!(rolled.exit, Exit::Rerun(crate::host::Rerun::Planned));
         assert_eq!(next, Ok(()), "{late:?}: the next tenure");
         let above = rolled.above.as_slice();
-        let stands = |start: usize| above.get(start).is_some_and(|&above| above <= 2 * margin);
+        let reach = crate::storage::warm_sim::region() / 2;
+        let stands = |start: usize| above.get(start).is_some_and(|&above| above <= reach);
         match late {
             LatePass::PublishedAtTheBound => assert!(
                 !stands(0) && above.get(1) == Some(&0),
-                "the publication the suffix asked lies beyond twice the margin of {margin}, and the roll's own \
+                "the publication the suffix asked lies beyond half the region, {reach} blocks, and the roll's own \
                  cuts at the bound: {above:?}"
             ),
             LatePass::StandingAtTheBound => assert!(
@@ -2877,13 +2878,14 @@ fn a_roll_whose_publish_the_store_refused_publishes_at_its_next_start() {
 }
 
 #[test]
-fn a_roll_takes_a_publication_up_to_twice_the_margin_below_the_head_and_none_beyond() {
+fn a_roll_takes_a_publication_up_to_half_the_region_below_the_head_and_none_beyond() {
     let margin = super::step_tests::wide().margin;
+    const REGION: u64 = 40 - 18;
     let taken = [
         ExitKind::Roll { publish: true },
         ExitKind::Roll { publish: false },
     ];
-    for above in [margin + 1, 2 * margin] {
+    for above in [margin + 1, 2 * margin + 1, REGION / 2] {
         let late = exit_whose_publish_lands_behind_its_deadline(None, false, (above, 0));
         assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
         assert_eq!(late.head_above_cut, above, "the head at the second start");
@@ -2894,7 +2896,8 @@ fn a_roll_takes_a_publication_up_to_twice_the_margin_below_the_head_and_none_bey
         let named = late.record.checkpoint.expect("a checkpoint is named");
         assert_eq!((named.session, named.capture), (late.session, 1));
     }
-    let beyond = 2 * margin + 1;
+    let _region = crate::storage::warm_sim::regioned(16);
+    let beyond = 16 / 2 + 1;
     let late = exit_whose_publish_lands_behind_its_deadline(None, false, (beyond, 0));
     assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
     assert_eq!(late.head_above_cut, beyond, "the head at the second start");
@@ -2932,7 +2935,7 @@ fn a_roll_over_a_standing_publication_waits_for_a_busy_capture_mutex_and_starts_
 }
 
 #[test]
-fn a_repeated_restart_request_behind_a_deadline_resume_runs_a_pass_of_its_own() {
+fn a_repeated_restart_request_behind_a_deadline_resume_takes_the_pass_of_the_resumed_try() {
     let kind = crate::failover::planned::Kind::Restart;
     let late = exit_whose_publish_lands_behind_its_deadline(Some(kind), false, (0, 0));
     assert_eq!(late.exit, Exit::Rerun(crate::host::Rerun::Planned));
@@ -2942,11 +2945,15 @@ fn a_repeated_restart_request_behind_a_deadline_resume_runs_a_pass_of_its_own() 
         .record
         .checkpoint
         .expect("the record names a checkpoint");
-    assert_eq!((named.session, named.capture), (late.session, 2));
+    assert_eq!(
+        (named.session, named.capture),
+        (late.session, 1),
+        "the pass of the resumed try"
+    );
 }
 
 #[test]
-fn a_repeated_transfer_request_behind_a_deadline_resume_runs_a_pass_of_its_own() {
+fn a_repeated_transfer_request_behind_a_deadline_resume_takes_the_pass_of_the_resumed_try() {
     let target = shard_record(&warm_volume_certified(0).0).standby;
     let target = target.expect("the fixture names a standby");
     let kind = crate::failover::planned::Kind::Transfer { target };
@@ -2958,6 +2965,85 @@ fn a_repeated_transfer_request_behind_a_deadline_resume_runs_a_pass_of_its_own()
         .record
         .checkpoint
         .expect("the record names a checkpoint");
-    assert_eq!((named.session, named.capture), (late.session, 2));
+    assert_eq!(
+        (named.session, named.capture),
+        (late.session, 1),
+        "the pass of the resumed try"
+    );
     assert_eq!(late.record.owner, target, "the transfer committed");
+}
+
+#[test]
+fn a_roll_that_resumes_behind_its_seal_leaves_its_pass_s_cut_to_the_next_step() {
+    use super::step_tests::{fill, step_duties_on, tick_fills, versioned};
+    reset();
+    let (below, above, left, resumed) = staged_over(warm_volume_certified(0), |mut stage| {
+        let store = stage.store.clone();
+        let policy = Some(policy_every(NEVER));
+        let mut duties =
+            step_duties_on(&stage, store.clone(), policy, 1 << 40).rolling(deadline(), 0);
+        let storage = stage.storage;
+        let paid = || storage.with_suffix(|log| log.paid()).ok();
+        let (mut at, mut filling, mut turn) = (0_u8, None, 0_u32);
+        let (mut below, mut above, mut left) = (None, None, None);
+        let (mut armed, mut resumed, mut stepped) = (false, None::<u32>, false);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                tick_fills(storage, now);
+                let running = (duties.capture.as_ref())
+                    .is_some_and(|capture| !matches!(capture.pass, Pass::Idle));
+                match at {
+                    _ if duties.open() != super::Open::Opened => {}
+                    0 => {
+                        let object = versioned(21, 1);
+                        if let Some(filled) = fill(owner, storage, &mut filling, (21, &object)) {
+                            assert_eq!(filled, Ok(()), "the FILL ahead of the roll");
+                            at = 1;
+                        }
+                    }
+                    1 => (duties.roll_due, at) = (true, 2),
+                    2 if running => {
+                        below = paid();
+                        assert_eq!(invalidated(owner, 21), Ok(true));
+                        above = paid().zip(below).map(|(all, below)| all - below);
+                        at = 3;
+                    }
+                    _ => {}
+                }
+                let exit = duties.turn(owner, now);
+                if !armed && duties.roll_sealed() {
+                    store.schedule(Arm::Unavailable);
+                    armed = true;
+                }
+                if armed && resumed.is_none() && !duties.roll_active() {
+                    (resumed, duties.step_at) = (Some(turn), 0);
+                }
+                let stepping = duties.stepping;
+                stepped |= resumed.is_some_and(|resumed| resumed < turn) && stepping;
+                if stepped && !stepping {
+                    left = paid();
+                }
+                set_clock(storage, &[Some(nanos(now))]);
+                exit.or((left.is_some() || turn > 6_000).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        (below, above, left, resumed_reason())
+    });
+    assert_eq!(resumed, Some(Resume::Store), "premise: the roll resumed");
+    assert!(
+        below.is_some_and(|below| below > 0),
+        "premise: the log counted the FILL's bytes below the pass's cut: {below:?}"
+    );
+    assert_eq!(
+        above,
+        Some(73),
+        "premise: one REMOVE of 73 bytes above the cut"
+    );
+    assert_eq!(
+        left, above,
+        "the step behind the resume releases the bytes below the cut of the roll's publication"
+    );
 }

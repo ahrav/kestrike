@@ -888,6 +888,7 @@ impl Fleet<'_> {
             storage: &grounds.storage,
             clock,
             depth: DEPTH,
+            grant: crate::storage::HostGrant::UNSTATED,
             tick: TICK,
         };
         let entries = entries();

@@ -2085,6 +2085,85 @@ fn the_open_block_gathers_the_records_behind_two_waiting_blocks_and_the_queue_dr
     assert_eq!(ends(), (6, 5), "block 2 took the REMOVEs of three polls");
 }
 
+/// A log that turns, behind a settled floor four blocks under its region's end: the recovery I/O share refuses the
+/// journal's block through 40 polls while one REMOVE comes each poll. The open block gathers the 40 records behind
+/// the one waiting block, so the log refuses none, and behind the share's drain the blocks go out, the first past
+/// the region's count on the unit of block 0.
+#[test]
+fn a_log_that_turns_takes_a_record_a_poll_while_the_share_refuses_its_block_and_none_is_refused() {
+    use crate::storage::recovery::IoClass;
+    use crate::storage::recovery::delta::UNIT_LEN;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    storage.with_suffix(|log| log.turns()).unwrap();
+    let mut now = 1;
+    storage.platform.ticks(&[Some(now)]);
+    let ends = || {
+        storage
+            .with_suffix(|log| (log.head(), log.durable()))
+            .unwrap()
+    };
+    // A poll at tick 0 drains nothing from the share's bucket, and one at `LATER` drains all of it.
+    const LATER: u64 = 1 << 40;
+    let mut poll = |dev: &mut Device<'_, '_>, refusing: bool, at: u64| {
+        let taken = storage.probe_append(now);
+        assert!(
+            matches!(taken, Some(Ok(_))),
+            "the record at {now}: {taken:?}"
+        );
+        now += 20;
+        storage.platform.ticks(&[Some(now)]);
+        if refusing {
+            let (share, _) = dev.volume.recovery_io();
+            for shift in (0..48).rev() {
+                while share.admit(at, (UNIT_LEN as u64) << shift, IoClass::Suffix) {}
+            }
+        }
+        dev.control.tick(64);
+        let _ = (dev.volume).poll_storage(at, &mut Vec::with_capacity(16));
+        // The store's part: the durable prefix certified and the reserved end eight blocks past it.
+        let stepped = storage.with_suffix(|log| {
+            let durable = log.durable();
+            log.certified(durable);
+            log.extend(durable + 8);
+        });
+        stepped.unwrap();
+    };
+    let region = prefix() - DELTA;
+    while ends().1 < region - 4 {
+        poll(&mut dev, false, 0);
+    }
+    (storage.with_suffix(|log| log.covered(region - 4))).unwrap();
+    // The block in flight completes, and the next one sealed finds the bucket full.
+    for _ in 0..3 {
+        poll(&mut dev, true, 0);
+    }
+    let (waiting, durable) = ends();
+    assert_eq!(waiting, durable + 1, "one sealed block waits for the share");
+    for _ in 0..40 {
+        poll(&mut dev, true, 0);
+        assert_eq!(
+            ends(),
+            (waiting, durable),
+            "one block waits and one gathers"
+        );
+    }
+    while ends().1 < region + 2 {
+        poll(&mut dev, false, LATER);
+    }
+    let written = delta_units(&dev.control);
+    let (firsts, turned) = written.split_at(region as usize);
+    let once: Vec<u64> = (DELTA..prefix()).collect();
+    assert_eq!(firsts, &once[..], "the region's blocks, each once");
+    assert_eq!(
+        turned[..2],
+        [DELTA, DELTA + 1],
+        "the next two blocks on the units of blocks 0 and 1"
+    );
+}
+
 #[test]
 fn an_open_block_behind_a_failed_block_write_is_sealed_once_the_resent_block_persists() {
     let storage = storage(1);
@@ -7546,8 +7625,140 @@ fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
     assert_eq!(tries_after_a_stage_whose_clock_sample_was(None), 0);
 }
 
+#[test]
+fn a_unit_command_and_a_suffix_block_take_the_journal_cell_by_turns_while_each_tick_seals_a_block()
+{
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(&storage);
+    let session = predecessor_session().get();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session,
+        capture: 9,
+    };
+    let mut stage = StagedCheckpoint::new(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        &mut possible,
+        (checkpoint, &entries),
+        &EngineBudget::unlimited(),
+    )
+    .unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let before = delta_units(&dev.control).len();
+    let (mut written, mut refused) = (Vec::new(), 0);
+    for now in 1..=12_u64 {
+        assert!(matches!(storage.probe_append(now), Some(Ok(_))), "{now}");
+        match dev.volume.stage_unit_write(&possible, &mut stage, 0) {
+            Ok(()) => {}
+            Err(UnitRefused::Busy) => refused += 1,
+            Err(other) => panic!("tick {now}: {other:?}"),
+        }
+        tick(&mut dev.volume, &dev.control);
+        if dev.volume.take_unit().is_some() {
+            written.push(now);
+        }
+    }
+    let blocks = delta_units(&dev.control).len() - before;
+    assert_eq!(
+        (written, blocks, refused),
+        (vec![2, 5, 8, 11], 4, 8),
+        "(the ticks that returned a unit write, the blocks written, the tries refused)"
+    );
+}
+
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
+
+fn three_sealed_blocks<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a crate::storage::BufferArena<TestPlatform>,
+) -> (Device<'s, 'a>, PossiblyNamed, StagedCheckpoint, u64) {
+    let mut dev = tenure(storage, buffers, 16);
+    for n in 1..=4 {
+        drop(publish(storage, &mut dev, &key(n), &[n; 40]).unwrap());
+    }
+    settle(storage, &mut dev.volume, &dev.control);
+    storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(storage);
+    let session = predecessor_session().get();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session,
+        capture: 9,
+    };
+    let stage = StagedCheckpoint::new(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        &mut possible,
+        (checkpoint, &entries),
+        &EngineBudget::unlimited(),
+    )
+    .unwrap();
+    settle(storage, &mut dev.volume, &dev.control);
+    let first = storage.with_suffix(|log| log.durable()).unwrap();
+    let mut budget = WorkBudget::new(1 << 20);
+    for n in 2..=4 {
+        let removed = storage.invalidate(&key(n), 4, &mut budget).unwrap().removed;
+        assert!(removed.is_some(), "key {n}");
+        storage.with_suffix(SuffixLog::seal_cut).unwrap();
+    }
+    assert_eq!(storage.with_suffix(|log| log.head()), Ok(first + 3));
+    (dev, possible, stage, first)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Marked {
+    Never,
+    Stands,
+    Released,
+    ShareRefused,
+}
+
+fn ticks_to_three_durable_blocks(marked: Marked) -> u32 {
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, possible, mut stage, first) = three_sealed_blocks(&storage, &buffers);
+    if marked != Marked::Never {
+        assert_eq!(
+            dev.volume.stage_unit_write(&possible, &mut stage, 0),
+            Err(UnitRefused::Busy)
+        );
+    }
+    match marked {
+        Marked::Released => dev.volume.release_unit_turn(),
+        Marked::ShareRefused => assert!(!dev.volume.unit_share_holds(u32::MAX)),
+        Marked::Never | Marked::Stands => {}
+    }
+    let mut ticks = 0;
+    while storage.with_suffix(|log| log.durable()) != Ok(first + 3) {
+        ticks += 1;
+        assert!(ticks < 64, "the three blocks persist");
+        tick(&mut dev.volume, &dev.control);
+    }
+    let units_written = delta_units(&dev.control);
+    let blocks = [DELTA + first, DELTA + first + 1, DELTA + first + 2];
+    assert_eq!(units_written[units_written.len() - 3..], blocks);
+    dev.volume
+        .stage_unit_write(&possible, &mut stage, 0)
+        .unwrap();
+    ticks
+}
+
+#[test]
+fn a_turn_that_no_unit_command_takes_costs_the_waiting_block_one_stage_and_a_released_turn_none() {
+    let unmarked = ticks_to_three_durable_blocks(Marked::Never);
+    assert_eq!(ticks_to_three_durable_blocks(Marked::Stands), unmarked + 1);
+    assert_eq!(ticks_to_three_durable_blocks(Marked::Released), unmarked);
+    assert_eq!(
+        ticks_to_three_durable_blocks(Marked::ShareRefused),
+        unmarked
+    );
+}
 
 #[path = "admitted_layout_tests.rs"]
 mod admitted_layout;

@@ -546,6 +546,11 @@ fn a_fifo_in_the_place_of_an_input_ends_as_unknown_with_no_wait_for_a_writer() {
     fifo(&rig.top.join(BENCH).join(WORKLOAD));
     let ended = driven_bounded(rig.call(&[seed]));
     unknown(ended, "workload.json is no regular file");
+    let rig = Rig::new("linked-workload");
+    let (bench, kept) = (rig.top.join(BENCH), rig.top.join("kept.json"));
+    fs::rename(bench.join(WORKLOAD), &kept).expect("moved");
+    std::os::unix::fs::symlink(&kept, bench.join(WORKLOAD)).expect("linked");
+    unknown(rig.driven(&[seed]), "workload.json is no regular file");
     let rig = Rig::new("fifo-samples");
     let samples = ("STAND_IN_SAMPLES", "fifo");
     let ended = driven_bounded(rig.call(&[seed, samples]));

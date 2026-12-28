@@ -222,7 +222,7 @@ impl Pattern {
 
 pub(crate) const BLOCK: usize = 64;
 pub(crate) const BLOCKS: usize = 8192;
-pub(crate) const STEP: usize = 8192;
+pub(crate) const RUN_BYTES: usize = 1 << 31;
 pub(crate) const VERSIONS: u64 = 4;
 pub(crate) const WHOLE_IN: u64 = 64;
 const POOL_DRAW: u64 = 0x706f_6f6c_0000_0003;
@@ -233,6 +233,7 @@ pub(crate) struct Pool {
     heads: Vec<u8>,
     rests: Vec<u8>,
     longest: usize,
+    step: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,8 +254,12 @@ fn drawn(stream: &mut SplitMix64, len: usize) -> Option<Vec<u8>> {
 }
 
 impl Pool {
-    pub(crate) fn drawn(seed: u64, longest: usize) -> Option<Self> {
-        let rests = (BLOCKS * STEP).checked_add(longest.saturating_sub(BLOCK))?;
+    pub(crate) fn drawn(seed: u64, longest: usize, run: usize) -> Option<Self> {
+        let step = run / BLOCKS;
+        if step == 0 || !run.is_multiple_of(BLOCKS * BLOCK) {
+            return None;
+        }
+        let rests = run.checked_add(longest.saturating_sub(BLOCK))?;
         let mut stream = SplitMix64::new(SplitMix64::new(seed ^ POOL_DRAW).next_u64());
         let heads = drawn(&mut stream, BLOCKS * BLOCK)?;
         let rests = drawn(&mut stream, rests)?;
@@ -263,7 +268,12 @@ impl Pool {
             heads,
             rests,
             longest,
+            step,
         })
+    }
+
+    pub(crate) fn run_bytes(&self) -> u64 {
+        (BLOCKS * self.step) as u64
     }
 
     pub(crate) fn slice(&self, key: u64, version: u64, len: usize) -> Option<Slice> {
@@ -275,7 +285,7 @@ impl Pool {
         let (low, high) = (pair % blocks, pair / blocks % blocks);
         Some(Slice {
             head: low as usize * BLOCK,
-            rest: ((high + low) % blocks) as usize * STEP,
+            rest: ((high + low) % blocks) as usize * self.step,
             len,
         })
     }
@@ -579,6 +589,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let (volume, marks) = tenure.parts();
         let (commands, members) = super::binding::payload_written(&volume.report());
         let begun = Written { commands, members };
+        let events = Vec::with_capacity(super::binding::events(volume));
         Some(Self {
             rig,
             storage,
@@ -593,7 +604,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             drained: Drained::default(),
             begun,
             settling: Vec::new(),
-            events: Vec::with_capacity(16),
+            events,
             departed: true,
             staged: 0,
             taken: 0,

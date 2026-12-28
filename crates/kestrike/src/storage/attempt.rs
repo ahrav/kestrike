@@ -175,6 +175,10 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
         self.record.serial.get()
     }
 
+    pub fn revoked(&self) -> bool {
+        fill::revoked(self.record.state.load(Ordering::Relaxed))
+    }
+
     pub(super) fn storage(&self) -> &'s Storage<P> {
         self.storage
     }

@@ -2696,6 +2696,44 @@ mod install {
         assert_eq!(exit_code(&mut child), Some(0));
         assert_eq!(log().matches(": admitted: ").count(), 1, "{}", log());
     }
+
+    #[test]
+    fn a_shard_added_under_the_default_cap_is_named_with_the_cap_that_stays() {
+        let scratch = Scratch::new("install-cap");
+        let mut child = spawn(&scratch, "directory");
+        await_line(&scratch, 0, |_| true);
+        let site = Site {
+            config: scratch.path().join("config.json"),
+            configured: scratch.path().join("directory.json"),
+            lock: scratch.write("lock", ""),
+            scratch,
+        };
+        let edited = text(&|directory| {
+            directory["version"] = json!(2);
+            let mut added = directory["shards"][1].clone();
+            added["shard"] = json!(3);
+            directory["shards"].as_array_mut().unwrap().push(added);
+        });
+        let next = site.scratch.write(NEW, &edited);
+        let digest = sha256sum(&next);
+        let installed = site.install(&next, &digest);
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        let admitted = format!(
+            "directory file {}: admitted: version 1 -> 2; shard 3 added, units 64, slots 3, slot_units 3, entries \
+             64; 2 of at most 4096 hosts listed\n",
+            site.configured.display()
+        );
+        let log = || fs::read_to_string(site.scratch.path().join("stderr")).unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        while !log().contains(&admitted) {
+            assert!(Instant::now() < until && child.running(), "{}", log());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let named = "the directory lists 3 shards and the census cap stays 2";
+        assert_eq!(log().matches(named).count(), 1, "{}", log());
+    }
 }
 
 /// `run` through the binary, and over the fakes in the child process.
@@ -3076,8 +3114,8 @@ mod runs {
     /// a tick, and the code behind its namespace; under one whose shard reads end before a request byte it holds
     /// the first shard's key, the fault and the count of both shards' sends; and under zone listings that fail it
     /// holds what each listing names. The expected keys and counts are the reads of a zone of two shards: one
-    /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost` and
-    /// `*resends > 0`, the client decrements `*resends` and retries the census or record read once. Tick `n`
+    /// census read, then one record read per shard. When the first send returns `ReadFailure::Lost`, the client
+    /// retries the census or record read once while the tick's `Resends` permits. Tick `n`
     /// starts at the shard of index `(n - 1) % 2` (READ-ROTATION), so the first failed shard read alternates
     /// between the two shards.
     ///
@@ -5036,6 +5074,13 @@ mod long_ticks {
         raise_us: u64,
         fails: u8,
         unread: bool,
+        /// The clock simulates a one-time loop pause of `idle_us` microseconds after the fourth store read: at
+        /// the first clock reading after the initial post-read clock reading that finds the watermark file unchanged.
+        idle_us: u64,
+        /// The first `quick` reads of shard 3's record fail at once.
+        quick: u8,
+        /// `lost_us` sets the total duration of a failed read, including `read_us`; 0 selects `DEADLINE_US`.
+        lost_us: u64,
     }
 
     pub(super) fn volume_record(volume: &str, shard: u32) -> VolumeRecord {
@@ -5066,6 +5111,9 @@ mod long_ticks {
         extra: Rc<Cell<u64>>,
         shape: Shape,
         items: BTreeMap<String, Item>,
+        /// When `idle_us > 0`, the fourth store read sets `idle` to 1. The next clock reading sets `idle` to 2; the
+        /// following reading that finds the watermark file unchanged adds `idle_us` to `extra` and sets `idle` to 3.
+        idle: Rc<Cell<u8>>,
     }
 
     impl Exchange for Slow {
@@ -5074,9 +5122,20 @@ mod long_ticks {
             if self.reads.get() == 3 {
                 self.extra.set(self.extra.get() + self.shape.pause_us);
             }
+            if self.reads.get() == 4 && self.shape.idle_us > 0 {
+                self.idle.set(1);
+            }
+            if self.shape.quick > 0 && key == "shard#3" {
+                self.shape.quick -= 1;
+                return Err(Fault::Transport);
+            }
             if self.shape.fails > 0 && key == "shard#2" {
                 self.shape.fails -= 1;
-                let waited = DEADLINE_US - self.shape.read_us;
+                let lost_us = match self.shape.lost_us {
+                    0 => DEADLINE_US,
+                    lost_us => lost_us,
+                };
+                let waited = lost_us - self.shape.read_us;
                 self.extra.set(self.extra.get() + waited);
                 return Err(Fault::Transport);
             }
@@ -5189,11 +5248,13 @@ mod long_ticks {
             items.insert(format!("volume#{volume}"), item(record.encode()));
         }
         let (reads, extra) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        let idle = Rc::new(Cell::new(0));
         let table = Slow {
             reads: reads.clone(),
             extra: extra.clone(),
             shape,
             items,
+            idle: idle.clone(),
         };
         let volumes = Erring {
             scratch: scratch.clone(),
@@ -5225,12 +5286,22 @@ mod long_ticks {
             if shape.unread && reads.get() == 3 && !tripped.replace(true) {
                 return Err(std::io::Error::other("no reading"));
             }
-            if shape.raise_us > 0 {
+            let mut raised = false;
+            if shape.raise_us > 0 || shape.idle_us > 0 {
                 let bytes = fs::read(&watermark).unwrap();
                 if *written.borrow() != bytes {
                     extra.set(extra.get() + shape.raise_us);
                     written.replace(bytes);
+                    raised = true;
                 }
+            }
+            match idle.get() {
+                1 => idle.set(2),
+                2 if !raised => {
+                    extra.set(extra.get() + shape.idle_us);
+                    idle.set(3);
+                }
+                _ => {}
             }
             let mut now = reads.get() * shape.read_us + extra.get();
             if shape.publish_us > 0 {
@@ -5447,6 +5518,25 @@ mod long_ticks {
             assert_eq!(log.matches("tick started").count(), 1, "{name}: {log}");
             assert!(log.contains(&gap), "{name}: {log}");
         }
+    }
+
+    #[test]
+    fn a_standstill_ahead_of_a_read_lost_twice_is_no_time_of_its_sends() {
+        let shape = Shape {
+            read_us: READ_US,
+            listing_us: 11_000_000,
+            fails: 2,
+            idle_us: 4_000_000,
+            quick: 1,
+            lost_us: 1_000_000,
+            ..Shape::default()
+        };
+        let (code, log, _) = run("idle-ahead-of-two-lost-sends", 3, 10_000_000, shape);
+        assert_eq!(code, Some(0), "{log}");
+        let first = log.lines().find(|line| line.contains("tick 1 took "));
+        let first = first.unwrap_or_else(|| panic!("no line of tick 1: {log}"));
+        assert!(first.ends_with(", second sends: 2"), "{log}");
+        assert_eq!(log.matches("second sends").count(), 1, "{log}");
     }
 
     #[test]
