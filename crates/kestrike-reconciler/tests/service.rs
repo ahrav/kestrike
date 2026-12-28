@@ -2664,6 +2664,8 @@ mod install {
             assert!(Instant::now() < until && child.running(), "{}", log());
             std::thread::sleep(Duration::from_millis(10));
         }
+        let printed = status_lines(&site.scratch).len();
+        await_line(&site.scratch, printed + 2, |_| true);
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
         let named = "the directory lists 3 shards and the census cap stays 2";

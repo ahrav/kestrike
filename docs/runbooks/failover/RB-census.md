@@ -93,8 +93,9 @@
   one status is its whole window; the row fires again once a status has ended the firing, as one outside
   warm-up that counts none and reads `zones.flags.store` true does (`run` of the reference evaluator in
   `failover/report/alarm_tests/mod.rs`). A non-null `cap_below` beside no `CensusFull` row goes on to step 4 where
-  the owner chose the cap and to step 3 where nobody did. The run's line of the tick at which `cap_below` turned
-  non-null tells the two apart: it reads `the census cap stays` where `{config}` holds no `population_cap`, and
+  the owner chose the cap and to step 3 where nobody did. `{config}` tells the two apart, by holding
+  `population_cap` or not, and the run's line of the tick at which `cap_below` turned non-null says the same: it
+  reads `the census cap stays` where `{config}` holds no `population_cap`, and
   ``above the configuration's `population_cap` `` where it holds one.
 - **Expected invariant:** `census` at most `cap`, unless the cap was lowered under it.
 - **Timeout:** none.
@@ -503,7 +504,9 @@
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
-  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. Behind the release of
+  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. Behind the form with
+  no proposed file the previous file holds no `population_cap`, so the earlier cap comes back only as an explicit
+  `population_cap`. Behind the release of
   `{directory_lock}` the return of the cap is an edit of its own, since `{config}` and the directory file can have
   changed: under a new lock take the Precondition's deploy checks, the Target proof with a new copy, and the Action
   from the proposed file to the restart, with the previous value as the approved one. While a hold of
@@ -540,7 +543,8 @@
 - **Expected invariant:** the shards past the cap run without a standby, in a named state.
 - **Timeout:** none.
 - **Deviation:** `{config}` holds no `population_cap`: nobody chose this cap. A shard was added behind the unit's
-  start, and step 3 applies.
+  start, and step 3 applies. To keep that cap, write it as `population_cap` ahead of the unit's next start, which
+  takes the directory's count otherwise.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** step 3.
 - **Evidence:** the decision.
