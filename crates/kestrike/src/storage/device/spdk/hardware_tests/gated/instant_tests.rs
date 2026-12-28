@@ -797,12 +797,8 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
     assert_eq!(command.matches("    hosted(var, |").count(), 1, "{command}");
     let hosted = &source[source.find("\npub(super) fn hosted(").unwrap()..];
     let hosted = &hosted[..hosted.find("\n}\n").unwrap()];
-    let once = "    let var: Var<'_> = &commands::passed_once(var);\n";
-    let wrapped = hosted
-        .find(once)
-        .expect("the start's one reading of its variables");
-    assert!(wrapped < hosted.find("    start(\n").unwrap(), "{hosted}");
-    assert_eq!(hosted.matches("let var").count(), 1, "{hosted}");
+    let launch = "    hosted_over(var, start, &commands::launched)";
+    assert_eq!(hosted.matches(launch).count(), 1, "{hosted}");
     for kind in ["worded(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }
@@ -1229,6 +1225,11 @@ fn the_gated_owner_of_a_later_tenure_exits_2_ahead_of_every_custody_step_beside_
                 (exit, steps.as_slice()),
                 (1, &["admitted", "bound", "release"].map(String::from)[..]),
                 "behind the report of its own start"
+            );
+            assert_eq!(
+                custody::opened(&dir, 2)["reason_code"],
+                custody::refused_at_the_arena(),
+                "the tenure ends at the arena the case refuses"
             );
         },
     );

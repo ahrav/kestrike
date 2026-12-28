@@ -732,6 +732,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 3),
         ("replace_tests/act.rs".to_owned(), 1),
+        ("returned_tests.rs".to_owned(), 1),
         ("rules_tests.rs".to_owned(), 2),
         ("shape_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
@@ -2699,6 +2700,20 @@ const REPLACEMENTS: [(&str, &str, &str); 75] = [
             "            .as_deref()\n",
             "            .unwrap_or(\"\\n\");\n",
         ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "    fn start_settled_listing<'k>(\n",
+            "        &'k self,\n",
+            "        program: &str,\n",
+            "        args: &[&str],\n",
+            "    ) -> io::Result<Box<dyn Started + 'k>> {\n",
+            "        self.kernel.start_settled_listing(program, args)\n",
+            "    }\n",
+            "\n",
+        ),
+        "",
     ),
     (
         ADAPTER,
@@ -15491,14 +15506,6 @@ impl Kernel for &Settled<'_> {
         SysfsKernel.start(program, args)
     }
 
-    fn start_settled_listing<'k>(
-        &'k self,
-        program: &str,
-        args: &[&str],
-    ) -> io::Result<Box<dyn Started + 'k>> {
-        SysfsKernel.start_settled_listing(program, args)
-    }
-
     fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> io::Result<()> {
         SysfsKernel.solicit(netdev, hop)
     }
@@ -15531,6 +15538,14 @@ impl Kernel for &Settled<'_> {
     }
 
     super::binding::head_form! {
+        fn start_settled_listing<'k>(
+            &'k self,
+            program: &str,
+            args: &[&str],
+        ) -> io::Result<Box<dyn Started + 'k>> {
+            SysfsKernel.start_settled_listing(program, args)
+        }
+
         fn open_device(&self, node: &std::path::Path, claim: bool) -> io::Result<std::fs::File> {
             SysfsKernel.open_device(node, claim)
         }
