@@ -672,8 +672,11 @@ The third line selects rows of class `Blocked` with their document's `format`, `
 members, `status_schema` and, as `invocation`, the document's `run.invocation`: the run that wrote the document, which is no reading of the unit's present `InvocationID`. Below format 5 its `part` reads `null`, below format 8 its `invocation` and below format 13 its `status_schema`. For [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard),
 use the first line once per document for the list, the rows' states, any named row outside the list and the
 document's identity. Below format 4 take `RetirementRequested`, `VolumeImpaired` and `LossUnconfirmed` by state.
-A second read can meet the next tick's document. The fifth line reads the unit's journal from `{since}`, the
-time that the step's operator sets ([Parameters](#parameters)).
+A second read can meet the next tick's document. Where `directory_version` is compared with a `version`, both
+are unsigned 64-bit integers: compare their digits, taking `directory_version` at a read by these lines from the
+output of the first line's `dd` without `jq`, in the same read as the document's other fields, and `version`
+from the file read under the lock; where either cannot be read, do not rely on the comparison. The fifth line
+reads the unit's journal from `{since}`, the time that the step's operator sets ([Parameters](#parameters)).
 
 A step holds a time of a document or of the unit as a count of whole seconds since the Unix epoch, which reads
 the same in every time zone, and records it beside its time in UTC. In a `jq` filter
