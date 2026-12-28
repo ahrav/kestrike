@@ -2065,13 +2065,9 @@ fn wrapper_held(source: &Path) -> Result<bool, Error> {
 impl Loaded<'_> {
     /// `wraps` is what [`wrapper_held`] finds in the cache crate's sources, read once.
     fn wraps(&self) -> Result<bool, Error> {
-        match self.wraps.get() {
-            Some(held) => Ok(*held),
-            None => {
-                let held = wrapper_held(&self.top.join(SOURCE))?;
-                Ok(*self.wraps.get_or_init(|| held))
-            }
-        }
+        let read = || wrapper_held(&self.top.join(SOURCE));
+        let held = self.wraps.get().map_or_else(read, |held| Ok(*held))?;
+        Ok(*self.wraps.get_or_init(|| held))
     }
 }
 
@@ -3203,6 +3199,7 @@ struct Items {
 }
 
 /// `Parents` keeps each file that the chains of one rule read. `wraps` is [`Loaded::wraps`].
+#[derive(Default)]
 struct Parents {
     wraps: bool,
     files: BTreeMap<PathBuf, Items>,
@@ -3210,15 +3207,13 @@ struct Parents {
 
 impl Parents {
     fn new() -> Self {
-        Self {
-            wraps: false,
-            files: BTreeMap::new(),
-        }
+        Self::default()
     }
 
     fn of(loaded: &Loaded) -> Result<Self, Error> {
+        let wraps = loaded.wraps()?;
         Ok(Self {
-            wraps: loaded.wraps()?,
+            wraps,
             ..Self::new()
         })
     }
