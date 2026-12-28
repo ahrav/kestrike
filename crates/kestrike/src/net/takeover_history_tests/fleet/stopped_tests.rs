@@ -51,6 +51,7 @@ pub(super) struct Asks {
     after: u64,
     first: usize,
     ended: bool,
+    hidden: bool,
     skips: Skips,
     due: Vec<(usize, u64)>,
     asked: Vec<Asked>,
@@ -209,7 +210,8 @@ impl Fleet<'_> {
             let from = world.events.len();
             let kind = KINDS[(asks.first + index) % KINDS.len()];
             let skips = asks.skips.bounds;
-            let turn: CellTurn<'_> = &mut |_, serving| match skips {
+            let hidden = skips || asks.hidden;
+            let turn: CellTurn<'_> = &mut |_, serving| match hidden {
                 true => {
                     serving.step();
                     None
@@ -227,10 +229,17 @@ impl Fleet<'_> {
                 Kind::Get => {
                     let ended = got(world, serving, turn).expect("a routed GET");
                     assert!(ended.sent, "the GET left its client");
-                    ended.outcome == Fetched::Complete
+                    let mut rows = world.events[from..].iter();
+                    rows.any(|event| match event {
+                        Event::Read { answer, .. } => !matches!(
+                            answer,
+                            Answer::Refused | Answer::Unanswered(_) | Answer::Receipt
+                        ),
+                        _ => false,
+                    })
                 }
                 Kind::Fill => filled_as(world, serving, DEPOSED, turn),
-                Kind::Invalidate if skips => {
+                Kind::Invalidate if hidden => {
                     let mut client = store_client(&world.records);
                     held(serving, 2) && publish(world, serving, CHANGED, &mut client)
                 }
@@ -386,10 +395,12 @@ fn a_host_that_loads_a_shard_behind_its_pause_is_asked_no_get_its_lapsed_owners_
 
 #[test]
 fn a_resumed_owner_whose_attach_the_loop_ended_answers_no_request_of_the_round_its_window_opens() {
-    for first in 0..KINDS.len() {
+    let arms = (0..KINDS.len()).flat_map(|first| [(first, false), (first, true)]);
+    for (first, hidden) in arms {
         let asks = Asks {
             first,
             ended: true,
+            hidden,
             ..Asks::default()
         };
         let script = crash_then((3, 0), (57, Action::Pause, Some(50)));
@@ -397,9 +408,11 @@ fn a_resumed_owner_whose_attach_the_loop_ended_answers_no_request_of_the_round_i
         assert_eq!(asked.first().map(|ask| ask.kind), Some(KINDS[first]));
         for ask in &asked {
             let windowed = ask.report_age_us.is_some_and(|age| age < WINDOW);
-            assert_eq!((windowed, ask.answered), (true, false), "{ask:?}");
+            assert_eq!((windowed, ask.answered), (true, hidden), "{ask:?}");
         }
-        assert_eq!(report.failures().next(), None, "{}", report.summary());
+        if !hidden {
+            assert_eq!(report.failures().next(), None, "{}", report.summary());
+        }
     }
 }
 
@@ -442,13 +455,16 @@ fn a_flip_request_for_a_tenure_the_record_left_counts_apart_from_one_it_names() 
     let (present, left) = (Tenure { g, a }, Tenure { g, a: a - 2 });
     let seen = |tenure: Tenure| Some((tenure.g, tenure.a));
     let requests = [
-        (left, None, (0, 1)),
-        (left, seen(present), (0, 2)),
-        (left, seen(left), (1, 2)),
-        (present, None, (2, 2)),
+        (left, [None, seen(present)], true, (0, 1)),
+        (left, [seen(present), seen(present)], true, (0, 2)),
+        (left, [seen(left), seen(present)], true, (1, 2)),
+        (left, [seen(present), seen(left)], true, (2, 2)),
+        (left, [seen(present), None], true, (3, 2)),
+        (left, [seen(present), seen(present)], false, (4, 2)),
+        (present, [None, seen(left)], true, (5, 2)),
     ];
-    for (target, exit, counts) in requests {
-        cell.count_flip(target, exit);
+    for (target, seen, fenced, counts) in requests {
+        cell.count_flip(target, seen, fenced);
         assert_eq!((cell.flip_requests, cell.void_requests), counts);
     }
     let kept = oracles::keeps_volume(&[], fleet.volumes(), 1, &oracles::Losses::default());

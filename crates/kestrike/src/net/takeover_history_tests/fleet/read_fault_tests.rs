@@ -50,9 +50,17 @@ fn a_restart_refused_on_a_failed_read_leaves_the_standby_every_retained_entry() 
     assert_eq!(taken(&report), [(S4, H0)]);
     assert_eq!(sweeps(&report).last(), Some(&Some((7, 7))));
     assert_eq!(oracles::retained_set(&report), Credit::Pass);
-    report.evidence.activations.pop();
     let takeover = report.shards[AT].recoveries.pop().expect("the takeover");
     (report.duties.lines).retain(|&(_, tenure)| tenure != takeover.tenure);
+    let mut crashed = report.clone();
+    let entry = crashed.evidence.activations.last_mut().expect("its entry");
+    assert_eq!((entry.0.get(), entry.1), (S4, takeover.tenure));
+    entry.3 = BringUp::Crashed;
+    let host = entry.2;
+    crashed.evidence.losses.hosts.push((S4, host));
+    let verdict = oracles::retained_set(&crashed);
+    assert!(matches!(verdict, Credit::Unrun(_)), "{verdict:?}");
+    report.evidence.activations.pop();
     let last = report.evidence.activations.last().expect("the restart");
     assert_eq!((last.0.get(), last.3), (S4, BringUp::Unread));
     let verdict = oracles::retained_set(&report);

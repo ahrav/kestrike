@@ -2737,6 +2737,7 @@ struct Serving<'w> {
     /// stored shard record, whether a pair other than the tenure's own held the shared reservation, and the stored
     /// shard record's store version. `None` for an exit no duties turn named.
     exit_seen: Option<ExitSeen>,
+    flip_seen: Option<(u64, u64)>,
     /// Whether the duties named an exit of their own in the tenure's last serving turn, as they do for a
     /// store error that withdraws the client.
     duties_named: bool,
@@ -2951,6 +2952,13 @@ impl<'w> Serving<'w> {
         self.fell |= accepted < self.accepted;
         self.accepted = self.accepted.max(accepted);
         self.note_withdrawal();
+        self.note_flip();
+    }
+
+    fn note_flip(&mut self) {
+        if self.flip_seen.is_none() && self.owner.authority_report().flip.is_some() {
+            self.flip_seen = Some(self.records_seen().0);
+        }
     }
 
     /// Whether the device's count of accepted commands fell below a count the tenure read of it: in a turn's
@@ -3048,6 +3056,7 @@ impl<'w> Serving<'w> {
             line.pop();
             self.recovery_line = Some(line);
         }
+        self.note_flip();
         exit
     }
 
@@ -4019,6 +4028,7 @@ impl<'w> Serving<'w> {
             duties: None,
             duty_exit: None,
             exit_seen: None,
+            flip_seen: None,
             duties_named: false,
             records: world.records.clone(),
             client,

@@ -3632,22 +3632,23 @@ impl Cell {
         let authority = serving.owner.authority_report();
         ended::closed(serving, &authority);
         if let Some(target) = authority.flip {
-            let seen = serving.exit_seen.map(|seen| seen.0);
-            self.count_flip(owners::tenure_at(target), seen);
+            let seen = [serving.exit_seen.map(|seen| seen.0), serving.flip_seen];
+            let fenced = target == serving.owner.tenure().target() && serving.detached();
+            self.count_flip(owners::tenure_at(target), seen, fenced);
         }
         let unnamed = serving.duty_exit.is_none();
         self.withdrawals += usize::from(counted && unnamed && authority.state != State::Serving);
     }
 
-    /// Counts a closing tenure's flip request for `target` in `flip_requests` when the shard record names `target`
-    /// at the close or named it in the turn of the tenure's exit (`exit_seen`), and in `void_requests` otherwise.
-    fn count_flip(&mut self, target: Tenure, exit_seen: Option<(u64, u64)>) {
+    fn count_flip(&mut self, target: Tenure, seen: [Option<(u64, u64)>; 2], fenced: bool) {
         let record = self.record_read();
         let closed = (record.generation.get(), u64::from(record.attempts) * 2);
         let named = |tenure| tenure == (target.g, target.a);
-        match named(closed) || exit_seen.is_some_and(named) {
-            true => self.flip_requests += 1,
-            false => self.void_requests += 1,
+        let [_, raised] = seen;
+        let left = raised.is_some() && !named(closed) && !seen.into_iter().flatten().any(named);
+        match fenced && left {
+            true => self.void_requests += 1,
+            false => self.flip_requests += 1,
         }
     }
 
@@ -6025,7 +6026,8 @@ impl<'c> Fleet<'c> {
             cell.blockers.push(blocker);
             cell.blocked = true;
             cell.charges.push(charge);
-            let unread = matches!(cell.world.events.last(), Some(super::Event::Unread { .. }));
+            let own = |event: &super::Event| matches!(event, super::Event::Unread { tenure: of, .. } if *of == tenure);
+            let unread = cell.world.events.iter().any(own);
             if unread && self.opens_short {
                 use crate::storage::checkpoint::{PLANT, Plant};
                 PLANT.set(Some(Plant::OneShort));

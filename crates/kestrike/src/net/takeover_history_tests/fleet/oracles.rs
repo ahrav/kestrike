@@ -66,6 +66,7 @@ pub(crate) const READS: &str = "a host's recovery reads passed twice its share";
 pub(crate) const UNCHARGED: &str = "no recovery charged its share";
 pub(crate) const UNREFUSED: &str =
     "a recovery load met no share window whose limiter refused a charge";
+const UNREADABLE: &str = "Unloadable(Unreadable)";
 pub(crate) const NO_LOAD: &str = "no recovery load was judged against its limiter";
 
 pub(crate) const STORE_REQUEST: &str =
@@ -285,15 +286,16 @@ pub(crate) fn retained_set(report: &super::Report) -> Verdict {
     let owed = |row: &super::ShardReport| {
         let shard = row.placement.shard;
         let entries = report.evidence.activations.iter();
-        let last = entries.clone().rfind(|(of, ..)| *of == shard);
-        let owed = entries.filter(|entry| {
-            let (of, tenure, _, ended) = entry;
-            let unread = *ended == super::BringUp::Unread && last == Some(entry);
-            let owes = ended.owes_a_sweep() || unread;
-            *of == shard
-                && owes
-                && !recorded_drop(report, shard, *tenure)
+        let entries = entries.filter(|(of, ..)| *of == shard);
+        let kept = |(_, tenure, ..): &super::Activation| {
+            !recorded_drop(report, shard, *tenure)
                 && !super::lost::parked_over(report, (shard, *tenure))
+        };
+        let sweeps = |entry: &super::Activation| entry.3.owes_a_sweep() && kept(entry);
+        let later = entries.clone();
+        let owed = entries.enumerate().filter(|&(at, entry)| {
+            let unread = entry.3 == super::BringUp::Unread && kept(entry);
+            sweeps(entry) || unread && !later.clone().skip(at + 1).any(sweeps)
         });
         Retention {
             shard,
@@ -479,7 +481,8 @@ pub(crate) fn borne_out(report: &super::Report, at: usize) -> bool {
         BringUp::Crashed => evidence.losses.hosts.contains(&(shard.get(), host)),
         BringUp::Deposed => succeeded,
         BringUp::Fenced => fenced_at_each_look(evidence, versions, (shard, tenure)),
-        BringUp::Refused | BringUp::Unread => !row.blockers.is_empty(),
+        BringUp::Refused => !row.blockers.is_empty(),
+        BringUp::Unread => row.blockers.iter().any(|of| of == UNREADABLE),
         BringUp::Unlabeled => {
             let of = |version: &&ShardRecord| {
                 super::owners::tenure_at(crate::failover::retire::Target::of(version)) == tenure

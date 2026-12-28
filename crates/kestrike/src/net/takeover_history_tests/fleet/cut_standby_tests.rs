@@ -46,9 +46,8 @@ fn requests(name: &str, row: &Row, flips: [usize; 6]) {
     for (cause, detail) in &case.retired {
         assert_eq!(*cause, foreign, "{name}: {detail}");
     }
-    let volumes = report.evidence.volumes;
-    assert_eq!((volumes.flip_requests, volumes.void_requests), (0, asked));
-    assert_eq!(report.verdicts.keeps_volume, Verdict::Pass, "{name}");
+    let kept = report.verdicts.keeps_volume.rule();
+    assert_eq!(kept, Some(oracles::FLIP_REQUEST), "{name}");
     assert_eq!(report.verdicts.one_owner, Verdict::Pass, "{name}");
 }
 

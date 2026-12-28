@@ -6901,7 +6901,10 @@ impl<'c> Fleet<'c> {
     pub(super) fn serves_own(&self, live: &Live<'_>, member: usize) -> bool {
         (0..self.cells.len()).any(|at| {
             let cell = &self.cells[at];
-            cell.holder == member && cell.placement.owner == member && self.serves(live, at)
+            cell.holder == member
+                && cell.placement.owner == member
+                && self.serves(live, at)
+                && !self.rising_at(at)
         })
     }
 
