@@ -1504,7 +1504,7 @@ fn a_probe_counts_under_the_check_that_refused_it() {
     }
 }
 
-/// The owner drops an authentic HELLO recast to version 2, 3 or 5 at parse and counts it under `DropReason::Version` alone. The peer's bootstrap state, the session report, the reply queue and the sent count stay unchanged. The version 4 HELLO then takes a pending handshake and queues its CHALLENGE.
+/// The owner drops an authentic HELLO recast to version 2, 3 or 4 at parse and counts it under `DropReason::Version` alone. The peer's bootstrap state, the session report, the reply queue and the sent count stay unchanged. The version 4 HELLO then takes a pending handshake and queues its CHALLENGE.
 #[test]
 fn a_hello_of_another_version_counts_under_version_and_changes_no_session() {
     use crate::net::DropReason;
@@ -1521,7 +1521,7 @@ fn a_hello_of_another_version_counts_under_version_and_changes_no_session() {
         let view = scene.owner.sessions.view(peer);
         let sessions = scene.owner.sessions.report();
         let waiting = scene.owner.waiting;
-        for other in [2u16, 3, 5] {
+        for other in [2u16, 3, 4] {
             let recast = crate::net::frame_tests::recast_to_version(
                 &scene.rings[0],
                 PeerId(0),
@@ -1560,7 +1560,7 @@ fn a_hello_of_another_version_counts_under_version_and_changes_no_session() {
         assert_eq!(
             scene.owner.waiting,
             waiting + 1,
-            "the version 4 HELLO's CHALLENGE is queued"
+            "the version 5 HELLO's CHALLENGE is queued"
         );
         assert_ne!(scene.owner.sessions.view(peer).pending, view.pending);
         assert_eq!(scene.owner.report().other_version_frames(), 3);
@@ -1580,7 +1580,7 @@ fn the_frames_of_another_version_sum_the_lone_and_the_packed_drops_under_version
     assert_eq!(report.other_version_frames(), u64::MAX);
 }
 
-/// For an authentic Heartbeat recast to version 2, 3, or 5, the client drops the frame at parse. Only the receiving poll reports `OtherVersion`, with the received version and the expected version 4. The shard route stays `Bound` to the session's tenure, and the session stays active. The version 4 Heartbeat moves the route to `Candidate` at the higher tenure.
+/// For an authentic Heartbeat recast to version 2, 3, or 4, the client drops the frame at parse. Only the receiving poll reports `OtherVersion`, with the received version and the expected version 4. The shard route stays `Bound` to the session's tenure, and the session stays active. The version 4 Heartbeat moves the route to `Candidate` at the higher tenure.
 #[test]
 fn an_ownership_reply_of_another_version_is_reported_with_both_versions() {
     use crate::failover::route::HighWater;
@@ -1614,7 +1614,7 @@ fn an_ownership_reply_of_another_version_is_reported_with_both_versions() {
             scene.clients[0].routes().route(shard),
             Some(HighWater::Bound(own))
         );
-        for other in [2u16, 3, 5] {
+        for other in [2u16, 3, 4] {
             let recast = crate::net::frame_tests::recast_to_version(
                 &scene.rings[0],
                 PeerId(0),
@@ -1633,13 +1633,13 @@ fn an_ownership_reply_of_another_version_is_reported_with_both_versions() {
             assert_eq!((report.received, report.dropped), (1, 1));
             let named = OtherVersion {
                 found: other,
-                spoken: 4,
+                spoken: 5,
             };
             assert_eq!(report.other_version, Some(named));
             assert_eq!(
                 named.to_string(),
                 format!(
-                    "received a frame of wire version {other}; this endpoint speaks wire version 4"
+                    "received a frame of wire version {other}; this endpoint speaks wire version 5"
                 )
             );
             assert_eq!(
@@ -1658,7 +1658,7 @@ fn an_ownership_reply_of_another_version_is_reported_with_both_versions() {
         assert_eq!(
             scene.clients[0].routes().route(shard),
             Some(HighWater::Candidate(above)),
-            "the version 4 reply raises the route"
+            "the version 5 reply raises the route"
         );
     });
 }

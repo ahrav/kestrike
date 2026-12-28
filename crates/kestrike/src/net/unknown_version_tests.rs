@@ -23,13 +23,13 @@ const STATUS_RESERVED_AT: usize = 122;
 /// The header offset of the header crc.
 const HEADER_CRC_AT: usize = 160;
 
-/// `OTHER_VERSIONS` tests whether a reader accepts a value with 4 in either byte and probes the boundary between `0x7FFF` and `0x8000`.
-const OTHER_VERSIONS: [u16; 11] = [
-    0, 1, 2, 3, 5, 0x0104, 0x0400, 0x0404, 0x7FFF, 0x8000, 0xFFFF,
+/// `OTHER_VERSIONS` tests whether a reader accepts a value with 5 in either byte and probes the boundary between `0x7FFF` and `0x8000`.
+const OTHER_VERSIONS: [u16; 12] = [
+    0, 1, 2, 3, 4, 6, 0x0105, 0x0500, 0x0505, 0x7FFF, 0x8000, 0xFFFF,
 ];
 
 /// Kind bytes outside the listed kinds 1 to 29.
-const UNLISTED_KINDS: [u8; 3] = [0, 30, 0xFF];
+const UNLISTED_KINDS: [u8; 5] = [0, 6, 9, 30, 0xFF];
 
 /// `frame` with `version` in its version field, `edit` applied, and the header crc recomputed.
 fn recast(frame: &[u8], version: u16, edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
@@ -50,7 +50,7 @@ fn read(bytes: &[u8]) -> [Result<u8, FrameError>; 2] {
 
 /// The golden frames as received datagrams, each with its name and its fields.
 fn golden_frames() -> Vec<(&'static str, Raw, Vec<u8>)> {
-    assert_eq!(VERSION, 4, "premise: these tests are about version 4");
+    assert_eq!(VERSION, 5, "premise: these tests are about version 5");
     let frames: Vec<_> = goldens()
         .into_iter()
         .map(|(name, raw)| {
@@ -70,10 +70,12 @@ fn corpus_frames() -> Vec<(&'static str, Vec<u8>)> {
     let mut kinds: Vec<u8> = frames.iter().map(|(_, bytes)| bytes[KIND_AT]).collect();
     kinds.sort_unstable();
     kinds.dedup();
+    let listed: Vec<u8> = (super::frame::tests::listed().iter())
+        .map(|kind| *kind as u8)
+        .collect();
     assert_eq!(
-        kinds,
-        Kind::ALL.map(|kind| kind as u8),
-        "premise: the corpus holds a version 4 vector of every kind"
+        kinds, listed,
+        "premise: the corpus holds a version 5 vector of every kind"
     );
     frames
 }
@@ -86,7 +88,7 @@ fn frames() -> Vec<(&'static str, Vec<u8>)> {
         .collect()
 }
 
-/// Across all 29 frame kinds, both readers report the supplied non-4 version at the version field with either a recomputed or retained header CRC.
+/// Across all 29 frame kinds, both readers report the supplied non-5 version at the version field with either a recomputed or retained header CRC.
 #[test]
 fn a_frame_of_every_kind_with_another_version_fails_naming_that_version() {
     let mut wrong = Vec::new();
@@ -104,7 +106,7 @@ fn a_frame_of_every_kind_with_another_version_fails_naming_that_version() {
             assert_ne!(
                 stale[HEADER_CRC_AT..HEADER_CRC_AT + 4],
                 sealed[HEADER_CRC_AT..HEADER_CRC_AT + 4],
-                "premise: the header crc of version 4 is stale for {name} at version {version}"
+                "premise: the header crc of version 5 is stale for {name} at version {version}"
             );
             let expected = Err(FrameError::Version { found: version });
             for (header_crc, bytes) in [("recomputed", sealed), ("stale", stale)] {
@@ -117,17 +119,17 @@ fn a_frame_of_every_kind_with_another_version_fails_naming_that_version() {
     }
     assert!(
         wrong.is_empty(),
-        "a frame whose version is not 4 did not fail with FrameError::Version naming it, or one recast to 4 was not taken as its kind; (frame, version written, header crc, [parse, checked]): {wrong:?}"
+        "a frame whose version is not 5 did not fail with FrameError::Version naming it, or one recast to 5 was not taken as its kind; (frame, version written, header crc, [parse, checked]): {wrong:?}"
     );
 }
 
-/// For all 65,535 non-4 GET versions, the reader reports the supplied value in an error at the version field.
+/// For all 65,535 non-5 GET versions, the reader reports the supplied value in an error at the version field.
 #[test]
 fn every_version_other_than_4_fails_on_a_get() {
     let frame = Raw::get().bytes();
     let mut failures = 0u32;
     let mut first = Vec::new();
-    for version in (0..=u16::MAX).filter(|&version| version != 4) {
+    for version in (0..=u16::MAX).filter(|&version| version != VERSION) {
         let bytes = recast(&frame, version, |_| {});
         let expected = Err(FrameError::Version { found: version });
         let found = read(&bytes);
@@ -140,7 +142,7 @@ fn every_version_other_than_4_fails_on_a_get() {
     }
     assert!(
         failures == 0,
-        "{failures} versions other than 4 did not fail with FrameError::Version naming them; the first (version written, [parse, checked]): {first:?}"
+        "{failures} versions other than 5 did not fail with FrameError::Version naming them; the first (version written, [parse, checked]): {first:?}"
     );
 }
 
@@ -188,15 +190,12 @@ fn a_wrong_magic_or_header_length_is_reported_before_a_wrong_version() {
     );
 }
 
-/// Both readers report a non-4 version before any fault in the kind, flags, either reserved field, datagram length, kind-specific fields, or header CRC. With version 4, both readers report the paired fault.
+/// Both readers report a non-5 version before any fault in the kind, flags, either reserved field, datagram length, kind-specific fields, or header CRC. With version 5, both readers report the paired fault.
 #[test]
 fn a_wrong_version_is_reported_before_an_unlisted_kind_and_every_later_fault() {
     let mut wrong = Vec::new();
     for (name, frame) in frames() {
-        let kind = Kind::ALL
-            .into_iter()
-            .find(|kind| *kind as u8 == frame[KIND_AT])
-            .expect("premise: the frame holds a listed kind");
+        let kind = Kind::from_wire(frame[KIND_AT]).expect("premise: the frame holds a listed kind");
         let declared = (frame.len() - HEADER_LEN) as u32;
         for version in OTHER_VERSIONS.into_iter().chain([VERSION]) {
             // What both readers report for a frame at `version` whose later fault alone gives `alone`.
@@ -276,16 +275,16 @@ fn a_wrong_version_is_reported_before_an_unlisted_kind_and_every_later_fault() {
     }
     assert!(
         wrong.is_empty(),
-        "a frame whose version is not 4 did not fail at the version before its later fault, or a version 4 frame did not fail at that fault; (frame, version written, field also wrong, [parse, checked]): {wrong:?}"
+        "a frame whose version is not 5 did not fail at the version before its later fault, or a version 5 frame did not fail at that fault; (frame, version written, field also wrong, [parse, checked]): {wrong:?}"
     );
 }
 
-/// Writing version 4 preserves each golden's bytes. Both readers recover the golden's fields, and the encoder emits version 4.
+/// Writing version 5 preserves each golden's bytes. Both readers recover the golden's fields, and the encoder emits version 5.
 #[test]
-fn the_same_goldens_recast_to_version_4_parse_to_their_fields() {
+fn the_same_goldens_recast_to_the_version_parse_to_their_fields() {
     let mut wrong = Vec::new();
     for (name, raw, frame) in golden_frames() {
-        let bytes = recast(&frame, 4, |_| {});
+        let bytes = recast(&frame, VERSION, |_| {});
         if bytes != frame {
             wrong.push((name, "the recast bytes differ from the golden's"));
         }
@@ -306,12 +305,12 @@ fn the_same_goldens_recast_to_version_4_parse_to_their_fields() {
         if encode(crc(), &header, [&raw.payload, &[]], &mut encoded) != Ok(()) {
             wrong.push((name, "the encoder refused the golden's header"));
         }
-        if encoded[VERSION_AT..VERSION_AT + 2] != [0, 4] {
-            wrong.push((name, "the encoder wrote another version than 4"));
+        if encoded[VERSION_AT..VERSION_AT + 2] != VERSION.to_be_bytes() {
+            wrong.push((name, "the encoder wrote another version than 5"));
         }
     }
     assert!(
         wrong.is_empty(),
-        "control: a version 4 golden is not accepted as written; (golden, what differed): {wrong:?}"
+        "control: a version 5 golden is not accepted as written; (golden, what differed): {wrong:?}"
     );
 }

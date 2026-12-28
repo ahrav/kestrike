@@ -162,7 +162,7 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
     let whole: [&[u8]; 2] = [&body, &[]];
     let control = covered(&header, whole, direction);
 
-    let recast: Vec<(u16, bool)> = [0u16, 1, 2, 3, 0x0400, u16::MAX]
+    let recast: Vec<(u16, bool)> = [0u16, 1, 2, 3, 4, 0x0500, u16::MAX]
         .into_iter()
         .map(|version| {
             let mut bytes = header;
@@ -171,7 +171,7 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
         })
         .collect();
 
-    let unlisted: Vec<(u8, bool)> = [0u8, 30, 255]
+    let unlisted: Vec<(u8, bool)> = [0u8, 6, 9, 30, 255]
         .into_iter()
         .map(|kind| {
             let mut bytes = header;
@@ -197,7 +197,7 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
     assert_eq!(
         control,
         Some(expected(&header, whole, direction)),
-        "the version 4 READY header yields its input"
+        "the version 5 READY header yields its input"
     );
     assert_eq!(
         recast,
@@ -206,14 +206,21 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
             (1, false),
             (2, false),
             (3, false),
-            (0x0400, false),
+            (4, false),
+            (0x0500, false),
             (u16::MAX, false)
         ],
-        "a version other than 4 yields no input"
+        "a version other than 5 yields no input"
     );
     assert_eq!(
         unlisted,
-        [(0, false), (30, false), (255, false)],
+        [
+            (0, false),
+            (6, false),
+            (9, false),
+            (30, false),
+            (255, false)
+        ],
         "an unlisted kind yields no input"
     );
     assert_eq!(
@@ -222,6 +229,7 @@ fn a_right_length_payload_is_refused_for_the_version_an_unlisted_kind_and_data()
             ("data first", false),
             ("data final", false),
             ("data exact", false),
+            ("data empty", false),
             ("put data first", false),
             ("put data final", false),
             ("put data exact", false)

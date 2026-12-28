@@ -1,4 +1,4 @@
-//! The tests check version refusals and compare parsed and sender-side MAC inputs across version 4 vectors.
+//! The tests check version refusals and compare parsed and sender-side MAC inputs across version 5 vectors.
 
 use super::{
     Direction, Field, FrameError, Header, Kind, VERSION, canonical, checked, encode, mac_input_for,
@@ -13,67 +13,67 @@ use crate::net::ownership::{
 };
 use crate::net::session::Caps;
 
-pub(in crate::net) const V4_VECTORS: [&str; 60] = [
-    "v4-ack",
-    "v4-cancel",
-    "v4-challenge",
-    "v4-complete",
-    "v4-complete-empty",
-    "v4-confirm",
-    "v4-data-final",
-    "v4-data-first",
-    "v4-error",
-    "v4-error-status-01",
-    "v4-error-status-02",
-    "v4-error-status-03",
-    "v4-error-status-04",
-    "v4-error-status-05",
-    "v4-error-status-06",
-    "v4-error-status-07",
-    "v4-error-status-08",
-    "v4-error-status-09",
-    "v4-error-status-10",
-    "v4-error-status-11",
-    "v4-error-status-12",
-    "v4-error-status-13",
-    "v4-error-status-14",
-    "v4-error-status-15",
-    "v4-error-status-16",
-    "v4-error-status-17",
-    "v4-error-status-18",
-    "v4-error-status-19",
-    "v4-error-status-20",
-    "v4-error-status-21",
-    "v4-error-status-22",
-    "v4-error-status-23",
-    "v4-get",
-    "v4-heartbeat",
-    "v4-hello",
-    "v4-holder",
-    "v4-invalidate",
-    "v4-invalidated",
-    "v4-parked",
-    "v4-probe",
-    "v4-probe-reply",
-    "v4-put-ack",
-    "v4-put-authority",
-    "v4-put-begin",
-    "v4-put-begin-versioned",
-    "v4-put-cancel",
-    "v4-put-data",
-    "v4-put-error",
-    "v4-put-error-status-24",
-    "v4-put-error-status-25",
-    "v4-put-error-status-26",
-    "v4-put-error-status-27",
-    "v4-put-error-status-28",
-    "v4-put-prepare",
-    "v4-put-ready",
-    "v4-put-result",
-    "v4-ready",
-    "v4-start",
-    "v4-who-holds",
-    "v4-wrong-owner",
+pub(in crate::net) const V5_VECTORS: [&str; 60] = [
+    "v5-ack",
+    "v5-ack-empty",
+    "v5-ack-final",
+    "v5-cancel",
+    "v5-challenge",
+    "v5-confirm",
+    "v5-data-empty",
+    "v5-data-final",
+    "v5-data-first",
+    "v5-error",
+    "v5-error-status-01",
+    "v5-error-status-02",
+    "v5-error-status-03",
+    "v5-error-status-04",
+    "v5-error-status-05",
+    "v5-error-status-06",
+    "v5-error-status-07",
+    "v5-error-status-08",
+    "v5-error-status-09",
+    "v5-error-status-10",
+    "v5-error-status-11",
+    "v5-error-status-12",
+    "v5-error-status-13",
+    "v5-error-status-14",
+    "v5-error-status-15",
+    "v5-error-status-16",
+    "v5-error-status-17",
+    "v5-error-status-18",
+    "v5-error-status-19",
+    "v5-error-status-20",
+    "v5-error-status-21",
+    "v5-error-status-22",
+    "v5-error-status-23",
+    "v5-get",
+    "v5-heartbeat",
+    "v5-hello",
+    "v5-holder",
+    "v5-invalidate",
+    "v5-invalidated",
+    "v5-parked",
+    "v5-probe",
+    "v5-probe-reply",
+    "v5-put-ack",
+    "v5-put-authority",
+    "v5-put-begin",
+    "v5-put-begin-versioned",
+    "v5-put-cancel",
+    "v5-put-data",
+    "v5-put-error",
+    "v5-put-error-status-24",
+    "v5-put-error-status-25",
+    "v5-put-error-status-26",
+    "v5-put-error-status-27",
+    "v5-put-error-status-28",
+    "v5-put-prepare",
+    "v5-put-ready",
+    "v5-put-result",
+    "v5-ready",
+    "v5-who-holds",
+    "v5-wrong-owner",
 ];
 
 pub(in crate::net) const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz/corpus/frame");
@@ -89,8 +89,8 @@ pub(in crate::net) fn corpus_names(prefix: &str) -> Vec<String> {
 }
 
 pub(in crate::net) fn vectors() -> Vec<(&'static str, Vec<u8>)> {
-    assert_eq!(corpus_names("v4-"), V4_VECTORS);
-    V4_VECTORS
+    assert_eq!(corpus_names("v5-"), V5_VECTORS);
+    V5_VECTORS
         .iter()
         .map(|&name| {
             let bytes = std::fs::read(format!("{CORPUS}/{name}"))
@@ -106,6 +106,13 @@ pub(in crate::net) fn vector(name: &str) -> Vec<u8> {
         .find(|(vector, _)| *vector == name)
         .unwrap()
         .1
+}
+
+pub(in crate::net) fn listed() -> Vec<Kind> {
+    (1..=29u8)
+        .filter(|byte| !matches!(byte, 6 | 9))
+        .filter_map(Kind::from_wire)
+        .collect()
 }
 
 const VOLUME: &str = "vol-0123456789abcdef0";
@@ -193,7 +200,10 @@ fn v4_vectors_round_trip() {
             assert_eq!(out, body, "{name}");
         }
     }
-    assert!(seen.into_iter().all(|kind| kind));
+    for (at, seen) in seen.into_iter().enumerate() {
+        let listed = !matches!(at + 1, 6 | 9);
+        assert_eq!(seen, listed, "kind {}", at + 1);
+    }
     let retired = OwnershipBody {
         volume: Some(Volume {
             name: VOLUME,
@@ -212,7 +222,7 @@ fn v4_vectors_round_trip() {
 #[test]
 fn no_export_kind() {
     assert!((30..=u8::MAX).all(|byte| Kind::from_wire(byte).is_none()));
-    let mut bytes = vector("v4-holder");
+    let mut bytes = vector("v5-holder");
     bytes[10] = 30;
     reseal(&mut bytes);
     assert_eq!(
@@ -252,9 +262,11 @@ type Edit = Box<dyn FnOnce(&mut Vec<u8>)>;
 
 #[test]
 fn v4_rejects_before_state_change() {
-    let base = vector("v4-get");
+    let base = vector("v5-get");
     for (at, value, want) in [
         (10, 30, FrameError::Kind { found: 30 }),
+        (10, 6, FrameError::Kind { found: 6 }),
+        (10, 9, FrameError::Kind { found: 9 }),
         (11, 1, FrameError::Flags { found: 1 }),
         (14, 1, FrameError::Reserved),
         (122, 1, FrameError::Reserved),
@@ -264,7 +276,7 @@ fn v4_rejects_before_state_change() {
         reseal(&mut bytes);
         assert_eq!(refusal(&bytes), Some(want));
     }
-    let error = vector("v4-error");
+    let error = vector("v5-error");
     for status in [0u16, 24, 29] {
         let mut bytes = error.clone();
         bytes[120..122].copy_from_slice(&status.to_be_bytes());
@@ -278,7 +290,7 @@ fn v4_rejects_before_state_change() {
             "status {status}"
         );
     }
-    let data = vector("v4-data-first");
+    let data = vector("v5-data-first");
     assert_eq!(data.len(), HEADER_LEN + 8192);
     let oversized = rebody(&data, |body| body.push(0));
     assert_eq!(
@@ -288,8 +300,8 @@ fn v4_rejects_before_state_change() {
             field: Field::DatagramLen
         })
     );
-    for found in [0u16, 1, 2, 3, 5, u16::MAX] {
-        let mut bytes = vector("v4-holder");
+    for found in [0u16, 1, 2, 3, 4, 6, u16::MAX] {
+        let mut bytes = vector("v5-holder");
         bytes[8..10].copy_from_slice(&found.to_be_bytes());
         reseal(&mut bytes);
         assert_eq!(refusal(&bytes), Some(FrameError::Version { found }));
@@ -298,7 +310,7 @@ fn v4_rejects_before_state_change() {
         let kind = Kind::from_wire(bytes[10]).unwrap();
         let mut recast = bytes.clone();
         let body = &bytes[HEADER_LEN..];
-        for found in [2u16, 3, 5] {
+        for found in [2u16, 3, 4, 6] {
             recast[8..10].copy_from_slice(&found.to_be_bytes());
             reseal(&mut recast);
             assert_eq!(
@@ -363,7 +375,7 @@ fn v4_rejects_before_state_change() {
         }
     }
 
-    for name in ["v4-invalidate", "v4-invalidated"] {
+    for name in ["v5-invalidate", "v5-invalidated"] {
         let base = vector(name);
         let kind = Kind::from_wire(base[10]).unwrap();
         for (at, field) in [
@@ -386,10 +398,10 @@ fn v4_rejects_before_state_change() {
         }
     }
 
-    let holder = vector("v4-holder");
-    let who_holds = vector("v4-who-holds");
+    let holder = vector("v5-holder");
+    let who_holds = vector("v5-who-holds");
     let volume_end = OwnershipBody::FIXED_LEN + VOLUME.len();
-    let probe_reply = vector("v4-probe-reply");
+    let probe_reply = vector("v5-probe-reply");
     let cases: [(&str, &Vec<u8>, Edit, OwnershipError); 24] = [
         (
             "odd epoch",
@@ -587,7 +599,7 @@ fn v4_rejects_before_state_change() {
     assert_eq!(base.encode(Kind::Get, &mut out), Err(OwnershipError::Kind));
     assert!(out.iter().all(|&b| b == 0x5a));
 
-    let ready = vector("v4-ready");
+    let ready = vector("v5-ready");
     for len in [0, 8, 39, 41] {
         let edited = rebody(&ready, |b| b.resize(len, 0));
         assert_eq!(
@@ -754,9 +766,7 @@ fn edited_bodies() -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn body_admission_and_decoding_match_the_ordered_checks_on_every_edit() {
-    let kinds: Vec<Kind> = (1..=26)
-        .map(|byte| Kind::from_wire(byte).unwrap())
-        .collect();
+    let kinds: Vec<Kind> = (1..=26).filter_map(Kind::from_wire).collect();
     for (name, body) in edited_bodies() {
         let ready = ReadyBody::ordered(&body);
         assert_eq!(ReadyBody::decode(&body), ready, "{name}");
@@ -849,7 +859,7 @@ fn typed_encoders_refuse_exactly_what_decoding_their_bytes_refuses() {
         epoch: ActivatedEpoch::new(0).unwrap(),
         ..tenure()
     };
-    for kind in (1..=26).map(|byte| Kind::from_wire(byte).unwrap()) {
+    for kind in (1..=26).filter_map(Kind::from_wire) {
         for &volume in &volumes {
             for tenure in [None, Some(tenure()), Some(unactivated)] {
                 for report_age_us in [0, 123] {
@@ -996,10 +1006,10 @@ fn encoder_admission_matches_the_per_field_checks() {
 #[test]
 fn invalidate_and_versioned_begin_vectors_hold_their_fields() {
     for (name, kind, low, high) in [
-        ("v4-invalidate", Kind::Invalidate, 3, 5),
-        ("v4-invalidated", Kind::Invalidated, 3, 5),
+        ("v5-invalidate", Kind::Invalidate, 3, 5),
+        ("v5-invalidated", Kind::Invalidated, 3, 5),
         (
-            "v4-put-begin-versioned",
+            "v5-put-begin-versioned",
             Kind::PutBegin,
             0,
             0x0102_0304_0506_0708,

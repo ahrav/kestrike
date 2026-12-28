@@ -607,8 +607,8 @@ fn the_committed_tags_hold_on_the_lone_paired_grouped_portable_and_wide_paths() 
 fn a_data_body_cut_at_a_trailing_zero_keeps_its_tag_and_is_refused_by_the_fragment_rule() {
     let ring = ring();
     for (vector, kind, direction) in [
-        ("v4-data-final", Kind::Data, Direction::OwnerToClient),
-        ("v4-put-data", Kind::PutData, Direction::ClientToOwner),
+        ("v5-data-final", Kind::Data, Direction::OwnerToClient),
+        ("v5-put-data", Kind::PutData, Direction::ClientToOwner),
     ] {
         let sealed = |bytes: &mut Vec<u8>| {
             reseal(bytes);

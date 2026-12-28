@@ -5540,7 +5540,7 @@ fn group_and_pair_tagging_and_verification_allocate_nothing() {
     assert!(verified.iter().all(Result::is_ok) && ra.is_ok() && rb.is_ok());
 }
 
-/// Each version 4 vector carries the reference tag. For READY, DATA, and ownership vectors, single and grouped authentication both return `AuthError::Tag` after a one-byte body change that preserves parseability.
+/// Each version 5 vector carries the reference tag. For READY, DATA, and ownership vectors, single and grouped authentication both return `AuthError::Tag` after a one-byte body change that preserves parseability.
 #[test]
 fn v4_fixed_tags_cover_ready_tenure_and_every_ownership_body_in_single_and_group_paths() {
     for (name, bytes) in super::frame::tests::vectors() {
@@ -5657,7 +5657,7 @@ fn frames_of_another_version_refuse_at_parse_before_either_session_table() {
     let to_owner = Direction::ClientToOwner;
     let to_client = Direction::OwnerToClient;
     let refused = |ring: &KeyRing, bytes: &[u8], direction: Direction| {
-        for version in [2, 3, 5] {
+        for version in [2, 3, 4] {
             let recast = super::frame_tests::recast_to_version(
                 ring,
                 PeerId(0),
@@ -5922,9 +5922,9 @@ fn admit_newest_takes_only_the_newest_frame_and_a_client_admits_wrong_owner_alon
 fn v4_tags_cover_the_version_and_interval_fields() {
     let mut budget = EngineBudget::new(1 << 20);
     for (name, flips) in [
-        ("v4-invalidate", &[79, 111][..]),
-        ("v4-invalidated", &[79, 111][..]),
-        ("v4-put-begin-versioned", &[111][..]),
+        ("v5-invalidate", &[79, 111][..]),
+        ("v5-invalidated", &[79, 111][..]),
+        ("v5-put-begin-versioned", &[111][..]),
     ] {
         let bytes = super::frame::tests::vector(name);
         let frame = parsed(&bytes);

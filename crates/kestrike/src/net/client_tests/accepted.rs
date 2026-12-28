@@ -326,9 +326,9 @@ fn a_poll_names_the_last_owner_datagram_of_another_version_at_either_place_of_a_
     };
     let third = versioned(scene.error(), 3);
     let whole = scene.error();
-    let fifth = versioned(scene.error(), 5);
+    let fourth = versioned(scene.error(), 4);
     let second = versioned(scene.error(), 2);
-    for bytes in [&third, &fifth, &second] {
+    for bytes in [&third, &fourth, &second] {
         let found = u16::from_be_bytes([bytes[8], bytes[9]]);
         assert_eq!(
             parse(Crc32c::detect(), bytes, false).err(),
@@ -339,19 +339,19 @@ fn a_poll_names_the_last_owner_datagram_of_another_version_at_either_place_of_a_
     let report = scene.poll_labelled(&[
         (&third, Label::Owner),
         (&whole, Label::Owner),
-        (&fifth, Label::Owner),
+        (&fourth, Label::Owner),
         (&second, Label::Stranger),
     ]);
     assert_eq!(
         (report.received, report.accepted, report.dropped),
         (4, 1, 3),
-        "one poll receives all four and accepts the version 4 frame"
+        "one poll receives all four and accepts the version 5 frame"
     );
     assert_eq!(
         report.other_version,
         Some(super::super::frame::OtherVersion {
-            found: 5,
-            spoken: 4
+            found: 4,
+            spoken: 5
         }),
         "the owner's last such datagram, the partner of the accepted frame, and no stranger's"
     );
