@@ -313,10 +313,11 @@ record() (
   [ "$includedir" -ef "$prefix/include" ] \
     || die "the install's pkg-config names the include root $includedir, which is another directory than $prefix/include"
   # The install links `-lasan` where that word is one of libdpdk's static libraries, a whole line of the word's
-  # answer, as select.rs (sanitizer) reads the same words.
+  # answer, as select.rs (sanitizer) reads the same words. The test is a pattern of the shell over the answer
+  # between two line feeds: it starts no process, so the answer alone decides it.
   answer=$("${TOOL[@]}" answer "$pc" --static --libs libdpdk) || exit
   sanitizer=
-  ! grep -qxF -- -lasan <<<"$answer" || sanitizer=address
+  [[ $'\n'"$answer"$'\n' != *$'\n'-lasan$'\n'* ]] || sanitizer=address
   install=src/generated/installs/$target-$core${sanitizer:+-asan}
   [ -f "$install" ] || die "no install record $install; run regenerate.sh against this install first"
   [ ! -L "$install" ] || die "the install record $install is a link; record rewrites a regular file of this checkout"

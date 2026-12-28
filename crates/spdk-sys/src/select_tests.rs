@@ -4895,14 +4895,24 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
 /// `native/install.sh record` names the install record by the host's target, the first `-mcpu` or
 /// `-march` value of the install's flags and `-asan` for an install that links `-lasan`. For a
 /// core with no install record it exits 1 and names the missing record and `regenerate.sh`.
+/// `-lasan` is one whole word of libdpdk's libraries: an install that links `-lasan2` is an
+/// ordinary one. The answer alone decides it: every row runs under a `PATH` whose `grep` fails
+/// the lookup of that word as a whole line, with status 2, and hands every other search on, so a
+/// `record` that asked a `grep` for the word would take the ASan install for an ordinary one.
 #[test]
 fn record_refuses_an_install_whose_core_no_install_record_holds() {
     let tree = Tree::new("install-record-core");
     let root = &tree.0;
     let (pc, share) = (root.join("lib/pkgconfig"), root.join("share/spdk-sys"));
-    for directory in [&pc, &share, &root.join("include")] {
+    let stub = root.join("stub");
+    for directory in [&pc, &share, &root.join("include"), &stub] {
         std::fs::create_dir_all(directory).unwrap();
     }
+    let failing = "[ \"$*\" != '-qxF -- -lasan' ] || exit 2\nPATH=${PATH#*:} exec grep \"$@\"\n";
+    executable(&stub, "grep", failing);
+    let inherited = std::env::var_os("PATH").unwrap();
+    let led = std::iter::once(stub).chain(std::env::split_paths(&inherited));
+    let path = std::env::join_paths(led).unwrap();
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     std::fs::write(
         share.join("build.txt"),
@@ -4910,7 +4920,11 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
     )
     .unwrap();
     let installs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
-    for (libs, core) in [("", "kestrike-stub"), (" -lasan", "kestrike-stub-asan")] {
+    for (libs, core) in [
+        ("", "kestrike-stub"),
+        (" -lasan", "kestrike-stub-asan"),
+        (" -lasan2", "kestrike-stub"),
+    ] {
         let record = std::format!("{}-unknown-linux-gnu-{core}", std::env::consts::ARCH);
         assert!(!installs.join(&record).exists(), "{record}");
         for name in ["libdpdk", "spdk_nvme", "spdk_env_dpdk"] {
@@ -4930,6 +4944,7 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
             .arg(script())
             .arg("record")
             .arg(root)
+            .env("PATH", &path)
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&refused.stderr);
