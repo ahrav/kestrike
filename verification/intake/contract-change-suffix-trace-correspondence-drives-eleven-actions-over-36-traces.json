@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-trace-correspondence-drives-eleven-actions-over-36-traces",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-trace-correspondence counts 242 driven steps, where it counted 221 over thirty traces under the driver of eleven actions and 160 over 36 traces under the driver of six. The replay now drives the eleven actions over the 36 traces of the model with the closed end, 429 steps together: the 30 earlier runs keep their counts apart from damagedTombReused and removedAgain, whose recipes changed and which stop at their lose five steps in, and the six new runs stop ahead of a lose or a corrupt. The record's transition and reference follow the same counts.",
+  "property_action": {
+    "action": "none",
+    "reason": "The comparisons at a driven step stand as the record stated them; the count of steps and the list of runs alone moved."
+  }
+}
