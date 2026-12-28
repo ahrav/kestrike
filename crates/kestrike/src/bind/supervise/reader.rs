@@ -3,8 +3,8 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - BYTES-IN: [`read`] takes the record's bytes and reads no path, so a caller reads a record of this host's
-//!   state directory ([`newest`]) or one carried from another host alike.
+//! - BYTES-IN: [`read`] and [`runs`] take the record's bytes and read no path, so a caller reads a record
+//!   of this host's state directory ([`newest`], [`recorded`]) or one carried from another host alike.
 //! - NEWEST-BY-ORDER: the record is appended to, so the newest start and the newest end are the last `start`
 //!   line and the last `end` line of the bytes, and what the reader says of a start or of an end it takes
 //!   from the lines behind or ahead of that line. The reader compares no time, and an incarnation only to
@@ -32,9 +32,10 @@
 //!   earlier start, and one that names another volume, is never returned.
 //! - RUNS-BY-ORDER: [`runs`] reads each `start` line as one child and gives it the `status` lines and the
 //!   `end` line that stand behind it, ahead of the next whole `start` line, whether or not that line reads
-//!   as a child, and name its volume and its incarnation. It compares no time and no two incarnations, as
-//!   NEWEST-BY-ORDER states, so the child behind another in the list is the one the shell started next,
-//!   whatever boot wrote either line.
+//!   as a child, and name its volume and its incarnation. A child takes no line behind its `end` line;
+//!   [`read`] pairs such a line with the newest start, as its own invariants state. [`runs`] compares no
+//!   time and no two incarnations, as NEWEST-BY-ORDER states, so the child behind another in the list is
+//!   the one the shell started next, whatever boot wrote either line.
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -49,7 +50,7 @@ use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, PHASES, Phase, WITHDRAWALS, Withdrawal};
 use crate::host::link::Incarnation;
 
-/// The most of a record's end that [`newest`] reads, 16 MiB.
+/// The most of a record's end that [`newest`] and [`recorded`] read, 16 MiB.
 const TAIL_BYTES: u64 = 1 << 24;
 /// The most kept lines of the newest start that a reading returns.
 pub const KEPT_LINES: usize = 16;
@@ -94,8 +95,8 @@ impl EndLabel {
     }
 }
 
-/// A `label=` word of the labels' form outside [`LABELS`], as its `end` line holds it. Only [`read`]
-/// makes one.
+/// A `label=` word of the labels' form outside [`LABELS`], as its `end` line holds it. Only [`read`] and
+/// [`runs`] make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unlisted(String);
 
@@ -288,7 +289,7 @@ pub fn read(record: &[u8]) -> Reading {
 /// it, whether or not it reads: a `start` line whose three fields, process ID, start tick or command line
 /// do not read as the writer writes them is no child, and the lines behind it are read for none. A start
 /// whose write left no whole line is no boundary: the lines behind that part are read for the child ahead
-/// of it.
+/// of it. A child takes no line behind its `end` line.
 pub fn runs(record: &[u8]) -> Vec<Run> {
     children(record).0
 }
@@ -481,7 +482,9 @@ pub fn newest(state: &Path) -> io::Result<Reading> {
 }
 
 /// Reads the supervisor's record of the state directory `state` for its children ([`runs`]), as [`newest`]
-/// reads it: with no lock, no link followed, and the record's last [`TAIL_BYTES`] at the most.
+/// reads it: with no lock, no link followed, and the record's last [`TAIL_BYTES`] at the most. It speaks
+/// for those bytes alone: a child whose `start` line stands ahead of them is not given. Its caller runs
+/// no reset of the state directory beside it.
 ///
 /// # Errors
 ///

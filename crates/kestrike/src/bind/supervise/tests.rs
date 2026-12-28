@@ -2876,28 +2876,29 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
     );
 }
 
-/// The exercise's kill reaches the child that the record names and no other process, and its note names
-/// that child. While the first child serves, the script lays seven records in a second state directory,
-/// each the first child's `start` line with one thing changed: a start tick one greater, one less, another
-/// word in the command line, no start tick, an `end` line behind it, a `start` line behind it whose process
-/// ID does not read, and behind it the `start` line and the `end` line of a newer child under another
-/// process ID. A kill over each is refused by its own
-/// cause, writes no kill file, and leaves the child running, which a descriptor of the child shows: a kill
-/// that signalled the recorded process ID, with no comparison of the tick and the command line, would end
-/// the child under the first three, and one that compared the tick by its order under the first or the
-/// second; a kill that fell back to the child ahead of a start it cannot read
-/// would end it under the sixth, where the record's newest child is another process, and a kill that
-/// took the newest child with no end, in the place of the newest child, would end it under the last. The
-/// first child has started a process that sleeps, a child of its shell and no child of the case's
-/// process. A kill over a record that names that process by its ID, its start tick and its command line
-/// ends it, which a descriptor opened ahead of the kill shows: a kill that could hold a child of its
-/// caller alone would refuse it, as it would refuse every kill on a host, where the supervisor's child is
-/// no child of the command that kills. The kill over the
-/// supervisor's own state directory then ends the first
-/// child: the shell reads that end as signal 9 and starts the second child, which runs to the stop, so
-/// the signal reached neither the supervising process, which is the case's own, nor the next child. The
-/// note names the first child and not the second, its two readings stand between the first child's
-/// `start` line and its `end` line, and the kill file holds the note's one line.
+/// The exercise's kill signals the process that a descriptor names, opened for the process ID of the
+/// record's newest child, and sends nothing unless that process's start tick and command line are the
+/// record's; its note names that child. While the first child serves, the script lays seven records in a
+/// second state directory, each the first child's `start` line with one thing changed: a start tick one
+/// greater, one less, another word in the command line, no start tick, an `end` line behind it, a `start`
+/// line behind it whose process ID does not read, and behind it the `start` line and the `end` line of a
+/// newer child under another process ID. A kill over each is refused by its own cause, writes no kill
+/// file, and leaves the child running, which a descriptor of the child shows: a kill that signalled the
+/// recorded process ID, with no comparison of the tick and the command line, would end the child under
+/// the first three, and one that compared the tick by its order under the first or the second; a kill
+/// that fell back to the child ahead of a start it cannot read would end it under the sixth, where the
+/// record's newest child is another process, and a kill that took the newest child with no end, in the
+/// place of the newest child, would end it under the last. The first child has started a process that
+/// sleeps, a child of its shell and no child of the case's process. A kill over a record that names that
+/// process by its ID, its start tick and its command line ends it, which a descriptor opened ahead of the
+/// kill shows: a kill that could hold a child of its caller alone would refuse it, as it would refuse
+/// every kill on a host, where the supervisor's child is no child of the command that kills. The kill
+/// over the supervisor's own state directory then ends the first child: the shell reads that end as
+/// signal 9 and starts the second child, which runs to the stop, so the signal reached neither the
+/// supervising process, which is the case's own, nor the next child. The note names the first child and
+/// not the second, its first reading stands between the time of the first child's `start` line and that
+/// of its `end` line, its second reading is no earlier than its first, and the kill file holds the note's
+/// one line.
 #[test]
 fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_child() {
     exact_child::run(
@@ -3036,13 +3037,13 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
 /// The run of a bind command returns the command's status and the first line of its standard output,
 /// whatever the command prints behind that line. The first command prints one line, then two mebibytes
 /// with no line feed, more than a pipe takes while nobody reads it (a pipe holds sixteen pages, a
-/// mebibyte where a page is 64 KiB), and exits 75 only where those bytes were written
-/// whole: a run that stopped reading behind the first line would leave the command waiting on its pipe,
-/// and the case's process would pass its deadline, and a run that closed its end of the pipe there would
-/// end the write short and the command at another status. The command runs in the caller's working
-/// directory and with its search path, and its standard input is the null device. A command that prints nothing returns an empty line, a first line
-/// longer than the function's bound is cut at 65,536 bytes, a command that a signal ends returns no exit
-/// code, and a program that does not stand is the start's error.
+/// mebibyte where a page is 64 KiB), and exits 75 only where those bytes were written whole: a run that
+/// stopped reading behind the first line would leave the command waiting on its pipe, and the case's
+/// process would pass its deadline, and a run that closed its end of the pipe there would end the write
+/// short and the command at another status. The command runs in the caller's working directory and with
+/// its search path, and its standard input is the null device. A command that prints nothing returns an
+/// empty line, a first line longer than the function's bound is cut at 65,536 bytes, a command that a
+/// signal ends returns no exit code, and a program that does not stand is the start's error.
 #[test]
 fn a_bind_command_s_run_returns_its_status_and_its_first_line_and_reads_its_output_to_the_end() {
     exact_child::run(

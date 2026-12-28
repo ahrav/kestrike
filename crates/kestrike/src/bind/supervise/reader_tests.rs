@@ -376,8 +376,8 @@ fn the_reader_passes_over_each_line_the_record_s_writer_does_not_write() {
 /// line is passed over, so the read under that bound returns the third line's start and no end, where a tail
 /// read that kept its cut first line would return the end the text holds. A bound that begins at the third
 /// line's first byte returns that start too: a tail that left out a line beginning on its first byte would
-/// return no start. A state directory with no record is
-/// refused as such, and the read takes no lock: it reads beside a holder of the supervisor's lock.
+/// return no start. A state directory with no record is refused as such, and the read takes no lock: it
+/// reads beside a holder of the supervisor's lock.
 #[test]
 fn the_read_of_a_state_directory_takes_the_record_s_end_and_refuses_a_directory_with_none() {
     let state = crate::scratch::own_dir(&temp_base(), "supervise-reader", 0o700);

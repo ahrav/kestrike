@@ -15,8 +15,9 @@
 //! - `reader` reads from the record's bytes the newest start with its phase and its kept lines, and the
 //!   newest end ([`read`], [`newest`]), and each child of the record in its order ([`runs`], [`recorded`]).
 //! - `exercise` is what a lab exercise's commands do beside a running supervisor, in another process: the
-//!   kill of the supervised child through a descriptor held to its recorded identity ([`kill`]), the note
-//!   of it ([`killed`]) and the run of a bind command ([`ran`]).
+//!   kill of the process that the record's newest child names, through a descriptor opened for its
+//!   process ID and sent nothing unless the process's start tick and command line are the record's
+//!   ([`kill`]), the note of it ([`killed`]) and the run of a bind command ([`ran`]).
 //!
 //! What the shell keeps to: it constructs no gate (the closed-gates rule of `gates_closed_tests`); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
