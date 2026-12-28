@@ -402,11 +402,15 @@ fn a_profile_s_evidence_gate_runs_a_case_only_with_a_regular_file_and_records_it
 }
 
 /// With the variable that the profile names for the abrupt-death evidence unset, the case is
-/// unrun and its entry holds no `evidence`: the recorded row holds the entry whole. That the lane
-/// opens no path for the unset variable only the source shows, since a case cannot plant a
-/// regular file at a path the lane would put in the variable's place. So the case reads the
-/// module's source outside its comments and requires that it spells no path from the root: the
-/// literal closes behind each `"/` of it, as in its test of an absolute path input.
+/// unrun and its entry holds no `evidence`: the recorded row holds the entry whole. A lane that
+/// opens a path of its own for the unset variable leaves the same entry where no regular file
+/// stands there, so the case shows the absence of that open by the source: outside its comments
+/// the module spells no path from the root, the literal closing behind each `"/` of it, as in
+/// its test of an absolute path input. A run that counts the lane's opens could show it as well,
+/// as the fixture `answering` of the crate's integration cases reports each call of one system
+/// call number; this case attempts none, since that count is of every open of the thread and
+/// names no path. The check lets through a default text in the variable's place, which opens
+/// the working directory, and a relative literal.
 #[test]
 fn an_unset_evidence_variable_leaves_the_case_unrun_and_the_module_spells_no_path_to_open() {
     let ran = replayed("evidence-unnamed");
