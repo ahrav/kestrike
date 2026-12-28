@@ -9696,8 +9696,9 @@ fn the_header_digest_refuses_a_listing_above_its_bound_and_reads_no_further() {
 /// gives the digest of the two. A stand-in `head` then takes the whole listing, so that the
 /// compiler ends at status 0, hands on the part that ends behind the first header's name and
 /// exits 1. That part reads as a whole rule of one header, and a script that kept the compiler's
-/// status alone printed the digest of that header: the script ends at the reader's status, with
-/// its line and no digest.
+/// status alone printed the digest of that header: the script ends at status 1, with its line on
+/// the readers' statuses and no digest. A compiler that exits 3 behind its whole listing, under
+/// the host's `head`, ends the script at its own status, 3, with no digest.
 #[test]
 fn the_header_digest_ends_where_the_reader_of_its_listing_failed_behind_a_part_of_it() {
     let tree = Tree::new("header-digest-reader");
@@ -9716,6 +9717,12 @@ fn the_header_digest_ends_where_the_reader_of_its_listing_failed_behind_a_part_o
         String::from_utf8(whole.stdout).unwrap(),
         stream_digest(root, b"a.h\0int a;\nb.h\0int b;\n")
     );
+    let failing = std::format!("{GCC}cat \"${{0%/*}}/deps\"\nexit 3\n");
+    executable(&stub, "cc", &failing);
+    let failed = listing_digest(&krate, &stub, &[include.as_os_str()]);
+    assert_eq!(failed.status.code(), Some(3));
+    assert!(failed.stdout.is_empty(), "a digest of a failed compiler");
+    executable(&stub, "cc", &std::format!("{GCC}cat \"${{0%/*}}/deps\"\n"));
     let failing = "cat > /dev/null\ncat \"${0%/*}/part\"\nexit 1\n";
     executable(&stub, "head", failing);
     let cut = listing_digest(&krate, &stub, &[include.as_os_str()]);
@@ -9723,7 +9730,60 @@ fn the_header_digest_ends_where_the_reader_of_its_listing_failed_behind_a_part_o
     assert!(cut.stdout.is_empty(), "a digest of a part of the listing");
     assert_eq!(
         String::from_utf8_lossy(&cut.stderr),
-        "header-digest.sh: head, which reads cc's listing to its bound, ended with status 1\n"
+        "header-digest.sh: the readers of cc's listing, head and tr, ended with status 1 and 0\n"
+    );
+}
+
+/// The shell drops a NUL byte from a text it keeps, so the script reads each NUL byte of the
+/// listing and of the driver's answer as a dollar sign, which its table refuses. A stand-in GCC
+/// lists a name with a NUL byte inside it whose spelling without the byte is the header `a.h`
+/// under the include root: a script that kept the listing as the shell leaves it hashed that
+/// header, and the script refuses the name by row L5, with a dollar sign in the byte's place.
+/// A rule of the bound and one byte, one of them a NUL byte, is refused by row L2, where the
+/// shell's count is the bound's. A driver whose answer to the three names holds a NUL byte is
+/// refused by row L1. No row gives a digest.
+#[test]
+fn the_header_digest_reads_a_nul_byte_of_the_listing_as_a_dollar_sign_and_counts_it() {
+    const BOUND: usize = 1 << 20;
+    let tree = Tree::new("header-digest-nul");
+    let root = &tree.0;
+    let (krate, stub, include) = listing_tree(root);
+    let at = include.display();
+    executable(&stub, "cc", &std::format!("{GCC}cat \"${{0%/*}}/deps\"\n"));
+    let refused = |deps: &[u8], line: &str| {
+        std::fs::write(stub.join("deps"), deps).unwrap();
+        let refused = listing_digest(&krate, &stub, &[include.as_os_str()]);
+        assert_eq!(refused.status.code(), Some(1), "{line}");
+        assert!(refused.stdout.is_empty(), "{line}: a digest");
+        assert_eq!(String::from_utf8_lossy(&refused.stderr), line);
+    };
+    let named = std::format!(
+        "header-digest.sh: cc lists a file whose name holds a space, a tab, a number sign, a \
+         backslash or a dollar sign, which the digest does not read: {at}/a$.h{}",
+        listing_row("L5")
+    );
+    refused(
+        std::format!("x: native/bindings.h {at}/a\0.h\n").as_bytes(),
+        &named,
+    );
+    let (head, tail) = ("x: native/bindings.h", std::format!(" {at}/a.h\n"));
+    let spaces = " ".repeat(BOUND - head.len() - tail.len());
+    let above = std::format!(
+        "header-digest.sh: cc lists more than 1048576 bytes{}",
+        listing_row("L2")
+    );
+    refused(std::format!("{head}{spaces}\0{tail}").as_bytes(), &above);
+    let answer = "case \" $* \" in *' -E '*) printf '11 __clang__\\0 __clang_version__\\n'; exit ;; \
+                  esac\ncat \"${0%/*}/deps\"\n";
+    executable(&stub, "cc", answer);
+    let driver = std::format!(
+        "header-digest.sh: cc is not GCC, whose listing alone the digest reads: it preprocesses \
+         `__GNUC__ __clang__ __clang_version__` to `11 __clang__$ __clang_version__`{}",
+        listing_row("L1")
+    );
+    refused(
+        std::format!("x: native/bindings.h {at}/a.h\n").as_bytes(),
+        &driver,
     );
 }
 
