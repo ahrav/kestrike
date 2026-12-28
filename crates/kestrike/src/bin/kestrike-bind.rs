@@ -1125,7 +1125,11 @@ fn bind_slip(
                  it records a binding of an earlier boot of this instance, as a reboot leaves it \
                  in a state directory that it keeps, run that same release, which clears the \
                  record where each device it names is on its kernel driver and prints cleared \
-                 the record of the earlier boot, and run this bind again; where \
+                 the record of the earlier boot, and run this bind again; where the volume of \
+                 such a record was detached from the instance and stays detached, give that \
+                 release --volume with that volume's ID and --detached, which clears the \
+                 record where no PCI function stands at the recorded address and no controller \
+                 of the host carries the recorded serial; where \
                  this bind belongs to another directory, give that one as --state-dir; where \
                  that release refuses the record, or where the record, the binding or its stop \
                  cannot be confirmed, escalate with this output to the owner of the host's \
@@ -1283,11 +1287,36 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
          as a bind of an earlier boot of this instance leaves it in a state directory that a \
          reboot keeps, and {takes}"
     );
+    let mut remedy = left_in_place(&record);
     let cause = match kept {
         EarlierBoot::BootId => format!(
             "{earlier} both IDs have the kernel's form, five groups of 8, 4, 4, 4 and 12 \
              lowercase hexadecimal digits joined by hyphens: one of the two has another form"
         ),
+        EarlierBoot::Serial { bdf, found } => {
+            let shown = match found {
+                Ok(at) => {
+                    remedy = format!(
+                        "the volume stands on this host, so it is not detached: where it is to \
+                         be bound again, bind it with --earlier-boot and this directory, which \
+                         binds it where it stands over this record; otherwise escalate with \
+                         this output to the owner of the host's bindings, and leave the record \
+                         {record} in place"
+                    );
+                    format!("the controller at {at} carries the recorded serial")
+                }
+                Err(error) => format!(
+                    "the look for a controller of the recorded serial ended with identity: \
+                     {error}, which does not show that no controller of the host carries it"
+                ),
+            };
+            format!(
+                "{earlier} each device it names is on its kernel driver, or, behind \
+                 --detached, where the controller's PCI function has left the host and no \
+                 controller of the host carries the recorded serial: no PCI function stands \
+                 at the recorded address {bdf}, and {shown}"
+            )
+        }
         EarlierBoot::Device {
             bdf,
             kernel,
@@ -1312,6 +1341,14 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
                 }
                 false => "",
             };
+            if *kernel == "nvme" && pci.is_none() && !arguments.detached {
+                remedy = format!(
+                    "where the record's volume was detached from the instance and stays \
+                     detached, give this release --volume with that volume's ID and --detached, \
+                     which clears the record where no PCI function stands at the recorded \
+                     address and no controller of the host carries the recorded serial; {remedy}"
+                );
+            }
             format!(
                 "{earlier} each device it names holds a PCI pair the record admits and is on \
                  its kernel driver, which the record names as its original driver: for the \
@@ -1320,7 +1357,7 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
             )
         }
     };
-    Slip::of(cause, left_in_place(&record))
+    Slip::of(cause, remedy)
 }
 
 /// `read_formats` returns each of `records` whose first line states another format, with that format, in
@@ -4785,7 +4822,7 @@ mod tests {
                 "where the record names those devices and no other and their dataplane has stopped, release it with kestrike-bind --release --state-dir /run/kb --other-state-dir /run/b, and with --other-state-dir for each other owner's state directory that this command did not give;",
                 "make a release or a bind below only where no hosted client ran on this boot of the host, as the Entry conditions of RB-bind-volume ask ahead of each, and where one ran or that cannot be shown, release nothing, leave the file in place and escalate with this output to the owner of the host's bindings;",
                 "that this command did not give; where the record's volume was detached from the instance inside this boot, give that release --volume with that volume's ID and --detached as well, so that it writes to no controller that stands at the recorded address; where it records a binding of an earlier boot",
-                "where it records a binding of an earlier boot of this instance, as a reboot leaves it in a state directory that it keeps, run that same release, which clears the record where each device it names is on its kernel driver and prints cleared the record of the earlier boot, and run this bind again;",
+                "where it records a binding of an earlier boot of this instance, as a reboot leaves it in a state directory that it keeps, run that same release, which clears the record where each device it names is on its kernel driver and prints cleared the record of the earlier boot, and run this bind again; where the volume of such a record was detached from the instance and stays detached, give that release --volume with that volume's ID and --detached, which clears the record where no PCI function stands at the recorded address and no controller of the host carries the recorded serial; where this bind belongs to another directory",
                 "where this bind belongs to another directory, give that one as --state-dir",
                 "where that release refuses the record, or where the record, the binding or its stop cannot be confirmed, escalate",
             ],
@@ -5284,6 +5321,54 @@ mod tests {
                 "for the device at 0000:00:1f.0 the release read no PCI pair that could be read \
                  and a driver link that could not be read, the record names the original driver \
                  nvme, and the clear needs nvme",
+            ],
+            &kept,
+        );
+        let told = "where the record's volume was detached from the instance and stays detached, \
+                    give this release --volume with that volume's ID and --detached, which clears \
+                    the record where no PCI function stands at the recorded address and no \
+                    controller of the host carries the recorded serial; where the binding meant";
+        assert!(unread[2].contains(told), "{unread:#?}");
+        let detached = release_request(&["--volume", VOLUME, "--detached"]);
+        let empty = || device("0000:00:1f.0", "nvme", None, None);
+        let again = bind_lines(&empty(), &detached, None);
+        assert!(!again[2].contains("--detached"), "{again:#?}");
+        let interface = device("0000:00:06.0", "ena", None, None);
+        let interface = bind_lines(&interface, &release_request(&[]), None);
+        assert!(!interface[2].contains("--detached"), "{interface:#?}");
+        let stands = BindError::EarlierBoot(EarlierBoot::Serial {
+            bdf: "0000:00:1f.0".into(),
+            found: Ok("0000:00:1d.0".into()),
+        });
+        assert_slip(
+            &bind_lines(&stands, &detached, None),
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                earlier,
+                "a release clears such a record only where each device it names is on its kernel \
+                 driver, or, behind --detached, where the controller's PCI function has left the \
+                 host and no controller of the host carries the recorded serial: no PCI function \
+                 stands at the recorded address 0000:00:1f.0, and the controller at 0000:00:1d.0 \
+                 carries the recorded serial",
+            ],
+            &[
+                "the volume stands on this host, so it is not detached: where it is to be bound \
+                 again, bind it with --earlier-boot and this directory, which binds it where it \
+                 stands over this record; otherwise escalate with this output to the owner of \
+                 the host's bindings, and leave the record /run/kb/mappings in place",
+            ],
+        );
+        let unlisted = BindError::EarlierBoot(EarlierBoot::Serial {
+            bdf: "0000:00:1f.0".into(),
+            found: Err(IdentityError::Unverifiable("controllers")),
+        });
+        assert_slip(
+            &bind_lines(&unlisted, &detached, None),
+            "kestrike-bind: Mappings(Boot)",
+            &[
+                "no PCI function stands at the recorded address 0000:00:1f.0, and the look for a \
+                 controller of the recorded serial ended with identity: unverifiable \
+                 what=controllers, which does not show that no controller of the host carries it",
             ],
             &kept,
         );

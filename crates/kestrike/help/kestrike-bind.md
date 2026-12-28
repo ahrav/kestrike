@@ -1510,7 +1510,9 @@ names another original driver, or a recorded device that is absent,
 holds other PCI IDs, sits on another driver or on none, as one bound to
 `vfio-pci` again does, or whose driver link could not be read. For a
 device, the cause line names it with the PCI IDs and the driver the
-release read and the original driver the record names.
+release read and the original driver the record names. An absent
+controller has one exception, under `--detached`, which the paragraph
+on that option states.
 
 A release with `--volume <id>` names the volume it expects the record to
 name, in either form of the ID. Behind its checks of the record's
@@ -1554,11 +1556,29 @@ stands at the recorded address, the record stays, a release with
 `AlreadyBound`. The record goes by the same command once that function
 has left the host, or behind a reboot by the clear of a record of an
 earlier boot, which removes the record with no driver write where a
-controller of the recorded PCI IDs stands at the address on `nvme`. So
-once the function has left, run the same command ahead of any reboot:
-behind a reboot with the address empty, the clear refuses and the record
-stays. The
-option changes nothing in that clear and nothing in the check of a
+controller of the recorded PCI IDs stands at the address on `nvme`.
+Behind a reboot the option gives that clear one more case, for the
+recorded controller alone. Where the record names `nvme` as that
+controller's original driver, a row of the identity table holds the
+recorded kind and PCI IDs, the kernel's listing of PCI functions holds
+no entry of the recorded address, as stated above, and the look that a
+bind makes for the controller of a serial finds no controller of the
+recorded serial, the release clears the record and prints
+`cleared the record of the earlier boot <boot>`, the line of every
+clear. That look reads the serial of each controller of the host's
+controller listing under a whole `/sys` and answers `not-found` only
+behind all of them. Where a controller carries the recorded serial, the
+release refuses with `Mappings(Boot)` and keeps the record, and its
+cause line names that controller's address: the volume then stands on
+the host, and a bind with `--earlier-boot` binds it there. Where the
+look ends otherwise, as under a mount over the controller listing or
+beside a controller whose serial does not read, the release refuses the
+same way and its cause line names the look's end. A controller on
+`vfio-pci` or on no driver has no entry in that listing, so the look
+shows the controllers on `nvme` alone. A release with no `--detached`
+refuses at an empty address as before, and a function that stands at
+the address is judged as without the option. The
+option changes nothing in the check of a
 recorded ENI. `--detached` stands beside `--release` and `--volume`
 alone: a release with no `--volume`, a bind and a `--move-kept` that name
 it exit 2 with `choose one action`.

@@ -16,10 +16,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::binder::{BindError, BindRequest, Binder, Released, mappings_path};
+use super::binder::{BindError, BindRequest, Binder, EarlierBoot, Released, mappings_path};
 use super::binder_tests::{ALLOWLISTED, ENI_REPLAY, bind_eni, observed};
 use super::fixture::{
-    BDF, ENI_BDF, ENI_MAC, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, VOLUME, answered,
+    BDF, BOOT, ENI_BDF, ENI_MAC, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, VOLUME, answered,
     group_of, listened, make_fifo, release as reader_of,
 };
 use super::held_directory::HeldDirectory;
@@ -265,6 +265,14 @@ impl World {
         let mut world = Self::new();
         world.bound(Owner::A, listed);
         world.leave(X);
+        world
+    }
+
+    /// `Owner::A`'s record belongs to the boot preceding [`LATER_BOOT`], and [`X`] is empty.
+    fn rebooted() -> Self {
+        let world = Self::detached(true);
+        let boot = "proc/sys/kernel/random/boot_id";
+        world.fixture.file(boot, &format!("{LATER_BOOT}\n"));
         world
     }
 
@@ -763,13 +771,89 @@ fn a_detached_release_skips_the_controller_that_left_and_removes_the_record() {
 /// `Owner::A`'s record.
 #[test]
 fn a_release_of_an_earlier_boot_s_record_keeps_it_where_the_controller_left() {
-    let world = World::detached(true);
-    let boot = "proc/sys/kernel/random/boot_id";
-    world.fixture.file(boot, &format!("{LATER_BOOT}\n"));
+    let world = World::rebooted();
     let before = world.bytes(Owner::A);
     let outcome = world.release(Owner::A, true);
     assert!(outcome.refused("EarlierBoot"), "{outcome:?}");
+    let binder = world.tool(Owner::A);
+    let named = binder.release_expecting(&[], V1, false).0;
+    let kept =
+        matches!(&named, Err(BindError::EarlierBoot(EarlierBoot::Device { bdf, .. })) if bdf == X);
+    assert!(kept, "a release that names the volume alone: {named:?}");
     assert!(world.bytes(Owner::A) == before, "the record's bytes");
+}
+
+#[test]
+fn a_detached_release_clears_an_earlier_boot_s_record_where_the_controller_left_and_no_controller_carries_its_serial()
+ {
+    for listed in [true, false] {
+        let mut world = World::rebooted();
+        world.attach(V2, Z);
+        let outcome = world.call(Op::Detached(Owner::A), listed);
+        let boot = BOOT.to_owned();
+        let cleared = Outcome {
+            end: Some(Released::Cleared { boot }),
+            ..released(&[])
+        };
+        assert_eq!(outcome, cleared, "listed {listed}");
+        assert_eq!(world.record(Owner::A), None, "listed {listed}");
+        world.attach(V1, X);
+        world.bound(Owner::A, listed);
+        assert_eq!(world.record(Owner::A), names(V1, X), "listed {listed}");
+    }
+}
+
+fn unmet(world: &World, what: &str) -> EarlierBoot {
+    let before = world.bytes(Owner::A);
+    let binder = world.tool(Owner::A);
+    let ended = binder.release_expecting(&[], V1, true).0;
+    assert_eq!(binder.kernel.writes.take(), [], "{what}: driver writes");
+    assert_eq!(binder.kernel.runs.take(), [] as [String; 0], "{what}");
+    assert!(world.bytes(Owner::A) == before, "{what}: the record");
+    match ended {
+        Err(BindError::EarlierBoot(unmet)) => unmet,
+        ended => panic!("{what}: {ended:?}"),
+    }
+}
+
+#[test]
+fn a_detached_release_keeps_an_earlier_boot_s_record_where_its_volume_stands_at_another_address() {
+    let mut world = World::rebooted();
+    world.attach(V1, Z);
+    let serial = |found| EarlierBoot::Serial {
+        bdf: X.to_owned(),
+        found,
+    };
+    assert_eq!(unmet(&world, "V1 at Z"), serial(Ok(Z.to_owned())));
+    world.leave(Z);
+    world.attach(V2, Z);
+    world.fixture.mounts(&format!(
+        "{ROOT}{SYSFS}tmpfs /sys/class/nvme tmpfs rw 0 0\n"
+    ));
+    let covered = IdentityError::Unverifiable("controllers");
+    assert_eq!(unmet(&world, "a covered listing"), serial(Err(covered)));
+}
+
+#[test]
+fn a_detached_release_admits_no_function_that_the_clear_refuses_at_the_recorded_address() {
+    let mut world = World::rebooted();
+    world.attach(V2, X);
+    let device = format!("sys/bus/pci/devices/{X}/device");
+    world.fixture.file(&device, "0x0065\n");
+    let read = |unmet| match unmet {
+        EarlierBoot::Device { bdf, pci, .. } => (bdf, pci),
+        unmet => panic!("{unmet:?}"),
+    };
+    assert_eq!(
+        read(unmet(&world, "another PCI pair")),
+        (X.to_owned(), Some((0x1d0f, 0x0065)))
+    );
+    world.fixture.file(&device, "0x8061\n");
+    let outcome = world.call(Op::Detached(Owner::A), true);
+    let boot = BOOT.to_owned();
+    assert_eq!(outcome.end, Some(Released::Cleared { boot }));
+    assert_eq!((outcome.writes, outcome.commands), (vec![], vec![]));
+    assert_eq!(world.driver(X).as_deref(), Some("nvme"));
 }
 
 /// When the recorded ENI's PCI function leaves and the controller remains on the host, `release` retains

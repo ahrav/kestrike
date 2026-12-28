@@ -1211,11 +1211,29 @@ later record that closed either. With no such record, or where one of the reads 
   The ways out are two, and each is the escalation's to rule: that function's departure from the instance,
   behind which the same command prints the skip's line, or a reboot of the instance, which empties a state
   directory under `/run`, and behind which a release over a record that outlasted it clears the record of
-  the earlier boot, with no driver write, only where a controller of the recorded PCI pair stands at the
-  address on `nvme`, as the Rollback of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) states.
-  For a record that outlasts it, a reboot behind which the address stands empty closes both: the clear refuses
-  there, and the skip serves a record of the running boot alone, so once the function has left, the same command
-  comes ahead of any reboot.
+  the earlier boot, with no driver write, where a controller of the recorded PCI pair stands at the
+  address on `nvme`, as the Rollback of [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) states, or,
+  for a release with `--volume` and `--detached`, where no function stands at the address and no controller
+  of the instance carries the recorded serial.
+  A record of an earlier boot is no target of this step: the record condition's read prints
+  `record: of another boot` for it, which is a stop, and the item on `AlreadyBound` in the Deviation of
+  [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind) holds its two releases. Behind a reboot that left
+  the address empty, the second of them, this step's command, prints
+  `cleared the record of the earlier boot <boot>` and exits 0, with no driver write, where the listing of
+  PCI functions shows no function at the recorded address, certified as for the skip, and the instance's
+  controllers, each read for its serial, show none of the recorded serial. It refuses with `Mappings(Boot)`
+  and keeps the record where a controller carries that serial, since the volume then stands on the
+  instance at another address and a bind with `--earlier-boot` binds it there, and where the controllers
+  cannot be listed whole. A release without `--detached` refuses at an empty address as before. Where the
+  provider places another volume's controller at the recorded address on `nvme`, a release clears the
+  record with or without the option: in the run that
+  [What has been run](RB-bind-volume.md#what-has-been-run) of RB-bind-volume records, another volume
+  attached under the same device name took the recorded address in 3 of 3 later attaches, and the release
+  of the first volume then printed the cleared line and exited 0 with no driver write.
+  Where the owner of the function that took the address bound it with `{stray_state_dir}` left out of its
+  command, two records name the address: each release that names the other's directory refuses with
+  `OtherOwner`, and that ends where that owner releases, or binds again, with the directories as its bind
+  named them.
   `released` is no end of this step's command: a release with `--detached` restores no controller, so
   that line shows a release that was run without the option and goes to the Deviation. One run of this release
   on a host stands behind this step, the rehearsal of 2026-12-28 that

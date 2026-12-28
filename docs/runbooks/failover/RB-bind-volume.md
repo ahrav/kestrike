@@ -11,7 +11,7 @@
 | Global abort | Step 2 prints a line behind its two headings. Step 2's script exits with another status than 0. A process that opens the namespace starts, or is started, between step 2 and the return of step 3. A stop of a hosted client reads unresolved on the present boot of `{bind_host}`, by the Entry conditions' rule, or the client use of the host since the boot began cannot be established, at any step. |
 | Required access | Root on `{bind_host}` with every capability, in the host's PID namespace and user namespace, and with the host's own `/proc` and `/sys`: the mount table of the shell names `/proc` once and as procfs with no `hidepid`, names `/sys` once and as sysfs, and names no mount at or inside a process's directory or the `block`, `class` or `devices` tree of `/sys` (steps 1 to 4). The script of step 2 tests `CAP_SYS_PTRACE` and one of `CAP_SYS_ADMIN` and `CAP_CHECKPOINT_RESTORE`, and any other capability the kernel asks for shows as an error line of a scan; `{wc_manifest}` (steps 1 and 3), the checkout `{bind_checkout}` (step 2), `{bind_state_dir}` (steps 3, 4 and U1), each other owner's `{other_state_dir}` (steps 3 and 4) and the units `{lock_units}` (step U1); the owner's error stream or its unit's journal, through the owner's operator (step 4); `{ec2_read_role}`, for step 1's read of the volume's type and its Multi-Attach setting: through the profile `{ec2_read_profile}` for the read's first form, which runs where the operator holds that profile, and without that profile for its second form, which runs where the operator holds the role and not that profile. |
 | Decision authority | `{oncall}` |
-| Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check and its count both miss it: what that process loses does not return; and where a process that holds the namespace open stores to it through a mapping while the tool's count sets the block size: the kernel can drop that store with no error, whatever the tool then answers); step 3 is otherwise REVERSIBLE by a release, which is made only while the Entry conditions' rule still admits one: a hosted client that runs on `{bind_host}` behind the bind bars every release on that boot, and a release of a record of an earlier boot restores no device: it clears the record only where each device the record names stands on its kernel driver; step U1 REVERSIBLE; steps 1 and 2 READ-ONLY; step 4 reads, and makes at most one release, by step 3's Rollback |
+| Highest effect and overlays | IRREVERSIBLE (step 3, where a process holds the namespace open and the tool's check and its count both miss it: what that process loses does not return; and where a process that holds the namespace open stores to it through a mapping while the tool's count sets the block size: the kernel can drop that store with no error, whatever the tool then answers); step 3 is otherwise REVERSIBLE by a release, which is made only while the Entry conditions' rule still admits one: a hosted client that runs on `{bind_host}` behind the bind bars every release on that boot, and a release of a record of an earlier boot restores no device: it clears the record only where each device the record names stands on its kernel driver or, for a release with `--detached`, the recorded controller has left the host; step U1 REVERSIBLE; steps 1 and 2 READ-ONLY; step 4 reads, and makes at most one release, by step 3's Rollback |
 | Execution ownership | `{oncall}` executes, and makes step 2's read right before step 3. |
 | Verification | Step 2's last read, made right before the bind, printed no line behind its two headings, which hold step 1's device lines, and exited 0; the tool printed `bound` and exited 0; the read of the record and its devices, `kestrike-inspect bind-record`, printed the lines of step 3's Expected invariant, each `driver:` line ending in `/vfio-pci`. |
 | Escalation | `{escalation_owner}` |
@@ -883,7 +883,7 @@ What the read does not see:
   sets the block size; otherwise REVERSIBLE by a release, which is made only while the Entry
   conditions' rule still admits one: a hosted client that runs on `{bind_host}` behind the bind
   bars every release on that boot, and a release of a record of an earlier boot restores no device: it clears
-  the record only where each device the record names stands on its kernel driver
+  the record only where each device the record names stands on its kernel driver or, for a release with `--detached`, the recorded controller has left the host
 - **Precondition:** step 2, made by the operator who binds, right before this step, printed no line behind its two
   headings and exited 0, and its Target proof held; no service that opens the namespace has started since. Right
   before this step, apply the Entry conditions' rule on a hosted client with its reads made afresh: no stop of a
@@ -1669,7 +1669,7 @@ What the read does not see:
     refusal shows that a record stands there and that this bind was not made. The tool read no record for it, so the
     refusal does not show which device the record names, which driver that device is on, or that the bind which
     wrote the record ran to its end. Where `--state-dir` named another directory than `{bind_state_dir}`, give
-    `{bind_state_dir}`. The reads and the one release of this item, in the order in which they are typed, each
+    `{bind_state_dir}`. The reads and the two releases of this item, in the order in which they are typed, each
     with the answer that lets the reader go on; the sentences behind the list state what each answer shows:
 
     1. Read the kept output of the bind that wrote the record, in this step's Evidence in `{evidence_store}`.
@@ -1682,7 +1682,8 @@ What the read does not see:
        `--eni` and the refused command's `--eni` value where it gave one. Where `id` or `bdf` is empty in this
        shell, give `{volume_id}` and the address of the kept `bound` line, the `bdf` of its `nvme` binding;
        where that line holds none, escalate. Keep every other bind, release and client start off
-       `{bind_state_dir}` from this read until item 3's release has returned; where that cannot be kept, make
+       `{bind_state_dir}` from this read until item 3's release, and item 4's where it is made, has returned;
+       where that cannot be kept, make
        no release and escalate. Exit 0 with the Expected invariant's
        four lines, or six with `--eni`, each `driver:` line ending in `/vfio-pci`: the record's bind is in place; go on as
        behind a bind that met its Expected invariant. Exit 0 with three lines, the last
@@ -1699,7 +1700,18 @@ What the read does not see:
        `cleared the record of the earlier boot <boot>`, with the `boot=` value of item 2's `record:` line, and
        exit 0: take each kept staging entry through its
        item, then run step 2 and this step's bind again. Any other end, `released` among them: make no further
-       release, start no bind in that directory, and escalate.
+       release, start no bind in that directory, and escalate, but for the one refusal of item 4.
+    4. Only behind item 3's release where it printed `kestrike-bind: Mappings(Boot)` and a `cause:` line that
+       reads `no PCI pair that could be read` for the device at the `nvme.bdf=` address of item 2's `record:`
+       line, and only for a record whose volume, the `nvme.volume=` of that line, was detached from
+       `{bind_host}` and stays detached: the attachment listing,
+       `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids <that volume's ID>`,
+       shows no attachment of it to the instance of `{bind_host}`. Under item 3's two prerequisites and its
+       hold, as the next command of this shell:
+       `kestrike-bind --release --volume <that volume's ID> --detached --state-dir {bind_state_dir}`, with
+       the `--other-state-dir` values of item 3. `cleared the record of the earlier boot <boot>` and exit 0:
+       go on as behind item 3's cleared line. Any other end: make no further release, start no bind in that
+       directory, and escalate.
 
     The entry is from a bind that ended with a line where that bind's kept output, in this step's Evidence,
     holds its `bound` line: the tool writes `bound` behind its last device write alone
@@ -1714,7 +1726,7 @@ What the read does not see:
     `bound` line of that bind, the `bdf` of its `nvme` binding, and make the read with `{volume_id}` and that
     address; where that line holds no address, escalate to `{escalation_owner}` with the refusal. The record
     is no source of the address the read holds it to. Make no release and start no bind in that
-    directory on this refusal, whatever the read prints, but for the one release below, of a record of another
+    directory on this refusal, whatever the read prints, but for the two releases below, of a record of another
     boot. Where the read exits 0 and prints the Expected invariant's
     lines and no other, four for a command without `--eni` and six for one with it, each `driver:` line ending in
     `/vfio-pci`, the bind stands: the record is one the tool's reader takes, of this boot of this instance, it names
@@ -1749,13 +1761,35 @@ What the read does not see:
     recorded address on its kernel driver, `nvme` for a controller and `ena` for an ENI, with PCI IDs the record
     admits. A release that refuses with `Mappings(Boot)` kept the record byte for byte, and its cause names the
     boot ID's form or the device with the PCI IDs and the driver the release read, as for a device bound to
-    `vfio-pci` again. The release reads the record anew under its own lock, and the read ahead of it holds nothing
+    `vfio-pci` again. A cause that reads `no PCI pair that could be read` at the controller's address shows
+    that the release read no function there, as behind a detach of the record's volume ahead of the reboot,
+    and no release without `--detached` clears such a record while the address stays empty. Item 4's
+    release is the act for it. With `--volume` and `--detached` the release takes the operator's word that
+    the volume is detached and holds it to the host: it clears the record, with no driver write and with the
+    same cleared line, where the kernel's listing of PCI functions holds no entry of the recorded address,
+    certified as for a controller that left inside the boot (the Rollback), and the look that a bind makes
+    for a serial finds no controller of the recorded serial among the host's controllers, each read for its
+    serial under a whole `/sys` (`check_clear` in `bind/binder.rs`). It refuses with `Mappings(Boot)` and
+    keeps the record where a controller carries that serial: the cause names that controller's address, the
+    volume stands on the host and is not detached, and where it is to be bound again, step 2 and this step's
+    bind with `--earlier-boot` bind it where it stands, over the record. It refuses the same way where the
+    look ended otherwise than with `not-found`, as under a mount over the controller listing or beside a
+    controller whose serial does not read, and where a function that the clear does not admit stands at the
+    address. The look reads the controllers on `nvme` alone: a controller on `vfio-pci` or on no driver shows
+    no serial, which is why item 4 asks the attachment listing first. A controller of the recorded PCI IDs
+    that the provider places at the recorded address, whichever volume it serves, lets item 3's release
+    clear the record with no `--detached`: in the run of 2026-12-28 ([What has been run](#what-has-been-run))
+    another volume attached under the same device name took the recorded address in 3 of 3 later attaches,
+    and the release of the first volume then printed the cleared line and exited 0 with no driver write.
+    Which address an attach takes is the provider's, and this item attaches no volume for it.
+    The release reads the record anew under its own lock, and the read ahead of it holds nothing
     at that moment: where a bind of this boot put its record there in between, the release restores that record's
     devices and prints `released`. So where the other binds, releases and client starts cannot be kept off the
     directory, make no release and escalate to `{escalation_owner}` with the read's output; and where the release
+    of item 3 or of item 4
     ends any other way than with the cleared line and exit 0, `released` among them, make no further release, start
     no bind in that directory, and escalate to `{escalation_owner}` with the read's output, the release's output
-    and the bind's refusal.
+    and the bind's refusal; item 4's release behind item 3's refusal is the one further release.
     Any other result of the read licenses nothing: a `record:` line that ends `no read of a device` or
     `no read of its device`, as for a record of another volume, another address, another ENI or
     another instance; `record: unread:`, as for a record that holds a key twice; `record: refused:` or
@@ -1779,9 +1813,9 @@ What the read does not see:
     and attempts to restore the devices that record names, and no read a person makes ahead of it holds at that moment.
     Whether that
     release is made is the escalation's to rule, except behind a detach of RB-retirement step 7, where that
-    step's request, approval and mark hold. The one release this step runs behind `AlreadyBound` is the one
-    above, of a record of another boot, which the same remedy line names for a binding of an earlier boot and which
-    restores no device.
+    step's request, approval and mark hold. The releases this step runs behind `AlreadyBound` are the two
+    above, of a record of another boot, which the same remedy line names for a binding of an earlier boot and
+    which restore no device.
   - **A kept staging entry.** A line
     `kestrike-bind: owner lock: kept the staging entry "<name>" in <directory>: <cause>; see RB-bind-volume step 3`
     on standard error, also behind `kestrike-soak:` or `kestrike-client:`: a sweep left an entry at a
@@ -2175,7 +2209,10 @@ What the read does not see:
   ahead of every release.
   Over a record of another boot of this instance, which the Deviation's item on `AlreadyBound` tells by the
   read's line `record: of another boot`, the same command restores no device: it clears the record, prints
-  `cleared the record of the earlier boot <boot>` and exits 0, or refuses and keeps it, as that item states; where
+  `cleared the record of the earlier boot <boot>` and exits 0, or refuses and keeps it, as that item states; with
+  `--volume` and `--detached` it clears such a record as well where no function stands at the recorded
+  controller's address and no controller of the host carries the recorded serial, as that item's fourth
+  entry states; where
   it prints `mappings failed`, the unlink can have removed the record ahead of a directory open or sync that
   failed, and that item's escalation holds with no further release. Where `{bind_state_dir}` holds no mappings
   record at the release's read, the command with no `--volume` prints
@@ -2185,6 +2222,9 @@ What the read does not see:
   escalate to `{escalation_owner}` with the output where a release was owed. With `--volume` the command prints
   no such line there: it compared no volume, refuses with `kestrike-bind: Mappings(Io(...))` of kind `NotFound`
   and exits 1, and its cause line names the directory it read, which the same compare and escalation take. A
+  release with `--volume` that is typed a second time behind one that removed the record ends at that
+  refusal as well, so where the first run's line was lost it shows a directory that holds no record, and by
+  itself no wrong directory. A
   release reads the other owners' records by the same check (`Binder::release` in `bind/binder.rs`). It returns
   nothing that a process lost to a miss. Nor does it return a store that the count's set of the block size
   dropped. An unresolved stop of a hosted client on the present boot of `{bind_host}` is a stop
@@ -2839,7 +2879,7 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   over that directory, leave the record in place, and escalate to `{escalation_owner}` with the lines. The
   release that the remedy names is run with the build that wrote the record, by the binding's owner, and this
   runbook holds no step for it: [RB-wave](RB-wave.md) step 9 states that crossing and the hosts it withholds. The remedy of `kestrike-soak: mappings: Boot`
-  names the release of a record of an earlier boot. This runbook runs that release in one place, item 3 of
+  names the release of a record of an earlier boot. This runbook runs that release in one place, items 3 and 4 of
   step 3's `AlreadyBound` item, behind that item's reads and under its conditions. The remedy says that a
   release is not the act where a hosted client ran on this boot, as the Entry conditions state: release
   nothing there and escalate with the output.
@@ -3495,8 +3535,12 @@ route:
     later than the unit waited, it is not attached, or a stop of the instance replaced an instance storage
     disk, whose serial is another. Where step 1's first block names the volume's controller on `nvme`, start
     the unit by hand as below. The unit binds no other serial than its file's, and the record of the earlier
-    boot stands: for a disk of another serial, and for a volume that stays away, escalate to
-    `{escalation_owner}` with the journal. The release of that record, the bind of the new disk and the file's
+    boot stands. For a volume that was detached and stays detached, the release of that record is the one
+    of the item on `AlreadyBound` in [step 3](#step-3-bind)'s Deviation, by its reads and under its
+    conditions, with the record's volume in the place of `{volume_id}`: its fourth entry clears a record
+    whose controller's address stands empty. The unit's file still names that volume, so each start still
+    ends at this line until the file changes: for that, and for a disk of another serial, escalate to
+    `{escalation_owner}` with the journal. The bind of the new disk and the file's
     new serial are that escalation's to rule.
   - `identity: in-use device=<name>`: a process held the namespace, and the run wrote no driver attribute.
     Step 3's Deviation states the line, and step 2's read, by an operator, names the holder.
@@ -4358,7 +4402,9 @@ statements, and what does not:
   no part of the run, and neither were steps 1 and 2 of this runbook. No attach under another device name
   was made, so no run shows whether the provider gives the address again under another name, and
   `kestrike-bind --earlier-boot` ran 0 times over the record that the reboot left. One `sync` stood ahead
-  of the reboot, so the run shows nothing of a record that had not reached the disk. Each other end of that
+  of the reboot, so the run shows nothing of a record that had not reached the disk. That run's build
+  refused at the empty address behind the reboot: the clear of such a record by a release with `--detached`
+  ran 0 times on a host, and so did its refusal over a volume that stands at another address. Each other end of that
   release rests on the cases of `bind/attachment_change_tests.rs`, which run it on the bind module's
   fixture, a file tree and a fake kernel. The rows DETACH-RELEASE and FENCE-EXCLUSION of
   `docs/storage-assumptions.md` record detaches of a volume whose device a process held through `vfio-pci`, by
