@@ -106,7 +106,7 @@ impl Graph {
                 writes = binder.kernel.writes.take();
             }
             Event::Slip(b, earlier) => {
-                let names = std::mem::replace(&mut live.host.names, [false, false]);
+                let names = std::mem::take(&mut live.host.names);
                 let act = if earlier { Act::Unit(b) } else { Act::Bind(b) };
                 let (said, status, wrote) = live.host.act(act);
                 live.host.names = names;
