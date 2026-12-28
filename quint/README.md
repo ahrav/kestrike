@@ -473,8 +473,8 @@ QUINT_HOST_RUN=$name EVIDENCE=DIR1 bash scripts/rust-lane.sh quint 1 &
 wait
 ```
 
-The join refuses a shard whose runner starts more than 365 minutes behind the
-second the name states: the lane's 360-minute runner deadline and 5 minutes of
+The join refuses a shard whose runner starts more than 415 minutes behind the
+second the name states: the lane's 410-minute runner deadline and 5 minutes of
 clock slack. A shard started only after the other has ended can start past
 that minute while the first ran inside its own deadline, and the join then
 refuses it. The tools come first because two shards that both find the tool
@@ -629,7 +629,7 @@ identity record and in each results record, so a host shard and a GitHub
 shard join under neither run. It holds each host shard to the revision and
 the registry digest of the joining checkout, and its runner's recorded start
 to the window the name opens: no earlier than 5 minutes ahead of the second
-the name states, and no later than the lane's 360-minute runner deadline and
+the name states, and no later than the lane's 410-minute runner deadline and
 those 5 minutes behind it. A run started again takes a new name, with both
 shards; a shard run again under a kept name past that window, and a second
 shard a day behind the first, are refused. The workflow's aggregate credits a
