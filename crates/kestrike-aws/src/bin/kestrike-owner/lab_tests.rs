@@ -269,6 +269,7 @@ pub(crate) fn record(state: &Path, nvme: Option<&NvmeBinding>) {
         },
         nvme: nvme.cloned(),
         eni: nvme.is_none().then(interface),
+        marks: kestrike::bind::Marks::default(),
     };
     let written = mappings.write(&state.join("mappings"));
     written.expect("the mappings record");
@@ -798,6 +799,7 @@ fn sent<A: AsRef<std::ffi::OsStr>>(
 /// again, with the request the live guard holds left set, and admitted behind the first one's drop, where it
 /// clears the flag.
 fn guarded_stop() {
+    crate::run::tests::one_case_child();
     let busy = || {
         let second = LabStop::install()
             .err()
@@ -931,6 +933,7 @@ pub(crate) fn lab_host(
         },
         nvme: Some(mapping(DeviceKind::Ebs, 0x8061)),
         eni: None,
+        marks: kestrike::bind::Marks::default(),
     };
     mappings
         .write(&kestrike::bind::mappings_path(&state))

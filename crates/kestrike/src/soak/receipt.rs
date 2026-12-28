@@ -34,10 +34,10 @@ use std::time::{Duration, Instant};
 use super::inputs::InForce;
 use super::output::{Descriptor, Threaded};
 use super::partial::{Access, PARTIAL_SUFFIX, Partial, partial_name, replaceable};
-use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR};
+use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR, shard_record};
 use crate::bind::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HOST_KEY_NAME, HeldDirectory, MAPPINGS_NAME,
-    OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HOST_KEY_NAME, HeldDirectory, LOCK_NAME,
+    MAPPINGS_NAME, OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX,
     UNCONFIRMED_PREFIX, kept_record, kept_stage, staged_record,
 };
 
@@ -912,8 +912,13 @@ fn placed(
         .metadata()
         .map_err(|error| format!("receipt: {error}"))?;
     let shown = name.to_string_lossy();
+    let holds = |record: &str| match directory.link_metadata(OsStr::new(record)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("receipt: {error}")),
+        Ok(_) => Ok(true),
+    };
     let state = state.directory();
-    if state.is(&own).map_err(state_lookup)? && reserved(name.as_bytes()) {
+    if (state.is(&own).map_err(state_lookup)? || holds(LOCK_NAME)?) && reserved(name.as_bytes()) {
         return Ok(Some(shown.into_owned()));
     }
     let held = held(store)?.is_some_and(|held| (held.dev(), held.ino()) == (own.dev(), own.ino()));
@@ -922,7 +927,7 @@ fn placed(
         None => false,
     };
     let stored = || Ok(Some(format!("{STORE_DIR}/{shown}")));
-    if held || listed {
+    if held || listed || holds("watermark")? || holds(&shard_record())? {
         return stored();
     }
     let standing = self::store(state).map_err(store_lookup)?;
