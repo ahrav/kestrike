@@ -3390,6 +3390,7 @@
         "host::ranges::tests::a_failed_read_refuses_the_first_start_and_the_next_start_reads_again",
         "host::ranges::tests::a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read",
         "host::ranges::tests::a_range_above_the_first_reads_the_first_range_s_label_from_the_shard_record_that_names_it_active",
+        "host::incarnation::tests::a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect",
         "host::recover_reach_tests::a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none",
         "storage::recovery::label_tests::a_range_whose_own_slots_hold_arbitrary_bytes_ends_by_the_drive_s_first_slots",
         "storage::recovery::label_tests::every_row_of_the_head_table_holds",
@@ -3399,7 +3400,7 @@
       ],
       "controls": [],
       "no_control": "the wrong forms are source patches that no crate compiles and no commit keeps: each was put into a worktree of its own for one run of this record's cases, on aarch64, in three builds. In the first build four forms stood together, each read by cases of its own: a vetting step that compares no name fails the vetting case; a first start that passes an Active record fails the two cases of a live layout; a failed read taken as an absent record fails the failed-read case and the first range's case; and a head that never decides fails the three head cases with SlotUnreadable, the end a whole drive has. In the second build a name read behind its prefix alone fails the no-range case on four names, and in the third a name of any length whose last two digits are read fails it on a drive of 14 digits. The driver's three forms (no base, the base twice, the capacity as the length) were not run for this record",
-      "reference": "the table of nine names and places on 5,625,000,000,000 bytes worked by hand; the simulated store's count of requests; the hand-written rows of the head table, and the simulated disk's capture of every write; a refusal of the vetting step ends an incarnation ahead of its fencer with no connect, which host::incarnation::tests::single_reach::a_refused_vetting_step_ends_a_single_reach_restart_ahead_of_its_fencer holds for any closure. No case runs an incarnation under a range's name, and no case reads a drive's first slots through a device: a holder of the drive makes that read"
+      "reference": "the table of nine names and places on 5,625,000,000,000 bytes worked by hand; the simulated store's count of requests; the hand-written rows of the head table, and the simulated disk's capture of every write; a refusal of the vetting step ends an incarnation ahead of its fencer with no connect, which host::incarnation::tests::single_reach::a_refused_vetting_step_ends_a_single_reach_restart_ahead_of_its_fencer holds for any closure, and the case of this record that runs an incarnation ends by first_start with no connect and reads alone, over records of shared reach. No case runs an incarnation under a plan's own vetting step and a range's name, and no case reads a drive's first slots through a device: a holder of the drive makes that read"
     },
     {
       "id": "a-wrong-shape-receipt-is-only-its-lanes-incomplete-entry",

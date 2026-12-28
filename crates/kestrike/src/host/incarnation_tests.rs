@@ -9363,3 +9363,117 @@ fn an_incarnation_whose_time_namespace_is_unread_ends_the_same_way() {
     assert_eq!((seen, reads), (Vec::new(), 0));
     assert_eq!(link.status.take(), None);
 }
+
+#[test]
+fn a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect()
+ {
+    use crate::bind::DeviceKind;
+    use crate::failover::identity::Split;
+    use crate::host::plan::Plan;
+    use crate::host::plan::tests::{configured, cpus};
+    use crate::host::ranges::first_start;
+    use crate::host::recover_reach_tests::mapped;
+    use crate::storage::device::connect::Connected;
+    const DRIVE: &str = "vol-0123456789abcde";
+    const LAST: &str = "vol-0123456789abcde21";
+    let entry = |name: &str| crate::bind::NvmeBinding {
+        volume: name.to_owned(),
+        capacity: 5_625_000_000_000,
+        ..mapped(DeviceKind::Nvme)
+    };
+    let whole = Plan::of(&configured(), cpus(), Some(&entry(DRIVE))).unwrap();
+    let last = Split::new(2, 1).unwrap();
+    let ranged = Plan::of_range(&configured(), cpus(), &entry(LAST), last).unwrap();
+    for (plan, own, other) in [(&whole, DRIVE, LAST), (&ranged, LAST, DRIVE)] {
+        let named = |name: &str| VolumeRecord {
+            volume: VolumeId::new(name).unwrap(),
+            ..fresh_tests::volume_record()
+        };
+        let shard = ShardRecord {
+            active: VolumeId::new(own).unwrap(),
+            ..fresh_tests::shard_record(0)
+        };
+        let store = fresh_tests::store(shard, named(own));
+        let live = VolumeRecord {
+            shard: None,
+            ..named(other)
+        };
+        let mut seed = Client::open(store.clone(), MemLog::default()).unwrap();
+        seed.create(Key::Volume(live.volume), live).unwrap();
+        let recorder = Recorder::new(&store);
+        let log = fresh_tests::Log::default();
+        let mut local = fresh_tests::records(&log);
+        let (arena, steps) = (arena_with(16, 9), Ticking::default());
+        let mut plane = fresh_tests::plane();
+        let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
+        let link = Link::default();
+        let announce = Announce {
+            link: &link,
+            run: run(2),
+            ended: None,
+            unsettled: false,
+            tries: NonZeroU32::MIN,
+            taken_us: 0,
+        };
+        let fixed = inputs();
+        let holder = Holder {
+            volume: VolumeId::new(own).unwrap(),
+            ..*fixed.holder()
+        };
+        let given = Inputs::new(fixed.shard(), holder, fixed.bounds(), fixed.limits(), 4).unwrap();
+        let unbound = |_| None;
+        let connects = Cell::new(0_u32);
+        let connect = || -> Connected<Reserving> {
+            connects.set(connects.get() + 1);
+            Err(ConnectError::Attach(SpdkAttachError::Connect))
+        };
+        let vet = |client: &mut Client<Recorder, MemLog>,
+                   role: Role,
+                   volume: &VolumeRecord,
+                   _: &ShardRecord| first_start(plan, client, role, volume);
+        let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+        let begun = begin(
+            (
+                &HostGate::qualified(),
+                &StandbyGate::qualified(),
+                &Source::INITIAL,
+            ),
+            &announce,
+            (&given, &unbound, Execution::new([0; EXECUTION]), vet),
+            Sources {
+                client: &mut client,
+                local: &mut local,
+                plane: &mut plane,
+                refusals: &mut refusals,
+            },
+            Device {
+                connect,
+                arena: &arena,
+                clock: &steps,
+                single: None,
+            },
+            Box::new(ZeroClock),
+            (&mut status, || 0),
+            unwaited(),
+        );
+        let Begun::Ended(ended) = begun else {
+            panic!("{own}: the incarnation acquired a tenure");
+        };
+        let fault = format!(
+            "{UNVETTED}: the drive is live under another layout: the volume record of {other} is Active"
+        );
+        assert_eq!(ended.exit, Exit::Fault(fault), "{own}");
+        assert_eq!(ended.role, Some(Role::Fresh), "{own}");
+        assert!(
+            matches!(ended.device, crate::host::fencer::Release::Unconnected),
+            "{own}"
+        );
+        assert_eq!(connects.get(), 0, "{own}");
+        let requests = recorder.take();
+        let reads = requests
+            .iter()
+            .all(|request| matches!(request, Request::Read(_)));
+        assert!(reads && !requests.is_empty(), "{own}: {requests:?}");
+        assert!(log.borrow().is_empty(), "{own}: {:?}", log.borrow());
+    }
+}

@@ -5508,7 +5508,8 @@
             "host::ranges::tests::a_range_names_its_drive_and_the_ranges_of_the_two_other_counts_and_a_whole_drive_its_nine_ranges",
             "host::ranges::tests::a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read",
             "host::ranges::tests::a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range_never_formatted",
-            "host::recover_reach_tests::a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none"
+            "host::recover_reach_tests::a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none",
+            "host::incarnation::tests::a_first_start_on_a_drive_that_is_live_under_another_layout_ends_ahead_of_every_write_and_of_the_connect"
           ]
         },
         "inspect_cli": {
