@@ -41,7 +41,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage: check build [--survey] <recipe>
-       check verify --inputs <dir> --bytes <n> --seed <n> --limit-s <n>
+       check verify --inputs <dir> --bytes <n> --seed <n> --limit-s <n> [--compare whole]
 Run from the root of the checkout as root on the cell.
 `build` reads the measure build line of the recipe's section \"A later build of the kind\", builds the
 binary kestrike-measure with that line's arguments and holds it to the tool measure-symbols. It builds
@@ -56,7 +56,8 @@ first three published.
 `verify` makes one measure run of the workload.json and the shape.json of the directory --inputs names,
 a path of plain names from the root of the checkout. It starts the measure's word `measure` for a
 workload of kind ebs, and `kinds-measure` with the disk's serial and a constant cache name for one of
-kind nvme. The run stands on the volume or the disk CAMPAIGN_PERF_DEVICE names and overwrites its
+kind nvme. A run of kind nvme takes the measure's compare `edges`, and with --compare whole the compare
+`whole`, which every run of kind ebs takes. The run stands on the volume or the disk CAMPAIGN_PERF_DEVICE names and overwrites its
 metadata units and the workload's objects inside --bytes: name a disposable one of this cell alone,
 with its serial as /sys/block/<name>/device/serial states it in CAMPAIGN_PERF_VOLUME. It reads
 CAMPAIGN_PERF_WC_MANIFEST and CAMPAIGN_PERF_STATE_ROOT too. It waits up to 120 seconds, or up to

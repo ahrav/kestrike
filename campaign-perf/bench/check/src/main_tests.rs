@@ -53,6 +53,7 @@ fn verify_reads_its_four_options_and_a_word_that_is_no_command_is_refused() {
         bytes: 4096,
         seed: 2,
         limit_s: 60,
+        whole: false,
     };
     assert_eq!(parsed(words("verify")), Ok(Parsed::Verify(read)));
     assert!(parsed(words("judge")).is_err());

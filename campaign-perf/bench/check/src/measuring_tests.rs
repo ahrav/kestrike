@@ -164,7 +164,7 @@ fn an_exit_0_with_a_saturation_error_row_fails_by_an_assertion() {
 }
 
 #[test]
-fn the_cell_table_holds_fifteen_names_of_a_run_and_three_more_of_a_local_disk() {
+fn the_cell_table_holds_sixteen_names_of_a_run_and_three_more_of_a_local_disk() {
     let path = |text: &str| PathBuf::from(text);
     let (state, workload, tools, top, shape) = (
         path("/s/r"),
@@ -191,6 +191,7 @@ fn the_cell_table_holds_fifteen_names_of_a_run_and_three_more_of_a_local_disk() 
         bytes: 4096,
         seed: 2,
         limit_s: 60,
+        whole: false,
     };
     let found = cell(&inputs, &options).expect("the table is made");
     let wanted = [
@@ -209,6 +210,7 @@ fn the_cell_table_holds_fifteen_names_of_a_run_and_three_more_of_a_local_disk() 
         ("CLASS", "characterization"),
         ("SHAPE", "/t/s.json"),
         ("ADMITTED_SERIAL", "vol0123456789abcdef0"),
+        ("COMPARE", "whole"),
     ]
     .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.to_owned()));
     assert_eq!(found, wanted);
@@ -223,7 +225,15 @@ fn the_cell_table_holds_fifteen_names_of_a_run_and_three_more_of_a_local_disk() 
         ("KIND", "nvme"),
     ]
     .map(|(name, value)| (format!("KESTRIKE_CELL_{name}"), value.to_owned()));
-    assert_eq!(found, [&wanted[..], &local[..]].concat());
+    let compare = |word: &str| [("KESTRIKE_CELL_COMPARE".to_owned(), word.to_owned())];
+    let common = &wanted[..15];
+    assert_eq!(found, [common, &compare("edges"), &local].concat());
+    let whole = Options {
+        whole: true,
+        ..options
+    };
+    let found = cell(&disk, &whole).expect("the table is made");
+    assert_eq!(found, [common, &compare("whole"), &local].concat());
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -239,6 +249,7 @@ fn the_four_options_read_in_any_order() {
         bytes: 68_719_476_736,
         seed: 2,
         limit_s: 1800,
+        whole: false,
     };
     assert_eq!(options, Ok(read));
 }
@@ -263,6 +274,9 @@ fn a_missing_repeated_unknown_or_malformed_option_is_refused() {
     let longest = format!("--bytes 1 --seed 1 --limit-s {MAX_LIMIT_S}");
     assert!(Options::parse(&words(&longest)).is_err(), "no directory");
     for refused in [
+        "--inputs a --compare",
+        "--inputs a --compare edges",
+        "--inputs a --compare whole --compare whole",
         "--inputs",
         "--inputs /a",
         "--inputs ../a",
@@ -271,7 +285,9 @@ fn a_missing_repeated_unknown_or_malformed_option_is_refused() {
         let text = format!("{longest} {refused}");
         assert!(Options::parse(&words(&text)).is_err(), "{text}");
     }
-    assert!(Options::parse(&words(&format!("--inputs a {longest}"))).is_ok());
+    let read = |text: &str| Options::parse(&words(&format!("--inputs a {longest} {text}")));
+    let whole = |text: &str| read(text).map(|options| options.whole);
+    assert_eq!((whole(""), whole("--compare whole")), (Ok(false), Ok(true)));
 }
 
 #[test]
@@ -497,6 +513,7 @@ fn the_gate_verify_enters_holds_the_host_s_facts_and_a_wait_of_two_minutes_at_mo
         bytes: 4096,
         seed: 1,
         limit_s,
+        whole: false,
     };
     let root = Path::new("/state-root");
     let gate = host.gate(
@@ -942,6 +959,7 @@ fn the_measure_s_environment_names_the_contract_s_shape_record() {
         bytes: 4096,
         seed: 1,
         limit_s: 60,
+        whole: false,
     };
     let table = cell(&inputs, &options).expect("the table is made");
     let command = measure_command(
@@ -989,6 +1007,7 @@ fn options() -> Options {
         bytes: 8192,
         seed: 3,
         limit_s: 60,
+        whole: false,
     }
 }
 
@@ -1253,6 +1272,7 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
         ("BYTES", "8192".to_owned()),
         ("CLASS", "characterization".to_owned()),
         ("COMMIT", COMMIT.to_owned()),
+        ("COMPARE", "whole".to_owned()),
         ("CYCLE", "1".to_owned()),
         ("DEVICE", "/dev/nvme1n1".to_owned()),
         ("LIMIT_S", "60".to_owned()),
@@ -1290,6 +1310,7 @@ fn a_verified_run_of_a_local_disk_starts_its_word_with_the_disk_s_serial_and_the
     let environment = text(state.join("environment"));
     for line in [
         "KESTRIKE_CELL_KIND=nvme",
+        "KESTRIKE_CELL_COMPARE=edges",
         "KESTRIKE_CELL_SERIAL=vol0123456789abcdef0",
         "KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0",
         "KESTRIKE_CELL_VOLUME=vol-0",

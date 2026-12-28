@@ -53,10 +53,18 @@ followed by `campaign-perf/nvme/bench/run.json`.
 - **The clock.** The measure's timed loop reads `CLOCK_MONOTONIC` in whole microseconds.
   A turn runs from the reading ahead of one poll to the reading ahead of the next, or to
   the loop's last reading. Every sum is a multiple of 1,000 nanoseconds.
-- **Correctness.** The check fails a run by an assertion where the measure exits nonzero,
-  a get reads `mismatched`, a get of the saturation reads `error`, or the saturation holds
-  no hit. The measure compares each hit's bytes and version with its key's pattern in
-  every run.
+- **The compare.** The bench command's runs take the measure's compare `edges`: no byte of
+  a fill is made in a phase, and a hit is held to its key, its version, its length and the
+  first and last 64 bytes of its record, and one hit in 64 to every byte. Under the
+  compare `whole` a large part of the owner thread's work on a fast disk is the harness's
+  own. The driver names no compare: for the kind `nvme` the check hands the measure
+  `KESTRIKE_CELL_COMPARE` as `edges` unless its option `--compare whole` stands.
+- **Correctness.** The correctness command names `--compare whole`, so it holds every byte
+  of every hit, with its version, to its key's pattern. The check fails a run by an
+  assertion where the measure exits nonzero, a get reads `mismatched`, a get of the
+  saturation reads `error`, or the saturation holds no hit. A candidate that hands off
+  other bytes between a record's first and last 64 is refused there; a bench run would
+  show it on one hit in 64 alone.
 
 ## nvme-hit-path
 
@@ -66,10 +74,12 @@ measure's line `BUSY`, the saturation phase's count.
 - A turn of the saturation is busy where its poll hands the loop a read event, a verified
   chunk or a read's end. A turn that serves a miss's fill and finds no read event is idle.
   This is the rule of `ebs-hit-path`.
-- The harness compares each hit's bytes with its key's pattern in the settle of a busy
-  turn. No pair of clock readings stands around that comparison, so its time is inside the
-  number. It is the harness's own work: its code stands outside the surface, so both
-  builds of a session run it on one workload and seed.
+- The harness compares the ends of each hit's record, and every byte of one hit in 64, in
+  the settle of a busy turn, and reads `CLOCK_MONOTONIC` ahead of and behind the compare
+  of each chunk. Both the compare and those readings are the harness's own work and stay
+  inside the number. Their code stands outside the surface, so both builds of a session
+  run them on one workload and seed. The run's record states the compare's part of the
+  saturation as `generator.share_ppm`.
 - Surface (**working**): `storage/volume/read.rs`, `storage/volume/tick.rs` and
   `storage/record/crc32c.rs` under `crates/kestrike/src/`.
 - Guardrails, each at most 1 percent worse (**working**): `hit_throughput`,
@@ -92,8 +102,12 @@ difference as `fill_ns`.
   out. A turn that only retries a submit the volume refused is idle.
 - `made_ns` is the harness's own work inside those turns: the time between the loop's two
   readings around the preparation of each fill, in which the harness makes the fill's
-  pattern bytes. The load's first fills are prepared ahead of its first turn, so their
-  preparation is in neither `busy_ns` nor `made_ns`.
+  pattern bytes under the compare `whole`. Under `edges` no byte is made there, and
+  `made_ns` reads near 0. A fill's source bytes then come from a pool of about 1.2 MiB,
+  which fits in the core's own cache (2 MiB on the host of the plants' trial runs), so
+  `busy_ns_per_fill` holds no read of a body from memory. The load's first fills are
+  prepared ahead of its first turn, so their preparation is in neither `busy_ns` nor
+  `made_ns`.
 - `fills` counts the fills of the load that ended acknowledged. The driver holds it to the
   load's acknowledged rows in the run's samples file.
 - Surface (**working**): `storage/writable.rs`, `storage/volume/write.rs` and

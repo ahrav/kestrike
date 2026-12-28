@@ -384,7 +384,7 @@ processor time of the process (CLOCK_PROCESS_CPUTIME_ID) and of the owner's thre
 from the loop's entry to its return. Behind BUSY it prints one line FILL-BUSY with the same members of the
 load's loop, with fills (the fills that ended acknowledged) in the place of hits, and with made_ns: the part of
 busy_ns between the loop's two readings around the preparation of each fill, in which the harness makes the
-fill's pattern bytes. The load's first fills are prepared ahead of its first turn, and their preparation is in
+fill's pattern bytes under the whole compare and none under edges. The load's first fills are prepared ahead of its first turn, and their preparation is in
 neither figure. busy_ns less made_ns, over fills, is the owner thread's busy time an acknowledged fill.
 busy_ns or made_ns is null where the count in nanoseconds passes the largest 64-bit
 count, and cpu_ns or owner_cpu_ns is null where a reading of its clock failed or fell. cell-record holds no

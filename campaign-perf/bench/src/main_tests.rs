@@ -316,7 +316,10 @@ fn a_run_of_a_local_disk_reads_the_rows_and_the_samples_of_its_own_kind() {
     let taking = "driver: CAMPAIGN_SEED 1 takes seed 7 of campaign-perf/nvme/bench/workload.json";
     assert_eq!(lines[0], taking);
     assert_eq!(lines[2], "METRIC busy_ns_per_fill=7000000.000000");
+    let edges = Rig::new("unmade").printed(&[seed, ("STAND_IN_MADE", "0")]);
+    assert_eq!(edges[2], "METRIC busy_ns_per_fill=9000000.000000");
     let arguments = rig.kept("arguments");
+    assert!(!arguments.contains("--compare"), "{arguments}");
     let begins = "verify\n--inputs\ncampaign-perf/nvme/bench\n--bytes\n";
     assert!(arguments.starts_with(begins), "{arguments}");
 }
@@ -563,14 +566,19 @@ fn tracked(path: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-const CONTRACTS: [(&str, &str, Kind); 2] = [
-    ("campaign-perf", "ebs-hit-path/run.json", Kind::Ebs),
-    ("campaign-perf/nvme", "run.json", Kind::Nvme),
+const CONTRACTS: [(&str, &str, Kind, &[&str]); 2] = [
+    ("campaign-perf", "ebs-hit-path/run.json", Kind::Ebs, &[]),
+    (
+        "campaign-perf/nvme",
+        "run.json",
+        Kind::Nvme,
+        &["--compare", "whole"],
+    ),
 ];
 
 #[test]
 fn each_committed_run_file_holds_its_correctness_command_s_inputs_bytes_and_limit() {
-    for (contract, run_file, _) in CONTRACTS {
+    for (contract, run_file, _, compare) in CONTRACTS {
         let project = tracked(&format!("{contract}/project.toml"));
         let (_, rest) = project
             .split_once("\ncorrectness = [")
@@ -593,13 +601,13 @@ fn each_committed_run_file_holds_its_correctness_command_s_inputs_bytes_and_limi
             "--limit-s",
             &limit_s,
         ];
-        assert_eq!(words, wanted, "{contract}");
+        assert_eq!(words, [&wanted[..], compare].concat(), "{contract}");
     }
 }
 
 #[test]
 fn each_committed_workload_s_seed_follows_the_judge_s_seed_by_its_remainder() {
-    for (contract, _, kind) in CONTRACTS {
+    for (contract, _, kind, _) in CONTRACTS {
         let text = tracked(&format!("{contract}/bench/{WORKLOAD}"));
         let (read, seeds) = workload(&text).expect("the workload reads");
         assert_eq!((read, &seeds[..]), (kind, &[1, 2, 3, 4, 5][..]));

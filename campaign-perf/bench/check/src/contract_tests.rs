@@ -7,7 +7,7 @@ use crate::building::{CHECK_NAME, DRIVER, DRIVER_NAME, LINK, OUT};
 use crate::custody_tests::{Scratch, repository};
 use crate::inputs::{Kind, WORKLOAD};
 use crate::measuring::{
-    ALLOWANCES, BASE, MAX_LIMIT_S, Named, PASSED, SHAPE, UNKNOWN, contract, measure_word,
+    ALLOWANCES, BASE, MAX_LIMIT_S, Named, Options, PASSED, SHAPE, UNKNOWN, contract, measure_word,
 };
 
 const BENCH: &str = "campaign-perf/bench";
@@ -79,6 +79,23 @@ fn each_correctness_command_runs_the_check_that_the_build_publishes_on_the_contr
             fs::canonicalize(own).expect("this package's manifest resolves")
         );
         assert!(manifest.starts_with("campaign-perf/bench/"), "{manifest}");
+    }
+}
+
+#[test]
+fn each_correctness_command_takes_the_whole_compare_and_a_timed_run_of_a_local_disk_the_edges() {
+    for (contract, kind, timed) in [
+        ("campaign-perf", Kind::Ebs, "whole"),
+        ("campaign-perf/nvme", Kind::Nvme, "edges"),
+    ] {
+        let words = command(&project(contract), "correctness");
+        let options = Options::parse(&words[2..]).expect("the options read");
+        assert_eq!(options.compare(kind), "whole", "{contract}");
+        let bare = Options {
+            whole: false,
+            ..options
+        };
+        assert_eq!(bare.compare(kind), timed, "{contract}");
     }
 }
 

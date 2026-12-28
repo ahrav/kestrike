@@ -80,13 +80,21 @@ pub(crate) struct Options {
     pub(crate) bytes: u64,
     pub(crate) seed: u64,
     pub(crate) limit_s: u64,
+    pub(crate) whole: bool,
 }
 
 impl Options {
+    pub(crate) fn compare(&self, kind: Kind) -> &'static str {
+        match (kind, self.whole) {
+            (Kind::Nvme, false) => "edges",
+            (Kind::Nvme, true) | (Kind::Ebs, _) => "whole",
+        }
+    }
+
     pub(crate) fn parse(arguments: &[String]) -> Result<Self, String> {
         let mut found: [Option<u64>; 3] = [None; 3];
         let names = ["--bytes", "--seed", "--limit-s"];
-        let mut directory = None;
+        let (mut directory, mut whole) = (None, false);
         let mut rest = arguments.iter();
         while let Some(name) = rest.next() {
             if name == "--inputs" {
@@ -94,6 +102,14 @@ impl Options {
                 inputs::directory(value).map_err(|refusal| format!("--inputs: {refusal}"))?;
                 if directory.replace(value.clone()).is_some() {
                     return Err("--inputs stands twice".to_owned());
+                }
+                continue;
+            }
+            if name == "--compare" {
+                match rest.next().map(String::as_str) {
+                    Some("whole") if !whole => whole = true,
+                    Some("whole") => return Err("--compare stands twice".to_owned()),
+                    other => return Err(format!("--compare takes whole, not {other:?}")),
                 }
                 continue;
             }
@@ -116,6 +132,7 @@ impl Options {
                 bytes,
                 seed,
                 limit_s,
+                whole,
             }),
             _ => Err("verify takes --inputs, --bytes, --seed and --limit-s".to_owned()),
         }
@@ -509,6 +526,7 @@ pub(crate) fn cell(
         ("CLASS", "characterization".to_owned()),
         ("SHAPE", text(inputs.shape)?),
         ("ADMITTED_SERIAL", inputs.volume.to_owned()),
+        ("COMPARE", options.compare(inputs.kind).to_owned()),
     ];
     let local = match inputs.kind {
         Kind::Ebs => Vec::new(),
