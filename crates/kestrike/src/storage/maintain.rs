@@ -384,7 +384,7 @@ impl DomainReport {
     /// will return.
     fn low_short(&self) -> bool {
         let free = match self.policy_keeps_runs() {
-            true => self.placeable_units + self.charge_units - 1,
+            true => (self.placeable_units + self.charge_units - 1).min(self.free_units),
             false => self.free_units,
         };
         free.saturating_sub(self.escrow_units) + self.in_flight_units < self.low_units
@@ -392,7 +392,10 @@ impl DomainReport {
 
     /// When `policy_keeps_runs` returns true, `low_short` uses `placeable_units` as its free-unit baseline.
     fn policy_keeps_runs(&self) -> bool {
-        self.slots > PASS && self.members as u64 * self.charge_units <= 8 * self.used_units
+        let payload_units = self.used_units + self.free_units;
+        self.slots > PASS
+            && self.members as u64 * self.charge_units <= 8 * self.used_units
+            && self.free_units <= (2 * self.low_units).max(payload_units / 32)
     }
 
     /// Both thresholds count units that in-flight evictions will return. The free-unit threshold treats units
@@ -1098,7 +1101,8 @@ impl<P: Platform> Storage<P> {
                     let clock = self.pool.insert_step.load(Ordering::Relaxed);
                     met_step.store(clock, Ordering::Relaxed);
                 }
-                if read.kept_run != 0 && read.longest_run >= read.kept_run {
+                let stands = read.kept_run != 0 && read.longest_run >= read.kept_run;
+                if stands || read.policy_keeps_runs() {
                     self.maintain.window().end();
                 }
                 let admit = read.admit();
