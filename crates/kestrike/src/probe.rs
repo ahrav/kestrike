@@ -3,7 +3,7 @@
 
 use core::cell::Cell;
 
-pub const N: usize = 45;
+pub const N: usize = 46;
 
 pub const OUT: u8 = 0;
 pub const TURN: u8 = 1;
@@ -50,6 +50,7 @@ pub const RX_AUTH: u8 = 41;
 pub const SEND_PULL: u8 = 42;
 pub const SEND_ENCODE: u8 = 43;
 pub const SEND_TAG: u8 = 44;
+pub const DRV: u8 = 45;
 
 pub const NAMES: [&str; N] = [
     "out",
@@ -97,6 +98,7 @@ pub const NAMES: [&str; N] = [
     "send_pull",
     "send_encode",
     "send_tag",
+    "driver",
 ];
 
 struct State {
@@ -256,7 +258,7 @@ pub fn turns() -> (u64, u64) {
 }
 
 // Counters: plain event counts, always on.
-pub const C: usize = 30;
+pub const C: usize = 58;
 pub const C_SENT: usize = 0;
 pub const C_RECV: usize = 1;
 pub const C_BUSY_SHARE: usize = 2;
@@ -287,6 +289,34 @@ pub const C_REFUSED_BUSY: usize = 26;
 pub const C_REFUSED_PEER: usize = 27;
 pub const C_REFUSED_TABLE: usize = 28;
 pub const C_READ_AGAIN: usize = 29;
+pub const C_QP_READS_0: usize = 30;
+pub const C_QP_READS_1: usize = 31;
+pub const C_QP_READS_2: usize = 32;
+pub const C_QP_READS_3: usize = 33;
+pub const C_QP_WRITES_0: usize = 34;
+pub const C_QP_WRITES_1: usize = 35;
+pub const C_QP_WRITES_2: usize = 36;
+pub const C_QP_WRITES_3: usize = 37;
+pub const C_QP_POLLS: usize = 38;
+pub const C_QP_PICKS: usize = 39;
+pub const C_QP_PICKS_POLLED_0: usize = 40;
+pub const C_QP_PICKS_POLLED_1: usize = 41;
+pub const C_QP_PICKS_POLLED_2: usize = 42;
+pub const C_QP_PICKS_POLLED_MORE: usize = 43;
+pub const C_QP_JOINED: usize = 44;
+pub const C_QP_JOINED_FULLER: usize = 45;
+pub const C_QP_PIECES_SAME: usize = 46;
+pub const C_QP_PIECES_SPLIT: usize = 47;
+pub const C_QP_HELD: usize = 48;
+pub const C_QP_HELD_PICKS: usize = 49;
+pub const C_QP_LATE: usize = 50;
+pub const C_QP_LATE_NS: usize = 51;
+pub const C_QP_LATE_10US: usize = 52;
+pub const C_QP_INVERSIONS: usize = 53;
+pub const C_QP_FULL: usize = 54;
+pub const C_QP_READS_BESIDE_WRITES: usize = 55;
+pub const C_QP_TOUCH_OUT: usize = 56;
+pub const C_QP_TOUCH_SPLIT: usize = 57;
 
 pub const COUNT_NAMES: [&str; C] = [
     "frames_sent",
@@ -319,6 +349,34 @@ pub const COUNT_NAMES: [&str; C] = [
     "refused_peer",
     "refused_table",
     "read_again",
+    "qp_reads_0",
+    "qp_reads_1",
+    "qp_reads_2",
+    "qp_reads_3",
+    "qp_writes_0",
+    "qp_writes_1",
+    "qp_writes_2",
+    "qp_writes_3",
+    "qp_polls",
+    "qp_picks",
+    "qp_picks_polled_0",
+    "qp_picks_polled_1",
+    "qp_picks_polled_2",
+    "qp_picks_polled_more",
+    "qp_joined",
+    "qp_joined_fuller",
+    "qp_pieces_same",
+    "qp_pieces_split",
+    "qp_held",
+    "qp_held_picks",
+    "qp_late",
+    "qp_late_ns",
+    "qp_late_10us",
+    "qp_inversions",
+    "qp_full",
+    "qp_reads_beside_writes",
+    "qp_touch_out",
+    "qp_touch_split",
 ];
 
 thread_local! {
@@ -1767,4 +1825,58 @@ pub fn release_ahead() -> bool {
 pub fn one_frame() -> bool {
     static SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     flag(&SET, "HB_ONE_FRAME")
+}
+
+static PAIRS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The queue pairs of the driver that stands between the command table and the simulated device; zero for none.
+pub fn set_pairs(pairs: u32) {
+    PAIRS.store(pairs, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline(always)]
+pub fn pairs() -> u32 {
+    PAIRS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The command table opens its device scope where no driver stands in front; with one, the native layer opens it.
+#[inline(always)]
+pub fn table_scope() -> Option<Scope> {
+    (pairs() == 0).then(|| scope(DEV))
+}
+
+thread_local! {
+    static QP_PEAK: [Cell<u64>; 12] = const { [const { Cell::new(0) }; 12] };
+}
+
+/// Raises peak `at` to `value`: 0 to 3 the commands out on a pair, 4 to 7 its reads, 8 to 11 its writes.
+#[inline(always)]
+pub fn qp_peak(at: usize, value: u64) {
+    QP_PEAK.with(|peaks| peaks[at].set(peaks[at].get().max(value)));
+}
+
+pub fn qp_peaks() -> [u64; 12] {
+    QP_PEAK.with(|peaks| {
+        let mut out = [0; 12];
+        for at in 0..12 {
+            out[at] = peaks[at].get();
+        }
+        out
+    })
+}
+
+pub fn qp_peaks_reset() {
+    QP_PEAK.with(|peaks| peaks.iter().for_each(|peak| peak.set(0)));
+}
+
+static PLACE_ANY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// With `on`, the driver places a read on the pair of any read that is out and touches it.
+pub fn set_place_any(on: bool) {
+    PLACE_ANY.store(on, core::sync::atomic::Ordering::Relaxed);
+}
+
+#[inline(always)]
+pub fn place_any() -> bool {
+    PLACE_ANY.load(core::sync::atomic::Ordering::Relaxed)
 }

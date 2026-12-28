@@ -40,6 +40,7 @@ pub(crate) struct Staging {
     placed: Box<[u32]>,
     out: Box<[u32]>,
     last: Box<[(u64, u64)]>,
+    ranges: Box<[(u64, u64)]>,
     commands: u32,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
@@ -87,6 +88,7 @@ impl Slots {
             placed: vec![0; depth as usize].into_boxed_slice(),
             out: vec![0; pairs as usize].into_boxed_slice(),
             last: vec![(u64::MAX, u64::MAX); pairs as usize].into_boxed_slice(),
+            ranges: vec![(u64::MAX, u64::MAX); depth as usize].into_boxed_slice(),
             commands,
             strays: 0,
             timeouts: 0,
@@ -163,11 +165,28 @@ impl Staging {
 
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
         let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
-        let beside = (0..self.out.len())
-            .find(|&pair| joins(&self.last[pair]) && self.out[pair] < self.commands);
+        let beside = if crate::probe::place_any() {
+            (0..self.records.len())
+                .find(|&at| {
+                    matches!(self.records[at], Record::Accepted { .. })
+                        && joins(&self.ranges[at])
+                        && self.out[self.placed[at] as usize] < self.commands
+                })
+                .map(|at| self.placed[at] as usize)
+        } else {
+            (0..self.out.len())
+                .find(|&pair| joins(&self.last[pair]) && self.out[pair] < self.commands)
+        };
         let pair = beside.unwrap_or_else(|| self.least());
+        if let Some(joined) = beside {
+            crate::probe::count(crate::probe::C_QP_JOINED, 1);
+            if self.out[joined] > self.out[self.least()] {
+                crate::probe::count(crate::probe::C_QP_JOINED_FULLER, 1);
+            }
+        }
         let index = self.accept_on(token, pair)?;
         self.last[pair] = (start, end);
+        self.ranges[index as usize] = (start, end);
         Some(index)
     }
 
@@ -191,6 +210,7 @@ impl Staging {
         );
         debug_assert!(self.out[pair] < self.commands, "the qpair has room");
         self.records[index as usize] = Record::Accepted { token };
+        self.ranges[index as usize] = (u64::MAX, u64::MAX);
         self.placed[index as usize] = pair as u32;
         self.out[pair] += 1;
         Some(index)

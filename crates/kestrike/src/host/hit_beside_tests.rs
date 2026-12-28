@@ -1392,6 +1392,7 @@ impl Script {
         }
         if !self.measured && self.done >= self.warm {
             self.measured = true;
+            probe::qp_peaks_reset();
             self.from = Some((here, self.cum_own));
             self.pmu_from = probe::pmu_read();
             self.hints_from = crate::storage::prefetch::READ_HINTS.with(std::cell::Cell::get);
@@ -1973,6 +1974,8 @@ fn pause(rng: &mut u64, mean: u64) -> u64 {
 fn tenure_of(arm: Arm) {
     probe::set_old_shape(false);
     probe::set_with_duties(env("HB_DUTIES", 1) != 0);
+    probe::set_pairs(env("HB_PAIRS", 0) as u32);
+    probe::set_place_any(env("HB_PLACE_ANY", 0) != 0);
     let mut script = Script::new(arm);
     let config = Config {
         volume_bytes: env("HB_VOLUME", 1 << 26),
@@ -2000,6 +2003,12 @@ fn tenure_of(arm: Arm) {
     );
     probe::set_on(false);
     println!("HD3 {} metric=exit exit={exit:?}", script.head());
+    println!(
+        "HD12 {} metric=pairs pairs={} peaks={:?}",
+        script.head(),
+        probe::pairs(),
+        probe::qp_peaks()
+    );
     script.finish();
 }
 

@@ -1935,8 +1935,11 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             registration.readiness(),
         )
     }
+}
 
-    fn scripted_with(
+#[cfg(test)]
+impl<N: Native> SpdkDisk<'_, N> {
+    pub(crate) fn scripted_with(
         address: &str,
         (limits, pairs): (Limits, u32),
         lease: Option<DeviceLease>,

@@ -98,6 +98,8 @@ mod device_request_tests;
 mod disk;
 #[cfg(test)]
 mod disk_tests;
+#[cfg(test)]
+mod front_tests;
 #[cfg(any(test, feature = "measure"))]
 mod hardware_tests;
 #[cfg(test)]
@@ -161,6 +163,8 @@ pub(super) use disk::DriverWitness;
 pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 pub(crate) use disk_tests::{Call, Scripted, calls, pause};
+#[cfg(test)]
+pub(crate) use front_tests::Fronted;
 #[cfg(test)]
 pub(crate) use hardware_tests::cpus_of as cell_cpus_of;
 #[cfg(all(feature = "measure", not(test)))]

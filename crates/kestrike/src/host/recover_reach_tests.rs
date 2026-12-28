@@ -224,7 +224,7 @@ where
     )
 }
 
-pub(super) fn recovered_clocked<'a, C, R>(
+pub(super) fn recovered_clocked<'a, C, R, D: crate::storage::Disk>(
     store: &Shared,
     (role, record): (Role, ShardRecord),
     (inputs, local): (&super::Inputs, &mut R),
@@ -233,9 +233,9 @@ pub(super) fn recovered_clocked<'a, C, R>(
         &'a BufferArena<TestPlatform>,
         Box<dyn crate::storage::ServingClock>,
     ),
-) -> Recovery<'a, TestPlatform, SimDisk>
+) -> Recovery<'a, TestPlatform, D>
 where
-    C: super::fencer::Connect<SimDisk>,
+    C: super::fencer::Connect<D>,
     R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
 {
     let gate = HostGate::qualified();
@@ -265,9 +265,9 @@ where
     )
 }
 
-pub(crate) fn tenure<'a>(
-    recovery: Recovery<'a, TestPlatform, SimDisk>,
-) -> Tenure<'a, TestPlatform, SimDisk> {
+pub(crate) fn tenure<'a, D: crate::storage::Disk>(
+    recovery: Recovery<'a, TestPlatform, D>,
+) -> Tenure<'a, TestPlatform, D> {
     match recovery {
         Recovery::Tenure(tenure) => *tenure,
         Recovery::Ended(ended) => panic!("the sequence ended {:?} {:?}", ended.exit, ended.refusal),

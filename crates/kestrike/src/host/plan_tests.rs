@@ -2070,6 +2070,7 @@ fn single_reach_tenure(
     };
     let facts = nvme_facts(bytes);
     let (disk, control) = sim_attached(sim, Rc::clone(&volume.media), facts);
+    let disk = crate::storage::device::Fronted::over(disk, crate::probe::pairs());
     let (record, own) = (volume.shard(), fresh_own());
     control.state_single_reach(own, record.reach);
     let connect = Admitted(move |_| Ok((disk, own, compared())));
