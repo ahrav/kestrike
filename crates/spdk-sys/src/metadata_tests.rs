@@ -20,9 +20,9 @@ use std::vec::Vec;
 
 use crate::metadata::{
     Answers, ENA_PROBE_MARK, ENA_STATISTICS_MARK, LinkPlan, QUERIES, SPDK_VERSION, answers,
-    check_archive_members, check_doorbell_request, check_ena_queue_release, check_env_init_log,
-    check_kept_controllers, check_sigbus_chain, check_spdk_version, ena_marked, link_plan,
-    modules_link_from,
+    check_archive_members, check_doorbell_request, check_ena_metrics_result,
+    check_ena_queue_release, check_env_init_log, check_kept_controllers, check_sigbus_chain,
+    check_spdk_version, ena_marked, link_plan, modules_link_from,
 };
 use crate::select::{digest_words, include_root, sanitizer};
 use crate::select_tests::JOINED;
@@ -1041,6 +1041,111 @@ fn an_ena_archive_whose_queue_release_holds_no_branch_on_a_64_bit_zero_test_is_r
         Err(std::format!(
             "/opt/spdk/lib/librte_net_ena.a defines no {rx}"
         ))
+    );
+}
+
+/// The fixtures model AArch64 disassembly and AT&T x86-64 disassembly. A body of
+/// `ena_copy_customer_metrics`, or of a dot-suffixed part of it, that moves -22 as a 32-bit
+/// immediate passes the check.
+#[test]
+fn an_ena_archive_whose_metrics_copy_returns_no_einval_is_refused_by_its_patch_and_prefix() {
+    let archive = Path::new("/opt/spdk/lib/librte_net_ena.a");
+    let copy = "ena_copy_customer_metrics";
+    let failed_command = "mov\tw20, #0xfffffffb            \t// #-5";
+    let moves = [
+        "mov\tw20, #0xffffffea            \t// #-22",
+        "mov\tw0, #0xffffffea",
+        "mov    $0xffffffea,%eax",
+        "mov    $0xffffffea,%r12d",
+        "movl   $0xffffffea,-0x4(%rbp)",
+    ];
+    let by_id = disassembled(
+        "ena_xstats_get_by_id",
+        &["bl\t4510 <ena_copy_customer_metrics>"],
+    );
+    for held in moves {
+        for label in [
+            copy,
+            "ena_copy_customer_metrics.cold",
+            "ena_copy_customer_metrics.part.0",
+        ] {
+            let listing = std::format!("{by_id}{}", disassembled(label, &[failed_command, held]));
+            assert_eq!(
+                check_ena_metrics_result(archive, b"/opt/spdk\n", &listing),
+                Ok(()),
+                "{listing}"
+            );
+        }
+        let split = std::format!(
+            "{}{}",
+            disassembled(copy, &["cmp\tx2, #0x6"]),
+            disassembled("ena_copy_customer_metrics.cold", &[held])
+        );
+        assert_eq!(
+            check_ena_metrics_result(archive, b"/opt/spdk\n", &split),
+            Ok(()),
+            "{split}"
+        );
+    }
+    let named = "/opt/spdk/lib/librte_net_ena.a's ena_copy_customer_metrics moves no -22 into a \
+                 32-bit register, the -EINVAL that 0004-ena-report-failed-metrics-copy.patch \
+                 returns for a count of metrics that is not the capability's, so the install \
+                 under /opt/spdk lacks \
+                 crates/spdk-sys/native/patches/0004-ena-report-failed-metrics-copy.patch and a \
+                 read of a metric by its ID behind a failed copy counts bytes of the stack as the \
+                 metric; rebuild it with crates/spdk-sys/native/install.sh build /opt/spdk, which \
+                 takes an absent or empty prefix";
+    let unpatched = disassembled(copy, &[failed_command]);
+    let elsewhere = |function: &str| disassembled(function, &[moves[0]]);
+    for refused in [
+        unpatched.clone(),
+        std::format!(
+            "{}{unpatched}{}",
+            elsewhere("ena_com_get_customer_metrics"),
+            elsewhere("ena_xstats_get_by_id")
+        ),
+        std::format!(
+            "{unpatched}{}",
+            elsewhere("ena_copy_customer_metrics_legacy")
+        ),
+        disassembled(copy, &["mov\tw20, #0xffffffeb            \t// #-21"]),
+        disassembled(copy, &["mov\tw20, #0x16"]),
+        disassembled(copy, &["mov\tx20, #0xffffffffffffffea    \t// #-22"]),
+        disassembled(copy, &["cmn\tw0, #0x16"]),
+        disassembled(copy, &["mov\tw20, w0"]),
+        disassembled(copy, &["mov    $0xffffffeb,%eax"]),
+        disassembled(copy, &["mov    $0x16,%eax"]),
+        disassembled(copy, &["cmp    $0xffffffea,%eax"]),
+        disassembled(copy, &["mov    %eax,%ebx"]),
+    ] {
+        assert_eq!(
+            check_ena_metrics_result(archive, b"/opt/spdk\n", &refused),
+            Err(named.to_string()),
+            "{refused}"
+        );
+    }
+    for absent in [
+        String::new(),
+        by_id.clone(),
+        elsewhere("ena_copy_customer_metrics_legacy"),
+        elsewhere("eth_ena_copy_customer_metrics"),
+    ] {
+        assert_eq!(
+            check_ena_metrics_result(archive, b"/opt/spdk\n", &absent),
+            Err(std::format!(
+                "/opt/spdk/lib/librte_net_ena.a defines no {copy}"
+            )),
+            "{absent}"
+        );
+    }
+    let reason = |prefix: &[u8]| check_ena_metrics_result(archive, prefix, &unpatched).unwrap_err();
+    assert_eq!(reason(b"/opt/spdk"), named);
+    assert_eq!(reason(b"/opt/spdk\n\n"), named);
+    let lossy = reason(b"/opt/sp\xffdk\n");
+    assert!(
+        lossy.contains("the install under /opt/sp\u{fffd}dk lacks ")
+            && lossy.contains("install.sh build /opt/sp\u{fffd}dk, which"),
+        "{lossy}"
     );
 }
 

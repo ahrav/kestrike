@@ -1410,18 +1410,18 @@ fn the_build_hands_the_library_whether_the_linked_ena_driver_defines_each_mark()
     );
     assert!(probe.is_empty() || probe == PROBE, "{probe}");
     let definition = |mark: &str| std::format!("const char {mark}[] = \"1\";\n");
-    ena_archive(&warm.tree.0, &driver, true, &definition(STATISTICS));
+    ena_archive(&warm.tree.0, &driver, true, true, &definition(STATISTICS));
     assert_eq!(
         handed("a driver that defines the statistics mark alone"),
         [STATISTICS, ""]
     );
     let both = std::format!("{}{}", definition(STATISTICS), definition(PROBE));
-    ena_archive(&warm.tree.0, &driver, true, &both);
+    ena_archive(&warm.tree.0, &driver, true, true, &both);
     assert_eq!(
         handed("a driver that defines both marks"),
         [STATISTICS, PROBE]
     );
-    ena_archive(&warm.tree.0, &driver, true, "");
+    ena_archive(&warm.tree.0, &driver, true, true, "");
     let earlier = "a driver of an earlier patch set";
     assert_eq!(handed(earlier), ["", ""]);
     let constant = warm.cargo(&["test", CONSTANT, "--lib"], earlier, None);
@@ -2162,6 +2162,16 @@ fn the_warm_up_starts_the_launcher_in_a_case_s_environment_with_the_inherited_pa
 
 const HOST_PROGRAMS: [&str; 4] = ["meson", "ninja", "autoreconf", "nasm"];
 
+/// `host_stubs` stubs the programs whose version `native/install.sh build` reads ahead of its clone, and
+/// a package query `rpm` that names every package installed, so `build` tells the module of its DPDK
+/// build present on a host that holds none.
+fn host_stubs(stub: &Path) {
+    for program in HOST_PROGRAMS {
+        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
+    }
+    executable(stub, "rpm", "exit 0\n");
+}
+
 fn pinned(name: &str) -> String {
     let text = std::fs::read_to_string(script()).unwrap();
     text.lines()
@@ -2178,9 +2188,7 @@ fn pinned(name: &str) -> String {
 /// `STUB_WORDS` is nonempty, it appends a `sha256sum` line for the final operand of each
 /// `git apply` call to `$STUB_WORDS/applied`.
 fn build_stubs(stub: &Path, configure: &str, make: &str) {
-    for program in HOST_PROGRAMS {
-        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
-    }
+    host_stubs(stub);
     let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
     executable(
         stub,
@@ -2761,9 +2769,7 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
 }
 
 fn recording_git(stub: &Path) -> PathBuf {
-    for program in HOST_PROGRAMS {
-        executable(stub, program, &std::format!("echo 'stub {program} 1.0'\n"));
-    }
+    host_stubs(stub);
     executable(
         stub,
         "git",
@@ -7599,20 +7605,32 @@ fn each_archive_check_reads_the_staged_copy_of_its_archive() {
 }
 
 /// The single object in `archive` exposes both ENA queue release functions through `ena_ops`.
-/// With `guarded`, each function returns for a null queue slot before reading through it. The C
-/// text `marks` stands behind the two functions in the object's source, for a case that has the
-/// driver define a mark of the patch set.
+/// With `guarded`, each function returns for a null queue slot before reading through it.
+/// With `reported`, `ena_copy_customer_metrics` returns `-EINVAL` for a count other than 6, and
+/// `ena_xstats_get_by_id` returns 0 before reading `metrics` if the copy returns a nonzero value.
+/// The C text `marks` stands behind the functions in the object's source, for a case that has
+/// the driver define a mark of the patch set.
 #[cfg(not(spdk_sys_asan))]
-fn ena_archive(scratch: &Path, archive: &Path, guarded: bool, marks: &str) {
+fn ena_archive(scratch: &Path, archive: &Path, guarded: bool, reported: bool, marks: &str) {
     const SOURCE: &str = "\
 struct ring { void *info; void *refill; int configured; };
 struct data { void **rx_queues; void **tx_queues; };
-struct dev { struct data *data; };
+struct dev { struct data *data; unsigned long metrics_num; };
 void rte_free(void *);
+int ena_com_get_customer_metrics(struct dev *dev, char *buffer, unsigned len);
 #ifdef GUARDED
 #define GUARD if (!ring) return;
 #else
 #define GUARD
+#endif
+#ifdef REPORTED
+#define RESULT int
+#define FAILED(rc) return (rc)
+#define READ(copy) if ((copy) != 0) return 0
+#else
+#define RESULT void
+#define FAILED(rc) return
+#define READ(copy) copy
 #endif
 static void ena_rx_queue_release(struct dev *dev, unsigned short qid)
 {
@@ -7632,7 +7650,27 @@ static void ena_tx_queue_release(struct dev *dev, unsigned short qid)
 	ring->info = 0;
 	ring->configured = 0;
 }
+static __attribute__((noinline)) RESULT ena_copy_customer_metrics(struct dev *dev, unsigned long *buf,
+								 unsigned long num_metrics)
+{
+	int rc;
+	if (num_metrics != 6)
+		FAILED(-22);
+	rc = ena_com_get_customer_metrics(dev, (char *)buf, 48);
+	FAILED(rc);
+}
+static int ena_xstats_get_by_id(struct dev *dev, const unsigned long *ids, unsigned long *values, unsigned n)
+{
+	unsigned long metrics[6];
+	int valid = 0;
+	READ(ena_copy_customer_metrics(dev, metrics, dev->metrics_num));
+	for (unsigned i = 0; i < n; ++i)
+		if (ids[i] < 6)
+			values[valid++] = metrics[ids[i]];
+	return valid;
+}
 void (*const ena_ops[2])(struct dev *, unsigned short) = { ena_rx_queue_release, ena_tx_queue_release };
+int (*const ena_xstats_by_id)(struct dev *, const unsigned long *, unsigned long *, unsigned) = ena_xstats_get_by_id;
 ";
     let (source, object) = (scratch.join("ena.c"), scratch.join("ena.o"));
     let made = scratch.join("ena.a");
@@ -7644,8 +7682,9 @@ void (*const ena_ops[2])(struct dev *, unsigned short) = { ena_rx_queue_release,
         _ => {}
     }
     let define = if guarded { "-DGUARDED" } else { "-UGUARDED" };
+    let result = if reported { "-DREPORTED" } else { "-UREPORTED" };
     let compiled = Command::new("cc")
-        .args(["-c", "-O2", define])
+        .args(["-c", "-O2", define, result])
         .arg(&source)
         .arg("-o")
         .arg(&object)
@@ -7669,7 +7708,7 @@ void (*const ena_ops[2])(struct dev *, unsigned short) = { ena_rx_queue_release,
 fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_null_test() {
     let warm = Warm::new("ena-guard");
     let archive = warm.lib.join("librte_net_ena.a");
-    ena_archive(&warm.tree.0, &archive, false, "");
+    ena_archive(&warm.tree.0, &archive, false, true, "");
     let refused = warm.cargo(&["build"], "measured", None);
     assert!(
         !refused.passed,
@@ -7684,11 +7723,46 @@ fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_nu
         archive.display()
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);
-    ena_archive(&warm.tree.0, &archive, true, "");
+    ena_archive(&warm.tree.0, &archive, true, true, "");
     let built = warm.cargo(&["build"], "measured", None);
     assert!(
         built.passed,
         "the build refuses an ENA driver that holds the null test:\n{}",
+        built.stderr
+    );
+}
+
+/// The build requires the `-EINVAL` of `native/patches/0004-ena-report-failed-metrics-copy.patch`
+/// in `ena_copy_customer_metrics` of the staged `librte_net_ena.a`.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_refuses_an_install_whose_ena_driver_returns_no_einval_from_its_metrics_copy() {
+    let warm = Warm::new("ena-metrics");
+    let archive = warm.lib.join("librte_net_ena.a");
+    ena_archive(&warm.tree.0, &archive, true, false, "");
+    let refused = warm.cargo(&["build"], "measured", None);
+    assert!(
+        !refused.passed,
+        "the build takes an ENA driver whose metrics copy returns nothing:\n{}",
+        refused.stderr
+    );
+    let prefix = warm.lib.parent().unwrap().display();
+    let named = std::format!(
+        "{}'s ena_copy_customer_metrics moves no -22 into a 32-bit register, the -EINVAL that \
+         0004-ena-report-failed-metrics-copy.patch returns for a count of metrics that is not \
+         the capability's, so the install under {prefix} lacks \
+         crates/spdk-sys/native/patches/0004-ena-report-failed-metrics-copy.patch and a read of \
+         a metric by its ID behind a failed copy counts bytes of the stack as the metric; \
+         rebuild it with crates/spdk-sys/native/install.sh build {prefix}, which takes an \
+         absent or empty prefix",
+        archive.display()
+    );
+    assert!(refused.stderr.contains(&named), "{}", refused.stderr);
+    ena_archive(&warm.tree.0, &archive, true, true, "");
+    let built = warm.cargo(&["build"], "measured", None);
+    assert!(
+        built.passed,
+        "the build refuses an ENA driver whose metrics copy returns -EINVAL:\n{}",
         built.stderr
     );
 }

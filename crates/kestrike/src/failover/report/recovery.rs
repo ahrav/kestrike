@@ -91,7 +91,17 @@ impl RecoveryStatus {
         }
     }
 
-    pub fn settle(&mut self, pair: Pair, stage: Barrier) {
+    /// After `settle`, `barrier(pair)` returns `stage`, and `barrier` returns `Barrier::Unread` for every other pair.
+    ///
+    /// ```compile_fail,E0624
+    /// use kestrike::failover::evidence::Pair;
+    /// use kestrike::failover::report::{Barrier, RecoveryStatus};
+    ///
+    /// fn settle(status: &mut RecoveryStatus, pair: Pair) {
+    ///     status.settle(pair, Barrier::Settled);
+    /// }
+    /// ```
+    pub(crate) fn settle(&mut self, pair: Pair, stage: Barrier) {
         self.barrier = Some((pair, stage));
     }
 
@@ -454,7 +464,7 @@ fn takeover_check(check: &takeover::Check) -> (RecoveryCheck, Option<&StoreError
         C::Records(error) => (R::Records, Some(error)),
         C::Stale => (R::Stale, None),
         C::Restart => (R::Restart, None),
-        C::PastLimit(_) => (R::Records, None),
+        C::PastLimit(_) | C::Unvetted(_) => (R::Records, None),
         C::Exhausted(_) => (R::Exhausted, None),
         C::Volume(_) => (R::Volume, None),
         C::Predecessor => (R::Predecessor, None),

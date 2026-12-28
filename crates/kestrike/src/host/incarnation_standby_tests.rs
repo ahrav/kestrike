@@ -176,6 +176,7 @@ fn paced(
         link,
         run: run(7),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -859,7 +860,7 @@ fn control_a_fencer_started_ahead_of_the_arm_ends_a_standby_s_begin_before_any_v
 }
 
 /// C's holder on the warm volume, for an incarnation of the named standby through the driver.
-fn c_holder() -> Holder {
+pub(super) fn c_holder() -> Holder {
     Holder {
         host: c_host(),
         instance: instance_of(c_host()),
@@ -1393,6 +1394,60 @@ fn an_unnamed_role_s_takeover_over_a_record_that_names_no_checkpoint_opens_cold(
 }
 
 #[test]
+fn a_takeover_over_a_lower_root_of_another_id_opens_cold_under_the_higher_root_s_id() {
+    use crate::storage::volume_fixture::root_formats;
+    use crate::storage::{FormatId, Slot};
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let mut world = World::warm(true);
+    let media = world.media.clone().expect("the warm volume's media");
+    let [Some(id), Some(in_b)] = root_formats(&media, 4096) else {
+        panic!("premise: both nominal slots hold a root");
+    };
+    assert!(in_b == id && id != LOWER, "premise: one format ID");
+    crate::storage::place_lower_root(&media, LOWER, Slot::A);
+    let planted = media.borrow().clone();
+    let cleared = incarnation(&world, &Link::default(), Drive::plain());
+    assert!(cleared.ending.is_some(), "the owner's restart ends");
+    let before = shard_now(&world.store);
+    assert_eq!(
+        (before.attempts, before.checkpoint),
+        (5, None),
+        "the owner's fallback cleared the checkpoint its load refused over the pair"
+    );
+    assert!(
+        *media.borrow() == planted,
+        "the owner's refused load and its drop leave the media as they stood"
+    );
+    world.standby = true;
+    designate(&world.store, None);
+    let link = Link::default();
+    let calls = Cell::new(0_u32);
+    let mut named = || {
+        calls.set(calls.get() + 1);
+        if calls.get() == 1 {
+            designate(&world.store, Some(c_host()));
+            fence_owner(&world.store);
+            let witness = witness_of(&world.store);
+            assert!(link.inbox.deliver(Inbound::Nominate(witness)));
+        }
+    };
+    let _no_retry = crate::host::recover::NoRetry::set();
+    let ran = incarnation(&world, &link, nominated(&mut named));
+    let ending = ran.ending.expect("a takeover's tenure ends");
+    let record = shard_now(&world.store);
+    assert_eq!((record.owner, record.attempts), (c_host(), 6));
+    let Opening::Cold(generation, epoch) = ending.open else {
+        panic!("the open ended {:?}", ending.open);
+    };
+    assert_eq!((generation, epoch.get()), (record.generation, 12));
+    assert_eq!(
+        root_formats(&media, 4096),
+        [Some(id); 2],
+        "the takeover's cold open reset both slots under the higher root's ID"
+    );
+}
+
+#[test]
 fn a_supervised_unnamed_host_waits_under_one_start_and_publishes_starting_once() {
     use crate::host::supervise::{
         BACKOFF_CAP_US, BACKOFF_US, Core, Event as Supervised, Output, PUBLISH_TRIES, Policy,
@@ -1424,6 +1479,7 @@ fn a_supervised_unnamed_host_waits_under_one_start_and_publishes_starting_once()
         let Some(Output::Start {
             incarnation: numbered,
             ended,
+            unsettled: _,
         }) = started
         else {
             panic!("the tick at the backoff's end answered {started:?}");
@@ -1802,8 +1858,8 @@ fn a_standby_s_uncalled_vetting_step_whose_drop_unwinds_ends_its_tenure_at_the_c
         let ending = ran.ending.expect("an incarnation that ended");
         assert_eq!(
             (calls.get(), drops.get()),
-            (0, 1),
-            "{bursts}: no call, and one drop"
+            (2, 1),
+            "{bursts}: a call behind the wait, a call in the takeover, and one drop"
         );
         assert_eq!(
             shard_now(&world.store).owner,
@@ -1873,8 +1929,8 @@ fn a_standby_s_uncalled_vetting_step_whose_drop_unwinds_keeps_the_cause_and_the_
             let ending = ran.ending.expect("an incarnation that ended");
             assert_eq!(
                 (calls.get(), drops.get()),
-                (0, 1),
-                "{refused} {bursts}: no call, and one drop"
+                (if refused { 2 } else { 0 }, 1),
+                "{refused} {bursts}: two calls where a takeover ran, none in a stopped wait, and one drop"
             );
             assert_eq!(ran.opened, Some(ending.open.clone()), "{refused} {bursts}");
             assert!(ending.client.is_some(), "{refused} {bursts}");
@@ -2050,7 +2106,7 @@ fn a_tenure_whose_parts_unwind_as_they_drop_behind_an_unwound_vetting_step_still
     let run = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
     let ran = std::panic::catch_unwind(run).expect("no unwind leaves through incarnate");
     let ending = ran.ending.expect("an incarnation that ended");
-    assert_eq!((calls.get(), drops.get()), (0, 1));
+    assert_eq!((calls.get(), drops.get()), (2, 1));
     assert_eq!(
         shard_now(&world.store).owner,
         c_host(),

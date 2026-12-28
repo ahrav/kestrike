@@ -116,7 +116,7 @@ fn counted(layout: (DeviceKind, u32), facts: Option<Facts>, counts: [u64; 4]) {
 
 #[test]
 fn the_opens_over_a_sealed_area_time_every_counted_command() {
-    counted((DeviceKind::Nvme, 4096), None, [12, 28, 66, 15]);
+    counted((DeviceKind::Nvme, 4096), None, [15, 28, 69, 18]);
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn the_opens_over_an_atomic_area_time_every_counted_command() {
 
 #[test]
 fn the_opens_over_an_atomic_area_of_smaller_blocks_time_the_scan_s_reads_too() {
-    counted((DeviceKind::Hdd, 4096), None, [14, 21, 34, 11]);
+    counted((DeviceKind::Hdd, 4096), None, [20, 27, 40, 17]);
 }
 
 #[test]
@@ -149,7 +149,7 @@ fn an_atomic_unit_of_four_4096_byte_sectors_counts_as_one_of_16384_bytes() {
 #[test]
 fn the_opens_of_a_shared_volume_time_every_counted_command() {
     for unit in [4096, 16_384] {
-        counted((DeviceKind::Ebs, unit), None, [6, 15, 28, 5]);
+        counted((DeviceKind::Ebs, unit), None, [8, 15, 28, 5]);
     }
 }
 
@@ -651,7 +651,7 @@ fn a_short_queue_and_an_atomic_nvme_area_are_refused_ahead_of_the_first_write() 
             .collect();
         assert_eq!(loads, [(96, Some(88)); 4]);
         let counts: Vec<u64> = spans.iter().map(|span| span.commands).collect();
-        assert_eq!(counts, [12, 28, 66, 15]);
+        assert_eq!(counts, [15, 28, 69, 18]);
     });
 }
 
@@ -968,7 +968,7 @@ fn an_unwind_of_the_timed_run_parks_in_place_of_ending_the_process() {
 const CLEAR: (u64, u32) = (3 << 17, 1 << 18);
 
 fn passing() -> [Span; 4] {
-    [12, 28, 66, 15].map(|commands| Span {
+    [15, 28, 69, 18].map(|commands| Span {
         commands,
         returned: commands,
         submitted: commands,
@@ -1104,7 +1104,8 @@ fn a_run_starts_with_its_commit_a_bounded_key_count_and_the_burst_balance_of_an_
         if let Ok(given) = given {
             assert_eq!(given.commit, commit);
             let shape = shape(kind, (BYTES, given.keys), None);
-            assert_eq!(dry_checked(&shape, Arena::Cell), Ok(()), "{case:?}");
+            let checked = dry_checked(&shape, owner::ENGINE_BUDGET, Arena::Cell);
+            assert_eq!(checked, Ok(()), "{case:?}");
         }
     }
 }

@@ -13,7 +13,7 @@ use super::tests::{Filling, records};
 use super::view_tests::{Events, Listing};
 use super::{Duties, Open};
 use crate::failover::records::NamedCheckpoint;
-use crate::failover::records::ShardRecord;
+use crate::failover::records::{Record, ShardRecord};
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::duties::tests::TEST_VIEW_US as VIEW_US;
 use crate::host::lane::tests::bounds;
@@ -26,7 +26,7 @@ use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::checkpoint::{
-    LostTries, PlacementRefusal, ReserveRefusal, StageRefusal, SuffixBounds, SuffixDue,
+    LostTries, PlacementRefusal, ReserveRefusal, SUBMITTED, StageRefusal, SuffixBounds, SuffixDue,
     WriteRefused,
 };
 use crate::storage::device::sim::Media;
@@ -34,7 +34,9 @@ use crate::storage::owner_fixture::{reserve_at, set_clock, try_reserve_at};
 use crate::storage::page_coverage::Interval;
 use crate::storage::store::sim::Arm;
 use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::store::{Client, Key, StoreError, Version};
+use crate::storage::store::{
+    Client, Item, Key, Outcome, Store, StoreError, Unavailable, Version, Write,
+};
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{layout, object_key, region};
@@ -45,6 +47,9 @@ use crate::storage::{
 
 #[path = "duties_power_cut_tests.rs"]
 pub(crate) mod power_cut_tests;
+
+#[path = "duties_step_need_sample_tests.rs"]
+mod need_sample_tests;
 
 #[path = "duties_slot_return_tests.rs"]
 mod slot_return_tests;
@@ -264,9 +269,6 @@ impl Gets {
     }
 }
 
-/// The first turn at or after `step_at` submits the periodic step. The interval is `STEP_US` rounded up to a
-/// multiple of `ROUND_US`. An early submission requires `log.extension(step, margin).is_some()` or
-/// `log.certification_due(margin)` at turn start.
 #[test]
 fn a_step_each_period_and_sooner_by_need_records_the_ends_in_the_store_before_the_log_admits_past_them()
  {
@@ -291,9 +293,13 @@ fn a_step_each_period_and_sooner_by_need_records_the_ends_in_the_store_before_th
             },
             |owner, now| {
                 let at = duties.step_at;
+                let held = duties.suffix_due().unwrap_or_default();
                 let needed = storage
                     .with_suffix(|log| {
-                        log.extension(step, margin).is_some() || log.certification_due(margin)
+                        log.extension(step, margin).is_some()
+                            || log.certification_due(margin)
+                            || (!held.handoff && log.handoff_due(margin))
+                            || (!held.publication && log.publication_due(margin))
                     })
                     .unwrap();
                 let exit = duties.turn(owner, now);
@@ -519,7 +525,7 @@ fn a_step_due_by_need_goes_out_ahead_of_a_proved_pass_s_publish() {
 }
 
 #[test]
-fn a_step_by_need_whose_sample_lost_the_capture_mutex_goes_again_on_the_turn_that_adopts_it() {
+fn a_step_by_need_whose_sample_lost_the_capture_mutex_goes_again_one_turn_behind_its_adoption() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = step_duties_every(&stage, None, 1 << 40);
         duties.lane.inline_mut().defer();
@@ -559,10 +565,239 @@ fn a_step_by_need_whose_sample_lost_the_capture_mutex_goes_again_on_the_turn_tha
         let lost_at = lost_at.expect("a step went out by need");
         assert_eq!(
             again_at,
-            Some(lost_at + 1),
-            "the step behind the lost sample went out on the turn that adopted it"
+            Some(lost_at + 2),
+            "the step behind the lost sample went out one turn behind the turn that adopted it"
         );
         assert_eq!(lost, 1, "the report counts the one lost sample");
+    });
+}
+
+#[test]
+fn a_pass_under_way_has_the_set_on_the_turn_that_adopts_a_step_by_need() {
+    let (mut met, mut kept, mut behind) = (0_u32, 0_u32, 0_u32);
+    for flight in 4_u32..=10 {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let mut duties = step_duties_every(&stage, Some(policy_every(1_000_000)), 1 << 40);
+            duties.lane.inline_mut().hold();
+            let storage = stage.storage;
+            let mut churn = Churn::new();
+            let SuffixBounds { step, margin, .. } = wide();
+            let (mut out, mut turn) = (None::<u32>, 0_u32);
+            let mut owed = false;
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    turn += 1;
+                    let landed = out.is_some_and(|at| turn >= at + flight)
+                        && duties.lane.inline_mut().release();
+                    if landed {
+                        out = None;
+                    }
+                    let under_way = !matches!(
+                        duties.capture.as_ref().unwrap().pass,
+                        Pass::Idle | Pass::Publishing { .. } | Pass::Finishing { .. }
+                    );
+                    let needed = storage
+                        .with_suffix(|log| {
+                            log.extension(step, margin).is_some() || log.certification_due(margin)
+                        })
+                        .unwrap();
+                    let adopts = landed && duties.stepping && under_way && needed;
+                    let (early, at) = (now < duties.step_at, duties.step_at);
+                    let exit = duties.turn(owner, now);
+                    let stepped = early && duties.stepping && duties.step_at != at;
+                    behind += u32::from(owed && stepped);
+                    owed = adopts && !stepped;
+                    met += u32::from(adopts);
+                    kept += u32::from(adopts && stepped);
+                    if out.is_none() && duties.lane.inline_mut().held() > 0 {
+                        out = Some(turn);
+                    }
+                    if duties.open == Open::Opened {
+                        churn.step(owner, storage, now);
+                    }
+                    exit.or((turn > 400).then_some(Exit::Stopped))
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+        });
+    }
+    assert!(
+        met >= 1,
+        "no turn adopted a step beside a pass under way and a need"
+    );
+    assert!(
+        kept == 0 && behind >= 1,
+        "of {met} such turns, {kept} sent the next step by need and {behind} left it to the next turn"
+    );
+}
+
+#[test]
+fn a_need_whose_sample_found_the_capture_mutex_busy_sends_its_step_on_the_next_turn() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_every(&stage, None, 1 << 40);
+        let storage = stage.storage;
+        let mut churn = Churn::new();
+        let SuffixBounds { step, margin, .. } = wide();
+        let (mut busy_at, mut stepped_at, mut turn) = (None::<u32>, None::<u32>, 0_u32);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                let (early, at) = (now < duties.step_at, duties.step_at);
+                let needed = storage
+                    .with_suffix(|log| {
+                        log.extension(step, margin).is_some() || log.certification_due(margin)
+                    })
+                    .unwrap();
+                let due =
+                    duties.open == Open::Opened && early && needed && duties.suffix_moved(now);
+                let exit = match busy_at.is_none() && due {
+                    true => {
+                        busy_at = Some(turn);
+                        let turned = storage.with_suffix(|_| duties.turn(owner, now));
+                        turned.expect("the capture mutex")
+                    }
+                    false => duties.turn(owner, now),
+                };
+                let stepped = early && duties.step_at != at;
+                if busy_at == Some(turn) {
+                    assert!(!stepped, "a step went out under the held capture mutex");
+                } else if stepped && busy_at.is_some() && stepped_at.is_none() {
+                    stepped_at = Some(turn);
+                }
+                if duties.open == Open::Opened && busy_at.is_none() {
+                    churn.step(owner, storage, now);
+                }
+                let ended = busy_at.is_some_and(|at| turn >= at + 8) || turn > 4_000;
+                exit.or(ended.then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let busy_at = busy_at.expect("a need met the held capture mutex");
+        assert_eq!(
+            stepped_at,
+            Some(busy_at + 1),
+            "the step by need behind the busy sample, with the log at rest"
+        );
+    });
+}
+
+#[test]
+fn a_step_by_need_that_wrote_nothing_holds_the_next_until_the_period() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_every(&stage, None, 1 << 40);
+        let storage = stage.storage;
+        let store = stage.store.clone();
+        let mut churn = Churn::new();
+        let (mut idle_at, mut later, mut turn) = (None::<u32>, 0_u32, 0_u32);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                let (early, at) = (now < duties.step_at, duties.step_at);
+                let committed = shard_version(&store);
+                if idle_at.is_none() && duties.open == Open::Opened && early {
+                    let certified = storage.with_suffix(|log| log.recorded().certified).unwrap();
+                    SUBMITTED.with(|submitted| submitted.set(Some((certified, certified))));
+                }
+                let exit = duties.turn(owner, now);
+                SUBMITTED.with(|submitted| submitted.set(None));
+                let stepped = early && duties.step_at != at;
+                match idle_at {
+                    None if stepped => {
+                        assert_eq!(
+                            shard_version(&store),
+                            committed,
+                            "the step wrote the record"
+                        );
+                        idle_at = Some(turn);
+                    }
+                    Some(_) => later += u32::from(stepped),
+                    None => {}
+                }
+                if duties.open == Open::Opened {
+                    churn.step(owner, storage, now);
+                }
+                let ended = idle_at.is_some_and(|at| turn >= at + 200) || turn > 4_000;
+                exit.or(ended.then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(idle_at.is_some(), "no step went out by need");
+        assert_eq!(
+            later, 0,
+            "a step by need went out behind the one that wrote nothing"
+        );
+        assert!(!churn.refused.is_empty(), "the log refused no FILL");
+        assert!(
+            (churn.refused.iter()).all(|refused| *refused == FillPublishError::History),
+            "{:?}",
+            churn.refused
+        );
+    });
+}
+
+#[test]
+fn a_signal_the_log_raises_between_two_steps_reaches_the_duties_within_a_few_turns() {
+    const FEW: u32 = 4;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_every(&stage, None, 1 << 40);
+        let storage = stage.storage;
+        let store = stage.store.clone();
+        let mut churn = Churn::new();
+        let margin = wide().margin;
+        let (mut raised, mut carried) = ([None::<u32>; 2], [None::<u32>; 2]);
+        let (mut turn, mut idle) = (0_u32, false);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                turn += 1;
+                let owed = storage.with_suffix(|log| log.publication_due(margin));
+                let plant = owed.unwrap() && carried[0].is_none();
+                if plant {
+                    let certified = storage.with_suffix(|log| log.recorded().certified).unwrap();
+                    SUBMITTED.with(|submitted| submitted.set(Some((certified, certified))));
+                }
+                let committed = shard_version(&store);
+                let exit = duties.turn(owner, now);
+                SUBMITTED.with(|submitted| submitted.set(None));
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                let signal = duties.suffix_due().unwrap_or_default();
+                idle |= plant && duties.stepping && shard_version(&store) == committed;
+                let log = storage
+                    .with_suffix(|log| [log.publication_due(margin), log.handoff_due(margin)])
+                    .unwrap();
+                for (n, signal) in [signal.publication, signal.handoff].into_iter().enumerate() {
+                    if signal && carried[n].is_none() {
+                        carried[n] = Some(turn);
+                    }
+                    if log[n] && raised[n].is_none() {
+                        raised[n] = Some(turn);
+                    }
+                }
+                churn.step(owner, storage, now);
+                let late = raised[1].is_some_and(|at| turn > at + 8 * FEW);
+                let ended = carried.iter().all(Option::is_some) || late || turn > 4_000;
+                exit.or(ended.then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        for (n, signal) in ["publication", "handoff"].into_iter().enumerate() {
+            let raised = raised[n].unwrap_or_else(|| panic!("the log raised no {signal} signal"));
+            assert!(
+                carried[n].is_some_and(|carried| carried <= raised + FEW),
+                "the {signal} signal the log raised behind turn {raised} reached the duties at {:?}",
+                carried[n]
+            );
+        }
+        assert!(duties.roll_due(), "the signals set no bound");
+        assert!(
+            idle,
+            "the step that carried the publication signal wrote the record"
+        );
     });
 }
 
@@ -599,51 +834,85 @@ fn an_idle_tenure_sends_a_step_each_period_and_writes_its_shard_record_no_more()
 }
 
 #[test]
-fn a_step_by_need_that_the_store_left_unanswered_holds_the_next_for_one_step_period() {
+fn a_step_the_store_left_unanswered_is_sent_again_behind_one_view_and_a_second_failure_holds_the_next_for_one_step_period()
+ {
+    const STEP: u64 = 8 * VIEW_US;
+    const AT_ONCE: u64 = 4 * ROUND_US;
     staged_over(warm_volume_certified(0), |mut stage| {
         let store = Unanswered::over(&stage.store, Arm::Timeout { commit: false });
         let armed = Rc::clone(&store.armed);
-        let mut duties = step_duties_on(&stage, store, None, 1 << 40);
+        let mut duties = step_duties_on(&stage, store, None, STEP);
         let storage = stage.storage;
         let mut churn = Churn::new();
-        let (mut failed_at, mut restored_at, mut later) = (None::<u64>, None::<u64>, 0_u32);
+        let (mut failed, mut views, mut steps) = (Vec::new(), Vec::new(), Vec::new());
+        let mut arms = 0;
+        let mut committed = None::<u64>;
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
-                let (early, at) = (now < duties.step_at, duties.step_at);
-                if duties.open == Open::Opened && early && failed_at.is_none() {
+                let (at, viewed, stepping) = (duties.step_at, duties.views, duties.stepping);
+                if duties.open == Open::Opened && now < at && arms == 0 {
                     armed.set(true);
+                    arms = 1;
                 }
                 let exit = duties.turn(owner, now);
-                let stepped = duties.step_at != at;
-                if failed_at.is_none() && duties.step_refusal.is_some() {
-                    assert_eq!(
-                        duties.step_refusal,
-                        Some(WriteRefused::Store(StoreError::Unknown))
-                    );
-                    failed_at = Some(now);
-                } else if failed_at.is_some() {
-                    later += u32::from(stepped);
-                    if restored_at.is_none() && duties.read.is_some() {
-                        restored_at = Some(now);
-                    }
+                let adopted = stepping && !duties.stepping;
+                if adopted && duties.step_refusal.is_some() {
+                    failed.push((now, duties.step_refusal));
+                    armed.set(arms == 1);
+                    arms = 2;
+                } else if adopted && !failed.is_empty() {
+                    committed = committed.or(Some(now));
+                }
+                if !failed.is_empty() && duties.views != viewed {
+                    views.push(now);
+                }
+                if !failed.is_empty() && duties.step_at != at {
+                    steps.push((now, now < at));
                 }
                 if duties.open == Open::Opened {
                     churn.step(owner, storage, now);
                 }
-                let ended = restored_at.is_some_and(|at| now >= at + 8 * VIEW_US);
+                let ended = committed.is_some_and(|at| now >= at + VIEW_US);
                 exit.or(ended.then_some(Exit::Stopped))
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        assert!(
-            failed_at.is_some(),
-            "no step by need met the store's silence"
-        );
-        assert!(restored_at.is_some(), "no view restored the duties' read");
+        let unknown = Some(WriteRefused::Store(StoreError::Unknown));
+        let &[(first, a), (second, b)] = &failed[..] else {
+            panic!("the store left {failed:?} unanswered, and two steps were armed");
+        };
+        assert_eq!((a, b), (unknown, unknown));
         assert_eq!(
-            later, 0,
-            "a step went out ahead of the period behind the failed one"
+            views.first(),
+            Some(&first),
+            "the turn that adopted the first failure submitted no view, so one failed write closes the log's ends \
+             for a view period"
+        );
+        let &[(again, early), (held, sooner), ..] = &steps[..] else {
+            panic!("{steps:?}: one step behind the first failure and one behind the hold");
+        };
+        assert!(
+            early && again <= first + AT_ONCE,
+            "the step behind the first failure at {first} went out at {again}"
+        );
+        assert!(
+            second <= again + AT_ONCE,
+            "the second failure at {second} is no failure of the step sent at {again}"
+        );
+        assert!(
+            views[1..].iter().all(|view| *view >= first + VIEW_US),
+            "a view went out ahead of its period behind the second failure, so a store that fails each write for \
+             load receives more than one view a period: {views:?} behind {first}"
+        );
+        assert!(
+            !sooner && held >= again + STEP,
+            "a step went out at {held}, ahead of the period behind the second failure's submit at {again}, so a \
+             store that fails each write for load receives more than one step a period"
+        );
+        assert!(
+            committed.is_some_and(|at| at > held),
+            "the step of the period committed nothing"
         );
         assert!(!churn.refused.is_empty(), "the log refused no FILL");
         assert!(
@@ -652,6 +921,273 @@ fn a_step_by_need_that_the_store_left_unanswered_holds_the_next_for_one_step_per
             churn.refused
         );
     });
+}
+
+fn step_of_both_ends_left_unanswered(commit: bool) {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let store = Unanswered::over(&stage.store, Arm::Timeout { commit });
+        let armed = Rc::clone(&store.armed);
+        let mut duties = step_duties_on(&stage, store, None, 1 << 40);
+        let storage = stage.storage;
+        let shared = stage.store.clone();
+        let key = Key::Shard(shard());
+        let own = |record: &ShardRecord, session: u64| {
+            let chain = record.ancestry.as_slice();
+            *(chain.iter().rfind(|suffix| suffix.session == session)).expect("the tenure's suffix")
+        };
+        let acknowledged = |session: u64| {
+            let store = shared.0.borrow();
+            let at = *store
+                .acknowledged(&key)
+                .last()
+                .expect("an acknowledged commit");
+            own(
+                &ShardRecord::decode(&store.versions(&key)[at - 1].value).unwrap(),
+                session,
+            )
+        };
+        let mut churn = Churn::new();
+        let mut quiet = None;
+        let (mut lost, mut restored, mut settled) = (None, None, None);
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let session = owner.tenure().get();
+                let (early, stepping) = (now < duties.step_at, duties.stepping);
+                if duties.open == Open::Opened && !stepping {
+                    let ends = storage.with_suffix(|log| log.recorded()).unwrap();
+                    quiet = Some((ends, shard_version(&shared)));
+                    armed.set(early && lost.is_none());
+                }
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                let (log, head) = storage
+                    .with_suffix(|log| (log.recorded(), log.head()))
+                    .unwrap();
+                let known = acknowledged(session);
+                assert!(
+                    head <= known.end && log.end <= known.end && log.certified <= known.certified,
+                    "the head {head} and the log's {log:?} past the last acknowledged {known:?}"
+                );
+                let adopted = stepping && !duties.stepping;
+                let acknowledged = shared.0.borrow().acknowledged(&key).len();
+                match lost {
+                    None if adopted && duties.step_refusal.is_some() => {
+                        let refusal = duties.step_refusal;
+                        assert_eq!(refusal, Some(WriteRefused::Store(StoreError::Unknown)));
+                        let (ends, version) = quiet.expect("a turn ahead of the step");
+                        assert_eq!(log, ends, "the unanswered write moved an end of the log");
+                        let holds = own(&shard_record(&shared), session);
+                        let raised = holds.end > ends.end && holds.certified > ends.certified;
+                        assert_eq!(
+                            (shard_version(&shared) != version, raised),
+                            (commit, commit),
+                            "the store holds {holds:?} beside the log's {ends:?}"
+                        );
+                        lost = Some((ends, now, acknowledged, shard_version(&shared)));
+                    }
+                    Some((ends, _, before, _)) if settled.is_none() && acknowledged > before => {
+                        let holds = own(&shard_record(&shared), session);
+                        assert_eq!(
+                            (log.end, log.certified),
+                            (holds.end, holds.certified),
+                            "the log's ends behind the commit that follows the view"
+                        );
+                        assert!(
+                            holds.end > ends.end && holds.certified > ends.certified,
+                            "{holds:?} raises one end of {ends:?} at most"
+                        );
+                        settled = Some(now);
+                    }
+                    Some((ends, ..)) if settled.is_none() => {
+                        assert_eq!(
+                            log, ends,
+                            "an end of the log moved ahead of an acknowledged commit"
+                        );
+                    }
+                    _ => {}
+                }
+                if lost.is_some() && restored.is_none() {
+                    restored = duties.read.as_ref().map(|read| (read.version(), now));
+                }
+                churn.step(owner, storage, now);
+                exit.or(settled.map(|_| Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (_, lost, _, held) = lost.expect("the store left a step unanswered");
+        let (read, at) = restored.expect("a view restored the duties' read");
+        assert_eq!(read, held, "the view's read is the record the store holds");
+        assert!(
+            at <= lost + 4 * ROUND_US
+                && settled.is_some_and(|settled| settled <= at + 4 * ROUND_US),
+            "lost at {lost}, read at {at}, settled at {settled:?}"
+        );
+    });
+}
+
+#[test]
+fn a_step_of_both_ends_the_store_left_unanswered_moves_no_end_of_the_log_until_the_step_behind_the_view_commits()
+ {
+    step_of_both_ends_left_unanswered(false);
+}
+
+#[test]
+fn a_step_of_both_ends_that_committed_with_a_lost_reply_moves_no_end_of_the_log_until_the_step_behind_the_view_commits()
+ {
+    step_of_both_ends_left_unanswered(true);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Throttle {
+    Requests,
+    Writes,
+    WritesInTen(u64),
+}
+
+#[derive(Clone)]
+struct Throttling {
+    inner: Shared,
+    rule: Throttle,
+    on: Rc<Cell<bool>>,
+    draws: Rc<RefCell<Choices>>,
+    /// While `on` is true, `counts` tracks shard and volume read attempts, write attempts, and throttled writes, in
+    /// that order.
+    counts: Rc<Cell<[u64; 3]>>,
+}
+
+impl Throttling {
+    fn fails(&self, write: bool) -> bool {
+        if !self.on.get() {
+            return false;
+        }
+        let [reads, writes, failed] = self.counts.get();
+        let fails = match self.rule {
+            Throttle::Requests => true,
+            Throttle::Writes => write,
+            Throttle::WritesInTen(_) => write && self.draws.borrow_mut().next(10) == 0,
+        };
+        let (read, write) = (u64::from(!write), u64::from(write));
+        let failed = failed + u64::from(fails) * write;
+        self.counts.set([reads + read, writes + write, failed]);
+        fails
+    }
+}
+
+impl Store for Throttling {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        if matches!(key, Key::Shard(_) | Key::Volume(_)) && self.fails(false) {
+            self.inner.0.borrow_mut().schedule(Arm::Unavailable);
+        }
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        if matches!(key, Key::Shard(_) | Key::Volume(_)) && self.fails(true) {
+            let arm = Arm::Throttled { commit: false };
+            self.inner.0.borrow_mut().schedule(arm);
+        }
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+}
+
+const BILLED: u64 = 40;
+
+fn billed(rule: Throttle, periods: u64) -> (u64, u64, u64, u64) {
+    let seed = match rule {
+        Throttle::WritesInTen(seed) => seed,
+        Throttle::Requests | Throttle::Writes => 0,
+    };
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let store = Throttling {
+            inner: stage.store.clone(),
+            rule,
+            on: Rc::default(),
+            counts: Rc::default(),
+            draws: Rc::new(RefCell::new(Choices::of(seed))),
+        };
+        let (on, counts) = (Rc::clone(&store.on), Rc::clone(&store.counts));
+        let mut duties = step_duties_on(&stage, store, None, VIEW_US);
+        let storage = stage.storage;
+        let shared = stage.store.clone();
+        let commits = || shared.0.borrow().commit_count(&Key::Shard(shard())) as u64;
+        let mut churn = Churn::new();
+        let mut from = None::<(u64, u64)>;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let stepping = duties.stepping;
+                let exit = duties.turn(owner, now);
+                if duties.open != Open::Opened {
+                    return exit;
+                }
+                let committed = stepping && !duties.stepping && duties.step_refusal.is_none();
+                if from.is_none() && committed && duties.lane().outstanding() == 0 {
+                    from = Some((now, commits()));
+                    on.set(true);
+                }
+                churn.step(owner, storage, now);
+                let ended = from.is_some_and(|(from, _)| now >= from + periods * VIEW_US);
+                if ended {
+                    on.set(false);
+                }
+                exit.or(ended.then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped, "{rule:?}");
+        let (_, before) = from.expect("a step committed");
+        let [reads, writes, failed] = counts.get();
+        (reads, writes, failed, commits() - before)
+    })
+}
+
+fn within_the_rule((reads, _, failed, commits): (u64, u64, u64, u64), periods: u64) -> bool {
+    let runs = failed.min(commits + 1);
+    reads <= 2 * (periods + 1 + runs) && failed <= 2 * (commits + 1) + periods
+}
+
+#[test]
+fn a_store_that_throttles_every_write_receives_one_view_and_one_step_a_view_period_and_one_of_each_more()
+ {
+    let bill @ (reads, writes, failed, commits) = billed(Throttle::Writes, BILLED);
+    assert_eq!((failed, commits), (writes, 0), "{bill:?}");
+    assert!(within_the_rule(bill, BILLED), "{bill:?}");
+    let requests = reads + writes;
+    assert!(
+        (3 * (BILLED - 2)..=3 * BILLED + 6).contains(&requests),
+        "{requests} requests in {BILLED} view periods: {bill:?}"
+    );
+}
+
+#[test]
+fn a_store_that_throttles_every_request_receives_one_view_a_view_period_and_one_step() {
+    let bill @ (reads, writes, failed, commits) = billed(Throttle::Requests, BILLED);
+    assert_eq!((writes, failed, commits), (1, 1, 0), "{bill:?}");
+    assert!(within_the_rule(bill, BILLED), "{bill:?}");
+    assert!(
+        (2 * (BILLED - 1)..=2 * BILLED + 4).contains(&reads),
+        "{reads} reads in {BILLED} view periods: {bill:?}"
+    );
+}
+
+#[test]
+fn a_store_that_throttles_one_write_in_ten_receives_one_view_more_for_each_run_of_failed_steps() {
+    let mut steps = (0, 0);
+    for seed in 1..=40 {
+        let bill @ (_, _, failed, commits) = billed(Throttle::WritesInTen(seed), BILLED);
+        assert!(within_the_rule(bill, BILLED), "seed {seed}: {bill:?}");
+        steps = (steps.0 + failed, steps.1 + commits);
+    }
+    assert!(
+        steps.0 >= 10 && steps.1 >= 100,
+        "{steps:?} steps failed and committed"
+    );
 }
 
 /// A due step waits while the lane holds a page job: an INVALIDATE held on the turn a step is due sends its page job
@@ -1607,6 +2143,7 @@ pub(super) fn run_cycle_as(
     crate::host::serve::loop_tests::staged_restart_as(identity, (volume, registry), |mut stage| {
         let policy = roll.map_or(1_000_000, Trigger::period);
         let mut duties = step_duties_for(&stage, Some(policy_every(policy)), identity.host);
+        duties.period_only = CYCLE_PERIOD_ONLY.with(Cell::get);
         if roll.is_some_and(|roll| roll != Trigger::Abrupt && roll != Trigger::RequestedClosed) {
             duties = duties.rolling(super::roll_tests::deadline(), super::roll_tests::least_us());
         }
@@ -2285,8 +2822,8 @@ fn step_that_withdraws_the_client(how: Withdrawing) -> Withdrew {
                     && named
                     && idle
                     && !covers
-                    && now >= duties.step_at
-                    && now < duties.view_at;
+                    && now < duties.view_at
+                    && (now >= duties.step_at || (duties.suffix_moved(now) && duties.needed()));
                 if due {
                     match how {
                         Withdrawing::Unlogged => fails.set(true),
@@ -2404,7 +2941,7 @@ fn a_step_outstanding_during_the_unit_commands_holds_the_pass() {
                     Some((unit, _)) => {
                         while inline.release() {}
                         window = None;
-                        if matches!(unit, Unit::Written(_) | Unit::Reading(_)) {
+                        if matches!(unit, Unit::Written(_) | Unit::Reading(..)) {
                             witnessed = Some(unit);
                         }
                     }
@@ -2463,10 +3000,12 @@ fn a_step_due_beside_an_outstanding_open_waits_for_the_idle_lane() {
 }
 
 /// Duties with no capture policy cannot publish, so a due publication sets `roll_due`: the tenure's capacity is its
-/// bound.
+/// bound. The recorded suffix ends seven blocks past its start.
 #[test]
 fn a_due_publication_with_no_capture_policy_sets_roll_due() {
-    staged_over(warm_volume_certified(0), |mut stage| {
+    let (store, media, _) =
+        crate::host::serve::tests::warm_volume_holding((0, 7), false, |replace, _| vec![replace]);
+    staged_over((store, media), |mut stage| {
         let mut duties = step_duties_every(&stage, None, ROUND_US);
         let storage = stage.storage;
         let mut churn = Churn::new();
@@ -3339,6 +3878,10 @@ thread_local! {
 
 pub(super) fn default_signal() -> bool {
     DEFAULT_SIGNAL.with(Cell::get)
+}
+
+thread_local! {
+    pub(super) static CYCLE_PERIOD_ONLY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Drives [`Duties::stepped`] with a committed read and no signal, the completion of a step whose sample's one try

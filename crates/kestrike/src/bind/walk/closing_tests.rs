@@ -39,9 +39,15 @@
 //! [`FIRST_PID`] up unless the test states another ID for number zero.
 //!
 //! No scripted test depends on time passing or on the count the kernel
-//! keeps. Two tests at the end of the file do: one times a walk of a
-//! fixture host through `Host::opened`, which waits by the clock, and one
-//! reads the running host's own count on both sides of a thread's start.
+//! keeps. Two tests do: one times a walk of a fixture host through
+//! `Host::opened`, which waits by the clock, and one reads the running
+//! host's own count on both sides of a thread's start.
+//!
+//! Two tests at the end of the file count what a walk's closing pass and
+//! its set of listed process generations hold, over fixture tables planted
+//! with processes, threads and descriptors. The byte counts are those of
+//! the test allocator on the calling thread, which makes a closing pass
+//! alone, taken from before the pass.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
@@ -59,10 +65,12 @@ use super::super::identity::{ring_label, walk_label};
 use super::super::reading_label_tests::printed;
 use super::super::tool_tests::refuse;
 use super::{
-    ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, STALLS, Status, TASK_LINKS, Unanswered, Walker,
-    answer, closed, ended, entered, entry_guard, settled, slept,
+    CLOSINGS, Directory, ENTRY, Facts, LISTING, Listed, Node, Os, PLANTED_ENTRY, Procfs, Queue,
+    RECORDS, ROUNDS, STALLS, Status, TASK_LINKS, Unanswered, Walker, answer, closed, closing,
+    ended, entered, entry_guard, settled, slept,
 };
 use crate::exact_child;
+use crate::instrument::{live_bytes, peak_bytes, reset_peak};
 
 /// The time a case's child has to end.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -2396,11 +2404,36 @@ fn the_count_of_entered_tasks_is_the_number_on_the_processes_line_of_stat() {
 #[test]
 fn a_walk_over_a_quiet_host_answers_no_sooner_than_the_entry_wait() {
     let fixture = Fixture::new(4096);
+    fixture.file(&format!("proc/{PLANTED_ENTRY}"), "");
     let began = Instant::now();
     let answer = fixture.host.opened(|_| true);
     let took = began.elapsed();
     assert_eq!(answer, Some(Vec::new()), "premise: the walk answers");
     assert!(took >= ENTRY, "the walk answered after {took:?}");
+}
+
+#[test]
+fn a_walk_over_a_fixture_sleeps_behind_its_closing_pass_only_where_the_entry_is_planted() {
+    exact_child::run(
+        "bind::walk::closing_tests::a_walk_over_a_fixture_sleeps_behind_its_closing_pass_only_where_the_entry_is_planted",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+            refuse(libc::SYS_nanosleep, libc::EPERM);
+            assert_eq!(
+                fixture.host.opened(|_| true),
+                Some(Vec::new()),
+                "the walk over a fixture with no planted entry, whose sleep calls fail"
+            );
+            fixture.file(&format!("proc/{PLANTED_ENTRY}"), "");
+            assert_eq!(
+                fixture.host.opened(|_| true),
+                None,
+                "the same walk behind the planted entry"
+            );
+        },
+    );
 }
 
 /// The count a walk and a ring pass read over the running host is the
@@ -2423,4 +2456,274 @@ fn the_host_s_count_of_entered_tasks_moves_when_this_process_starts_a_thread() {
         after > before,
         "the count stood at {before:?} across a thread start, and read {after:?} behind it"
     );
+}
+
+/// A process table planted for a count of what a walk's closing pass
+/// holds: `processes` processes, each with `descriptors` descriptors on
+/// one file in the table under its ID and with one more thread, on a
+/// table of its own that holds one descriptor, for each of `threads`
+/// above one.
+#[derive(Clone, Copy, Debug)]
+struct Planted {
+    processes: usize,
+    threads: usize,
+    descriptors: usize,
+}
+
+/// The bytes a closing pass may hold for one listed process: its ID twice,
+/// four bytes each in lists with room for at most twice their length, its
+/// start tick, sixteen bytes, and its record for the pass with the two
+/// places that hold it, 104 bytes.
+const LISTED: usize = 136;
+/// The bytes a closing pass may hold for one thread on a table of its own:
+/// its ID in its process's list of threads and its place in the queue of
+/// tables to read, 40 bytes, which the pass holds for every such thread of
+/// the table at once.
+const THREAD: usize = 40;
+/// The bytes a closing pass may hold more for one such thread while it
+/// lists that thread's process: 32, for the threads of one process at a
+/// time.
+const LISTED_THREAD: usize = 32;
+/// The bytes a closing pass may hold for one descriptor of the table it is
+/// reading: the descriptor's number as a name in the table's first
+/// listing and in the listing that follows it, at most 46 bytes in each,
+/// and as a number in the set of those read, 12 bytes.
+const DESCRIPTOR: usize = 104;
+/// The bytes a closing pass may hold of paths, each relative to the
+/// process table: eight of at most 64 bytes.
+const PATHS: usize = 8 * 64;
+/// The bytes a walk's set of listed process generations may hold for one
+/// entry, and for its root. An entry is an ID and a start tick, 24 bytes,
+/// in a tree whose nodes hold eleven entries and stand at least five
+/// entries full: 280 bytes for each five entries in the leaves, and 376
+/// for each twenty-five in the nodes above them.
+const GENERATION: usize = 72;
+const SET_ROOT: usize = 376;
+
+impl Planted {
+    /// A fixture whose process table holds these counts, its processes
+    /// under the IDs from 3000 up, each started in tick 0.
+    fn table(self) -> Fixture {
+        let fixture = Fixture::new(4096);
+        let file = fixture.root.join("dev/held");
+        for process in 0..self.processes {
+            let pid = 3000 + u32::try_from(process).unwrap();
+            fixture.process(pid);
+            for _ in 0..self.descriptors {
+                fixture.open(pid, &file);
+            }
+            for thread in 1..self.threads {
+                let tid = 10_000 * u32::try_from(thread).unwrap() + pid;
+                fixture.open_on_thread(pid, tid, &file);
+            }
+        }
+        fixture
+    }
+
+    /// The most bytes one closing pass may hold live at once over this
+    /// table, beside the walk's set: the buffers it lists the process
+    /// table and a descriptor table through, what it holds for each
+    /// listed process and for each thread on a table of its own, what it
+    /// holds more for the threads of the one process it is listing, the
+    /// descriptors of the one table it is reading, and its paths.
+    fn ceiling(self) -> usize {
+        RECORDS
+            + LISTING
+            + LISTED * self.processes
+            + THREAD * self.processes * (self.threads - 1)
+            + LISTED_THREAD * (self.threads - 1)
+            + DESCRIPTOR * self.descriptors
+            + PATHS
+    }
+}
+
+/// The process table of `fixture`, as `Host::opened` reads it, with no
+/// calling process named in it.
+fn planted(fixture: &Fixture) -> Procfs<'_> {
+    let path = CString::new(fixture.host.proc.as_os_str().as_encoded_bytes()).unwrap();
+    Procfs {
+        root: Directory::open(libc::AT_FDCWD, &path).unwrap(),
+        proc: &fixture.host.proc,
+        own: false,
+    }
+}
+
+/// What one closing pass of a walk over `os` held, with `seen` as the
+/// walk's set: the most bytes live at once beside what the calling thread
+/// held before the pass, the bytes it left live behind it, and the
+/// descriptors it read. The pass accepts no node, so it keeps none.
+fn closing_pass_held(os: &Procfs<'_>, seen: &mut BTreeSet<Listed>) -> (usize, usize, usize) {
+    // The fixture's tables report no entry count and `kcmp` knows none of
+    // their tasks, so the pass reads every table it lists.
+    let facts = Facts {
+        reports_count: false,
+        kcmp: false,
+        begun: Some(BEGUN),
+        walkers: 1,
+    };
+    let found = Mutex::new(Ok(Vec::new()));
+    let read = AtomicUsize::new(0);
+    let counting = |_| {
+        read.fetch_add(1, Ordering::SeqCst);
+        false
+    };
+    let before = live_bytes();
+    reset_peak();
+    let pass = closing(os, &counting, facts, seen, &found);
+    let peak = peak_bytes().wrapping_sub(before);
+    let left = live_bytes().wrapping_sub(before);
+    assert_eq!(pass, Ok(()), "premise: the closing pass listed the table");
+    assert_eq!(
+        found.into_inner().unwrap(),
+        Ok(Vec::new()),
+        "premise: no walker of the pass failed"
+    );
+    (peak, left, read.load(Ordering::SeqCst))
+}
+
+/// What a walk's closing pass holds for its listings follows the table's
+/// count of processes, its count of threads on tables of their own, and
+/// the descriptors of one table: the pass lists the process table with a
+/// start tick for each ID, queues a record for each listed process and a
+/// place for each such thread, and lists one descriptor table at a time.
+/// A pass that kept every table's listing until its end, or a path for
+/// each thread, would hold more than these rows allow.
+///
+/// Each row's first pass takes the table's processes into the walk's set
+/// and walks them as a round does, and its second, which the row counts,
+/// takes each up at its threads, as the closing passes of a walk do with
+/// the processes its rounds read. Each row holds the bytes of both passes
+/// against the ceiling of its counts, and each row but the first against
+/// the first, which it differs from in one count: the bytes that count
+/// added against the count's own term.
+#[test]
+fn a_walk_s_closing_pass_holds_its_listings_under_a_ceiling_of_the_table_s_counts() {
+    let few = Planted {
+        processes: 64,
+        threads: 1,
+        descriptors: 4,
+    };
+    let rows = [
+        (few, 0),
+        (
+            Planted {
+                processes: 1024,
+                ..few
+            },
+            LISTED * (1024 - 64),
+        ),
+        (
+            Planted { threads: 16, ..few },
+            THREAD * 64 * (16 - 1) + LISTED_THREAD * (16 - 1),
+        ),
+        (
+            Planted {
+                descriptors: 1024,
+                ..few
+            },
+            DESCRIPTOR * (1024 - 4),
+        ),
+    ];
+    let mut first = None;
+    for (row, added) in rows {
+        let fixture = row.table();
+        let os = planted(&fixture);
+        let mut seen = BTreeSet::new();
+        let (taken, set, took) = closing_pass_held(&os, &mut seen);
+        let (peak, left, read) = closing_pass_held(&os, &mut seen);
+        let ceiling = row.ceiling();
+        println!(
+            "a walk's closing pass over {row:?}: {peak} bytes live at once, and {taken} as it \
+             took the processes up, under a ceiling of {ceiling}; the set holds {set} bytes"
+        );
+        assert_eq!(
+            seen.len(),
+            row.processes,
+            "premise: the walk's set holds each process of {row:?} once"
+        );
+        // A pass reads the table under each process's ID, with its
+        // descriptors, and the table of each other thread, which holds one.
+        let tabled = row.processes * (row.descriptors + row.threads - 1);
+        assert!(
+            took >= tabled && read >= tabled,
+            "premise: each pass read every table of {row:?}, {tabled} descriptors: the first \
+             read {took} and the counted pass {read}"
+        );
+        assert!(
+            peak >= RECORDS + LISTING + 4 * row.processes,
+            "premise: the {peak} bytes over {row:?} hold the pass's buffers and its list of IDs"
+        );
+        assert!(
+            peak <= ceiling && taken <= ceiling + set,
+            "a closing pass over {row:?} held {peak} bytes live at once, and {taken} as it \
+             took the processes up beside a set of {set}, above {ceiling}"
+        );
+        assert_eq!(left, 0, "a closing pass over {row:?} left bytes live");
+        let base = *first.get_or_insert(peak);
+        assert!(
+            peak.saturating_sub(base) <= added,
+            "a closing pass over {row:?} held {} bytes more than over {few:?}, above {added}",
+            peak.saturating_sub(base)
+        );
+    }
+}
+
+/// A walk keeps one set of the process generations its listings named,
+/// from its first round through its last closing pass, up to [`CLOSINGS`]
+/// of them, and one check makes up to four walks, each with a set of its
+/// own. The set takes one entry for each generation a listing names, an ID
+/// with the tick its leader started in, and nothing else of a pass stays
+/// behind it: over a table that stands, 300 closing passes leave the set
+/// as the first left it, and where two processes start under listed IDs
+/// ahead of each pass, the set holds two entries more for each. A walk
+/// that kept each pass's listing, or an entry for each listing of a
+/// process, would hold more than the case allows.
+#[test]
+fn a_walk_s_set_holds_one_entry_for_each_process_generation_its_closing_passes_listed() {
+    let row = Planted {
+        processes: 64,
+        threads: 1,
+        descriptors: 4,
+    };
+    let fixture = row.table();
+    let os = planted(&fixture);
+    let mut seen = BTreeSet::new();
+    let before = live_bytes();
+    for pass in 0..CLOSINGS {
+        closing_pass_held(&os, &mut seen);
+        assert_eq!(
+            seen.len(),
+            row.processes,
+            "the set behind closing pass {pass} over a table that stands"
+        );
+    }
+    let standing = live_bytes().wrapping_sub(before);
+    for pass in 1..=CLOSINGS {
+        // Two processes start under IDs the table held: each ID's leader
+        // shows a start tick no listing read for it.
+        for started in [2 * pass, 2 * pass + 1] {
+            let pid = 3000 + u32::try_from(started % row.processes).unwrap();
+            fixture.thread_started(pid, pid, u64::try_from(pass).unwrap());
+        }
+        closing_pass_held(&os, &mut seen);
+    }
+    let held = live_bytes().wrapping_sub(before);
+    let entries = row.processes + 2 * CLOSINGS;
+    println!(
+        "a walk's set of {} entries holds {standing} bytes, and of {entries} entries {held}, \
+         under a ceiling of {}",
+        row.processes,
+        GENERATION * entries + SET_ROOT
+    );
+    assert_eq!(
+        seen.len(),
+        entries,
+        "the set's entries behind 300 closing passes that each listed two new generations"
+    );
+    for (entries, held) in [(row.processes, standing), (entries, held)] {
+        assert!(
+            (24 * entries..=GENERATION * entries + SET_ROOT).contains(&held),
+            "a set of {entries} entries held {held} bytes"
+        );
+    }
 }

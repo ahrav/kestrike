@@ -8,7 +8,7 @@ use crate::failover::planned::{Deadline, ExitKind, Kind};
 use crate::failover::records::{ATTEMPTS_MAX, Host, Reach};
 use crate::failover::report::{Ended, Phase, RecoveryStatus, Resume};
 use crate::host::duties::capture_tests::{policy_bounded, replaced};
-use crate::host::duties::roll_tests::{reset, resumed_reason, started_kind};
+use crate::host::duties::roll_tests::{reset, resumed_reason, resumes, started_kind, starts};
 use crate::host::duties::step_tests::NEVER;
 use crate::host::duties::tests::TEST_VIEW_US;
 use crate::host::duties::{Composes, Duties, Linked, Open, Periods, Records};
@@ -36,24 +36,35 @@ use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, specs_with};
 use crate::storage::warm_sim::{object_key, storage};
-use crate::storage::{CacheVersion, EngineBudget, NextStart, WorkBudget, WritableFill};
+use crate::storage::{
+    CacheVersion, EngineBudget, NextStart, ReceiveError, StartRefusal, WorkBudget, WritableFill,
+};
 
 const WINDOW: u64 = 10_000;
 const TURN: u64 = 100;
 
 /// `live` records the expected GET outcome of each key; `version` tracks the last FILL. A key leaves `live` while
-/// its INVALIDATE is held and returns as `false` once the duties acknowledge the entry.
+/// its INVALIDATE is held and returns as `false` once the duties acknowledge the entry. `revoked` maps a key to the
+/// highest version of its last acknowledged INVALIDATE.
 struct Model {
     live: BTreeMap<u8, bool>,
     version: u64,
+    revoked: BTreeMap<u8, u64>,
 }
+
+/// `KEYS` counts the keys in [`warm_model`].
+const KEYS: u32 = 54;
 
 fn warm_model() -> Model {
     let live = (1..=4)
         .map(|n| (n, true))
         .chain((11..=60).map(|n| (n, false)))
         .collect();
-    Model { live, version: 0 }
+    Model {
+        live,
+        version: 0,
+        revoked: BTreeMap::new(),
+    }
 }
 
 fn payload(n: u8) -> Vec<u8> {
@@ -89,23 +100,30 @@ enum When {
 }
 
 /// `Admits(n)` gives the duties a composition of the next start that passes the first `n` admissions and refuses
-/// each later one; `Absent` gives them none.
+/// each later one; `Reserving` gives them one whose driver reports reservation limits; `Absent` gives them none.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Composed {
     Absent,
     Admits(u32),
+    Once(u32),
+    Reserving,
+    Window(u64),
 }
 
 struct Next {
     admitting: Composition,
     refusing: Composition,
     passes: u32,
+    again: bool,
 }
 
 impl Composes for Next {
     fn next_start(&mut self) -> NextStart<'_> {
         let passes = self.passes;
-        self.passes = passes.saturating_sub(1);
+        self.passes = match (passes, self.again) {
+            (0, true) => u32::MAX,
+            _ => passes.saturating_sub(1),
+        };
         match passes {
             0 => self.refusing.start(),
             _ => self.admitting.start(),
@@ -113,15 +131,45 @@ impl Composes for Next {
     }
 }
 
-fn next_start(passes: u32) -> Box<dyn Composes> {
+fn next_start(passes: u32, again: bool) -> Box<dyn Composes> {
     let admitting = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
-        .changed(|composition| composition.limits = Some(limits()));
+        .changed(|composition| composition.inputs = Some(limits()))
+        .changed(|composition| composition.window_us = WINDOW);
     let refusing = Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
-        .changed(|composition| composition.storage.volume.read_commands = 8);
+        .changed(|composition| composition.storage.volume.read_commands = 8)
+        .changed(|composition| composition.window_us = WINDOW);
     Box::new(Next {
         admitting,
         refusing,
         passes,
+        again,
+    })
+}
+
+fn reserving_start() -> Box<dyn Composes> {
+    let reserving = || {
+        Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
+            .changed(|composition| composition.limits = Some(limits()))
+    };
+    Box::new(Next {
+        admitting: reserving(),
+        refusing: reserving(),
+        passes: u32::MAX,
+        again: false,
+    })
+}
+
+fn windowed_start(window_us: u64) -> Box<dyn Composes> {
+    let windowed = || {
+        Composition::over(specs_with((16, BUFFER), (9, BUFFER), 4096, 2), 1 << 26)
+            .changed(|composition| composition.inputs = Some(limits()))
+            .changed(|composition| composition.window_us = window_us)
+    };
+    Box::new(Next {
+        admitting: windowed(),
+        refusing: windowed(),
+        passes: u32::MAX,
+        again: false,
     })
 }
 
@@ -154,6 +202,8 @@ struct Left {
     exit: Option<Exit>,
     attempts: (u32, u32, u32),
     acknowledged: u32,
+    /// `reopened` counts the INVALIDATEs the duties acknowledge while `resumed_reason()` is `Some`.
+    reopened: u32,
     opened: Option<u64>,
     due: Option<u64>,
     bound: Option<u64>,
@@ -163,6 +213,11 @@ struct Left {
     refused: u32,
     drained: bool,
     start_refused: bool,
+    refusal: Option<StartRefusal>,
+    gets: u32,
+    kept: u32,
+    retried: u32,
+    returned: Vec<(u8, u64)>,
     mismatches: Vec<(u8, bool, String)>,
     end: u64,
 }
@@ -286,8 +341,12 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
         if let Some(least_us) = plan.rolls {
             duties = duties.rolling(deadline, least_us);
         }
-        if let Composed::Admits(passes) = plan.composed {
-            duties = duties.composing(next_start(passes));
+        match plan.composed {
+            Composed::Absent => {}
+            Composed::Admits(passes) => duties = duties.composing(next_start(passes, false)),
+            Composed::Once(passes) => duties = duties.composing(next_start(passes, true)),
+            Composed::Reserving => duties = duties.composing(reserving_start()),
+            Composed::Window(window_us) => duties = duties.composing(windowed_start(window_us)),
         }
         let mut duties = duties.linked(Linked {
             link,
@@ -297,8 +356,10 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
             ended: None,
         });
         reset();
+        crate::net::owner_drain_tests::reset_drains();
         getter.session(world.now());
         let mut checks: VecDeque<u8> = model.live.keys().copied().collect();
+        let earlier = model.revoked.clone();
         let mut sent = None::<(RequestId, Vec<u8>, u8)>;
         let mut filling = None::<Fill<'_, '_>>;
         let (mut key_n, mut turn) = (11_u8, 0_u64);
@@ -320,12 +381,16 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
             }
             let _ = storage.maintain(&mut WorkBudget::new(1 << 16));
             let _ = link.status.take();
-            left.drained |= owner.draining().is_some();
+            left.drained = crate::net::owner_drain_tests::drains_begun() > 0;
             left.start_refused |= duties.start_refused().is_some();
-            for (key, _) in duties.acknowledged() {
+            left.refusal = duties.start_refused().or(left.refusal);
+            for (key, interval) in duties.acknowledged() {
                 let n = (11..=60).find(|n| object_key(*n) == *key);
-                model.live.insert(n.expect("a key the tenure held"), false);
+                let n = n.expect("a key the tenure held");
+                model.live.insert(n, false);
+                model.revoked.insert(n, interval.high().0);
                 left.acknowledged += 1;
+                left.reopened += u32::from(resumed_reason().is_some());
             }
             if left.started.is_none() {
                 left.started = started_kind().map(|kind| (kind, now));
@@ -359,6 +424,7 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
             });
             if let Some((outcome, bytes, n)) = done {
                 sent = None;
+                left.gets += u32::from(n != 0);
                 let object = if n == 0 { 1 } else { n };
                 let agrees = match model.live.get(&object) {
                     Some(true) => outcome == Fetched::Complete && bytes == payload(object),
@@ -369,11 +435,29 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
                     let live = model.live.get(&object).copied().unwrap_or(false);
                     left.mismatches.push((object, live, format!("{outcome:?}")));
                 }
+                left.kept += u32::from(n > 4 && agrees && model.live.get(&object) == Some(&true));
             }
             let checked = checks.is_empty() && sent.as_ref().is_none_or(|sent| sent.2 == 0);
             let opened = duties.open() == Open::Opened && checked;
             if opened {
                 churned.get_or_insert(turn);
+            }
+            if opened && churned == Some(turn) {
+                let held = |n: &u8| model.live.get(n) == Some(&false);
+                for (&n, &version) in earlier.iter().filter(|(n, _)| held(n)) {
+                    let version = CacheVersion(version);
+                    let reserved = try_reserve_version(&storage, &object_key(n), version, 4, 40);
+                    let Some(mut fill) = reserved else {
+                        continue;
+                    };
+                    left.retried += 1;
+                    let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+                    let received = owner.receive_fill(&mut fill, &payload(n), &mut io);
+                    if received != Err(ReceiveError::Revoked) {
+                        left.returned.push((n, version.0));
+                    }
+                    fill.abort();
+                }
             }
             let churns = plan
                 .churn
@@ -409,7 +493,10 @@ fn incarnation(world: &World, plan: Plan, model: &mut Model) -> Left {
                             let interval = Interval::new(version, version).unwrap();
                             let key = object_key(key_n);
                             let mut work = WorkBudget::new(1 << 20);
-                            if (owner.invalidate_interval(&key, interval, 4, &mut work)).is_ok() {
+                            let unrevoked = key_n.is_multiple_of(4);
+                            let mut revoke =
+                                || owner.invalidate_interval(&key, interval, 4, &mut work);
+                            if !unrevoked && revoke().is_ok() {
                                 model.live.remove(&key_n);
                             }
                         }
@@ -500,6 +587,10 @@ fn a_single_reach_tenure_rolls_at_its_bound_and_the_next_tenure_takes_mutations_
             [],
             "{reach:?}: each key reads as the first tenure acknowledged it"
         );
+        assert_eq!(second.gets, KEYS, "{reach:?}: a GET of each key ended");
+        assert!(second.kept > 0, "{reach:?}: {second:?}");
+        assert!(second.retried > 0, "{reach:?}: {second:?}");
+        assert_eq!(second.returned, [], "{reach:?}: a revoked version");
     }
 }
 
@@ -532,9 +623,14 @@ fn an_authenticated_restart_request_ends_a_single_reach_tenure_at_its_bound_and_
         assert!(early.due.is_none(), "{reach:?}: ahead of the bound");
         assert!(early.acknowledged > 0, "{reach:?}: {early:?}");
         assert_eq!(early.mismatches, [], "{reach:?}");
+        assert_eq!(early.gets, KEYS, "{reach:?}: {early:?}");
         let last = incarnation(&world, rolling(0), &mut model);
         assert_eq!(last.mismatches, [], "{reach:?}: behind both restarts");
         assert_eq!(last.attempts.1, held.attempts.1 + 2, "{reach:?}");
+        assert!(last.live, "{reach:?}: {last:?}");
+        assert_eq!(last.gets, KEYS, "{reach:?}: a GET of each key ended");
+        assert!(last.retried > 0, "{reach:?}: {last:?}");
+        assert_eq!(last.returned, [], "{reach:?}: a revoked version");
     }
 }
 
@@ -594,6 +690,7 @@ fn a_transfer_request_over_a_single_reach_record_resumes_standby_and_the_tenure_
         assert!(moved && !left.drained, "{reach:?}: {left:?}");
         assert_eq!(left.attempts.2, left.attempts.1, "{reach:?}: no attempt");
         assert!(left.acknowledged > 0, "{reach:?}: {left:?}");
+        assert!(left.reopened > 0, "{reach:?}: {left:?}");
     }
 }
 
@@ -604,6 +701,7 @@ fn repeated_short_tenures_roll_a_least_period_apart_and_no_acknowledged_invalida
         let mut model = warm_model();
         let first = shard_now(&world.store).1.attempts;
         let (mut rolls, mut acknowledged, mut chain) = (0_u32, 0_u32, 0_usize);
+        let mut retried = 0_u32;
         for cycle in 0..cycles {
             let dropped = cycle % 8 == 7;
             let plan = match dropped {
@@ -617,6 +715,13 @@ fn repeated_short_tenures_roll_a_least_period_apart_and_no_acknowledged_invalida
             let left = incarnation(&world, plan, &mut model);
             assert!(left.live, "{reach:?} cycle {cycle}: {left:?}");
             assert_eq!(left.mismatches, [], "{reach:?} cycle {cycle}");
+            assert_eq!(left.gets, KEYS, "{reach:?} cycle {cycle}: {left:?}");
+            assert!(
+                cycle == 0 || left.kept > 0,
+                "{reach:?} cycle {cycle}: {left:?}"
+            );
+            assert_eq!(left.returned, [], "{reach:?} cycle {cycle}");
+            retried += left.retried;
             assert_eq!(
                 left.attempts.2,
                 first + cycle + 1,
@@ -638,6 +743,7 @@ fn repeated_short_tenures_roll_a_least_period_apart_and_no_acknowledged_invalida
         }
         assert_eq!(rolls, cycles - cycles / 8, "{reach:?}");
         assert!(acknowledged >= 10 * rolls, "{reach:?}: {acknowledged}");
+        assert!(retried >= cycles - 1, "{reach:?}: {retried} retried");
         assert!(chain <= 2, "{reach:?}: the ancestry held {chain} suffixes");
     }
 }
@@ -667,6 +773,8 @@ fn a_roll_leaves_the_last_attempt_to_a_restart_that_no_planned_exit_started() {
     assert!(crashed.live, "{crashed:?}");
     assert_eq!(crashed.attempts.1, ATTEMPTS_MAX, "{crashed:?}");
     assert_eq!(crashed.mismatches, [], "{crashed:?}");
+    assert_eq!(crashed.gets, KEYS, "{crashed:?}");
+    assert_eq!(crashed.returned, [], "{crashed:?}");
 }
 
 #[test]
@@ -685,6 +793,71 @@ fn a_refused_start_admission_holds_a_single_reach_roll_and_the_tenure_serves_on(
     assert_eq!(left.started, None, "{left:?}");
     assert_eq!(left.attempts.2, left.attempts.1, "no attempt: {left:?}");
     assert_eq!(left.mismatches, [], "{left:?}");
+}
+
+#[test]
+fn a_next_driver_that_reports_reservation_limits_holds_a_single_reach_roll_and_the_tenure_serves_on()
+ {
+    for reach in reaches() {
+        let world = warm_world(reach);
+        let mut model = warm_model();
+        let plan = Plan {
+            past: 400,
+            composed: Composed::Reserving,
+            ..rolling(0)
+        };
+        let left = incarnation(&world, plan, &mut model);
+        assert_eq!(left.exit, None, "{reach:?}: {left:?}");
+        assert!(
+            left.due.is_some() && left.bound.is_some(),
+            "{reach:?}: {left:?}"
+        );
+        let stage = left.refusal.map(|refused| refused.stage());
+        assert_eq!(stage, Some("ready"), "{reach:?}: {left:?}");
+        let reserved = StartRefusal::Reserved { driver: limits() };
+        assert_eq!(left.refusal, Some(reserved), "{reach:?}: {left:?}");
+        assert!(!left.drained, "{reach:?}: {left:?}");
+        assert_eq!(left.started, None, "{reach:?}: {left:?}");
+        assert_eq!(left.attempts.2, left.attempts.1, "{reach:?}: no attempt");
+        assert_eq!(left.mismatches, [], "{reach:?}: {left:?}");
+    }
+}
+
+#[test]
+fn a_next_serving_window_above_ten_seconds_holds_a_single_reach_roll_and_one_of_ten_seconds_rolls()
+{
+    for reach in reaches() {
+        let world = warm_world(reach);
+        let mut model = warm_model();
+        let plan = Plan {
+            past: 400,
+            composed: Composed::Window(10_000_001),
+            ..rolling(0)
+        };
+        let left = incarnation(&world, plan, &mut model);
+        assert_eq!(left.exit, None, "{reach:?}: {left:?}");
+        assert!(
+            left.due.is_some() && left.bound.is_some(),
+            "{reach:?}: {left:?}"
+        );
+        let above = StartRefusal::Window(10_000_001);
+        assert_eq!(left.refusal, Some(above), "{reach:?}: {left:?}");
+        assert!(!left.drained, "{reach:?}: {left:?}");
+        assert_eq!(left.started, None, "{reach:?}: {left:?}");
+        assert_eq!(left.attempts.2, left.attempts.1, "{reach:?}: no attempt");
+        assert_eq!(left.mismatches, [], "{reach:?}: {left:?}");
+
+        let world = warm_world(reach);
+        let mut model = warm_model();
+        let plan = Plan {
+            composed: Composed::Window(10_000_000),
+            ..rolling(0)
+        };
+        let left = incarnation(&world, plan, &mut model);
+        assert_eq!(left.exit, planned(), "{reach:?}: {left:?}");
+        let rolled = matches!(left.started, Some((ExitKind::Roll { .. }, _)));
+        assert!(rolled && left.resumed.is_none(), "{reach:?}: {left:?}");
+    }
 }
 
 #[test]
@@ -711,6 +884,29 @@ fn a_single_reach_roll_starts_only_where_the_duties_hold_a_composition_of_the_ne
 }
 
 #[test]
+fn a_restart_request_over_a_single_reach_record_resumes_before_any_drain_where_the_duties_hold_no_composition()
+ {
+    for reach in reaches() {
+        let world = warm_world(reach);
+        let mut model = warm_model();
+        let plan = Plan {
+            past: 400,
+            ask: Some((Kind::Restart, When::Churning(30))),
+            churn: Some(12),
+            composed: Composed::Absent,
+            ..Plan::default()
+        };
+        let left = incarnation(&world, plan, &mut model);
+        assert_eq!(left.exit, None, "{reach:?}: {left:?}");
+        let asked = matches!(left.started, Some((ExitKind::Restart, _)));
+        assert!(asked && !left.drained, "{reach:?}: {left:?}");
+        assert_eq!(left.resumed, Some(Resume::Store), "{reach:?}: {left:?}");
+        assert_eq!(left.attempts.2, left.attempts.1, "{reach:?}: no attempt");
+        assert_eq!(left.mismatches, [], "{reach:?}: the tenure serves hits");
+    }
+}
+
+#[test]
 fn a_start_admission_refused_at_the_withdrawal_resumes_a_single_reach_roll_in_place() {
     for reach in reaches() {
         let world = warm_world(reach);
@@ -728,9 +924,34 @@ fn a_start_admission_refused_at_the_withdrawal_resumes_a_single_reach_roll_in_pl
         assert!(left.start_refused, "{reach:?}: {left:?}");
         assert_eq!(left.attempts.2, left.attempts.1, "{reach:?}: {left:?}");
         assert_eq!(left.mismatches, [], "{reach:?}: the tenure serves hits");
+        assert!(left.reopened > 0, "{reach:?}: {left:?}");
         let next = incarnation(&world, rolling(0), &mut model);
         assert_eq!(next.attempts.1, left.attempts.1 + 1, "{reach:?}: {next:?}");
         assert_eq!(next.mismatches, [], "{reach:?}: behind the resumed roll");
+    }
+}
+
+#[test]
+fn a_single_reach_roll_resumed_at_the_withdrawal_restarts_in_the_same_tenure_once_its_start_is_admitted()
+ {
+    for reach in reaches() {
+        let world = warm_world(reach);
+        let mut model = warm_model();
+        let plan = Plan {
+            composed: Composed::Once(1),
+            ..rolling(0)
+        };
+        let left = incarnation(&world, plan, &mut model);
+        assert_eq!(left.exit, planned(), "{reach:?}: {left:?}");
+        assert_eq!(left.resumed, Some(Resume::Store), "{reach:?}: {left:?}");
+        assert_eq!((starts(), resumes()), (2, 1), "{reach:?}: {left:?}");
+        assert_eq!(left.attempts.2, left.attempts.1, "{reach:?}: {left:?}");
+        assert_eq!(left.mismatches, [], "{reach:?}: the tenure serves hits");
+        let next = incarnation(&world, rolling(0), &mut model);
+        assert_eq!(next.attempts.1, left.attempts.1 + 1, "{reach:?}: {next:?}");
+        assert_eq!(next.mismatches, [], "{reach:?}: behind the second roll");
+        assert_eq!(next.gets, KEYS, "{reach:?}: a GET of each key ended");
+        assert_eq!(next.returned, [], "{reach:?}: a revoked version");
     }
 }
 

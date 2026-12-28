@@ -10,7 +10,7 @@ use std::time::Duration;
 use spdk_sys as sys;
 
 use super::burst::{Port, PortCounts};
-use super::dataplane::{StopFailure, stop_port_watched};
+use super::dataplane::{StopFailure, stop_port, stop_port_watched};
 use super::dma::DmaPolicy;
 use super::ena::{
     CAUSE_TURNS, Cadence, EnaConfig, EnaPort, Llq, Lookup, MTU, PortClaim, PortError, PortReading,
@@ -23,6 +23,7 @@ use super::mempool::{PacketMempool, Role};
 use super::mock;
 use super::pci::Function;
 use super::pci_tests::Dir;
+use super::recovery::RecoveryWatch;
 use super::registration::ArenaRegistration;
 use super::registration_tests::{Fake, Recorder, new_arena, ready, register, undone, watchdog};
 use super::watchdog::{Supervisor, Watchdog};
@@ -181,6 +182,7 @@ fn a_native_close_returns_the_close_s_own_status_and_not_the_unregistration_s() 
     assert_eq!(failed.error(), PortError::Native("close", -libc::ENODEV));
 }
 
+/// A leased port ahead of its stop: configured, so the public stop stops it.
 fn leased_port(
     dir: &Dir,
     registration: &mut ArenaRegistration<'_>,
@@ -191,7 +193,7 @@ fn leased_port(
         Function::file_backed(&dir.0).unwrap(),
         None,
         registration.id(),
-        true,
+        false,
         supervisor,
     )
     .leased(lease)
@@ -418,6 +420,52 @@ fn a_proven_stop_is_not_repeated_over_a_function_that_stopped_reading_back() {
                 );
             }
         }
+    }
+}
+
+/// The public stop of a port whose stop is already proven gives the proof
+/// the port holds and makes no access to its function. Over a command
+/// register that no longer reads back, the call returns the proof, asks
+/// for no containment and leaves the port stopped; over one that still
+/// reads back, with bus mastering clear, no clear is written. Behind the
+/// taken proof a further call is unproven, as a proof is given once, and
+/// still writes nothing and asks nothing.
+///
+/// The case rejects a public stop that stops the port again ahead of
+/// taking its proof: that stop's read of the register, ahead of its
+/// write, is refused in the first row, which loses the port and asks for
+/// containment. Its second row rejects a public stop that writes the
+/// clear again over a register that takes it, where nothing is lost and
+/// the first row's claims cannot see the write.
+#[test]
+fn the_public_stop_of_a_stopped_port_gives_its_proof_and_writes_no_register() {
+    for unreadable in [true, false] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let mut registration = ready(&env, &arena);
+        let dir = Dir::new(0x0406, Some(false));
+        let supervisor = Arc::new(Recorder::new());
+        let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
+        Port::stop(&mut port).expect("the premise: the port's stop is proven");
+        assert_eq!(dir.command(), 0x0402, "the stop cleared bus mastering");
+        let written = Arc::new(AtomicBool::new(false));
+        if unreadable {
+            // An all-zero command register is a read the function refuses.
+            std::fs::write(dir.0.join("config"), [0u8; 256]).unwrap();
+        } else {
+            // The register still reads back, so a further clear would be proven: its write runs this, armed behind the first stop's own clear.
+            let written = Arc::clone(&written);
+            port.stall_before_proof(move || written.store(true, Ordering::SeqCst));
+        }
+        let proof = stop_port(&mut port).expect("a stopped port gives its proof");
+        assert_eq!(supervisor.requests(), 0, "no containment is asked");
+        assert!(port.is_stopped(), "the port stays stopped");
+        registration.device_stopped(proof).unwrap();
+        assert!(stop_port(&mut port).is_err(), "a proof is given once");
+        assert_eq!(supervisor.requests(), 0, "behind the taken proof");
+        assert!(port.is_stopped(), "the port stays stopped");
+        let written = written.load(Ordering::SeqCst);
+        assert!(!written, "a stopped port's clear was written again");
+        let _undone = undone(registration);
     }
 }
 
@@ -882,7 +930,7 @@ fn reinitialized_over(log: &str) -> (Result<(), i32>, Option<PortError>, Result<
     (step, error, start)
 }
 
-/// A port that was lent no writer echoes the log of its re-initialization to standard error and acts on the reset's result, so a standard error that refuses every write changes nothing else: the step returns as it does with a writable one, recording the configure failure of a detached port. Runs in a child of the test executable, whose descriptor 2 the echo writes; the child points it at `/dev/full` for the step and first checks that a write there fails.
+/// A port that was lent no writer echoes the log of its re-initialization, to standard error in a process that started no environment, and acts on the reset's result, so a standard error that refuses every write changes nothing else: the step returns as it does with a writable one, recording the configure failure of a detached port. Runs in a child of the test executable that starts no environment, whose descriptor 2 the echo writes; the child points it at `/dev/full` for the step and first checks that a write there fails.
 #[test]
 fn reinitialization_returns_its_result_when_standard_error_cannot_be_written() {
     crate::exact_child::run(
@@ -915,6 +963,53 @@ fn reinitialization_returns_its_result_when_standard_error_cannot_be_written() {
             );
             assert!(step.is_err());
             assert_eq!(start, Err(libc::EINVAL), "a port not configured");
+        },
+    );
+}
+
+/// The probe report of a driver that names a 128-byte low-latency entry, and one that names 256 bytes.
+const PROBED: [&str; 2] = [
+    "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 128B\nENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n",
+    "ENA_DRIVER: eth_ena_dev_init(): LLQ entry size 256B\nENA_DRIVER: eth_ena_dev_init(): Placement policy: Low latency\n",
+];
+
+/// DPDK's line for a call on a port ID that names no device, as the pinned `rte_ethdev.h` logs it for the detached port's ID.
+const NO_PORT: &str = "ETHDEV: Invalid port_id=65535\n";
+
+/// A port's re-initialization runs on the polling thread under the recovery's watch. With the error stream full it returns inside that watch, here one of thirty seconds that no supervisor is asked under, and inside half the time the native log's one wait takes at the most, which stands nowhere on this path; and it still reads the low-latency line from the captured report: the port attached with a 128-byte entry passes the placement check and fails at the detached port's configure, and the same port over a report of 256 bytes is refused `Llq`. The reader of the error stream then gets, behind the fill, each report's lines and DPDK's own line of the refused configure, in the order the step produced them. Runs in a child of the test executable, whose start set up what a start sets up for the native log.
+#[test]
+fn a_re_initialization_on_a_full_error_stream_returns_inside_its_watch_and_reads_its_placement() {
+    use super::log_tests::{CHILD, Unread, refused_start};
+    crate::exact_child::run(
+        "native::ena_tests::a_re_initialization_on_a_full_error_stream_returns_inside_its_watch_and_reads_its_placement",
+        CHILD,
+        || {
+            let mut error = Unread::standard_error();
+            refused_start();
+            let full = error.filled_behind(2);
+            let supervisor = Arc::new(Recorder::new());
+            let mut watch = RecoveryWatch::new(Duration::from_secs(30), supervisor.clone());
+            assert!(watch.arm(), "premise: the watch arms");
+            let began = std::time::Instant::now();
+            let (step, attached, start) = reinitialized_over(PROBED[0]);
+            let (_, other, _) = reinitialized_over(PROBED[1]);
+            let took = began.elapsed();
+            let expired = watch.disarm();
+            error.restored();
+            assert!(!expired, "the watch expired");
+            let half = super::log::LAST_LINES / 2;
+            assert!(took < half, "the two re-initializations took {took:?}");
+            assert_eq!(supervisor.requests(), 0);
+            assert!(
+                matches!(attached, Some(PortError::Native("configure", _))),
+                "{attached:?}"
+            );
+            assert!(step.is_err());
+            assert_eq!(start, Err(libc::EINVAL), "a port not configured");
+            assert_eq!(other, Some(PortError::Llq));
+            let expected = format!("{}{NO_PORT}{}", PROBED[0], PROBED[1]);
+            let read = error.read_behind(full, |text| text.len() >= expected.len());
+            assert_eq!(read, expected);
         },
     );
 }

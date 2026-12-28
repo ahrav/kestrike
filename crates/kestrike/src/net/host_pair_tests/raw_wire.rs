@@ -205,8 +205,11 @@
 //!   arrives [`LOST_US`] or more behind the send, its last one or a fill's reply, behind which the pinger sends
 //!   none of the fill's DATA datagrams. A row that ends more than `u32::MAX` microseconds behind its send, which
 //!   a row's stamp does not hold, ends the run with its part's name once the part ended, so no row is written
-//!   with an earlier end than the clock read that ended it. So does a row whose end the clock reads below its
-//!   send, which a clock that only rises does not give: no row is written `ok` with a span the clock did not
+//!   with an earlier end than the clock read that ended it. The run holds each clock read to the read before
+//!   it: a read that stands below it, which a clock that only rises does not give, counts as that earlier
+//!   read, so no span and no part's time is counted from a later read to an earlier one, and the run ends
+//!   with the name of the part the read stood in or ahead of, once that part ended and with none of its rows
+//!   written: no row is written `ok` with a span the clock did not
 //!   read. The slots, the batch headers and the rows'
 //!   storage are reserved and touched before a part starts, the rows' storage before the port is brought up, and
 //!   a part runs inside that memory.
@@ -260,9 +263,12 @@
 //!   slot's
 //!   exchange, no sequence and no row, and an answer no place of the sending order, so a held run keeps its
 //!   place and its window through both. The pinger hands the transport an ask until it takes it and sends
-//!   none behind that, and a responder whose transport does not take an answer drops it. An ask offered
-//!   again behind a post the device left uncertain can reach the responder twice: each arrival is held to
-//!   the same tests and an answered bound is kept, so the responder answers one of the two at the most.
+//!   none behind that, and a responder whose transport does not take an answer drops it. A transport counts
+//!   an ask or an answer whose post its device left uncertain as taken, so neither is handed over again, and
+//!   it takes no datagram behind such a post until its own turn ran: it answers a send until then that its
+//!   recovery is due, and the end that reads that answer runs the transport's turn at once and keeps what it
+//!   offered. An ask that the path delivers twice is held to the same tests at each arrival and an answered
+//!   bound is kept, so the responder answers one of the two at the most.
 //!   Ahead of a part
 //!   the exchange stands first and the pinger's own read behind it, next to the begin read; behind a part
 //!   the own read stands first, next to the end read. The responder's read for an ask and the send of its
@@ -359,7 +365,9 @@ use sha2::{Digest, Sha256};
 use crate::bind::private_state_dir;
 use crate::native::{Dataplane, PacketMempool, stations};
 use crate::net::REQUEST_AT;
-use crate::net::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received};
+use crate::net::datagram::{
+    DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received,
+};
 use crate::net::ena_hardware_tests::{
     BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PoolRule, Unexpected, mappings, peer, served_under,
 };
@@ -1097,8 +1105,9 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     /// one header under the ask's bound and word, which holds what [`mark`] writes of the read. The header is
     /// the end's first batch header, which the
     /// turn's batch writes anew behind it. An answer the transport does not take is dropped, and the
-    /// transport's own turn follows, so no send stands between a post the device left uncertain and the turn
-    /// that settles it.
+    /// transport's own turn follows: for want of room, and where the transport answers that its recovery is
+    /// due. An answer whose post the device left uncertain counts as taken: the transport sets it aside and
+    /// takes nothing of the turn's batch behind it, whose flush runs the transport's turn.
     ///
     /// # Panics
     ///
@@ -1115,9 +1124,10 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             header: &self.heads[0],
             payload: [Payload::EMPTY; 2],
         };
-        let sent = self.link.send(&[told]);
-        if sent.unwrap_or_else(|error| panic!("the transport failed a send: {error:?}")) == 0 {
-            self.link.reclaim();
+        match self.link.send(&[told]) {
+            Ok(0) | Err(DatagramError::RecoveryDue) => self.link.reclaim(),
+            Ok(_) => {}
+            Err(error) => panic!("the transport failed a send: {error:?}"),
         }
     }
 
@@ -1140,7 +1150,10 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     /// ones its run has still to send, and the datagram carries the first bytes of the source, [`DATA_LEN`] of
     /// them or the run's rest. A receipt's header names the DATA datagrams its slot has counted. Returns
     /// whether the batch offered a datagram and the transport took every datagram it offered: `false` for a
-    /// batch taken in part, for one of which the transport took none and for one that offered nothing.
+    /// batch taken in part, for one of which the transport took none and for one that offered nothing. The
+    /// count holds a datagram whose post the device left uncertain, the last one the transport took, so such
+    /// a batch can read whole. A transport that answers that its recovery is due took none of the batch, and
+    /// its own turn follows here, ahead of the end's next send.
     ///
     /// # Panics
     ///
@@ -1191,9 +1204,14 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                 datagram.payload[0] = Payload::Retained(range);
             }
         }
-        let sent = self.link.send(&batch[..count]);
-        let mut taken =
-            sent.unwrap_or_else(|error| panic!("the transport failed a send: {error:?}"));
+        let mut taken = match self.link.send(&batch[..count]) {
+            Ok(taken) => taken,
+            Err(DatagramError::RecoveryDue) => {
+                self.link.reclaim();
+                0
+            }
+            Err(error) => panic!("the transport failed a send: {error:?}"),
+        };
         let whole = taken == count;
         let mut ended = 0;
         for &(slot, offers) in &offered[..runs] {
@@ -1442,10 +1460,11 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// Sends the request of one exchange from the lowest free slot and opens its row, or returns `false` with
     /// no row opened and no sequence, slot or row taken while no slot is free, the transport takes no datagram
     /// or the rows' storage is full. A hit of a part that holds its hits is requested as a held exchange. A
-    /// transport that took no datagram may have left its post uncertain, so
-    /// `false` says what the pinger holds and not that no datagram left. The clock is read at the send. A
-    /// request the transport did not take is followed by the transport's own turn, so no send stands between a
-    /// post the device left uncertain and the turn that settles it.
+    /// request whose post the device left uncertain counts as taken: its row opens, and the exchange ends as
+    /// lost where the device did not send it. The clock is read at the send. A request the transport did not
+    /// take is followed by the transport's own turn: for want of room, and where the transport answers that
+    /// its recovery is due, behind such a post of the same turn, so no send stands between that post and the
+    /// turn that settles it.
     ///
     /// # Panics
     ///
@@ -1469,10 +1488,13 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             payload: [Payload::EMPTY; 2],
         };
         let start_us = clock();
-        let sent = self.end.link.send(&[request]);
-        if sent.unwrap_or_else(|error| panic!("the transport failed a send: {error:?}")) == 0 {
-            self.end.link.reclaim();
-            return false;
+        match self.end.link.send(&[request]) {
+            Ok(0) | Err(DatagramError::RecoveryDue) => {
+                self.end.link.reclaim();
+                return false;
+            }
+            Ok(_) => {}
+            Err(error) => panic!("the transport failed a send: {error:?}"),
         }
         let run = &mut self.end.slots[slot as usize];
         (run.sequence, run.total, run.row, run.out) = (sequence, total, self.rows.len(), 0);
@@ -1926,8 +1948,12 @@ fn patch_sets(installed: Option<&str>, committed: &str) -> String {
 /// did not take for [`PATIENCE_US`], a rate part whose opening ask got no answer inside its second, refused
 /// with its name, its place among the run's parts and the bound, a rate part that filled the storage of its
 /// rows, a part with a row that
-/// ended below its send or more than `u32::MAX` microseconds behind it, refused once the part ended with none
-/// of its rows written, and a failed write to `out`. Only the first two stand ahead of the header line.
+/// ended more than `u32::MAX` microseconds behind its send, refused once the part ended with none
+/// of its rows written, a part in or ahead of which a clock read stood below the read before it, as [`risen`]
+/// holds the reads, refused the same way, and a failed write to `out`. A run's pinger ends no row below its
+/// send, since each of the run's reads is held to the read before it; the first half of the refusal's
+/// sentence for a row is the pinger's own, for one that is driven without a run. Only the first two stand
+/// ahead of the header line.
 fn run<'a, D: Datagrams<'a>>(
     end: &mut End<'_, 'a, D>,
     (plan, tape, commit): (&Plan, &Tape, &str),
@@ -1959,6 +1985,15 @@ fn run<'a, D: Datagrams<'a>>(
     let unwritten = |error: std::io::Error| format!("the samples file is not written: {error}");
     let headed = writeln!(out, "{header}").and_then(|()| out.flush());
     headed.map_err(unwritten)?;
+    // SPAN: every read of the run's clock, the pinger's and the asks', is held to the read before it.
+    let (last_us, fell) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+    let clock = &|| risen(clock(), &last_us, &fell);
+    let falls = |name: &str| match fell.get() {
+        true => Err(format!(
+            "a clock read stood below the read before it, at the part {name} or ahead of it"
+        )),
+        false => Ok(()),
+    };
     let steady = pinger.open(plan.population_objects, &tape.open, clock)?;
     let outlasted = |name: &str| {
         format!(
@@ -1969,6 +2004,7 @@ fn run<'a, D: Datagrams<'a>>(
     if pinger.outlasted {
         return Err(outlasted("open"));
     }
+    falls("open")?;
     let open = Beside::Open(&tape.open);
     part(out, ("open", 0), steady, &pinger.rows, &open).map_err(unwritten)?;
     let duration_us = plan.saturation_s.saturating_mul(1_000_000);
@@ -2011,10 +2047,23 @@ fn run<'a, D: Datagrams<'a>>(
             client,
             owner: pinger.ask(clock).flatten(),
         };
+        falls(name)?;
         let bounds = Beside::Rate([ahead, behind]);
         part(out, (name, depth), span, &pinger.rows, &bounds).map_err(unwritten)?;
     }
     Ok(())
+}
+
+/// SPAN: holds a clock read to the read before it. Returns `read_us`, or the greatest read so far, `last_us`,
+/// where `read_us` stands below it, which a clock that only rises does not give, and then sets `fell`. A
+/// run that reads its clock through this function counts no span and no part's time from a later read to
+/// an earlier one, and refuses the part in or ahead of which a read fell.
+fn risen(read_us: u64, last_us: &std::cell::Cell<u64>, fell: &std::cell::Cell<bool>) -> u64 {
+    if read_us < last_us.get() {
+        fell.set(true);
+    }
+    last_us.set(last_us.get().max(read_us));
+    last_us.get()
 }
 
 /// What the pinger reads, checks and reserves ahead of its port, apart from the samples path: the plan, the tape
@@ -2225,30 +2274,48 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
 /// replacement. The directory is opened first and its handle kept, so two steps that can fail follow the
 /// link: the second name's removal and a sync of the directory, behind which the final name is kept. The link
 /// is a hard link, which fails where an entry stands at `samples`. `removed` removes an entry, as
-/// [`std::fs::remove_file`] does. The final name stands from the link on, while those two steps can still
-/// fail: where one does, the final name is removed again and the directory synced once more, and the refusal
-/// says whether both were done. A case that is stopped behind the link leaves the file at `samples`.
+/// [`std::fs::remove_file`] does, and `synced` syncs the directory, as [`std::fs::File::sync_all`] does. The
+/// final name stands from the link on, while those two steps can still fail. Where the second name's removal
+/// fails with the entry still there, the file stands under that name: the final name is removed again and the
+/// directory synced once more, and the refusal says whether both were done. Where the second name is gone,
+/// by the removal or because the removal finds no entry, as behind another process that removed it, the
+/// final name is the file's one name: it is kept, so a run that passed does not lose its samples, and where
+/// the sync then fails the refusal says that the name stands with its directory not synced. A case that is
+/// stopped behind the link leaves the file at `samples`.
 ///
 /// # Errors
 ///
 /// A directory that is not opened and a link that is not made, each with no entry made at `samples`. A
-/// removal or a sync that fails behind the link, with what became of the final name: removed again with the
-/// directory synced, or possibly still there, with the error of the step that did not take it back.
+/// removal that fails behind the link, with what became of the final name: removed again with the
+/// directory synced, or possibly still there, with the error of the step that did not take it back. A sync
+/// that fails behind the removal, with the file at `samples` alone.
 fn named(
     second: &Path,
     samples: &Path,
     removed: impl Fn(&Path) -> std::io::Result<()>,
+    synced: impl Fn(&std::fs::File) -> std::io::Result<()>,
 ) -> Result<(), String> {
     let unnamed =
         |error: std::io::Error| format!("the samples file does not take its final name: {error}");
     let directory = std::fs::File::open(samples.parent().unwrap_or(samples)).map_err(unnamed)?;
     std::fs::hard_link(second, samples).map_err(unnamed)?;
-    let settled = removed(second).and_then(|()| directory.sync_all());
-    let Err(error) = settled else {
-        return Ok(());
+    let removal = match removed(second) {
+        // A second name that is no entry is gone as one this step removed.
+        Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        removal => removal,
     };
-    // The link stands and a step behind it failed: the name is taken back, and the refusal says whether it was.
-    let undone = removed(samples).and_then(|()| directory.sync_all());
+    let Err(error) = removal else {
+        // The final name is the file's one name from here on: a sync that fails leaves it standing.
+        return synced(&directory).map_err(|unsynced| {
+            format!(
+                "the samples file's final name is not settled: {unsynced}; the file stands under that \
+                 name alone, and its directory is not synced"
+            )
+        });
+    };
+    // The link stands beside the second name, whose removal failed: the final name is taken back, and the
+    // refusal says whether it was.
+    let undone = removed(samples).and_then(|()| synced(&directory));
     Err(match undone {
         Ok(()) => format!(
             "the samples file's final name is not settled: {error}; the name is removed again and its \
@@ -2270,7 +2337,8 @@ fn named(
 /// The verdict's refusal, and what [`named`] refuses.
 fn concluded(passed: Result<(), String>, second: &Path, samples: &Path) -> Result<(), String> {
     passed?;
-    named(second, samples, |entry| std::fs::remove_file(entry))
+    let removed = |entry: &Path| std::fs::remove_file(entry);
+    named(second, samples, removed, std::fs::File::sync_all)
 }
 
 /// The samples file behind a buffer. A flush hands the buffered bytes to the file and returns once the file's

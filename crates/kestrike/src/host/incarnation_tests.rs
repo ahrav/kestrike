@@ -92,6 +92,8 @@ mod envelope;
 #[path = "incarnation_early_end_tests.rs"]
 mod early_end;
 
+#[path = "incarnation_target_tests.rs"]
+mod target;
 #[path = "incarnation_unheld_park_tests.rs"]
 mod unheld_park;
 
@@ -99,7 +101,7 @@ mod unheld_park;
 mod drop_record;
 
 #[path = "incarnation_single_reach_tests.rs"]
-mod single_reach;
+pub(crate) mod single_reach;
 
 #[path = "incarnation_held_sequence_tests.rs"]
 mod held_sequence;
@@ -414,6 +416,7 @@ struct Drive<'d> {
     clock: Box<dyn ServingClock>,
     /// The exit label of the volume's last end that the run is started with ([`Announce::ended`]).
     ended: Option<Label>,
+    unsettled: bool,
     /// The clock a standby role's wait reads its nominations against ([`Composition::witness_us`]).
     witness_us: Box<dyn FnMut() -> u64>,
     /// The detector window a standby role's wait is told ([`Composition::window_us`]): two status periods in a
@@ -498,6 +501,7 @@ impl Drive<'_> {
             vet: Box::new(admitted),
             clock: Box::new(ZeroClock),
             ended: None,
+            unsettled: false,
             witness_us: Box::new(|| 0),
             window_us: 2 * STATUS_US,
             persist: Box::new(|_| panic!("an enrolled standby persists no local record")),
@@ -765,6 +769,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         vet,
         clock,
         ended,
+        unsettled,
         mut witness_us,
         window_us,
         mut persist,
@@ -871,6 +876,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             link,
             run: announced,
             ended,
+            unsettled,
             tries: NonZeroU32::new(tries).expect("a try"),
             taken_us,
         },
@@ -991,6 +997,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                     volume,
                     shard,
                     sent_at,
+                    paired: false,
                 };
                 assert!(lane.submit(view).is_ok(), "the lane takes one view");
                 Ok(lane)
@@ -1415,7 +1422,7 @@ fn refused_serving() -> [(&'static str, (Serving, Stored), Serving); 11] {
     let plain: Stored = || storage(1);
     let captured = |change: fn(&mut CaptureConfig, &mut EngineBudget)| {
         let mut serving = capturing();
-        let (config, headroom) = serving
+        let (config, headroom, _) = serving
             .capture
             .as_mut()
             .expect("the capture builder's inputs");
@@ -1806,6 +1813,7 @@ fn begun_under(
         link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::new(tries).expect("a try"),
         taken_us: 0,
     };
@@ -1974,6 +1982,7 @@ fn the_wait_for_the_agent_s_take_ends_at_the_take_or_after_one_status_period() {
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: u64::MAX,
         };
@@ -2570,6 +2579,7 @@ fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_
         link: &link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -3093,7 +3103,7 @@ fn builder(mask: [bool; 4]) -> Serving {
         Box::new(Fixed(composition)) as Box<dyn crate::host::duties::Composes>
     });
     Serving {
-        capture: mask[0].then(|| (capture, EngineBudget::unlimited())),
+        capture: mask[0].then(|| (capture, EngineBudget::unlimited(), 1)),
         roll: mask[1].then_some((cap, 0)),
         requests: mask[2].then(|| (RequestKey::derive(&[0x42; 32]), cap)),
         status_us: mask[3].then_some(STATUS_US),
@@ -3202,7 +3212,7 @@ fn the_capture_policy_s_side_list_is_charged_to_the_engine_budget() {
 fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
     use crate::storage::warm_sim::sequence_storage;
     const HELD: usize = 4096;
-    let (config, headroom) = capturing().capture.expect("the capture builder's inputs");
+    let (config, headroom, _) = capturing().capture.expect("the capture builder's inputs");
     let under_floor = CaptureConfig {
         q_cap: config.q_cap - 1,
         ..config
@@ -3212,11 +3222,11 @@ fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
         ("SequenceArena", sequence_storage(), (config, headroom)),
         ("Budget", storage(1), (config, EngineBudget::new(0))),
     ];
-    for (cause, volume, capture) in cases {
+    for (cause, volume, (config, headroom)) in cases {
         let mut engine = EngineBudget::new(1 << 26);
         engine.charge(HELD).expect("the budget holds the charge");
         let serving = Serving {
-            capture: Some(capture),
+            capture: Some((config, headroom, 1)),
             ..linked()
         };
         let refused = build_on(volume, serving, (&mut engine, 0), |_| ());
@@ -3249,13 +3259,13 @@ fn a_refused_capture_policy_leaves_the_engine_budget_at_its_old_figure() {
 #[test]
 fn the_capture_policy_s_time_ceiling_starts_at_the_reading_the_duties_were_built_at() {
     let (built_us, ceiling_us) = (5_000_u64, 3_000_u64);
-    let (config, headroom) = capturing().capture.expect("the capture builder's inputs");
+    let (config, headroom, _) = capturing().capture.expect("the capture builder's inputs");
     let config = CaptureConfig {
         time_ceiling_ns: ceiling_us * 1_000,
         ..config
     };
     let serving = Serving {
-        capture: Some((config, headroom)),
+        capture: Some((config, headroom, 1)),
         ..linked()
     };
     let due = build_at(
@@ -3299,6 +3309,24 @@ fn the_duties_take_the_next_start_s_composition_only_where_the_caller_gave_one()
     assert_eq!(composes(given), Ok(true));
     assert_eq!(composes(linked()), Ok(false));
     assert_eq!(composes(builder([true; 4])), Ok(true));
+}
+
+#[test]
+fn the_duties_take_the_roll_cap_s_least_period_as_the_caller_gave_it() {
+    let least = |serving: Serving| {
+        build_at(serving, &mut EngineBudget::unlimited(), 0, |duties| {
+            duties.roll_least_us()
+        })
+    };
+    let cap = crate::failover::planned::Deadline::new(1 << 40).expect("a roll cap above zero");
+    for least_us in [0, 50_000_000, u64::MAX] {
+        let given = Serving {
+            roll: Some((cap, least_us)),
+            ..linked()
+        };
+        assert_eq!(least(given), Ok(Some(least_us)));
+    }
+    assert_eq!(least(linked()), Ok(None));
 }
 
 #[test]
@@ -4270,12 +4298,12 @@ fn control_a_planted_second_print_of_the_open_line_fails_the_one_line_rule() {
 fn whole_engine() -> Serving {
     let capture = capturing().capture;
     Serving {
-        capture: capture.map(|(config, headroom)| {
+        capture: capture.map(|(config, headroom, run_units)| {
             let config = CaptureConfig {
                 extent_words: 8_335_202,
                 ..config
             };
-            (config, headroom)
+            (config, headroom, run_units)
         }),
         ..linked()
     }
@@ -5817,6 +5845,7 @@ fn started_under<R: HoldSource + HoldRecords>(
         link: &link,
         run: run(2),
         ended: None,
+        unsettled: false,
         tries: NonZeroU32::MIN,
         taken_us: 0,
     };
@@ -5977,6 +6006,7 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: match ahead {
                 Ahead::Wait => STATUS_US,
@@ -6202,6 +6232,7 @@ fn a_vetting_step_that_refuses_or_unwinds_ends_the_incarnation_ahead_of_every_wr
             link: &link,
             run: run(2),
             ended: None,
+            unsettled: false,
             tries: NonZeroU32::MIN,
             taken_us: 0,
         };
@@ -6378,6 +6409,7 @@ enum Uncalled {
     Retired,
     /// The incarnation waits with `Role::Unnamed`.
     Waits,
+    Alone,
     /// A restart role over a record of another reach, whose refusal parks.
     Reach,
     /// Serving periods that pass the window of the inputs' bounds, refused ahead of [`begin`].
@@ -6390,9 +6422,10 @@ enum Uncalled {
 }
 
 impl Uncalled {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Retired,
         Self::Waits,
+        Self::Alone,
         Self::Reach,
         Self::Periods,
         Self::NamedRestart,
@@ -6404,6 +6437,10 @@ impl Uncalled {
         match self {
             Self::Retired | Self::NamedRestart | Self::NamedFresh => Cause::Exit(Exit::Retired),
             Self::Waits => Cause::Exit(Exit::Stopped),
+            Self::Alone => {
+                let check = SingleReachCheck::Reach(Reach::Attached);
+                Cause::Exit(Exit::Fault(format!("{}: {check:?}", super::UNSERVED)))
+            }
             Self::Reach => {
                 let check = SingleReachCheck::Reach(Reach::Attached);
                 Cause::Open(OpenReason::SingleReach(check))
@@ -6415,9 +6452,12 @@ impl Uncalled {
     fn unparked(self) -> &'static [&'static str] {
         match self {
             Self::Waits => &["park", "park", "told"],
-            Self::Retired | Self::Reach | Self::Periods | Self::NamedRestart | Self::NamedFresh => {
-                &["told"]
-            }
+            Self::Retired
+            | Self::Alone
+            | Self::Reach
+            | Self::Periods
+            | Self::NamedRestart
+            | Self::NamedFresh => &["told"],
         }
     }
 }
@@ -6440,15 +6480,21 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
     let world = match path {
         Uncalled::Retired => World::retired(),
         Uncalled::NamedFresh => World::fresh(),
-        Uncalled::Waits | Uncalled::Reach | Uncalled::Periods | Uncalled::NamedRestart => {
-            World::warm(false)
-        }
+        Uncalled::Waits
+        | Uncalled::Alone
+        | Uncalled::Reach
+        | Uncalled::Periods
+        | Uncalled::NamedRestart => World::warm(false),
+    };
+    let unnamed = |record| ShardRecord {
+        owner: c_host(),
+        standby: None,
+        ..record
     };
     match path {
-        Uncalled::Waits => rewrite(&world.store, |record| ShardRecord {
-            owner: c_host(),
-            standby: None,
-            ..record
+        Uncalled::Waits => rewrite(&world.store, unnamed),
+        Uncalled::Alone => rewrite(&world.store, |record| {
+            single(unnamed(record), Reach::Attached)
         }),
         Uncalled::Reach => rewrite(&world.store, |record| single(record, Reach::Attached)),
         Uncalled::NamedRestart | Uncalled::NamedFresh => {
@@ -6481,6 +6527,7 @@ fn uncalled(path: Uncalled, bursts: bool) -> Dropped {
         },
         Uncalled::Retired
         | Uncalled::Waits
+        | Uncalled::Alone
         | Uncalled::Reach
         | Uncalled::NamedRestart
         | Uncalled::NamedFresh => drive,
@@ -6561,7 +6608,7 @@ fn a_vetting_step_that_drops_in_quiet_leaves_each_path_as_it_was_and_a_sequence_
         assert_eq!(ending.open, Opening::Refused(cause.clone()), "{path:?}");
         assert_eq!(ran.opened, Some(ending.open), "{path:?}");
         assert!(ending.client.is_some(), "{path:?}: the client returns");
-        let parks = !matches!(path, Uncalled::Waits | Uncalled::Periods);
+        let parks = !matches!(path, Uncalled::Waits | Uncalled::Alone | Uncalled::Periods);
         let exit = match cause {
             Cause::Exit(exit) => exit,
             _ => Exit::Refused(Refusal::SingleReach(

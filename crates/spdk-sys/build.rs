@@ -18,11 +18,6 @@
 //! and reruns when the metadata, a linked archive or an installed header
 //! changes.
 //!
-//! The build checks the install for three patches of `native/patches`: the
-//! NVMe archive's symbols for `0001`, the ENA driver's code for the
-//! null-queue release branch of `0002`, and the environment archive's
-//! symbols for `0003`.
-//!
 //! The build reads the symbols of the ENA driver's archive for the two marks
 //! that patches of `native/patches` define: one beside the driver's two reads
 //! of extended statistics, one beside the reset of its failed probe. It hands
@@ -37,7 +32,7 @@
 //! crate that attaches a port over a driver without either mark says so in
 //! one line for each mark it lacks. A
 //! listing that `nm` cannot give fails the build, as each listing of the
-//! three checks above does.
+//! build's checks of a patch does.
 //!
 //! The build hands the crate two digests of a patch set, which the library
 //! holds as `INSTALL_PATCHES` and `COMMIT_PATCHES`. The install's is the
@@ -461,7 +456,10 @@ fn main() {
     let ena_archive = archive(metadata::ENA_ARCHIVE);
     let disassembly = ["--disassemble", "--no-show-raw-insn"];
     listing("objdump", "code", &ena_archive, &disassembly)
-        .and_then(|code| metadata::check_ena_queue_release(&ena_archive.installed, &code))
+        .and_then(|code| {
+            metadata::check_ena_queue_release(&ena_archive.installed, &code)?;
+            metadata::check_ena_metrics_result(&ena_archive.installed, &prefix, &code)
+        })
         .unwrap_or_else(|reason| fail(&reason));
     // The marks are read in the copy of the driver's archive that the link takes. An archive that
     // lacks one is an older install's and fails nothing here.

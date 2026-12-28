@@ -604,36 +604,125 @@ thread_local! {
 
 const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
 
-/// When the mask call and `AHEAD_OF_A_PARK.try_lock()` both succeed, the thread takes any pending lines and
-/// attempts to write them before the notice.
+/// A case's stand-ins for a park of its own thread: the lines written ahead of the first notice, in the place
+/// of the lines a caller left for the park, the stream that each attempt at the notice is given, in the place of
+/// standard error, and the wait of the park's loop, in the place of the thread's own. A park over them makes no
+/// mask call, sets no signal ignored, takes no line a caller left and leaves `HELD` as it stands.
+#[cfg(test)]
+pub(super) type ScriptedPark = (
+    Option<String>,
+    Box<dyn FnMut() -> Option<Box<dyn Write>>>,
+    Box<dyn FnMut(Option<Duration>)>,
+);
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SCRIPTED_PARK: std::cell::RefCell<Option<ScriptedPark>> = const { std::cell::RefCell::new(None) };
+}
+
+/// How long a park of the storage side waits between two attempts at its notice: a working value.
+const NOTICE_PERIOD: Duration = Duration::from_secs(60);
+
+/// The park of the storage side: the connects, the stops, their watchdogs and the soak, and in a test build the
+/// network hardware runner (`stopped_or_held` in `crates/kestrike/src/net/ena_hardware_tests.rs`), the hardware
+/// cases and the cases that read a park. It parks the calling
+/// thread for good and attempts its notice on standard error at once and again behind each [`NOTICE_PERIOD`], for
+/// as long as the process lives, so an attempt that standard error refused is followed by another. Where the host
+/// refuses the thread's timed wait, the thread keeps its custody and makes no later attempt until its park
+/// returns. [`parked`]
+/// states what every park does.
+pub(crate) fn hold(why: &str) -> ! {
+    parked(why, Some(NOTICE_PERIOD))
+}
+
+/// The park of the hosted client, whose contract with the program that embeds it states one attempt at its
+/// notice:
+/// it parks the calling thread for good behind one attempt at its notice and makes none later. [`parked`] states
+/// what every park does.
+pub(crate) fn hold_once(why: &str) -> ! {
+    parked(why, None)
+}
+
+/// When `blocked` is true and `AHEAD_OF_A_PARK.try_lock()` succeeds, the thread takes any pending lines and
+/// attempts to write them before its first notice. The lines get that one attempt: where standard error refuses
+/// it they are dropped, and a later attempt writes the notice alone.
 ///
-/// Parks the calling thread for good, after at most one attempt at a notice on standard error. The thread first
+/// Parks the calling thread for good. It attempts a notice on standard error at once and, under a `period`, again
+/// behind each wait of that period; with no period it makes that one attempt alone. A notice is two lines, the
+/// line of `why` and [`ENDS`]. The thread first
 /// blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself, by one mask call: a notice written past the file size
 /// limit, or into a pipe or a socket that nobody reads under a host that keeps the default action of `SIGPIPE`,
 /// would end the process and the custody with it, and a notice written from a background group to a terminal
-/// that stops such writers would stop the process. The block stays on the thread, which parks for good, so a
-/// signal that a refused write leaves pending is never delivered. A thread whose mask call fails skips the
-/// notice. A notice standard error refuses is dropped: an unwind out of here would end the process with the
-/// custody the park exists to keep.
-pub(crate) fn hold(why: &str) -> ! {
+/// that stops such writers would stop the process. It then sets the terminal's signals ignored for the process.
+/// The block stays on the thread, which parks for good, so a signal that a
+/// refused write leaves pending is never delivered. A thread whose mask call fails skips every notice. A notice
+/// standard error
+/// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
+///
+/// Under a period the thread waits in [`crate::bind::idle`], on no path through the standard library's sleep,
+/// which panics on an error answer of its system call, as a host's system call policy can give one. Where that
+/// wait answers an error the thread waits in `std::thread::park`, as a park with no period does, so a refused
+/// wait is followed by no attempt until that park returns.
+fn parked(why: &str, period: Option<Duration>) -> ! {
+    #[cfg(test)]
+    if let Some((ahead, open, wait)) = SCRIPTED_PARK.take() {
+        noticed(why, period, ahead, open, wait)
+    }
     let blocked = write_signals_blocked();
     crate::net::serving::ignore_terminal_signals();
-    if blocked {
-        let ahead = (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take());
-        let mut error = std::io::stderr().lock();
-        if let Some(lines) = ahead {
-            let _ = writeln!(error, "{lines}");
+    let ahead = if blocked {
+        (AHEAD_OF_A_PARK.try_lock().ok()).and_then(|mut ahead| ahead.take())
+    } else {
+        None
+    };
+    noticed(
+        why,
+        period,
+        ahead,
+        || blocked.then(|| std::io::stderr().lock()),
+        |period| {
+            #[cfg(test)]
+            if let Some(held) = HELD.take() {
+                held(why);
+            }
+            if period.is_none_or(|period| crate::bind::idle(period).is_err()) {
+                std::thread::park();
+            }
+        },
+    )
+}
+
+/// The park's loop over its stream and its wait: an attempt at the notice of `why` at once and, under a `period`,
+/// again behind each `wait` of that period; with no period, `wait` for good behind the one attempt. Each attempt
+/// writes to the stream `open` gives for it, and `open` gives no stream where the thread must not write. The
+/// first attempt that has a stream writes `ahead`, the lines left for the park, ahead of its notice, and no
+/// later attempt writes them. A write the stream refuses is dropped, and the loop itself neither returns nor
+/// unwinds. The loop makes its next attempt behind each return of `wait`, so a `wait` whose timed wait fails
+/// holds the thread otherwise and neither unwinds nor returns at once: an unwind would end the park, and a
+/// return at once would write notices with no wait between them.
+fn noticed<W: Write>(
+    why: &str,
+    period: Option<Duration>,
+    mut ahead: Option<String>,
+    mut open: impl FnMut() -> Option<W>,
+    mut wait: impl FnMut(Option<Duration>),
+) -> ! {
+    let mut attempt = || {
+        if let Some(mut stream) = open() {
+            if let Some(lines) = ahead.take() {
+                let _ = writeln!(stream, "{lines}");
+            }
+            let _ = writeln!(
+                stream,
+                "kestrike: {why}; custody stays held until the host is contained\n{ENDS}"
+            );
         }
-        let _ = writeln!(
-            error,
-            "kestrike: {why}; custody stays held until the host is contained\n{ENDS}"
-        );
-    }
-    #[cfg(test)]
-    if let Some(held) = HELD.take() {
-        held(why);
-    }
+    };
+    attempt();
     loop {
-        std::thread::park();
+        wait(period);
+        if period.is_some() {
+            attempt();
+        }
     }
 }

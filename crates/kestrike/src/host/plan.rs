@@ -35,9 +35,8 @@
 //!   the layout, the records' rule for a volume the control plane creates ([`Layout::check_created_on`]). The
 //!   plan adds the arithmetic that joins them, each step checked, and restates no range. The
 //!   low-unit mark is the structural floor the storage states for the plan's PUT cap
-//!   ([`ValidatedConfig::structural_floor`]), the units placeable beside a resident object are the storage's
-//!   count ([`ValidatedConfig::placeable_beside_largest`]), and the maintenance work is the storage's own
-//!   minimum. The reservation command count is held by the comparison the attach itself calls, over the attach
+//!   ([`ValidatedConfig::structural_floor`]).
+//!   Attach bounds the reservation command count using the attach
 //!   shape's shares and depth. The storage driver's largest command is a constant with no constructor ahead of the
 //!   device, and the plan holds the reservation report to that constant by its name. That the write share the
 //!   table leaves covers the clients is the owner's own comparison (`PutConfig::write_share_covers`), which the
@@ -73,9 +72,7 @@
 //! replay's are the storage's own estimate, and the warm attach's bound an entry beside them is that case's
 //! figure, a reading of an estimate the storage states to no caller. The sum is no bound of a start's whole
 //! charge: the start's budget also carries the arena's backing, the attach's arrays and command table, the
-//! endpoint's table and the warm attach's terms beside the 136 bytes an entry. The term the plan does not bound
-//! is the copy of the shard's coverage, which follows from the shard's pages: the plan holds no page count, so
-//! nothing holds that copy to the room the other charges leave.
+//! endpoint's table and the warm attach's terms beside the 136 bytes an entry.
 //!
 //! The plan builds no sequence arena, so the storage holds objects of one extent: the duties refuse a capture
 //! policy over a storage that carries one, and a tenure that captures is what a warm restart needs.
@@ -115,7 +112,7 @@
 //! not roll either, whatever the record names.
 //!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
-//! bounds' margins and no more than 1,024, and for every sizing three blocks more, by which the root's unit
+//! bounds' margins, and for every sizing three blocks more, by which the root's unit
 //! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
 //! tenure publishes, and under the plan's flush interval of one nanosecond a block is sealed at the poll behind
 //! its first record: the records that one poll gathers, or that wait behind a journal write in flight, share a
@@ -127,71 +124,39 @@
 //! blocks ahead of the bound, where one starts, and otherwise by the process's stop. The next incarnation's log
 //! opens behind a checkpoint of its own, which the capture policy starts for the publication the suffix asks,
 //! and its tenure then holds the region's blocks again from the predecessor's end, as far as the shard's
-//! sequence of blocks reaches; a case of this module holds a restart at the bound that takes a PUT again. A
-//! sizing of 256 keys or fewer therefore holds four changes a key of one client in one tenure that does not
-//! roll. A larger sizing, the lab configuration's 1,024 keys among them, takes 1,027 such changes a tenure, and
-//! four changes a key take it one tenure for each 256 keys. The ceiling stands where the warm attach's bounds
+//! sequence of blocks reaches; a case of this module holds a restart at the bound that takes a PUT again.
+//! The ceiling stands where the warm attach's bounds
 //! fit the start's budget, as the text on that charge above states.
-//!
-//! A session holds four request slots and a peer's share of the owner's table of eight is four, so the share
-//! refuses no GET that a client's session lets it send once the peer's earlier requests have left the table, and
-//! two peers take the whole table; a case holds two clients with four hits in flight each. Three rules of the
-//! endpoint end a request inside a session's slots as request pressure all the same, each under a value this
-//! module gives: a request that ended keeps its share until its read has drained and its transmit buffers have
-//! returned; a peer holds one PUT at a time and the owner two; and a GET that joins a fill is held to the
-//! follower caps, two a fill, two a peer and four in all.
-//!
-//! The plan funds the storage's maintenance from its PUT cap. The storage's configuration holds watermarks, whose
-//! rules `watermarked` states where it sets them: a retired allowance and a free-slot floor sized from the cap,
-//! and a low-unit mark at the structural floor the storage states for them. The caps' maintenance work is the
-//! storage's minimum, the least allowance a maintenance call accepts: with it a call that takes the root gate
-//! completes one decision in the stage its cursor stands in, and a serving owner makes at most one call a poll.
-//! With these a fill's record is serviced behind its fill, and maintenance evicts from a volume whose slots
-//! pass the floor while the tenure can record the removal.
 //!
 //! What the terms cost, and what stands open:
 //!
-//! - Maintenance evicts an owner from the plan down to `min(keys_max - 2, (placeable ceiling - floor) / c)`
+//! - Maintenance evicts an owner from the plan down to `min(keys_max, (P - floor) / c)`
 //!   objects of the largest size its storage places, which is what the owner keeps at rest while maintenance
-//!   can evict. `keys_max - 2` is the keys less the cap's two PUTs, which the free-slot floor holds: the index
-//!   admits an entry for each object slot, so nothing but that floor ends a volume's growth at its keys, and
-//!   maintenance evicts while the free slots and the slots of evictions in flight are fewer than the slots
-//!   the keys do not take and two more. The placeable ceiling is the storage's count for the empty payload,
+//!   can evict. The index
+//!   admits an entry for each object slot, and the free-slot floor limits the volume's growth at its keys.
+//!   Maintenance evicts for slot headroom while `free_slots + filling_slots + in_flight < min_free_slots`.
+//!   The placeable ceiling is the storage's count for the empty payload,
+//!   `P` counts payload units,
 //!   the floor is the low-unit mark, and `c` is the units of the largest object's first extent, which is that
-//!   object: each resident of `c` units lowers the most placeable units by `c`, and maintenance looks for
-//!   a victim while the placeable units and the units of evictions in flight lie under the mark. That term is
-//!   a most: the free units reach it where they lie in one run, and free runs apart each lose a remainder of
-//!   their own, so fewer can rest behind a history of fills and evictions than on a fresh volume. The lab
-//!   configuration keeps 1,022 of its 1,024 keys, and a volume whose units bind first keeps fewer than its
+//!   object: each resident of `c` units lowers the free units by `c`, and maintenance looks for
+//!   a victim while the sum of free units and units from evictions in flight is below the low-unit mark. The lab
+//!   configuration keeps its 1,024 keys, and a volume whose units bind first keeps fewer than its
 //!   keys: `object_bytes` is one object's cap and `keys_max` the configured key count, which sizes the layout's
 //!   entries, its delta region and the free-slot floor, and the plan holds no volume to the product of the two.
-//!   Fewer rest while a PUT holds a slot. More than the count stay resident for as long as maintenance cannot
-//!   evict them: an object under a lease is not evicted, and a tenure whose journal stands at its bound refuses
-//!   each removal that needs a record, as the text on the delta region says, until the tenure ends. A fresh
+//!   While eviction is blocked, the resident object count can exceed `min(keys_max, (P - floor) / c)`.
+//!   A lease keeps its object resident, and a tenure blocks eviction when its journal reaches its bound. A fresh
 //!   tenure ahead of its first publication records no removal and evicts, but for two spans in which a capture
 //!   pass holds the suffix required ahead of its opening, and a removal is refused: a pass behind one that an
 //!   unrecorded change released, and the time from a pass's proof to the log's opening.
-//! - The plan refuses a sizing whose count by that rule is zero: beside one resident of `c` units the most
-//!   placeable units lie under the mark, so every placement of such an object reads short of units while no
-//!   eviction is in flight, and maintenance takes the object for a victim once its lease ends. The check shows
-//!   that one object of the largest size the storage places can rest, where the free units beside it lie in
-//!   one run, as on a fresh volume, and no more: it does not show that the object rests behind every history
-//!   of fills. A payload between the structural floor and that point, on which a smaller object would stay, is
-//!   refused with it. A sizing of one key or of two does not pass the cap and, where it reaches that check, is
-//!   refused by the storage's own validation of the free-slot floor, and one of no key by its validation of
-//!   the slot count.
-//! - The retired allowance stands at the cap's count of largest charges for the window between a victim's
-//!   retirement and the return of its units: at one charge, one retired victim of the largest size stops every
-//!   claim until its units return. A case holds the admitted side of that window: a PUT whose claim arrives
-//!   beside one retired object of the largest charge is published under the cap's count. Outside that window
-//!   no case of this module shows a running owner's gain from the cap's count over one charge; the sizing
-//!   cases hold the allowance's value through the structural floor.
+//! - The plan rejects a sizing when the bound is zero. When the unit term is zero, one resident of `c` units
+//!   leaves fewer free units than the floor requires.
+//!   The check tests whether the free-unit floor holds with one maximum-size object resident.
+//! - The retired allowance is `2 * puts * largest + 1` units.
+//!   The allowance covers retired units until storage reclaims them.
 //! - An eviction's victim must fit the allowance
 //!   beside the units already retired and one unit more while any unit is retired, and one that does not keeps
-//!   the eviction's hand until they return: a victim of the largest charge fits while fewer units than that
-//!   charge are retired, and so not beside one retired object of that charge.
-//! - The low-unit mark is the structural floor itself, with no margin above it for the two raw terms of the
-//!   headroom's read that the watermark's own text names.
+//!   the eviction's hand until storage reclaims the retired units.
+//! - The structural floor sets the low-unit mark.
 //! - [`Plan::owner`] governs starts initiated by the plan.
 //! - No run on a device has shown the terms.
 
@@ -207,11 +172,13 @@ use super::lane::Plane;
 use crate::bind::{NvmeBinding, identity_reach};
 use crate::failover::planned::Deadline;
 use crate::failover::records::{
-    Layout, MAX_ROOT_UNIT, Reach, ShardRecord, VolumeRecord, prefix_floor, slot_units,
+    Layout, MAX_ROOT_UNIT, Reach, ShardRecord, UNIT_ENTRIES, VolumeRecord, prefix_floor, slot_units,
 };
-use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
+use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex, shard_room};
 use crate::native::{DataplaneConfig, DmaPolicy, SOURCE_PORTS, Station, Wire};
-use crate::net::{Caps, EndpointConfig, FollowConfig, OwnerConfig, PutConfig, ServeConfig};
+use crate::net::{
+    Caps, EndpointConfig, EndpointConfigError, FollowConfig, OwnerConfig, PutConfig, ServeConfig,
+};
 
 use crate::storage::checkpoint::{READ_LEN, SuffixBounds, SuffixLimits, WINDOWS};
 use crate::storage::device::MAX_COMMAND;
@@ -234,7 +201,6 @@ const VOLUME: [&str; 1] = ["volume_bytes"];
 const KEYS: [&str; 1] = ["keys_max"];
 /// The key the largest object's extents are counted from.
 const OBJECT: [&str; 1] = ["object_bytes"];
-/// The two keys the layout's entry cap is counted from, a key's entries times the keys.
 const ENTRIES: [&str; 2] = ["keys_max", "object_bytes"];
 /// The key the reservation pool is sized from: its buffers hold a report with a row for each registrant. Its
 /// count is the command reserve, which no key of the configuration states, so a refusal of that count names no
@@ -260,34 +226,42 @@ const JOURNAL_MIN: u64 = 2 * (SUFFIX.step + SUFFIX.margin) + SUFFIX.limits.uncer
 /// a block each.
 const CHANGES_A_KEY: u64 = 4;
 /// The most delta blocks a layout asks, ahead of those three. A warm attach charges the start's budget
-/// ([`BUDGET`]) the storage's replay bound for each block between the record's cut and the end of its last
-/// suffix, and a tenure that fills its region behind its last publication leaves all of them, so the region
+/// ([`BUDGET`]) the storage's replay bound, so the region
 /// stays where that bound, the warm attach's other bounds and the capture policy's side list fit the budget
 /// together; a case of this module holds the sum with the storage's own estimate of the slot decode and the
 /// replay.
-const JOURNAL_MAX: u64 = 1024;
+const JOURNAL_MAX: u64 = 16_384;
+/// The layout reserves capacity for `SPARE` objects beyond `keys_max`.
+const SPARE: u32 = 64;
 /// The widest guard a warm load's input holds, in bytes.
 const GUARD_LIMIT: usize = 1 << 26;
 /// The storage's engine memory limit, in bytes.
 const ENGINE_BUDGET: usize = 1 << 28;
 const ENGINE_WORDS: &str = "the engine budget is the plan's and no key sets it; the charge grows with the entry \
-    cap, two entries for each key of `keys_max`, and with the units of `volume_bytes`, so fewer keys or a \
+    cap, `keys_max` and the spare slots, and with the units of `volume_bytes`, so fewer keys or a \
     smaller `volume_bytes` lower it, and a workload that needs both as they are needs more than one owner; on \
     one device a `volume_bytes` below the device's size is admitted, and the rest of the device then stays \
     unused";
-/// The length of a maintenance buffer and of a packet receive buffer, a multiple of the record's chunk length.
+/// The length of a packet receive buffer, a multiple of the record's chunk length.
 const BUFFER_BYTES: u32 = 16_384;
+const WARM_READS: u64 = 2;
 const CHUNK: u32 = 8192;
-/// Request slots of the owner's table: a session's four for each of two peers. Two limits of the storage's
-/// configuration follow the count: its lease credits, twice the slots and 16 more, 32, and the rights one
-/// object's holders take, one more than the slots, 9.
-const REQUESTS: u32 = 8;
+/// The owner budgets eight slots for GETs across all peers.
+const GETS: u32 = 8;
+/// PUT records the owner holds in all, and for one peer.
+const PUTS: u32 = 4;
+const PEER_PUTS: u32 = 2;
+const SESSION_GETS: u32 = 4;
+/// The owner uses this total as its `request_slots` limit.
+const REQUESTS: u32 = GETS + PUTS;
 /// Fill records of an index shard: a PUT takes one at its BEGIN, and maintenance returns it behind the fill. The
 /// volume's attach asks a receive-write buffer for each record and one more, so the eight receive-write buffers
 /// of the plan's arena admit seven records at the most.
 const FILLS: usize = 4;
 /// Shards of the index.
 const SHARDS: usize = 1;
+/// The most visible entries the shards admit in all at a depth of one overflow link.
+const ONE_LINK: usize = 14_336;
 /// Buffers of the packet receive pool, which bound the port's receive ring, and the buffers of it that the
 /// view keeps from data use.
 const RECEIVE: (u32, u32) = (1024, 600);
@@ -303,6 +277,9 @@ const CAPTURE_UNIT_NS: u64 = 100_000;
 const ROLL_US: u64 = 10_000_000;
 // A cap of zero is the one value the cap's constructor refuses, and with it a start would hold no roll cap.
 const _: () = assert!(ROLL_US > 0);
+/// A capture pass can write at most this many entries within the roll cap.
+const ROLL_PASS_ENTRIES: u64 = ROLL_US * 1_000 / CAPTURE_UNIT_NS * UNIT_ENTRIES;
+const _: () = assert!(ROLL_PASS_ENTRIES == 4_100_000);
 /// A bound roll that a record's `Instance` or `Attached` reach admits starts at least `ROLL_LEAST_US` microseconds
 /// after the tenure opens. The least wait is 50 seconds; `CAPTURE_CEILING_NS` is 60 seconds.
 const ROLL_LEAST_US: u64 = 50_000_000;
@@ -322,10 +299,9 @@ pub const fn budgets() -> u64 {
     const SUM: u64 = ENGINE_BUDGET as u64 + 2 * BUDGET as u64;
     SUM
 }
-/// A start reserves `BUDGET / COVERAGE_SHARE` bytes for its copy of the shard's coverage.
 const COVERAGE_SHARE: usize = 5;
 
-/// A start's coverage reservation limits how many shard coverage entries it can load.
+/// Returns the maximum number of coverage entries that fit in `BUDGET / COVERAGE_SHARE` bytes.
 pub const fn coverage_ceiling() -> u64 {
     const CEILING: usize = loaded_within(BUDGET / COVERAGE_SHARE);
     CEILING as u64
@@ -408,9 +384,11 @@ pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
 /// between [`JOURNAL_MIN`] and [`JOURNAL_MAX`], rounded up to the root's unit. The rounding adds three blocks for
 /// every sizing: the slots end one unit past a multiple of the root's four, and the blocks asked are a multiple
 /// of four.
-fn layout(keys: u64, largest: u64) -> Result<Layout, String> {
-    let extents = largest.div_ceil(EXTENT_PAYLOAD) + 1;
-    let cap = (keys.checked_mul(extents)).ok_or("the entry cap passes its type")?;
+fn layout(keys: u64, largest: u64, spare: u32) -> Result<Layout, String> {
+    let extents = largest.div_ceil(EXTENT_PAYLOAD);
+    let cap = (keys.checked_add(u64::from(spare)))
+        .and_then(|objects| objects.checked_mul(extents))
+        .ok_or("the entry cap passes its type")?;
     let entries = u32::try_from(cap).map_err(|_| "the entry cap passes its type")?;
     let floor = prefix_floor(SLOTS, cap).ok_or("the entry cap has no prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "the slot's units pass their type")?;
@@ -451,14 +429,24 @@ fn capture(slots: usize) -> CaptureConfig {
     }
 }
 
-/// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the warm
-/// load's windows and for its guard, which holds a bit for each slot and each payload unit in words of 64.
+/// Each maintenance buffer in the plan's arena holds `buffer_bytes` bytes, the attach shape's command length.
+fn warm_windows(buffer_bytes: u32) -> usize {
+    (READ_LEN / u64::from(buffer_bytes)).max(WARM_READS) as usize
+}
+
+/// The recovery limits of a volume of `slots` slots and `payload` payload units, on `cpus`: room for the charges
+/// of the warm load's [`warm_windows`] of `buffer_bytes` each, and for its guard, which holds a bit for each slot and
+/// each payload unit in words of 64.
 ///
 /// # Errors
 ///
 /// The plan's words for a guard above [`GUARD_LIMIT`], with the two counts and the keys that lower each.
-fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits, String> {
-    let window = (BUFFER_BYTES as usize).min(READ_LEN as usize);
+fn recovery(
+    cpus: CpuSet,
+    slots: usize,
+    payload: usize,
+    buffer_bytes: u32,
+) -> Result<RecoveryLimits, String> {
     let guard = (slots.div_ceil(64).checked_add(payload.div_ceil(64)))
         .and_then(|words| words.checked_mul(8))
         .filter(|&guard| guard <= GUARD_LIMIT);
@@ -472,13 +460,13 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
         )
     })?;
     let jobs = (WINDOWS + 2) as u32;
-    let input_bytes = (8 * 4096).max(window).max(guard);
+    let (funded, output_bytes) = windows(buffer_bytes);
     Ok(RecoveryLimits {
         cpus,
         helpers: 2,
         jobs,
-        input_bytes,
-        output_bytes: (8 * 4096 * 24).max(window.saturating_mul(24)),
+        input_bytes: guard.saturating_add(funded),
+        output_bytes,
         adopt: jobs,
         io: HostShare {
             bytes: 64 << 20,
@@ -488,19 +476,21 @@ fn recovery(cpus: CpuSet, slots: usize, payload: usize) -> Result<RecoveryLimits
     })
 }
 
-/// The owner endpoint's caps for `endpoint`: a table of [`REQUESTS`] request slots, of which a peer holds
-/// four, the slots of its session, and PUTs hold two, with one slot of each share kept for GETs. A session's
-/// slots and a peer's share are equal, so the share refuses no GET of a session whose earlier requests have left
-/// the table; the PUT caps, the follower caps and a request that ended and still holds its read or a transmit
-/// buffer each refuse inside it, as the module's text states. Two peers take the whole table, and [`Plan::of`]
-/// hands the shares to the endpoint's constructor beside the client count. The maintenance work stands at zero
-/// here: it is the storage's to state, and [`Plan::owner`] takes it from the storage.
-fn owner(endpoint: u32) -> OwnerConfig {
+/// Returns the input bytes beyond the guard and the output bytes that fund the warm load's [`warm_windows`] of
+/// `buffer_bytes` each.
+fn windows(buffer_bytes: u32) -> (usize, usize) {
+    let window = (buffer_bytes as usize).min(READ_LEN as usize);
+    let funded = warm_windows(buffer_bytes) * window;
+    (funded, funded.saturating_mul(24))
+}
+
+fn owner(endpoint: u32, clients: usize) -> OwnerConfig {
+    let peer_gets = if clients <= 1 { GETS } else { GETS / 2 };
     OwnerConfig {
         endpoint,
         caps: Caps {
-            slots: 4,
-            window: 4,
+            slots: SESSION_GETS + PEER_PUTS,
+            window: 16,
         },
         serve: ServeConfig {
             retry_us: 2_000,
@@ -508,35 +498,36 @@ fn owner(endpoint: u32) -> OwnerConfig {
             linger_us: 50_000,
             rate_per_sec: 10_000_000,
             burst: 64,
-            slots: 4,
-            replies: 8,
+            slots: SESSION_GETS + PEER_PUTS,
+            replies: 12,
             max_wait_us: 30_000_000,
         },
-        batch: 8,
+        batch: 16,
         lookup_retries: 3,
         lookup_work: 1024,
         request_slots: REQUESTS,
-        peer_requests: 4,
+        peer_requests: peer_gets + PEER_PUTS,
         get_reserve: 1,
         peer_get_reserve: 1,
+        peer_put_reserve: PEER_PUTS,
         maintain_work: 0,
         caller_maintains: false,
         put: PutConfig {
-            puts: 2,
-            peer_puts: 1,
+            puts: PUTS,
+            peer_puts: PEER_PUTS,
             run_waiters: 2,
             get_backlog: u32::MAX,
             commands: 8,
             command_bytes: 1 << 20,
-            window: 4,
+            window: 16,
             copy_bytes: 1 << 16,
             publish_tries: 4,
             publish_work: 1 << 12,
         },
         follow: FollowConfig {
-            followers: 4,
+            followers: GETS,
             fill_followers: 2,
-            peer_followers: 2,
+            peer_followers: SESSION_GETS,
             wake: 4,
         },
     }
@@ -545,31 +536,17 @@ fn owner(endpoint: u32) -> OwnerConfig {
 /// `config` with the maintenance watermarks of an owner whose PUT cap is `puts`, over `keys` keys, validated.
 /// The deployer sizes two storage terms from the PUT cap `puts`:
 ///
-/// - The retired allowance is `puts` charges of the largest object. The storage refuses every claim while the
-///   retired units stand at the allowance or above, so a claim passes beside one retired victim of the largest
-///   size fewer than the cap's PUTs.
-/// - The free-slot floor is the slots the keys do not take and `puts` more, so maintenance looks for a victim
-///   while more object slots are in use than `keys` less `puts`, the slots of evictions in flight counted as
-///   free. The module's text names what holds an eviction.
+/// - The retired allowance is `2 * puts * largest + 1` units. Storage refuses every claim when retired units
+///   reach or exceed the allowance. With `2 * puts` maximum-size victims retired, a claim still meets the
+///   retired-unit limit.
+/// - The free-slot floor is the slots the keys do not take, so maintenance looks for a victim
+///   while occupied object slots exceed `keys`, counting `Filling` slots and slots with in-flight
+///   evictions as free.
 ///
 /// The low-unit mark is the structural floor the storage states for that cap and that allowance, found by the
 /// procedure that floor's own text gives a deployer ([`ValidatedConfig::structural_floor`]), which the storage
 /// holds as text and as no function.
 ///
-/// Behind the floor the sizing must let one object rest. Headroom counts the whole charges of `c` units in
-/// each free run, `c` the units of the largest object's first extent, which is the largest object this storage
-/// places. With one such object resident the placeable units are at most the storage's count for it
-/// ([`ValidatedConfig::placeable_beside_largest`]), which one free run attains. Where that count lies under the
-/// mark, every placement of such an object reads short of units while no eviction is in flight, and maintenance
-/// takes the object for a victim once its lease ends, so the volume keeps nothing of that size at rest while
-/// maintenance can evict.
-///
-/// # Errors
-///
-/// The storage configuration's refusal in its constructor's words, a floor above the placeable ceiling and a
-/// free-slot floor that leaves no slot among them, and the plan's words for a term that passes its type, which
-/// the plan's own call does not reach, since its slots are twice its keys or more, and for a sizing that keeps
-/// no object of that size at rest.
 fn watermarked(
     mut config: StorageConfig,
     keys: usize,
@@ -578,10 +555,11 @@ fn watermarked(
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
     let largest = bare.largest_geometry().total_units();
-    let retired = u64::from(puts).checked_mul(largest);
+    let retired = (u64::from(puts).checked_mul(2))
+        .and_then(|victims| victims.checked_mul(largest))
+        .and_then(|units| units.checked_add(1));
     let apart = (u64::from(REQUESTS) + 1).checked_mul(largest);
-    let spare = config.volume.slot_count.checked_sub(keys);
-    let free = spare.and_then(|spare| spare.checked_add(puts as usize));
+    let free = config.volume.slot_count.checked_sub(keys);
     let (Some(retired_units), Some(apart_units), Some(min_free_slots)) = (retired, apart, free)
     else {
         return Err("a maintenance term passes its type".to_owned());
@@ -600,15 +578,30 @@ fn watermarked(
         .map_err(refused)?;
     config.volume.maintenance = Some(marks(floor));
     let validated = config.validate().map_err(refused)?;
-    let beside = validated.placeable_beside_largest();
+    let beside = validated.free_beside_largest();
     if beside < floor {
         return Err(format!(
             "the sizing keeps no object of the largest size its storage places at rest: beside one such object \
-             at most {beside} units of the payload are placeable, under the low-unit mark of {floor}, so \
+             {beside} units of the payload are free, under the low-unit mark of {floor}, so \
              maintenance evicts it once its lease ends"
         ));
     }
     Ok(validated)
+}
+
+/// `limit` counts visible entries per shard. The return value counts overflow links per chain.
+///
+/// The sizing model assumes `B = next_power_of_two(ceil(N / 7))` base buckets for `N` visible entries per shard,
+/// `14 * (1 + D)` pairs per chain of depth `D`, and `N` keys placed independently and uniformly, so that one base
+/// bucket receives `Bin(N, 1 / B)` keys. Under that model `B * P(Bin(N, 1 / B) > 14 * (1 + D))` bounds the
+/// probability that some chain of a full shard receives more keys than it has pairs: `8.8e-7` at depth 1 for
+/// `N = 14336`, `1.8e-6` at depth 1 for `N = 28672`, and `1.1e-14` at depth 2 for `N = 1835008`.
+fn links(limit: usize) -> usize {
+    if limit.saturating_mul(SHARDS) > ONE_LINK {
+        2
+    } else {
+        1
+    }
 }
 
 /// The index's validated configuration over `storage`: [`SHARDS`] shards that admit as many visible entries
@@ -616,7 +609,8 @@ fn watermarked(
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
 /// two counts equal, no plan a layout fits refuses a load for its index's limit of visible entries.
 fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
-    let (limits, fills) = ([storage.volume().slot_count; SHARDS], [FILLS; SHARDS]);
+    let room = shard_room(storage.volume().slot_count, SHARDS);
+    let (limits, fills) = ([room; SHARDS], [FILLS; SHARDS]);
     let index = IndexConfig {
         shards: ShardLimits::Explicit(&limits),
         load: Ratio {
@@ -627,7 +621,7 @@ fn index(storage: &ValidatedConfig) -> Result<ValidatedIndex, String> {
             numerator: 1,
             denominator: 1,
         },
-        depth: 1,
+        depth: links(room),
         batch_max: 4,
         fills: &fills,
     };
@@ -710,11 +704,12 @@ impl Plan {
                 "the largest object of {} bytes passes its limit of {OBJECT_LIMIT} bytes: an owner caches \
                  objects of one extent, whose payload of {EXTENT_PAYLOAD} bytes holds an object with the \
                  {METADATA_CAP} bytes of its metadata; set object_bytes to the limit, and over a volume that a \
-                 larger value laid out set keys_max to half of the volume record's entries",
+                 larger value laid out set keys_max to the volume record's entries less {SPARE}",
                 config.object_bytes
             ))
         })?;
-        let layout = layout(config.keys_max, largest as u64).map_err(refused(&ENTRIES))?;
+        let caps = owner(config.endpoint, config.clients.len());
+        let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -755,7 +750,8 @@ impl Plan {
             nodes: node_zero(),
             // `watermarked` sets the watermarks, from figures the validated configuration states.
             maintenance: None,
-            recovery: self::recovery(recovery, slots, payload).map_err(&sizing)?,
+            recovery: self::recovery(recovery, slots, payload, shape.buffer_bytes)
+                .map_err(&sizing)?,
         };
         let storage = StorageConfig {
             page_size: 4096,
@@ -767,7 +763,6 @@ impl Plan {
             reader_limit: 2,
             volume,
         };
-        let caps = owner(config.endpoint);
         let storage = watermarked(storage, keys, caps.put.puts).map_err(&sizing)?;
         let index = index(&storage).map_err(&sizing)?;
         let charges = StorageCharges::of(&storage, Some(&index));
@@ -855,7 +850,18 @@ impl Plan {
             batch: self.owner.batch,
         };
         let judged = shape.validate::<()>(arena);
-        (judged.map(drop)).map_err(|error| format!("endpoint config: {error:?}"))
+        (judged.map(drop)).map_err(|error| match error {
+            EndpointConfigError::PeerRequests => format!(
+                "endpoint config: PeerRequests: {} clients at a share of {} request slots each pass the owner's \
+                 table of {}, which admits {} clients; the table and the share are values of this plan, and no \
+                 key of the configuration sets them",
+                shape.peers,
+                shape.peer_requests,
+                shape.request_slots,
+                (shape.request_slots).checked_div(shape.peer_requests).unwrap_or(0)
+            ),
+            other => format!("endpoint config: {other:?}"),
+        })
     }
 
     /// The arena's configuration: the plan's pools on 2 MiB pages of the node the storage's volume is placed on.
@@ -910,11 +916,12 @@ impl Plan {
     /// The headroom bounds a pass's copy of its cut and its stage's units, apart from the start's budget, at that
     /// budget's size.
     pub fn serving(&self, plane: Plane, periods: Periods) -> Serving {
+        let run_units = self.shape.buffer_bytes / IO_UNIT as u32;
         Serving {
             plane: Some(plane),
             bounds: SUFFIX,
             periods,
-            capture: Some((self.capture, EngineBudget::new(BUDGET))),
+            capture: Some((self.capture, EngineBudget::new(BUDGET), run_units)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,
@@ -1017,11 +1024,29 @@ impl Plan {
         }
         if volume.layout != self.layout {
             let (recorded, planned) = (volume.layout, self.layout);
+            let way = match self.keys_of(&recorded) {
+                Some(keys) => format!("a `keys_max` of {keys} plans the recorded layout"),
+                None => format!(
+                    "no `keys_max` plans the recorded layout at this `object_bytes`; its delta region holds {} \
+                     blocks",
+                    crate::failover::records::delta_blocks(&recorded)
+                ),
+            };
             return Err(format!(
-                "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}"
+                "the volume record holds another layout than the plan's: {recorded:?} against {planned:?}; {way}"
             ));
         }
         Ok(())
+    }
+
+    /// Returns the `keys_max` whose layout at this plan's largest object equals `recorded`, or `None`.
+    fn keys_of(&self, recorded: &Layout) -> Option<u64> {
+        let largest = (self.storage.body_cap()).checked_add(self.storage.metadata_cap())? as u64;
+        let objects = u64::from(recorded.entries) / largest.div_ceil(EXTENT_PAYLOAD).max(1);
+        let keys = objects
+            .checked_sub(u64::from(SPARE))
+            .filter(|keys| *keys > 0)?;
+        (layout(keys, largest, SPARE).ok()? == *recorded).then_some(keys)
     }
 }
 
@@ -1033,9 +1058,9 @@ fn node_zero() -> NodeMask {
     nodes
 }
 
-/// The arena's pools: the volume's read and receive-write buffers, each of the attach shape's length, its
-/// maintenance buffer, `commands` buffers for the reservation commands, each long enough for a report of
-/// `report` bytes, and the two packet kinds.
+/// The arena's pools: the volume's read and receive-write buffers and its maintenance buffers, one for each of
+/// the warm load's [`warm_windows`], each of the attach shape's length, `commands` buffers for the reservation
+/// commands, each long enough for a report of `report` bytes, and the two packet kinds.
 fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     let pool = |kind, count, buffer_len| PoolSpec {
         kind,
@@ -1046,13 +1071,20 @@ fn pools(commands: u32, report: u32, buffer_bytes: u32) -> Vec<PoolSpec> {
     vec![
         pool(PoolKind::ReadResponse, 64, buffer_bytes),
         pool(PoolKind::ReceiveWrite, 8, buffer_bytes),
-        pool(PoolKind::Maintenance, 1, BUFFER_BYTES),
+        pool(
+            PoolKind::Maintenance,
+            warm_windows(buffer_bytes) as u32,
+            buffer_bytes,
+        ),
         pool(PoolKind::PacketReceive, RECEIVE.0, BUFFER_BYTES),
         pool(PoolKind::Reservation, commands, report),
         pool(PoolKind::PacketHeader, 512, 4096),
     ]
 }
 
+#[path = "plan_sizing.rs"]
+pub mod sizing;
+
 #[cfg(test)]
 #[path = "plan_tests.rs"]
-mod tests;
+pub(super) mod tests;
