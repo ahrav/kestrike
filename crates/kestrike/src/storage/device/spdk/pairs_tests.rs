@@ -757,3 +757,57 @@ fn a_write_list_is_one_native_command_that_names_its_pieces_in_order_and_a_seam_
     picked.sort_unstable();
     assert_eq!(picked, [1, 3], "each list is one command with one terminal");
 }
+
+#[test]
+fn a_named_fill_s_commands_take_one_pair_and_a_full_pair_refuses_them() {
+    let apart = |disk: &mut SpdkDisk<'_, Scripted>, token: u64, pages: &mut [u8]| {
+        let at = usize::try_from(token).unwrap() * PAGE;
+        let page = &mut pages[at..at + PAGE];
+        let memory = DmaRange::new(NonNull::from(page).cast(), at, PAGE as u32);
+        let device = DeviceRange::new(0, PAGE as u32).unwrap();
+        unsafe { disk.submit_write_apart(CommandToken::from_raw(token), device, memory) }
+            .map_err(|refusal| refusal.reason)
+    };
+    let mut pages = vec![0u8; 16 * PAGE];
+    let mut disk = driver("scripted:pairs-named", limits_of(8, 100, 2), 2, &mut pages);
+    let (first, second) = (Some((3, 7)), Some((4, 1)));
+    disk.write_lane(first);
+    assert_eq!(submit(&mut disk, Kind::Write, 0, &mut pages), Ok(()));
+    disk.write_lane(second);
+    assert_eq!(submit(&mut disk, Kind::Write, 1, &mut pages), Ok(()));
+    assert_eq!(submit(&mut disk, Kind::Write, 2, &mut pages), Ok(()));
+    disk.write_lane(first);
+    assert_eq!(submit(&mut disk, Kind::Write, 3, &mut pages), Ok(()));
+    assert_eq!(apart(&mut disk, 4, &mut pages), Ok(()));
+    assert_eq!(
+        placed(),
+        [0, 1, 1, 0, 0],
+        "each fill's first command takes the pair with the fewest out, and its later ones, the one sent apart among them, that pair"
+    );
+    for token in 5..8 {
+        assert_eq!(submit(&mut disk, Kind::Write, token, &mut pages), Ok(()));
+    }
+    assert_eq!(
+        (
+            submit(&mut disk, Kind::Write, 8, &mut pages),
+            apart(&mut disk, 8, &mut pages),
+            placed()[5..].to_vec(),
+        ),
+        (
+            Err(RefusalReason::QueueFull),
+            Err(RefusalReason::QueueFull),
+            vec![0, 0, 0]
+        ),
+        "the first fill's pair holds its 6 commands: a seventh is refused while the other pair holds 2"
+    );
+    disk.write_lane(Some((3, 8)));
+    assert_eq!(submit(&mut disk, Kind::Write, 8, &mut pages), Ok(()));
+    disk.write_lane(None);
+    assert_eq!(submit(&mut disk, Kind::Write, 9, &mut pages), Ok(()));
+    assert_eq!(apart(&mut disk, 10, &mut pages), Ok(()));
+    assert_eq!(
+        placed()[8..],
+        [1, 1, 1],
+        "a later fill in the first one's slot picks anew, and a write of no fill takes its place as before"
+    );
+}

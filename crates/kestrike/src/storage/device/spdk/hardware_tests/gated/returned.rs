@@ -394,6 +394,10 @@ unsafe impl<D: Disk> Disk for Barred<D> {
     fn writes_apart(&self) -> bool {
         self.disk.writes_apart()
     }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.disk.write_lane(lane);
+    }
 }
 
 /// `alone` returns the Report's sole registrant if it holds a type-2 reservation under a host identifier other
