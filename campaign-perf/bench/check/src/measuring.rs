@@ -525,6 +525,13 @@ pub(crate) fn cell(
         .collect())
 }
 
+pub(crate) const fn measure_word(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Ebs => "measure",
+        Kind::Nvme => "kinds-measure",
+    }
+}
+
 pub(crate) fn measure_command(
     measure: &Path,
     kind: Kind,
@@ -534,12 +541,7 @@ pub(crate) fn measure_command(
     input: Stdio,
 ) -> Command {
     let mut command = Command::new(measure);
-    command
-        .arg(match kind {
-            Kind::Ebs => "measure",
-            Kind::Nvme => "kinds-measure",
-        })
-        .stdin(input);
+    command.arg(measure_word(kind)).stdin(input);
     for name in inherited {
         if name
             .to_str()

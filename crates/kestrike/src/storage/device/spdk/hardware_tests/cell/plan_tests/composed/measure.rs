@@ -20,7 +20,7 @@ use super::cell::measure::{
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
 use super::cell::phases::{self, Plan, Stretch};
 use super::cell::record::{
-    Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
+    Attached, Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
 };
 use super::cell::said::{entered, said};
 use super::cell::shape::{Arena, Record, VARIABLE};
@@ -690,6 +690,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
         released,
         judge,
         provenance,
+        Attached::scripted(),
     );
     let locked = sealing.is_some();
     drop((copy, lines));

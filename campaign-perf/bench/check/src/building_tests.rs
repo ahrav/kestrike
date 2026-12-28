@@ -6,44 +6,56 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
 use crate::building::{
-    LINE_LIMIT, LINK, Link, NAMES, Said, Staged, TURN, artifact, bench, bounded, built, finish,
-    lines, read, refused, unpublish, vetted,
+    LINE_LIMIT, LINK, Link, NAMES, NATIVE, RECIPE_LIMIT, Said, Staged, TURN, artifact, bench,
+    bounded, built, finish, lines, measure_words, passed, refused, unpublish,
 };
 use crate::custody::Lock;
 use crate::custody_tests::Scratch;
 use crate::system_tests::gone;
 
-fn recipe_in(scratch: &Scratch, block: &str) -> &'static Path {
-    let text = format!("{}\n\n```bash\n{block}\n```\n", crate::recipe::SECTION);
-    fs::write(scratch.0.join("recipe.md"), text).expect("the recipe is written");
-    Path::new("recipe.md")
+/// A run that ends by its deadline has this long ahead of it, and a shell writes its process id well inside it.
+const LAPSE: Duration = Duration::from_secs(4);
+
+fn fifo(path: &Path) {
+    let made = Command::new("mkfifo").arg(path).status();
+    assert!(made.expect("mkfifo starts").success());
 }
 
-fn measure_line() -> String {
-    format!("cargo build {}", crate::recipe::ARGUMENTS.join(" "))
+fn inside<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(call()));
+    let ended = receiver.recv_timeout(Duration::from_secs(10));
+    ended.expect("the call ends with no writer")
 }
 
 #[test]
-fn a_recipe_with_no_measure_line_or_two_is_refused_by_its_name() {
-    let line = measure_line();
-    for (block, count) in [("cargo build", 0), (&*format!("{line}\n{line}"), 2)] {
-        let scratch = Scratch::new("lines");
-        let recipe = recipe_in(&scratch, block);
-        let refusal = read(&scratch.0, recipe).expect_err("the recipe is refused");
-        assert!(refusal.starts_with("recipe.md: "), "{refusal}");
-        assert!(
-            refusal.contains(&format!("holds {count} measure build lines")),
-            "{refusal}"
-        );
-    }
+fn a_recipe_that_is_no_regular_file_or_passes_its_limit_is_refused_by_its_name() {
+    let scratch = Scratch::new("recipe-kind");
+    fifo(&scratch.0.join("fifo.md"));
+    let top = scratch.0.clone();
+    let refusal = inside(move || measure_words(&top, Path::new("fifo.md")));
+    let wanted = "fifo.md: it is no regular file".to_owned();
+    assert_eq!(refusal, Err(wanted));
+    let line = crate::recipe::command();
+    let mut text = format!("{}\n```bash\n{line}\n```\n", crate::recipe::SECTION);
+    let limit = usize::try_from(RECIPE_LIMIT).expect("the limit fits");
+    text.push_str(&" ".repeat(limit - text.len()));
+    let path = scratch.0.join("long.md");
+    fs::write(&path, &text).expect("written");
+    let words = measure_words(&scratch.0, Path::new("long.md"));
+    assert_eq!(words, Ok(&crate::recipe::ARGUMENTS[..]));
+    text.push(' ');
+    fs::write(&path, &text).expect("written");
+    let refusal = measure_words(&scratch.0, Path::new("long.md"));
+    assert_eq!(refusal, Err("long.md: it passes 1048576 bytes".to_owned()));
 }
 
 #[test]
 fn an_absent_recipe_is_refused_by_its_name() {
     let scratch = Scratch::new("absent");
-    let refusal = read(&scratch.0, Path::new("absent.md")).expect_err("refused");
+    let refusal = measure_words(&scratch.0, Path::new("absent.md")).expect_err("refused");
     assert!(
-        refusal.starts_with("absent.md: cannot be read"),
+        refusal.starts_with("absent.md: it cannot be read"),
         "{refusal}"
     );
 }
@@ -62,6 +74,13 @@ fn the_block_s_refused_names_are_refused_and_the_dev_profile_values_pass() {
         "CARGO_INCREMENTAL",
         "CARGO_BUILD_INCREMENTAL",
         "CARGO_BUILD_TARGET",
+        "CARGO_RESOLVER_LOCKFILE_PATH",
+        "RUSTC",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_BUILD_RUSTC",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
     ] {
         assert!(refused(name), "{name}");
     }
@@ -81,9 +100,8 @@ fn the_recipe_block_s_refused_names_are_refused_here() {
     let path = crate::custody_tests::repository()
         .join("crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md");
     let text = fs::read_to_string(path).expect("the recipe reads");
-    let section = text
-        .split_once(crate::recipe::SECTION)
-        .and_then(|(_, rest)| rest.split("\n## ").next())
+    let (_, section) = text
+        .split_once(&format!("\n{}\n", crate::recipe::SECTION))
         .expect("the recipe holds its section");
     let listed = section
         .lines()
@@ -108,23 +126,25 @@ fn the_recipe_block_s_refused_names_are_refused_here() {
 }
 
 #[test]
-fn one_passing_line_of_the_symbol_check_alone_admits_the_measure() {
+fn one_passing_line_of_the_file_s_own_digest_alone_admits_the_measure() {
     let digest = "0123456789abcdef".repeat(4);
-    let passed = format!("{digest}  passed\n");
-    assert!(vetted(true, &passed));
-    assert!(!vetted(false, &passed));
+    let line = format!("{digest}  passed\n");
+    assert!(passed(true, &line, &digest));
+    assert!(!passed(false, &line, &digest));
     for said in [
         String::new(),
         "passed\n".to_owned(),
         format!("{digest}  passed"),
         format!("{digest} passed\n"),
-        format!("{passed}{passed}"),
-        format!("{passed}measure-symbols: a line behind the verdict\n"),
-        format!("{digest}  refused x: a test module\n{passed}"),
+        format!("{line}{line}"),
+        format!("{line}measure-symbols: a line behind the verdict\n"),
+        format!("{digest}  refused x: a test module\n{line}"),
         format!("{}  passed\n", &digest[1..]),
+        format!("{digest}0  passed\n"),
         format!("{}  passed\n", digest.to_uppercase()),
+        format!("{}  passed\n", "fedcba9876543210".repeat(4)),
     ] {
-        assert!(!vetted(true, &said), "{said:?}");
+        assert!(!passed(true, &said, &digest), "{said:?}");
     }
 }
 
@@ -392,6 +412,13 @@ fn a_staged_executable_publishes_its_bytes_at_mode_0755_and_leaves_no_staged_nam
         .err()
         .expect("a directory is refused");
     assert!(refusal.contains("is no regular file"), "{refusal}");
+    let source = scratch.0.join("fifo");
+    fifo(&source);
+    let place = out.clone();
+    let refusal = inside(move || Staged::copy(&source, &place, "tools").err());
+    let refusal = refusal.expect("a FIFO is refused");
+    assert!(refusal.contains("is no regular file"), "{refusal}");
+    assert!(!out.join(".tools.staged").exists());
 }
 
 #[test]
@@ -412,36 +439,35 @@ fn unpublishing_removes_the_four_names_and_refuses_a_directory() {
     assert!(beyond.is_err_and(|refusal| refusal.contains("cannot be read")));
 }
 
-fn shell(script: &str, limit: usize) -> Result<(std::process::ExitStatus, String), String> {
+fn shell(script: &str) -> Result<(std::process::ExitStatus, String), String> {
     bounded(
         Path::new("/bin/sh"),
         &["-c".as_ref(), script.as_ref()],
-        limit,
         crate::building::RUN_LIMIT,
     )
 }
 
 #[test]
 fn output_above_its_limit_is_drained_and_refused() {
-    let refusal = shell("seq 1 200000", 65536).expect_err("the output passes its limit");
+    let refusal = shell("seq 1 200000").expect_err("the output passes its limit");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
     let exact = "head -c 65536 /dev/zero | tr '\\0' a";
-    let refusal = shell(exact, 65536).expect_err("output of the limit's length is refused");
+    let refusal = shell(exact).expect_err("output of the limit's length is refused");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
     let under = "head -c 65535 /dev/zero | tr '\\0' a";
-    let (status, said) = shell(under, 65536).expect("read");
+    let (status, said) = shell(under).expect("read");
     assert!(status.success() && said.len() == 65535);
 }
 
 #[test]
 fn a_run_s_output_holds_both_of_its_streams_under_one_limit() {
-    let (status, said) = shell("echo out; echo err >&2", 65536).expect("read");
+    let (status, said) = shell("echo out; echo err >&2").expect("read");
     assert!(status.success() && said == "out\nerr\n", "{said}");
     let loud = "head -c 65536 /dev/zero | tr '\\0' a >&2";
-    let refusal = shell(loud, 65536).expect_err("standard error counts");
+    let refusal = shell(loud).expect_err("standard error counts");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
     let split = "head -c 40000 /dev/zero | tr '\\0' a; head -c 30000 /dev/zero | tr '\\0' b >&2";
-    let refusal = shell(split, 65536).expect_err("both streams count");
+    let refusal = shell(split).expect_err("both streams count");
     assert!(refusal.contains("reaches 65536 bytes"), "{refusal}");
 }
 
@@ -471,11 +497,10 @@ fn a_descendant_that_holds_the_output_open_ends_at_the_deadline_with_its_group()
     let refusal = bounded(
         Path::new("/bin/sh"),
         &["-c".as_ref(), script.as_ref()],
-        65536,
-        Duration::from_secs(1),
+        LAPSE,
     )
     .expect_err("the open output is refused");
-    let reason = "held its output open past 1 seconds";
+    let reason = "held its output open past 4 seconds";
     assert!(refusal.ends_with(reason), "{refusal}");
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(gone(pid_in(&pidfile)));
@@ -493,11 +518,10 @@ fn a_leader_that_closes_its_output_and_runs_on_ends_at_the_deadline() {
     let refusal = bounded(
         Path::new("/bin/sh"),
         &["-c".as_ref(), script.as_ref()],
-        65536,
-        Duration::from_secs(1),
+        LAPSE,
     )
     .expect_err("the leader runs past its limit");
-    assert!(refusal.ends_with("ran past 1 seconds"), "{refusal}");
+    assert!(refusal.ends_with("ran past 4 seconds"), "{refusal}");
     assert!(started.elapsed() < Duration::from_secs(10));
     assert!(gone(pid_in(&pidfile)));
 }
@@ -506,21 +530,33 @@ fn a_leader_that_closes_its_output_and_runs_on_ends_at_the_deadline() {
 fn a_leader_whose_descendant_holds_its_output_stays_unreaped_until_the_output_ends() {
     let scratch = Scratch::new("unreaped");
     let pidfile = scratch.0.join("leader");
-    let script = format!("echo $$ > '{}'; sleep 2 & exit 0", pidfile.display());
+    let release = scratch.0.join("release");
+    let script = format!(
+        "echo $$ > '{}'; while [ ! -e '{}' ]; do sleep 0.01; done & exit 0",
+        pidfile.display(),
+        release.display()
+    );
     let watched = pidfile.clone();
     let watcher = std::thread::spawn(move || {
         let pid = pid_in(&watched);
-        std::thread::sleep(Duration::from_millis(700));
-        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok();
-        stat.and_then(|stat| {
+        let state = || {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
             let (_, rest) = stat.rsplit_once(')')?;
             rest.split_whitespace().next().map(str::to_owned)
-        })
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !matches!(state().as_deref(), None | Some("Z")) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Several of the reader's 20 ms polls pass while the descendant holds the output.
+        std::thread::sleep(Duration::from_millis(200));
+        let held = state();
+        fs::write(&release, b"").expect("the descendant is released");
+        held
     });
     let (status, _) = bounded(
         Path::new("/bin/sh"),
         &["-c".as_ref(), script.as_ref()],
-        65536,
         Duration::from_secs(30),
     )
     .expect("the output ends inside the limit");
@@ -546,11 +582,10 @@ fn a_timeout_ends_the_group_with_no_program_on_the_path() {
             let refusal = bounded(
                 Path::new("/bin/sh"),
                 &["-c".as_ref(), script.as_ref()],
-                65536,
-                Duration::from_secs(1),
+                LAPSE,
             )
             .expect_err("the deadline passes");
-            assert!(refusal.ends_with("past 1 seconds"), "{case}: {refusal}");
+            assert!(refusal.ends_with("past 4 seconds"), "{case}: {refusal}");
             let pid = pid_in(&pidfile);
             assert!(
                 gone(pid),
@@ -600,23 +635,35 @@ fn a_line_past_the_limit_is_refused_and_a_line_at_it_is_read() {
 }
 
 #[test]
-fn the_build_s_output_keeps_two_lines_of_a_kind_at_most() {
-    let tools = "{\"reason\":\"compiler-artifact\",\"package_id\":\"t\",\"executable\":\"/t/release/kestrike-tools\",\"fresh\":true}";
-    let library = "{\"reason\":\"compiler-artifact\",\"package_id\":\"l\",\"executable\":null,\"fresh\":true}";
-    let mut said = Said::default();
+fn the_build_s_output_keeps_two_records_of_the_wanted_bin_target_at_most() {
+    let record = |kind: &str, name: &str, executable: &str| {
+        format!(
+            "{{\"reason\":\"compiler-artifact\",\"package_id\":\"p\",\"manifest_path\":\"/m\",\"target\":{{\"kind\":[\"{kind}\"],\"crate_types\":[\"{kind}\"],\"name\":\"{name}\",\"src_path\":\"/s\"}},\"executable\":{executable},\"fresh\":true}}"
+        )
+    };
+    let tools = record("bin", "kestrike-tools", "\"/t/release/kestrike-tools\"");
+    let others = [
+        record("lib", "kestrike-tools", "null"),
+        record("bin", "kestrike-measure", "\"/t/release/kestrike-measure\""),
+        record("test", "kestrike-tools", "\"/t/release/deps/tools\""),
+        record("bin", "kestrike-tools-more", "\"/t/release/more\""),
+    ];
+    let mut said = Said::of("kestrike-tools");
     for _ in 0..1000 {
-        assert!(said.message(tools.as_bytes()));
-        assert!(said.message(library.as_bytes()));
+        for other in &others {
+            assert!(said.message(other.as_bytes()));
+        }
     }
     assert!(!said.message(b"{\"reason\":\"build-finished\",\"success\":true}"));
+    assert!(said.artifacts.is_empty() && artifact(&said.artifacts).is_err());
+    assert!(said.message(tools.as_bytes()));
+    let found = artifact(&said.artifacts);
+    assert_eq!(found, Ok(PathBuf::from("/t/release/kestrike-tools")));
+    for _ in 0..1000 {
+        assert!(said.message(tools.as_bytes()));
+    }
     assert_eq!(said.artifacts.len(), 2);
     assert!(artifact(&said.artifacts).is_err());
-    let mut one = Said::default();
-    assert!(one.message(library.as_bytes()) && one.message(tools.as_bytes()));
-    assert_eq!(
-        artifact(&one.artifacts),
-        Ok(PathBuf::from("/t/release/kestrike-tools"))
-    );
 }
 
 #[test]
@@ -645,6 +692,7 @@ const SURVEY: &str = "CHECK_STAND_IN_SURVEY";
 const CARGO: &str = r#"#!/bin/sh
 set -e
 scratch="$CHECK_STAND_IN_BUILD"
+mode="$(cat "$scratch/mode")"
 printf '%s | target %s\n' "$*" "$CARGO_TARGET_DIR" >> "$scratch/cargo.log"
 case "$*" in
   "build "*" --bin kestrike-measure --message-format=json-render-diagnostics")
@@ -653,21 +701,38 @@ case "$*" in
   "build "*" --bin driver") name=driver ;;
   *) exit 9 ;;
 esac
-mkdir -p "$CARGO_TARGET_DIR/release"
+record() {
+  printf '{"reason":"compiler-artifact","package_id":"p","manifest_path":"/m","target":{"kind":["bin"],"crate_types":["bin"],"name":"%s","src_path":"/s"},"executable":"%s","fresh":false}\n' \
+    "$1" "$CARGO_TARGET_DIR/release/$1"
+}
+mkdir -p "$CARGO_TARGET_DIR/release" "$scratch/top/target/release"
 cp "$scratch/$name.body" "$CARGO_TARGET_DIR/release/$name"
-printf '{"reason":"compiler-artifact","package_id":"p","executable":"%s","fresh":false}\n' \
-  "$CARGO_TARGET_DIR/release/$name"
+echo 'another build' > "$scratch/top/target/release/$name"
+echo 'another target' > "$CARGO_TARGET_DIR/release/stranger"
+record stranger
+if [ "$mode $name" != "stranger kestrike-measure" ]; then record "$name"; fi
 echo '{"reason":"build-finished","success":true}'
+if [ "$mode $name" = "cargo kestrike-measure" ]; then exit 101; fi
 "#;
 
-/// The stand-in reads the file it is given, as `measure-symbols` does, and answers by the case's mode.
 const TOOLS_BODY: &str = r#"#!/bin/sh
+mode="$(cat "$CHECK_STAND_IN_BUILD/mode")"
 printf '%s\n' "$*" >> "$CHECK_STAND_IN_BUILD/tools.log"
+if [ "$2" = cargo-config ]; then
+  if [ "$mode" = config ]; then echo 'cargo-config: the cargo configuration sets profile'; exit 1; fi
+  exit 0
+fi
 digest="$(sha256sum < "$3")" || exit 2
-case "$(cat "$CHECK_STAND_IN_BUILD/mode")" in
-  good) echo "${digest%% *}  passed" ;;
+passed="${digest%% *}  passed"
+case "$mode" in
   refused) echo "${digest%% *}  refused x::tests::y: a test module"; exit 1 ;;
   silent) ;;
+  failed) echo "$passed"; exit 1 ;;
+  other) echo x | sha256sum | sed 's/  -$/  passed/' ;;
+  replaced) echo x > "$3.new"; mv "$3.new" "$3"; echo "$passed" ;;
+  written) echo x >> "$3"; echo "$passed" ;;
+  loud) echo "${digest%% *}  refused first::tests::y: a test module"; seq 1 20000; exit 1 ;;
+  *) echo "$passed" ;;
 esac
 "#;
 
@@ -684,7 +749,7 @@ impl StandIn {
         fs::create_dir_all(&sources).expect("made");
         fs::write(sources.join("main.rs"), b"fn main() {}\n").expect("written");
         fs::write(top.join("campaign-perf/bench/Cargo.lock"), b"").expect("written");
-        let line = measure_line();
+        let line = crate::recipe::command();
         let recipe = format!("{}\n\n```bash\n{line}\n```\n", crate::recipe::SECTION);
         fs::write(top.join("recipe.md"), recipe).expect("written");
         let bin = scratch.0.join("bin");
@@ -755,12 +820,12 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
     let json = "--message-format=json-render-diagnostics";
     let runs = [
         format!(
-            "build --manifest-path {link}/Cargo.toml -v --locked --release -p kestrike --features measure \
-             --bin kestrike-measure {json} | target {shown}"
+            "build --locked --release {json} --manifest-path {link}/Cargo.toml -p kestrike-tools \
+             --bin kestrike-tools | target {shown}/{NATIVE}"
         ),
         format!(
-            "build --locked --release {json} --manifest-path {link}/Cargo.toml -p kestrike-tools \
-             --bin kestrike-tools | target {shown}"
+            "build --manifest-path {link}/Cargo.toml -v --locked --release -p kestrike --features measure \
+             --bin kestrike-measure {json} | target {shown}/{NATIVE}"
         ),
         format!(
             "build --locked --release {json} --manifest-path {link}/campaign-perf/bench/Cargo.toml \
@@ -777,13 +842,18 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
         let published = fs::read_to_string(out.join(name)).expect("reads");
         assert_eq!(published, body, "{name}");
     }
-    let judged = fs::read_to_string(whole.scratch.0.join("tools.log")).expect("reads");
-    let staged = out.join(".measure.staged");
-    let asked = format!("{} measure-symbols {}\n", top.display(), staged.display());
-    assert_eq!(
-        judged, asked,
-        "the symbol check reads the file that is published"
-    );
+    let asked = |stand_in: &StandIn| {
+        let top = stand_in.scratch.0.join("top");
+        let staged = top.join("target/campaign-perf/.measure.staged");
+        let (top, staged) = (top.display(), staged.display());
+        let config =
+            format!("{top} cargo-config check --directory {top} --assigned CARGO_TARGET_DIR");
+        format!("{config}\n{top} measure-symbols {staged}\n")
+    };
+    let tools_log = |stand_in: &StandIn| {
+        fs::read_to_string(stand_in.scratch.0.join("tools.log")).expect("reads")
+    };
+    assert_eq!(tools_log(&whole), asked(&whole));
     let length = |path: &Path| fs::metadata(path).expect("reads").len();
     let own = std::env::current_exe().expect("the test executable");
     assert_eq!(length(&out.join("check")), length(&own));
@@ -791,23 +861,41 @@ fn a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds() {
     assert_eq!(survey.result, "built");
     assert_eq!(survey.published(), NAMES[..3]);
     assert_eq!(survey.cargo_runs().len(), 2);
+    assert_eq!(tools_log(&survey), asked(&survey));
 }
 
 #[test]
 fn a_build_over_stand_ins_publishes_nothing_behind_a_refused_measure_or_environment() {
-    let symbols = "the measure executable is refused";
-    for (case, mode, environment, refusal, runs) in [
-        ("refused", "refused", &[][..], symbols, 2),
-        ("silent", "silent", &[], symbols, 2),
+    let environment = |name: &'static str| [(name, "x")];
+    let survey = [(SURVEY, "1")];
+    let digest = "the measure executable of SHA-256";
+    let bytes = "holds other bytes than measure-symbols passed";
+    let kept = "exited exit status: 1, and its output reaches 65536 bytes; it opens:";
+    for (case, environment, refusal, runs) in [
+        ("refused", &[][..], digest, 2),
+        ("silent", &[], digest, 2),
+        ("failed", &[], digest, 2),
+        ("other", &[], digest, 2),
+        ("replaced", &[], bytes, 2),
+        ("written", &[], bytes, 2),
+        ("loud", &[], kept, 2),
+        ("loud", &[], "refused first::tests::y", 2),
+        ("refused", &survey, digest, 2),
+        ("failed", &survey, digest, 2),
+        ("other", &survey, digest, 2),
+        ("config", &[], "the cargo configuration sets profile", 1),
+        ("config", &survey, "the cargo configuration sets profile", 1),
+        ("stranger", &[], "Cargo names 0 executables", 2),
+        ("cargo", &[], "exited exit status: 101", 2),
+        ("good", &environment("RUSTFLAGS"), "sets RUSTFLAGS", 0),
         (
-            "flags",
             "good",
-            &[("RUSTFLAGS", "-Cdebuginfo=0")],
-            "sets RUSTFLAGS",
+            &environment("CARGO_RESOLVER_LOCKFILE_PATH"),
+            "sets CARGO_RESOLVER_LOCKFILE_PATH",
             0,
         ),
     ] {
-        let refused = StandIn::build(&format!("stand-in-{case}"), mode, environment);
+        let refused = StandIn::build(&format!("stand-in-{case}"), case, environment);
         assert!(
             refused.result.contains(refusal),
             "{case}: {}",

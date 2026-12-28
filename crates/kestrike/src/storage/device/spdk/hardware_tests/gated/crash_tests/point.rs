@@ -39,13 +39,12 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
         }
         attached.borrow_mut().extend(control.cloned());
     }));
-    let requested = AtomicBool::new(false);
-    let open = cycle.dir().join(record_name("open", ordinal));
+    let (requested, open) = (AtomicBool::new(false), AtomicBool::new(false));
     let served = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
             let _requested = Raised(&requested);
             let begun = Reading::now();
-            while !open.exists() && begun.elapsed() < SPAN {
+            while !open.load(Ordering::Acquire) && begun.elapsed() < SPAN {
                 std::thread::sleep(Duration::from_millis(1));
             }
             commands(kill)
@@ -56,12 +55,14 @@ fn served<'a, W: Inside<'a, Sim<'a>>, T: Send>(
             stop: Some(stop),
             requested: Some(&requested),
             stops_at_open: false,
+            opened: &|_| open.store(true, Ordering::Release),
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
             serving_clock: &Paced::open,
             ceiling_ns,
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, adapter, &cycle.setup, run);
+        open.store(true, Ordering::Release);
         (tenured, client.join().unwrap())
     });
     unhooked();

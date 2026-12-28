@@ -1,15 +1,14 @@
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, BufRead as _, Read};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::io::{self, BufRead as _, Read, Seek as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::custody::{self, Lock};
-use crate::recipe;
-use crate::system;
+use crate::{recipe, sha256, system};
 
 pub(crate) const OUT: &str = "target/campaign-perf";
 
@@ -32,6 +31,13 @@ pub(crate) const LINK: &str = "CAMPAIGN_PERF_BUILD_LINK";
 pub(crate) const RUN_LIMIT: Duration = Duration::from_secs(300);
 pub(crate) const OUTPUT_LIMIT: usize = 65536;
 pub(crate) const LINE_LIMIT: usize = 1 << 20;
+
+pub(crate) const RECIPE_LIMIT: u64 = 1 << 20;
+
+/// `measure` and `kestrike-tools` are built in a directory of `target/` that an ordinary Cargo build of the checkout leaves alone.
+pub(crate) const NATIVE: &str = "campaign-perf-native";
+
+const EXCERPT: usize = 4096;
 
 pub(crate) const LOCK_LIMIT: Duration = Duration::from_secs(1800);
 
@@ -57,15 +63,13 @@ pub(crate) fn built(
     let turn = Lock::take(&target.join(TURN), limit)?;
     let out = directory(&top.join(OUT))?;
     unpublish(&out)?;
-    let names: Vec<String> = std::env::vars_os()
-        .filter_map(|(name, _)| name.into_string().ok())
-        .collect();
-    if let Some(name) = names.iter().find(|name| refused(name)) {
+    let mut names = std::env::vars_os().filter_map(|(name, _)| name.into_string().ok());
+    if let Some(name) = names.find(|name| refused(name)) {
         return Err(format!(
-            "the environment sets {name}, which the recipe's block refuses"
+            "the environment sets {name}, which the recipe's block refuses or this build leaves unset"
         ));
     }
-    read(top, recipe)?;
+    let words = measure_words(top, recipe)?;
     let path = std::env::var(LINK).map_err(|_| format!("{LINK} is unset or not UTF-8"))?;
     let held = Link::point(&path, top, limit)?;
     let root = format!("{}/Cargo.toml", held.path);
@@ -92,13 +96,15 @@ pub(crate) fn built(
         "--bin",
         "driver",
     ];
+    let native = directory(&target.join(NATIVE))?;
+    let tools = cargo(top, &native, TOOLS_NAME, &tools_arguments, &held)?;
+    let tools = Staged::copy(&tools, &out, TOOLS_NAME)?;
+    configured(top, &tools.path)?;
     let mut measure_arguments = vec!["build", "--manifest-path", &root];
-    measure_arguments.extend(recipe::ARGUMENTS);
-    let said = cargo(top, &target, &measure_arguments, &held)?;
-    let measure = Staged::copy(&artifact(&said.artifacts)?, &out, MEASURE_NAME)?;
-    let said = cargo(top, &target, &tools_arguments, &held)?;
-    let tools = Staged::copy(&artifact(&said.artifacts)?, &out, TOOLS_NAME)?;
-    symbols(top, &tools.path, &measure.path)?;
+    measure_arguments.extend(words);
+    let measure = cargo(top, &native, "kestrike-measure", &measure_arguments, &held)?;
+    let measure = Staged::copy(&measure, &out, MEASURE_NAME)?;
+    let measure = vetted(top, &tools.path, measure)?;
     let exe = std::env::current_exe()
         .map_err(|error| format!("the check's own executable cannot be found: {error}"))?;
     let check = Staged::copy(&exe, &out, CHECK_NAME)?;
@@ -108,8 +114,8 @@ pub(crate) fn built(
         }
         bench(top)?;
         let driver_target = directory(&target.join("campaign-perf-bench"))?;
-        let said = cargo(top, &driver_target, &driver_arguments, &held)?;
-        Staged::copy(&artifact(&said.artifacts)?, &out, DRIVER_NAME).map(Some)
+        let driver = cargo(top, &driver_target, DRIVER_NAME, &driver_arguments, &held)?;
+        Staged::copy(&driver, &out, DRIVER_NAME).map(Some)
     })?;
     drop(held);
     drop(turn);
@@ -155,10 +161,20 @@ pub(crate) fn bench(top: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn read(top: &Path, recipe: &Path) -> Result<(), String> {
-    let text = fs::read_to_string(top.join(recipe))
-        .map_err(|error| format!("{}: cannot be read: {error}", recipe.display()))?;
-    recipe::measure_build(&text).map_err(|refusal| format!("{}: {refusal}", recipe.display()))
+/// `measure_words` returns the arguments of the measure build once the recipe's line is held to them.
+pub(crate) fn measure_words(top: &Path, recipe: &Path) -> Result<&'static [&'static str], String> {
+    let named = |fault: String| format!("{}: {fault}", recipe.display());
+    let file = custody::regular(&top.join(recipe)).map_err(named)?;
+    let mut held = Vec::new();
+    file.take(RECIPE_LIMIT + 1)
+        .read_to_end(&mut held)
+        .map_err(|error| named(format!("it cannot be read: {error}")))?;
+    if held.len() as u64 > RECIPE_LIMIT {
+        return Err(named(format!("it passes {RECIPE_LIMIT} bytes")));
+    }
+    let text = String::from_utf8(held).map_err(|_| named("it is not UTF-8".to_owned()))?;
+    recipe::measure_build(&text).map_err(|refusal| named(refusal.to_string()))?;
+    Ok(&recipe::ARGUMENTS)
 }
 
 pub(crate) fn refused(name: &str) -> bool {
@@ -171,6 +187,13 @@ pub(crate) fn refused(name: &str) -> bool {
             | "CARGO_INCREMENTAL"
             | "CARGO_BUILD_INCREMENTAL"
             | "CARGO_BUILD_TARGET"
+            | "CARGO_RESOLVER_LOCKFILE_PATH"
+            | "RUSTC"
+            | "RUSTC_WRAPPER"
+            | "RUSTC_WORKSPACE_WRAPPER"
+            | "CARGO_BUILD_RUSTC"
+            | "CARGO_BUILD_RUSTC_WRAPPER"
+            | "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"
     ) || (name.starts_with("CARGO_PROFILE_")
         && !matches!(
             name,
@@ -200,18 +223,31 @@ pub(crate) fn artifact(lines: &[String]) -> Result<PathBuf, String> {
     }
 }
 
-#[derive(Debug, Default)]
 pub(crate) struct Said {
+    wanted: String,
     pub(crate) artifacts: Vec<String>,
 }
 
 impl Said {
+    /// `artifacts` keeps the records of the bin target `bin`, by the text that opens Cargo's target object.
+    pub(crate) fn of(bin: &str) -> Self {
+        Self {
+            wanted: format!(
+                ",\"target\":{{\"kind\":[\"bin\"],\"crate_types\":[\"bin\"],\"name\":\"{bin}\","
+            ),
+            artifacts: Vec::new(),
+        }
+    }
+
     /// A `true` result tells the caller to suppress the line on stdout, even when `artifacts` is full.
     pub(crate) fn message(&mut self, line: &[u8]) -> bool {
         if !line.starts_with(b"{\"reason\":\"compiler-artifact\"") {
             return false;
         }
-        if self.artifacts.len() < KEPT && holds(line, b",\"executable\":\"") {
+        if self.artifacts.len() < KEPT
+            && holds(line, self.wanted.as_bytes())
+            && holds(line, b",\"executable\":\"")
+        {
             self.artifacts
                 .push(String::from_utf8_lossy(line).into_owned());
         }
@@ -251,7 +287,13 @@ fn holds(line: &[u8], part: &[u8]) -> bool {
 
 /// `cargo` waits for both readers to finish before reaping Cargo, so each signal to Cargo's process
 /// group on a read fault targets the original process group.
-fn cargo(top: &Path, target: &Path, arguments: &[&str], held: &Link) -> Result<Said, String> {
+fn cargo(
+    top: &Path,
+    target: &Path,
+    bin: &str,
+    arguments: &[&str],
+    held: &Link,
+) -> Result<PathBuf, String> {
     let shown = format!("cargo {}", arguments.join(" "));
     let held_input = held
         .lock
@@ -275,8 +317,8 @@ fn cargo(top: &Path, target: &Path, arguments: &[&str], held: &Link) -> Result<S
         .map_err(|error| format!("{shown}: cannot start: {error}"))?;
     let group = child.id();
     let stdout = child.stdout.take();
+    let mut said = Said::of(bin);
     let messages = std::thread::spawn(move || {
-        let mut said = Said::default();
         let read = stdout.map(|out| {
             lines(out, |line| {
                 if !said.message(line) {
@@ -326,33 +368,49 @@ fn cargo(top: &Path, target: &Path, arguments: &[&str], held: &Link) -> Result<S
         return Err(format!("{shown}: {}", faults.join("; ")));
     }
     if status.success() {
-        Ok(Said { artifacts })
+        artifact(&artifacts)
     } else {
         Err(format!("{shown} exited {status}"))
     }
 }
 
-fn symbols(top: &Path, tools: &Path, measure: &Path) -> Result<(), String> {
+/// `configured` refuses the checkout where `cargo-config` finds a setting that changes the compiler, its flags, the profile or the lock file. It reads the settings once, behind the build of `tools` and ahead of the other two builds.
+fn configured(top: &Path, tools: &Path) -> Result<(), String> {
     let arguments = [
         top.as_os_str(),
-        "measure-symbols".as_ref(),
-        measure.as_os_str(),
+        "cargo-config".as_ref(),
+        "check".as_ref(),
+        "--directory".as_ref(),
+        top.as_os_str(),
+        "--assigned".as_ref(),
+        "CARGO_TARGET_DIR".as_ref(),
     ];
-    let (status, said) = bounded(tools, &arguments, OUTPUT_LIMIT, RUN_LIMIT)?;
-    if vetted(status.success(), &said) {
-        Ok(())
-    } else {
-        Err(format!(
-            "measure-symbols exited {status}, and the measure executable is refused:\n{said}"
-        ))
+    match bounded(tools, &arguments, RUN_LIMIT)? {
+        (status, _) if status.success() => Ok(()),
+        (status, said) => Err(format!("cargo-config exited {status}:\n{said}")),
     }
 }
 
+fn vetted(top: &Path, tools: &Path, mut measure: Staged) -> Result<Staged, String> {
+    let digest = measure.digest()?;
+    let arguments = [
+        top.as_os_str(),
+        "measure-symbols".as_ref(),
+        measure.path.as_os_str(),
+    ];
+    let (status, said) = bounded(tools, &arguments, RUN_LIMIT)?;
+    if !passed(status.success(), &said, &digest) {
+        return Err(format!(
+            "measure-symbols exited {status}, and the measure executable of SHA-256 {digest} is refused:\n{said}"
+        ));
+    }
+    measure.vetted = Some(digest);
+    Ok(measure)
+}
+
 /// A pass of `measure-symbols` prints one line: the SHA-256 of the file it read, two spaces and `passed`.
-pub(crate) fn vetted(success: bool, said: &str) -> bool {
-    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    let digest = said.strip_suffix("  passed\n");
-    success && digest.is_some_and(|digest| digest.len() == 64 && digest.bytes().all(hex))
+pub(crate) fn passed(success: bool, said: &str, digest: &str) -> bool {
+    success && said.strip_suffix("  passed\n") == Some(digest)
 }
 
 const REAP_LIMIT: Duration = Duration::from_secs(5);
@@ -362,7 +420,6 @@ const REAP_LIMIT: Duration = Duration::from_secs(5);
 pub(crate) fn bounded(
     program: &Path,
     arguments: &[&OsStr],
-    limit: usize,
     run_limit: Duration,
 ) -> Result<(ExitStatus, String), String> {
     let mut shown = program.display().to_string();
@@ -399,7 +456,7 @@ pub(crate) fn bounded(
                 Ok(0) => break Ok(()),
                 Ok(count) => {
                     total = total.saturating_add(count);
-                    let room = limit.saturating_sub(said.len()).min(count);
+                    let room = OUTPUT_LIMIT.saturating_sub(said.len()).min(count);
                     said.extend_from_slice(&chunk[..room]);
                 }
                 Err(error) => break Err(error),
@@ -437,8 +494,11 @@ pub(crate) fn bounded(
         }
     };
     read.map_err(|error| format!("{shown}: its output cannot be read: {error}"))?;
-    if total >= limit {
-        return Err(format!("{shown}: its output reaches {limit} bytes"));
+    if total >= OUTPUT_LIMIT {
+        let opening = String::from_utf8_lossy(&said[..said.len().min(EXCERPT)]);
+        return Err(format!(
+            "{shown} exited {status}, and its output reaches {OUTPUT_LIMIT} bytes; it opens:\n{opening}"
+        ));
     }
     let said = String::from_utf8(said).map_err(|_| format!("{shown}: its output is not UTF-8"))?;
     Ok((status, said))
@@ -495,6 +555,8 @@ pub(crate) fn unpublish(out: &Path) -> Result<(), String> {
 pub(crate) struct Staged {
     pub(crate) path: PathBuf,
     published: PathBuf,
+    held: fs::File,
+    vetted: Option<String>,
     kept: bool,
 }
 
@@ -504,11 +566,8 @@ impl Staged {
         let path = out.join(format!(".{name}.staged"));
         let shown = published.display().to_string();
         let failed = |error: io::Error| format!("{shown} cannot be staged: {error}");
-        let source =
-            fs::File::open(built).map_err(|error| format!("{}: {error}", built.display()))?;
-        if !source.metadata().map_err(failed)?.is_file() {
-            return Err(format!("{} is no regular file", built.display()));
-        }
+        let mut source =
+            custody::regular(built).map_err(|fault| format!("{}: {fault}", built.display()))?;
         custody::remove_entry(&path)?;
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -516,24 +575,58 @@ impl Staged {
             .mode(0o755)
             .open(&path)
             .map_err(failed)?;
+        let opened = fs::File::open(&path);
         let staged = Self {
+            held: opened.map_err(failed).inspect_err(|_| {
+                let _ = fs::remove_file(&path);
+            })?,
             path,
             published,
+            vetted: None,
             kept: false,
         };
-        io::copy(&mut io::BufReader::new(source), &mut file)
+        let same = |one: &fs::File, other: &fs::File| {
+            let (one, other) = (one.metadata()?, other.metadata()?);
+            io::Result::Ok((one.dev(), one.ino()) == (other.dev(), other.ino()))
+        };
+        if !same(&staged.held, &file).map_err(failed)? {
+            return Err(failed(io::Error::other("its staging name was replaced")));
+        }
+        io::copy(&mut source, &mut file)
             .and_then(|_| file.set_permissions(fs::Permissions::from_mode(0o755)))
             .and_then(|()| file.sync_all())
             .map_err(failed)?;
         Ok(staged)
     }
 
+    /// `digest` hashes the staged file through the descriptor opened when it was made.
+    fn digest(&self) -> Result<String, String> {
+        let mut held = &self.held;
+        let mut bytes = Vec::new();
+        held.rewind()
+            .and_then(|()| held.read_to_end(&mut bytes))
+            .map_err(|error| format!("{} cannot be read: {error}", self.path.display()))?;
+        Ok(sha256::hex(&bytes))
+    }
+
+    /// `publish` renames the staged file. A file that `measure-symbols` passed is compared again behind the rename, by its identity and its digest.
     pub(crate) fn publish(mut self) -> Result<(), String> {
-        fs::rename(&self.path, &self.published).map_err(|error| {
-            format!("{} cannot be published: {error}", self.published.display())
-        })?;
+        let shown = self.published.display().to_string();
+        let failed = |error: io::Error| format!("{shown} cannot be published: {error}");
+        fs::rename(&self.path, &self.published).map_err(failed)?;
         self.kept = true;
-        Ok(())
+        let Some(vetted) = &self.vetted else {
+            return Ok(());
+        };
+        let held = self.held.metadata().map_err(failed)?;
+        let named = fs::symlink_metadata(&self.published).map_err(failed)?;
+        let same = (held.dev(), held.ino()) == (named.dev(), named.ino());
+        match same && self.digest()? == *vetted {
+            true => Ok(()),
+            false => Err(format!(
+                "{shown} holds other bytes than measure-symbols passed"
+            )),
+        }
     }
 }
 

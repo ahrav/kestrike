@@ -56,6 +56,18 @@ pub(crate) fn owned(directory: &Path, sticky: bool, user: u32) -> Result<(), Str
     Ok(())
 }
 
+/// `regular` opens `path` without blocking and checks the type of the opened file.
+pub(crate) fn regular(path: &Path) -> Result<fs::File, String> {
+    let mut options = fs::OpenOptions::new();
+    let file = options.read(true).custom_flags(NONBLOCK).open(path);
+    let file = file.map_err(|error| format!("it cannot be read: {error}"))?;
+    match file.metadata() {
+        Ok(found) if found.is_file() => Ok(file),
+        Ok(_) => Err("it is no regular file".to_owned()),
+        Err(error) => Err(format!("it cannot be read: {error}")),
+    }
+}
+
 pub(crate) fn remove_entry(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(found) if found.is_dir() => Err(format!("{} is a directory", path.display())),

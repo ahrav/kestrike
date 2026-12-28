@@ -73,7 +73,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 27] = [
+const WRITERS: [Writer; 29] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -778,6 +778,35 @@ const WRITERS: [Writer; 27] = [
         extra: None,
     },
     Writer {
+        tool: "prefix_fixtures",
+        style: Style::Record,
+        count: 7,
+        recipes: &[
+            "slotsExhausted",
+            "entriesAboveCap",
+            "cxA2",
+            "cxA2f",
+            "confirmExact",
+            "ceWarm",
+            "ceE4",
+        ],
+        model: "prefix",
+        fixtures: "crates/kestrike/src/storage/prefix_replay_fixtures",
+        directed: (
+            "ceWarm",
+            concat!(
+                "module prefixCase {\n  import prefix(BOUND = 4).* from \"./prefix\"\n",
+                "  action recipe = any {\n    all { Set(0).contains(turn), capture(1) },\n",
+                "    all { Set(1).contains(turn), applyId(1) },\n",
+                "    all { Set(2).contains(turn), succeedId(1) },\n",
+                "    all { Set(3).contains(turn), recover },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
         tool: "capture_fixtures",
         style: Style::Record,
         count: 4,
@@ -847,6 +876,44 @@ const WRITERS: [Writer; 27] = [
                 "    all { Set(3).contains(turn), fill(2, 2, false) },\n",
                 "    all { Set(6, 8).contains(turn), nondet r = live.filter(x => x.key == 1).oneOf() evict(r) },\n",
                 "    all { Set(7).contains(turn), certify },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "coverage_fixtures",
+        style: Style::Record,
+        count: 15,
+        recipes: &[
+            "successorRefusesAckedFill",
+            "successorRefusesAckedFillsOnBothPages",
+            "coverLosesToSuccessorFence",
+            "confirmAfterFenceTimeout",
+            "newerFenceWithdraws",
+            "saturationCoveredInFlight",
+            "ackBeforeSuccessorFence",
+            "successorFenceBeforeCover",
+            "rereadAfterCondition",
+            "saturateAfterReject",
+            "carryAfterConfirm",
+            "fenceLosesRace",
+            "successorRefusesFillOfAckedResident",
+            "successorAdmitsUncoveredKey",
+            "fencedBeforeFirstFill",
+        ],
+        model: "coverage",
+        fixtures: "crates/kestrike/src/storage/coverage_replay_fixtures",
+        directed: (
+            "confirmAfterFenceTimeout",
+            concat!(
+                "module coverageCase {\n",
+                "  import coverage(BOUND = 6, TENURES = 2, FENCED_FIRST = false).* from \"./coverage\"\n",
+                "  action recipe = any {\n    all { Set(0, 3).contains(turn), fence(1, 0) },\n",
+                "    all { Set(1).contains(turn), applyId(1) },\n    all { Set(2).contains(turn), timeoutId(1) },\n",
+                "    all { Set(4).contains(turn), applyId(2) },\n    all { Set(5).contains(turn), replyId(2) },\n",
+                "  }\n}\n",
             ),
         ),
         seeded: None,
@@ -2797,6 +2864,62 @@ fn a_states_value_of_the_right_length_passes_the_count_whatever_its_type() {
             "{}",
             writer.tool
         );
+    }
+}
+
+/// The prefix writer's hook holds `states` to an array of state objects. A string, an object and an array with
+/// a member that is no object, each of the trace's length, exit 1 at that trace, whose file gets no record
+/// under `#meta.prefix`.
+#[test]
+fn a_prefix_states_value_that_is_no_array_of_objects_exits_1_with_no_record() {
+    let writer = WRITERS
+        .iter()
+        .find(|writer| writer.tool == "prefix_fixtures")
+        .expect("the prefix writer is listed");
+    let name = "ceWarm";
+    let no_array = "'states' is a JSON value other than an array";
+    for (shape, refusal) in [
+        ("string", no_array),
+        ("object", no_array),
+        ("member", "state 1: a JSON value other than an object"),
+    ] {
+        let scratch = Scratch::new("test");
+        let output = scratch.0.join("out");
+        let quint = stand_in(&scratch.0, writer, &output, |trace| {
+            let mut data = parsed(&reply(trace));
+            if trace.name == name {
+                let Some(Value::Array(mut states)) = data.get("states").cloned() else {
+                    panic!("a committed trace holds states");
+                };
+                let value = match shape {
+                    "string" => Value::String("s".repeat(states.len()).as_str().into()),
+                    "object" => {
+                        let mut members = Object::new();
+                        for at in 0..states.len() {
+                            members.insert(format!("m{at}"), Value::Bool(true));
+                        }
+                        Value::Object(members)
+                    }
+                    _ => {
+                        states[1] = Value::Bool(true);
+                        Value::Array(states)
+                    }
+                };
+                data.insert("states", value);
+            }
+            json::text(&Value::Object(data))
+        });
+        let result = write_traces(writer, &quint, &output);
+        let file = output.join(format!("{name}.itf.json"));
+        assert_eq!(
+            stderr(&result),
+            format!("prefix_fixtures: {}: {refusal}\n", file.display()),
+            "{shape}"
+        );
+        assert_eq!(result.status.code(), Some(1), "{shape}");
+        let left = parsed(&fs::read_to_string(&file).expect("the child's output stays"));
+        let meta = object(left.get("#meta"), "#meta");
+        assert!(meta.get("prefix").is_none(), "{shape}: {meta:?}");
     }
 }
 

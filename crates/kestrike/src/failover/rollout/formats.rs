@@ -18,10 +18,18 @@
 //! `Start`, the same requirement applies to the wave grade. The fence version rises
 //! when a takeover requires an additional mark on the volume record. The grade version rises when a healthy grade
 //! requires the report entry to satisfy a stricter condition or a halt reads an additional field.
+//!
+//! HOST-RULES: [`Family::GenerationWait`] numbers a rule between two hosts. A displaced single-reach owner serves
+//! for at most the window ceiling of its build, and its successor on another host waits the generation wait of its
+//! own build before it serves (`failover::single_reach`). A build writes the version of its ceiling and wait, and
+//! reads each version whose ceiling its wait outlasts. Both sides of this rule are hosts, so [`compatible`]
+//! compares the family between two host builds in both directions. One side of each rule of LOOP-RULES is the
+//! zone's loop, so the deploy gate compares those families with its own build. The wait version rises when the
+//! window ceiling rises or the generation wait falls.
 
 use crate::failover::rollout::grade;
 use crate::failover::{
-    assignment, detect, loss, planned, record, records, report, standbys, takeover,
+    assignment, detect, loss, planned, record, records, report, single_reach, standbys, takeover,
 };
 
 /// One persisted or exchanged format that a build of the fleet reads from another build (FLEET-READ).
@@ -74,6 +82,8 @@ pub enum Family {
     TakeoverFence,
     /// The demands of the deploy gate's grade on a restarted host's report entry (LOOP-RULES).
     WaveGrade,
+    /// The window ceiling of a single-reach owner and the generation wait of its successor (HOST-RULES).
+    GenerationWait,
 }
 
 const CHECKPOINT_READS: (u32, u32) = (
@@ -95,7 +105,7 @@ const _: () = assert!(
 );
 
 impl Family {
-    pub const COUNT: usize = 23;
+    pub const COUNT: usize = 24;
 
     /// Every family, in declaration order.
     pub const ALL: [Self; Self::COUNT] = [
@@ -122,6 +132,7 @@ impl Family {
         Self::AttachmentEra,
         Self::TakeoverFence,
         Self::WaveGrade,
+        Self::GenerationWait,
     ];
 
     /// Whether the family numbers a rule between the zone's loop and a host (LOOP-RULES).
@@ -158,6 +169,7 @@ impl Family {
             attachment_era,
             takeover_fence,
             wave_grade,
+            generation_wait,
         ] = report::status::positions::<{ Self::COUNT }>();
         match self {
             Self::ShardRecord => shard_record,
@@ -183,6 +195,7 @@ impl Family {
             Self::AttachmentEra => attachment_era,
             Self::TakeoverFence => takeover_fence,
             Self::WaveGrade => wave_grade,
+            Self::GenerationWait => generation_wait,
         }
     }
 }
@@ -269,8 +282,8 @@ impl FormatSet {
     /// 3 only while the other build of the comparison declares writes of format 4. A stored volume record keeps the
     /// shard it names under every later build, and a build that reads formats 2 and 3 refuses that record at its
     /// length check, whichever builds a later comparison holds. Every row passes the rule of [`FormatSet::new`]:
-    /// Each family reads every version it writes. The recovery block also reads a version above its write range,
-    /// and so does the watermark log: this build writes format 2 and reads formats 2 to 3, so
+    /// Each family reads every version it writes. The recovery block's reads and writes are one range. The watermark
+    /// log reads a version above its write range: this build writes format 2 and reads formats 2 to 3, so
     /// [`compatible`] admits it beside a build that reads and writes format 2 alone and beside one that reads both and
     /// writes format 3.
     ///
@@ -301,7 +314,11 @@ impl FormatSet {
                 ),
                 writes: (
                     version(loss::RECEIPT_VERSION),
-                    version(loss::RECEIPT_WRITE_MAX.max(loss::RECEIPT_JUDGED_WRITE_MAX)),
+                    version(loss::write_max([
+                        loss::RECEIPT_WRITE_MAX,
+                        loss::RECEIPT_JUDGED_WRITE_MAX,
+                        loss::RECEIPT_CAUSE_WRITE_MAX,
+                    ])),
                 ),
             },
             Family::HostRecord => Versions::one(record::VERSION),
@@ -343,6 +360,10 @@ impl FormatSet {
                 reads: (grade::VERSION, u32::MAX),
                 writes: (grade::VERSION, grade::VERSION),
             },
+            Family::GenerationWait => Versions {
+                reads: single_reach::WAIT_COVERS,
+                writes: (single_reach::WAIT_VERSION, single_reach::WAIT_VERSION),
+            },
         }))
     }
 
@@ -369,6 +390,10 @@ pub fn compatible(
     rollback: bool,
 ) -> Result<(), FormatRefusal> {
     for family in Family::ALL.into_iter().filter(|family| !family.loop_rule()) {
+        #[cfg(test)]
+        if super::tests::planted(super::tests::Plant::HostRowOut(family)) {
+            continue;
+        }
         let (old, new) = (present.versions(family), target.versions(family));
         let (reads, read) = (old.reads_all(&new), new.reads_all(&old));
         let ordered = family == Family::Link && if rollback { reads } else { read };
