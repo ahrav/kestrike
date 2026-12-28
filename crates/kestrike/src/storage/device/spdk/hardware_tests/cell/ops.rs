@@ -733,13 +733,13 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     ) -> Result<(), String> {
         if let Some((pool, arrival)) = self.pool.and_then(Pool::arriving) {
             self.lent = Some(arrival.lay(pool, arena, recovery)?);
-            self.waited = self.volume.counters().lends_checked;
+            self.waited = super::binding::waited(self.volume);
         }
         Ok(())
     }
 
     pub(crate) fn waited(&self) -> u64 {
-        (self.volume.counters().lends_checked).saturating_sub(self.waited)
+        super::binding::waited(self.volume).saturating_sub(self.waited)
     }
 
     fn reclaim(&mut self) {

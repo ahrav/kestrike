@@ -3,24 +3,20 @@
 use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
-use std::ptr::NonNull;
 
 use serde_json::{Value, json};
 
+use super::binding::{self, BODY_AT, Checks, Frames};
 use super::inputs::Reader;
 use super::ops::{BLOCK, Class, Pool, STEP, Slice};
 use super::owner::CHUNK_LEN;
-use crate::net::body_check::{Checkers, Held, Job};
-use crate::net::{
-    Direction, FRAGMENT_LEN, HEADER_LEN, HEADER_TAG_LEN, Header, KeyEntry, KeyRing, Kind, PeerId,
-    encode, seal,
-};
+use crate::net::FRAGMENT_LEN;
 use crate::storage::record::header_bytes;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::RigVolume;
 use crate::storage::{
-    Buffer, BufferArena, CpuSet, Crc32c, Disk, EngineBudget, IO_UNIT, PoolKind, ReceiveError,
-    WorkBudget, WritableFill,
+    Buffer, BufferArena, CpuSet, Crc32c, Disk, IO_UNIT, PoolKind, ReceiveError, WorkBudget,
+    WritableFill,
 };
 
 pub(crate) const FRAGMENT: usize = FRAGMENT_LEN as usize;
@@ -28,15 +24,9 @@ pub(crate) const AT: usize = IO_UNIT;
 const ENTRY: usize = size_of::<u32>();
 pub(crate) const PLACES: usize = 1024;
 pub(crate) const LIES: &str = "the volume's arena, pool packet-receive";
-pub(crate) const TAGGED: &str = "tag and crc32c";
+pub(crate) const TAGGED: &str = binding::CHECK;
 pub(crate) const EDGED: [bool; 2] = [true, true];
-const BODY_AT: usize = HEADER_LEN + HEADER_TAG_LEN;
 const RUN: usize = 32;
-const PEER: PeerId = PeerId(0);
-const PRINCIPAL: u32 = 1;
-const EPOCH: u32 = 1;
-const ENDPOINT: u32 = 1;
-const KEY: [u8; 32] = [0x6b; 32];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Word {
@@ -104,7 +94,7 @@ pub(crate) fn asked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     word: Word,
     edges: bool,
-    (turn, checks): (Batch, Checks),
+    (turn, checks): (Batch, Jobs),
 ) -> Result<Option<(Turn, u64)>, String> {
     let pace = paced(var)?;
     let refused = |rule| Reader::refused(Word::VARIABLE, word.word(), rule);
@@ -135,7 +125,7 @@ pub(crate) fn packets(classes: &[Class], run: usize) -> Option<u32> {
 }
 
 pub(crate) type Batch = Option<(u32, usize)>;
-pub(crate) type Checks = Option<(u32, bool)>;
+pub(crate) type Jobs = Option<(u32, bool)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Turn {
@@ -204,21 +194,8 @@ pub(crate) struct Place {
     seq: u64,
 }
 
-struct Lies {
-    at: NonNull<u8>,
-    len: usize,
-}
-
-// SAFETY: Each `Lies` range must lie within a buffer in `Buffers::held`. `Buffers` must drop `checks` before dropping any backing handle.
-unsafe impl Held for Lies {
-    fn bytes(&self) -> &[u8] {
-        // SAFETY: The range must lie within a buffer whose handle outlives the `Lies` instance.
-        unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len) }
-    }
-}
-
 pub(crate) struct Buffers<'a> {
-    checks: Checkers<Lies, Place>,
+    checks: Checks,
     cpu: Option<usize>,
     held: Vec<Buffer<'a>>,
     #[cfg(test)]
@@ -236,99 +213,30 @@ impl Buffers<'_> {
         Some(u32::from_le_bytes(entry.try_into().ok()?))
     }
 
-    fn lies(
-        &self,
-        buffer: usize,
-        at: usize,
-        len: usize,
-        place: Place,
-    ) -> Option<(Lies, Job<Place>)> {
-        let from = AT - BODY_AT;
-        let bytes = self.bytes(buffer, from, (at + len).checked_sub(from)?)?;
-        let lies = Lies {
-            at: NonNull::from(bytes).cast(),
-            len: bytes.len(),
-        };
-        let body = at - from..at - from + len;
-        let job = Job::new(place, PEER, EPOCH, ENDPOINT, &lies, 0..HEADER_LEN, body)?;
-        Some((lies, job))
-    }
-
     fn push(&mut self, (buffer, at, len): (usize, usize, usize), place: Place) -> Pushed {
-        let Some((lies, job)) = self.lies(buffer, at, len, place) else {
+        let from = AT - BODY_AT;
+        let held = (at + len).checked_sub(from);
+        let held = held.and_then(|held| self.held.get(buffer)?.source(from..from + held));
+        let Some(held) = held else {
             return Pushed::Unread;
         };
-        match self.checks.push(lies, job) {
-            Ok(()) => Pushed::Out,
-            Err(refused) => match self.checks.check_here(&refused) {
-                Some(verdict) => Pushed::Here(verdict.passed.then_some(verdict.checksum)),
-                None => Pushed::Unread,
-            },
-        }
+        let body = at - from..at - from + len;
+        // SAFETY: `body` must lie within the bounds of `held.bytes()`.
+        unsafe { self.checks.push(held.bytes(), body, place) }
     }
 }
 
-enum Pushed {
+pub(crate) enum Pushed {
     Out,
     Here(Option<u32>),
     Unread,
 }
 
-fn ring() -> Result<KeyRing, String> {
-    let entry = KeyEntry {
-        principal: PRINCIPAL,
-        key: &KEY,
-    };
-    let ring = KeyRing::load(
-        &[PRINCIPAL],
-        &[entry],
-        EPOCH,
-        &mut EngineBudget::new(1 << 20),
-    );
-    ring.map_err(|error| format!("arrival: the checker's key: {error:?}"))
-}
-
-fn sealed(ring: &KeyRing, crc: Crc32c, body: &[u8]) -> Option<[u8; HEADER_LEN]> {
-    let header = Header {
-        kind: Kind::PutData,
-        principal: PRINCIPAL,
-        key_epoch: EPOCH,
-        owner_nonce: [0x6f; 16],
-        client_nonce: [0x63; 16],
-        request: 1,
-        sequence: 1,
-        allocation: 1,
-        total: body.len() as u64,
-        metadata_len: 0,
-        body_len: u32::try_from(body.len()).ok()?,
-        index: 0,
-        count: 1,
-        offset: 0,
-        datagram_len: u32::try_from(body.len()).ok()?,
-        grant: 0,
-        status: 0,
-        remaining_ms: 0,
-        key: [0; 32],
-        epoch: 1,
-        tag: [0; 16],
-    };
-    let mut encoded = [0u8; HEADER_LEN];
-    encode(crc, &header, [body, &[]], &mut encoded).ok()?;
-    let unsealed = encoded;
-    let mut digest = [0; 16];
-    let travels = (ENDPOINT, Direction::ClientToOwner);
-    let input = ring.mac_input(PEER, &unsealed, [body, &[]], travels, &mut digest)?;
-    seal(&mut encoded, ring.tag(PEER, &input)?);
-    Some(encoded)
-}
-
-fn put(buffer: &mut Buffer<'_>, at: usize, bytes: &[u8], (crc, ring): (Crc32c, &KeyRing)) -> bool {
-    let Some(frame) = sealed(ring, crc, bytes) else {
-        return false;
-    };
+fn put(buffer: &mut Buffer<'_>, at: usize, bytes: &[u8], (crc, frames): (Crc32c, &Frames)) -> bool {
     let to = buffer.bytes_mut();
-    to[AT - BODY_AT..AT].fill(0);
-    to[AT - BODY_AT..][..HEADER_LEN].copy_from_slice(&frame);
+    if !frames.sealed(crc, bytes, &mut to[AT - BODY_AT..AT]) {
+        return false;
+    }
     to[at..at + bytes.len()].copy_from_slice(bytes);
     let end = at + bytes.len();
     to[end..end.next_multiple_of(IO_UNIT)].fill(0);
@@ -546,9 +454,9 @@ impl Arrival {
         let base = held[0].bytes().as_ptr() as usize;
         let state = &mut *self.state.borrow_mut();
         let lies = state.laid == Some(base) && held[0].bytes()[AT..].starts_with(whole(0));
-        let ring = ring()?;
+        let frames = Frames::keyed()?;
         if !lies {
-            let keyed = (self.crc, &ring);
+            let keyed = (self.crc, &frames);
             let mut sealed = true;
             for (at, buffer) in held.iter_mut().enumerate().take(self.chunks) {
                 sealed &= put(buffer, AT, whole(at), keyed);
@@ -569,9 +477,7 @@ impl Arrival {
             state.laid = Some(base);
         }
         state.checker = cpu;
-        let cpus = cpu.as_slice();
-        let checks = Checkers::start(self.turn.jobs.max(1), cpus, &ring);
-        let checks = checks.map_err(|error| format!("arrival: the body checker: {error}"))?;
+        let checks = Checks::started(self.turn.jobs, cpu, &frames)?;
         Ok(Buffers {
             checks,
             cpu,
@@ -719,13 +625,12 @@ impl Arrival {
         let state = &mut *self.state.borrow_mut();
         state.counts.turns += 1;
         state.counts.out_turns += u64::from(buffers.cpu.is_some() && buffers.checks.out() > 0);
-        while let Some(verdict) = buffers.checks.take() {
+        while let Some((place, checksum)) = buffers.checks.take() {
             match buffers.cpu {
                 Some(_) => state.counts.by_checker += 1,
                 None => state.counts.by_owner += 1,
             }
-            let checksum = verdict.passed.then_some(verdict.checksum);
-            self.judge(state, buffers, verdict.place, checksum);
+            self.judge(state, buffers, place, checksum);
         }
     }
 
@@ -770,16 +675,13 @@ impl Arrival {
             return Lent::Failed;
         };
         if inbound.wrong {
-            fill.refuted();
+            binding::refuted(fill);
             return Lent::Wrong;
         }
         let parts = self.classes[inbound.object.2];
         let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-        let before = (
-            volume.counters().write_lists,
-            volume.counters().write_lists_copied,
-        );
-        let failed = match fill.lends(volume) {
+        let before = binding::lists(volume);
+        let failed = match binding::lends(fill, volume) {
             Some(first) if first == parts.first => {
                 let budgets = (copy_left, &mut io);
                 let lent = self.lent(budgets, buffers, &parts, inbound, fill, volume);
@@ -799,21 +701,13 @@ impl Arrival {
                 self.copied((copy_left, &mut io), buffers, &parts, inbound, fill, volume)
             }
         };
-        let counters = volume.counters();
-        inbound.lists += counters.write_lists - before.0;
-        inbound.refused |= counters.write_lists_copied > before.1;
+        let after = binding::lists(volume);
+        inbound.lists += after.0 - before.0;
+        inbound.refused |= after.1 > before.1;
         match failed {
             true => Lent::Failed,
             false => Lent::Pending,
         }
-    }
-
-    fn stands(refusal: &ReceiveError) -> bool {
-        use ReceiveError::{Bootstrapping, Budget, Owed, PoolExhausted, TableFull};
-        matches!(
-            refusal,
-            PoolExhausted | TableFull | Bootstrapping | Budget(_) | Owed
-        )
     }
 
     fn lent<'s, 'a, D: Disk>(
@@ -853,17 +747,14 @@ impl Arrival {
                 };
                 let hold = match edged {
                     // SAFETY: Every borrow of this buffer's bytes must end before the edged hold begins or start after it ends.
-                    Some(front) => unsafe { source.hold_edged(front) },
+                    Some(front) => unsafe { binding::hold_edged(&source, front) },
                     None => source.hold(),
                 };
                 let piece = (hold.ok()?, buffers.stated(buffer)?);
                 at += 1;
                 Some(piece)
             });
-            let (taken, refusal) = match fill.lend_offer(volume, &mut pieces, io) {
-                Ok(taken) => (taken, None),
-                Err((taken, _, refusal)) => (taken, Some(refusal)),
-            };
+            let (taken, refusal) = binding::lend_offer(fill, volume, &mut pieces, io);
             inbound.taken += taken;
             if from == 0 && taken == 1 {
                 inbound.edges[0] = Some(!before[0] && held(0));
@@ -873,7 +764,7 @@ impl Arrival {
                 inbound.edges[1] = Some(!before[1] && held(1));
             }
             match refusal {
-                Some(refusal) if !Self::stands(&refusal) => return true,
+                Some(refusal) if !binding::stands(&refusal) => return true,
                 Some(_) => break,
                 None if taken < to - from => break,
                 None => {}
@@ -882,8 +773,8 @@ impl Arrival {
         while inbound.counted < inbound.taken && inbound.passed[inbound.counted] {
             let (buffer, _) = self.buffer(class, &slice, inbound.counted);
             let stated = buffers.stated(buffer);
-            let counted =
-                stated.is_some_and(|sum| fill.verified(parts.place(inbound.counted), sum));
+            let place = parts.place(inbound.counted);
+            let counted = stated.is_some_and(|sum| binding::verified(fill, place, sum));
             if !counted {
                 return true;
             }
@@ -897,7 +788,7 @@ impl Arrival {
             return false;
         }
         let retried = fill.receive(volume, &[], io);
-        retried.is_err_and(|refusal| !Self::stands(&refusal))
+        retried.is_err_and(|refusal| !binding::stands(&refusal))
     }
 
     fn copied<'s, 'a, D: Disk>(
@@ -910,7 +801,9 @@ impl Arrival {
         volume: &mut RigVolume<'s, 'a, D>,
     ) -> bool {
         let failed = |taken: &Result<usize, ReceiveError>| {
-            taken.as_ref().is_err_and(|refusal| !Self::stands(refusal))
+            taken
+                .as_ref()
+                .is_err_and(|refusal| !binding::stands(refusal))
         };
         if inbound.taken == parts.count {
             return failed(&fill.receive(volume, &[], io));

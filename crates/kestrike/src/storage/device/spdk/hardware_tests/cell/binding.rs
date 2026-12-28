@@ -444,6 +444,31 @@ macro_rules! forward_single_reach {
 }
 pub(crate) use forward_single_reach;
 
+macro_rules! forward_write_list {
+    () => {
+        unsafe fn submit_write_list(
+            &mut self,
+            token: CommandToken,
+            device: DeviceRange,
+            pieces: &[DmaRange],
+        ) -> Result<(), SubmitRefusal> {
+            self.admit(device)?;
+            #[cfg(test)]
+            if self.unlisted {
+                let reason = RefusalReason::Unsupported;
+                return Err(SubmitRefusal { reason, code: None });
+            }
+            // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
+            unsafe { self.disk.submit_write_list(token, device, pieces) }
+        }
+
+        fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+            self.disk.write_lane(lane);
+        }
+    };
+}
+pub(crate) use forward_write_list;
+
 #[cfg(test)]
 mod forward_tests;
 
@@ -2494,6 +2519,12 @@ pub(crate) use bounded::{bounded_limits, draw_bounded, serving_member, window_en
 
 mod journal;
 pub(crate) use journal::Journal;
+
+mod lent;
+pub(crate) use lent::{
+    BODY_AT, CHECK, Checks, Frames, hold_edged, lend_offer, lends, lists, refuted, sends_ahead,
+    stands, verified, waited,
+};
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     use std::num::{NonZeroU16, NonZeroU32};

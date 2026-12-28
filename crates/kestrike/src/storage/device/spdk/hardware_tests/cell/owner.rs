@@ -1602,8 +1602,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             storage,
             super::binding::cold_authority(authority, layout),
         )?;
-        volume.lend_ahead(true);
-        volume.certify_to(0);
+        super::binding::sends_ahead(&mut volume);
         record.open = Opened::Cold;
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);

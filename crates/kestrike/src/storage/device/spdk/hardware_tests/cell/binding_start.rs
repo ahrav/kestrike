@@ -359,6 +359,11 @@ macro_rules! forward_single_reach {
 }
 pub(crate) use forward_single_reach;
 
+macro_rules! forward_write_list {
+    () => {};
+}
+pub(crate) use forward_write_list;
+
 #[cfg(test)]
 macro_rules! refusal_cases {
     ($($case:item)*) => {};
@@ -2497,6 +2502,108 @@ impl Journal {
     pub(crate) fn region(&self) -> u64 {
         match *self {}
     }
+}
+
+pub(crate) const BODY_AT: usize = crate::net::HEADER_LEN;
+pub(crate) const CHECK: &str = "none";
+
+pub(crate) struct Frames;
+
+impl Frames {
+    pub(crate) fn keyed() -> Result<Self, String> {
+        Err("arrival: the start form seals no frame".to_owned())
+    }
+
+    pub(crate) fn sealed(&self, _crc: Crc32c, _body: &[u8], _into: &mut [u8]) -> bool {
+        false
+    }
+}
+
+pub(crate) enum Checks {}
+
+impl Checks {
+    pub(crate) fn started(
+        _jobs: u32,
+        _cpu: Option<usize>,
+        _frames: &Frames,
+    ) -> Result<Self, String> {
+        Err("arrival: the start form starts no body checker".to_owned())
+    }
+
+    pub(crate) unsafe fn push(
+        &mut self,
+        _held: &[u8],
+        _body: std::ops::Range<usize>,
+        _place: super::arrival::Place,
+    ) -> super::arrival::Pushed {
+        match *self {}
+    }
+
+    pub(crate) fn take(&mut self) -> Option<(super::arrival::Place, Option<u32>)> {
+        match *self {}
+    }
+
+    pub(crate) fn out(&self) -> u32 {
+        match *self {}
+    }
+}
+
+pub(crate) fn lends<'s, 'a, D: crate::storage::Disk>(
+    _fill: &crate::storage::WritableFill<'s, 'a, TestPlatform>,
+    _volume: &crate::storage::warm_cycle::RigVolume<'s, 'a, D>,
+) -> Option<usize> {
+    None
+}
+
+pub(crate) fn lend_offer<'s, 'a, D: crate::storage::Disk>(
+    _fill: &mut crate::storage::WritableFill<'s, 'a, TestPlatform>,
+    _volume: &mut crate::storage::warm_cycle::RigVolume<'s, 'a, D>,
+    _pieces: &mut impl Iterator<Item = (crate::storage::NicHold<'a>, u32)>,
+    _io: &mut crate::storage::WorkBudget,
+) -> (usize, Option<crate::storage::ReceiveError>) {
+    (0, Some(crate::storage::ReceiveError::LengthExceeded))
+}
+
+pub(crate) fn verified(
+    _fill: &mut crate::storage::WritableFill<'_, '_, TestPlatform>,
+    _place: u64,
+    _sum: u32,
+) -> bool {
+    false
+}
+
+pub(crate) fn refuted(_fill: &mut crate::storage::WritableFill<'_, '_, TestPlatform>) {}
+
+pub(crate) fn stands(refusal: &crate::storage::ReceiveError) -> bool {
+    use crate::storage::ReceiveError::{Bootstrapping, Budget, PoolExhausted, TableFull};
+    matches!(
+        refusal,
+        PoolExhausted | TableFull | Bootstrapping | Budget(_)
+    )
+}
+
+pub(crate) unsafe fn hold_edged<'a>(
+    source: &crate::storage::SourceRange<'_, 'a>,
+    _front: u32,
+) -> Result<crate::storage::NicHold<'a>, crate::storage::HoldError> {
+    source.hold()
+}
+
+pub(crate) fn lists<D: crate::storage::Disk>(
+    _volume: &crate::storage::warm_cycle::RigVolume<'_, '_, D>,
+) -> (u64, u64) {
+    (0, 0)
+}
+
+pub(crate) fn waited<D: crate::storage::Disk>(
+    _volume: &crate::storage::warm_cycle::RigVolume<'_, '_, D>,
+) -> u64 {
+    0
+}
+
+pub(crate) fn sends_ahead<D: crate::storage::Disk>(
+    _volume: &mut crate::storage::warm_cycle::RigVolume<'_, '_, D>,
+) {
 }
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {

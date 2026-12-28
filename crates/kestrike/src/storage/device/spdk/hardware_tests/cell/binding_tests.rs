@@ -694,7 +694,12 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         "head_form",
         "forward_single_reach",
     ];
-    const MACROS: [&str; 3] = ["head_form", "forward_single_reach", "refusal_cases"];
+    const MACROS: [&str; 4] = [
+        "head_form",
+        "forward_single_reach",
+        "forward_write_list",
+        "refusal_cases",
+    ];
     let mut named = std::collections::BTreeSet::new();
     let mut head_forms = std::collections::BTreeMap::new();
     let sources = cell_sources();
@@ -719,7 +724,9 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
+        ("arrival_tests.rs".to_owned(), 1),
         ("binding_tests.rs".to_owned(), 2),
+        ("cap_tests.rs".to_owned(), 1),
         ("clocked_tests.rs".to_owned(), 1),
         ("commands_tests.rs".to_owned(), 1),
         ("commands_tests/replaced.rs".to_owned(), 1),
@@ -1544,10 +1551,33 @@ const FORWARD_HEAD: &str = concat!(
     "    };\n",
 );
 
+const LISTED_HEAD: &str = concat!(
+    "    () => {\n",
+    "        unsafe fn submit_write_list(\n",
+    "            &mut self,\n",
+    "            token: CommandToken,\n",
+    "            device: DeviceRange,\n",
+    "            pieces: &[DmaRange],\n",
+    "        ) -> Result<(), SubmitRefusal> {\n",
+    "            self.admit(device)?;\n",
+    "            #[cfg(test)]\n",
+    "            if self.unlisted {\n",
+    "                let reason = RefusalReason::Unsupported;\n",
+    "                return Err(SubmitRefusal { reason, code: None });\n",
+    "            }\n",
+    "            // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.\n",
+    "            unsafe { self.disk.submit_write_list(token, device, pieces) }\n",
+    "        }\n",
+    "\n",
+    "        fn write_lane(&mut self, lane: Option<(u32, u64)>) {\n",
+    "            self.disk.write_lane(lane);\n",
+    "        }\n",
+    "    };\n",
+);
+
 /// The arm of `forward_single_reach!` in the start form.
 const FORWARD_START: &str = "    () => {};\n";
 
-/// Besides `attach`, the binding forms differ in `forward_single_reach!` so both can share the capped driver's `Disk` impl. The head form expands to four methods, `single_reach`, `drained`, `lost` and `loss_word`, each of which returns the inner driver's answer; the start form expands to an empty token stream.
 #[test]
 fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_form() {
     let form = |arm: &str| {
@@ -1569,8 +1599,14 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
     assert_eq!(forward_of(include_str!("binding.rs")), expected);
     assert_eq!(forward_of(include_str!("binding_start.rs")), absent);
     for source in [include_str!("binding.rs"), include_str!("binding_start.rs")] {
-        assert_eq!(source.matches("macro_rules!").count(), 3);
-        for name in ["forward_single_reach", "head_form", "refusal_cases"] {
+        assert_eq!(source.matches("macro_rules!").count(), 4);
+        let names = [
+            "forward_single_reach",
+            "forward_write_list",
+            "head_form",
+            "refusal_cases",
+        ];
+        for name in names {
             assert_eq!(
                 source.matches(&format!("macro_rules! {name} {{")).count(),
                 1
@@ -1578,8 +1614,9 @@ fn the_capped_driver_takes_one_item_from_the_binding_file_and_none_in_the_start_
         }
     }
     let cap = include_str!("cap.rs");
-    assert_eq!(cap.matches("binding::").count(), 1);
+    assert_eq!(cap.matches("binding::").count(), 2);
     assert!(cap.contains("\n    super::binding::forward_single_reach!();\n"));
+    assert!(cap.contains("\n    super::binding::forward_write_list!();\n"));
 }
 
 /// `braced` returns the lines of `source` between its one `open` line and the next line that holds a closing brace alone.
@@ -1626,7 +1663,10 @@ fn the_capped_driver_defines_each_method_of_the_tree_s_disk_trait() {
     assert_eq!(expanded.count(), 1, "premise: the impl expands the macro");
     let arm = "\nmacro_rules! forward_single_reach {\n";
     let arm = braced(include_str!("binding.rs"), arm);
-    let mut defined = [methods(own, 4), methods(arm, 8)].concat();
+    let listed = "\nmacro_rules! forward_write_list {\n";
+    let listed = braced(include_str!("binding.rs"), listed);
+    assert_eq!(methods(listed, 8), ["submit_write_list", "write_lane"]);
+    let mut defined = [methods(own, 4), methods(arm, 8), methods(listed, 8)].concat();
     declared.sort_unstable();
     defined.sort_unstable();
     assert_eq!(
@@ -1780,7 +1820,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`.
-const REPLACEMENTS: [(&str, &str, &str); 78] = [
+const REPLACEMENTS: [(&str, &str, &str); 79] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2142,6 +2182,7 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
         "",
     ),
     (FORWARD, FORWARD_HEAD, FORWARD_START),
+    (FORWARD, LISTED_HEAD, FORWARD_START),
     (FORWARD, "\n#[cfg(test)]\nmod forward_tests;\n", ""),
     (
         REFUSAL,
@@ -3567,7 +3608,16 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
     ),
     (
         HELD,
-        concat!("mod journal;\n", "pub(crate) use journal::Journal;\n",),
+        concat!(
+            "mod journal;\n",
+            "pub(crate) use journal::Journal;\n",
+            "\n",
+            "mod lent;\n",
+            "pub(crate) use lent::{\n",
+            "    BODY_AT, CHECK, Checks, Frames, hold_edged, lend_offer, lends, lists, refuted, sends_ahead,\n",
+            "    stands, verified, waited,\n",
+            "};\n",
+        ),
         concat!(
             "pub(crate) enum Journal {}\n",
             "\n",
@@ -3688,6 +3738,108 @@ const REPLACEMENTS: [(&str, &str, &str); 78] = [
             "    pub(crate) fn region(&self) -> u64 {\n",
             "        match *self {}\n",
             "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) const BODY_AT: usize = crate::net::HEADER_LEN;\n",
+            "pub(crate) const CHECK: &str = \"none\";\n",
+            "\n",
+            "pub(crate) struct Frames;\n",
+            "\n",
+            "impl Frames {\n",
+            "    pub(crate) fn keyed() -> Result<Self, String> {\n",
+            "        Err(\"arrival: the start form seals no frame\".to_owned())\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn sealed(&self, _crc: Crc32c, _body: &[u8], _into: &mut [u8]) -> bool {\n",
+            "        false\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) enum Checks {}\n",
+            "\n",
+            "impl Checks {\n",
+            "    pub(crate) fn started(\n",
+            "        _jobs: u32,\n",
+            "        _cpu: Option<usize>,\n",
+            "        _frames: &Frames,\n",
+            "    ) -> Result<Self, String> {\n",
+            "        Err(\"arrival: the start form starts no body checker\".to_owned())\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) unsafe fn push(\n",
+            "        &mut self,\n",
+            "        _held: &[u8],\n",
+            "        _body: std::ops::Range<usize>,\n",
+            "        _place: super::arrival::Place,\n",
+            "    ) -> super::arrival::Pushed {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn take(&mut self) -> Option<(super::arrival::Place, Option<u32>)> {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn out(&self) -> u32 {\n",
+            "        match *self {}\n",
+            "    }\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn lends<'s, 'a, D: crate::storage::Disk>(\n",
+            "    _fill: &crate::storage::WritableFill<'s, 'a, TestPlatform>,\n",
+            "    _volume: &crate::storage::warm_cycle::RigVolume<'s, 'a, D>,\n",
+            ") -> Option<usize> {\n",
+            "    None\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn lend_offer<'s, 'a, D: crate::storage::Disk>(\n",
+            "    _fill: &mut crate::storage::WritableFill<'s, 'a, TestPlatform>,\n",
+            "    _volume: &mut crate::storage::warm_cycle::RigVolume<'s, 'a, D>,\n",
+            "    _pieces: &mut impl Iterator<Item = (crate::storage::NicHold<'a>, u32)>,\n",
+            "    _io: &mut crate::storage::WorkBudget,\n",
+            ") -> (usize, Option<crate::storage::ReceiveError>) {\n",
+            "    (0, Some(crate::storage::ReceiveError::LengthExceeded))\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn verified(\n",
+            "    _fill: &mut crate::storage::WritableFill<'_, '_, TestPlatform>,\n",
+            "    _place: u64,\n",
+            "    _sum: u32,\n",
+            ") -> bool {\n",
+            "    false\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn refuted(_fill: &mut crate::storage::WritableFill<'_, '_, TestPlatform>) {}\n",
+            "\n",
+            "pub(crate) fn stands(refusal: &crate::storage::ReceiveError) -> bool {\n",
+            "    use crate::storage::ReceiveError::{Bootstrapping, Budget, PoolExhausted, TableFull};\n",
+            "    matches!(\n",
+            "        refusal,\n",
+            "        PoolExhausted | TableFull | Bootstrapping | Budget(_)\n",
+            "    )\n",
+            "}\n",
+            "\n",
+            "pub(crate) unsafe fn hold_edged<'a>(\n",
+            "    source: &crate::storage::SourceRange<'_, 'a>,\n",
+            "    _front: u32,\n",
+            ") -> Result<crate::storage::NicHold<'a>, crate::storage::HoldError> {\n",
+            "    source.hold()\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn lists<D: crate::storage::Disk>(\n",
+            "    _volume: &crate::storage::warm_cycle::RigVolume<'_, '_, D>,\n",
+            ") -> (u64, u64) {\n",
+            "    (0, 0)\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn waited<D: crate::storage::Disk>(\n",
+            "    _volume: &crate::storage::warm_cycle::RigVolume<'_, '_, D>,\n",
+            ") -> u64 {\n",
+            "    0\n",
+            "}\n",
+            "\n",
+            "pub(crate) fn sends_ahead<D: crate::storage::Disk>(\n",
+            "    _volume: &mut crate::storage::warm_cycle::RigVolume<'_, '_, D>,\n",
+            ") {\n",
             "}\n",
         ),
     ),

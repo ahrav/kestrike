@@ -90,6 +90,7 @@ fn the_wrapper_refuses_a_range_past_the_cap_itself() {
     assert_eq!(control.device(cap as usize, UNIT as usize), marker);
 }
 
+super::binding::head_form! {
 fn a_list_lands_at_the_cap_and_none_past_it<D: Disk>(
     disk: D,
     control: &crate::storage::device::sim::SimControl,
@@ -140,6 +141,7 @@ fn the_gate_double_forwards_a_write_list_to_an_open_medium_and_counts_it_once() 
         1,
         "the double counts the one list the cap passed on"
     );
+}
 }
 
 #[test]

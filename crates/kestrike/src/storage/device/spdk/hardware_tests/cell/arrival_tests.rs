@@ -1,5 +1,6 @@
 //! The cases of a fill's arrival in fragments, over the simulated drive and the timed loop.
 
+super::binding::head_form! {
 use std::cell::Cell;
 use std::num::NonZeroUsize;
 
@@ -1092,4 +1093,5 @@ fn a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers() {
     );
     stop(&mut rig, tenure).unwrap();
     assert_eq!(free(), whole);
+}
 }
