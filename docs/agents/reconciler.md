@@ -86,7 +86,10 @@ configuration, and no command ends by that signal.
   `watermark` or under a staging name, and ends `see RB-control-plane step 3`.
   [RB-control-plane](../runbooks/failover/RB-control-plane.md) step 3 gives
   that act: it keeps the service stopped, moves nothing and escalates
-  with the line, and the entry moves on the escalation's word alone. The
+  with the line, and the entry moves on the escalation's word alone. An
+  earlier build's line gives an act that opens
+  `with the service stopped, move each kept staging entry aside by hand` in
+  that act's place, and step 3 holds over the whole of it. The
   command of the item on a kept staging entry in
   [RB-bind-volume](../runbooks/failover/RB-bind-volume.md) step 3,
   `kestrike-bind --move-kept`, takes a directory that holds a `bind.lock`,
