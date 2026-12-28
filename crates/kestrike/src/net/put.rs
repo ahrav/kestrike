@@ -23,7 +23,9 @@ use crate::storage::{
 
 use super::data_hash::DataHash;
 use super::datagram::{HEADER_LEN, MAX_DATAGRAM, PeerId};
-use super::frame::{DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, Status, raw_body_crc, raw_index};
+use super::frame::{
+    DATA_DIGEST_LEN, Header, Kind, MAX_WINDOW, Status, put_placed, raw_body_crc, raw_index,
+};
 use super::geometry::FRAGMENT_LEN;
 use super::namespace::{Cached, Operation, Refusal, Route};
 use super::packet::PacketLease;
@@ -239,6 +241,7 @@ impl<P: Platform> Put<'_, '_, P> {
             && header.metadata_len == manifest.metadata_len
             && header.body_len == manifest.body_len
             && header.index < self.granted
+            && put_placed(header.offset).is_some_and(|(first, _)| first == FRAGMENT_LEN)
     }
 
     /// Queues the reply of `kind`; `table` names this record when the reply is the PUT ERROR that ends it, so the sent reply frees the record's wire binding.
