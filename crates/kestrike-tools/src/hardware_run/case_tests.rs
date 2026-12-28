@@ -1021,6 +1021,51 @@ fn a_transcript_the_lane_cannot_read_fails_the_case_and_its_entry_holds_no_membe
     }
 }
 
+/// The read of the transcripts stands ahead of the kill's and the stop's verdicts. Each row calls
+/// `after_case` with a directory in the place of standard error's transcript: for a role with a
+/// `kill` whose entry holds no `killed`, and for an entry with a `stop` and no exit status. The
+/// role's failure is the transcript's sentence, and the entry keeps what it held, gains its
+/// `exit` and its `end`, and holds none of the five members. A lane that gives the kill's or the
+/// stop's verdict first fails the first row's role by `was not killed at its declared point`
+/// and the second's by `stopped by deadline`.
+#[test]
+fn an_unread_transcript_fails_the_role_ahead_of_the_kill_s_and_the_stop_s_verdicts() {
+    let killing = r#"{"ready":"READY","kill":0}"#;
+    for (role, status, before, after) in [
+        (
+            killing,
+            Some(0),
+            r#"{"id":"the::case"}"#,
+            r#"{"id":"the::case","exit":0}"#,
+        ),
+        (
+            "{}",
+            None,
+            r#"{"id":"the::case","stop":"deadline"}"#,
+            r#"{"id":"the::case","stop":"deadline","exit":null}"#,
+        ),
+    ] {
+        let bench = Bench::new("unread-ahead", profile(role, "{}"));
+        let host = bench.host();
+        let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+        let case = object(&cases(execution.role())[0]).clone();
+        let mut entry = parsed(before);
+        let id = Text::from("the::case");
+        let (out, err) = (bench.at("out"), bench.at("unread"));
+        fs::create_dir(&err).expect("the directory is made");
+        let ended = execution.after_case(&case, &id, &mut entry, status, &out, &err, false);
+        assert!(ended.is_ok(), "{role}");
+        let failure = execution.first_failure().map(ToString::to_string);
+        let unread = format!(
+            "the::case has a transcript at '{}/unread' that cannot be read",
+            bench.root()
+        );
+        assert_eq!(failure, Some(unread), "{role}");
+        assert!(entry.remove("end").is_some(), "{role}");
+        assert_eq!(entry, parsed(after), "{role}");
+    }
+}
+
 /// The control: the same role over a stand-in that prints nothing on either stream. Both
 /// transcripts are read, so the case fails as one that printed no summary, and its entry holds
 /// each member the lane reads from them, `closed` as null.
