@@ -6,6 +6,7 @@
 //! run's bound claim holds the function to. The driver stands on the counting seam over the scripted layer, so a
 //! case reads both what the seam counted and what reached the layer below it.
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -20,7 +21,8 @@ use super::super::super::disk::{BoundClaim, SpdkAttachError, attached};
 use super::super::super::disk_tests::{Call, SCRIPT, Script, Scripted, calls};
 use super::super::super::native::Native;
 use super::super::super::withheld::{Pending, StopCause};
-use super::super::{PATIENCE, held_to_entry, locked_as_read, masks, recorded};
+use super::super::fence_premise::start_behind;
+use super::super::{PATIENCE, held_to_entry, locked_as_read, masks, recorded, recorded_as};
 use super::found::Found;
 use super::holder_tests::{parked, slow_stop_poll};
 use super::inputs::{End, Form, Run};
@@ -740,7 +742,7 @@ fn a_state_directory_s_records_are_held_to_the_attach_entry_of_the_run() {
 /// The records helper leaves a directory's standing records as they are, another attach entry's among them: the
 /// production attach case shares the helper and attaches under the pair its directory records. The fixture's
 /// records are entry 0's. Called for entry 1, the helper writes nothing over them and refuses nothing; the hold
-/// to an entry is a pair's case's own, behind the helper, and refuses the directory there.
+/// to an entry is a pair's case's own (`recorded_as`), and refuses the directory behind the helper as ahead of it.
 #[test]
 fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_the_pair_s_own() {
     let mut rig = rig("0000:d2:02.0", left_enabled);
@@ -753,6 +755,147 @@ fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_
         "the standing records are entry 0's still"
     );
     assert!(held_to_entry(&rig.setup.lock, 1).is_err());
+}
+
+/// A state directory of another attach entry, and one that the records' step cannot hold to its entry, is
+/// refused ahead of the environment's start, of the request to the metadata service and of any write. The step
+/// runs through `start_behind` as each case runs it, with stand-ins that count the connections to the metadata
+/// service and the environment's starts. A refused row gives its words, calls neither stand-in and leaves
+/// each file as it read. The rows in their order, each with the step it refuses:
+///
+/// - Entry 0 over entry 1's local record, then entry 1 over entry 0's, each with no host key and no
+///   assignment. A step that holds the directory to its entry only behind the records helper connects once
+///   and writes a host key and an assignment beside the other entry's record.
+/// - Entry 1 over its own records, all standing: one connection, one start, nothing written. A step that
+///   refuses every directory refuses this one.
+/// - Entry 0 over entry 1's assignment, which verifies: with no local record, then beside entry 0's. A step
+///   that holds the local record alone connects for both, and for the second starts an environment whose
+///   attach then refuses.
+/// - Entry 1's local record beside an assignment that does not verify under the directory's host key: that
+///   same step connects and starts.
+/// - A directory of mode 0750. A step that reads the local record first says that the record does not read,
+///   where the directory fails the owner lock's rule.
+/// - An `authority` file of other bytes. A step that goes on wherever no local record reads connects.
+/// - No local record and no assignment: one connection and no result. A step that holds the entry with no
+///   condition refuses each fresh directory. The connection's stand-in stops the step, as wherever no
+///   `authority` file stands: the records helper then asks the service by a connection of its own.
+#[test]
+fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_asked_or_written() {
+    use crate::failover::record::LocalRecord;
+    use crate::failover::records::attachment_key;
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let read = |path: std::path::PathBuf| (path.clone(), fs::read(path).ok());
+    let files = |state: &Path| -> std::collections::BTreeMap<_, _> {
+        let listed = fs::read_dir(state).unwrap();
+        listed.map(|entry| read(entry.unwrap().path())).collect()
+    };
+    // A run as `entry` over the fixture's directory with a local record of the entry `standing`, behind
+    // `edits`, each a file written or, with no bytes, removed, and under the directory's mode `mode`.
+    let begun = |entry: u32, standing: u32, mode: u32, edits: &[(&str, Option<&[u8]>)]| {
+        let mut setup = Setup::new();
+        let binding = setup.lock.local().unwrap().binding().clone();
+        let key = attachment_key(standing).unwrap();
+        let record = LocalRecord::fresh(binding, key, || Some([6; 16])).unwrap();
+        setup.lock.persist_local(&record).unwrap();
+        for (name, bytes) in edits {
+            let path = setup.state.join(name);
+            let edited = bytes.map_or_else(|| fs::remove_file(&path), |new| fs::write(&path, new));
+            edited.unwrap();
+        }
+        fs::set_permissions(&setup.state, fs::Permissions::from_mode(mode)).unwrap();
+        let (before, host) = (files(&setup.state), setup.host().clone());
+        let (asked, starts) = (Cell::new(0), Cell::new(0));
+        let fresh = !setup.state.join("authority").exists();
+        let connect = || {
+            asked.set(asked.get() + 1);
+            if fresh {
+                resume_unwind(Box::new(()));
+            }
+            Placement
+        };
+        let check = || recorded_as(&mut setup.lock, &host, entry, connect);
+        let behind = || start_behind(check, || starts.set(starts.get() + 1)).map(drop);
+        let behind = catch_unwind(AssertUnwindSafe(behind)).ok();
+        let kept = files(&setup.state) == before;
+        (behind, asked.get(), starts.get(), kept)
+    };
+    let refused = |words: &str| (Some(Err(words.to_owned())), 0, 0, true);
+    let other = |carry: &str, held: u32, entry: u32| {
+        refused(&format!(
+            "the state directory's {carry} key incarnation {held}, and this run attaches as entry {entry}, \
+             whose key incarnation is one above its number"
+        ))
+    };
+    assert_eq!(
+        [
+            begun(0, 1, 0o700, &[("host.key", None), ("assignment", None)]),
+            begun(1, 0, 0o700, &[("host.key", None), ("assignment", None)]),
+            begun(1, 1, 0o700, &[]),
+            begun(0, 0, 0o700, &[("authority", None)]),
+            begun(0, 0, 0o700, &[]),
+            begun(1, 1, 0o700, &[("host.key", Some(&[0x24; 32]))]),
+            begun(1, 1, 0o750, &[]),
+            begun(1, 1, 0o700, &[("authority", Some(b"other"))]),
+            begun(1, 1, 0o700, &[("authority", None), ("assignment", None)]),
+        ],
+        [
+            other("records carry", 2, 0),
+            other("records carry", 1, 1),
+            (Some(Ok(())), 1, 1, true),
+            other("assignment carries", 2, 0),
+            other("assignment carries", 2, 0),
+            refused("the state directory's assignment does not verify: Assignment(Tag)"),
+            refused("not a 0700 state directory of this user outside /run: StateDirectory"),
+            refused("the state directory's local record does not read: Invalid(Length)"),
+            (None, 1, 0, true),
+        ],
+        "each run's result, its metadata connections, its environment's starts, and its files kept"
+    );
+}
+
+/// The holder's case and the non-holder's case start their environment through their check alone. No device
+/// runs either body here, so its text is read, from its file's one `#[test]` to the line that closes the case:
+/// it names no `bound(`, `bound_to(`, `Environment::initialize` or `recorded(`, and it holds `start_behind(`,
+/// `recorded_as(` and `started(` once each, in two statements that read as the check held here for it and
+/// the start behind that check, white space apart and the comma that ends a call broken over lines. Ahead of
+/// those statements stands no `Imds::connect(`, and in the non-holder's body `ahead(` and then `locked(`. A
+/// body that kept `bound` ahead of its check, one that started its environment outside the two, one that took
+/// its records' step or opened a metadata session ahead of its check, one whose check dropped the step's
+/// refusal, and a non-holder that took its lock ahead of its bound claim would each pass the case above and
+/// are refused here.
+#[test]
+fn the_pair_s_cases_start_their_environment_through_their_check_alone() {
+    let holder = "let check = || recorded_as(&mut lock, &host, 0, || Imds::connect(60).unwrap());";
+    let non_holder = "let check = || { locked_as_read(&lock, &read, None)?; if run == Run::Register { \
+                      recorded_as(&mut lock, &host, 1, || Imds::connect(60).unwrap())?; } Ok(()) };";
+    let start = "let behind = start_behind(check, || super::super::started(&mappings));";
+    let flat = |text: &str| text.replace(char::is_whitespace, "").replace(",)", ")");
+    for (side, file, check) in [
+        ("holder", include_str!("holder.rs"), holder),
+        ("non-holder", include_str!("non_holder.rs"), non_holder),
+    ] {
+        let body = file.rsplit_once("#[test]").map(|(_, behind)| behind);
+        let body = body.and_then(|behind| behind.split_once("\n}\n"));
+        let (body, _) = body.expect("the case, from its attribute to the line that closes it");
+        for word in "bound( bound_to( Environment::initialize recorded(".split(' ') {
+            assert!(!body.contains(word), "the {side}'s case names `{word}`");
+        }
+        for word in ["start_behind(", "recorded_as(", "started("] {
+            assert_eq!(body.matches(word).count(), 1, "the {side}'s case: {word}");
+        }
+        let body = flat(body);
+        let Some((before, _)) = body.split_once(&(flat(check) + &flat(start))) else {
+            panic!("the {side}'s case does not hold `{check} {start}`");
+        };
+        let early = before.contains("Imds::connect(");
+        assert!(!early, "the {side}'s case connects ahead of its check");
+        let claimed = (before.find("ahead(")).is_some_and(|at| Some(at) < before.find("locked("));
+        assert!(
+            claimed || side == "holder",
+            "the non-holder's case does not call `ahead(` ahead of `locked(`"
+        );
+    }
 }
 
 /// WAITS-FOR-A-KILL: a kill run whose verdict already failed at the wait does not wait. A barred command reaches

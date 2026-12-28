@@ -160,6 +160,7 @@ fn marks(root: &Path) -> Vec<u8> {
 
 #[test]
 fn a_marked_stage_in_a_store_with_no_watermark_and_no_shard_record_refuses_the_run_whole() {
+    use std::os::unix::fs::PermissionsExt;
     let root = state("aside-last");
     let held = root.join("state");
     let store = held.join(STORE_DIR);
@@ -168,29 +169,38 @@ fn a_marked_stage_in_a_store_with_no_watermark_and_no_shard_record_refuses_the_r
     }
     super::staged(&held.join("bind.lock"), b"");
     super::staged(&held.join("mappings.tmp"), b"abc");
-    super::staged(&store.join("watermark.tmp"), &marks(&root));
-    let (ended, lines) = run_move(&held);
-    let after = (names(&held), names(&store));
+    let stage = store.join("watermark.tmp");
+    super::staged(&stage, &marks(&root));
+    let runs = [
+        (0o600, "it holds marks"),
+        (0o644, "it stands at mode 0644, so its marks go unread"),
+    ]
+    .map(|(mode, holds)| {
+        fs::set_permissions(&stage, fs::Permissions::from_mode(mode)).unwrap();
+        (holds, run_move(&held), (names(&held), names(&store)))
+    });
     fs::remove_dir_all(&root).unwrap();
-    let cause = format!(
-        "left the staging entry \"watermark.tmp\" in {store:?}: it holds marks, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark; {}",
-        crate::bind::ESCALATE
-    );
-    assert_eq!(
-        (ended, lines),
-        (Err(crate::bind::Unmoved::Refused(vec![cause])), Vec::new()),
-        "a move that takes the last marked stage of a store lets the next open start that store with an empty watermark"
-    );
-    assert_eq!(
-        after,
-        (
-            ["bind.lock", "mappings.tmp", STORE_DIR]
-                .map(OsString::from)
-                .to_vec(),
-            vec![OsString::from("watermark.tmp")]
-        ),
-        "a refused run renames nothing in either directory"
-    );
+    for (holds, ended, after) in runs {
+        let cause = format!(
+            "left the staging entry \"watermark.tmp\" in {store:?}: {holds}, and the store holds neither a watermark nor a shard record, so the store's next open would start a new watermark; {}",
+            crate::bind::ESCALATE
+        );
+        assert_eq!(
+            ended,
+            (Err(crate::bind::Unmoved::Refused(vec![cause])), Vec::new()),
+            "a move that takes the last marked stage of a store lets the next open start that store with an empty watermark"
+        );
+        assert_eq!(
+            after,
+            (
+                ["bind.lock", "mappings.tmp", STORE_DIR]
+                    .map(OsString::from)
+                    .to_vec(),
+                vec![OsString::from("watermark.tmp")]
+            ),
+            "a refused run renames nothing in either directory: {holds}"
+        );
+    }
 }
 
 #[test]
