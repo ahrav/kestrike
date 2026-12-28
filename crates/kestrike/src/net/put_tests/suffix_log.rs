@@ -1,9 +1,11 @@
-//! What a PUT reads of the tenure's suffix log at its reservation, as the wire and the volume show it. Where the log
-//! turns the PUT back, its PREPARE draws the PUT ERROR ahead of any READY, the uploading client ends `Failed` with
-//! that status, and the volume submits no payload write for it. The PREPARE's read refuses for a required log that
-//! never opened and for a widest record of the PUT's count of extents that the log can never take; behind them it
-//! reads the journal's room, for which a PUT of one extent waits and a PUT of several extents ends. What else the
-//! log refuses, it refuses at the publication.
+//! What a PUT reads of the tenure's suffix log at its reservation, as the wire and the volume show it. Where the
+//! PREPARE's read turns the PUT back, the PREPARE draws the PUT ERROR ahead of any READY, the uploading client ends
+//! `Failed` with that status, and the volume submits no payload write for it. The read refuses for one state of the
+//! log, a widest record of the PUT's count of extents that would end at or past the tenure's bound; behind it the
+//! read gives the journal's room, for which a PUT of one extent waits and a PUT of several extents ends. A required
+//! log that never opened, the capacity the log holds and a reserved or certified end below it refuse nothing at the
+//! PREPARE by themselves: each leaves the journal short of room. What else the log refuses, it refuses at the shard
+//! hold of several extents or at the publication.
 //!
 //! Each case runs one scene on one thread over the simulated link, device and clock. The scene's volume attaches
 //! under its storage's prefix layout, whose delta region holds [`REGION`] blocks, and a case opens the tenure's
@@ -12,12 +14,12 @@
 //! end and a floor, seals blocks as a flush does, and raises an end as a store step does.
 //!
 //! A sealed block leaves the open block empty, so the record of a FILL ends in the block the head names, and the
-//! head's place against the log's ends decides what the log answers. At or past the tenure's bound or the capacity
-//! the log holds the PREPARE ends `ObjectPressure`, and under a required log that never opened `Contended`. A
-//! reserved end, or a certified end plus the uncertified allowance, below the capacity refuses nothing by itself:
-//! the journal's room is read against it, one record of the widest body for each PUT that holds a grant and for
-//! the PUT that asks, and that record's last block lies up to [`SPAN`] blocks past the head. So a PUT is granted
-//! only while the lower of the two ends lies more than [`SPAN`] blocks past the head.
+//! head's place against the log's ends decides what the log answers. At or past the tenure's bound the PREPARE ends
+//! `ObjectPressure`. The capacity the log holds, a reserved end and a certified end plus the uncertified allowance
+//! refuse nothing there by themselves: the journal's room is read against the lower of the last two, one record of
+//! the widest body for each PUT that holds a grant and for the PUT that asks, and that record's last block lies up
+//! to [`SPAN`] blocks past the head. So a PUT is granted only while the lower of the two ends lies more than
+//! [`SPAN`] blocks past the head, and the reserved end lies at or below the capacity.
 
 use super::super::adapters::{FRAGMENT, drive};
 use super::super::fetch::Outcome;
@@ -39,7 +41,7 @@ use crate::storage::owner_fixture::{
 };
 use crate::storage::record::Crc32c;
 use crate::storage::volume_fixture::prefix_layout;
-use crate::storage::{CacheVersion, Readiness, WorkBudget};
+use crate::storage::{CacheVersion, FillReserveError, Readiness, WorkBudget};
 
 /// The delta blocks of the scenes' layout: the tenure's bound lies this many blocks past the log's start, as no
 /// scene's log turns but the one that ends its ring.
@@ -230,25 +232,20 @@ fn journal_counts(report: &PutReport) -> (u64, u64, (u64, u64), u64, (u64, u64))
     )
 }
 
-/// An upload the owner refuses at its reservation with `status`: the PREPARE draws one PUT ERROR of that status
-/// and no READY, and the volume submits no payload write. The refusal ended the PUT, so a fragment sent behind it
-/// finds no active PUT and draws no PUT reply. The owner counts one refused reservation under the status's cause
-/// of the log and no publication, failed or made. The same PREPARE sent again draws the kept PUT ERROR and counts
-/// nothing.
-fn refused(scene: &mut Scene<'_, '_>, generation: u64, name: u8, object: &[u8], status: Status) {
+/// An upload the owner refuses at its PREPARE for the tenure's bound: the PREPARE draws one PUT ERROR under
+/// `ObjectPressure` and no READY, and the volume submits no payload write. The refusal ended the PUT, so a fragment
+/// sent behind it finds no active PUT and draws no PUT reply. The owner counts one refused reservation under the
+/// log's full cause and no publication, failed or made. The same PREPARE sent again draws the kept PUT ERROR and
+/// counts nothing.
+fn refused(scene: &mut Scene<'_, '_>, generation: u64, name: u8, object: &[u8]) {
     let before = scene.owner.put_report();
     let upload = upload(scene, generation, name, object);
-    refusal(scene, &before, generation, &upload, status);
+    refusal(scene, &before, generation, &upload);
 }
 
 /// The check of [`refused`] over `upload`, request `generation`, and the owner's PUT report from `before` it.
-fn refusal(
-    scene: &mut Scene<'_, '_>,
-    before: &PutReport,
-    generation: u64,
-    upload: &Upload,
-    status: Status,
-) {
+fn refusal(scene: &mut Scene<'_, '_>, before: &PutReport, generation: u64, upload: &Upload) {
+    let status = Status::ObjectPressure;
     let refused = (Kind::PutError, Some(status));
     assert_eq!(
         (upload.prepared.as_slice(), upload.writes),
@@ -262,11 +259,6 @@ fn refusal(
     );
     let after = scene.owner.put_report();
     // The refusals counted as the log's unopened state or an end a step raises, and as its bound or its capacity.
-    let causes = match status {
-        Status::Contended => (1, 0),
-        Status::ObjectPressure => (0, 1),
-        other => panic!("premise: a status of the log's two causes: {other:?}"),
-    };
     assert_eq!(
         (
             after.reserve_refused - before.reserve_refused,
@@ -277,8 +269,8 @@ fn refusal(
             after.failed_publish - before.failed_publish,
             after.published - before.published
         ),
-        (1, causes, 0, 0),
-        "request {generation} is refused at its reservation under its cause: {after:?}"
+        (1, (0, 1), 0, 0),
+        "request {generation} is refused at its reservation under the log's full cause: {after:?}"
     );
     let (at, name, serial, body_len) = upload.prepare;
     let resent = scene.frame(
@@ -344,37 +336,6 @@ fn ending(scene: &mut Scene<'_, '_>, name: u8, object: &[u8]) -> Option<UploadOu
         }
     }
     None
-}
-
-/// A required log that never opened. A PUT over an incumbent and a PUT of a missing key each end `Contended` at
-/// their PREPARE with no payload written, and the client's upload ends `Failed(Contended)`. No reader joins a fill
-/// refused there, so a GET behind the refusal reads the incumbent's bytes, or the key missing. Once the log opens,
-/// a fresh PUT of the same key publishes.
-#[test]
-fn a_put_under_a_required_and_unopened_log_ends_contended_at_its_prepare() {
-    log_scene(|mut scene| {
-        let (old, new) = (payload(1_000, 31), payload(1_000, 32));
-        published(&mut scene, 1, 21, &old);
-        (scene.storage.with_suffix(|log| log.require())).expect("premise: a free capture mutex");
-        refused(&mut scene, 2, 21, &new, Status::Contended);
-        refused(&mut scene, 3, 22, &new, Status::Contended);
-        assert_eq!(
-            ending(&mut scene, 23, &new),
-            Some(UploadOutcome::Failed(Status::Contended))
-        );
-        assert_eq!(
-            scene.read(0, 21, 0),
-            (Some(Outcome::Complete), old),
-            "a GET behind the refusal reads the incumbent"
-        );
-        assert_eq!(
-            scene.read(0, 22, 0).0,
-            Some(Outcome::Missing),
-            "a GET behind the refusal of a key with no object reads it missing"
-        );
-        open(&scene, LIMITS, (0, REGION), 0);
-        published(&mut scene, 4, 22, &new);
-    });
 }
 
 /// Ends the log holds behind the store's, as a step whose applies were lost leaves them: two blocks spent, the
@@ -533,7 +494,7 @@ fn a_put_at_the_tenure_s_bound_ends_object_pressure_at_its_prepare() {
             "the block below the bound is refused for no cause of the log, and the journal is short of room"
         );
         assert_eq!(spend(&mut scene, 1), REGION);
-        refused(&mut scene, 2, 22, &object, Status::ObjectPressure);
+        refused(&mut scene, 2, 22, &object);
         assert_eq!(
             ending(&mut scene, 23, &object),
             Some(UploadOutcome::Failed(Status::ObjectPressure))
@@ -543,41 +504,80 @@ fn a_put_at_the_tenure_s_bound_ends_object_pressure_at_its_prepare() {
             log.extend(2 * REGION);
         });
         applied.expect("premise: a free capture mutex");
-        refused(&mut scene, 3, 22, &object, Status::ObjectPressure);
+        refused(&mut scene, 3, 22, &object);
     });
 }
 
 /// A log at the capacity it holds. The log starts at block 6 over a settled floor of 0, so its capacity is block 9,
-/// six blocks below its bound. The PREPARE's read refuses nothing for the capacity while the PUT's record would
-/// end in block 8. A PUT whose record would end in block 9 ends `ObjectPressure` at its PREPARE with no payload
-/// written, counted under the log's full cause, and so does the client's upload. Once a sample applies a floor
-/// settled at the log's start and a step extends the end, the capacity lies six blocks past the head, and a fresh
-/// PUT of the refused key publishes.
+/// six blocks below its bound, and its reserved end stands at the capacity. The PREPARE's read refuses nothing for
+/// the capacity, which a store step raises once a settled checkpoint publication raised the floor: a PUT whose
+/// record would end in block 9 draws no reply and waits for the journal's room, with no payload written and no
+/// cause of the log counted, where the shard hold of several extents refuses such a record under the log's full
+/// cause. Once a sample applies a floor settled at the log's start and a step extends the end, the capacity lies
+/// six blocks past the head: the claim follows the room on a progress pass, the PREPARE draws its READY, and the
+/// PUT publishes with no refusal counted.
 #[test]
-fn a_put_at_the_log_s_capacity_ends_object_pressure_at_its_prepare_until_a_sample_raises_the_floor()
-{
+fn a_put_at_the_log_s_capacity_waits_for_its_room_and_publishes_once_a_sample_raises_the_floor() {
     log_scene(|mut scene| {
         let object = payload(1_000, 36);
         let start = REGION - 3;
         open(&scene, LIMITS, (start, 2 * REGION), 0);
-        assert_eq!(spend(&mut scene, 2), REGION - 1);
+        assert_eq!(spend(&mut scene, 3), REGION);
         assert_eq!(
-            scene.storage.admits_prepare(1, 1),
-            Ok(false),
-            "the block below the capacity is refused for no cause of the log, and the journal is short of room"
+            (
+                scene.storage.admits_fill_record(1),
+                scene.storage.admits_prepare(1, 1)
+            ),
+            (Err(FillReserveError::HistoryFull), Ok(false)),
+            "premise: the record would end at the capacity, which the PREPARE's read refuses for no cause of the \
+             log and reads as a journal short of room"
         );
-        assert_eq!(spend(&mut scene, 1), REGION);
-        refused(&mut scene, 1, 22, &object, Status::ObjectPressure);
+        let before = scene.owner.put_report();
+        let writes = scene.owner.volume_report().writes_submitted;
+        let prepare = send_prepare(&mut scene, 1, 22, &object);
+        scene.turns(4);
+        let waiting = scene.owner.put_report();
         assert_eq!(
-            ending(&mut scene, 23, &object),
-            Some(UploadOutcome::Failed(Status::ObjectPressure))
+            (
+                replies(&mut scene),
+                waiting.journal_waits - before.journal_waits,
+                waiting.run_waiters,
+                scene.owner.volume_report().writes_submitted - writes
+            ),
+            (Vec::new(), 1, 1, 0),
+            "the PREPARE at the capacity waits for the journal's room and draws no reply: {waiting:?}"
         );
         let applied = scene.storage.with_suffix(|log| {
             log.covered(start);
             log.extend(start + REGION);
         });
         applied.expect("premise: a free capture mutex");
-        published(&mut scene, 2, 22, &object);
+        scene.turns(4);
+        assert_eq!(
+            replies(&mut scene),
+            [(Kind::PutReady, None)],
+            "the claim follows the raised capacity"
+        );
+        let sent = supply(&mut scene, prepare, &object);
+        let after = scene.owner.put_report();
+        assert_eq!(
+            (sent.last(), journal_counts(&after), scene.fetch(22)),
+            (
+                Some(&(Kind::PutResult, None)),
+                (
+                    before.reserve_refused,
+                    before.refused_journal,
+                    (
+                        before.reserve_refused_history_unready,
+                        before.reserve_refused_history_full
+                    ),
+                    before.journal_waits + 1,
+                    (before.failed_publish, before.published + 1)
+                ),
+                object
+            ),
+            "the PUT that waited at the capacity publishes and no refusal counts: {after:?}"
+        );
     });
 }
 
@@ -670,52 +670,58 @@ fn a_put_of_several_extents_short_of_the_journal_s_room_ends_object_pressure_at_
     });
 }
 
-/// A log whose ring ended with its reserved end past its bound. The log turns, a sample of a floor at block 6 and
-/// a step carry its capacity and its reserved end to block 15, and its head reaches block 9; then its ring ends,
-/// as a failed block write ends it, and its bound stands again [`REGION`] blocks from its start, at block 9, below
-/// both. The journal's room reads those ends alone and finds a record of the widest body: the reserved end lies
-/// six blocks past the head. The plan of the PUT's own record ends at the bound, so the PUT ends `ObjectPressure`
-/// at its PREPARE with no payload written, counted under the log's full cause, where the room alone would grant it
-/// and leave the refusal to its publication, behind its payload write.
+/// Stages a log whose ring ended with its reserved end past its bound and its head at that bound. The log turns,
+/// a sample of a floor at block 6 and a step carry its capacity and its reserved end to block 15, and its head
+/// reaches block 9; then its ring ends, as a failed block write ends it, and its bound stands again [`REGION`]
+/// blocks from its start, at block 9, below both. The journal's room reads those ends alone and finds a record of
+/// the widest body: the reserved end lies six blocks past the head.
+fn end_ring_at_its_bound(scene: &mut Scene<'_, '_>) {
+    // A log turns only where its queue fits the region.
+    let limits = SuffixLimits {
+        queue_blocks: REGION as usize - 1,
+        ..LIMITS
+    };
+    open(scene, limits, (0, REGION), 0);
+    assert_eq!(spend(scene, REGION - 3), REGION - 3);
+    let turned = scene.storage.with_suffix(|log| {
+        log.turns();
+        log.covered(REGION - 3);
+        log.extend(2 * REGION - 3);
+        (log.turning(), log.recorded().end)
+    });
+    assert_eq!(
+        turned,
+        Ok((Some(REGION - 3), 2 * REGION - 3)),
+        "premise: the log turns, and its capacity and its reserved end lie a region past the floor"
+    );
+    assert_eq!(spend(scene, 3), REGION);
+    let ended = scene.storage.with_suffix(|log| {
+        log.strayed();
+        (log.turning(), log.bound(), log.recorded().end)
+    });
+    assert_eq!(
+        ended,
+        Ok((None, REGION, 2 * REGION - 3)),
+        "premise: the ended ring's bound lies below its reserved end"
+    );
+    assert_eq!(
+        scene.storage.suffix_admits(1),
+        Some(true),
+        "premise: the journal's room alone admits the PUT"
+    );
+}
+
+/// A log whose ring ended with its reserved end past its bound ([`end_ring_at_its_bound`]). The journal's room
+/// admits the PUT. The plan of the PUT's own record ends at the bound, so the PUT ends `ObjectPressure` at its
+/// PREPARE with no payload written, counted under the log's full cause, where the room alone would grant it and
+/// leave the refusal to its publication, behind its payload write.
 #[test]
 fn a_put_at_the_bound_of_an_ended_ring_is_refused_at_its_prepare_where_the_reserved_end_lies_past_it()
  {
     log_scene(|mut scene| {
         let object = payload(1_000, 42);
-        // A log turns only where its queue fits the region.
-        let limits = SuffixLimits {
-            queue_blocks: REGION as usize - 1,
-            ..LIMITS
-        };
-        open(&scene, limits, (0, REGION), 0);
-        assert_eq!(spend(&mut scene, REGION - 3), REGION - 3);
-        let turned = scene.storage.with_suffix(|log| {
-            log.turns();
-            log.covered(REGION - 3);
-            log.extend(2 * REGION - 3);
-            (log.turning(), log.recorded().end)
-        });
-        assert_eq!(
-            turned,
-            Ok((Some(REGION - 3), 2 * REGION - 3)),
-            "premise: the log turns, and its capacity and its reserved end lie a region past the floor"
-        );
-        assert_eq!(spend(&mut scene, 3), REGION);
-        let ended = scene.storage.with_suffix(|log| {
-            log.strayed();
-            (log.turning(), log.bound(), log.recorded().end)
-        });
-        assert_eq!(
-            ended,
-            Ok((None, REGION, 2 * REGION - 3)),
-            "premise: the ended ring's bound lies below its reserved end"
-        );
-        assert_eq!(
-            scene.storage.suffix_admits(1),
-            Some(true),
-            "premise: the journal's room alone admits the PUT"
-        );
-        refused(&mut scene, 1, 21, &object, Status::ObjectPressure);
+        end_ring_at_its_bound(&mut scene);
+        refused(&mut scene, 1, 21, &object);
         assert_eq!(
             ending(&mut scene, 22, &object),
             Some(UploadOutcome::Failed(Status::ObjectPressure))
@@ -830,22 +836,22 @@ fn a_log_that_fills_behind_the_reservation_still_refuses_the_publication_with_ob
     });
 }
 
-/// The PREPARE of an upload under a required and unopened log, taken while the case holds the capture mutex, so
-/// the reservation's one try of it is lost and the reservation reads no log. Returns the upload.
+/// The PREPARE of an upload taken while the case holds the capture mutex, so the reservation's one try of it is
+/// lost and the reservation reads no log. Returns the upload.
 fn upload_under_a_held_mutex(scene: &mut Scene<'_, '_>, object: &[u8]) -> Upload {
     let storage = scene.storage;
-    (storage.with_suffix(|log| log.require())).expect("premise: a free capture mutex");
     upload_taken(scene, 1, 21, object, |scene| {
         (storage.with_suffix(|_| scene.turns(4))).expect("premise: a free capture mutex");
     })
 }
 
-/// A reservation whose try of the capture mutex is lost reads no log and proves no end: the PUT is granted, the
-/// pool counts the one lost try of the owner's thread, and the fill stays with the publication's guard, which
-/// refuses it `ObjectPressure` behind its payload write.
+/// A reservation whose try of the capture mutex is lost reads no log and proves no end: under a required and
+/// unopened log the PUT is granted, the pool counts the one lost try of the owner's thread, and the fill stays
+/// with the publication's guard, which refuses it `ObjectPressure` behind its payload write.
 #[test]
 fn a_reservation_that_loses_its_try_of_the_capture_mutex_leaves_the_put_to_the_publication() {
     log_scene(|mut scene| {
+        (scene.storage.with_suffix(|log| log.require())).expect("premise: a free capture mutex");
         let lost = scene.storage.capture_lost();
         let before = scene.owner.put_report();
         let upload = upload_under_a_held_mutex(&mut scene, &payload(1_000, 39));
@@ -875,13 +881,15 @@ fn a_reservation_that_loses_its_try_of_the_capture_mutex_leaves_the_put_to_the_p
     });
 }
 
-/// The log is asked ahead of the claim. The scene is the one of a PREPARE short of the clean reserve: two published
-/// uploads of the largest charge leave less than a third's charge claimable, so the claim keeps a third PREPARE
-/// of the largest body waiting, and the end of its wait refuses it with `StoragePressure`. Under a required and
-/// unopened log the same PREPARE ends `Contended` in its own turns, with no wait: the reservation reads the log
-/// before it claims. Either refusal leaves the pool's ledger and its escrow as they stood.
+/// The journal's room is read ahead of the claim. The scene is the one of a PREPARE short of the clean reserve: two
+/// published uploads of the largest charge leave less than a third's charge claimable, so the claim keeps a third
+/// PREPARE of the largest body waiting, and the end of its wait refuses it with `StoragePressure`. Under a required
+/// and unopened log the same PREPARE waits for the open and makes no claim: the end of its wait refuses it with
+/// `ObjectPressure`, counted for want of the journal's room and under no cause of the claim. Either refusal leaves
+/// the pool's ledger and its escrow as they stood.
 #[test]
-fn a_prepare_the_claim_would_refuse_reads_the_log_s_cause_ahead_of_the_claim() {
+fn a_prepare_the_claim_would_refuse_ends_under_the_journal_s_cause_at_a_required_and_unopened_log()
+{
     const UNITS: u64 = 130;
     /// Microseconds a claim waits before its PUT ends, twenty of the scene's turns.
     const SPAN_US: u64 = 2_000;
@@ -905,14 +913,8 @@ fn a_prepare_the_claim_would_refuse_reads_the_log_s_cause_ahead_of_the_claim() {
                 .unwrap();
         }
         /// The status of the PUT ERROR that answers a PREPARE of the largest body under key `name`: the one reply
-        /// of the PREPARE's own turns where `wait` is zero, and otherwise the one reply of `wait` further turns,
-        /// behind turns of the PREPARE's own that drew none.
-        fn prepared(
-            scene: &mut Scene<'_, '_>,
-            generation: u64,
-            name: u8,
-            wait: u64,
-        ) -> Option<Status> {
+        /// of the turns to the end of a run wait, behind turns of the PREPARE's own that drew none.
+        fn prepared(scene: &mut Scene<'_, '_>, generation: u64, name: u8) -> Option<Status> {
             let at = request(1, generation);
             let serial = scene.begin(1, at, name);
             let held = (scene.ledger(), escrow(scene));
@@ -923,18 +925,14 @@ fn a_prepare_the_claim_would_refuse_reads_the_log_s_cause_ahead_of_the_claim() {
                 name,
                 prepare(serial, BODY_CAP, 1_000),
             );
-            let status = if wait == 0 {
-                error(&scene.one(1, &header))
-            } else {
-                scene.inject(1, &header);
-                scene.turns(4);
-                let early = scene.replies(1);
-                assert!(early.is_empty(), "premise: the claim waits: {early:?}");
-                scene.turns(wait);
-                let replies = scene.replies(1);
-                assert_eq!(replies.len(), 1, "{replies:?}");
-                error(&replies[0])
-            };
+            scene.inject(1, &header);
+            scene.turns(4);
+            let early = scene.replies(1);
+            assert!(early.is_empty(), "premise: the PREPARE waits: {early:?}");
+            scene.turns(SPAN_US / 100 + 4);
+            let replies = scene.replies(1);
+            assert_eq!(replies.len(), 1, "{replies:?}");
+            let status = error(&replies[0]);
             assert_eq!(
                 (scene.ledger(), escrow(scene), scene.live()),
                 (held.0, held.1, 0),
@@ -948,29 +946,38 @@ fn a_prepare_the_claim_would_refuse_reads_the_log_s_cause_ahead_of_the_claim() {
             serviced(&scene);
         }
         assert_eq!(
-            prepared(&mut scene, 3, 10, SPAN_US / 100 + 4),
+            prepared(&mut scene, 3, 10),
             Some(Status::StoragePressure),
             "premise: the claim waits and the end of its wait refuses this PREPARE"
         );
         serviced(&scene);
         (scene.storage.with_suffix(|log| log.hold(true))).expect("premise: a free capture mutex");
-        assert_eq!(prepared(&mut scene, 4, 11, 0), Some(Status::Contended));
+        assert_eq!(
+            prepared(&mut scene, 4, 11),
+            Some(Status::ObjectPressure),
+            "the PREPARE waits for the open, and the end of its wait is the journal's"
+        );
         let report = scene.owner.put_report();
         assert_eq!(
-            (report.reserve_refused, report.reserve_refused_clean_reserve),
-            (2, 1),
-            "the clean reserve counted the first refusal alone: {report:?}"
+            (
+                report.reserve_refused,
+                report.reserve_refused_clean_reserve,
+                report.refused_journal
+            ),
+            (2, 1, 1),
+            "the clean reserve counted the first refusal alone, and the journal the second: {report:?}"
         );
     });
 }
 
-/// A volume that refuses fills by its own word is not asked for its log. Under a required and unopened log a
-/// PREPARE on a withdrawn volume ends `Closed`, as it does where no log is required, with no payload written, and
+/// A volume that refuses fills by its own word is not asked for its log's bound. At the bound of an ended ring
+/// ([`end_ring_at_its_bound`]), where the journal's room admits a PUT and the plan of its record refuses it, a
+/// PREPARE on a withdrawn volume ends `Closed`, as it does where no log refuses, with no payload written, and
 /// neither cause of the log counts.
 #[test]
-fn a_put_on_a_withdrawn_volume_ends_closed_under_a_required_and_unopened_log() {
+fn a_put_on_a_withdrawn_volume_ends_closed_at_the_bound_of_an_ended_ring() {
     log_scene(|mut scene| {
-        (scene.storage.with_suffix(|log| log.hold(true))).expect("premise: a free capture mutex");
+        end_ring_at_its_bound(&mut scene);
         assert_eq!(scene.storage.withdraw(), Readiness::Withheld);
         let upload = upload(&mut scene, 1, 20, &payload(1_000, 41));
         assert_eq!(
@@ -1036,7 +1043,7 @@ fn a_placement_on_a_closed_storage_ends_closed_under_a_required_and_unopened_log
 }
 
 /// The planted fault of the cases above: a reservation that reads no log, as one that does not ask reads none. The
-/// case holds the capture mutex through the PREPARE's turns under a required and unopened log, so the PUT is
+/// case holds the capture mutex through the PREPARE's turns under a log at its tenure's bound, so the PUT is
 /// granted and its payload written, and the check of a refused reservation fails on the READY.
 #[test]
 #[should_panic(
@@ -1044,8 +1051,10 @@ fn a_placement_on_a_closed_storage_ends_closed_under_a_required_and_unopened_log
 )]
 fn negative_control_a_reservation_that_reads_no_log_fails_the_check_of_a_refused_put() {
     log_scene(|mut scene| {
+        open(&scene, LIMITS, (0, REGION), 0);
+        assert_eq!(spend(&mut scene, REGION), REGION);
         let before = scene.owner.put_report();
         let upload = upload_under_a_held_mutex(&mut scene, &payload(1_000, 40));
-        refusal(&mut scene, &before, 1, &upload, Status::Contended);
+        refusal(&mut scene, &before, 1, &upload);
     });
 }

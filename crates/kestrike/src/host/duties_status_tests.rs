@@ -2145,15 +2145,16 @@ fn a_held_publication_at_a_full_delta_region_gives_the_publication_stuck_row() {
 /// region, so the open settles with the log closed and the capture owes the Publish that reopens it. Every capture
 /// start is refused, so the Publish stays owed and the owner's entry reads `publication_due` true, the value the
 /// row `publication-stuck` fires on. The log is required and never opened, and the client's PUT of an empty object
-/// ends `Failed` under `Contended` at its reservation: from its start to its end the volume submits no payload
-/// write, where a granted PUT of an empty object submits the write of its record's header, and the owner counts one
-/// reservation refused for a log that is unready, so the PUT reached its PREPARE and ended there.
+/// waits for the open ahead of its grant: the owner counts one PREPARE that began a wait for journal room and no
+/// reservation refused under a cause of the log, so the PUT reached its PREPARE and was granted nothing, and from
+/// its start to its end the volume submits no payload write, where a granted PUT of an empty object submits the
+/// write of its record's header. This stage's owner waits longer for the room than the client waits for an
+/// answer, so the client's upload ends `Unknown` at the end of its own span.
 #[test]
-fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_while_the_publish_is_owed()
- {
+fn a_put_under_a_refused_suffix_reservation_waits_ahead_of_its_grant_while_the_publish_is_owed() {
     use super::capture_tests::policy_bounded;
     use super::step_tests::NEVER;
-    use crate::net::{Status, UploadOutcome};
+    use crate::net::UploadOutcome;
     use crate::storage::CacheVersion;
     use crate::storage::warm_sim::object_key;
     /// Rounds the upload gets from its start.
@@ -2166,11 +2167,12 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
             let mut duties = duties.linked(linked(link));
             let storage = stage.storage;
             // What each turn of the owner shows the client's side: whether the open settled closed with its
-            // Publish owed, the payload writes the volume submitted and the reservations the owner refused for an
-            // unready log so far, the log's requirement and opening, and the entry's `publication_due`.
-            let (owed, counts) = (Cell::new(false), Cell::new((0_u64, 0_u64)));
+            // Publish owed, the payload writes the volume submitted, the PREPAREs that began a wait for journal
+            // room and the reservations the owner refused under a cause of the log so far, the log's requirement
+            // and opening, and the entry's `publication_due`.
+            let (owed, counts) = (Cell::new(false), Cell::new((0_u64, 0_u64, 0_u64)));
             let (log, due) = (Cell::new(None), Cell::new(None));
-            // The upload, with whether it is prepared, its first round and the two counts at its start.
+            // The upload, with whether it is prepared, its first round and the three counts at its start.
             let mut upload = None;
             let mut ended = None;
             let (served, _) = stage.serve_until(
@@ -2191,8 +2193,8 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
                     });
                     *prepared = *prepared || client.prepare(*id, 0, 0, 60_000).is_ok();
                     if let Some(outcome) = client.put_outcome(*id) {
-                        let (writes, refused) = counts.get();
-                        let rose = (writes - before.0, refused - before.1);
+                        let (writes, waits, causes) = counts.get();
+                        let rose = (writes - before.0, waits - before.1, causes - before.2);
                         ended = Some((outcome, rose, owed.get(), log.get(), due.get()));
                         stop.store(true, Ordering::Release);
                     }
@@ -2202,9 +2204,11 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
                     let exit = duties.turn(owner, now);
                     let owes = (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due);
                     owed.set(duties.open_again && owes);
+                    let puts = owner.put_report();
                     counts.set((
                         owner.volume_report().writes_submitted,
-                        owner.put_report().reserve_refused_history_unready,
+                        puts.journal_waits,
+                        puts.reserve_refused_history_unready + puts.reserve_refused_history_full,
                     ));
                     log.set((storage.with_suffix(|log| (log.required(), log.is_open()))).ok());
                     let entry = owner.report_entry(now, &duties.observed());
@@ -2220,13 +2224,13 @@ fn a_put_under_a_refused_suffix_reservation_ends_contended_at_its_reservation_wh
     assert_eq!(
         ended,
         Some((
-            UploadOutcome::Failed(Status::Contended),
-            (0, 1),
+            UploadOutcome::Unknown,
+            (0, 1, 0),
             true,
             Some((true, false)),
             Some(true)
         )),
-        "the PUT's outcome, its payload writes and its refusal for an unready log, the owed Publish, the log required and unopened, and the entry's publication_due"
+        "the PUT's outcome, its payload writes, its wait for journal room and its refusals under a cause of the log, the owed Publish, the log required and unopened, and the entry's publication_due"
     );
 }
 
