@@ -1253,3 +1253,60 @@ fn a_tenure_of_one_change_a_second_outlives_five_ceilings_on_the_checkpoint_of_i
     );
     assert!(sent >= 295, "{sent} changes in five ceilings");
 }
+
+fn served_behind(
+    plan: &Plan,
+    bytes: u64,
+    volume: &Volume,
+    wanted: &BTreeMap<u64, u64>,
+) -> (Exit, u64, Vec<(Fetched, Vec<u8>)>) {
+    let keys: Vec<u64> = wanted.keys().copied().collect();
+    let (mut fetch, mut read, mut installed) = (None, Vec::new(), 0);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        installed = round.installed;
+        let Some(&n) = keys.get(read.len()) else {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        };
+        let client = &mut round.clients[0];
+        if client.state() == SessionState::Active {
+            read.extend(get(client, &mut fetch, key(n), round.now));
+        }
+    };
+    let at = (Role::Restart, volume);
+    let exit = tenure_under(plan, bytes, at, (1, Some(LAB)), script).0;
+    (exit, installed, read)
+}
+
+#[test]
+fn a_planned_end_at_the_journal_s_bound_leaves_each_acknowledged_put_for_the_next_start() {
+    for (name, (plan, bytes, volume)) in [
+        ("no standby named", no_standby_named()),
+        ("a standby named", standby_named()),
+    ] {
+        let held = (Cut::Never, false);
+        let first = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), held);
+        assert_eq!(first.exit, Exit::Rerun(Rerun::Planned), "{name}");
+        let wanted = &first.last_published_version;
+        assert!(
+            wanted.len() > 100 && first.refused > 0,
+            "premise: {name}: the stream offered PUTs until the exit refused one: {} keys, {} refused",
+            wanted.len(),
+            first.refused
+        );
+        let (exit, installed, read) = served_behind(&plan, bytes, &volume, wanted);
+        assert_eq!(exit, Exit::Stopped, "{name}");
+        assert_eq!(
+            installed,
+            wanted.len() as u64,
+            "{name}: the restart loads warm"
+        );
+        let expected: Vec<(Fetched, Vec<u8>)> = (wanted.iter())
+            .map(|(&n, &version)| (Fetched::Complete, object(n, version)))
+            .collect();
+        assert!(
+            read == expected,
+            "{name}: a published version is not served"
+        );
+    }
+}
