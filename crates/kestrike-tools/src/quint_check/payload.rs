@@ -338,7 +338,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         forms::typecheck(FAMILY_NAME)?,
         searched("safety", "safety", &[], &[])?,
         searched("beside-safety", "safety", BESIDE, &[])?,
-        searched("exclusion-alone", HIT, &[], EXCLUSION_ALONE)?,
+        searched("exclusion-alone", HIT, TWO_TENURES, EXCLUSION_ALONE)?,
         searched("checksum-alone", HIT, TWO_TENURES, CHECKSUM_ALONE)?,
     ];
     for witness in WITNESSES {

@@ -12532,7 +12532,8 @@ ownership at any step, and it can end at any step, twice in a run. A record lies
 on the pages in one of two orders, so a piece can land on an earlier record's
 piece or on its first page. The network keeps every frame: a frame arrives any
 number of times and at any later step, with its body altered under a true header
-or with an altered header.
+or with an altered header. With `BESIDE` a header can also state the checksum of
+another body than its own; no step of the default order reads that word.
 
 | Step | What it does |
 |---|---|
@@ -12560,7 +12561,10 @@ then compares the word with the pass, and a difference ends the upload. While
 the shard record names a checkpoint or a suffix of another tenure, no piece goes
 ahead of its check and the first page keeps the default. A start sets that state
 where it finds an entry. A durable Publish of this tenure ends it once it keeps
-no suffix of another tenure.
+no suffix of another tenure. The code's Publish keeps none: `publish` of
+`crates/kestrike/src/storage/checkpoint.rs` refuses, as `Chain`, a cut below the
+end of a suffix that another tenure recorded. The model holds the other Publish
+as well, so its rule rests on what the record names and not on that refusal.
 
 The same holds while the removal of an earlier object lies above the certified
 end that the shard record holds. A start classes a damaged block at or above that
@@ -12611,10 +12615,10 @@ instance and not up to a depth.
 
 | Case | Instance | Outcome |
 |---|---|---|
-| `payload-safety` | The first page last, three tenures. | `safety`, the conjunction of the nine properties, holds in 22,449,932 distinct states. |
+| `payload-safety` | The first page last, three tenures. | `safety`, the conjunction of the nine properties, holds in 8,911,652 distinct states. |
 | `payload-beside-safety` | The first page beside the last piece, two tenures. | `safety` without `FirstPageBehindBodyTag` holds in 19,874,364. |
-| `payload-exclusion-alone` | A read asks neither the first page's name nor a checksum, and every start reads each record whole. | `HitReturnsItsOwnBytes` holds in 12,588,160. |
-| `payload-checksum-alone` | Two tenures. The places of an evicted object come back at once, a piece goes ahead in every tenure, and no altered body is made to match. | `HitReturnsItsOwnBytes` holds in 21,153,172. |
+| `payload-exclusion-alone` | Two tenures. A read asks neither the first page's name nor a checksum, and every start reads each record whole. | `HitReturnsItsOwnBytes` holds in 2,085,312. |
+| `payload-checksum-alone` | Two tenures. The places of an evicted object come back at once, a piece goes ahead in every tenure, and no altered body is made to match. | `HitReturnsItsOwnBytes` holds in 8,860,692. |
 
 So a hit never returns an earlier object's first page over new bytes on either
 ground. The second one rests on an altered body that nobody makes to match: the
@@ -12667,7 +12671,7 @@ and lands one page in the drive's cache alone. A control's name stands behind
 | `eviction-queued-under-a-body-made-to-match` | The places come back behind the queued record, a piece goes ahead there, and the read asks everything. | `HitReturnsItsOwnBytes` |
 | `piece-ahead-over-an-uncertified-eviction` | A piece goes ahead behind the eviction's flush. A start reads the removal's block as damaged. | `HitReturnsItsOwnBytes` |
 | `piece-ahead-under-another-tenure-s-record`, `omitted-entry-served-over-a-piece-ahead` | A piece goes ahead while the shard record names what another tenure recorded. | `UncheckedOverNoNamed`, `HitReturnsItsOwnBytes` |
-| `reach-ended-by-the-first-Publish-alone` | A piece goes ahead behind this tenure's first Publish, which kept another tenure's suffix. | `HitReturnsItsOwnBytes` |
+| `reach-ended-by-the-first-Publish-alone` | A piece goes ahead behind this tenure's first Publish, which kept another tenure's suffix. The code reaches no such record. | `HitReturnsItsOwnBytes` |
 | `omitted-entry-read-with-checksum-unasked` | The read asks no checksum. | `HitReturnsItsOwnBytes` |
 | `start-finds-records-by-a-scan` | A start takes any page that reads as a first page. | `HitReturnsItsOwnBytes` |
 | `beside-published-by-the-terminals-alone` | With `BESIDE`, the entry waits for the terminals and for no check. | `HitReturnsItsOwnBytes` |

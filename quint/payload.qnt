@@ -434,6 +434,7 @@ module payload {
   /// A fill ends well over the places of an eviction that a later start can still miss.
   val witnessHeadedUnsettled = st.tenure == 1 and st.removed.get(OLD) == "durable" and headed(1)
 
+  /// The word of a header reaches a step with `BESIDE` alone, so the other order draws no wrong one.
   action step = any {
     nondet u = UPLOADS.oneOf()
     nondet f = FRAGS.oneOf()
@@ -441,7 +442,7 @@ module payload {
       receive(sentFrame(u, f)),
       receive(alteredHeader(u, f)),
       all {isOpen(u), receive(alteredBody(u, f))},
-      all {isOpen(u), not(piece(u, f).claimed), receive(wrongWord(u, f))},
+      all {BESIDE, isOpen(u), not(piece(u, f).claimed), receive(wrongWord(u, f))},
     },
     nondet u = UPLOADS.oneOf()
     nondet shift = shifts(u).oneOf()

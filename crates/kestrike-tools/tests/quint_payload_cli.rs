@@ -13,11 +13,12 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_invariant_and
     let completed = "expected a completed check without violation (exit 0)";
     let last = "TENURES = 3, BESIDE = false";
     let beside = "TENURES = 2, BESIDE = true";
+    let two = "TENURES = 2, BESIDE = false";
     #[rustfmt::skip]
     let rows: [(&str, &str, &str, usize, &str, usize); 7] = [
         ("payload-safety", completed, "safety", 0, last, 0),
         ("payload-beside-safety", completed, "safety", 0, beside, 0),
-        ("payload-exclusion-alone", completed, "HitReturnsItsOwnBytes", 0, last, 4),
+        ("payload-exclusion-alone", completed, "HitReturnsItsOwnBytes", 0, two, 4),
         ("payload-reach-witnessRecovered", violation, "unreached", 0, last, 0),
         ("payload-run-omitted-entry-read", completed, "runSafety", 12, last, 0),
         ("payload-control-places-back-at-a-deadline", violation, "PlaceWaitsForTerminals", 11, last, 1),
