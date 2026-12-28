@@ -1,5 +1,6 @@
 //! The driver over the stand-in for its tools: the words it hands them, its lines under a caller's table, its ends at which no line is printed, and the tables it refuses.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::os::fd::AsFd;
@@ -421,6 +422,71 @@ fn a_print_that_is_refused_ends_with_exit_1() {
         held = true;
     });
     assert_eq!((held, exit), (true, 1));
+}
+
+/// A standard output whose every write ends as `end` does. The end of its thread ends `thread`, behind the drop of each value that the print holds.
+struct Ending {
+    end: fn() -> std::io::Error,
+    thread: Option<Sender<()>>,
+}
+
+impl Write for Ending {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        thread_local!(static THREAD: Cell<Option<Sender<()>>> = const { Cell::new(None) });
+        THREAD.set(self.thread.take());
+        Err((self.end)())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Holds a print whose first write ends as `end` does to exit 1 with no pause, and to `line` alone on standard error, which waits in the caller's queue until the locks are free. The first read of the clock waits for the end of the print's thread, so no step waits for a time, and the clock is out from its third read on, so a wait that goes on ends at the bound. The case `id` has descriptor 2 of a process of its own.
+fn ended_at_once(id: &str, end: fn() -> std::io::Error, line: &str) {
+    // A child of a process that ignores `SIGCHLD` leaves no status to collect.
+    assert_eq!(children_awaited(), Ok(()));
+    crate::exact_child::run(id, Duration::from_secs(60), || {
+        let dir = Dir::new();
+        let said = dir.path().join("said");
+        let errors = std::fs::File::create(&said).unwrap();
+        let (thread, ended) = channel();
+        let out = Ending {
+            end,
+            thread: Some(thread),
+        };
+        let (mut reads, mut pauses) = (0, 0);
+        let mut clock = || {
+            let _ = ended.recv();
+            reads += 1;
+            (reads < 3).then_some(0)
+        };
+        let mut pause = || pauses += 1;
+        let run = || {
+            queued(|| {
+                let exit = reported(whole_end(), out, (&mut clock, &mut pause), || ());
+                (exit, std::fs::read_to_string(&said).unwrap())
+            })
+        };
+        let ran = crate::exact_child::on_standard_error(errors.as_fd(), run);
+        let (exit, early) = ran.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        let late = std::fs::read_to_string(&said).unwrap();
+        assert_eq!(
+            (exit, pauses, early.as_str(), late.as_str()),
+            (1, 0, "", line)
+        );
+    });
+}
+
+/// A line that the print's thread says itself reaches standard error while the locks are held, and fails here.
+#[test]
+fn the_line_of_a_refused_print_waits_in_the_caller_s_queue() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::io2_ceiling::run_tests::",
+        "the_line_of_a_refused_print_waits_in_the_caller_s_queue",
+    );
+    let refused = || std::io::ErrorKind::BrokenPipe.into();
+    ended_at_once(id, refused, "characterize: standard output: BrokenPipe\n");
 }
 
 /// A table that no run can print is refused with exit 2 ahead of every read of a variable, so no volume is written for it: one of no row, one with an id that is not made of small letters, digits and hyphens or that stands twice, and one that names a figure the judge does not print. Each figure of the judge's recorded lines passes, under two ids as well, and a run over the stand-in prints each of them.
