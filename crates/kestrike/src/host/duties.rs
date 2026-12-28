@@ -2169,7 +2169,7 @@ pub(super) mod read_fault_tests;
 mod reclaim_tests;
 #[path = "duties_roll.rs"]
 mod roll;
-pub use roll::{Composes, Filed};
+pub use roll::{Composes, Filed, StrayedRoll};
 #[cfg(test)]
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;

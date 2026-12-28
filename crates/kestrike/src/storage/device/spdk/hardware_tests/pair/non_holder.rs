@@ -506,7 +506,8 @@ fn parked() {
 /// `KESTRIKE_PAIR_RUN` names. `pending-stop` and `driver-stop` are [`withheld`] in its two forms; `pending-kill`
 /// and `driver-kill` are the same with the wait for a kill behind the check, which on a device never returns;
 /// `register` is [`register`], behind the state directory's records for the second attach entry of the volume,
-/// which the case writes where they are absent and refuses where they are another entry's. Every line goes to
+/// which the case writes where they are absent and refuses where they are another entry's, or of another
+/// volume or instance than the run's. Every line goes to
 /// standard error as it is formed, and the case judges behind the detach, where a line whose write failed fails
 /// it as well. A stop that stays unproven gives no verdict: the case then waits with its controller, as a kill
 /// run waits, and on a host with no IOMMU that process is not killed before the host is contained.

@@ -21,11 +21,11 @@ fn named_slot(record: &ShardRecord) -> Option<[u64; 3]> {
     Some([first, first + 1, first + 2])
 }
 
-fn wide(seed: u64) -> (World, Ever) {
+fn wide(seed: u64, grow: Plan) -> (World, Ever) {
     let mut world = World::seeded(seed);
     let mut ever = Ever::new();
     for _ in 0..8 {
-        let built = world.incarnate(Identity::owner(), GROW, None);
+        let built = world.incarnate(Identity::owner(), grow, None);
         let ran = built.ran();
         assert_eq!(ran.exit, Exit::Stopped);
         ever.extend(ran.ever.iter().cloned());
@@ -44,7 +44,11 @@ struct Roomy {
 }
 
 fn roomy(seed: u64) -> Roomy {
-    let (mut world, mut ever) = wide(seed);
+    roomy_by(seed, GROW)
+}
+
+fn roomy_by(seed: u64, grow: Plan) -> Roomy {
+    let (mut world, mut ever) = wide(seed, grow);
     let held = world.held.clone();
     let prep = world.incarnate(Identity::owner(), READ, None);
     let ran = prep.ran();
@@ -441,7 +445,8 @@ fn damaged_at_rest(base: &Roomy, unit: u64) -> Tally {
 fn a_data_unit_the_device_cannot_read_costs_what_the_same_unit_damaged_costs_and_its_rows_stay_lost_at_later_starts()
  {
     let _capturing = Capturing::set();
-    let base = roomy(1);
+    let once = |plan: Plan| Plan { once: true, ..plan };
+    let base = roomy_by(1, once(GROW));
     let held = base.world.held.clone();
     for at in [1, 2] {
         let unit = base.slot[at];
@@ -457,7 +462,7 @@ fn a_data_unit_the_device_cannot_read_costs_what_the_same_unit_damaged_costs_and
                 world.take_over();
             }
             let (first, next) = with_reads(units, || {
-                let first = world.incarnate(identity, SETTLED, unreadable(unit));
+                let first = world.incarnate(identity, once(SETTLED), unreadable(unit));
                 (first, world.incarnate(identity, READ, None))
             });
             let ran = first.ran();
@@ -1416,26 +1421,17 @@ impl RefusedEnd {
         phase_us: u64,
         starts: u32,
     ) -> (usize, usize, u64) {
-        use crate::failover::detect::tests::clock;
-        use crate::failover::report::alarm_tests::controls::{self, Step};
-        use crate::failover::report::alarm_tests::{Deltas, catalog, evaluate, row};
-        use crate::failover::report::{Phase, Reader};
-        use crate::host::agent::tests::{
-            OWN, agent_reporting_each, directory, placement, reader_key, record,
-        };
-        use crate::host::agent::{Inputs, Synced};
+        use crate::failover::report::Phase;
+        use crate::host::agent::tests::{OWN, record};
         use crate::host::link::{Incarnation, Status};
         use crate::net::ownership::ActivatedEpoch;
 
         const S: u64 = 1_000_000;
-        const TURN: u64 = S / 5;
         const PERIOD: u64 = 10 * S;
 
         let (generation, first_epoch) = self.early.tenure.expect("an activated tenure");
         let records = [record(1, OWN, None)];
         let (shard, volume) = (records[0].shard, records[0].active);
-        let placement = placement();
-        let listed = directory(1, &placement);
         let run = |k: u32| {
             (
                 1_000 + k,
@@ -1467,45 +1463,152 @@ impl RefusedEnd {
             start += life_us + gap_us;
         }
         statuses.push((start, starting(starts)));
-        let mut agent = agent_reporting_each(PERIOD);
-        let mut reader = Reader::default();
-        let (mut next, mut steps, mut carrying, mut longest) = (0, Vec::new(), 0, 0);
-        for turn in 0..=(start + 2 * PERIOD) / TURN {
-            let now = turn * TURN;
-            let due = statuses[next..].iter().take_while(|(at, _)| *at <= now);
-            let due: Vec<Status> = due.map(|(_, status)| *status).collect();
-            next += due.len();
-            let sync = (turn == 0).then_some(Synced {
-                records: &records,
-                directory: &listed,
-            });
-            let inputs = Inputs {
-                statuses: &due,
-                sync,
-                clock: clock(now),
-                ..Inputs::NONE
-            };
-            if let Some(report) = agent.turn(now, inputs).report {
-                let sealed = reader.accept(&report, reader_key).expect("a sealed report");
-                let counts = |entry: &VolumeEntry| entry.captures.refused >= Some(1);
-                if sealed.entries.iter().any(counts) {
-                    let ended = ends.get(carrying).copied().unwrap_or(0);
-                    longest = longest.max(now.saturating_sub(ended));
-                    carrying += 1;
-                }
-                steps.push(Step::Report {
-                    host: 1,
-                    state: Box::new(controls::host_state()),
-                    entries: sealed.entries.clone(),
-                });
+        let reports = sealed_each_ten_seconds(&records, &statuses, start + 2 * PERIOD);
+        let (mut carrying, mut longest) = (0, 0);
+        for (now, entries) in &reports {
+            let counts = |entry: &VolumeEntry| entry.captures.refused >= Some(1);
+            if entries.iter().any(counts) {
+                let ended = ends.get(carrying).copied().unwrap_or(0);
+                longest = longest.max(now.saturating_sub(ended));
+                carrying += 1;
             }
         }
-        let (inputs, refused) = controls::sealed(&steps);
-        assert_eq!(refused, [], "every report of the agent is accepted");
-        let page = row(&catalog(), "replacement-refused");
-        let pages = evaluate(&page, &inputs, Deltas::ResetAware).len();
-        (carrying, pages, longest)
+        (carrying, refusal_pages(&reports), longest)
     }
+}
+
+fn sealed_each_ten_seconds(
+    records: &[ShardRecord],
+    statuses: &[(u64, crate::host::link::Status)],
+    until_us: u64,
+) -> Vec<(u64, Vec<VolumeEntry>)> {
+    use crate::failover::detect::tests::clock;
+    use crate::failover::report::Reader;
+    use crate::host::agent::tests::{agent_reporting_each, directory, placement, reader_key};
+    use crate::host::agent::{Inputs, Synced};
+
+    const TURN: u64 = 200_000;
+    let placement = placement();
+    let listed = directory(1, &placement);
+    let mut agent = agent_reporting_each(10_000_000);
+    let mut reader = Reader::default();
+    let (mut next, mut reports) = (0, Vec::new());
+    for turn in 0..=until_us / TURN {
+        let now = turn * TURN;
+        let due = statuses[next..].iter().take_while(|(at, _)| *at <= now);
+        let due: Vec<_> = due.map(|(_, status)| *status).collect();
+        next += due.len();
+        let sync = (turn == 0).then_some(Synced {
+            records,
+            directory: &listed,
+        });
+        let inputs = Inputs {
+            statuses: &due,
+            sync,
+            clock: clock(now),
+            ..Inputs::NONE
+        };
+        if let Some(report) = agent.turn(now, inputs).report {
+            let sealed = reader.accept(&report, reader_key).expect("a sealed report");
+            reports.push((now, sealed.entries.clone()));
+        }
+    }
+    reports
+}
+
+/// `refusal_pages` treats `reports` as host 1's report stream in slice order and counts `replacement-refused`
+/// firings.
+fn refusal_pages(reports: &[(u64, Vec<VolumeEntry>)]) -> usize {
+    use crate::failover::report::alarm_tests::controls::{self, Step};
+    use crate::failover::report::alarm_tests::{Deltas, catalog, evaluate, row};
+
+    let step = |(_, entries): &(u64, Vec<VolumeEntry>)| Step::Report {
+        host: 1,
+        state: Box::new(controls::host_state()),
+        entries: entries.clone(),
+    };
+    let steps: Vec<Step> = reports.iter().map(step).collect();
+    let (inputs, refused) = controls::sealed(&steps);
+    assert_eq!(refused, [], "every report of the agent is accepted");
+    let page = row(&catalog(), "replacement-refused");
+    evaluate(&page, &inputs, Deltas::ResetAware).len()
+}
+
+/// A tenure ends on a refused capture start at 12 s. The next start's first status takes the tenure's row at 13 s,
+/// and the next start ends early with the exit label `held` at 14 s. All three statuses arrive between the seals of
+/// 10 s and 20 s. The agent gives the ended tenure's last entry priority at the 20 s seal, and the entry's count of
+/// refused starts pages once. The report of 30 s carries the held start's final entry. Every report holds at most
+/// one entry of the volume.
+#[test]
+fn a_start_that_ends_held_ahead_of_the_seal_leaves_the_refused_tenure_s_last_status_for_that_seal()
+{
+    use crate::failover::report::{Ended, Phase, RecordedRole};
+    use crate::host::agent::tests::{OWN, record};
+    use crate::host::link::{Incarnation, Status};
+
+    const S: u64 = 1_000_000;
+    let _capturing = Capturing::set();
+    let end = RefusedEnd::of_the_ground_s_tenure();
+    let records = [record(1, OWN, None)];
+    let (shard, volume) = (records[0].shard, records[0].active);
+    let tenure = end.early.tenure;
+    let run = |k: u64| {
+        (
+            1_000 + k as u32,
+            Incarnation::new(k + 1).expect("an incarnation"),
+        )
+    };
+    let serving = |entry: VolumeEntry| Status {
+        tenure,
+        entry: Some(VolumeEntry {
+            shard,
+            volume,
+            tenure,
+            ..entry
+        }),
+        ..Status::idle(shard, volume, run(0), Phase::Serving)
+    };
+    let held = Status {
+        entry: Some(VolumeEntry {
+            role: Some(RecordedRole::Owner),
+            ..VolumeEntry::unobserved(volume, shard)
+        }),
+        ended: Some(Ended::Held),
+        ..Status::idle(shard, volume, run(1), Phase::Recovering)
+    };
+    let mut statuses = vec![(S, Status::idle(shard, volume, run(0), Phase::Starting))];
+    statuses.extend((2..=11).map(|second| (second * S, serving(end.early))));
+    statuses.push((12 * S, serving(end.last)));
+    statuses.push((13 * S, Status::idle(shard, volume, run(1), Phase::Starting)));
+    statuses.push((14 * S, held));
+    let reports = sealed_each_ten_seconds(&records, &statuses, 40 * S);
+    let refused = |entry: &VolumeEntry| entry.captures.refused >= Some(1);
+    let final_held = |entry: &VolumeEntry| {
+        (entry.tenure, entry.phase, entry.ended)
+            == (None, Some(Phase::Recovering), Some(Ended::Held))
+    };
+    let carried: Vec<(u64, usize, bool, bool)> = (reports.iter())
+        .map(|(at, entries)| {
+            let (last, ended) = (entries.iter().any(refused), entries.iter().any(final_held));
+            (at / S, entries.len(), last, ended)
+        })
+        .collect();
+    assert_eq!(
+        carried[1..],
+        [
+            (10, 1, false, false),
+            (20, 1, true, false),
+            (30, 1, false, true),
+            (40, 0, false, false)
+        ],
+        "each report's second, its entries, whether one counts the refused start and whether one is the held \
+         start's final entry"
+    );
+    assert_eq!(
+        refusal_pages(&reports),
+        1,
+        "the ended tenure's refused start pages once"
+    );
 }
 
 /// Each tenure of a loop of starts that end on a refused capture start pages once, wherever the agent's seals
