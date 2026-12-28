@@ -89,7 +89,7 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
     let past_budget = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES).unwrap_err();
     assert_eq!(past_budget.keys, ENGINE);
-    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438800 }; \
+    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438824 }; \
         the engine budget is `engine_bytes`";
     assert!(past_budget.refusal.starts_with(opens), "{past_budget}");
     for (volume, keys, object, named, words) in [
@@ -495,11 +495,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ENGINE_BYTES)
     ));
     let least = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES).unwrap_err();
-    assert!(least.refusal.contains("requested: 268438800 }"), "{least}");
+    assert!(least.refusal.contains("requested: 268438824 }"), "{least}");
     page.states(
         "two builds of 27 and 28 December 2026 moved the charge that the plan's cases hold for one sizing from \
          268,438,792 to 268,438,800 and to 268,438,816 bytes, by 8 and by 16 bytes, and a \
-         third took the 16 bytes off again",
+         third took the 16 bytes off again, and a fourth, which paces the journal's seals, added 24, to \
+         268,438,824",
     );
     let room_bytes = 1_u64 << 20;
     page.states(&format!(
@@ -1179,6 +1180,48 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "as the records within {wait} microseconds of a block's first do on an NVMe device"
     ));
+    let (paced_unit, _) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
+    let paced_unit = super::super::unit_ns(paced_unit);
+    let blocks = delta - SUFFIX.margin;
+    let charged = |keys: u64| {
+        let units = keys.div_ceil(UNIT_ENTRIES);
+        let pass_ns = units * paced_unit;
+        (units, pass_ns / 10_000_000, 8 * pass_ns / (3 * blocks))
+    };
+    let (mid, large) = (charged(8_000_000), charged(20_000_000));
+    let unpaced = wait * 1_000 * 3 * blocks / 8 / 10_000_000;
+    page.states(&format!(
+        "A tenure that turns takes its region's blocks, less the {} that a pass starts ahead, over the time of \
+         two passes",
+        SUFFIX.margin
+    ));
+    page.states(&format!(
+        "an owner of 8,000,000 keys, whose pass of {} units is counted at {}.{:02} s, is charged {} microseconds \
+         a block, and one of 20,000,000 keys, {} units and {}.{:02} s, is charged {}: {} and {} blocks a second, \
+         where the age of {wait} microseconds seals {}. An owner of 4,096 keys or more whose pass is counted \
+         under {}.{:02} s is charged less than the kind's age and seals as before.",
+        grouped(mid.0),
+        mid.1 / 100,
+        mid.1 % 100,
+        grouped(mid.2 / 1_000),
+        grouped(large.0),
+        large.1 / 100,
+        large.1 % 100,
+        grouped(large.2 / 1_000),
+        1_000_000_000 / mid.2,
+        1_000_000_000 / large.2,
+        grouped(1_000_000 / wait),
+        unpaced / 100,
+        unpaced % 100
+    ));
+    page.states(
+        "an owner of 32,633 members under 3,500 and under 4,500 changes of cached keys a second was \
+         acknowledged 0.9986 and 0.9986 of them at the first pass and 0.9983 and 0.9982 at the second over \
+         600 s, with no second without an acknowledgment.",
+    );
+    page.states(
+        "Sealed at the kind's age the same owner was acknowledged 0.5198, 0.4039, 0.1887 and 0.1473 of them.",
+    );
     let (above, step, ahead) = (SUFFIX.limits.uncertified, SUFFIX.step, SUFFIX.margin);
     let wide = (nvme.limits.uncertified, nvme.step, nvme.margin);
     assert_eq!(wide, (above, step, ahead));

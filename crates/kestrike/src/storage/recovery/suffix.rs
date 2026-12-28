@@ -99,6 +99,12 @@ pub fn widest_span() -> u64 {
 /// `BOUND_VERSION` identifies the suffix bound.
 pub const BOUND_VERSION: u32 = 2;
 
+const SPARE: u64 = 4;
+
+/// `REST_MOST_NS` caps the pacing deadline relative to the first record, in nanoseconds on the clock shared by
+/// `record` and `flush_due`.
+pub const REST_MOST_NS: u64 = 50_000_000;
+
 /// A tenure's suffix blocks not yet durable, of the queue bound, and the age in nanoseconds of the oldest one's first
 /// record on the clock the log's appends read: 0 when every block is durable, `None` when the clock sample failed or
 /// read earlier than that record.
@@ -214,6 +220,8 @@ pub struct SuffixLog {
     /// since the last [`extend`](Self::extend), which clears it.
     asked: u32,
     ring: Ring,
+    pace: (u64, u64),
+    paid_to: u64,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -486,7 +494,32 @@ impl SuffixLog {
             return Some(0);
         }
         self.opened
-            .map(|opened| opened.saturating_add(self.flush_ns()))
+            .map(|opened| (opened.saturating_add(self.flush_ns())).max(self.paced(opened)))
+    }
+
+    pub fn paces(&mut self, pass_ns: u64, margin: u64) {
+        let blocks = u128::from(self.region.0.saturating_sub(margin)) * u128::from(SPARE - 1);
+        let charged = u128::from(pass_ns) * u128::from(2 * SPARE);
+        self.pace = match charged.checked_div(blocks) {
+            Some(cost) => (u64::try_from(cost).unwrap_or(u64::MAX), pass_ns / SPARE),
+            None => (0, 0),
+        };
+    }
+
+    pub(crate) fn rests(&self) -> bool {
+        self.opened
+            .is_some_and(|opened| self.paced(opened) > opened.saturating_add(self.flush_ns()))
+    }
+
+    fn paced(&self, opened: u64) -> u64 {
+        let (cost, lead) = self.pace;
+        match self.ring == Ring::Turns && cost > 0 {
+            true => {
+                let rested = opened.saturating_add(cost.min(REST_MOST_NS));
+                (self.paid_to.saturating_sub(lead)).min(rested)
+            }
+            false => 0,
+        }
     }
 
     /// A checkpoint is due when advancing the floor could raise the capacity: the reserved end has reached the
@@ -700,6 +733,7 @@ impl SuffixLog {
                 payload,
             });
             self.head += 1;
+            self.paid_to = self.paid_to.max(since).saturating_add(self.pace.0);
         }
         self.opened = self.opened.filter(|_| !self.packer.open.is_empty());
     }
@@ -723,6 +757,7 @@ impl SuffixLog {
         if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
             && self.sealed.is_empty()
             && now.saturating_sub(opened) >= limits.flush_ns
+            && now >= self.paced(opened)
         {
             self.seal();
         }

@@ -96,14 +96,15 @@ use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
 use crate::net::ownership::Shard;
 use crate::net::{
-    Blockers, Bundle, Datagrams, Handoff, Keys, Owner, OwnerConfig, PacketPool, Shutdown,
+    Blockers, Bundle, Datagrams, DrainStage, Handoff, Keys, Owner, OwnerConfig, PacketPool,
+    Shutdown,
 };
 use crate::storage::portable::ClockReason;
 use crate::storage::store::{Client, Read, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AuthorityReport, Basis, Counts, Disk, EngineBudget, FormatId, HostGrant, Labeled, LoadCause,
-    LoadRefusal, MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES, Readiness,
-    RecoveryPhase, Storage, TickConfig, Volume, contain,
+    AuthorityReport, Basis, CaptureError, Counts, Disk, EngineBudget, FormatId, HostGrant, Labeled,
+    LoadCause, LoadRefusal, MetadataOutcome, OpenReason, PhysicalClock, Platform, RECOVERY_PHASES,
+    Readiness, RecoveryPhase, Storage, TickConfig, Volume, contain,
 };
 
 /// The storage side of one attach, as [`Volume::attach`] takes it; the arena comes with the [`Tenure`].
@@ -1198,12 +1199,48 @@ where
         }
     });
     let exit = turns.unwrap_or_else(|_| unwound(&owner, (&mut recorded, &mut *record)));
+    if exit == Exit::Stopped {
+        let _ = contain(|| seal_stopped(&mut owner, &mut now, patience_us));
+    }
     match teardown(gate, owner, now, patience_us) {
         Ok(shutdown) => Served::Ended {
             exit,
             shutdown: Box::new(shutdown),
         },
         Err(kept) => Served::Kept { ending: exit, kept },
+    }
+}
+
+fn seal_stopped<'s, 'a, 'm, P, D, T>(
+    owner: &mut Owner<'s, 'a, 'm, P, D, T>,
+    now: &mut impl FnMut() -> u64,
+    patience_us: u64,
+) where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
+    let rests = owner.storage().with_suffix_counted(|log| log.rests());
+    if !matches!(rests, Ok(true)) {
+        return;
+    }
+    let from = now();
+    owner.drain(DrainStage::Mutations, from);
+    let (mut at, mut sealed) = (from, None);
+    while at.saturating_sub(from) <= patience_us {
+        let rests = owner.storage().with_suffix_counted(|log| {
+            let end = *sealed.get_or_insert_with(|| {
+                log.seal();
+                log.head()
+            });
+            log.durable() < end
+        });
+        match rests {
+            Ok(true) | Err(CaptureError::Unavailable) => {}
+            Ok(false) | Err(_) => break,
+        }
+        owner.poll(at);
+        at = now();
     }
 }
 

@@ -2527,3 +2527,109 @@ fn the_most_a_tenure_records_above_a_settled_cut_stands_beside_its_version() {
          its warm start charges that suffix (`delta_replay::BOUNDS_CHARGED`)"
     );
 }
+
+const KIND_NS: u64 = 250_000;
+const PASS_NS: u64 = 3_000_000_000;
+const CHARGE_NS: u64 = 5_000_000;
+const FIRST_NS: u64 = 1_000_000_000;
+
+fn kind_limits() -> SuffixLimits {
+    SuffixLimits {
+        flush_ns: KIND_NS,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 1 << 40,
+    }
+}
+
+fn paced(pass_ns: u64) -> SuffixLog {
+    let mut log = opened((kind_limits(), 1_632), (0, 1_632), 0);
+    log.turns();
+    log.paces(pass_ns, 32);
+    log
+}
+
+fn write_sealed(log: &mut SuffixLog) {
+    while let Some((lsn, _)) = take(log) {
+        log.written(lsn);
+    }
+}
+
+fn tick(log: &mut SuffixLog, tick: u64) -> u64 {
+    let now = FIRST_NS + tick * KIND_NS;
+    log.flush_due(now);
+    write_sealed(log);
+    let record = insert(tick as usize, 8 * tick);
+    log.append(now, &record).unwrap();
+    log.head()
+}
+
+#[test]
+fn a_paced_log_seals_at_the_flush_interval_within_its_lead_and_one_block_a_charge_behind_it() {
+    let mut log = paced(PASS_NS);
+    for at in 0..=158 {
+        assert_eq!(tick(&mut log, at), at, "one block a flush interval");
+    }
+    assert_eq!(log.due(), Some(FIRST_NS + 160 * KIND_NS));
+    assert_eq!(tick(&mut log, 159), 158);
+    assert_eq!(tick(&mut log, 160), 159);
+    assert_eq!(log.due(), Some(FIRST_NS + 180 * KIND_NS));
+    for at in 161..=2_160 {
+        assert_eq!(tick(&mut log, at), 159 + (at - 160) / 20, "tick {at}");
+    }
+    assert_eq!(log.head(), 259, "100 blocks in the 500 ms behind tick 160");
+}
+
+#[test]
+fn a_block_of_a_paced_log_rests_one_charge_behind_its_first_record_whatever_sealed_ahead_of_it() {
+    for (pass_ns, rest_ns) in [(PASS_NS, CHARGE_NS), (20 * PASS_NS, REST_MOST_NS)] {
+        let mut log = paced(pass_ns);
+        for at in 0..300 {
+            log.append(FIRST_NS, &insert(at, 8 * at as u64)).unwrap();
+            assert_eq!(log.seal_cut(), at as u64 + 1, "a cut seals at once");
+            write_sealed(&mut log);
+        }
+        let appended = FIRST_NS + 1_000_000;
+        log.append(appended, &insert(300, 2_400)).unwrap();
+        assert_eq!(log.due(), Some(appended + rest_ns), "{pass_ns}");
+        log.flush_due(appended + rest_ns - 1);
+        assert_eq!(log.head(), 300, "{pass_ns}");
+        log.flush_due(appended + rest_ns);
+        assert_eq!(log.head(), 301, "{pass_ns}");
+    }
+}
+
+#[test]
+fn a_log_that_does_not_turn_or_holds_no_pass_time_seals_each_block_at_the_flush_interval() {
+    let once = |log: &mut SuffixLog| log.paces(PASS_NS, 32);
+    let unpaced = |log: &mut SuffixLog| log.turns();
+    let timeless = |log: &mut SuffixLog| {
+        log.turns();
+        log.paces(0, 32);
+    };
+    let marginal = |log: &mut SuffixLog| {
+        log.turns();
+        log.paces(PASS_NS, 1_632);
+    };
+    let ended = |log: &mut SuffixLog| {
+        log.turns();
+        log.paces(PASS_NS, 32);
+        log.strayed();
+    };
+    type Prepare<'a> = &'a dyn Fn(&mut SuffixLog);
+    let cases: [(&str, Prepare<'_>); 5] = [
+        ("a log that does not turn", &once),
+        ("no pass time", &unpaced),
+        ("a pass of no time", &timeless),
+        ("a region within the margin", &marginal),
+        ("a ring that ended", &ended),
+    ];
+    for (case, prepare) in cases {
+        let mut log = opened((kind_limits(), 1_632), (0, 1_632), 0);
+        prepare(&mut log);
+        for at in 0..=400 {
+            assert_eq!(tick(&mut log, at), at, "{case}");
+        }
+        assert_eq!(log.due(), Some(FIRST_NS + 401 * KIND_NS), "{case}");
+    }
+}

@@ -152,6 +152,8 @@ pub(super) struct Capture {
     /// publication due ahead of the log, and `lets` holds the same run's count.
     asked: Option<Asked>,
     due_ahead: bool,
+    takes_ns: u64,
+    pass_ns: u64,
     turns: u64,
     turn_us: u64,
     capacity_from: Option<Option<u64>>,
@@ -419,6 +421,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             lets: 0,
             asked: None,
             due_ahead: false,
+            takes_ns: 0,
+            pass_ns: 0,
             turns: 0,
             turn_us: 0,
             capacity_from: None,
@@ -759,18 +763,19 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         #[cfg(test)]
         let kept = capture.asked.is_some_and(|last| !asked.moved_from(&last));
         if capture.asked.is_none_or(|last| asked.moved_from(&last)) {
-            (capture.lets, capture.due_ahead) = asked.projected(share);
+            (capture.lets, capture.due_ahead, capture.takes_ns) = asked.projected(share);
             capture.asked = Some(asked);
         }
         #[cfg(test)]
         {
             let ran = asked.projected(share);
-            let differs = kept && (capture.lets, capture.due_ahead) != ran;
+            let differs = kept && (capture.lets, capture.due_ahead, capture.takes_ns) != ran;
             assert!(
                 !differs || UNSEEN.with(std::cell::Cell::get).is_some(),
                 "the kept projection differs from a run on the turn's inputs: {asked:?}"
             );
-            ((capture.lets, capture.due_ahead), capture.asked) = (ran, Some(asked));
+            (capture.lets, capture.due_ahead, capture.takes_ns) = ran;
+            capture.asked = Some(asked);
             let (kepts, runs, differed) = AHEAD_TURNS.with(std::cell::Cell::get);
             let turns = (
                 kepts + u64::from(kept),
@@ -778,6 +783,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 differed + u64::from(differs),
             );
             AHEAD_TURNS.with(|counts| counts.set(turns));
+        }
+        let takes_ns = capture.takes_ns;
+        if capture.pass_ns != takes_ns {
+            let given = storage.with_suffix_counted(|log| log.paces(takes_ns, margin));
+            capture.pass_ns = given.map_or(capture.pass_ns, |()| takes_ns);
         }
         let due = capture.due_ahead;
         if due && matches!(&self.possible, Set::Here(set) if set.spare_slot()) {
@@ -1715,7 +1725,7 @@ impl Asked {
         last
     }
 
-    fn projected(&self, share: impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool) {
+    fn projected(&self, share: impl Fn(u64, (u64, u64)) -> u64) -> (u64, bool, u64) {
         let units = self.members.div_ceil(UNIT_ENTRIES).saturating_add(1);
         let runs = units.div_ceil(self.run);
         let fastest = (self.seen.iter()).fold((0, 1), |fastest: (u64, u64), window| {
@@ -1746,7 +1756,8 @@ impl Asked {
         };
         let lets = blocks_let_in(pass_us, self.seen).saturating_add(self.margin);
         let due = publish_ahead_due(&self.log, self.record, self.margin, pass_us, self.seen);
-        (lets, due)
+        let pass_ns = u64::try_from(pass_us.saturating_mul(1_000)).unwrap_or(u64::MAX);
+        (lets, due, pass_ns)
     }
 }
 
