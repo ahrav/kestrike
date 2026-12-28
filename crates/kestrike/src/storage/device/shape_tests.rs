@@ -701,6 +701,12 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
             DeviceKind::Ebs | DeviceKind::Nvme => (0, u32::MAX),
         };
         assert!(shape.read_commands <= reads, "{context}");
+        if shape.write_join > 0 {
+            assert!(
+                shaped.write_commands + shape.metadata_commands > shaped.puts,
+                "{context}"
+            );
+        }
         assert_eq!(
             (
                 shape.buffer_bytes,
@@ -761,6 +767,19 @@ fn the_row_of_hdd_gives_a_table_of_48_with_8_gets_39_writes_and_32_puts_where_th
     let fewer = hdd(&driver(24, 262_144, None), &host(None, None)).expect("a queue of 24");
     assert_eq!(self::row(&fewer), [24, 8, 15, 0, 8, 15]);
     assert_eq!(fewer.shape.write_join, 262_144);
+    for queue in 16..=48 {
+        let lowered = hdd(&driver(queue, 262_144, None), &host(None, None)).expect("a queue");
+        let writes = queue - 9;
+        assert_eq!(
+            (lowered.write_commands, lowered.puts, lowered.open_writes),
+            (writes, writes.min(32), writes.min(32)),
+            "{queue}"
+        );
+        assert!(
+            lowered.write_commands + lowered.shape.metadata_commands > lowered.puts,
+            "{queue}: a write or a metadata slot stands free beside a run of each other PUT"
+        );
+    }
     for transfer in [131_072, 65_536, 16_384] {
         let unjoined = Shaped {
             shape: below(transfer),

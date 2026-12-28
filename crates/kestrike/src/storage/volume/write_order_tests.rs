@@ -314,6 +314,96 @@ fn a_checkpoint_unit_write_submits_while_the_order_holds_a_payload_write() {
 }
 
 #[test]
+fn an_empty_record_and_a_checkpoint_unit_go_out_while_each_other_upload_s_run_waits_behind_one_read()
+ {
+    for bounded in [false, true] {
+        let storage = storage_changed(READS, |config| {
+            config.metadata_commands = 2;
+            config.write_join = IO_UNIT as u32;
+        })
+        .expect("valid");
+        let arena = arena_maintaining(2, 4096);
+        let layout = default_prefix_layout();
+        let authority = crate::storage::ServingAuthority::fixture().laid_out(layout);
+        let (mut volume, control) = attach_row(&storage, &arena, ROTATING, authority);
+        storage.platform.ticks(&[Some(SAMPLE)]);
+        let _standing = read_held(&storage, &mut volume, &control, 0);
+        let room = volume.write_room();
+        assert_eq!(
+            room, 5,
+            "premise: three write slots and two metadata slots beside the standing read"
+        );
+        let others = room - 2;
+        if bounded {
+            volume.bound_open_writes(others);
+        }
+        let accepted = control.accepted(Operation::Write);
+        let mut extents = Vec::new();
+        for _ in 0..others {
+            let (extent, set) = write_set(&storage, &mut volume, 1);
+            assert_eq!(attempt(&mut volume, &arena, set), SENT, "a run opens");
+            volume.flush_writes();
+            extents.push(extent);
+        }
+        assert_eq!(
+            (volume.waiting_runs(), control.accepted(Operation::Write)),
+            (others, accepted),
+            "each other upload's run waits, sealed, behind the read"
+        );
+        let (_extent, empty) = write_set(&storage, &mut volume, 1);
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+        let sent = volume
+            .write_empty_record(empty, buffer)
+            .map_err(|(buffer, refusal)| {
+                drop(buffer);
+                refusal
+            });
+        if bounded {
+            assert_eq!(
+                sent,
+                Err(Refusal::TableFull { abandoned: 0 }),
+                "a room of as many writes as the other uploads leaves the empty record no command"
+            );
+            continue;
+        }
+        assert_eq!(sent, Ok(()), "the empty record's command goes out");
+        assert_eq!(control.accepted(Operation::Write), accepted + 1);
+        let tenure = (volume.tenure().shard(), volume.tenure().get());
+        let mut possible = PossiblyNamed::new(tenure, layout, None);
+        let (shard, session) = tenure_of(&possible);
+        let checkpoint = Checkpoint {
+            shard,
+            session,
+            capture: 2,
+        };
+        let entries = [crate::storage::recovery::capture_tests::entry(0, 2, 0)];
+        let mut stage = StagedCheckpoint::new(
+            (Crc32c::detect(), BlockWrite::Atomic),
+            &mut possible,
+            (checkpoint, &entries),
+            &EngineBudget::unlimited(),
+        )
+        .expect("the stage reserves a slot");
+        let submitted = volume.report().metadata_submitted;
+        volume
+            .stage_unit_write(&possible, &mut stage, 0)
+            .expect("the journal cell takes the unit");
+        let mut out = Vec::with_capacity(16);
+        step(&mut volume, &control, &mut out);
+        assert_eq!(
+            (
+                volume.report().metadata_submitted,
+                control.accepted(Operation::Write),
+                volume.waiting_runs()
+            ),
+            (submitted + 1, accepted + 2, others),
+            "the unit's write reaches the device beside the waiting runs"
+        );
+        assert_eq!(volume.read_free, READS - 1, "the read command stands");
+    }
+}
+
+#[test]
 fn a_joined_run_waits_sealed_while_a_read_command_stands() {
     let storage =
         storage_changed(READS, |config| config.write_join = IO_UNIT as u32).expect("valid");
