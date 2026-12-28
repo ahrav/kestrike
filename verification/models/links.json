@@ -632,7 +632,7 @@
       "model": "tla/Recovery.tla", "kind": "action", "name": "PersistFence",
       "anchors": [
         {"path": "crates/kestrike/src/sim/cut/identity.rs", "quote": "Self::Persistence => \"qualified-persistence\","},
-        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "85074c988d0087c4826a3b0445d23a3c476fe58a8ef6455cee684b0a83e96d33"},
+        {"path": "crates/kestrike/src/storage/volume/metadata.rs", "quote": "pub(super) fn apply_metadata(&mut self, cell: u32, terminal: Terminal<'a>)", "digest": "2d0a3e2baa68b6bdbb8c681972d079876d39647aa9e5d9c00da1f0a199cd8d52"},
         {"path": "crates/kestrike/src/storage/device/profile.rs", "quote": "pub fn completion_is_durable(", "digest": "dd391de01715c51688123422f0157a31b5d3ce9f224ff7114b3db5ed899c1238"},
         {"path": "crates/kestrike/src/storage/recovery/persisted.rs", "quote": "pub(crate) fn of(terminal: &Terminal<'_>, recorded: &Recorded, area: &Area) -> Option<Self>", "digest": "728f0fe232599403585b8baae15efd0198d1802f58dac4b43f6a8464d8182af2"}
       ],
@@ -744,7 +744,7 @@
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "pub fn cover_end(&mut self, reply: PageReply) -> Result<Cover, Withdraw>", "digest": "f68acfbfd897728669a639a609b4a35d2cba2157d431cb21a45c354ec492c0e5"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "fn awaited(&self, page: u16) -> Option<Step>", "digest": "225852111e96f82f7b283ac8146fe166b66b66ed62f2cb3f3f53e2a5dfce9cdf"},
         {"path": "crates/kestrike/src/storage/cache/coverage.rs", "quote": "fn settle(", "digest": "58040a7d6bbe0975eed6aa0132c96df644ef5237bc5f1d7145b55643e0efa227"},
-        {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub fn begin_replay(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError>", "digest": "c5f114bf4b6fe657386e841f51bab08ec8f209f6906bb567c92fb98ef41a6002"},
+        {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub(crate) fn begin_replay(", "digest": "c3fad1c2fecc9c506ec3a3dd8e398fb21278e2f202b6e1cb1617abe24ffd871d"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub fn complete_replay(&mut self) -> Result<State, ReadinessError>", "digest": "5186dbc1f464e0070c8ecc62341bc53718d74f5e06832b7ae655c9ecff55fb09"},
         {"path": "crates/kestrike/src/storage/readiness.rs", "quote": "pub(crate) fn next(state: State, event: Event) -> Result<State, ReadinessError>", "digest": "d480980607af89371e42d2a07efb95bd37f97a309b0b580362abdfdf7722de6c"}
       ],
@@ -786,7 +786,7 @@
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "fn publish(&mut self)", "digest": "5ebb8b9bc1a6af8946f7b7e461ba0e7c57c54171add464c9abae4893f8c6a300"},
         {"path": "crates/kestrike/src/storage/volume/warm.rs", "quote": "pub(super) fn admits(state: State) -> bool", "digest": "7dcf8a0991087ddc02692b2d04f7d541a02bc2b5b2d85048f89b22a5e6fb4e72"},
         {"path": "crates/kestrike/src/storage/tables/lanes.rs", "quote": "pub(crate) fn install(", "digest": "c44261e9298f069a63b48891f6bd03a7a78eeb40cfdf95db486347e12a8361b3"},
-        {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub fn begin_replay(&mut self, feed: FeedContract, from: u64) -> Result<State, ReadinessError>", "digest": "c5f114bf4b6fe657386e841f51bab08ec8f209f6906bb567c92fb98ef41a6002"},
+        {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub(crate) fn begin_replay(", "digest": "c3fad1c2fecc9c506ec3a3dd8e398fb21278e2f202b6e1cb1617abe24ffd871d"},
         {"path": "crates/kestrike/src/storage/volume/readiness.rs", "quote": "pub fn complete_replay(&mut self) -> Result<State, ReadinessError>", "digest": "5186dbc1f464e0070c8ecc62341bc53718d74f5e06832b7ae655c9ecff55fb09"},
         {"path": "crates/kestrike/src/storage/readiness.rs", "quote": "pub(crate) fn next(state: State, event: Event) -> Result<State, ReadinessError>", "digest": "d480980607af89371e42d2a07efb95bd37f97a309b0b580362abdfdf7722de6c"},
         {"path": "crates/kestrike/src/storage/acquire.rs", "quote": "pub(super) fn reserve(", "digest": "1df2a02fd425fceafa7b540da3dcb3447a31e3293a2cf6ee6d2c65a81babc9e5"}

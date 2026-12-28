@@ -2980,6 +2980,10 @@ fn a_standby_that_nominates_behind_the_reservation_keeps_its_name_and_its_fence(
         let enrolls = ["record", "attach", "designate"];
         let stepped = |step: &(&str, Host)| step.1 == successor && enrolls.contains(&step.0);
         assert!(!seen.iter().any(stepped), "{ahead}: {seen:?}");
+        assert!(
+            !enrolled || seen.contains(&("end", successor)),
+            "{ahead}: the fence ends the enrolled attach of the reserved host with the owner's: {seen:?}"
+        );
         assert_eq!(cell.shard(1).standby, Some(first), "{ahead}");
     }
 }
