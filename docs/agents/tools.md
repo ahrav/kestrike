@@ -743,8 +743,10 @@ The same change adds a case to the family's test file for the new case's
 fields, argv and input texts. The mint family's case
 `mint-mutant-write-skips-a-version-at-the-write` takes them from the recorded rows of the two
 cases whose search and whose mutation the added case shares. Each other added mint case takes the
-argv of a recorded case of its form under its own invariant, and holds its `mint.qnt` and its
-`case.qnt` to digests of its own. The join family's case takes its
+argv of a recorded case of its form under its own invariant, and holds its `case.qnt` to a digest
+of its own. While `quint/mint.qnt` has the recorded blob, the test applies the case's mutation and
+holds the mutated `mint.qnt` to a second digest; where the blob differs, it skips both.
+The join family's case takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
 the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
 recorded `joins.qnt`.
