@@ -3458,7 +3458,7 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
 /// at attempt 0. The state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records
 /// that stood before the call are kept as they are, another attach entry's among them, and the attach behind the
 /// call then takes the pair they record. A case that attaches as `entry` and as no other holds the directory to
-/// it behind this call ([`held_to_entry`]).
+/// it ahead of this call and behind it ([`recorded_as`]).
 #[cfg(test)]
 fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metadata, entry: u32) {
     use crate::failover::assignment::{Assignment, Content};
@@ -3543,6 +3543,49 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
         "the state directory's records carry key incarnation {held}, and this run attaches as entry {entry}, \
          whose key incarnation is one above its number"
     ))
+}
+
+/// [`recorded`] for a case that attaches as `entry` and as no other: the case's check ahead of its
+/// environment's start ([`fence_premise::start_behind`]). Three holds stand ahead of `connect`, the case's
+/// connection to the metadata service, and of any write, in this order. The state directory passes the owner
+/// lock's rule: a 0700 directory of this user outside `/run`. A local record that stands is the entry's
+/// ([`held_to_entry`]). An `assignment` file that stands verifies under the directory's host key and carries
+/// the entry's key incarnation; a directory with no such file, an empty one or one with a host key alone,
+/// passes this hold and is written as [`recorded`] writes it. Behind the write the local record is held to
+/// the entry again.
+///
+/// # Errors
+///
+/// In words: the directory the rule refuses, the refusal of [`held_to_entry`] ahead of the write or behind
+/// it, an assignment that does not verify, and the key incarnation it carries where that is not the entry's.
+#[cfg(test)]
+fn recorded_as<M: crate::bind::Metadata>(
+    lock: &mut OwnerLock,
+    host: &Host,
+    entry: u32,
+    connect: impl FnOnce() -> M,
+) -> Result<(), String> {
+    use crate::failover::restart::{Local, LocalSource};
+    lock.check_authority_directory().map_err(|error| {
+        format!("not a 0700 state directory of this user outside /run: {error:?}")
+    })?;
+    if lock.local() != Err(Local::Absent) {
+        held_to_entry(lock, entry)?;
+    }
+    if lock.state_dir().join("assignment").exists() {
+        let signed = lock.verified_assignment().map_err(|error| {
+            format!("the state directory's assignment does not verify: {error:?}")
+        })?;
+        let held = signed.fields().incarnation.get();
+        if entry.checked_add(1) != Some(held) {
+            return Err(format!(
+                "the state directory's assignment carries key incarnation {held}, and this run attaches as \
+                 entry {entry}, whose key incarnation is one above its number"
+            ));
+        }
+    }
+    recorded(lock, host, &connect(), entry);
+    held_to_entry(lock, entry)
 }
 
 /// A production attach reaches Live and round-trips a record on the bound volume: the state directory holds a host
@@ -3649,12 +3692,15 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
 /// The same-host restart reaches the fencing boundary through the host fencer and `connect_restart` on the bound
 /// volume, after `a_production_attach_reaches_live_and_serving_on_the_volume` on the same binding, and its driver or
 /// outstanding table ends through the shared proven stop. Under its owner lock ([`locked`]) the case takes the
-/// local record through the owner lock's restart admission of it against the host's mappings
-/// ([`fence_premise::recorded_pair`]), enrolls the record that admission gave ([`enrolled`]), and starts its
+/// local record through the owner lock's restart admission of it against the host's mappings and through the
+/// state directory's signed assignment, which must own it
+/// ([`fence_premise::recorded_pair`]), enrolls the record that check gave ([`enrolled`]), and starts its
 /// environment only behind both ([`fence_premise::start_behind`], then [`started`]), so each refusal ends the
 /// case with the mapped function untouched: a local record or a mappings file that does not read, a record that
 /// the admission does not pair with the host's mappings, as one that names another instance or another volume
-/// than the mappings file names, and an admitted record that the fixture refuses to enroll.
+/// than the mappings file names, a state directory whose signed assignment does not read or verify, a record
+/// that the assignment does not own, as one of another attachment or of another key incarnation, and an
+/// admitted record that the fixture refuses to enroll.
 #[test]
 #[ignore = "needs a disposable Multi-Attach io2 volume that scripts/bind-holders.sh showed no process holds and kestrike-bind then bound under /var/lib, named by KESTRIKE_MAPPINGS, whose own pair holds the reservation"]
 fn the_restart_reaches_the_fencing_boundary_through_the_fencer_on_the_volume() {
