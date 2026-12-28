@@ -238,9 +238,9 @@ higher than each of the four allows on the host:
 - the volume attachments of the instance type;
 - its memory, at what the list above gives one role.
 
-An owner sets one thing for its own threads and writes nothing to the host.
-Where its polling thread takes its CPU, the thread sets its memory policy to
-`MPOL_LOCAL` (`CpuSet::seat_current` in
+An owner states the memory policy of its own threads and writes nothing to
+the host. Where its polling thread takes its CPU, the thread sets that policy
+to `MPOL_LOCAL` (`CpuSet::seat_current` in
 `crates/kestrike/src/storage/volume/cpus.rs`), and each thread it starts
 afterwards, its recovery helpers among them, inherits that policy. The
 kernel's automatic NUMA balancing walks a process's memory on that process's
