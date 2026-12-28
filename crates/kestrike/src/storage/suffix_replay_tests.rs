@@ -2,8 +2,8 @@
 //! the store's record of its suffix and checkpoint.
 //!
 //! Each trace under `suffix_replay_fixtures` is one run of the suffix family, its recipe as the unchanged
-//! `quint/suffix.qnt` takes it: thirty traces of 369 steps. The replay drives each trace from its initial state up
-//! to its first step that the table below has no call for, 221 steps in twenty-nine traces, and compares the log, the
+//! `quint/suffix.qnt` takes it: thirty-six traces of 429 steps. The replay drives each trace from its initial state up
+//! to its first step that the table below has no call for, 242 steps in thirty-five traces, and compares the log, the
 //! region and the record with the trace's state at the initial state and after each of those steps. [`RUNS`] names,
 //! for each trace, the steps driven and the action it stops at. `logFull` and `uncertifiedCap` are driven to their last
 //! state. `handoffResumeAdmitsFill` opens with an action of the planned exit, so its initial state alone is compared.
@@ -173,9 +173,9 @@ use crate::failover::records::{Layout, NamedCheckpoint, Suffix};
 use crate::failover::retire::Target;
 
 /// One run of the model, its committed trace and how far the replay drives it.
-struct Run {
-    name: &'static str,
-    json: &'static str,
+pub(super) struct Run {
+    pub(super) name: &'static str,
+    pub(super) json: &'static str,
     /// The steps the trace records.
     steps: usize,
     /// The leading steps the replay drives.
@@ -200,7 +200,7 @@ macro_rules! runs {
     };
 }
 
-static RUNS: [Run; 30] = runs![
+static RUNS: [Run; 36] = runs![
     "tombLost": 6 of 8, "lose";
     "replaceOther": 7 of 9, "lose";
     "replaceWhole": 8 of 10, "lose";
@@ -218,15 +218,21 @@ static RUNS: [Run; 30] = runs![
     "staleUnit": 6 of 13, "lose";
     "publishAfterRecordedRemoval": 11 of 13, "lose";
     "uncertifiedCap": 9 of 9, END;
-    "damagedTombReused": 9 of 20, "corrupt";
+    "damagedTombReused": 5 of 22, "lose";
     "splitTombFirstDamaged": 10 of 13, "corrupt";
     "splitTombLastDamaged": 10 of 13, "corrupt";
-    "removedAgain": 8 of 15, "lose";
+    "removedAgain": 5 of 14, "lose";
     "coldFallback": 7 of 11, "corrupt";
     "coldFallbackRemovedKey": 11 of 15, "corrupt";
     "coldThenWarm": 7 of 17, "corrupt";
     "coldAgain": 7 of 16, "corrupt";
     "fallBackUnnames": 7 of 10, "corrupt";
+    "stopBetweenWrites": 5 of 11, "lose";
+    "splitAtClosedEnd": 3 of 10, "lose";
+    "damageBelowClosedEnd": 3 of 8, "lose";
+    "landBeforeRaise": 5 of 12, "lose";
+    "wholeBehindDamage": 6 of 9, "corrupt";
+    "damagedTail": 6 of 9, "corrupt";
     "handoffCutExact": 5 of 15, "stopFills";
     "handoffCutDamageReported": 5 of 16, "stopFills";
     "handoffLostDuringDrain": 3 of 9, "stopFills";
@@ -234,19 +240,18 @@ static RUNS: [Run; 30] = runs![
 ];
 /// The steps the replay drives, by the action they take. Later steps of these actions stand behind a trace's stop.
 const TAKEN: [(&str, usize); 11] = [
-    ("certify", 13),
-    ("complete", 57),
-    ("evict", 15),
+    ("certify", 11),
+    ("complete", 62),
+    ("evict", 17),
     ("extend", 4),
-    ("fill", 51),
-    ("land", 2),
-    ("publish", 11),
+    ("fill", 57),
+    ("land", 3),
+    ("publish", 10),
     ("publishPass", 1),
     ("replace", 4),
-    ("seal", 62),
+    ("seal", 72),
     ("startPass", 1),
 ];
-const MODEL: &[u8] = include_bytes!("../../../../quint/suffix.qnt");
 /// The model's `J`.
 const BLOCKS: u64 = 4;
 /// The model's `RESERVE`, the first tenure's reserved end.
@@ -265,6 +270,14 @@ const SPLIT_UNITS: u64 = 1 << 10;
 const FIRST_HEADER: usize = 10;
 /// The body bytes of the first part of a record that spans blocks.
 const FIRST_PART: usize = room() - FIRST_HEADER - PART_HEADER;
+
+pub(super) fn first_module() -> &'static [u8] {
+    let file = include_str!("../../../../quint/suffix.qnt");
+    let close = file
+        .find("\n}\n")
+        .expect("the model closes its first module");
+    &file.as_bytes()[..close + "\n}\n".len()]
+}
 
 /// How the replay drives the log: as the table of the module doc says, or with the one departure a control makes.
 #[derive(Debug, Clone, Copy)]
@@ -324,7 +337,7 @@ enum Driver {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Kind {
+pub(super) enum Kind {
     Ins,
     Rem,
     Rep,
@@ -333,14 +346,14 @@ enum Kind {
 /// The model's `Mutation`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Mutation {
-    kind: Kind,
-    key: u8,
-    unit: u64,
-    id: u64,
-    old: u64,
+pub(super) struct Mutation {
+    pub(super) kind: Kind,
+    pub(super) key: u8,
+    pub(super) unit: u64,
+    pub(super) id: u64,
+    pub(super) old: u64,
     old_unit: u64,
-    split: bool,
+    pub(super) split: bool,
 }
 
 /// The model's `Suffix`: an earlier tenure's as the record keeps it.
@@ -354,10 +367,11 @@ struct Earlier {
 
 /// The model's `Block`, whose LSN is -1 where no block landed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-struct Block {
-    lsn: i64,
+pub(super) struct Block {
+    pub(super) lsn: i64,
     session: u64,
     recs: Vec<Mutation>,
+    pub(super) damaged: bool,
 }
 
 /// The variables of a model state that the replay reads.
@@ -384,16 +398,20 @@ struct State {
     ev: String,
 }
 
+/// State `i` of `trace`, or the variable that is missing or outside its type.
+pub(super) fn state<T: serde::de::DeserializeOwned>(trace: &Value, i: usize) -> Result<T, String> {
+    let state = trace["states"][i].as_object().ok_or("model state")?;
+    let own = |(name, value): (&String, &Value)| {
+        let name = name.strip_prefix("suffixCase::suffix::")?;
+        Some((name.to_owned(), value.clone()))
+    };
+    let variables: serde_json::Map<_, _> = state.iter().filter_map(own).collect();
+    serde_json::from_value(variables.into()).map_err(|error| format!("model state: {error}"))
+}
+
 impl State {
-    /// State `i` of `trace`, or the variable that is missing or outside its type.
     fn read(trace: &Value, i: usize) -> Result<Self, String> {
-        let state = trace["states"][i].as_object().ok_or("model state")?;
-        let own = |(name, value): (&String, &Value)| {
-            let name = name.strip_prefix("suffixCase::suffix::")?;
-            Some((name.to_owned(), value.clone()))
-        };
-        let variables: serde_json::Map<_, _> = state.iter().filter_map(own).collect();
-        serde_json::from_value(variables.into()).map_err(|error| format!("model state: {error}"))
+        state(trace, i)
     }
 
     /// Whether the model refused the append this state follows.
@@ -504,7 +522,7 @@ impl Step {
 
 /// The action recipe entry `i - 1` calls behind its picks, with its arguments. Its name is the action Quint recorded
 /// for state `i`.
-fn declared(trace: &Value, i: usize) -> Result<(&str, &str), String> {
+pub(super) fn declared(trace: &Value, i: usize) -> Result<(&str, &str), String> {
     let entry = trace["#meta"]["suffix"]["recipe"][i - 1].as_str();
     let call = entry.map(|entry| match entry.rsplit_once(".oneOf() ") {
         Some((_, call)) => call,
@@ -1328,6 +1346,7 @@ impl Replay {
                 lsn,
                 session: before.session,
                 recs,
+                damaged: false,
             };
             st.pending.push(block(head, std::mem::take(&mut st.open)));
             if open.split {
@@ -1379,7 +1398,7 @@ fn lands_behind_the_front(trace: &Value, i: usize, before: &State) -> Result<boo
 /// `fixture` and what is refused, for a trace whose text, record, uncertified limit or length does not stand; else the
 /// first disagreement, behind the index of its state.
 fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> {
-    let trace = parsed(json, "suffix", MODEL)?;
+    let trace = parsed(json, "suffix", first_module())?;
     let at = |i: usize| move |error: String| format!("state {i}: {error}");
     let uncertified = trace["#meta"]["suffix"]["uncertified"].as_u64();
     let uncertified = uncertified.filter(|&limit| limit > 0);
@@ -1461,7 +1480,7 @@ fn committed_suffix_traces_replay() {
     assert_eq!(counts, TAKEN);
 }
 
-fn run(name: &str) -> &'static Run {
+pub(super) fn run(name: &str) -> &'static Run {
     RUNS.iter().find(|run| run.name == name).unwrap()
 }
 
@@ -1619,7 +1638,7 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
     };
     assert_eq!(under("uncertifiedCap", 4), "state 7: append Ok(2)");
     assert_eq!(under("logFull", 3), "state 12: append Err(Uncertified)");
-    let trace = parsed(run("splitCut").json, "suffix", MODEL).unwrap();
+    let trace = parsed(run("splitCut").json, "suffix", first_module()).unwrap();
     let limit = trace["#meta"]["suffix"]["uncertified"].as_u64().unwrap();
     let start = State::read(&trace, 0).unwrap();
     let open = State::read(&trace, 1).unwrap();
@@ -1900,7 +1919,7 @@ fn a_suffix_trace_of_another_model_text_step_count_or_recipe_is_refused() {
     type Edit = fn(&mut Value);
     let tomb = run("tombLost");
     let short = altered(tomb.json, shortened);
-    assert!(parsed(&short, "suffix", MODEL).is_ok());
+    assert!(parsed(&short, "suffix", first_module()).is_ok());
     let stops_at_a_driven_action = Run {
         driven: 2,
         stop: "complete",
@@ -2021,7 +2040,7 @@ fn a_suffix_trace_of_another_model_text_step_count_or_recipe_is_refused() {
 /// refusal would agree with none.
 #[test]
 fn a_record_wider_than_the_uncertified_limit_is_refused_as_one_that_never_fits() {
-    let trace = parsed(run("tombLost").json, "suffix", MODEL).unwrap();
+    let trace = parsed(run("tombLost").json, "suffix", first_module()).unwrap();
     let start = State::read(&trace, 0).unwrap();
     let mut refused = start.clone();
     refused.ev = "refusedRange".into();
