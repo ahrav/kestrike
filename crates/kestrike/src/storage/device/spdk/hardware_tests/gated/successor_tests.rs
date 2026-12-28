@@ -808,6 +808,92 @@ fn the_record_s_reader_refuses_a_missing_act_another_tenure_and_a_member_out_of_
     assert!(Record::parse(text.trim_end()).is_err(), "no line feed");
 }
 
+#[test]
+fn a_takeover_s_record_whose_two_reports_show_one_holder_is_refused() {
+    let (_former, _doubled, took, _) = taken_over();
+    let dir = &took.setup.state;
+    let text = super::super::cell::state::read(dir, "cell-successor.1")
+        .unwrap()
+        .unwrap();
+    let open = opening(dir, 1);
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let rows = |report: usize| value["reports"][report]["rows"].as_array().unwrap().len();
+    assert_eq!(
+        (rows(0), rows(1)),
+        (1, 1),
+        "premise: each Report holds one registrant, so either stands in the other's place"
+    );
+    assert_ne!(value["former"]["pair"], value["successor"]["pair"]);
+    let refused =
+        [(0, "former", "successor"), (1, "successor", "former")].map(|(kept, named, renamed)| {
+            let mut one = value.clone();
+            for member in ["bytes", "rows"] {
+                one["reports"][1 - kept][member] = value["reports"][kept][member].clone();
+            }
+            one[renamed]["pair"] = value[named]["pair"].clone();
+            Record::parse(&format!("{one}\n")).unwrap().held_to(&open)
+        });
+    let one_pair = "the record names one pair as the former owner's and the successor's";
+    assert_eq!(
+        refused,
+        [Err(one_pair.to_owned()), Err(one_pair.to_owned())],
+        "both Reports show the former's pair holding, then both the successor's"
+    );
+}
+
+#[test]
+fn a_report_of_reservation_type_zero_in_an_accepted_record_shows_nobody_holding() {
+    let untyped = |value: &serde_json::Value, report: usize| {
+        let mut zero = value.clone();
+        let bytes = value["reports"][report]["bytes"].as_str().unwrap();
+        assert_eq!(
+            &bytes[8..10],
+            "02",
+            "premise: Report {report} states Exclusive Access in byte 4"
+        );
+        zero["reports"][report]["bytes"] = format!("{}00{}", &bytes[..8], &bytes[10..]).into();
+        format!("{zero}\n")
+    };
+    let (former, mut doubled, took, record) = taken_over();
+    let dir = &took.setup.state;
+    let (value, _) = successor_record(&took.setup, 1);
+    let open = opening(dir, 1);
+    assert_eq!(
+        successor::recorded(dir, true, 0),
+        0,
+        "premise: the start's read passes the record as the owner wrote it"
+    );
+    let holder =
+        "the Reports show another holder than the former owner first and the successor alone last";
+    for report in [0, 1] {
+        let line = untyped(&value, report);
+        assert_eq!(
+            Record::parse(&line).unwrap().held_to(&open),
+            Err(holder.to_owned()),
+            "type zero in Report {report} alone"
+        );
+        std::fs::write(dir.join("cell-successor.1"), line).unwrap();
+        assert_eq!(successor::recorded(dir, true, 0), 1, "Report {report}");
+    }
+    std::fs::write(dir.join("cell-successor.1"), format!("{value}\n")).unwrap();
+
+    let again = restarted((&former, &mut doubled, took, &record));
+    let dir = &again.setup.state;
+    let (value, _) = successor_record(&again.setup, 2);
+    assert_eq!(
+        successor::recorded(dir, false, 1),
+        0,
+        "premise: the start's read passes the restart's record as the owner wrote it"
+    );
+    let line = untyped(&value, 0);
+    assert_eq!(
+        Record::parse(&line).unwrap().held_to(&opening(dir, 2)),
+        Err("the restart's first Report shows the successor's pair holding nothing".to_owned())
+    );
+    std::fs::write(dir.join("cell-successor.2"), line).unwrap();
+    assert_eq!(successor::recorded(dir, false, 1), 1, "the restart");
+}
+
 fn restarted(taken: (&Former, &mut Doubled, Succeeded, &LocalRecord)) -> Succeeded {
     restarted_at(taken, 2)
 }
@@ -1081,7 +1167,7 @@ fn worded(words: &[(&str, &str)]) -> Result<Words, String> {
     Words::read(&var)
 }
 
-const STATED: [(&str, &str); 5] = [
+pub(super) const STATED: [(&str, &str); 5] = [
     ("FORMER_INSTANCE", "i-0123456789abcdef0"),
     ("FORMER_SESSION", "4294967298"),
     ("DETACHED_US", "1700000000000000"),

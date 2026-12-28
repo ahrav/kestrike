@@ -11,7 +11,8 @@ use super::identify::{
     AttachFacts, BlockWrite, IdentifyMalformed, IdentifyRaw, IdentifySnapshot, ReadShare,
 };
 use super::identify_fixture::{
-    EBS, Fields, HDD_8061, HDD_CD02, MULTI_ATTACH_IO2, NVME_CD01, edited, facts, shared,
+    EBS, Fields, HDD_8061, HDD_CD02, MULTI_ATTACH_IO2, NVME_CD01, edited, facts, facts_sized,
+    shared,
 };
 use super::profile::{AtomicsRefusal, DeriveRefusal, ProfileRefusal, UnitSource};
 use crate::bind::{DeviceKind, NvmeBinding};
@@ -1920,6 +1921,63 @@ fn a_set_sharing_bit_refuses_s3_of_every_single_reach_row_and_ends_the_attach_un
 
 fn single_reach_rows() -> impl Iterator<Item = (DeviceKind, (u16, u16))> {
     (identities().into_iter()).filter(|(kind, _)| *kind != DeviceKind::Ebs)
+}
+
+/// A cold bootstrap reads slot B at the recorded unit offset after slot A verifies. With units up to 262,144
+/// bytes, both slots end within 524,288 bytes.
+#[test]
+fn a_single_reach_disk_below_524288_bytes_refuses_s2_and_ends_the_attach_unsupplied() {
+    for (kind, pci) in identities() {
+        let at = format!("{kind} on {}", crate::bind::format_pci(pci));
+        let quiet = Fields {
+            vwc: 0,
+            ..fields_of(kind, pci)
+        };
+        let [short, whole] =
+            [1023, 1024].map(|sectors| record_at(kind, pci, &facts_sized(quiet, sectors), true));
+        let sector = u64::from(whole.identity().sector_size);
+        assert_eq!(
+            (short.identity().capacity, whole.identity().capacity),
+            (524_288 - sector, 524_288),
+            "{at}: one sector below 524,288 bytes, and 524,288 bytes"
+        );
+        if kind == DeviceKind::Ebs {
+            assert_eq!(
+                short.verdicts(),
+                whole.verdicts(),
+                "{at}: control, the capacity changes no verdict of a reserving row"
+            );
+            assert!(!short.unsupplied(), "{at}");
+            continue;
+        }
+        let below = SupplyRefusal::BelowRootSpan {
+            capacity: 524_288 - sector,
+            least: 524_288,
+        };
+        let verdict = short.atomic().verdict();
+        assert_eq!(verdict, SupplyVerdict::Refused(below), "{at}");
+        assert!(
+            short.unsupplied() && !short.accepted(),
+            "{at}: the attach ends unsupplied"
+        );
+        let atomic = whole.atomic().verdict();
+        assert!(
+            [ACCEPTED_S2, SEALED].contains(&atomic),
+            "{at}: at 524,288 bytes S2 reads {atomic}"
+        );
+        assert_eq!(
+            [0, 2, 3].map(|slot| short.verdicts()[slot]),
+            [0, 2, 3].map(|slot| whole.verdicts()[slot]),
+            "{at}: the capacity refuses S2 alone"
+        );
+        let line = short.to_string();
+        let s2 = line.lines().find(|line| line.starts_with("S2 ")).unwrap();
+        let stated = format!(
+            "S2 SupplyRefusal::BelowRootSpan capacity={} least=524288 ",
+            524_288 - sector
+        );
+        assert!(s2.starts_with(&stated), "{at}: {s2}");
+    }
 }
 
 /// `assume_label` gives S4 of a single-reach row its label at open and leaves every other verdict to its mechanism. On a device without a volatile write cache S1 to S3 read the verdicts they read with no selection, the record is supplied and the kind attaches. The selection covers its own kind on its own thread until the guard drops, and `ebs` keeps its table under it.
