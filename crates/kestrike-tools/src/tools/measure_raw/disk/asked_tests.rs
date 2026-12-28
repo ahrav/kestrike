@@ -25,6 +25,7 @@ fn a_list_of_processors_names_each_once() {
         "1-",
         "4096",
         "0-99999999999",
+        "0-4095,0-4095,0",
     ] {
         assert_eq!(processors(list), None, "{list:?}");
     }
