@@ -1384,17 +1384,28 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
     let [path, other, staged, displaced] =
         ["mark", "other", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
     let (theirs, bytes) = another_log();
-    for (at, cause) in [
-        (RecordStep::Rename, Some(Unconfirmed::Displaced)),
-        (RecordStep::Exchange, Some(Unconfirmed::Displaced)),
-        (RecordStep::Probe, None),
-        (RecordStep::Unlink, Some(Unconfirmed::Installed)),
+    // Each row: the step ahead of which the other party renames its file over the path, the cause of the
+    // reload's refusal, and whether that file holds the bytes of the file the reload read. In four rows it
+    // is another log's, so its bytes differ from the file read. In the fifth it holds that file's bytes
+    // under an inode of its own, published ahead of the exchange: the writer tells the file read by its
+    // inode, so it swaps this one back as it does another log's, where a look that compared contents would
+    // unlink it as the file read and publish over it.
+    for (at, cause, same) in [
+        (RecordStep::Rename, Some(Unconfirmed::Displaced), false),
+        (RecordStep::Exchange, Some(Unconfirmed::Displaced), false),
+        (RecordStep::Probe, None, false),
+        (RecordStep::Unlink, Some(Unconfirmed::Installed), false),
+        (RecordStep::Exchange, Some(Unconfirmed::Displaced), true),
     ] {
+        let row = format!("{at:?}, a file of the read file's bytes {same}");
         put(&path, V2);
-        FileLog::new(other.clone())
-            .unwrap()
-            .record(&theirs)
-            .unwrap();
+        match same {
+            true => put(&other, V2),
+            false => FileLog::new(other.clone())
+                .unwrap()
+                .record(&theirs)
+                .unwrap(),
+        }
         let stood = inode(&other);
         let (from, to, mut done) = (other.clone(), path.clone(), false);
         SCRIPT.set(Some(Script {
@@ -1410,36 +1421,40 @@ fn a_file_another_party_publishes_at_the_path_during_the_record_s_publication_is
         let mut log = FileLog::new(path.clone()).unwrap();
         let refused = log.reload();
         SCRIPT.set(None);
-        assert!(!stands(&other), "{at:?}: the other party's rename ran");
+        assert!(!stands(&other), "{row}: the other party's rename ran");
         let refused = refused
             .map(drop)
             .map_err(|error| (error.kind(), Unconfirmed::of(&error)));
-        assert_eq!(refused, Err((NotFound, cause)), "{at:?}");
+        assert_eq!(refused, Err((NotFound, cause)), "{row}");
         let left = [&path, &displaced].map(|name| held(name, &bytes));
         let kept = match cause {
             Some(_) => &path,
             None => &displaced,
         };
+        let published = match same {
+            true => "format 2",
+            false => "theirs",
+        };
         assert_eq!(
             (left, inode(kept) == stood, stands(&staged)),
             (
                 match cause {
-                    Some(_) => ["theirs", "nothing"],
-                    None => ["format 2", "theirs"],
+                    Some(_) => [published, "nothing"],
+                    None => ["format 2", published],
                 },
                 true,
                 false
             ),
-            "{at:?}: the bytes at the path and at the displaced name, whether the other party's file keeps its \
+            "{row}: the bytes at the path and at the displaced name, whether the other party's file keeps its \
              inode, the staging name"
         );
         let loaded = log.load().map_err(|error| error.kind());
         let ours = unobserved(&committed());
-        let marks = match cause {
-            Some(_) => &theirs,
-            None => &ours,
+        let marks = match (cause, same) {
+            (Some(_), false) => &theirs,
+            _ => &ours,
         };
-        assert_eq!(loaded.as_ref(), Ok(marks), "{at:?}: a load of the path");
+        assert_eq!(loaded.as_ref(), Ok(marks), "{row}: a load of the path");
         for name in [&path, &displaced] {
             std::fs::remove_file(name).ok();
         }
