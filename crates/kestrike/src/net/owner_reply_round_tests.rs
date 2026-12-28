@@ -1170,3 +1170,195 @@ fn a_ready_of_a_session_that_ended_at_a_spent_sequence_leaves_with_it() {
         );
     }
 }
+
+/// Client `peer` reopens and sends HELLO to the owner. `challenge_to` returns `(CHALLENGE, epoch, echo)`, where `epoch` is one more than the last epoch the owner issued to `peer` and `echo` is the HELLO sequence.
+fn challenge_to(scene: &mut Scene<'_, '_>, peer: usize) -> (Kind, u64, u64) {
+    let issued = scene.owner.sessions.view(PeerId(peer as u16)).issued;
+    (Kind::Challenge, issued + 1, hello(scene, peer).sequence)
+}
+
+/// `calls_of_a_batch` runs one send batch at the scene's time and returns the transport's log of the batch's send calls.
+fn calls_of_a_batch(scene: &mut Scene<'_, '_>) -> Vec<Call> {
+    scene.owner.transport.calls = Some(Vec::new());
+    scene.owner.send_batch(scene.turn * 100);
+    scene.owner.transport.calls.take().unwrap_or_default()
+}
+
+/// When the transport refuses peer 1's CHALLENGE as recovery due, the next bootstrap round retries that reply in full before offering peer 0's new CHALLENGE.
+#[test]
+fn a_bootstrap_reply_refused_as_recovery_due_starts_the_next_bootstrap_round() {
+    let challenge = Some(Kind::Challenge);
+    let config = OwnerConfig { batch: 4, ..OWNER };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let _p = challenge_to(&mut scene, 0);
+        let q = challenge_to(&mut scene, 1);
+        receive(&mut scene);
+        scene.owner.reply_cursor = 0;
+        scene.owner.transport.due_behind = Some(1);
+        assert_eq!(
+            calls_of_a_batch(&mut scene),
+            [
+                (0, challenge, 1, Answered::Took(1)),
+                (1, challenge, 1, Answered::Due)
+            ],
+            "premise: the first batch sends P, and Q is refused as recovery due"
+        );
+        let _ = left_toward(&mut scene, 0);
+        let again = challenge_to(&mut scene, 0);
+        receive(&mut scene);
+        assert_eq!(
+            [0, 1].map(|peer| slots(&scene).of(peer)),
+            [vec![again], vec![q]],
+            "premise: P' waits for peer 0 beside Q"
+        );
+        scene.owner.transport.due_behind = Some(1);
+        let calls = calls_of_a_batch(&mut scene);
+        assert_eq!(
+            (
+                calls,
+                of_kind(&left_toward(&mut scene, 1), Kind::Challenge),
+                slots(&scene).of(0)
+            ),
+            (
+                vec![
+                    (1, challenge, 1, Answered::Took(1)),
+                    (0, challenge, 1, Answered::Due)
+                ],
+                vec![q],
+                vec![again]
+            ),
+            "the second batch starts at Q, which leaves whole, and P' is the reply refused"
+        );
+    });
+}
+
+/// When the transport refuses the HOLDER to peer 0 as recovery due, the next batch's ownership reply is that HOLDER again, ahead of peer 1's.
+#[test]
+fn an_ownership_reply_refused_as_recovery_due_is_the_next_its_queue_sends() {
+    let holder = Some(Kind::Holder);
+    scene_with(OWNER, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        asks(&mut scene, 0, Kind::WhoHolds);
+        let other = asks(&mut scene, 1, Kind::WhoHolds);
+        receive(&mut scene);
+        let waited = slots(&scene);
+        assert_eq!(waited.queued, 2, "premise: a HOLDER waits for each peer");
+        scene.owner.ownership_cursor = 0;
+        scene.owner.ownership_leads = false;
+        scene.owner.transport.due_behind = Some(0);
+        assert_eq!(
+            (calls_of_a_batch(&mut scene), slots(&scene)),
+            (vec![(0, holder, 1, Answered::Due)], waited),
+            "premise: the HOLDER to peer 0 leads, is refused as recovery due and waits whole"
+        );
+        scene.owner.ownership_leads = false;
+        scene.owner.transport.due_behind = None;
+        assert_eq!(
+            (calls_of_a_batch(&mut scene), slots(&scene).of(1)),
+            (
+                vec![(0, holder, 1, Answered::Took(1))],
+                vec![(Kind::Holder, other.epoch, other.sequence)]
+            ),
+            "the second batch's ownership reply is the HOLDER to peer 0, and peer 1's waits"
+        );
+    });
+}
+
+/// With room for one datagram a batch, each bootstrap round starts one peer past the last round's start. The second batch sends peer 1's waiting CHALLENGE first although peer 0 sent another HELLO, and across six batches the transport sends the two peers' CHALLENGEs by turns.
+#[test]
+fn two_peers_that_open_in_turn_share_a_transport_that_takes_one_datagram_a_batch() {
+    let challenge = Some(Kind::Challenge);
+    let config = OwnerConfig { batch: 4, ..OWNER };
+    scene_with(config, &PRINCIPALS, |mut scene| {
+        let mut waits = [challenge_to(&mut scene, 0), challenge_to(&mut scene, 1)];
+        receive(&mut scene);
+        scene.owner.reply_cursor = 0;
+        for batch in 0..6 {
+            let (leaves, stays) = (batch % 2, 1 - batch % 2);
+            scene.owner.transport.room = Some(1);
+            let calls = calls_of_a_batch(&mut scene);
+            let left = [0, 1].map(|peer| of_kind(&left_toward(&mut scene, peer), Kind::Challenge));
+            let mut sent = [Vec::new(), Vec::new()];
+            sent[leaves] = vec![waits[leaves]];
+            assert_eq!(
+                (calls, left, slots(&scene).of(stays)),
+                (
+                    vec![
+                        (leaves as u16, challenge, 1, Answered::Took(1)),
+                        (stays as u16, challenge, 1, Answered::Took(0))
+                    ],
+                    sent,
+                    vec![waits[stays]]
+                ),
+                "batch {batch} starts at peer {leaves}, whose CHALLENGE leaves, and peer {stays}'s waits for the next batch"
+            );
+            waits[leaves] = challenge_to(&mut scene, leaves);
+            receive(&mut scene);
+        }
+    });
+}
+
+#[test]
+fn control_replies_and_the_data_round_share_a_transport_that_takes_one_datagram_a_turn() {
+    scene_with(OWNER, &PRINCIPALS, |mut scene| {
+        install_view(&mut scene);
+        let (_covered, asked) = acknowledged_answers(&mut scene, 4);
+        let asked: Vec<u64> = asked.iter().map(|(_, frame)| frame.request).collect();
+        let mut toward = [Vec::new(), Vec::new()];
+        for _ in 0..8 {
+            asks(&mut scene, 0, Kind::WhoHolds);
+            hello(&mut scene, 1);
+            scene.owner.transport.room = Some(1);
+            scene.turns(1);
+            for peer in [0, 1] {
+                toward[peer].extend(left_toward(&mut scene, peer));
+            }
+        }
+        assert_eq!(
+            (
+                of_kind(&toward[0], Kind::Holder).len(),
+                of_kind(&toward[1], Kind::Challenge).len(),
+                invalidated(&toward[1])
+            ),
+            (2, 2, asked),
+            "eight turns of one datagram each send two HOLDERs, two CHALLENGEs and the four INVALIDATED in order"
+        );
+    });
+}
+
+#[test]
+fn an_invalidate_whose_session_was_replaced_takes_no_place_in_its_peer_s_reply_ring() {
+    use crate::net::owner_drain_tests::wire_invalidate;
+    use crate::net::owner_tests::key;
+    use crate::net::put_tests::fenced_coverage;
+    use crate::storage::page_coverage::page_of;
+    use crate::storage::store_tests::record;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let name = (1..=u8::MAX).find(|&n| page_of(&key(n), pages) == 0);
+        wire_invalidate(&mut scene, 1, name.expect("a key of page 0"));
+        assert_eq!(
+            scene.owner.held_invalidations(),
+            1,
+            "premise: the owner holds peer 1's INVALIDATE"
+        );
+        scene.reopen(1);
+        let mut acknowledged = Vec::new();
+        scene
+            .owner
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(
+            (
+                acknowledged.len(),
+                scene.owner.serve.replies_full(PeerId(1)),
+                scene.owner.kept_invalidated().len()
+            ),
+            (1, false, 0),
+            "the page write acknowledges the entry, and the ring of one stays free for the new session"
+        );
+    });
+}

@@ -110,20 +110,20 @@
 //! retry holds the closed log required while it runs, and from its proof on until a Publish commits and the
 //! open runs again. The tenure's passes are bounded by its slots (`SLOTS`): a start that finds none free is
 //! refused. From the refused start the tenure's roll is due. A roll starts where the duties'
-//! conditions of its start hold, among them a standby that the shard record names and, in that record, a suffix
+//! conditions of its start hold, among them, in the shard record, a suffix
 //! of the tenure, but for two states the roll's start names: a Publish at the bound dropped it, or the log
 //! stayed closed since the open. A roll that starts is the planned restart that ends the tenure, and the roll
 //! cap of 10 seconds bounds each try of it: a roll that has not withdrawn the tenure inside the cap resumes the
-//! tenure in place. Where the record names no standby, no roll starts and the tenure serves on to its journal's
-//! bound. A fresh tenure that has named no checkpoint holds no suffix and stands in neither state, so it does
+//! tenure in place.
+//! A fresh tenure that has named no checkpoint holds no suffix and stands in neither state, so it does
 //! not roll either, whatever the record names.
 //!
 //! The delta region holds a block for each of four changes a key, no fewer than the 256 blocks of the suffix
 //! bounds' margins, and for every sizing three blocks more, by which the root's unit
 //! rounds the prefix up. A tenure's suffix holds at most the region's blocks from its own start, whatever the
-//! tenure publishes, and under the plan's flush interval of one nanosecond a block is sealed at the poll behind
-//! its first record: the records that one poll gathers, or that wait behind a journal write in flight, share a
-//! block, and one client's changes, a round trip apart, take a block each. A publication, an invalidation, an
+//! tenure publishes. With a one-nanosecond flush interval, the first poll after a block's first record seals the
+//! block: the records that one poll gathers, or that wait behind a journal write in flight, share a block, and
+//! one client's changes, a round trip apart, take a block each. A publication, an invalidation, an
 //! eviction and an expiry are each a change, and each is recorded only behind the suffix's opening: the changes
 //! of a fresh tenure ahead of its first publication take no block. So the region bounds the blocks a tenure
 //! records and, for one client's changes behind the opening, their count. At the bound a PUT ends as failed for
@@ -169,14 +169,16 @@
 
 use std::fmt;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::time::Duration;
 
 use super::config::Config;
-use super::duties::Periods;
+use super::duties::{Composes, Filed, Periods};
 use super::incarnation::Serving;
 use super::lane::Plane;
 use crate::bind::{NvmeBinding, identity_reach};
+use crate::failover::bounds::Bounds;
 use crate::failover::planned::Deadline;
 use crate::failover::records::{
     Layout, MAX_CHAIN, MAX_ROOT_UNIT, NamedCheckpoint, Reach, ShardRecord, Suffix, UNIT_ENTRIES,
@@ -195,14 +197,16 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::device::MAX_COMMAND;
 use crate::storage::page_coverage::loaded_within;
+use crate::storage::portable::{ProviderShape, StartReading};
 
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
     CpuSet, DriverGrant, EXTENT_PAYLOAD, EngineBudget, FeedContract, HostGrant, HostShare,
-    HugepageSize, IO_UNIT, LoadLimits, NodeMask, PUTS_MAX, PlacementConfig, Platform, PoolKind,
-    PoolSpec, RecordConfig, RecoveryLimits, ReportShare, ShapeRefusal, Shaped, SpdkConfig, Storage,
-    StorageCharges, StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig,
-    VolumeConfig, VolumeWatermarks,
+    HugepageSize, IO_UNIT, LoadLimits, NextStart, NodeMask, PUTS_MAX, PhysicalClock,
+    PlacementConfig, Platform, PoolKind, PoolSpec, RecordConfig, RecoveryLimits, ReportShare,
+    ReservationLimits, ServingClock, ShapeRefusal, Shaped, SpdkConfig, Storage, StorageCharges,
+    StorageConfig, TickConfig, ValidatedBufferConfig, ValidatedConfig, VolumeConfig,
+    VolumeWatermarks,
 };
 
 /// The three keys of the configuration that size the storage.
@@ -347,7 +351,8 @@ pub const fn coverage_ceiling() -> u64 {
 }
 /// The intervals of one key a coverage page keeps.
 pub const INTERVALS: usize = 4;
-/// The bounds a tenure's mutation suffix runs under.
+const PLACEMENT: PlacementConfig = PlacementConfig { control_home: 0 };
+/// The bounds a tenure's mutation suffix runs under on a shared volume.
 pub const SUFFIX: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
         flush_ns: 1,
@@ -358,6 +363,25 @@ pub const SUFFIX: SuffixBounds = SuffixBounds {
     step: 64,
     margin: 32,
 };
+
+fn suffix_bounds(flush_ns: u64, uncertified: u64, region: u64) -> SuffixBounds {
+    let (step, margin) = (uncertified, uncertified / 2);
+    let held = (step.saturating_add(margin).saturating_mul(2)).saturating_add(uncertified);
+    let (uncertified, step, margin) = match held <= region {
+        true => (uncertified, step, margin),
+        false => (SUFFIX.limits.uncertified, SUFFIX.step, SUFFIX.margin),
+    };
+    let limits = SuffixLimits {
+        flush_ns,
+        uncertified,
+        ..SUFFIX.limits
+    };
+    SuffixBounds {
+        limits,
+        step,
+        margin,
+    }
+}
 
 /// The bounded-clock contract the volume records: smeared UTC, readings up to 10 ms wide and a 200 ppm writer
 /// rate-error bound.
@@ -730,7 +754,7 @@ fn watermarked(
     mut config: StorageConfig,
     keys: usize,
     (requests, puts): (u32, u32),
-) -> Result<ValidatedConfig, String> {
+) -> Result<(StorageConfig, ValidatedConfig), String> {
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
     let largest = bare.largest_geometry().total_units();
@@ -765,7 +789,7 @@ fn watermarked(
              maintenance evicts it once its lease ends"
         ));
     }
-    Ok(validated)
+    Ok((config, validated))
 }
 
 /// `limit` counts visible entries per shard. The return value counts overflow links per chain.
@@ -789,10 +813,19 @@ fn links(limit: usize) -> usize {
 /// replays by its slots, so an index of fewer entries would refuse a load that its own layout admits; with the
 /// two counts equal, no plan a layout fits refuses a load for its index's limit of visible entries.
 fn index(storage: &ValidatedConfig, fills: usize) -> Result<ValidatedIndex, String> {
+    let (limits, fills) = shards(storage, fills);
+    (shard_config(&limits, &fills).validate(storage))
+        .map_err(|error| format!("index config: {error:?}"))
+}
+
+fn shards(storage: &ValidatedConfig, fills: usize) -> ([usize; SHARDS], [usize; SHARDS]) {
     let room = shard_room(storage.volume().slot_count, SHARDS);
-    let (limits, fills) = ([room; SHARDS], [fills; SHARDS]);
-    let index = IndexConfig {
-        shards: ShardLimits::Explicit(&limits),
+    ([room; SHARDS], [fills; SHARDS])
+}
+
+fn shard_config<'a>(limits: &'a [usize; SHARDS], fills: &'a [usize; SHARDS]) -> IndexConfig<'a> {
+    IndexConfig {
+        shards: ShardLimits::Explicit(limits),
         load: Ratio {
             numerator: 1,
             denominator: 2,
@@ -801,11 +834,10 @@ fn index(storage: &ValidatedConfig, fills: usize) -> Result<ValidatedIndex, Stri
             numerator: 1,
             denominator: 1,
         },
-        depth: links(room),
+        depth: links(limits[0]),
         batch_max: 4,
-        fills: &fills,
-    };
-    (index.validate(storage)).map_err(|error| format!("index config: {error:?}"))
+        fills,
+    }
 }
 
 /// The values one start is built from (BUILT-BEFORE-ACCESS).
@@ -839,9 +871,14 @@ pub struct Plan {
     /// The capture policy's configuration, which the policy's constructor judged on an unspent budget of the
     /// start's size.
     capture: CaptureConfig,
+    /// Validating `configured` produced `storage`.
+    configured: StorageConfig,
+    bounds: Bounds,
+    limits: ReservationLimits,
     allowance: usize,
     headroom: usize,
     budgets: u64,
+    suffix: SuffixBounds,
 }
 
 impl Plan {
@@ -895,6 +932,8 @@ impl Plan {
         mapped: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        let flush_ns = AttachShape::suffix_flush_ns(kind);
+        let uncertified = AttachShape::suffix_uncertified(kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
         // A shard of shared reach is fenced by reservations, whose commands hold table slots and whose Report
@@ -933,6 +972,8 @@ impl Plan {
         })?;
         let caps = owner(config.endpoint, &requests, AttachShape::batch(kind));
         let layout = layout(config.keys_max, largest as u64, SPARE).map_err(refused(&ENTRIES))?;
+        let region = crate::failover::records::delta_blocks(&layout);
+        let suffix = suffix_bounds(flush_ns, uncertified, region);
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -989,7 +1030,7 @@ impl Plan {
             volume,
         };
         let marked = (requests.slots(), requests.puts);
-        let storage = watermarked(storage, keys, marked).map_err(&sizing)?;
+        let (configured, storage) = watermarked(storage, keys, marked).map_err(&sizing)?;
         let index = index(&storage, requests.puts as usize).map_err(&sizing)?;
         let charges = StorageCharges::of(&storage, Some(&index));
         let charges = charges.map_err(|error| sizing(format!("storage: {error:?}")))?;
@@ -1069,9 +1110,13 @@ impl Plan {
             no_iommu: config.no_iommu,
             owner: caps,
             capture,
+            configured,
+            bounds: config.bounds,
+            limits: config.limits,
             allowance,
             headroom,
             budgets,
+            suffix,
         };
         let arena = (planned.arena().validate())
             .map_err(|error| reservations(format!("arena config: {error:?}")))?;
@@ -1192,22 +1237,17 @@ impl Plan {
         }
     }
 
-    /// The serving values of an incarnation started from this plan, over the caller's attachment listing and its
-    /// periods: the suffix bounds the plan's delta region is sized for ([`SUFFIX`]), the capture policy's
-    /// configuration that [`Plan::of`] judged through the policy's own constructor, with the capture's headroom,
-    /// and the roll cap. The request key and the status period stay unset: each is its caller's to set where it
-    /// holds a request intake or a status link.
-    pub fn serving(&self, plane: Plane, periods: Periods) -> Serving {
+    pub fn serving(&self, plane: Plane, periods: Periods, hosted: Hosted) -> Serving {
         let run_units = self.shaped.shape.buffer_bytes / IO_UNIT as u32;
         Serving {
             plane: Some(plane),
-            bounds: SUFFIX,
+            bounds: self.suffix,
             periods,
             capture: Some((self.capture, EngineBudget::new(self.headroom), run_units)),
             roll: Deadline::new(ROLL_US).ok().map(|cap| (cap, ROLL_LEAST_US)),
             requests: None,
             status_us: None,
-            next_start: None,
+            next_start: Some(Box::new(Next::of(self, hosted))),
         }
     }
 
@@ -1242,9 +1282,8 @@ impl Plan {
     ///
     /// The words of the initialization's failure, with the mappings a rollback retained.
     pub fn storage<P: Platform>(&self, platform: P) -> Result<Storage<P>, String> {
-        let placement = PlacementConfig { control_home: 0 };
         let index = self.index.clone();
-        let initialized = Storage::initialize_indexed(&self.storage, index, &placement, platform);
+        let initialized = Storage::initialize_indexed(&self.storage, index, &PLACEMENT, platform);
         initialized.map_err(|failure| match failure.cleanup {
             Cleanup::Complete => format!("storage: {:?}", failure.error),
             Cleanup::Incomplete(retained) => format!(
@@ -1340,6 +1379,188 @@ fn node_zero() -> NodeMask {
     // Node 0 lies inside every mask, so the insert's answer carries nothing.
     nodes.insert(0);
     nodes
+}
+
+pub struct Hosted {
+    provider: ProviderShape,
+    reading: Box<dyn FnMut() -> StartReading>,
+    serving_clock: Box<dyn ServingClock>,
+    budget: EngineBudget,
+    file: Option<Asking>,
+}
+
+/// An `Ok(())` result means the configuration at `path` admits a plan for `recovery` and `mapped`.
+///
+/// # Errors
+///
+/// `judged` formats load errors with `Debug` and planning errors with `Display`.
+pub fn judged(path: &Path, recovery: CpuSet, mapped: Option<&NvmeBinding>) -> Result<(), String> {
+    let config = Config::load(path).map_err(|refused| format!("{refused:?}"))?;
+    (Plan::starting(&config, recovery, mapped).map(drop)).map_err(|refused| refused.to_string())
+}
+
+pub struct Reader {
+    asks: Receiver<()>,
+    told: SyncSender<Result<(), String>>,
+}
+
+impl Reader {
+    pub fn run(self, mut judge: impl FnMut() -> Result<(), String>) {
+        while self.asks.recv().is_ok() && self.told.send(judge()).is_ok() {}
+    }
+
+    #[cfg(test)]
+    pub(crate) fn answer(&self, judge: impl FnOnce() -> Result<(), String>) -> bool {
+        self.asks.try_recv().is_ok() && self.told.try_send(judge()).is_ok()
+    }
+}
+
+struct Asking {
+    asks: SyncSender<()>,
+    told: Receiver<Result<(), String>>,
+    outstanding: bool,
+    taken: bool,
+    last: Option<Result<(), String>>,
+}
+
+impl Asking {
+    const ENDED: &str = "the reader of the configuration ended";
+    const UNREAD: &str = "the configuration was not read ahead of this restart";
+
+    fn filed(&mut self, again: bool) -> Filed {
+        let arrived = match self.told.try_recv() {
+            Ok(judged) => Some(judged),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(Self::ENDED.to_owned())),
+        };
+        if let Some(judged) = arrived {
+            (self.outstanding, self.taken, self.last) = (false, true, Some(judged));
+        }
+        if again && !self.taken {
+            if !self.outstanding {
+                match self.asks.try_send(()) {
+                    Ok(()) | Err(TrySendError::Full(())) => self.outstanding = true,
+                    Err(TrySendError::Disconnected(())) => {
+                        return Filed::Refused(Self::ENDED.to_owned());
+                    }
+                }
+            }
+            return Filed::Awaited;
+        }
+        self.taken = false;
+        match &self.last {
+            Some(Ok(())) => Filed::Admitted,
+            Some(Err(words)) => Filed::Refused(words.clone()),
+            None => Filed::Refused(Self::UNREAD.to_owned()),
+        }
+    }
+}
+
+impl Hosted {
+    pub fn read_at_once<P: Platform + 'static>(
+        mut clock: Box<dyn PhysicalClock>,
+        platform: P,
+        serving_clock: Box<dyn ServingClock>,
+        budget: EngineBudget,
+    ) -> Self {
+        Self {
+            provider: ProviderShape::of(&*clock),
+            reading: Box::new(move || {
+                let sample = platform.now_ticks();
+                StartReading {
+                    sample,
+                    reading: clock.read(),
+                    waits: false,
+                }
+            }),
+            serving_clock,
+            budget,
+            file: None,
+        }
+    }
+
+    pub fn rereading(mut self) -> (Self, Reader) {
+        let (asks, asked) = mpsc::sync_channel(1);
+        let (told, tells) = mpsc::sync_channel(1);
+        self.file = Some(Asking {
+            asks,
+            told: tells,
+            outstanding: false,
+            taken: false,
+            last: None,
+        });
+        (self, Reader { asks: asked, told })
+    }
+}
+
+struct Next {
+    plan: Plan,
+    limits: [usize; SHARDS],
+    fills: [usize; SHARDS],
+    side_list_bytes: usize,
+    owner_bytes: usize,
+    hosted: Hosted,
+}
+
+impl Next {
+    fn of(plan: &Plan, hosted: Hosted) -> Self {
+        let fills = plan.shaped.puts as usize;
+        let (limits, fills) = shards(&plan.storage, fills);
+        let mut priced = EngineBudget::new(plan.allowance);
+        let side_list_bytes = match CapturePolicy::new(plan.capture, 0, &mut priced) {
+            Ok(_) => priced.used(),
+            Err(_) => usize::MAX,
+        };
+        Self {
+            plan: plan.clone(),
+            limits,
+            fills,
+            side_list_bytes,
+            owner_bytes: usize::MAX,
+            hosted,
+        }
+    }
+}
+
+impl Composes for Next {
+    fn next_start(&mut self) -> NextStart<'_> {
+        let reading = (self.hosted.reading)();
+        let plan = &self.plan;
+        NextStart {
+            storage: plan.configured,
+            placement: PLACEMENT,
+            index: Some(shard_config(&self.limits, &self.fills)),
+            buffers: plan.arena(),
+            depth: plan.depth(),
+            grant: plan.grant(),
+            tick: plan.tick(),
+            clock: self.hosted.provider,
+            serving_clock: &*self.hosted.serving_clock,
+            arena_budget: EngineBudget::new(plan.allowance),
+            budget: self.hosted.budget,
+            owner_bytes: self.owner_bytes,
+            side_list_bytes: self.side_list_bytes,
+            shaped: false,
+            reservation: match plan.reach {
+                Reach::Shared => Some(plan.limits),
+                Reach::Instance | Reach::Attached => None,
+            },
+            limits: plan.limits,
+            queue_depth: u32::from(plan.depth()),
+            bounds: plan.bounds,
+            intervals: INTERVALS,
+            reading,
+            counted: None,
+        }
+    }
+
+    fn owner_charged(&mut self, bytes: Option<usize>) {
+        self.owner_bytes = bytes.unwrap_or(usize::MAX);
+    }
+
+    fn filed(&mut self, again: bool) -> Filed {
+        (self.hosted.file.as_mut()).map_or(Filed::Admitted, |file| file.filed(again))
+    }
 }
 
 /// The buffers of the packet receive pool for `shaped`: the control reserve and data buffers for a window of

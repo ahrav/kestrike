@@ -1505,3 +1505,90 @@ fn a_parked_get_that_leaves_its_fill_returns_the_fill_record_to_the_next_begin()
         assert_eq!((outcome, bytes), (Some(Outcome::Complete), object));
     });
 }
+
+fn one_parked(
+    storage: &crate::storage::Storage<crate::storage::owner_fixture::TestPlatform>,
+) -> (
+    super::parked::Parked<'_, crate::storage::owner_fixture::TestPlatform>,
+    usize,
+) {
+    use super::parked::{Entry, Parked};
+    let follow = FollowConfig {
+        followers: 8,
+        fill_followers: 8,
+        peer_followers: 8,
+        wake: 4,
+    };
+    let mut parked = Parked::new(follow, 8, 1);
+    let follower = storage
+        .join_fill(
+            &key(10),
+            8,
+            4,
+            &mut crate::storage::WorkBudget::new(1 << 12),
+        )
+        .expect("a follower");
+    let request = RequestId::from_wire(request(3, 1));
+    let entry = Entry {
+        request,
+        peer: PeerId(0),
+        follower,
+    };
+    parked.park(entry, |_| true);
+    parked.check_tracking().unwrap();
+    (parked, usize::from(request.slot()))
+}
+
+#[test]
+fn a_parked_entry_is_owed_one_visit_from_its_join() {
+    use crate::storage::owner_fixture::{reserve, storage_filling};
+    let storage = storage_filling(8, 1);
+    let fill = reserve(&storage, &key(10), 0, FRAGMENT).expect("a local fill");
+    let (mut parked, slot) = one_parked(&storage);
+    assert_eq!(parked.view().owed, 1, "the join owes its entry one visit");
+    parked.begin_pass(0, Ok(()));
+    assert_eq!(
+        parked.check(),
+        None,
+        "premise: a pass checks no fill whose departure the owner sees"
+    );
+    parked.begin_visits();
+    assert_eq!(
+        (parked.visit(), parked.visit()),
+        (Some(slot), None),
+        "the first pass visits the entry once"
+    );
+    drop(parked.take(slot));
+    drop(fill);
+}
+
+#[test]
+fn taking_an_entry_settles_the_visit_it_is_owed() {
+    use crate::storage::owner_fixture::{reserve, storage_filling};
+    let storage = storage_filling(8, 1);
+    let fill = reserve(&storage, &key(10), 0, FRAGMENT).expect("a local fill");
+    let (mut parked, slot) = one_parked(&storage);
+    let follower = &parked.entry(slot).follower;
+    let followed = (follower.shard(), follower.serial());
+    parked.begin_pass(0, Ok(()));
+    parked.begin_visits();
+    assert_eq!(
+        parked.visit(),
+        Some(slot),
+        "premise: the pass visits the entry"
+    );
+    parked.departed(followed);
+    assert_eq!(
+        parked.view().owed,
+        1,
+        "premise: the fill's departure owes the entry a visit again"
+    );
+    drop(parked.take(slot));
+    parked.check_tracking().unwrap();
+    assert_eq!(
+        (parked.view().owed, parked.has_work(1, Ok(()))),
+        (0, false),
+        "the take settles the owed visit, and the empty table rests"
+    );
+    drop(fill);
+}

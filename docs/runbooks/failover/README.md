@@ -1577,6 +1577,16 @@ The count, as `131 of at most 4096 hosts listed`, takes in retired hosts and hos
 a host gives parts 4 and 5 `--retire <host>`. A start applies one check more than a tick or `check`: with no
 `population_cap` in `{config}` it refuses a file that lists no shard.
 
+An edit that adds a shard raises no census cap. Under a `{config}` with no `population_cap` the running unit keeps
+as its cap the shard count of the directory that it loaded at its start. From the tick that admits the edit,
+`cap_below` reads that cap and the higher shard count and `census-cap-below-shards` fires once, with
+`census-near-cap` where the census holds nine tenths of that cap. Neither `check` nor `install` names the cap. The
+run names it behind its `admitted` line, as
+``tick 8: the directory lists 5 shards and the census cap stays 4, the shard count of the directory this run loaded at its start: the configuration holds no `population_cap`, and the next start takes the directory's count``.
+The unit's next start takes the directory's count ([RB-census step 3](RB-census.md#step-3-raise-the-cap)). Under a
+`{config}` that holds `population_cap` the cap is that value at each start, and the line reads
+``the directory lists 5 shards, above the configuration's `population_cap` of 4: the census adds no shard once it lists 4``.
+
 `install` of part 5 keeps a copy of the former file, puts the judged bytes in place by a rename and syncs both. Its
 `installed` line names the copy with its SHA-256: record that path as `$kept`, and the digest. Exit 2, 6, 7 or 9 of
 part 4 or 5 is a stop: `{directory_file}` holds what it held, and the copy that the line of an exit 9 names goes with

@@ -653,3 +653,112 @@ fn a_capture_start_refused_for_want_of_a_slot_while_the_replacement_is_owed_ends
         );
     }
 }
+
+#[test]
+fn three_starts_in_a_row_that_can_start_no_pass_each_page_once_behind_reports_that_read_served() {
+    use crate::failover::report::alarm_tests::{catalog, row};
+    use crate::failover::report::status::serves;
+    use crate::failover::report::{Damage, Hold, Metadata};
+    use crate::failover::serving::State;
+
+    let _capturing = Capturing::set();
+    let base = roomy(1);
+    let unit = base.slot[1];
+    let cost = damaged_at_rest(&base, unit);
+    let unit_writes = Defect {
+        unit: FIRST_SLOT_UNIT,
+        span: layout().units - region() - FIRST_SLOT_UNIT,
+        reads: false,
+        writes: true,
+        times: u64::MAX,
+    };
+    let owed = Plan {
+        keys: WIDE,
+        gets: Gets::Owed(12_000),
+        ..VERIFY
+    };
+    let mut world = base.world.fork();
+    let named = shard_record(&world.volume.0);
+    let rows = catalog();
+    let mut spent = Vec::new();
+    for start in 1..=3 {
+        let faults = (unreadable(unit), Some(unit_writes));
+        let inc = world.incarnate_over(Identity::owner(), owed, faults);
+        let ran = inc.ran();
+        let rerun = Exit::Rerun(crate::host::Rerun::Withdrawn);
+        assert_eq!(
+            ran.exit, rerun,
+            "start {start}: the tenure ends with a rerun"
+        );
+        assert_eq!(
+            (ran.publications, inc.after.checkpoint, inc.after.cut),
+            (0, named.checkpoint, named.cut),
+            "start {start}: the record names the slot and the cut each start loads"
+        );
+        let warm = ran.warm.as_ref().expect("the load's report").warm;
+        assert_eq!(
+            (warm.unread_units, warm.installed),
+            (1, cost.hits),
+            "start {start}: the start loads warm and counts the unit unread"
+        );
+        let early = (ran.early.iter()).filter(|(_, got)| !matches!(got, Ok(None)));
+        let early: Vec<_> = early.map(|(n, got)| (*n, got.clone().map(drop))).collect();
+        let contended = Err("Pressure(Contended)".to_owned());
+        assert!(
+            !early.is_empty() && early.iter().all(|(_, got)| *got == contended),
+            "start {start}: a GET of a restored entry answers contended: {early:?}"
+        );
+        for (at, entry) in ran.entries.iter().enumerate() {
+            let state = (entry.serving, entry.withheld, entry.refusal, entry.hold);
+            let admitted = (Some(State::Serving), false, None, Some(Hold::Clear));
+            assert_eq!(state, admitted, "start {start}, report {at}");
+            assert!(
+                serves(entry) && entry.metadata == Some(Metadata::Open),
+                "start {start}, report {at}: the zone's unserved clock reads this report served"
+            );
+            let lost = entry
+                .retention
+                .map(|kept| (kept.first_damage, kept.unread_units));
+            assert_eq!(
+                (entry.publication_due, entry.served, lost),
+                (Some(true), Some(0), Some((Some(Damage::Unread), 1))),
+                "start {start}, report {at}: the report holds an owed publication, no completed read and the \
+                 unread unit, and no field of it names what refuses the start of a pass"
+            );
+        }
+        let last = ran.entries.last().expect("a report entry").captures;
+        assert!(
+            last.refused >= Some(1) && last.abandoned == Some(u64::from(layout().slots) - 1),
+            "start {start}: the last report counts the refused start: {last:?}"
+        );
+        let mut fired = firing(&ran.entries);
+        let failed = fired.iter().position(|(id, _)| *id == "write-failed");
+        let failed = failed.map(|at| fired.remove(at));
+        assert!(
+            failed.is_some_and(|(_, count)| count >= 1),
+            "start {start}: the unit writes the device refuses fire the row of failed writes"
+        );
+        let pages = (fired.iter()).filter(|(id, _)| row(&rows, id)["severity"] == "page");
+        let pages: Vec<_> = pages.copied().collect();
+        assert_eq!(
+            (fired.as_slice(), pages.as_slice()),
+            (
+                &[("retention-damage", 1), ("replacement-refused", 1)][..],
+                &[("replacement-refused", 1)][..]
+            ),
+            "start {start}: the rows that fire in the tenure's {} reports, and the one of them that pages",
+            ran.entries.len()
+        );
+        let risen = ran
+            .entries
+            .iter()
+            .position(|entry| entry.captures.refused >= Some(1));
+        assert_eq!(
+            risen,
+            Some(ran.entries.len() - 1),
+            "start {start}: the page's rise stands on the tenure's last report"
+        );
+        spent.push(inc.after.attempts - named.attempts);
+    }
+    assert_eq!(spent, [1, 2, 3], "each start spends one attempt");
+}

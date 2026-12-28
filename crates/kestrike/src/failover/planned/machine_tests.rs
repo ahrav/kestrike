@@ -18,6 +18,7 @@ pub(crate) enum Plant {
     /// The confirm of an unopened tenure requires a suffix of the own session in the record where its rule requires
     /// none.
     OwnSuffixRequired,
+    TransferStandbyIgnored,
 }
 
 thread_local! {
@@ -2689,6 +2690,14 @@ fn a_restart_or_roll_needs_no_standby_on_any_reach_and_a_transfer_keeps_w5() {
     assert_eq!(decoded, Ok(Reach::Shared), "a format with no reach byte");
     let failures = w5_by_reach();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+fn control_a_transfer_s_w5_dropped_fails_the_transfer_row_of_each_reach() {
+    let failures = with_plant(Plant::TransferStandbyIgnored, w5_by_reach);
+    let expected = [Reach::Shared, Reach::Instance, Reach::Attached]
+        .map(|reach| format!("{reach:?}: a transfer starts with no standby named"));
+    assert_eq!(failures, expected, "W5");
 }
 
 #[test]
