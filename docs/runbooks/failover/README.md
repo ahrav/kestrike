@@ -1078,7 +1078,14 @@ A decoder older than a record's writer refuses a later format with `Length` or
 `Version`: on either refusal from a build of a commit behind `main`'s head,
 build again from `main`'s head and decode again before the step takes its
 branch for a refused value; a refusal from a build of `main`'s head takes that
-branch. A coverage page holds no shard or page number of its own, so a page
+branch. The branch holds whatever range a build declares for the record's
+family: a refusal behind which the decoder's line `kestrike-record: cause:`
+names a format field inside the range that its `--version` prints for that
+family shows a value of a format the decoder reads that it still refuses, as
+a cut value and a volume record in format 4 with no shard are, so a read
+range that holds a record's format shows no decode of the record; keep the
+`val:` line and the refusal's lines with the decode's record. A coverage page
+holds no shard or page number of its own, so a page
 value read under another page's key decodes and prints as that key's page:
 only the key says which page the value is.
 
