@@ -816,7 +816,7 @@ fn the_owner_lock_serializes_bind_release_and_the_owner() {
     assert!(locked(bind_volume(&binder, VOLUME, ALLOWLISTED).map(drop)));
     drop(owner);
     bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
-    let owner = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let owner = super::fixture::acquired_once_free(&fixture.state_dir()).unwrap();
     assert!(
         locked(binder.release(&[])),
         "release waits for the application to stop"
@@ -1436,13 +1436,9 @@ fn a_release_over_a_record_of_format_5_restores_each_recorded_device_and_removes
     let written = bind_eni(&binder, Some(VOLUME), &FakeMetadata::new()).unwrap();
     let record = mappings_path(&fixture.state_dir());
     let text = fs::read_to_string(&record).unwrap();
-    let rest = text
-        .strip_prefix("format=4\n")
-        .expect("the writer's format line");
-    let marked = format!("format=5\n{rest}nvme.mark=4711\neni.mark=4712\n");
-    fs::write(&record, marked).unwrap();
+    assert!(text.starts_with("format=5\n"), "the writer's format line");
     let read = Mappings::read(&record).unwrap();
-    assert_eq!((&read.nvme, &read.eni), (&written.nvme, &written.eni));
+    assert_eq!(read, written);
     assert!(read.marks.nvme.is_some() && read.marks.eni.is_some());
     assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("vfio-pci"));
     binder.release(&[]).unwrap();
@@ -7807,7 +7803,7 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
     let kept = kind(binder.release_kept(&[]).0.map(Some));
     let plain = kind(binder.release(&[]).map(|()| None));
     let locked = (kind(binder.release_found(&[]).0), entries());
-    let holder = OwnerLock::acquire(&fixture.state_dir()).unwrap();
+    let holder = super::fixture::acquired_once_free(&fixture.state_dir()).unwrap();
     let beside = binder.release_found(&[]).0;
     drop(holder);
     let mut away = new_binder(&fixture);
@@ -8611,7 +8607,7 @@ fn a_clear_takes_the_locks_and_consults_the_other_owners_ahead_of_its_device_che
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     let record = rebooted(&fixture, &binder, (true, false));
-    let held = OwnerLock::acquire(&binder.state_dir).unwrap();
+    let held = super::fixture::acquired_once_free(&binder.state_dir).unwrap();
     assert_eq!(
         ended(binder.release_kept(&[]).0),
         Ended::Locked,
@@ -8974,14 +8970,15 @@ type Row = (
 #[derive(Debug, PartialEq)]
 enum BindEnd {
     Bound,
+    Exchanged,
     OverrideFailed,
-    BindFailed,
     Changed,
 }
 
 fn bind_end(bound: Result<Mappings, BindError>) -> Result<BindEnd, String> {
     let unrestored = match bound {
         Ok(_) => return Ok(BindEnd::Bound),
+        Err(BindError::Exchanged { .. }) => return Ok(BindEnd::Exchanged),
         Err(BindError::Unrestored(pair)) => *pair,
         Err(other) => return Err(format!("{other}")),
     };
@@ -8994,14 +8991,6 @@ fn bind_end(bound: Result<Mappings, BindError>) -> Result<BindEnd, String> {
             },
             BindError::Changed,
         ) if error.kind() == io::ErrorKind::NotFound => Ok(BindEnd::OverrideFailed),
-        (
-            BindError::Step {
-                step: "bind",
-                error: Some(_),
-                ..
-            },
-            BindError::Changed,
-        ) => Ok(BindEnd::BindFailed),
         (BindError::Changed, BindError::Changed) => Ok(BindEnd::Changed),
         (first, second) => Err(format!("Unrestored(({first}, {second}))")),
     }
@@ -9024,7 +9013,7 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
             "the controller, ahead of the count",
             CONTROLLER,
             Some((AT_THE_COUNT, ("nvme", "(null)"))),
-            BindEnd::OverrideFailed,
+            BindEnd::Exchanged,
         ),
         (
             "the controller, ahead of the override write",
@@ -9070,7 +9059,7 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
         ),
         (
             "the controller, between the override write and the unbind, by a function with no \
-             override, whose bind the kernel refuses",
+             override",
             CONTROLLER,
             Some((
                 |binder, act| {
@@ -9078,15 +9067,13 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                         .kernel
                         .before_write
                         .replace(Some(("nvme/unbind", act)));
-                    binder.kernel.fail.replace(Some("vfio-pci/bind"));
                 },
                 ("nvme", "(null)"),
             )),
-            BindEnd::BindFailed,
+            BindEnd::Changed,
         ),
         (
-            "the ENI, between the override write and the unbind, by a function with no override, \
-             whose bind the kernel refuses",
+            "the ENI, between the override write and the unbind, by a function with no override",
             ENA,
             Some((
                 |binder, act| {
@@ -9094,11 +9081,10 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                         .kernel
                         .before_write
                         .replace(Some(("ena/unbind", act)));
-                    binder.kernel.fail.replace(Some("vfio-pci/bind"));
                 },
                 ("ena", "(null)"),
             )),
-            BindEnd::BindFailed,
+            BindEnd::Changed,
         ),
         ("the ENI, no exchange", ENA, None, BindEnd::Bound),
         (
@@ -9186,17 +9172,17 @@ fn a_function_exchanged_at_a_device_s_address_behind_its_last_resolution_gets_no
                 None,
                 (vfio.clone(), vfio.clone()),
             ),
-            (Some(_), BindEnd::OverrideFailed) => (
+            (Some(_), BindEnd::OverrideFailed | BindEnd::Exchanged) => (
                 Vec::new(),
-                true,
+                end == BindEnd::OverrideFailed,
                 Some("(null)\n"),
                 (Some(driver.to_owned()), None),
             ),
-            (Some(_), BindEnd::BindFailed) => (
-                vec![kernel_unbind.as_str(), "vfio-pci/bind"],
+            (Some((_, (on, stated))), BindEnd::Changed) if on == driver => (
+                vec![kernel_unbind.as_str()],
                 true,
                 Some("vfio-pci\n"),
-                (None, None),
+                (None, vfio.clone().filter(|_| stated == "vfio-pci")),
             ),
             (Some(_), _) => (
                 vec![kernel_unbind.as_str(), "vfio-pci/bind"],
