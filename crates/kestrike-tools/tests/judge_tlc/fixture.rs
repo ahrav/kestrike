@@ -46,7 +46,6 @@ pub(crate) const REPORT_END: &str = "End of statistics.\n";
 pub(crate) const TRACE: &str = "Error: The behavior up to this point is:";
 pub(crate) const COUNTEREXAMPLE: &str =
     "Error: The following behavior constitutes a counter-example:";
-/// The back edge of the healthy log of each temporal control of the loss fence.
 pub(crate) const BACK_TO_STATE: &str =
     "Back to state 1: <Tick line 1, col 1 to line 1, col 2 of module M>\n";
 /// The files of the evidence directory's top that [`Fixture::write`] writes, and the judge's two
