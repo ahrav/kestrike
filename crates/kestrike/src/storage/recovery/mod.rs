@@ -142,6 +142,8 @@ mod root_tests;
 #[cfg(test)]
 pub(crate) mod sealed_tests;
 mod sector;
+#[cfg(test)]
+mod sector_frame;
 #[cfg(kani)]
 mod sector_kani;
 #[cfg(test)]
