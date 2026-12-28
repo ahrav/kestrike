@@ -2544,6 +2544,17 @@ pub(crate) mod tests {
 
     const ABOVE_EVERY_PID: u32 = u32::MAX;
     const CHILD_DEADLINE: Duration = Duration::from_secs(60);
+    /// The longest the watch thread of the held-pipe case waits for the
+    /// spawn's return.
+    const RETURN_BOUND: Duration = Duration::from_secs(10);
+    /// The seconds behind which the holder of the held-pipe case ends
+    /// itself: a bound for a holder whose case's process is gone. It
+    /// outlasts both waits that can stand ahead of the case's kill, the wait
+    /// for the spawn's return and the case's reap of the shell, so the
+    /// holder lives at its kill on every path of the case.
+    const HOLDER_ALARM_S: libc::c_uint = 120;
+    const _: () =
+        assert!(HOLDER_ALARM_S as u64 > CHILD_DEADLINE.as_secs() + RETURN_BOUND.as_secs());
 
     fn quiet(program: &str) -> Command {
         let mut command = Command::new(program);
@@ -5019,8 +5030,8 @@ pub(crate) mod tests {
     /// and a shell reaps each child whose end it is signalled. The case
     /// kills the holder behind its own reap of the shell, whose end hands
     /// the holder to this process, a subreaper. The case sets SIGCHLD to
-    /// its default action, so the holder keeps its ID from its fork to
-    /// this case's wait.
+    /// its default action and the holder's alarm outlasts the case's two
+    /// waits, so the holder keeps its ID from its fork to this case's wait.
     #[test]
     fn a_spawn_returns_while_another_forked_process_holds_its_status_pipe_s_write_end() {
         use std::io::Read;
@@ -5042,7 +5053,7 @@ pub(crate) mod tests {
             let mut holder = [0; size_of::<libc::pid_t>()];
             noted.read_exact(&mut holder).unwrap();
             let holder = libc::pid_t::from_ne_bytes(holder);
-            let prompt = returns.recv_timeout(Duration::from_secs(10)).is_ok();
+            let prompt = returns.recv_timeout(RETURN_BOUND).is_ok();
             let ends = [status, report]
                 .map(|end| std::fs::read_link(format!("/proc/{holder}/fd/{end}")).ok());
             // Behind a prompt return the kill waits for the case's reap of
@@ -5068,7 +5079,7 @@ pub(crate) mod tests {
                 0 => {
                     let above = super::Word::from(report) + 1;
                     super::raw(libc::SYS_close_range, [above, u32::MAX.into(), 0, 0, 0, 0]);
-                    libc::alarm(40);
+                    libc::alarm(HOLDER_ALARM_S);
                     loop {
                         libc::pause();
                     }
