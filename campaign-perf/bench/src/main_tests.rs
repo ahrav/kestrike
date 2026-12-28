@@ -449,11 +449,11 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
         Rig::new("no-fill-line").driven(&[seed, no_line]),
         "0 FILL-BUSY lines",
     );
-    let more = ("STAND_IN_FILLS", "3");
-    unknown(
-        Rig::new("more-fills").driven(&[seed, more]),
-        "the load holds 2 acknowledged fills, and FILL-BUSY states 3",
-    );
+    for stated in ["3", "1"] {
+        let fault = format!("the load holds 2 acknowledged fills, and FILL-BUSY states {stated}");
+        let other = ("STAND_IN_FILLS", stated);
+        unknown(Rig::new("other-fills").driven(&[seed, other]), &fault);
+    }
     for (name, value, fault) in [
         ("STAND_IN_WORKLOAD", "ab", "a workload of SHA-256 ab, and"),
         (
@@ -521,6 +521,30 @@ fn a_run_that_the_generator_bounds_or_whose_share_is_unknown_gives_no_figure() {
         &bound[3..]
     );
     assert!(tracked(merge).contains(&twin), "the cell's own bound");
+    let floor = "pub(crate) const EDGES_BYTES: u64 = 2 * super::ops::BLOCK as u64;";
+    let block = "pub(crate) const BLOCK: usize = 64;";
+    let ops = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/ops.rs";
+    assert!(tracked(merge).contains(floor) && tracked(ops).contains(block));
+    assert_eq!(crate::HIT_BYTES, 2 * 64, "the cell's own floor");
+    let compared = |bytes: u64, pattern_us: u64| {
+        let whole = "\"compared_bytes\":67108864";
+        stated(pattern_us, "0", 20_000).replace(whole, &format!("\"compared_bytes\":{bytes}"))
+    };
+    let (ended, out) = ran(&compared(384, 200));
+    assert_eq!(ended, Ok(()), "three hits at the floor: {out}");
+    for (generator, fault) in [
+        (
+            compared(0, 200),
+            "generator.compared_bytes is 0, and 3 hits take 128 each or more",
+        ),
+        (
+            compared(383, 200),
+            "generator.compared_bytes is 383, and 3 hits take 128 each or more",
+        ),
+        (compared(67_108_864, 0), "generator.pattern_us is 0"),
+    ] {
+        unknown(ran(&generator), fault);
+    }
     let bounds = "the harness bounds the run: generator.share_ppm is 250000";
     unknown(ran(&stated(5_000, "250000", 20_000)), bounds);
     for (generator, fault) in [
@@ -551,8 +575,8 @@ fn the_share_of_a_generator_whose_two_byte_counts_differ_is_the_one_its_members_
         let record = json::parse(record).expect("the record reads");
         record.member("generator").cloned().expect("a generator")
     };
-    let span_us = 60_000_366;
-    assert_eq!(unbounded(Some(&generator(WRITTEN)), span_us), Ok(()));
+    let (span_us, hits) = (60_000_366, 1);
+    assert_eq!(unbounded(Some(&generator(WRITTEN)), span_us, hits), Ok(()));
     for (from, to) in [
         (
             r#""compared_bytes":2932928189"#,
@@ -565,7 +589,7 @@ fn the_share_of_a_generator_whose_two_byte_counts_differ_is_the_one_its_members_
     ] {
         assert_eq!(WRITTEN.matches(from).count(), 1, "{from}");
         let other = generator(&WRITTEN.replace(from, to));
-        let refusal = unbounded(Some(&other), span_us).expect_err("another share");
+        let refusal = unbounded(Some(&other), span_us, hits).expect_err("another share");
         assert!(
             refusal.contains("generator.share_ppm is 10202, which its own members do not give"),
             "{refusal}"

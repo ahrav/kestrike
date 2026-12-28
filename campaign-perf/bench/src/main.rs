@@ -54,7 +54,7 @@ CAMPAIGN_SLOW=<f>, a decimal above 0 and at most 1, it spends f times each of th
 processor time behind the run and adds each spend to its time. It exits with the check's status where
 that is not 0, and 128 where it read no whole run, where the run's cell-record is of another form, exit,
 run, workload, shape, compare or samples file, and where that record states a generator.share_ppm of 250000 or more,
-or none.";
+or none, a generator.pattern_us of 0, or fewer generator.compared_bytes than 128 for each hit.";
 
 pub(crate) const UNKNOWN: u8 = 128;
 
@@ -64,6 +64,9 @@ pub(crate) const SAMPLES: &str = "cell-samples";
 
 /// The generator's share of a saturation at which a run gives no figure. It equals `BOUND_PPM` of the measurement cell's `merge.rs`.
 pub(crate) const GENERATOR_PPM: u64 = 250_000;
+
+/// Each saturation hit contributes [`HIT_BYTES`] to the minimum `generator.compared_bytes`.
+pub(crate) const HIT_BYTES: u64 = 128;
 
 const FILE_LIMIT: u64 = 1 << 20;
 
@@ -266,8 +269,8 @@ fn agree(
     Ok(())
 }
 
-/// `unbounded` refuses a run at [`GENERATOR_PPM`] or above, by the share of the harness's own compare in the saturation. It computes that share from the generator's members, whose span has to be `span_us`.
-fn unbounded(generator: Option<&json::Value>, span_us: u64) -> Result<(), String> {
+/// `unbounded` requires the generator's reported `share_ppm` to be below [`GENERATOR_PPM`], its span to match the saturation's `span_us`, and its `pattern_us` to be positive. The per-hit floor `hits * HIT_BYTES` must fit in `u64` and be at most `generator.compared_bytes`.
+fn unbounded(generator: Option<&json::Value>, span_us: u64, hits: u64) -> Result<(), String> {
     let absent = || "the harness's share is unknown: generator".to_owned();
     let names = [
         "compared_bytes",
@@ -288,6 +291,18 @@ fn unbounded(generator: Option<&json::Value>, span_us: u64) -> Result<(), String
     if span != span_us {
         return Err(format!(
             "the generator's span is {span} microseconds, and the saturation holds {span_us}"
+        ));
+    }
+    if pattern_us == 0 {
+        return Err(format!("{}.pattern_us is 0", absent()));
+    }
+    if hits
+        .checked_mul(HIT_BYTES)
+        .is_none_or(|floor| compared < floor)
+    {
+        return Err(format!(
+            "{}.compared_bytes is {compared}, and {hits} hits take {HIT_BYTES} each or more",
+            absent()
         ));
     }
     let wide = |one: u64, other: u64| u128::from(one) * u128::from(other);
@@ -380,7 +395,13 @@ pub(crate) fn driven(
     let record = Record::of(&text(&path)?, &launched).map_err(stated)?;
     let judged = record.samples_sha256().map_err(stated)?;
     let samples = read(&state.join(SAMPLES), judged)?;
-    unbounded(record.generator(), samples.span_us[samples::SATURATION]).map_err(stated)?;
+    let hits = u64::try_from(samples.hit_us.len()).unwrap_or(u64::MAX);
+    unbounded(
+        record.generator(),
+        samples.span_us[samples::SATURATION],
+        hits,
+    )
+    .map_err(stated)?;
     agree(&said, &samples, &launched).map_err(unknown)?;
     let work = work::digest(judge_seed, &samples);
     let mut hit_us = samples.hit_us;
