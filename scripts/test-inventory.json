@@ -4572,6 +4572,7 @@
             "host::duties::transfer_tests::writes_tests::a_strayed_tenure_with_no_roll_cap_serves_on_behind_the_resume_of_its_transfer",
             "host::duties::transfer_tests::writes_tests::a_tenure_whose_authority_ends_beside_an_open_write_writes_no_transfer_and_stays_shut",
             "host::duties::transfer_tests::writes_tests::a_tenure_with_a_failed_payload_write_resumes_a_transfer_before_any_drain_and_restarts",
+            "host::duties::transfer_tests::a_tenure_with_a_failed_metadata_write_rolls_at_a_transfer_request_and_the_next_hands_the_shard_over",
             "host::duties::transfer_tests::writes_tests::a_transfer_asked_of_a_strayed_tenure_restarts_its_owner_once_and_the_next_tenure_transfers",
             "host::duties::transfer_tests::writes_tests::a_transfer_beside_a_quiet_device_withdraws_on_the_turn_a_restart_does",
             "host::duties::transfer_tests::writes_tests::a_transfer_over_a_running_pass_publishes_it_and_withdraws_behind_the_end_of_its_unit_write",

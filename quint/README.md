@@ -3770,8 +3770,9 @@ lineage registrant set, which C reads from tenure arithmetic:
 For a start of production, `END` is a premise about the whole start sequence
 and not about its preempt: at the fencing boundary every attempt of an
 earlier tenure has ended, by the step of that start's road. At a same-host
-restart the step is the disable of the controller in the connect, ahead of
-the preempt. At a takeover of a lost host it is the detach and two complete
+restart behind a killed process the step is the disable of the controller in
+the connect, ahead of the preempt. Behind an orderly end it is the ended
+owner's own drain, which lets go of the device behind a proven stop. At a takeover of a lost host it is the detach and two complete
 listings ahead of the takeover's write, with END-foreign beside them. At a
 planned transfer it is the outgoing owner's wait for the posted success of
 each of its payload and checkpoint writes, with END-foreign behind it.
@@ -4546,7 +4547,8 @@ END-foreign and NEW-EXCLUSION or the independent-copy architecture, and the
 obligations the model hands to U1 through U13 are tracked in the provider-contract handoff.
 END-self was measured false on `io2` with one host attached, so no contract
 for it can hold there. A same-host restart takes `END` from the disable in
-its connect.
+its connect behind a killed process, and from the ended owner's drain behind
+an orderly end.
 
 ## Suffix model
 

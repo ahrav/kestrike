@@ -21206,6 +21206,7 @@
         "host::duties::transfer_tests::writes_tests::a_payload_run_staged_behind_two_writes_leaves_in_no_turn_behind_the_count_of_a_transfer",
         "host::duties::transfer_tests::writes_tests::a_payload_write_that_fails_under_the_drain_of_a_transfer_resumes_the_tenure_there",
         "host::duties::transfer_tests::writes_tests::a_strayed_tenure_with_no_roll_cap_serves_on_behind_the_resume_of_its_transfer",
+        "host::duties::transfer_tests::a_tenure_with_a_failed_metadata_write_rolls_at_a_transfer_request_and_the_next_hands_the_shard_over",
         "host::duties::transfer_tests::writes_tests::a_transfer_asked_of_a_strayed_tenure_restarts_its_owner_once_and_the_next_tenure_transfers",
         "host::duties::transfer_tests::writes_tests::a_transfer_over_a_running_pass_publishes_it_and_withdraws_behind_the_end_of_its_unit_write",
         "net::owner_drain_tests::a_local_fill_refused_behind_the_mutation_stop_takes_its_bytes_after_the_resume_and_a_staged_run_is_given_up",
