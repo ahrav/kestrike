@@ -62,8 +62,10 @@ struct Bare {
     bytes: Vec<(CommandToken, Vec<u8>)>,
     takes: Option<usize>,
     unwinds: bool,
-    /// The next pick unwinds behind its pushes.
+    /// The next pick unwinds behind its pushes, where it finds no completion in `late`.
     pick_unwinds: bool,
+    /// The completions that come to the driver behind its next pick.
+    late: Vec<Completion>,
     /// The bytes of the device above the cap that a case puts on it.
     spare: u64,
     /// The driver keeps what it took to itself: no pick reports it drained.
@@ -177,6 +179,11 @@ unsafe impl Disk for Handle {
             bare.ready.pop_front();
         }
         bare.drained = !bare.unrung;
+        let late = std::mem::take(&mut bare.late);
+        if !late.is_empty() {
+            bare.ready.extend(late);
+            return;
+        }
         let unwinds = std::mem::take(&mut bare.pick_unwinds);
         drop(bare);
         assert!(!unwinds, "the pick unwinds behind its pushes");
@@ -759,42 +766,167 @@ fn a_command_of_another_caller_under_a_token_of_the_disk_reaches_no_driver() {
     );
 }
 
+/// The words of the unwind that [`Bare`]'s pick raises, where `call` unwinds with them.
+fn unwound<T>(call: impl FnOnce() -> T) -> Option<&'static str> {
+    let caught = std::panic::catch_unwind(AssertUnwindSafe(call)).err()?;
+    caught.downcast_ref::<&str>().copied()
+}
+
+/// A disk whose stream has a write of each extent out, and an ask that `shown` says is answered.
+struct Streaming<'a> {
+    setup: Setup,
+    inner: Handle,
+    kept: Kept<'a>,
+    whole: u32,
+    disk: Recorder<'a, Handle>,
+}
+
+impl<'a> Streaming<'a> {
+    fn over(arena: &'a BufferArena<TestPlatform>, shown: bool) -> Self {
+        let (setup, inner, kept) = (owner_setup(), Handle::default(), Kept::default());
+        let whole = free(arena);
+        let desk = armed(&setup, 20_000);
+        let mut disk = Recorder::new(inner.clone(), desk, arena, Rc::clone(&kept));
+        asks(&setup.state, 1);
+        passed(&mut disk);
+        inner.0.borrow_mut().unrung = !shown;
+        turned(&mut disk, 8);
+        inner.0.borrow_mut().unrung = false;
+        assert_eq!(standing(&setup).is_some(), shown);
+        Self {
+            setup,
+            inner,
+            kept,
+            whole,
+            disk,
+        }
+    }
+}
+
+/// The stream's closing record counts `landed` terminals and each other write as outstanding, and the buffers of
+/// those others are out of their pool, with the adapter.
+fn left(
+    setup: &Setup,
+    kept: &Kept<'_>,
+    (arena, whole): (&BufferArena<TestPlatform>, u32),
+    landed: u32,
+) {
+    let out = 4 - landed;
+    let ended = json!({
+        "submitted": 4, "terminals": [{"status": {"nvme": 0}, "count": landed}], "outstanding": out,
+    });
+    assert_eq!(standing(setup).unwrap()["ended"], ended);
+    assert_eq!(
+        (kept.borrow().len() as u32, free(arena)),
+        (out, whole - out)
+    );
+}
+
+const UNWOUND: Option<&str> = Some("the pick unwinds behind its pushes");
+
+/// Two terminals of the cache with one of the disk's own between them.
+fn three(own: CommandToken) -> [Completion; 3] {
+    let landed = |token| Completion {
+        token,
+        status: LANDED,
+    };
+    let cache = |at: u64| landed(CommandToken::from_raw(at << 16));
+    [cache(1), landed(own), cache(2)]
+}
+
 /// A pick of the driver that unwinds behind its pushes leaves in the caller's sink what the bare driver leaves there,
-/// less the disk's own terminals, at the unwind itself: a proven stop behind it takes nothing back. The disk submits
-/// nothing on the way out. What waits in the disk for a sink with room keeps it from reading drained.
+/// less the disk's own terminals, at the unwind itself: a proven stop behind it takes nothing back. The disk's stream
+/// ends there with its record and its buffers, so a later ask begins none under a token that a write still carries.
 #[test]
 fn a_pick_that_unwinds_hands_on_what_the_driver_pushed_ahead_of_the_unwind() {
-    let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
-    let inner = Handle::default();
-    let mut disk = Recorder::new(inner.clone(), armed(&setup, 0), &arena, Kept::default());
-    asks(&setup.state, 1);
-    passed(&mut disk);
-    turned(&mut disk, 8);
-    let cache = [1, 2].map(|at: u64| Completion {
-        token: CommandToken::from_raw(at << 16),
-        status: LANDED,
-    });
-    inner.ends(cache[0].token, LANDED);
-    inner.ends(inner.own(0)[0], LANDED);
-    inner.ends(cache[1].token, LANDED);
+    let Streaming {
+        setup,
+        inner,
+        kept,
+        whole,
+        mut disk,
+        ..
+    } = Streaming::over(&arena, true);
+    let [first, own, second] = three(inner.own(0)[0]);
+    inner.0.borrow_mut().ready.extend([first, own, second]);
     inner.0.borrow_mut().pick_unwinds = true;
     let mut out = Vec::with_capacity(8);
     let pick = || disk.pick_completions(&mut CompletionSink::new(&mut out, 8));
-    let unwound = std::panic::catch_unwind(AssertUnwindSafe(pick)).unwrap_err();
-    let said = unwound.downcast_ref::<&str>().copied();
-    assert_eq!(said, Some("the pick unwinds behind its pushes"));
-    assert_eq!(out, cache);
-    assert_eq!(inner.own(EXTENTS), [], "no turn behind the unwind");
-    assert_eq!(turned(&mut disk, 8), [], "handed on once");
-    // The look for the ask's answer takes what a full sink left with the driver.
+    assert_eq!(unwound(pick), UNWOUND);
+    assert_eq!(out, [first, second]);
     asks(&setup.state, 2);
-    for completion in cache {
-        inner.ends(completion.token, LANDED);
+    for _ in 0..2 {
+        assert_eq!(turned(&mut disk, 8), [], "handed on once");
     }
-    assert_eq!(turned(&mut disk, 1), cache[..1]);
+    assert_eq!(inner.own(EXTENTS), [], "no write behind the unwind");
+    left(&setup, &kept, (&arena, whole), 1);
+}
+
+/// The pick that the disk makes for an ask's answer behind the cache's own hands on what the driver pushed ahead of its
+/// unwind as well, and the disk's terminal in it is counted. A disk that left them where the cache's next pick finds
+/// them would lose them at a proven stop, behind which no pick comes.
+#[test]
+fn a_pick_for_an_answer_that_unwinds_hands_on_what_the_driver_pushed_ahead_of_the_unwind() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let Streaming {
+        setup,
+        inner,
+        kept,
+        whole,
+        mut disk,
+        ..
+    } = Streaming::over(&arena, false);
+    let [first, own, second] = three(inner.own(0)[0]);
+    inner.0.borrow_mut().late.extend([first, own, second]);
+    inner.0.borrow_mut().pick_unwinds = true;
+    let mut out = Vec::with_capacity(8);
+    let pick = || disk.pick_completions(&mut CompletionSink::new(&mut out, 8));
+    assert_eq!(unwound(pick), UNWOUND);
+    assert_eq!(out, [first, second]);
+    inner.0.borrow_mut().stops = true;
+    assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    drop(disk.returned());
+    left(&setup, &kept, (&arena, whole), 1);
+}
+
+/// A pick of the driver that unwinds at the hand-back ends the wait there: the terminals it pushed are counted, the
+/// closing record stands, and the buffer of each write with none is with the adapter by the time the unwind leaves.
+#[test]
+fn a_pick_that_unwinds_at_the_hand_back_leaves_the_closing_record_and_the_kept_buffers() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let Streaming {
+        setup,
+        inner,
+        kept,
+        whole,
+        disk,
+        ..
+    } = Streaming::over(&arena, true);
+    let pushed = three(inner.own(0)[0]);
+    inner.0.borrow_mut().ready.extend(pushed);
+    inner.0.borrow_mut().pick_unwinds = true;
+    assert_eq!(unwound(|| disk.returned()), UNWOUND);
+    left(&setup, &kept, (&arena, whole), 1);
+}
+
+/// The pick for an ask's answer takes what a full sink left with the driver, and what waits in the disk for a sink with
+/// room keeps it from reading drained.
+#[test]
+fn a_completion_that_waits_in_the_disk_for_room_keeps_it_from_reading_drained() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let Streaming {
+        setup,
+        inner,
+        mut disk,
+        ..
+    } = Streaming::over(&arena, true);
+    let [first, _, second] = three(inner.own(0)[0]);
+    asks(&setup.state, 2);
+    inner.0.borrow_mut().ready.extend([first, second]);
+    assert_eq!(turned(&mut disk, 1), [first]);
     assert!(inner.drained() && !disk.drained());
-    assert_eq!(turned(&mut disk, 1), cache[1..]);
+    assert_eq!(turned(&mut disk, 1), [second]);
     assert!(disk.drained());
 }
 
