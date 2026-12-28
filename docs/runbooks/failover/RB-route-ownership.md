@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 34 |
+| Revision | 35 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first four, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -78,8 +78,11 @@ The count takes a shard that the tick read in class `Fresh` or `Blocked`, under 
 two stretches (UNFENCED-LOST in `report/status/build.rs`):
 
 - **Ahead of the bump:** the shard record reads `attempts: 0`, which no session has activated. The shard's row in
-  `status.json` reads state `Initial` with no blocker, or `VolumeImpaired` or `LossUnconfirmed` where its volume
-  reads so. No row of this stretch reads `RetirementRequested`: the survey joins an owner's entry to a shard only
+  `status.json` reads state `Initial` with no blocker, or `VolumeImpaired` where its volume reads impaired, or
+  `LossUnconfirmed` in either of that state's two cases: its volume reads lost with the loss unconfirmed, or its
+  record states single reach and its owner's host report is stale or absent outside warm-up
+  (`ShardState::LossUnconfirmed`). No row of this stretch reads `RetirementRequested`: the survey joins an owner's
+  entry to a shard only
   at an activated tenure, which a record at `attempts: 0` has none of (`shard_records` of the loop's
   observation), so it gives that state behind the bump alone.
 - **Behind the bump:** the shard record reads `attempts:` above 0, at the generation, owner and attempt counter
@@ -227,7 +230,8 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     a shard a candidate, or leave one unjudged or unconfirmed past the timeout.
 - **Expected invariant:** the reads change nothing. A candidate total that equals the count confirms no shard.
 - **Timeout:** three documents, or three tick periods (`tick_us`, default 10 s) behind the last document read
-  where no document with a later `tick` arrives.
+  where no new document arrives. A document is new where its `tick` or its `observed_at_us` differs from the
+  last one read: a restarted service counts its ticks from 1, so the new `tick` can be the lower one.
 - **Deviation:** a record that names another generation or owner than this step's earlier read of it did, or a
   page 0 that holds a session's fence of the record's generation at an epoch of at most twice its `attempts:`,
   ends the state for that shard, and shows no service: record it, and judge a new generation by its own reads.
@@ -319,7 +323,8 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
   line the reader cannot place among the five cases: record the receipt's lines and escalate.
 - **Retry or reconcile:** read the receipt again on the next document.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the receipt's five lines with its `ver:` line. Add them to step U1's escalation.
+- **Evidence:** the receipt's five lines with its `ver:` line. Add them to the escalation that stands, step U1's
+  or step U2's own.
 
 ## The label `ended-registrant`
 

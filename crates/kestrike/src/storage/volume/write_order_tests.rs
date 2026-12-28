@@ -1,5 +1,6 @@
 use super::super::checkpoint::tests::tenure_of;
 use super::super::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
+use super::super::device::identify_fixture::{EBS, HDD_8061, HDD_CD02, NVME_CD01};
 use super::super::device::sim::SimControl;
 use super::super::device::{
     BlockWrite, BufferArena, CommandToken, DeviceAcceptance, Operation, PoolKind, Refusal,
@@ -7,7 +8,7 @@ use super::super::device::{
 use super::super::owner::Storage;
 use super::super::record::Crc32c;
 use super::super::test_platform::TestPlatform;
-use super::super::volume_fixture::{TestVolume, facts_for, step};
+use super::super::volume_fixture::{TestVolume, facts_modelled, step};
 use super::WriteSet;
 use super::bootstrap_tests::arena_maintaining;
 use super::placement_tests::default_prefix_layout;
@@ -27,6 +28,8 @@ type Row = (DeviceKind, (u16, u16));
 
 const ROTATING: Row = (DeviceKind::Hdd, (0x1d0f, 0xcd02));
 
+const ATTACHED: Row = (DeviceKind::Hdd, (0x1d0f, 0x8061));
+
 const HELD: Result<u32, Refusal> = Err(Refusal::TableFull { abandoned: 0 });
 
 const SENT: Result<u32, Refusal> = Ok(IO_UNIT as u32);
@@ -37,7 +40,13 @@ fn attach_row<'s, 'a>(
     (kind, pci): Row,
     authority: crate::storage::ServingAuthority,
 ) -> (TestVolume<'s, 'a>, SimControl) {
-    let facts = facts_for(CAPACITY, BUFFER);
+    let model = match (kind, pci) {
+        (DeviceKind::Ebs, _) => EBS.model,
+        (DeviceKind::Nvme, _) => NVME_CD01.model,
+        (DeviceKind::Hdd, (0x1d0f, 0x8061)) => HDD_8061.model,
+        (DeviceKind::Hdd, _) => HDD_CD02.model,
+    };
+    let facts = facts_modelled(model, CAPACITY, BUFFER);
     let (facts, _) =
         DeviceAcceptance::form_over(kind, String::new(), String::new(), pci, facts, true);
     attach_over(storage, arena, TICK, authority, device_reporting(7, facts))
@@ -245,11 +254,11 @@ fn a_volume_whose_platform_gives_no_sample_sends_the_write() {
 }
 
 #[test]
-fn the_order_holds_on_each_device_of_the_kind_hdd_and_on_no_other_kind() {
+fn the_order_holds_on_the_hdd_disk_of_the_instance_s_own_controller_and_on_no_other_device() {
     let rows = [
         ((DeviceKind::Ebs, (0x1d0f, 0x8061)), SENT, 0),
         ((DeviceKind::Nvme, (0x1d0f, 0xcd01)), SENT, 0),
-        ((DeviceKind::Hdd, (0x1d0f, 0x8061)), HELD, 1),
+        (ATTACHED, SENT, 0),
         (ROTATING, HELD, 1),
     ];
     for (row, outcome, kept) in rows {
@@ -262,6 +271,32 @@ fn the_order_holds_on_each_device_of_the_kind_hdd_and_on_no_other_kind() {
         let _standing = read_held(&storage, &mut volume, &control, 0);
         assert_eq!(attempt(&mut volume, &arena, set), outcome, "{row:?}");
         assert_eq!(volume.report().writes_kept_back, kept, "{row:?}");
+    }
+}
+
+#[test]
+fn an_hdd_volume_of_the_ebs_controller_holds_back_no_write_beside_a_standing_read_at_a_join_of_one_buffer_and_at_none()
+ {
+    for join in [0, BUFFER] {
+        let storage = storage_changed(READS, |config| config.write_join = join).expect("valid");
+        let arena = arena_with(4, 9);
+        let authority = crate::storage::ServingAuthority::fixture();
+        let (mut volume, control) = attach_row(&storage, &arena, ATTACHED, authority);
+        storage.platform.ticks(&[Some(SAMPLE)]);
+        let (_extent, set) = write_set(&storage, &mut volume, 1);
+        let _standing = read_held(&storage, &mut volume, &control, 0);
+        let accepted = control.accepted(Operation::Write);
+        assert_eq!(attempt(&mut volume, &arena, set), SENT, "join {join}");
+        volume.flush_writes();
+        assert_eq!(
+            (
+                volume.waiting_runs(),
+                control.accepted(Operation::Write) - accepted,
+                volume.report().writes_kept_back
+            ),
+            (0, 1, 0),
+            "join {join}: the write stands at the device beside the read"
+        );
     }
 }
 
@@ -340,4 +375,79 @@ fn a_joined_run_waits_sealed_while_a_read_command_stands() {
         (volume.waiting_runs(), control.accepted(Operation::Write)),
         (0, accepted + 1)
     );
+}
+
+#[test]
+fn a_run_that_the_count_would_hold_is_sealed_where_a_read_command_stands_and_goes_out_when_the_read_ends()
+ {
+    use super::write::{HOLD_WRITES, RunState};
+    for reading in [false, true] {
+        let storage = storage_changed(2, |config| {
+            config.write_join = BUFFER;
+            config.slot_count = 2 * HOLD_WRITES as usize + 4;
+        })
+        .expect("valid");
+        let arena = arena_with(4, HOLD_WRITES + 6);
+        let (mut volume, control) = attach_rotating(&storage, &arena);
+        storage.platform.ticks(&[Some(SAMPLE)]);
+        let sets: Vec<_> = (0..2 * HOLD_WRITES + 1)
+            .map(|_| write_set(&storage, &mut volume, 1))
+            .collect();
+        assert!(
+            volume.write_room() > HOLD_WRITES,
+            "premise: the writes' room holds the count and a run"
+        );
+        let accepted = control.accepted(Operation::Write);
+        for at in 0..HOLD_WRITES as usize {
+            assert_eq!(attempt(&mut volume, &arena, sets[2 * at].1), SENT);
+            volume.flush_writes();
+            control.hold(last_submitted(&control));
+        }
+        assert_eq!(
+            (
+                control.accepted(Operation::Write) - accepted,
+                volume.waiting_runs()
+            ),
+            (HOLD_WRITES as usize, 0),
+            "premise: the count of writes stands at the device"
+        );
+        let standing = reading.then(|| read_held(&storage, &mut volume, &control, 0));
+        let last = sets[2 * HOLD_WRITES as usize].1;
+        assert_eq!(
+            attempt(&mut volume, &arena, last),
+            SENT,
+            "the segment opens a run"
+        );
+        volume.flush_writes();
+        let newest = volume.runs[*volume.open_runs.back().expect("a run waits") as usize].state;
+        let (state, kept) = if reading {
+            (RunState::Sealed, 1)
+        } else {
+            (RunState::Open, 0)
+        };
+        assert_eq!(
+            (
+                newest,
+                control.accepted(Operation::Write) - accepted,
+                volume.report().writes_kept_back
+            ),
+            (state, HOLD_WRITES as usize, kept),
+            "reading {reading}: the round seals the run that the count alone would hold open"
+        );
+        let Some(standing) = standing else {
+            continue;
+        };
+        let mut out = Vec::with_capacity(16);
+        end_read(&mut volume, &control, standing, &mut out);
+        step(&mut volume, &control, &mut out);
+        assert_eq!(
+            (
+                volume.waiting_runs(),
+                control.accepted(Operation::Write) - accepted,
+                control.outstanding()
+            ),
+            (0, HOLD_WRITES as usize + 1, HOLD_WRITES as usize + 1),
+            "the sealed run goes out behind the read, with the count still at the device"
+        );
+    }
 }

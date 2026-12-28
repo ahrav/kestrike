@@ -1,12 +1,6 @@
 //! A PUT that ends while it waits for a free run leaves the owner's run-waiter count, so the next waiter is
 //! admitted at the cap.
 //!
-//! `report.run_waiters` equals the placing PUTs whose builder waits for a free run and stays at most
-//! `config.run_waiters`. A placement that begins to wait raises it once; a waiter's retry that clears the wait
-//! and `end` on an admitted waiting placement each lower it once.
-//!
-//! The module documentation of `net::put` states this property as its `Run waiters` invariant.
-//!
 //! An owner under `PutConfig::run_waiters = 1` runs over a fragmented volume, where a three-extent PREPARE
 //! finds no free run. The PREPARE's poll raises `Owner::put_report().run_waiters` to 1 and `run_waits` by one,
 //! and each later poll adds one to `run_waits` and none to `place_waits`. The waiter then ends while it still
@@ -19,13 +13,13 @@
 //! without that audit and judges only what the count's fall is for: the next waiter is admitted at the cap. A
 //! count that stayed at 1 would end that PUT `StoragePressure` in the turn it begins to wait.
 
-use super::frame::{Kind, Status};
+use super::frame::{Header, Kind, Status};
 use super::owner::OwnerConfig;
 use super::owner_tests::OWNER;
 use super::put::{PutConfig, PutReport};
 use super::put_tests::{
-    Scene, cancel, error, escrow, fragmentable_storage, pin_holes, request, run_wait_scene,
-    three_extents,
+    Scene, cancel, error, escrow, fragmentable_storage, one_extent, pin_holes, request,
+    run_wait_scene, three_extents,
 };
 
 /// How the first waiter ends while it waits.
@@ -77,7 +71,20 @@ fn waits(scene: &Scene<'_, '_>) -> (u32, u64, u64, u64) {
 }
 
 /// Runs the scene: a first PUT waits for a run and ends by `exit` while it waits, then a second PUT begins to wait. `audited` keeps the audit of `run_wait_scene`; without it the scene's own reads are the only checks.
-fn scene(exit: Exit, audited: bool) -> Seen {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fill {
+    Extent,
+    Sequence,
+}
+
+fn waiting(fill: Fill, serial: u64) -> impl FnOnce(&mut Header) {
+    move |header| match fill {
+        Fill::Extent => one_extent(serial, 50)(header),
+        Fill::Sequence => three_extents(serial)(header),
+    }
+}
+
+fn scene(fill: Fill, exit: Exit, audited: bool) -> Seen {
     let mut seen = None;
     run_wait_scene(fragmentable_storage(), one_waiter(), |mut scene| {
         if !audited {
@@ -98,7 +105,7 @@ fn scene(exit: Exit, audited: bool) -> Seen {
             "premise: the first BEGIN is admitted"
         );
         let serial = authority.allocation;
-        let prepare = scene.frame(1, Kind::PutPrepare, at, 10, three_extents(serial));
+        let prepare = scene.frame(1, Kind::PutPrepare, at, 10, waiting(fill, serial));
         scene.inject(1, &prepare);
         scene.polls(1);
         assert!(
@@ -110,9 +117,10 @@ fn scene(exit: Exit, audited: bool) -> Seen {
             (1, 1, 0, 0),
             "premise: the PREPARE's poll raises the count to one and counts one run wait"
         );
-        assert!(
+        assert_eq!(
             escrow(&scene) > 0,
-            "premise: the waiter holds its promised units"
+            fill == Fill::Sequence,
+            "premise: a waiting placement holds its promised units and a waiting claim holds none"
         );
         for poll in 1..=3 {
             scene.polls(1);
@@ -158,7 +166,7 @@ fn scene(exit: Exit, audited: bool) -> Seen {
         let at = request(2, 1);
         let serial = scene.begin(1, at, 11);
         let before_second = scene.owner.put_report();
-        let prepare = scene.frame(1, Kind::PutPrepare, at, 11, three_extents(serial));
+        let prepare = scene.frame(1, Kind::PutPrepare, at, 11, waiting(fill, serial));
         scene.inject(1, &prepare);
         scene.polls(1);
         let second = (scene.owner.put_report(), scene.owner.waiting_placements());
@@ -241,7 +249,7 @@ fn judge_the_next_waiter(exit: Exit, seen: &Seen) {
 /// A waiter that a PUT CANCEL ends leaves the count, under the scene's audit of the count against the waiting placements after every turn.
 #[test]
 fn a_cancelled_run_waiter_leaves_the_count() {
-    let seen = scene(Exit::Cancel, true);
+    let seen = scene(Fill::Sequence, Exit::Cancel, true);
     judge_the_end(Exit::Cancel, &seen, Status::Cancelled);
     assert_eq!(
         seen.ended.0.cancelled, 1,
@@ -254,7 +262,7 @@ fn a_cancelled_run_waiter_leaves_the_count() {
 /// A waiter that its deadline ends leaves the count, under the same audit. The deadline of a waiting placement ends the PUT with storage pressure.
 #[test]
 fn a_run_waiter_past_its_deadline_leaves_the_count() {
-    let seen = scene(Exit::Deadline, true);
+    let seen = scene(Fill::Sequence, Exit::Deadline, true);
     judge_the_end(Exit::Deadline, &seen, Status::StoragePressure);
     judge_the_next_waiter(Exit::Deadline, &seen);
 }
@@ -262,7 +270,7 @@ fn a_run_waiter_past_its_deadline_leaves_the_count() {
 /// After a cancelled waiter the next PUT that begins to wait is admitted at the cap of one; the scene runs without the audit, so the verdict is the second PUT's own fate.
 #[test]
 fn the_next_waiter_is_admitted_at_the_cap_after_a_cancelled_waiter() {
-    let seen = scene(Exit::Cancel, false);
+    let seen = scene(Fill::Sequence, Exit::Cancel, false);
     judge_the_next_waiter(Exit::Cancel, &seen);
     judge_the_end(Exit::Cancel, &seen, Status::Cancelled);
 }
@@ -270,7 +278,26 @@ fn the_next_waiter_is_admitted_at_the_cap_after_a_cancelled_waiter() {
 /// After a waiter its deadline ended the next PUT that begins to wait is admitted at the cap of one; the scene runs without the audit.
 #[test]
 fn the_next_waiter_is_admitted_at_the_cap_after_a_waiter_past_its_deadline() {
-    let seen = scene(Exit::Deadline, false);
+    let seen = scene(Fill::Sequence, Exit::Deadline, false);
     judge_the_next_waiter(Exit::Deadline, &seen);
     judge_the_end(Exit::Deadline, &seen, Status::StoragePressure);
+}
+
+#[test]
+fn a_cancelled_one_extent_run_waiter_leaves_the_count() {
+    let seen = scene(Fill::Extent, Exit::Cancel, true);
+    judge_the_end(Exit::Cancel, &seen, Status::Cancelled);
+    assert_eq!(
+        seen.ended.0.cancelled, 1,
+        "the cancel is tallied once: {:?}",
+        seen.ended.0
+    );
+    judge_the_next_waiter(Exit::Cancel, &seen);
+}
+
+#[test]
+fn a_one_extent_run_waiter_past_its_deadline_ends_with_storage_pressure_and_leaves_the_count() {
+    let seen = scene(Fill::Extent, Exit::Deadline, true);
+    judge_the_end(Exit::Deadline, &seen, Status::StoragePressure);
+    judge_the_next_waiter(Exit::Deadline, &seen);
 }
