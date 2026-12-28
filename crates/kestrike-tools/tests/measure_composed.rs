@@ -315,6 +315,9 @@ fn record_prints_the_run_s_line_and_prints_nothing_for_a_void_run_or_a_record_it
         assert_eq!(commands.matches(fills).count(), 1, "{fills}");
         commands = commands.replace(fills, "");
     }
+    let asked = "\"fills\":[\"load\",\"reads\"],\"fills_s\":120";
+    assert_eq!(commands.matches(asked).count(), 1);
+    commands = commands.replace(asked, "\"fills\":[],\"fills_s\":null");
     fs::write(&sampled, &commands).expect("the record is written");
     assert_eq!(
         record(&unevicting, &sampled),

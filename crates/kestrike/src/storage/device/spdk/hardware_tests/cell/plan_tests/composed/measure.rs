@@ -30,7 +30,7 @@ use super::cell::tools::{
     Clock, MEASURES, MEASURES_BYTES, Pinned, Printed, TAPE, Tools, Unpinned, built,
     children_awaited, limits_as_errors, relayed, tool,
 };
-use super::file::{COMPOSED, closing};
+use super::file::{COMPOSED, FILE_LIMIT, closing};
 use super::input::{Composed, Fills};
 use super::run::{self, Bench, Given, Runner};
 use super::tape::Taped;
@@ -139,7 +139,8 @@ the samples and cell-composed.
 KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS read as the cell's measure command reads them. Under
 KESTRIKE_CELL_ENDS=saturation the run ends behind its saturation, or behind the phase of fills that follows
 it, with the clean stop: it runs no second zeroing, no restart and no refill, no judge starts, and a run in
-which a get ended mismatched ends with exit 1 and that count under judge.
+which a get ended mismatched ends with exit 1 and that count under judge. Such a run holds the tape's
+invalidate and replace rows of steady alone to the rows that cell-composed holds.
 Optional: KESTRIKE_CELL_FILLS, the phases of fills: load, reads or load,reads. load stands behind the load and
 ahead of steady, reads behind the saturation and ahead of the clean stop. KESTRIKE_CELL_FILLS_S is the seconds
 each runs on the run's clock, 1 to 3600 in digits alone and 120 where unset, and is refused beside an unset
@@ -148,10 +149,10 @@ refuses edges and KESTRIKE_CELL_ENDS.
 A phase of fills starts fills of new keys one behind the other, rates.concurrency in flight, and starts none
 at or behind its seconds' end. Its keys lie past the keys of the tenure's plan, each start a key of its own,
 in the classes of the tape's load rows in their order. A fill that is refused counts under its cause and
-waits. Behind a maintenance call it starts again where the storage's domain shows a free slot and a free run
-of its record's units, where the free units have grown since the look before, or 10000 microseconds behind
-its last start; at the phase's end it ends refused. A fill that ends otherwise than acknowledged or refused
-cuts the run. The phase writes no row and no phase into cell-samples. cell-composed holds one line for it,
+waits. Behind a maintenance call it starts again where the storage's domain shows a free slot and either a
+free run of its record's units or more free units than at the look before, or 10000 microseconds behind the
+later of its last restart and the first look behind its refusal. It starts at no reading at or behind the
+phase's end, where it ends refused. A fill that ends otherwise than acknowledged or refused cuts the run. The phase writes no row and no phase into cell-samples. cell-composed holds one line for it,
 of a phase line's members and fill_bytes, the summed bodies of its acknowledged fills, under the name
 fills-load or fills-reads; its elapsed_us runs from the phase's first reading to the later of its last end
 and its seconds' end.
@@ -423,7 +424,16 @@ pub(super) fn begun_composed(
 }
 
 pub(super) fn tenured(composed: &Composed, plan: &Plan, tape: &Taped) -> Result<Plan, String> {
-    let plan = composed.sized(plan, tape)?;
+    tenured_to(composed, plan, tape, End::Refill)
+}
+
+pub(super) fn tenured_to(
+    composed: &Composed,
+    plan: &Plan,
+    tape: &Taped,
+    end: End,
+) -> Result<Plan, String> {
+    let plan = composed.sized_over(plan, tape, (FILE_LIMIT, end == End::Refill))?;
     composed.attached(&plan).map(|()| plan)
 }
 
@@ -708,7 +718,7 @@ fn measured(var: Var<'_>) -> i32 {
                     let late = "the limit passed ahead of the first tenure".to_owned();
                     return Err(Untenured::refused(late));
                 }
-                let plan = tenured(&composed, &plan, &tape).map_err(Untenured::refused)?;
+                let plan = tenured_to(&composed, &plan, &tape, end).map_err(Untenured::refused)?;
                 let pool = pooled(compare, tape.header().seed, &plan, RUN_BYTES)
                     .map_err(Untenured::refused)?;
                 pool_bytes = pool.as_ref().map(Pool::run_bytes);

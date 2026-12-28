@@ -442,9 +442,15 @@ fn held(workload: &[u8], samples: &mut [u8], composed: &[u8], short: bool) -> Re
                 PRESSURES.join(", ")
             ));
         }
-        if fills.fill_bytes < fills.acked || (fills.acked == 0 && fills.fill_bytes > 0) {
+        let weighted = read.object_bytes().iter().zip(read.weights());
+        let bodies = weighted
+            .filter(|&(_, &weight)| weight > 0)
+            .map(|(&body, _)| body);
+        let least = u128::from(bodies.clone().min().unwrap_or(0)) * u128::from(fills.acked);
+        let most = u128::from(bodies.max().unwrap_or(0)) * u128::from(fills.acked);
+        if !(least..=most).contains(&u128::from(fills.fill_bytes)) {
             return stated(&format!(
-                "states a fill_bytes for phase {word} below its count of acknowledged fills, or above 0 with none"
+                "states a fill_bytes for phase {word} outside the {least} to {most} bytes that its acknowledged fills hold in the workload's classes"
             ));
         }
     }
@@ -600,7 +606,15 @@ struct Full<'v> {
     condition: &'v str,
     marks: &'v str,
     settings: String,
+    stated: Stated<'v>,
     commands: Vec<(&'v str, [u64; 2])>,
+}
+
+struct Stated<'v> {
+    ends: &'v str,
+    fills: Vec<&'v str>,
+    fills_s: Option<u64>,
+    units: [u64; 6],
 }
 
 fn full(value: &Value) -> Option<Full<'_>> {
@@ -642,18 +656,25 @@ fn full(value: &Value) -> Option<Full<'_>> {
     let Value::Array(fills) = fills else {
         return None;
     };
-    let fills: Option<Vec<String>> = fills.iter().map(|fill| text(fill).map(quoted)).collect();
+    let fills: Vec<&str> = fills.iter().map(text).collect::<Option<_>>()?;
     let fills_s = match fills_s {
-        Value::Null => "null".to_owned(),
-        seconds => number(seconds)?.to_string(),
+        Value::Null => None,
+        seconds => Some(number(seconds)?),
     };
+    let ends = text(ends)?;
+    let quoted_fills: Vec<String> = fills.iter().map(|fill| quoted(fill)).collect();
     let mut settings = vec![
-        ("ends", quoted(text(ends)?)),
-        ("fills", format!("[{}]", fills?.join(","))),
-        ("fills_s", fills_s),
+        ("ends", quoted(ends)),
+        ("fills", format!("[{}]", quoted_fills.join(","))),
+        (
+            "fills_s",
+            fills_s.map_or("null".to_owned(), |seconds| seconds.to_string()),
+        ),
     ];
-    for (key, units) in keys[3..].iter().zip(units) {
-        settings.push((*key, number(units)?.to_string()));
+    let mut stated = [0u64; 6];
+    for ((key, units), stated) in keys[3..].iter().zip(units).zip(&mut stated) {
+        *stated = number(units)?;
+        settings.push((*key, stated.to_string()));
     }
     let Value::Object(commands) = commands else {
         return None;
@@ -669,8 +690,50 @@ fn full(value: &Value) -> Option<Full<'_>> {
         condition: text(condition)?,
         marks: text(marks)?,
         settings: object(&settings),
+        stated: Stated {
+            ends,
+            fills,
+            fills_s,
+            units: stated,
+        },
         commands: commands?,
     })
+}
+
+fn settled(stated: &Stated<'_>, third: &Composed) -> Result<(), String> {
+    let ends = match third.phases.len() {
+        3 => "saturation",
+        _ => "refill",
+    };
+    let fills = third.fills.iter().map(|fills| match fills.name {
+        super::third::FillsName::Load => "load",
+        super::third::FillsName::Reads => "reads",
+    });
+    let seconds = match (third.fills.is_empty(), stated.fills_s) {
+        (true, None) => true,
+        (false, Some(seconds)) => (1..=3600).contains(&seconds),
+        _ => false,
+    };
+    let [spare, free, retired, reserve, low, budget] = stated.units;
+    let run = &third.run;
+    let run_line = [
+        run.retired_units,
+        run.reserve_units,
+        run.low_units,
+        run.attach_budget_bytes,
+    ];
+    let same = stated.ends == ends
+        && fills.eq(stated.fills.iter().copied())
+        && seconds
+        && spare.checked_add(1) == Some(free)
+        && [retired, reserve, low, budget] == run_line;
+    match same {
+        true => Ok(()),
+        false => Err(
+            "the record's full.settings state another end, other phases of fills or other units than the composed file holds"
+                .to_owned(),
+        ),
+    }
 }
 
 pub fn recorded(
@@ -788,6 +851,7 @@ pub fn recorded(
     if full.commands.len() != lines {
         return Err(unnamed());
     }
+    settled(&full.stated, &third)?;
     unvoid(&third, &member)?;
     let gets = sampled.phases().iter().flat_map(|phase| phase.rows());
     let mismatched = |row: &&Row| row.op() == Op::Get && row.outcome() == Outcome::Mismatched;

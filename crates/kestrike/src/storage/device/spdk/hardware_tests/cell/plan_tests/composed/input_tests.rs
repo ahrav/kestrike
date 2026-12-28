@@ -360,6 +360,18 @@ fn the_tape_s_invalidate_and_replace_rows_are_held_to_the_rows_the_composed_file
         composed.sized(&plan, &tape).map(|plan| plan.shape.keys),
         Ok(11)
     );
+    let seven = seal + lines + 7 * row;
+    let short = |limit: usize| {
+        let sized = composed.sized_over(&plan, &tape, (limit, false));
+        sized.map(|plan| plan.shape.keys)
+    };
+    assert_eq!(
+        short(seven),
+        Ok(11),
+        "a run with no restart writes steady's 7 rows alone"
+    );
+    let over_steady = "the tape: steady holds 7 invalidate and replace rows, which at 133 bytes a row pass the 394317 bytes of cell-composed";
+    assert_eq!(short(seven - 1), Err(over_steady.to_owned()));
     let behind = TAPE.replacen(
         "[2000000,\"get\",7,1,1]",
         "[2000000,\"invalidate\",7,1,1]",

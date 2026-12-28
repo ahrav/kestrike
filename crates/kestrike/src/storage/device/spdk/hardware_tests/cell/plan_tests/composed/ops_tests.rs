@@ -935,12 +935,14 @@ enum Step {
     Drain,
 }
 
-#[test]
-fn a_waiting_fill_asks_again_where_a_free_run_holds_it_or_its_wait_is_due_and_ends_refused_at_the_phase_s_end()
- {
-    use super::ops::ASK_AGAIN_US;
+struct Waited {
+    log: Vec<String>,
+    samples: Vec<(Word, Sample)>,
+    tally: super::ops::Tally,
+}
+
+fn waited(until_us: u64, answers: &[(u64, &[Answer])]) -> Waited {
     use super::rig::{Composed, Opening};
-    const UNTIL_US: u64 = 25_000;
     let classes = [
         Class {
             metadata: 8,
@@ -964,21 +966,20 @@ fn a_waiting_fill_asks_again_where_a_free_run_holds_it_or_its_wait_is_due_and_en
     assert!(domain.free_slots > 0 && domain.longest_run >= 1);
     assert!(domain.longest_run < (1 << 40) / 4096);
 
-    let refusals = [Answer::Now(Outcome::Refused); 8];
-    let answers: [(u64, &[Answer]); 2] = [(1, &refusals), (2, &refusals[..2])];
     let log = Rc::new(RefCell::new(Vec::new()));
     let now = Cell::new(0u64);
     let tick = || {
         now.set(now.get() + 1);
+        log.borrow_mut().push(format!("at {}", now.get()));
         Some(now.get())
     };
     let mut call_clock = tick;
     let mut turn_clock = tick;
     let ended = Ended::default();
-    let scripted = Scripted::over(&answers, &log);
+    let scripted = Scripted::over(answers, &log);
     let of = (storage, classes.as_slice(), u64::MAX);
     let ops = Counted::over(scripted, of, &mut call_clock, &ended, true).unwrap();
-    let mut ops = ops.waiting_until(UNTIL_US);
+    let mut ops = ops.waiting_until(until_us);
     let large = Request {
         class: 1,
         ..fill(1, 1).request
@@ -1010,8 +1011,26 @@ fn a_waiting_fill_asks_again_where_a_free_run_holds_it_or_its_wait_is_due_and_en
     drop(ops);
     stop(&mut rig, tenure).unwrap();
     assert_eq!(ran.as_ref().err(), None);
+    let log = log.borrow().clone();
+    Waited {
+        log,
+        samples,
+        tally,
+    }
+}
 
-    let log = log.borrow();
+#[test]
+fn a_waiting_fill_asks_again_where_a_free_run_holds_it_or_its_wait_is_due_and_ends_refused_at_the_phase_s_end()
+ {
+    use super::ops::ASK_AGAIN_US;
+    const UNTIL_US: u64 = 25_000;
+    let refusals = [Answer::Now(Outcome::Refused); 8];
+    let answers: [(u64, &[Answer]); 2] = [(1, &refusals), (2, &refusals[..2])];
+    let Waited {
+        log,
+        samples,
+        tally,
+    } = waited(UNTIL_US, &answers);
     let starts = |started: &str| -> Vec<usize> {
         let at = |(at, event): (usize, &String)| (event == started).then_some(at);
         log.iter().enumerate().filter_map(at).collect()
@@ -1050,6 +1069,41 @@ fn a_waiting_fill_asks_again_where_a_free_run_holds_it_or_its_wait_is_due_and_en
     assert_eq!(tally.restarted, 2 + 2);
     let caused: u64 = tally.refused.values().sum();
     assert_eq!(caused, tally.restarted + 1, "{:?}", tally.refused);
+}
+
+#[test]
+fn no_waiting_fill_starts_again_at_or_behind_the_phase_s_end() {
+    let refusals = vec![Answer::Now(Outcome::Refused); 4096];
+    let answers: [(u64, &[Answer]); 2] = [(1, &refusals), (2, &refusals)];
+    for until_us in 2_000..2_008 {
+        let Waited {
+            log,
+            samples,
+            tally,
+        } = waited(until_us, &answers);
+        let mut reading = 0u64;
+        let mut starts = 0;
+        for event in &log {
+            if let Some(at) = event.strip_prefix("at ") {
+                reading = at.parse().unwrap();
+            }
+            if event == "start fill 2 v1 c0" {
+                starts += 1;
+                assert!(
+                    reading < until_us,
+                    "{until_us}: a start behind the reading {reading}"
+                );
+            }
+        }
+        assert!(
+            starts > 100,
+            "{until_us}: {starts} starts of the fill a free run holds"
+        );
+        let outcomes: Vec<Outcome> = samples.iter().map(|(_, sample)| sample.outcome).collect();
+        assert_eq!(outcomes, [Outcome::Refused; 2], "{until_us}");
+        let caused: u64 = tally.refused.values().sum();
+        assert_eq!(caused, tally.restarted + 2, "{until_us}");
+    }
 }
 
 struct Phase {

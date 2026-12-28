@@ -289,23 +289,11 @@ impl Composed {
         })
     }
 
-    pub(super) fn held(&self, plan: &Plan) -> Result<(), String> {
+    fn charged(&self, plan: &Plan) -> Result<[u128; 4], String> {
         let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
-        let planned = watermarked(&plan.shape, false, self.member.retired_units, 0);
-        let planned = planned.map_err(named)?;
-        let largest = planned.config.largest_geometry().total_units();
-        let in_flight = u64::from(plan.shape.concurrency).saturating_add(1);
-        let room = in_flight.saturating_mul(largest);
-        if self.member.retired_units < room {
-            return Err(named(format!(
-                "composition.retired_units: {} units are below the {room} that rates.concurrency + 1 = {in_flight} objects of the largest class's {largest} units hold",
-                self.member.retired_units
-            )));
-        }
-        let payload = planned.config.geometry().payload_units();
-        let offered = payload.saturating_sub(planned.config.volume().reserve_units);
-        let record = planned.config.record();
-        let (mut charged, mut weights) = (0u128, 0u128);
+        let (_, bare, _) = plan.shape.plan(false).map_err(named)?;
+        let record = bare.record();
+        let (mut charged, mut weights, mut largest) = (0u128, 0u128, 0u64);
         for (class, &weight) in plan.shape.classes.iter().zip(self.workload.weights()) {
             let geometry = ObjectGeometry::new(class.staged() as u64, &record);
             let units = geometry
@@ -313,14 +301,47 @@ impl Composed {
                 .ok_or_else(|| named("classes: a record past the object limit".to_owned()))?;
             charged += u128::from(units) * u128::from(weight);
             weights += u128::from(weight);
+            largest = largest.max(units);
         }
-        let need = u128::from(plan.population) * charged;
-        if need > u128::from(offered) * weights {
+        let payload = bare.geometry().payload_units();
+        let offered = payload.saturating_sub(bare.volume().reserve_units);
+        Ok([charged, weights, u128::from(largest), u128::from(offered)])
+    }
+
+    pub(super) fn held(&self, plan: &Plan) -> Result<(), String> {
+        let named = |error: String| format!("KESTRIKE_CELL_WORKLOAD: {error}");
+        let [charged, weights, largest, offered] = self.charged(plan)?;
+        let in_flight = u128::from(plan.shape.concurrency) + 1;
+        let room = in_flight * largest;
+        if u128::from(self.member.retired_units) < room {
             return Err(named(format!(
-                "sizes.population_objects: its {} objects charge {} units at the weighted mean of their classes, and a tenure's payload offers {offered}: the largest population that fits is {}",
+                "composition.retired_units: {} units are below the {room} that rates.concurrency + 1 = {in_flight} objects of the largest class's {largest} units hold",
+                self.member.retired_units
+            )));
+        }
+        watermarked(&plan.shape, false, self.member.retired_units, 0).map_err(named)?;
+        let need = u128::from(plan.population) * charged;
+        if need > offered * weights {
+            let fits = |population: u64| {
+                let mut sized = plan.clone();
+                (sized.population, sized.shape.keys) = (population, population);
+                let fitted = self.charged(&sized);
+                fitted.is_ok_and(|[charged, weights, _, offered]| {
+                    u128::from(population) * charged <= offered * weights
+                })
+            };
+            let (mut low, mut high) = (0, plan.population);
+            while high - low > 1 {
+                let middle = low + (high - low) / 2;
+                match fits(middle) {
+                    true => low = middle,
+                    false => high = middle,
+                }
+            }
+            return Err(named(format!(
+                "sizes.population_objects: its {} objects charge {} units at the weighted mean of their classes, and a tenure's payload offers {offered}: the largest population that fits is {low}",
                 plan.population,
                 need.div_ceil(weights.max(1)),
-                u128::from(offered) * weights / charged.max(1)
             )));
         }
         self.roomed(plan)
@@ -421,6 +442,15 @@ impl Composed {
         tape: &Taped,
         limit: usize,
     ) -> Result<Plan, String> {
+        self.sized_over(plan, tape, (limit, true))
+    }
+
+    pub(super) fn sized_over(
+        &self,
+        plan: &Plan,
+        tape: &Taped,
+        (limit, restarts): (usize, bool),
+    ) -> Result<Plan, String> {
         let [population, rows, _] = self.workload.tape_rows();
         let classes = plan.shape.classes.len();
         let counts = [tape.load(), tape.open()].map(|rows| rows.len() as u64);
@@ -466,7 +496,7 @@ impl Composed {
             }
             if row.request.op != Op::Get {
                 let at = at as u64;
-                written += u64::from(at < steady) + u64::from(at < restart);
+                written += u64::from(at < steady) + u64::from(restarts && at < restart);
             }
             let writers = at as u64 + 2;
             if row.request.op == Op::Fill && row.request.version != writers {
@@ -491,8 +521,12 @@ impl Composed {
             ));
         }
         if written > rows_within(limit) {
+            let spans = match restarts {
+                true => "steady and the restart's span hold",
+                false => "steady holds",
+            };
             return Err(format!(
-                "the tape: steady and the restart's span hold {written} invalidate and replace rows, which at {ROW_BYTES} bytes a row pass the {limit} bytes of {COMPOSED}"
+                "the tape: {spans} {written} invalidate and replace rows, which at {ROW_BYTES} bytes a row pass the {limit} bytes of {COMPOSED}"
             ));
         }
         let spare = u64::try_from(self.member.spare_slots).unwrap_or(u64::MAX);

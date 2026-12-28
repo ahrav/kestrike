@@ -981,6 +981,8 @@ fn a_phase_of_fills_that_evicted_nothing_voids_the_run_for_both_words() {
 }
 
 const RECORD: &str = include_str!("fixtures/record.json");
+const ASKED_BOTH: &str = "\"fills\":[\"load\",\"reads\"],\"fills_s\":120";
+const ASKED_NONE: &str = "\"fills\":[],\"fills_s\":null";
 const RECORDED: &str = include_str!("fixtures/recorded.json");
 
 impl Files {
@@ -1023,13 +1025,14 @@ fn the_record_of_five_phases_with_both_phases_of_fills_is_the_line_written_by_ha
     ] {
         record = changed(&record, commands, "");
     }
+    let record = changed(&record, ASKED_BOTH, ASKED_NONE);
+    let unfilled = changed(head, ASKED_BOTH, ASKED_NONE);
     assert_eq!(
         files().recorded(&record),
-        Ok(of_entries(head, &sampled)),
+        Ok(of_entries(&unfilled, &sampled)),
         "a file of five phases with no phase of fills"
     );
-    let unset = changed(&record, "\"fills_s\":120", "\"fills_s\":null");
-    let unset = changed(&unset, "\"executable_sha256\":\"5e1f", "\"x\":\"5e1f");
+    let unset = changed(&record, "\"executable_sha256\":\"5e1f", "\"x\":\"5e1f");
     let unset = changed(
         &unset,
         "\"shape\":{\"units\":64,\"ratio\":0.5}",
@@ -1063,11 +1066,15 @@ fn filled_record(samples: &str, phases: &[&str], commands: &str) -> String {
             "\"samples_sha256\":\"{samples}\",\"shape\":null,\"compare\":\"whole\",\"clock\":\"scripted\",",
             "\"journal\":\"closed\",\"phases\":[{phases}],\"cut\":null,\"exit\":0,",
             "\"full\":{{\"drive\":{{\"serial\":\"vol0\",\"namespace\":\"1\"}},\"boot\":\"b\",\"span_bytes\":16777216,",
-            "\"condition\":\"c\",\"marks\":\"m\",\"settings\":{{\"ends\":\"refill\",\"fills\":[\"reads\"],\"fills_s\":1,",
+            "\"condition\":\"c\",\"marks\":\"m\",\"settings\":{{\"ends\":\"{ends}\",\"fills\":[\"reads\"],\"fills_s\":1,",
             "\"spare_slots\":539,\"min_free_slots\":540,\"retired_units\":531,\"reserve_units\":1,\"low_units\":1004,",
             "\"attach_budget_bytes\":268435456}},\"commands\":{{{commands}}}}}}}\n"
         ),
         samples = sha256::hex(samples.as_bytes()),
+        ends = match phases.len() {
+            3 => "saturation",
+            _ => "refill",
+        },
         phases = phases.join(","),
         commands = commands,
     )
@@ -1125,6 +1132,8 @@ fn short_record(samples: &str) -> String {
         (",\"restart\":{\"reads\":10,\"writes\":0}", ""),
         (",\"refill\":{\"reads\":0,\"writes\":16}", ""),
         (",\"restart\",\"refill\"]", "]"),
+        (ASKED_BOTH, ASKED_NONE),
+        ("\"ends\":\"refill\"", "\"ends\":\"saturation\""),
         (
             "dd15da487288adfe64b163dd60d37657746207c04cae7575fb2b9710b0c8cfbd",
             &sha256::hex(samples.as_bytes()),
@@ -1145,7 +1154,9 @@ fn a_short_run_of_three_phases_gives_a_record_and_one_with_mismatched_gets_is_re
     );
     let record = short_record(&short.samples);
     let (head, entries) = phase_entries(RECORDED);
-    let three = of_entries(head, &[entries[0], entries[2], entries[3]]);
+    let head = changed(head, ASKED_BOTH, ASKED_NONE);
+    let head = changed(&head, "\"ends\":\"refill\"", "\"ends\":\"saturation\"");
+    let three = of_entries(&head, &[entries[0], entries[2], entries[3]]);
     assert_eq!(short.recorded(&record), Ok(three));
     assert_eq!(
         short.refusal(),
@@ -1251,16 +1262,32 @@ fn each_cause_of_a_phase_of_fills_stands_in_the_record_under_its_name_and_a_sixt
         };
         assert_eq!(other.refusal(), counted, "{to}");
     }
-    let bytes = "the composed file states a fill_bytes for phase fills-load below its count of acknowledged fills, or above 0 with none";
-    let few = Files {
-        composed: changed(
-            &both.composed,
-            "\"fill_bytes\":61430400",
-            "\"fill_bytes\":899",
-        ),
-        ..files()
-    };
-    assert_eq!(few.refusal(), bytes);
+    let bytes = "the composed file states a fill_bytes for phase fills-load outside the 3686400 to 180000000 bytes that its acknowledged fills hold in the workload's classes";
+    for outside in ["3686399", "180000001"] {
+        let other = Files {
+            composed: changed(
+                &both.composed,
+                "\"fill_bytes\":61430400",
+                &format!("\"fill_bytes\":{outside}"),
+            ),
+            ..files()
+        };
+        assert_eq!(other.refusal(), bytes, "{outside}");
+    }
+    for edge in ["3686400", "180000000"] {
+        let other = Files {
+            composed: changed(
+                &both.composed,
+                "\"fill_bytes\":61430400",
+                &format!("\"fill_bytes\":{edge}"),
+            ),
+            ..files()
+        };
+        assert!(
+            other.judged(None).is_ok(),
+            "900 fills of 4096 to 200000 bytes: {edge}"
+        );
+    }
     let open = Files {
         composed: changed(
             &both.composed,
@@ -1326,6 +1353,25 @@ fn a_record_of_another_run_digest_cut_or_phases_or_with_a_member_missing_or_twic
         Err(commands.to_owned()),
         "a composed file with no phase of fills beside commands of two"
     );
+    let settings = "the record's full.settings state another end, other phases of fills or other units than the composed file holds";
+    for (from, to) in [
+        ("\"ends\":\"refill\"", "\"ends\":\"saturation\""),
+        (ASKED_BOTH, "\"fills\":[\"reads\",\"load\"],\"fills_s\":120"),
+        (ASKED_BOTH, "\"fills\":[\"load\"],\"fills_s\":120"),
+        (
+            ASKED_BOTH,
+            "\"fills\":[\"load\",\"reads\"],\"fills_s\":null",
+        ),
+        (
+            ASKED_BOTH,
+            "\"fills\":[\"load\",\"reads\"],\"fills_s\":3601",
+        ),
+        ("\"min_free_slots\":65", "\"min_free_slots\":64"),
+        ("\"retired_units\":150", "\"retired_units\":151"),
+        ("\"low_units\":249", "\"low_units\":250"),
+    ] {
+        assert_eq!(refused(from, to), settings, "{to}");
+    }
     let form =
         |member: &str| format!("the record: the member {member} is missing or of another form");
     for (member, from, to) in [

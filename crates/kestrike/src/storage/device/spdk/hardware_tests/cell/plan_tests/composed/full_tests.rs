@@ -204,6 +204,16 @@ fn the_largest_population_that_fits_passes_at_the_rates_of_each_kind_s_file_and_
             refused.ends_with(": the largest population that fits is 978469"),
             "{kind}: {refused}"
         );
+        let far = text.replace(
+            "\"population_objects\": 978469",
+            "\"population_objects\": 1200000",
+        );
+        let far = Composed::parse(far.as_bytes()).unwrap();
+        let refused = far.held(&planned_for(&far)).unwrap_err();
+        assert!(
+            refused.ends_with(": the largest population that fits is 978469"),
+            "{kind}: the figure is that of the largest population's own plan: {refused}"
+        );
     }
 }
 
@@ -235,6 +245,11 @@ fn a_file_with_too_little_room_for_retired_units_is_refused_with_the_units_that_
     };
     assert_eq!(held(8, 531), Ok(()));
     assert_eq!(held(8, 530), refused(530, 531, 9));
+    assert_eq!(
+        held(8, 58),
+        refused(58, 531, 9),
+        "an allowance below one object is refused by the same rule"
+    );
     assert_eq!(held(32, 1947), Ok(()));
     assert_eq!(held(32, 1946), refused(1946, 1947, 33));
     assert_eq!(held(32, 531), refused(531, 1947, 33));

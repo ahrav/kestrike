@@ -189,14 +189,6 @@ fn full_asked(
     (plan, ran)
 }
 
-const PRESSURE: [&str; 5] = [
-    "reserve CleanReserve",
-    "reserve ObjectSlotsFull",
-    "reserve PayloadFull",
-    "reserve RetiredPressure",
-    "unrepeated",
-];
-
 fn phase_names(ran: &Ran) -> Vec<String> {
     let named = |line: Value| line["phase"].as_str().map(str::to_owned);
     lines(ran).into_iter().filter_map(named).collect()
@@ -300,8 +292,12 @@ fn a_refused_fill_of_a_phase_of_fills_asks_again_and_each_refusal_counts_under_i
     for phase in FILLS {
         let line = phased(&ran, phase);
         let causes = refused(&line);
-        let named = |(cause, _): &(String, u64)| PRESSURE.contains(&cause.as_str());
-        assert!(causes.iter().all(named), "{phase} {line}");
+        let named: Vec<&str> = causes.iter().map(|(cause, _)| cause.as_str()).collect();
+        assert_eq!(
+            named,
+            ["reserve RetiredPressure"],
+            "{phase}: an allowance of one object holds each fill behind the retired units"
+        );
         let caused: u64 = causes.iter().map(|(_, times)| times).sum();
         let ended = |outcome: &str| count(&line["ended"]["fill"][outcome]);
         let restarted = count(&line["restarted"]);

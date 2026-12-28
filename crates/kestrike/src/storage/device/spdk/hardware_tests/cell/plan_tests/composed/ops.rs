@@ -231,6 +231,12 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
         })
     }
 
+    fn ended_waiting(&mut self, id: u64, word: Word, key: u64) {
+        let count = &mut self.tally.ended[word as usize][outcome_at(Outcome::Refused)];
+        *count = count.saturating_add(1);
+        self.early.push((id, Outcome::Refused, word, key));
+    }
+
     fn units(&self, request: &Request) -> u64 {
         let class = self.classes.get(request.class);
         class.map_or(0, |class| class.staged().div_ceil(4096) as u64)
@@ -421,10 +427,7 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             match waiting {
                 Some(Waiting::Over) => {
                     let flight = self.flights.swap_remove(held);
-                    let (word, key) = (flight.word, flight.request.key);
-                    let count = &mut self.tally.ended[word as usize][outcome_at(Outcome::Refused)];
-                    *count = count.saturating_add(1);
-                    self.early.push((id, Outcome::Refused, word, key));
+                    self.ended_waiting(id, flight.word, flight.request.key);
                     continue;
                 }
                 Some(Waiting::Until { free, longest }) => {
@@ -447,6 +450,14 @@ impl<'c, 's, O: Reporting> Counted<'c, 's, O> {
             }
             let mut flight = self.flights.swap_remove(held);
             let (word, key) = (flight.word, flight.request.key);
+            if self
+                .until_us
+                .zip(prepared)
+                .is_some_and(|(until_us, at)| at >= until_us)
+            {
+                self.ended_waiting(id, word, key);
+                continue;
+            }
             flight.invalidated = false;
             flight.asked_us = prepared;
             self.tally.restarted = self.tally.restarted.saturating_add(1);
