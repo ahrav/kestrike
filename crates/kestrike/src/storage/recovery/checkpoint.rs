@@ -460,6 +460,12 @@ pub(crate) struct Member<'a> {
     visited: bool,
 }
 
+impl Member<'_> {
+    pub(crate) fn marked(self, visited: bool) -> Self {
+        Self { visited, ..self }
+    }
+}
+
 /// The eviction hand as unit 0 states it: the slot of the member the list's selection starts at, and the writer
 /// session whose selection set the hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
