@@ -7039,6 +7039,7 @@
             "net::world_tests::cluster::tests::a_lease_a_partitions_multiplexer_swallows_fails_the_datagram_accounts",
             "net::world_tests::cluster::tests::a_unit_leaked_through_a_partition_fails_the_free_runs",
             "net::world_tests::cluster::tests::each_call_and_frame_fault_is_delivered_and_the_owners_heal",
+            "net::world_tests::cluster::tests::each_stored_plant_applies_to_the_checkout_and_has_its_row",
             "net::world_tests::cluster::tests::an_extent_run_publishes_and_reads_whole_extents_on_the_ebs_shape_and_heals",
             "net::world_tests::cluster::tests::an_incomplete_gets_bytes_reach_the_checker_through_the_armed_record_alone",
             "net::world_tests::cluster::tests::every_partition_judges_conservation_after_every_turn_and_clock_move",

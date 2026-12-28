@@ -263,6 +263,63 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     );
 }
 
+/// Each stored plant applies to the checkout under test or stands applied
+/// in it, so a reader can plant it, and the plants' directory holds the
+/// table's patches and no other file. The table stands inside the case: it
+/// names cases, and a test target that drops a case holds no item of its
+/// name.
+#[test]
+fn each_stored_plant_applies_to_the_checkout_and_has_its_row() {
+    /// The stored plants of the cluster world, each beside the case of this
+    /// target that reads it red: a patch under `tests/plants` of the crate,
+    /// which `git apply` takes from the checkout's top.
+    ///
+    /// `i7-router-next-slot.patch` plants a router in `Driver::submit` that
+    /// takes the slot after the one the key function names for a key whose
+    /// first byte is the key number's base, so the operations of key number
+    /// 0 leave for the next slot's owner. It restores no fixed defect: it
+    /// narrows the router's condition, a key's operations go to its slot's
+    /// endpoints alone. Under it root 1 of the broad profile fails the
+    /// case's premise with "an unexpected binding": at a stopped boundary
+    /// the next owner holds a binding of key 0 that the checker's record of
+    /// the uploads sent to that owner does not hold. Runs of each live
+    /// cluster profile meet the plant, under that rule or, where a read of
+    /// key 0 is judged first, under the routing rule.
+    const PLANTS: [(&str, fn()); 1] = [(
+        "i7-router-next-slot.patch",
+        a_broad_cluster_run_crosses_owners_and_heals_on_one_world,
+    )];
+    let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let plants = crate_dir.join("tests/plants");
+    let top = std::fs::canonicalize(crate_dir.join("../..")).expect("the checkout's top");
+    // A copy of the checkout below another repository's top is read as a top of its own.
+    let above = top.parent().expect("a directory above the checkout");
+    for (patch, _) in PLANTS {
+        let applies = |reversed: Option<&str>| {
+            let mut apply = std::process::Command::new("git");
+            apply
+                .args(["apply", "--check"])
+                .args(reversed)
+                .arg(plants.join(patch))
+                .current_dir(&top)
+                .env("GIT_CEILING_DIRECTORIES", above);
+            let output = crate::bind::fixture::output_quiet(&mut apply).expect("git starts");
+            output.status.success()
+        };
+        assert!(
+            applies(None) || applies(Some("-R")),
+            "{patch} does not apply"
+        );
+    }
+    let stored = std::fs::read_dir(&plants).expect("the plants' directory");
+    let name = |entry: std::io::Result<std::fs::DirEntry>| entry.expect("an entry").file_name();
+    let mut stored: Vec<_> = stored.map(name).collect();
+    stored.sort();
+    let mut named = PLANTS.map(|(patch, _)| std::ffi::OsString::from(patch));
+    named.sort();
+    assert_eq!(stored, named);
+}
+
 /// The pressure profile publishes more objects than its owners hold, so
 /// storage reuses slots, its healthy phases still pass with uploads within
 /// the declared `upload_attempts`, and the bundle counts.
