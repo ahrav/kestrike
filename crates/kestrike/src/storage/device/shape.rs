@@ -733,6 +733,17 @@ impl AttachShape {
         host: &HostGrant,
     ) -> Result<Shaped, ShapeRefusal> {
         let shape = today.shape;
+        if crate::probe::today_shape() {
+            return Ok(today);
+        }
+        let driver = &DriverGrant {
+            queue: crate::probe::queue_or(driver.queue),
+            ..*driver
+        };
+        let host = &HostGrant {
+            read_bytes: crate::probe::read_bytes_or(host.read_bytes),
+            ..*host
+        };
         let rate = host.commands_a_second(shape.buffer_bytes);
         let granted = host.read_bytes != 0 || host.write_bytes != 0;
         let follows = match facts.follows {
@@ -788,7 +799,7 @@ impl AttachShape {
         let rest = left - reads;
         let puts = PUTS_MAX.min(write_buffers / 2).min(rest);
         let writes = rest.min(write_buffers - puts);
-        let gets = backed.min(reads);
+        let gets = crate::probe::gets_most(backed.min(reads));
         below(ShapeMember::ReadOps, gets, today.gets)?;
         below(ShapeMember::ReadCommands, reads, shape.read_commands)?;
         below(ShapeMember::WriteCommands, writes, today.write_commands)?;

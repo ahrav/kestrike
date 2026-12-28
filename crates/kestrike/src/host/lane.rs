@@ -902,7 +902,10 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
     /// `job` runs on the calling thread even when `holding` delays its completion delivery.
     fn run(&mut self, kind: Kind, job: Job) {
         let client = self.client.as_mut().expect("a live lane holds its client");
-        let done = ran(job, client, self.storage);
+        let done = {
+            let _p = crate::probe::scope(crate::probe::LANE);
+            ran(job, client, self.storage)
+        };
         if let Done::Open { opened, .. } = &done {
             let opened = opened.as_ref().map(|(_, opened)| *opened);
             self.opens.push(opened.map_err(|refused| *refused));

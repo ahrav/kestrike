@@ -660,7 +660,7 @@ impl Requests {
             },
             serve: ServeConfig {
                 slots: self.session(),
-                replies: self.slots(),
+                replies: crate::probe::replies_or(self.slots()),
                 ..config.serve
             },
             request_slots: self.slots(),
@@ -683,6 +683,7 @@ impl Requests {
 }
 
 fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
+    let batch = crate::probe::batch_or(batch);
     requests.counted(OwnerConfig {
         endpoint,
         caps: Caps {
@@ -690,7 +691,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
             window: WINDOW,
         },
         serve: ServeConfig {
-            retry_us: 2_000,
+            retry_us: crate::probe::owner_retry_or(2_000),
             attempts: 50,
             linger_us: 50_000,
             rate_per_sec: 10_000_000,
