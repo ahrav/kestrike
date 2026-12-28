@@ -156,14 +156,14 @@ impl Arena {
         read: impl FnOnce(&[u8]) -> T,
     ) -> T {
         let at = self.header_at(buffer) + HEADER_LEN;
-        let body = &mut self.bytes[at..at + len];
         let Some(block) = block else {
-            return read(body);
+            return read(&self.bytes[at..at + len]);
         };
+        let body = &mut self.bytes[at..at + len.max(BLOCK)];
         let mut kept = [0u8; BLOCK];
         kept.copy_from_slice(&body[..BLOCK]);
         body[..BLOCK].copy_from_slice(block);
-        let out = read(body);
+        let out = read(&body[..len]);
         body[..BLOCK].copy_from_slice(&kept);
         out
     }
