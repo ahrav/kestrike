@@ -396,6 +396,69 @@ fn the_input_check_of_the_command_holds_the_file_s_population() {
     );
 }
 
+#[test]
+fn the_input_check_of_the_command_counts_the_keys_that_its_run_can_issue() {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let check = |population: u64, share: &str, end: &[(&str, &str)]| {
+        let moves = [
+            ("\"retired_units\": 150", "\"retired_units\": 261953"),
+            (
+                "\"population_objects\": 8",
+                &*format!("\"population_objects\": {population}"),
+            ),
+            (
+                "\"miss_share\": 0.125",
+                &*format!("\"miss_share\": {share}"),
+            ),
+        ];
+        let mut text = WORKLOAD.to_owned();
+        for (from, to) in moves {
+            assert_eq!(WORKLOAD.matches(from).count(), 1, "{from}");
+            text = text.replace(from, to);
+        }
+        let workload = scratch.path().join("other.json");
+        std::fs::write(&workload, text).unwrap();
+        let mut changes = vec![("WORKLOAD", workload.to_str().unwrap())];
+        changes.extend_from_slice(end);
+        let changed = given(&whole, &changes);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)).map(drop))
+    };
+    let planned = |count: u64, population: u64, [expected, above]: [u64; 2], rows: &str| {
+        format!(
+            ": the input check plans {count} keys, the {population} of the population, {expected} expected new keys of {rows}, {above} above them and 0 spare slots, and the largest count that this plan holds is 328"
+        )
+    };
+    let refused = |read: Result<(), String>, ending: String| {
+        let refused = read.expect_err(&ending);
+        assert!(refused.ends_with(&ending), "{refused}");
+    };
+    let short = [("CLASS", "characterization"), ("ENDS", "saturation")];
+
+    assert_eq!(
+        check(320, "0", &[]),
+        Ok(()),
+        "a miss share of 0: the tape holds no new key, so the count is the population's 320"
+    );
+    refused(
+        check(320, "0.125", &[]),
+        planned(343, 320, [3, 20], "the open rows"),
+    );
+    assert_eq!(
+        check(308, "0.125", &short),
+        Ok(()),
+        "a run that ends behind its saturation replays steady's 12 rows: 2 expected new keys and 16 above them"
+    );
+    refused(
+        check(308, "0.125", &[]),
+        planned(331, 308, [3, 20], "the open rows"),
+    );
+    refused(
+        check(311, "0.125", &short),
+        planned(329, 311, [2, 16], "steady's rows"),
+    );
+}
+
 /// `checked` treats a dangling link at `cell-record.tmp` as occupied because publication needs that staging name.
 #[test]
 fn the_input_check_refuses_an_entry_at_the_samples_or_the_record_s_staging_name_and_leaves_it() {

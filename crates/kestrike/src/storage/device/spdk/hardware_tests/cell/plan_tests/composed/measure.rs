@@ -200,13 +200,15 @@ of a phase line's members and fill_bytes, the summed bodies of its acknowledged 
 fills-load or fills-reads; its elapsed_us runs from the phase's first reading to the later of its last end
 and its seconds' end.
 Where a phase of fills is asked, each tenure's plan holds rates.concurrency plus retired_units object slots
-above the tape's keys, one for each fill in flight and one for each unit that a retired object can hold, and
-the free-slot mark of its watermarks is one more than that count. With none asked the plan holds the tape's
-keys and one free slot.
+above the run's keys, one for each fill in flight and one for each unit that a retired object can hold, and
+the free-slot mark of its watermarks is one more than that count. With none asked the plan holds the run's
+keys and one free slot. The run's keys are the population and the new keys of the open rows that the run
+replays: every open row, and steady's rows alone for a run that ends behind its saturation.
 The input check refuses retired_units below rates.concurrency plus 1 times the units of the largest class,
-and names that product. It plans the owner with the population, the open rows times rates.miss_share rounded
-up, four times the rounded-up square root of the open rows and the spare slots, and refuses a file where the
-watermarks or the attach charge refuse the plan of that count, with the largest count that the plan holds.
+and names that product. It plans the owner with the population, the replayed rows times rates.miss_share
+rounded up, four times the rounded-up square root of those rows where the share is above 0, and the spare
+slots, and refuses a file where the watermarks or the attach charge refuse the plan of that count, with the
+largest count that the plan holds.
 Its refusal of a population names the largest population that fits.
 cell-record holds the member full: drive, the serial and the namespace; boot; span_bytes; condition; marks;
 settings, of ends, fills, fills_s, spare_slots, min_free_slots, retired_units, reserve_units, low_units and
@@ -344,7 +346,7 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
     journal_laid(journal, &mut plan, (&composed.workload.kind, end))?;
     composed.spared(fills, plan.shape.concurrency)?;
     composed.held(&plan)?;
-    composed.planned(&plan)?;
+    composed.planned(&plan, end)?;
     let turn = turn::named(var, (&composed.workload.kind, &inputs.class))?;
     let spare = composed.member.spare_slots;
     let turn = (turn.map(|turn| turn::marked(&plan, turn, spare))).transpose()?;

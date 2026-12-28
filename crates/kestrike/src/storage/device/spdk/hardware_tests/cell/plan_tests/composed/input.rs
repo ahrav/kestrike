@@ -1,7 +1,7 @@
 use super::cell::inputs::{Reader, Workload};
 use super::cell::json::{self, Field, Value};
 use super::cell::ops::Op;
-use super::cell::phases::Plan;
+use super::cell::phases::{End, Plan};
 use super::cell::shape::{self, Arena};
 use super::cell::timed::Row;
 use super::cell::tools::sha256_of;
@@ -370,21 +370,28 @@ impl Composed {
         Ok(())
     }
 
-    pub(super) fn counted(&self) -> Option<[u64; 4]> {
-        let [population, rows, _] = self.workload.tape_rows();
+    pub(super) fn counted(&self, plan: &Plan, end: End) -> Option<[u64; 4]> {
+        let [population, open, _] = self.workload.tape_rows();
+        let rows = match end {
+            End::Refill => open,
+            End::Saturation => plan.rate.checked_mul(plan.steady_s)?.min(open),
+        };
         let (share, of) = self.miss_share;
         let expected = (u128::from(rows) * u128::from(share)).div_ceil(u128::from(of));
         let expected = u64::try_from(expected).ok()?;
         let root = rows.isqrt();
-        let above = (root + u64::from(root * root < rows)).checked_mul(4)?;
+        let above = match share {
+            0 => 0,
+            _ => (root + u64::from(root * root < rows)).checked_mul(4)?,
+        };
         let spare = u64::try_from(self.member.spare_slots).ok()?;
         let count = population.checked_add(expected)?.checked_add(above)?;
         Some([count.checked_add(spare)?, expected, above, spare])
     }
 
-    pub(super) fn planned(&self, plan: &Plan) -> Result<(), String> {
+    pub(super) fn planned(&self, plan: &Plan, end: End) -> Result<(), String> {
         let uncounted = || "KESTRIKE_CELL_WORKLOAD: the tape's keys pass 64 bits".to_owned();
-        let [count, expected, above, spare] = self.counted().ok_or_else(uncounted)?;
+        let [count, expected, above, spare] = self.counted(plan, end).ok_or_else(uncounted)?;
         let holds = |keys: u64| {
             let mut sized = plan.clone();
             sized.shape.keys = keys;
@@ -407,8 +414,12 @@ impl Composed {
                 low.to_string()
             }
         };
+        let rows = match end {
+            End::Refill => "the open rows",
+            End::Saturation => "steady's rows",
+        };
         Err(format!(
-            "{refused}: the input check plans {count} keys, the {} of the population, {expected} expected new keys of the open rows, {above} above them and {spare} spare slots, and the largest count that this plan holds is {most}",
+            "{refused}: the input check plans {count} keys, the {} of the population, {expected} expected new keys of {rows}, {above} above them and {spare} spare slots, and the largest count that this plan holds is {most}",
             plan.population
         ))
     }
@@ -477,6 +488,7 @@ impl Composed {
             load.is_some_and(|load| load.request.class == row.request.class)
         };
         let mut keys = population;
+        let mut issued = population;
         let steady = plan.rate.saturating_mul(plan.steady_s);
         let restart = plan.rate.saturating_mul(plan.restart_span_s);
         let mut written = 0u64;
@@ -508,6 +520,9 @@ impl Composed {
             let new = tape.got(at) && row.request.key == keys;
             if new && self.miss_share.0 > 0 && weighted(row.request.class) {
                 keys = keys.saturating_add(1);
+                if restarts || (at as u64) < steady {
+                    issued = keys;
+                }
             } else if !filled(row) {
                 return Err(format!(
                     "the tape: open row {at} reads key {} in class {}, which is neither a filled key in its class nor a get of the next new key under a miss share in a class with a weight",
@@ -531,7 +546,7 @@ impl Composed {
         }
         let spare = u64::try_from(self.member.spare_slots).unwrap_or(u64::MAX);
         let mut sized = plan.clone();
-        sized.shape.keys = keys.saturating_add(spare);
+        sized.shape.keys = issued.saturating_add(spare);
         Ok(sized)
     }
 }

@@ -4,6 +4,7 @@ use std::path::Path;
 use super::cell::binding::session_at;
 use super::cell::device::limits;
 use super::cell::owner::OwnerFile;
+use super::cell::phases::End;
 use super::cell::shape::{Arena, Dry, Planner, charged, planned};
 use super::input::{Composed, Member};
 use crate::failover::records::NamedCheckpoint;
@@ -191,9 +192,13 @@ fn the_largest_population_that_fits_passes_at_the_rates_of_each_kind_s_file_and_
         assert_eq!(plan.population, 978_469, "{kind}");
         let [_, _, _, spare] = counted;
         composed.member.spare_slots = spare as usize;
-        assert_eq!(composed.counted(), Some(counted), "{kind}");
+        assert_eq!(
+            composed.counted(&plan, End::Refill),
+            Some(counted),
+            "{kind}"
+        );
         assert_eq!(composed.held(&plan), Ok(()), "{kind}");
-        assert_eq!(composed.planned(&plan), Ok(()), "{kind}");
+        assert_eq!(composed.planned(&plan, End::Refill), Ok(()), "{kind}");
         let fuller = text.replace(
             "\"population_objects\": 978469",
             "\"population_objects\": 978470",
@@ -275,8 +280,9 @@ fn a_file_whose_new_keys_pass_the_owner_s_plan_is_refused_with_the_largest_count
         "the population's own keys pass"
     );
     let count = 978_469 + 1_500_000 + 4 * 5_478;
-    assert_eq!(composed.counted(), Some([count, 1_500_000, 21_912, 0]));
-    let refused = composed.planned(&plan).unwrap_err();
+    let counted = composed.counted(&plan, End::Refill);
+    assert_eq!(counted, Some([count, 1_500_000, 21_912, 0]));
+    let refused = composed.planned(&plan, End::Refill).unwrap_err();
     let stated = format!(
         ": the input check plans {count} keys, the 978469 of the population, 1500000 expected new keys of the open rows, 21912 above them and 0 spare slots, and the largest count that this plan holds is "
     );

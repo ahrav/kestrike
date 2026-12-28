@@ -367,8 +367,8 @@ fn the_tape_s_invalidate_and_replace_rows_are_held_to_the_rows_the_composed_file
     };
     assert_eq!(
         short(seven),
-        Ok(11),
-        "a run with no restart writes steady's 7 rows alone"
+        Ok(10),
+        "a run with no restart writes steady's 7 rows alone, and its plan holds the new keys 8 and 9 of steady's 12 rows: the get of key 10 is open row 16, which the restart alone replays"
     );
     let over_steady = "the tape: steady holds 7 invalidate and replace rows, which at 133 bytes a row pass the 394317 bytes of cell-composed";
     assert_eq!(short(seven - 1), Err(over_steady.to_owned()));
@@ -407,6 +407,12 @@ fn the_tape_s_invalidate_and_replace_rows_are_held_to_the_rows_the_composed_file
     );
     let refused = composed.sized_within(&plan, &tape, sixteen - 1);
     assert_eq!(refused.map(|plan| plan.shape.keys), Err(over));
+    let short = composed.sized_over(&plan, &tape, (sixteen, false));
+    assert_eq!(
+        short.map(|plan| plan.shape.keys),
+        Ok(11),
+        "a run with no restart whose steady replays all 18 open rows holds each of the tape's 3 new keys"
+    );
 }
 
 #[test]

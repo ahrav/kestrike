@@ -930,7 +930,7 @@ fn filled_run(end: End) -> Ran {
     let plan = (composed.workload).plan("made-run-2", FILLED_BYTES, 3_600_000_000);
     composed.spared(fills, plan.shape.concurrency).unwrap();
     assert_eq!(
-        (composed.held(&plan), composed.planned(&plan)),
+        (composed.held(&plan), composed.planned(&plan, end)),
         (Ok(()), Ok(()))
     );
     let tape = Taped::read(FILLED_TAPE, Some(composed.workload.tape_rows())).unwrap();
