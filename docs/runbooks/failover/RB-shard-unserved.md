@@ -34,7 +34,7 @@ survey that reads the shard down. Each later survey that reads it down adds the 
 it, served or down, and at most the fresh window. The clock keeps its count when the record changes its owner, and
 ends once 30 surveys that read the shard have read it served, with none between them that read it down. A shard that
 serves for less than that between two outages adds them up. A shard that serves for 30 such surveys inside each bound
-raises no page, however long that lasts. An owner that rolls with no standby named restarts 50 s or more apart
+raises no page, however long that lasts. An owner that rolls with no standby named restarts 50 s or more apart, or twice in 50 s behind failed writes of its metadata area
 ([How a tenure ends](../../sizing.md#how-a-tenure-ends)), so at a tick of 10 s no 30 served surveys stand between two
 of its restarts: each survey that reads the shard down inside a restart adds its tick to one count, and about 109
 such surveys, 90 minutes of rolls at the soonest, raise this page for a shard that served between them, on a shard

@@ -661,7 +661,9 @@ the device posted:
   refused, and the tenure's roll is due.
 
 A due roll starts at once where the shard record names a standby. Where the
-record names none it starts 50 seconds or more behind the tenure's open, and
+record names none it starts 50 seconds or more behind the tenure's open, or
+sooner behind a failed write of the tenure's metadata area (the entry on
+single reach below), and
 only on an owner that holds a composition of its next start that admits: on a
 shard of single reach (`Instance` or `Attached`), which takes no standby, and
 on a shard of shared reach until the zone loop names one, as behind every
@@ -775,7 +777,8 @@ blocks ahead of its capacity and the second in the blocks ahead of its last bloc
 the delta blocks give both the same room, so that reach admits the longest
 pass. The next start replays at most half a region more, inside the start's
 budget. With no standby named the roll starts 50 seconds behind the open at
-the least, and a tenure whose blocks end sooner takes no change from its last
+the least where no write of the tenure's metadata area failed, and a tenure
+whose blocks end sooner takes no change from its last
 block until then.
 
 So the delta blocks bound what an owner takes in the long run:
@@ -811,11 +814,30 @@ So the delta blocks bound what an owner takes in the long run:
   completion the device posted: that tenure holds each block and each slot
   once from there on, and its last block is the last of the region's blocks
   from its first. Where that write finds the tenure inside those blocks, its
-  roll is due those 32 or 128 blocks ahead of its last block, 50 seconds or
-  more behind its open. Where it finds the tenure past them, the tenure has
-  no block left: each PUT ends failed and each removal that needs a record
-  is refused until a new tenure serves, and its roll is due at once, 50
-  seconds or more behind its open. Such a
+  roll is due those 32 or 128 blocks ahead of its last block. Where it finds
+  the tenure past them, the tenure has no block left: each PUT ends failed
+  and each removal that needs a record is refused until a new tenure serves,
+  and its roll is due at once. A due roll of such a tenure starts whatever
+  the tenure's age where the supervisor started its incarnation 50 seconds
+  or more behind the start before it, or as its first: one failed write then
+  costs the roll, the supervisor's wait of 1 second behind an incarnation
+  that ran under 50 seconds, and the next start. A second such tenure in a
+  row was started inside those 50 seconds, so its roll starts 50 seconds or
+  more behind its open, and until then it serves hits and takes no change
+  past its last block. A device that fails such a write in every tenure
+  therefore restarts its owner twice in 50 seconds and the first tenure's
+  age, where a tenure that fills its blocks restarts once in 50 seconds.
+  Each restart costs its start, and a pass of its own where the failed write
+  was a checkpoint unit's: on the plan's simulated device at 1,000,000 keys
+  a start took 28 seconds of the fixture's clock and such a pass 3, one run
+  a cell, with no device read. At such a roll the owner writes one line to its
+  standard error, which the unit's journal keeps: it names the cause,
+  `journal-write-failed`, and says whether the roll starts with no wait or
+  once the tenure is 50 seconds old. No alarm row counts restarts. The row
+  `handoff-due` fires for the tenure that waits at its bound through three
+  reports. An owner whose supervisor gives its start no such word, an
+  earlier build's among them, rolls 50 seconds or more behind its open as
+  before. Such a
   tenure acknowledges changes at the pace of the entry above.
   On the plan's simulated device a tenure of 64 keys, one of 256
   and one of 1,024 took 200 changes a second, a block each, through 2,072,
@@ -844,8 +866,10 @@ over ends in a row
 supervisor's backoff is no part of that time for a roll that comes 50 seconds
 or more behind its incarnation's start. The 50 seconds are
 the least time a roll over a record that names no standby stands behind its
-tenure's open, so a planned end that comes sooner is held as one that can repeat at
-once: a roll that a shard with a standby starts inside 50 seconds, a
+tenure's open where no write of its metadata area failed, so a planned end that
+comes sooner is held as one that can repeat at
+once: a roll that a shard with a standby starts inside 50 seconds, a roll
+behind a failed write of the metadata area in a tenure under 50 seconds, a
 requested restart and a transfer that soon wait the second.
 
 One figure stands for a roll with no standby named, on a simulated device

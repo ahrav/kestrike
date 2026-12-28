@@ -1399,7 +1399,7 @@ The owner that the start plan builds composes its own next start (`Plan::serving
 state directory, over one reading of its host's clock for each ask and the budget its own incarnation was
 handed, with the serving owner's bytes, which the duties state ahead of each ask (`Composes::owner_charged`,
 module `host::duties`). So its roll at the bound runs this check over a record that names a standby and over
-one that names none, and over a record that names none the roll starts 50 s or more behind the tenure's open
+one that names none, and over a record that names none the roll starts 50 s or more behind the tenure's open, or sooner behind a failed write of the tenure's metadata area where the supervisor started the incarnation 50 s or more behind the one before
 (`roll_starts`, module `host::duties`). The lab owner program hands its duties that composition over the lab
 clock, whose every reading is the same trusted interval, so its clock verdict turns only where the host's
 tick sample fails. Over a record that names no standby the program also has the configuration file that the
