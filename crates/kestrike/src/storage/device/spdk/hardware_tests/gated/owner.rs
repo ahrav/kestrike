@@ -1282,8 +1282,14 @@ fn first_publish(named: bool, turn_us: Option<u64>) -> Value {
 /// A checkpoint of the session that names a unit reads as the tenure's own, whoever wrote the record: the rule
 /// refuses no such checkpoint that the tenure did not submit. One takes a write to the store's files, which lie
 /// in the state directory beside the records this answer goes to. The serving turn asks only while the duties'
-/// open stands `Opened`, and a record view stops that open where it names a checkpoint that is neither the one
-/// the duties' base names nor one they submitted.
+/// open stands `Opened`. While the duties hold their read of the record, a view of a newer record stops that
+/// open where it names a checkpoint that is neither the one their read names nor one that an unsettled Publish
+/// of theirs submitted. A tenure that holds no read, which a store error at a write or a reservation that the
+/// chain refused leaves, is judged by less: with no Publish unsettled, a tenure over a warm layout takes the
+/// next record it views as its base, whatever checkpoint that record names, and stays `Opened`, and only a
+/// tenure whose attach loaded no checkpoint stops there, unless the record names none or one that its own
+/// Publish wrote. Over a warm layout the duties therefore refuse nothing ahead of this rule for a checkpoint
+/// that was written while they held no read.
 fn first_publish_committed(named: Option<NamedCheckpoint>, session: u64) -> bool {
     named.is_some_and(|named| named.session == session && named.units != 0)
 }
