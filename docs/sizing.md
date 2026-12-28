@@ -124,7 +124,7 @@ evicted objects come on top.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
-  charge of 196,402,464 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,402,496 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -169,7 +169,7 @@ from the layout's entries, `keys_max` and 64 more:
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,512 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+3,109,428,544 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
 allowance is about 7,693 MB, the capture's headroom 3,880,034,268 bytes
 and the sum about 15,868 MB.
 
@@ -353,8 +353,8 @@ the device posted:
   removed object's units return that much later. The roll is due 32 blocks
   ahead of the last.
   An NVMe plan whose delta region holds 1,024 blocks or more also lets a
-  tenure stand 256 blocks above its certified end, where every other plan
-  lets it stand 64. It reserves 256 blocks at a step and asks its store
+  tenure stand 256 blocks above its certified end, where a plan on an EBS
+  volume lets it stand 64. It reserves 256 blocks at a step and asks its store
   steps 128 blocks ahead of each bound (`suffix_uncertified` in
   `crates/kestrike/src/storage/device/shape.rs`, `suffix_bounds` in
   `crates/kestrike/src/host/plan.rs`), and its roll is due 128 blocks ahead
@@ -399,6 +399,21 @@ the device posted:
   blocks a second at each pace: the records gather behind
   the write in flight, so the EBS volume and the rotating disk keep their
   age.
+  On a rotating disk one write command carries up to 64 sealed blocks
+  (`suffix_run` in `crates/kestrike/src/storage/device/shape.rs`). A sealed
+  block waits up to 215 milliseconds for more and goes at once when 64
+  blocks wait, at a pass's cut, at a planned exit, when half the queue's
+  blocks wait and when the Headroom stage waits for a retired extent. A
+  plan on a rotating disk whose delta region holds 1,024 blocks or more
+  lets 144 sealed blocks await their write and takes the NVMe plan's 256
+  blocks above the certified end, its step and its margin. On the plan's
+  simulated disk, which answered each command in 3,356 microseconds, 7,150
+  fills a second filled 306 blocks a second. With one block a command and
+  the bounds of 8 and 64 blocks the journal made 294 commands a second and
+  refused 5 percent of the fills at its queue. With 64 blocks a command it
+  made 5 commands a second and refused none, and a record's block was
+  durable 108 milliseconds behind the record at the median and 213 at the
+  most. One run each; no device ran for these figures.
 - **The records' bytes.** Changes that arrive together share a block, and
   the records of one tenure above its last checkpoint's cut fill at most the
   room of 1,027 blocks: 4,087,460 bytes with their part headers, which is

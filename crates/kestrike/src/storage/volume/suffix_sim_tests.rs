@@ -7765,3 +7765,176 @@ mod admitted_layout;
 
 #[path = "suffix_lost_try_tests.rs"]
 mod lost_tries;
+
+fn of_hdd() -> super::super::super::volume_fixture::OfKind {
+    super::super::super::volume_fixture::OfKind::hold(|facts| {
+        facts.kind = crate::bind::DeviceKind::Hdd;
+    })
+}
+
+fn run_arena() -> super::super::super::device::BufferArena<TestPlatform> {
+    use super::super::super::volume_fixture::MAINTENANCE_LEN;
+    MAINTENANCE_LEN.with(|len| len.set(8 * IO_UNIT as u32));
+    let buffers = arena_with(4, 9);
+    MAINTENANCE_LEN.with(|len| len.set(0));
+    buffers
+}
+
+fn delta_commands(control: &SimControl) -> Vec<(u64, u32)> {
+    (submitted(control, Operation::Write).into_iter())
+        .map(|(token, start)| {
+            let len = control.submitted_write_len(token).expect("a write");
+            (start / IO_UNIT as u64, len / IO_UNIT as u32)
+        })
+        .filter(|(unit, _)| (DELTA..prefix()).contains(unit))
+        .collect()
+}
+
+fn sealed_removal(storage: &Storage<TestPlatform>, slot: usize) -> u64 {
+    use super::super::super::recovery::delta_tests::{remove, wide};
+    let record = remove(&wide(slot, 8 * slot as u64, 1), Cause::Evict);
+    let sealed = storage.with_suffix(|log| {
+        let appended = log.append(1, &record);
+        log.seal();
+        appended
+    });
+    sealed.unwrap().expect("the record") >> LSN_SHIFT
+}
+
+fn log_ends(storage: &Storage<TestPlatform>) -> (u64, u64) {
+    storage
+        .with_suffix(|log| (log.head(), log.durable()))
+        .unwrap()
+}
+
+#[test]
+fn on_hdd_the_sealed_blocks_go_in_one_command_and_on_ebs_each_block_takes_its_own() {
+    let one = vec![(DELTA, 3)];
+    let each = vec![(DELTA, 1), (DELTA + 1, 1), (DELTA + 2, 1)];
+    for (hdd, commands) in [(true, one), (false, each)] {
+        let _kind = hdd.then(of_hdd);
+        let storage = storage(1);
+        let buffers = run_arena();
+        let mut dev = tenure(&storage, &buffers, 16);
+        open_flushing(&storage);
+        storage.platform.ticks(&[Some(1)]);
+        for slot in 0..3 {
+            assert_eq!(sealed_removal(&storage, slot), slot as u64);
+        }
+        assert_eq!(log_ends(&storage), (3, 0));
+        settle(&storage, &mut dev.volume, &dev.control);
+        assert_eq!(delta_commands(&dev.control), commands, "hdd: {hdd}");
+        assert_eq!(log_ends(&storage), (3, 3), "hdd: {hdd}");
+        for lsn in 0..3 {
+            assert_eq!(
+                block_records(&dev.control, lsn).len(),
+                1,
+                "hdd: {hdd}: the block of LSN {lsn} on its unit"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_failed_or_short_journal_command_on_hdd_is_outstanding_until_its_terminal_and_its_blocks_go_again()
+ {
+    let failed = Fault::Status(DeviceStatus::Kernel(-5));
+    for fault in [failed, Fault::Short { units: 1 }] {
+        let _kind = of_hdd();
+        let storage = storage(1);
+        let buffers = run_arena();
+        let mut dev = tenure(&storage, &buffers, 16);
+        open_flushing(&storage);
+        storage.platform.ticks(&[Some(1)]);
+        for slot in 0..3 {
+            sealed_removal(&storage, slot);
+        }
+        let token = first_write(&mut dev, 0).expect("the command of blocks 0 to 2");
+        dev.control.hold(token);
+        sealed_removal(&storage, 3);
+        for _ in 0..8 {
+            tick(&mut dev.volume, &dev.control);
+        }
+        assert_eq!(
+            delta_commands(&dev.control),
+            [(DELTA, 3)],
+            "{fault:?}: no second command ahead of the first one's terminal"
+        );
+        assert_eq!(log_ends(&storage), (4, 0), "{fault:?}");
+        dev.control.fault(token, fault);
+        dev.control.release(token);
+        settle(&storage, &mut dev.volume, &dev.control);
+        assert_eq!(
+            delta_commands(&dev.control),
+            [(DELTA, 3), (DELTA, 4)],
+            "{fault:?}: the next command carries the failed one's blocks again"
+        );
+        assert_eq!(log_ends(&storage), (4, 4), "{fault:?}");
+    }
+}
+
+#[test]
+fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the_tail_under_the_run_of_hdd()
+ {
+    use super::super::super::recovery::delta_replay::replay_runs;
+    use super::super::super::recovery::delta_replay_tests::limits;
+    use super::super::super::recovery::delta_tests::wide;
+    let _kind = of_hdd();
+    let storage = storage(1);
+    let buffers = run_arena();
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
+    storage.platform.ticks(&[Some(1)]);
+    sealed_removal(&storage, 0);
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(log_ends(&storage), (1, 1), "the removal of A is durable");
+    for slot in 1..4 {
+        sealed_removal(&storage, slot);
+    }
+    let token = first_write(&mut dev, 1).expect("the command of blocks 1 to 3");
+    assert_eq!(delta_commands(&dev.control), [(DELTA, 1), (DELTA + 1, 3)]);
+    let media = dev.control.shared_media();
+    let first = (DELTA + 1) as usize * IO_UNIT;
+    let before = media.borrow()[first..first + IO_UNIT].to_vec();
+    dev.control.fault(token, Fault::DropCompletion);
+    for _ in 0..8 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    media.borrow_mut()[first..first + IO_UNIT].copy_from_slice(&before);
+    assert_eq!(
+        log_ends(&storage),
+        (4, 1),
+        "a command with no completion makes no block durable"
+    );
+
+    let base: Vec<_> = (0..4).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
+    let own = Suffix {
+        session: predecessor_session().get(),
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let replayed = |run: u64| {
+        let reader = (Crc32c::detect(), shard(), predecessor_session().get() + 2);
+        let read = |lsn: u64, unit: &mut [u8; IO_UNIT]| {
+            let at = (DELTA + lsn) as usize * IO_UNIT;
+            unit.copy_from_slice(&media.borrow()[at..at + IO_UNIT]);
+            true
+        };
+        let bounds = (&layout(), &limits());
+        replay_runs(run, reader, bounds, base.clone(), 0, &[own], read).unwrap()
+    };
+    let hdd = replayed(64);
+    assert_eq!(
+        hdd.entries,
+        base[1..],
+        "A stays removed, and the removals of C and D behind the hole name nothing"
+    );
+    let tails: Vec<u64> = hdd.report.tails.iter().map(|hole| hole.lsn).collect();
+    assert_eq!((tails, hdd.report.behind.clone()), (vec![1], vec![(1, 2)]));
+    assert!(hdd.report.damage.is_empty() && hdd.installable());
+    let ebs = replayed(1);
+    let damage: Vec<u64> = ebs.report.damage.iter().map(|hole| hole.lsn).collect();
+    assert_eq!(damage, [1], "a command of one block");
+    assert!(ebs.report.tails.is_empty() && !ebs.installable());
+}

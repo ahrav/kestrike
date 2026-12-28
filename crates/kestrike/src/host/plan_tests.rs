@@ -272,8 +272,8 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         charges.index,
         charges.startup,
     );
-    assert_eq!(charged, (4096, 325_496, 94_632, 1024));
-    assert_eq!(charges.total(), Some(425_248));
+    assert_eq!(charged, (4096, 325_528, 94_632, 1024));
+    assert_eq!(charges.total(), Some(425_280));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -6425,7 +6425,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     let past = keyed(1_835_008, ENGINE_BYTES).expect_err("64 keys past the default's most");
     let named = ["volume_bytes", "keys_max", "object_bytes", "engine_bytes"];
     assert_eq!(past.keys, named);
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971616 }; the \
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971648 }; the \
         engine budget is `engine_bytes`; ";
     assert!(past.refusal.starts_with(asked), "{}", past.refusal);
     let lifted =
@@ -6433,13 +6433,13 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
     assert_eq!(most.budgets(), 2_415_919_104);
-    let plan = keyed(1_835_008, 303_971_616).expect("the sizing plans at its charge");
-    assert_eq!(plan.storage.engine_budget().limit(), 303_971_616);
-    assert_eq!(plan.budgets(), 303_971_616 + (2 << 30));
-    let under = keyed(1_835_008, 303_971_615).expect_err("one byte under the charge");
+    let plan = keyed(1_835_008, 303_971_648).expect("the sizing plans at its charge");
+    assert_eq!(plan.storage.engine_budget().limit(), 303_971_648);
+    assert_eq!(plan.budgets(), 303_971_648 + (2 << 30));
+    let under = keyed(1_835_008, 303_971_647).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
-        "storage: EngineBudgetExceeded { limit: 303971615, used: 0, requested: 303971616 }; ";
+        "storage: EngineBudgetExceeded { limit: 303971647, used: 0, requested: 303971648 }; ";
     assert!(under.refusal.starts_with(limit), "{}", under.refusal);
     let widest = keyed(1_024, u64::MAX).expect_err("a sum past 64 bits");
     assert_eq!(

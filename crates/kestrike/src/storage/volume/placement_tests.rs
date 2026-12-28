@@ -1360,7 +1360,7 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
     let (share, tick) = dev.volume.recovery_io();
     assert_eq!(tick, now);
     let mut unit = [0; super::super::recovery::delta::UNIT_LEN];
-    let lsn = log
+    let (lsn, _) = log
         .take_within(share, tick, &mut unit)
         .expect("the bucket is empty");
     log.written(lsn);
@@ -1547,7 +1547,7 @@ fn suffix_blocks_keep_their_reserve_while_checkpoint_units_take_the_bulk_room() 
             log.flush_due(now);
             let (share, tick) = dev.volume.recovery_io();
             let mut unit = [0; super::super::recovery::delta::UNIT_LEN];
-            if let Some(lsn) = log.take_within(share, tick, &mut unit) {
+            if let Some((lsn, _)) = log.take_within(share, tick, &mut unit) {
                 log.written(lsn);
             }
         }

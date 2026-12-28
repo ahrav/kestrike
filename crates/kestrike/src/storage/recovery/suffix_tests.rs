@@ -2395,3 +2395,177 @@ fn a_log_whose_queue_holds_more_blocks_than_its_region_does_not_turn() {
     log.covered(5);
     refused(&mut log, 0, &insert(5, 40), SuffixRefusal::Exhausted);
 }
+
+fn take_run(log: &mut SuffixLog, units: usize) -> Option<(u64, Vec<Box<[u8; UNIT_LEN]>>)> {
+    let unlimited = super::HostShare {
+        bytes: u64::MAX,
+        interval: 1,
+        owners: 1,
+    };
+    let mut share = super::IoShare::of(unlimited, 0)?;
+    let mut bytes = vec![0xa5; units * UNIT_LEN];
+    let (lsn, count) = log.take_within(&mut share, 0, &mut bytes)?;
+    let (taken, _) = bytes.as_chunks::<UNIT_LEN>();
+    let taken = taken[..count].iter().map(|unit| Box::new(*unit));
+    Some((lsn, taken.collect()))
+}
+
+fn sealed_blocks(log: &mut SuffixLog, blocks: usize) {
+    for _ in 0..blocks {
+        let lsn = log.head();
+        log.append(5, &insert(lsn as usize, 8 * lsn)).unwrap();
+        log.seal();
+    }
+}
+
+#[test]
+fn a_command_carries_the_sealed_blocks_from_the_durable_end_and_its_completion_alone_moves_that_end()
+ {
+    let mut log = open(0, 10, 10);
+    log.runs(4, 0);
+    sealed_blocks(&mut log, 3);
+    let (lsn, units) = take_run(&mut log, 8).expect("the command");
+    assert_eq!((lsn, units.len()), (0, 3));
+    for (unit, lsn) in units.iter().zip(0..) {
+        let parts = decode(Crc32c::detect(), block(lsn), SESSION, &unit[..], Vec::new());
+        assert_eq!(parts.map(|parts| parts.len()), Ok(1), "block {lsn}");
+    }
+    sealed_blocks(&mut log, 1);
+    assert_eq!(take_run(&mut log, 8), None, "one command is outstanding");
+    assert_eq!(
+        log.durable(),
+        0,
+        "no block is durable ahead of the completion"
+    );
+    log.written(0);
+    assert_eq!(
+        log.durable(),
+        3,
+        "the completion makes its three blocks durable"
+    );
+    sealed_blocks(&mut log, 2);
+    let (lsn, units) = take_run(&mut log, 2).expect("a buffer of two units");
+    assert_eq!((lsn, units.len()), (3, 2));
+    log.written(3);
+    log.runs(1, 0);
+    let (lsn, units) = take_run(&mut log, 8).expect("a command of one block");
+    assert_eq!((lsn, units.len()), (5, 1));
+    log.written(5);
+    assert_eq!((log.durable(), log.idle()), (6, true));
+}
+
+#[test]
+fn a_failed_command_is_outstanding_until_its_terminal_and_a_shorter_second_attempt_carries_the_same_bytes()
+ {
+    let mut log = open(0, 10, 10);
+    log.runs(4, 0);
+    sealed_blocks(&mut log, 3);
+    let (_, first) = take_run(&mut log, 4).expect("blocks 0 to 2");
+    sealed_blocks(&mut log, 1);
+    assert_eq!(take_run(&mut log, 4), None, "ahead of the terminal");
+    log.failed(0);
+    assert_eq!(log.durable(), 0, "a failed command makes no block durable");
+    let (lsn, again) = take_run(&mut log, 2).expect("blocks 0 and 1 again");
+    assert_eq!(lsn, 0);
+    assert_eq!(again[..], first[..2], "each attempt encodes the same bytes");
+    log.written(0);
+    assert_eq!(
+        log.durable(),
+        2,
+        "the completion of two blocks, where the failed command held three"
+    );
+    let (lsn, rest) = take_run(&mut log, 4).expect("blocks 2 and 3");
+    assert_eq!((lsn, rest.len()), (2, 2));
+    assert_eq!(rest[0], first[2], "block 2 as its first attempt encoded it");
+    log.written(2);
+    assert_eq!((log.durable(), log.idle()), (4, true));
+}
+
+#[test]
+fn a_run_ends_at_the_region_s_last_unit_and_holds_no_block_at_the_capacity() {
+    let limits = SuffixLimits {
+        queue_blocks: 8,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 8), (2, 10), 2);
+    log.turns();
+    log.runs(64, 0);
+    sealed_blocks(&mut log, 8);
+    assert_eq!((log.head(), log.capacity()), (10, 10));
+    refused(&mut log, 5, &insert(10, 80), SuffixRefusal::Capacity);
+    let first = crate::failover::records::FIRST_SLOT_UNIT;
+    assert_eq!(
+        [2, 7, 8, 9].map(|lsn| log.unit(lsn)),
+        [first + 2, first + 7, first, first + 1].map(Some)
+    );
+    let (lsn, units) = take_run(&mut log, 64).expect("the blocks up to the region's last unit");
+    assert_eq!((lsn, units.len()), (2, 6));
+    log.written(2);
+    let (lsn, units) = take_run(&mut log, 64).expect("the blocks from the region's first unit");
+    assert_eq!(
+        (lsn, units.len()),
+        (8, 2),
+        "LSNs 8 and 9, below the capacity of 10"
+    );
+    log.written(8);
+    assert_eq!((log.durable(), log.idle()), (10, true));
+}
+
+#[test]
+fn a_waiting_run_goes_at_its_length_at_its_wait_at_a_cut_at_an_ask_at_half_the_queue_and_at_a_close()
+ {
+    const WAIT: u64 = 1_000;
+    let roomy = SuffixLimits {
+        queue_blocks: 16,
+        ..LIMITS
+    };
+    let waiting = |blocks: u64| {
+        let mut log = opened((roomy, 40), (0, 40), 0);
+        log.runs(4, WAIT);
+        let mut slot = 0;
+        while log.head() < blocks {
+            log.append(10, &insert(slot, 8 * slot as u64)).unwrap();
+            slot += 1;
+        }
+        log
+    };
+    let log = waiting(1);
+    assert_eq!(log.due(), Some(10 + WAIT));
+    assert!(!log.ready(10 + WAIT - 1) && log.ready(10 + WAIT));
+    assert_eq!(waiting(3).due(), Some(10 + WAIT));
+    assert_eq!(waiting(4).due(), Some(0), "the run's length");
+    let mut log = waiting(1);
+    assert_eq!(log.seal_cut(), 2);
+    assert_eq!(log.due(), Some(0), "a cut");
+    let mut log = waiting(1);
+    log.ask();
+    assert_eq!((log.head(), log.due()), (1, Some(0)), "an ask");
+    let (lsn, units) = take_run(&mut log, 4).expect("the asked run");
+    assert_eq!((lsn, units.len()), (0, 1));
+    log.written(0);
+    let mut slot = 100;
+    while log.head() < 2 {
+        log.append(20, &insert(slot, 8 * slot as u64)).unwrap();
+        slot += 1;
+    }
+    assert_eq!(
+        log.due(),
+        Some(10 + WAIT),
+        "the ask covered the blocks sealed ahead of it alone"
+    );
+    let mut log = waiting(1);
+    log.close();
+    assert_eq!(log.due(), Some(0), "a close");
+    let mut log = opened((roomy, 40), (0, 40), 0);
+    log.runs(64, WAIT);
+    let mut slot = 0;
+    while log.head() < 8 {
+        assert!(log.due().is_none_or(|due| due > 0), "{} blocks", log.head());
+        log.append(10, &insert(slot, 8 * slot as u64)).unwrap();
+        slot += 1;
+    }
+    assert_eq!(log.due(), Some(0), "half the queue of 16 blocks");
+    let mut log = waiting(1);
+    log.runs(4, 0);
+    assert_eq!(log.due(), Some(0), "a wait of zero");
+}

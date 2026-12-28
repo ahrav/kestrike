@@ -131,8 +131,9 @@ pub(super) struct Pool {
     /// admission is open, the slot waits until that block is durable (HOLD-UNTIL-DURABLE); once a service call
     /// observed admission closed, the slot returns at zero rights whatever its position.
     pub(super) suffix_tail: std::sync::atomic::AtomicU64,
-    /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a sealed
-    /// block waits, the open block's flush time, and `u64::MAX` while nothing waits.
+    /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a write
+    /// command for sealed blocks is due, the write deadline for a shorter run of sealed blocks, the open block's
+    /// flush time, and `u64::MAX` while nothing waits.
     pub(super) suffix_due: std::sync::atomic::AtomicU64,
     pub(super) suffix_stamp: std::sync::atomic::AtomicU64,
     /// The [`CaptureEpoch`](super::recovery::CaptureEpoch): the count of wholesale membership replacements.

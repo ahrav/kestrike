@@ -260,8 +260,8 @@ impl AttachShape {
     /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
     pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Nvme => 256,
-            DeviceKind::Ebs | DeviceKind::Hdd => 64,
+            DeviceKind::Nvme | DeviceKind::Hdd => 256,
+            DeviceKind::Ebs => 64,
         }
     }
 
@@ -282,8 +282,22 @@ impl AttachShape {
         }
     }
 
-    /// The suffix-log writer emits run form 0.
-    pub(crate) const RUN_FORM_WRITTEN: u32 = 0;
+    pub(crate) const fn suffix_wait_ns(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Hdd => 215_000_000,
+            DeviceKind::Nvme | DeviceKind::Ebs => 0,
+        }
+    }
+
+    pub(crate) const fn suffix_queue(kind: DeviceKind) -> usize {
+        match kind {
+            DeviceKind::Hdd => 144,
+            DeviceKind::Nvme | DeviceKind::Ebs => 8,
+        }
+    }
+
+    /// The suffix-log writer emits form 1; replay accepts forms 0 and 1.
+    pub(crate) const RUN_FORM_WRITTEN: u32 = 1;
 
     /// The replay reads run forms 0 to 1.
     pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 1);

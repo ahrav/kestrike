@@ -37,9 +37,37 @@ fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_and_at_one_nanosecond
     let config = configured();
     let nvme = bounds_of(&config, Some(DeviceKind::Nvme));
     assert_eq!(nvme.limits.flush_ns, 250_000);
-    for kind in [None, Some(DeviceKind::Ebs), Some(DeviceKind::Hdd)] {
+    for kind in [None, Some(DeviceKind::Ebs)] {
         assert_eq!(bounds_of(&config, kind), SUFFIX, "{kind:?}");
     }
+    let hdd = bounds_of(&config, Some(DeviceKind::Hdd));
+    assert_eq!(hdd.limits.flush_ns, 1);
+}
+
+#[test]
+fn an_hdd_plan_queues_144_blocks_and_holds_256_uncertified_over_a_region_of_1024_blocks_or_more() {
+    let sized = |keys_max| {
+        let config = Config {
+            keys_max,
+            ..configured()
+        };
+        let plan = planned_on(&config, DeviceKind::Hdd).expect("the configuration plans");
+        let region = crate::failover::records::delta_blocks(&plan.layout());
+        (region, bounds_of(&config, Some(DeviceKind::Hdd)))
+    };
+    let wide = SuffixBounds {
+        limits: SuffixLimits {
+            queue_blocks: 144,
+            uncertified: 256,
+            ..SUFFIX.limits
+        },
+        step: 256,
+        margin: 128,
+    };
+    assert_eq!(SUFFIX.limits.queue_blocks, 8);
+    assert_eq!(sized(256), (1027, wide));
+    assert_eq!(sized(255), (1023, SUFFIX));
+    assert_eq!(wide.admitted(), Ok(()));
 }
 
 #[test]
