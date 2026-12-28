@@ -1358,7 +1358,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             None => (self.unsettled.as_ref()).is_some_and(|unsettled| unsettled.prior.is_none()),
         };
         let capture = self.counts();
-        let pressed = capture.policy.unit_price().is_some();
+        let pressed = (capture.policy.unit_price()).is_some_and(|(fast, paced)| fast < paced);
         match owner.storage().finish_capture(&mut capture.policy, counter) {
             Ok(()) => {}
             Err(CaptureError::Unavailable) => return Pass::Finishing { counter },
