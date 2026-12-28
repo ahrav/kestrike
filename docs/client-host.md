@@ -408,3 +408,8 @@ recovery"). Three of them shape a caller that reads at a low rate:
   the owner has served again. A get in flight when the new session arrives
   ends `Failed` with status 20. The caller reads each as a miss and submits
   again.
+
+An INVALIDATE keeps out the versions of its interval and no other. A caller
+who sends `v..=v` behind the PUT of `v` can read version `v-1` behind a cut
+while that PUT's block rested; to keep every earlier version out through a
+crash it sends `0..=high`.
