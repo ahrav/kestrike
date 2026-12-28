@@ -64,6 +64,21 @@ fn a_saturation_get_that_is_no_hit_counts_as_a_get_alone() {
 }
 
 #[test]
+fn saturation_hits_whose_bytes_sum_to_the_last_number_of_64_bits_or_past_it_are_refused() {
+    let hit = "[6,7,10,\"get\",0,8192,\"hit\"]";
+    assert_eq!(CLEAN.matches(hit).count(), 1);
+    // The saturation's two other hits hold 15,743 bytes each, one ahead of this row and one behind it.
+    let others = 2 * 15_743;
+    let with = |bytes: u64| CLEAN.replace(hit, &format!("[6,7,10,\"get\",0,{bytes},\"hit\"]"));
+    let below = u64::MAX - 1 - others;
+    assert_eq!(samples(&with(below)).hit_bytes, u64::MAX - 1);
+    let fault = "of the samples file: saturation hits of 18446744073709551615 bytes or more";
+    for (bytes, line) in [(below + 1, 14), (u64::MAX - 15_743, 13), (u64::MAX, 13)] {
+        assert_eq!(refused(with(bytes)), format!("line {line} {fault}"));
+    }
+}
+
+#[test]
 fn a_fill_of_the_load_that_is_not_acknowledged_is_left_out_of_the_fills() {
     let text = CLEAN.replace(
         "[1,1,2,\"fill\",0,8192,\"acked\"]",

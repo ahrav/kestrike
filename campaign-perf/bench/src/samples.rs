@@ -97,6 +97,7 @@ pub(crate) struct Samples {
     pub(crate) distinct: [BTreeSet<Kind>; 5],
     pub(crate) gets: u64,
     pub(crate) hit_us: Vec<u64>,
+    /// `hit_bytes` counts bytes across all hit rows in the saturation.
     pub(crate) hit_bytes: u64,
     /// `fills` counts the load's fill rows that read `acked`.
     pub(crate) fills: u64,
@@ -180,7 +181,11 @@ pub(crate) fn read(mut reader: impl BufRead) -> Result<Samples, String> {
                 let took = row.end_us.checked_sub(row.start_us);
                 held.hit_us
                     .push(took.ok_or_else(|| fault("a row that ends before it starts"))?);
-                held.hit_bytes = held.hit_bytes.saturating_add(bytes);
+                let sum = held.hit_bytes.checked_add(bytes);
+                let sum = sum.filter(|&sum| sum < u64::MAX);
+                held.hit_bytes = sum.ok_or_else(|| {
+                    fault("saturation hits of 18446744073709551615 bytes or more")
+                })?;
             }
         }
         held.distinct[at].insert(row.kind);

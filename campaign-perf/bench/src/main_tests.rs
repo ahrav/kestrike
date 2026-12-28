@@ -142,6 +142,18 @@ impl Rig {
         }
     }
 
+    fn local(case: &str) -> Self {
+        let rig = Self::new(case);
+        let disk = rig.top.join("campaign-perf/nvme/bench");
+        fs::create_dir_all(&disk).expect("made");
+        let text = "{\"kind\": \"nvme\", \"seeds\": [6, 7]}\n";
+        fs::write(disk.join(WORKLOAD), text).expect("written");
+        fs::write(disk.join(SHAPE), "{\"read_ops\": 8}\n").expect("written");
+        let run_file = RUN_FILE.replace(BENCH, "campaign-perf/nvme/bench");
+        fs::write(rig.top.join("run.json"), run_file).expect("written");
+        rig
+    }
+
     fn call(&self, vars: &[(&str, &str)]) -> Call {
         let path = std::env::var_os("PATH").expect("a PATH");
         let root = self.root.clone().into_os_string();
@@ -320,14 +332,7 @@ fn a_stretched_run_adds_a_spend_to_each_unit_s_time_and_keeps_every_other_line()
 
 #[test]
 fn a_run_of_a_local_disk_reads_the_rows_and_the_samples_of_its_own_kind() {
-    let rig = Rig::new("nvme");
-    let disk = rig.top.join("campaign-perf/nvme/bench");
-    fs::create_dir_all(&disk).expect("made");
-    let text = "{\"kind\": \"nvme\", \"seeds\": [6, 7]}\n";
-    fs::write(disk.join(WORKLOAD), text).expect("written");
-    fs::write(disk.join(SHAPE), "{\"read_ops\": 8}\n").expect("written");
-    let run_file = RUN_FILE.replace(BENCH, "campaign-perf/nvme/bench");
-    fs::write(rig.top.join("run.json"), run_file).expect("written");
+    let rig = Rig::local("nvme");
     let (seed, kind) = (("CAMPAIGN_SEED", "1"), ("STAND_IN_KIND", "nvme"));
     unknown(
         rig.driven(&[seed]),
@@ -539,22 +544,37 @@ fn a_run_that_the_generator_bounds_or_whose_share_is_unknown_gives_no_figure() {
         "the probe's own pattern"
     );
     assert_eq!(crate::PATTERN_BYTES, 67_108_864);
-    let compared = |bytes: u64, pattern_us: u64| {
-        let whole = "\"compared_bytes\":67108864";
-        stated(pattern_us, "0", 20_000).replace(whole, &format!("\"compared_bytes\":{bytes}"))
+    let compared = |bytes: u64, pattern_us: u64, share_ppm: &str| {
+        let stated = stated(pattern_us, share_ppm, 20_000);
+        let pattern = "\"compared_bytes\":67108864";
+        stated.replace(pattern, &format!("\"compared_bytes\":{bytes}"))
     };
-    let (ended, out) = ran(&compared(384, 200));
-    assert_eq!(ended, Ok(()), "three hits at the floor: {out}");
+    // The stand-in's saturation holds three hits of 8,192 bytes. A whole compare reads each byte of
+    // them, so its floor is their 24,576 bytes; an edges compare reads 128 bytes of each or more.
+    let (ended, out) = ran(&compared(24_576, 200, "3"));
+    assert_eq!(ended, Ok(()), "a whole compare at its floor: {out}");
+    let local = |generator: &str| {
+        let kind = ("STAND_IN_KIND", "nvme");
+        let generator = ("STAND_IN_GENERATOR", generator);
+        Rig::local("generator-edges").driven(&[("CAMPAIGN_SEED", "1"), kind, generator])
+    };
+    let (ended, out) = local(&compared(384, 200, "0"));
+    assert_eq!(ended, Ok(()), "an edges compare at its floor: {out}");
+    for bytes in [0, 383] {
+        let fault =
+            format!("generator.compared_bytes is {bytes}, and 3 hits take 128 each or more");
+        unknown(local(&compared(bytes, 200, "0")), &fault);
+    }
     for (generator, fault) in [
         (
-            compared(0, 200),
-            "generator.compared_bytes is 0, and 3 hits take 128 each or more",
+            compared(24_575, 200, "3"),
+            "generator.compared_bytes is 24575, and a whole compare reads the 24576 bytes of the saturation's hits or more",
         ),
         (
-            compared(383, 200),
-            "generator.compared_bytes is 383, and 3 hits take 128 each or more",
+            compared(384, 200, "0"),
+            "generator.compared_bytes is 384, and a whole compare reads the 24576 bytes of the saturation's hits or more",
         ),
-        (compared(67_108_864, 0), "generator.pattern_us is 0"),
+        (compared(67_108_864, 0, "0"), "generator.pattern_us is 0"),
         (
             stated(200, "5000", 20_000)
                 .replace("\"pattern_bytes\":67108864", "\"pattern_bytes\":134217728"),
@@ -598,7 +618,11 @@ fn the_share_of_a_generator_whose_two_byte_counts_differ_is_the_one_its_members_
         record.member("generator").cloned().expect("a generator")
     };
     let saturation = (60_000_366, 1, 168_659_701_190);
-    assert_eq!(unbounded(Some(&generator(WRITTEN)), saturation), Ok(()));
+    let written = generator(WRITTEN);
+    assert_eq!(unbounded(Some(&written), "edges", saturation), Ok(()));
+    let refusal = unbounded(Some(&written), "whole", saturation).expect_err("fewer than the hits");
+    let wanted = "generator.compared_bytes is 2932928189, and a whole compare reads the 168659701190 bytes of the saturation's hits or more";
+    assert!(refusal.ends_with(wanted), "{refusal}");
     for (from, to) in [
         (
             r#""compared_bytes":2932928189"#,
@@ -611,7 +635,7 @@ fn the_share_of_a_generator_whose_two_byte_counts_differ_is_the_one_its_members_
     ] {
         assert_eq!(WRITTEN.matches(from).count(), 1, "{from}");
         let other = generator(&WRITTEN.replace(from, to));
-        let refusal = unbounded(Some(&other), saturation).expect_err("another share");
+        let refusal = unbounded(Some(&other), "edges", saturation).expect_err("another share");
         assert!(
             refusal.contains("generator.share_ppm is 10202, which its own members do not give"),
             "{refusal}"

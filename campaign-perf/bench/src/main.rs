@@ -54,8 +54,9 @@ CAMPAIGN_SLOW=<f>, a decimal above 0 and at most 1, it spends f times each of th
 processor time behind the run and adds each spend to its time. It exits with the check's status where
 that is not 0, and 128 where it read no whole run, where the run's cell-record is of another form, exit,
 run, workload, shape, compare, measure executable or samples file, and where that record states a generator.share_ppm of 250000 or more,
-or none, a generator.pattern_us of 0, fewer generator.compared_bytes than 128 for each hit, another
-generator.pattern_bytes than 67108864, or another generator.hit_bytes than the saturation's hits hold.";
+or none, a generator.pattern_us of 0, fewer generator.compared_bytes than the saturation's hits hold
+under the compare whole or than 128 for each hit under edges, another generator.pattern_bytes than
+67108864, or another generator.hit_bytes than the saturation's hits hold.";
 
 pub(crate) const UNKNOWN: u8 = 128;
 
@@ -274,9 +275,10 @@ fn agree(
     Ok(())
 }
 
-/// `unbounded` requires the generator's reported `share_ppm` to be below [`GENERATOR_PPM`], its span to match the saturation's `span_us`, and its `pattern_us` to be positive. The per-hit floor `hits * HIT_BYTES` must fit in `u64` and be at most `generator.compared_bytes`.
+/// `unbounded` requires the generator's reported `share_ppm` to be below [`GENERATOR_PPM`], its span to equal the saturation's `span_us`, and its `pattern_us` to be positive. When `compare` is `edges`, `generator.compared_bytes` must be at least `hits * HIT_BYTES`, a product that must fit in `u64`; otherwise, it must be at least `hit_bytes`.
 fn unbounded(
     generator: Option<&json::Value>,
+    compare: &str,
     (span_us, hits, hit_bytes): (u64, u64, u64),
 ) -> Result<(), String> {
     let absent = || "the harness's share is unknown: generator".to_owned();
@@ -304,12 +306,19 @@ fn unbounded(
     if pattern_us == 0 {
         return Err(format!("{}.pattern_us is 0", absent()));
     }
-    if hits
-        .checked_mul(HIT_BYTES)
-        .is_none_or(|floor| compared < floor)
-    {
+    let (floor, reads) = match compare {
+        "edges" => (
+            hits.checked_mul(HIT_BYTES),
+            format!("{hits} hits take {HIT_BYTES} each or more"),
+        ),
+        _ => (
+            Some(hit_bytes),
+            format!("a whole compare reads the {hit_bytes} bytes of the saturation's hits or more"),
+        ),
+    };
+    if floor.is_none_or(|floor| compared < floor) {
         return Err(format!(
-            "{}.compared_bytes is {compared}, and {hits} hits take {HIT_BYTES} each or more",
+            "{}.compared_bytes is {compared}, and {reads}",
             absent()
         ));
     }
@@ -421,6 +430,7 @@ pub(crate) fn driven(
     let hits = u64::try_from(samples.hit_us.len()).unwrap_or(u64::MAX);
     unbounded(
         record.generator(),
+        launched.compare,
         (
             samples.span_us[samples::SATURATION],
             hits,
