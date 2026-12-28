@@ -1607,17 +1607,18 @@ fn kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_no
     child::run_through(alone, KILL_CASE, deadline, killed_by_the_word);
 }
 
-/// The case whose child answers `supervised-restart` through the module's own entry.
+/// The case whose child answers `supervised-restart` through the binary's own entry.
 const STREAMS_CASE: &str = "supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report";
 
-/// The word `supervised-restart` through the entry the binary calls, in a process that runs this case
-/// alone, with the write signals set as the binary's entry sets them, over a record whose one child
+/// The word `supervised-restart` through the binary's own entry, the function its `main` calls with the
+/// process's words, in a process that runs this case alone. The entry sets the write signals ignored
+/// itself, ahead of its lab line, and hands the words on to the exercise's module last, behind the other
+/// words' modules. The record's one child
 /// serves. That child is a `sleep` of the case's own, which the entry's own reading of a recorded child,
 /// the kernel crate's, holds as one that runs: a child that names no process would keep the word waiting.
 /// With the process's standard output on a full device, and on a pipe whose reader has gone, the word
 /// ends with status 1; with the process's own standard output it ends with status 0.
 fn refused_by_its_standard_output() {
-    kestrike::native::ignore_write_signals().expect("the signals' dispositions");
     let (files, state, config) = lab_host("exercise-streams", None);
     let record = state.join(RECORD_NAME);
     let mut served = slept(&record, 7);
@@ -1633,15 +1634,15 @@ fn refused_by_its_standard_output() {
     let full = full.expect("the full device");
     let over_full = {
         let _swapped = swapped(full.as_fd(), io::stdout().as_fd());
-        exercise::invoked(&line)
+        crate::answered(&line)
     };
     let (reader, writer) = io::pipe().expect("a pipe");
     drop(reader);
     let over_pipe = {
         let _swapped = swapped(writer.as_fd(), io::stdout().as_fd());
-        exercise::invoked(&line)
+        crate::answered(&line)
     };
-    let over_own = exercise::invoked(&line);
+    let over_own = crate::answered(&line);
     assert_eq!(
         [over_full, over_pipe, over_own],
         [Some(1), Some(1), Some(0)]
@@ -1651,11 +1652,12 @@ fn refused_by_its_standard_output() {
     removed([files, state]);
 }
 
-/// REPORTS-OR-NO-ZERO through the process's own invocation ([`refused_by_its_standard_output`]): the entry
-/// hands the words the process's standard output, and a word whose report that stream refuses ends with
-/// status 1. An entry that handed the words a stream whose refusal they do not see would end each of
-/// the three at 0. The entry also hands the words the kernel crate's reading of a recorded child, which
-/// holds the case's own process as one that runs.
+/// REPORTS-OR-NO-ZERO through the process's own invocation ([`refused_by_its_standard_output`]): the
+/// binary's entry reaches the exercise's words, and hands them the process's standard output, so a word
+/// whose report that stream refuses ends with status 1. An entry that no longer handed its words on to
+/// the exercise's module would answer none of the three, and one that handed the words a stream whose
+/// refusal they do not see would end each of the three at 0. The entry also hands the words the kernel
+/// crate's reading of a recorded child, which holds the case's own process as one that runs.
 #[test]
 fn the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report() {
     let deadline = Duration::from_secs(60);
