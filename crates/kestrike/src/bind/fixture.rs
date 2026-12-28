@@ -34,6 +34,10 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
+use super::aside::{Unmoved, move_kept};
+#[cfg(test)]
+use super::binder::BindError;
+#[cfg(test)]
 use super::fake_disk::Disks;
 #[cfg(test)]
 use super::fake_links;
@@ -46,7 +50,7 @@ use super::host::{CHUNK, Fed, Host};
 #[cfg(test)]
 use super::host::{Kernel, Started, run_once_finished};
 #[cfg(test)]
-use super::lock::{DEVICE_LOCKS, DeviceLock};
+use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 #[cfg(test)]
 use super::metadata::Metadata;
 #[cfg(test)]
@@ -1134,7 +1138,7 @@ impl Fixture {
     }
 
     pub(super) fn lock_device(&self, bdf: &str) -> DeviceLock {
-        DeviceLock::acquire(&self.device_locks(), bdf).unwrap()
+        device_acquired_once_free(&self.device_locks(), bdf).unwrap()
     }
 }
 
@@ -1562,6 +1566,47 @@ pub(super) fn lock_requests(locks: &Path) -> Vec<(String, bool)> {
         (Path::new(process) == own).then(|| (name.clone(), line.contains("->")))
     });
     requests.collect()
+}
+
+#[cfg(test)]
+pub(crate) fn once_free<T>(mut ask: impl FnMut() -> T, transient: impl Fn(&T) -> bool) -> T {
+    let asked = Instant::now();
+    loop {
+        let answer = ask();
+        if !transient(&answer) || asked.elapsed() >= Duration::from_secs(10) {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn would_block<T>(taken: &io::Result<T>) -> bool {
+    taken
+        .as_ref()
+        .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+}
+
+#[cfg(test)]
+pub(crate) fn acquired_once_free(state: &Path) -> io::Result<OwnerLock> {
+    once_free(|| OwnerLock::acquire(state), would_block)
+}
+
+#[cfg(test)]
+pub(crate) fn device_acquired_once_free(dir: &Path, bdf: &str) -> io::Result<DeviceLock> {
+    once_free(|| DeviceLock::acquire(dir, bdf), would_block)
+}
+
+#[cfg(test)]
+pub(crate) fn kept_moved_once_free(state: &Path) -> (Result<usize, Unmoved>, Vec<String>) {
+    let busy = BindError::Lock(io::ErrorKind::WouldBlock.into()).to_string();
+    let run = || {
+        let mut lines = Vec::new();
+        let ended = move_kept(state, &mut |line| lines.push(line));
+        (ended, lines)
+    };
+    let held = |(ended, _): &(Result<usize, Unmoved>, Vec<String>)| matches!(ended, Err(Unmoved::Refused(causes)) if causes.len() == 2 && causes[0] == busy);
+    once_free(run, held)
 }
 
 /// Holds one read end of each FIFO that appears at `fifos` until
