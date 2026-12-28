@@ -7445,6 +7445,52 @@ fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
     assert_eq!(tries_after_a_stage_whose_clock_sample_was(None), 0);
 }
 
+#[test]
+fn a_unit_command_and_a_suffix_block_take_the_journal_cell_by_turns_while_each_tick_seals_a_block()
+{
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    storage.start_capture(1024, true, 1024).unwrap();
+    let entries = drain(&storage);
+    let session = predecessor_session().get();
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), None);
+    let checkpoint = Checkpoint {
+        shard: shard(),
+        session,
+        capture: 9,
+    };
+    let mut stage = StagedCheckpoint::new(
+        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        &mut possible,
+        (checkpoint, &entries),
+        &EngineBudget::unlimited(),
+    )
+    .unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let before = delta_units(&dev.control).len();
+    let (mut written, mut refused) = (Vec::new(), 0);
+    for now in 1..=12_u64 {
+        assert!(matches!(storage.probe_append(now), Some(Ok(_))), "{now}");
+        match dev.volume.stage_unit_write(&possible, &mut stage, 0) {
+            Ok(()) => {}
+            Err(UnitRefused::Busy) => refused += 1,
+            Err(other) => panic!("tick {now}: {other:?}"),
+        }
+        tick(&mut dev.volume, &dev.control);
+        if dev.volume.take_unit().is_some() {
+            written.push(now);
+        }
+    }
+    let blocks = delta_units(&dev.control).len() - before;
+    assert_eq!(
+        (written, blocks, refused),
+        (vec![2, 5, 8, 11], 4, 8),
+        "(the ticks that returned a unit write, the blocks written, the tries refused)"
+    );
+}
+
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
 

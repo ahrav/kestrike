@@ -455,8 +455,7 @@ impl SuffixLog {
         self.open.is_some() && self.opened.is_none() && self.head == cut
     }
 
-    /// Whether a sealed block waits for its write and none is outstanding: the delta write goes before any
-    /// checkpoint-unit command.
+    /// Returns `true` when a sealed block awaits its write and the outstanding write count is zero.
     pub fn pending(&self) -> bool {
         self.outstanding.is_none() && !self.sealed.is_empty()
     }

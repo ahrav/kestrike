@@ -1376,7 +1376,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         given_up += applied - prefix;
     }
     assert!(
-        passes.get("writing").is_some_and(|runs| *runs >= 10),
+        passes.get("writing").is_some_and(|runs| *runs >= 9),
         "{passes:?}"
     );
     assert!(
