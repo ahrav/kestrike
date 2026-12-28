@@ -413,6 +413,77 @@ const CHAINS: &[Chain] = &[
     },
 ];
 
+const EVICT_Y: &str = "nondet r = live.filter(x => x.key == 2).oneOf() evict(r)";
+const ABANDON: &str = "nondet b = pending.oneOf() abandon(b)";
+const HIDE: &str = "nondet b = pending.oneOf() hide(b)";
+/// A tenure whose ring turns publishes X at cut 1, so its capacity is 5 over a region of four blocks.
+const TURNED: &[&str] = &["turnOn", FILL_X, "seal", COMPLETE, "publish"];
+/// Blocks 1 and 2 complete, and the reserved end reaches the capacity 5.
+#[rustfmt::skip]
+const NEAR_WRAP: &[&str] = &[EVICT_X, "seal", COMPLETE, FILL_Y, "seal", COMPLETE, "certify", "extend", "extend"];
+/// Blocks 3 and 4 complete: block 4 takes the unit of block 0.
+const WRAP: &[&str] = &[EVICT_Y, "seal", COMPLETE, FILL_X, "seal", COMPLETE];
+/// A tenure whose ring turns sends the Publish of a pass that cut at 1, and the store leaves it unanswered.
+const ASKED: &[&str] = &["turnOn", FILL_X, "seal", COMPLETE, "startPass", "sendPass"];
+const STRAYED: &[&str] = &["turnOn", FILL_X, "seal", ABANDON, COMPLETE, "publish"];
+const HIDDEN: &[&str] = &["turnOn", FILL_X, "seal", HIDE, COMPLETE, "publish"];
+/// A tenure whose ring turns publishes at cut 1 while block 0 is pending, which raises its start to 1 and its capacity
+/// to 5. The write of block 0 then ends with a made-up completion, blocks 0 to 3 complete, and the tenure publishes
+/// at cut 4.
+#[rustfmt::skip]
+const ENDED_BEHIND_A_RAISE: &[&str] = &["turnOn", FILL_X, "seal", "publish", ABANDON, COMPLETE, EVICT_X, "seal",
+                                        COMPLETE, FILL_Y, "seal", COMPLETE, "extend", EVICT_Y, "seal", COMPLETE,
+                                        "publish"];
+
+#[rustfmt::skip]
+const RING_RUNS: &[(&str, Recipe, &str)] = &[
+    ("ringTurns", &[TURNED, NEAR_WRAP, WRAP, &["lose", "recover"]],
+     concat!(r#"ev == "recover" and replaced == 0 and cut == 1 and recovered.size() == 1 "#,
+             "and recovered.forall(r => r.id == 3 and r.unit == 1) and not(damage)")),
+    ("strayEndsTheRing", &[STRAYED],
+     r#"ev == "publish" and ring == "ended" and stray.size() == 1 and cut == 1 and start == 0 and capacity == 4"#),
+    ("hiddenAttemptEndsAtItsCompletion", &[&["turnOn", FILL_X, "seal", HIDE, COMPLETE]],
+     r#"ev == "complete" and hidden.size() == 0 and durable == 1"#),
+    ("unansweredPublishLandsAndSettles", &[ASKED, &["landAsked", "settle"]],
+     r#"ev == "settle" and cut == 1 and start == 1 and capacity == 5 and askedCut == -1"#),
+    ("unansweredPublishRaisesNothing", &[ASKED, &["settle"]],
+     r#"ev == "settle" and cut == 0 and start == 0 and capacity == 4 and askedCut == -1"#),
+    ("takeoverBehindALandedPublish", &[ASKED, &["landAsked", "lose", "recover"]],
+     r#"ev == "recover" and cut == 1 and recovered.size() == 1 and not(damage) and session == 4"#),
+    ("takeoverAheadOfThePublish", &[ASKED, &["lose", "recover"]],
+     r#"ev == "recover" and cut == 0 and recovered.size() == 1 and not(damage) and session == 4"#),
+    ("endedRingRaisesNothing", &[ENDED_BEHIND_A_RAISE],
+     r#"ev == "publish" and ring == "ended" and stray.size() == 1 and cut == 4 and start == 1 and capacity == 4"#),
+    ("lateWriteOverATurnedRegion",
+     &[TURNED, NEAR_WRAP, &[EVICT_Y, "seal", COMPLETE, FILL_X, "seal", "lose", LOAD_LATE, LAND, "raiseEnd",
+                            "openSuffix", "lose", "recover"]],
+     concat!(r#"ev == "recover" and session == 6 and replaced == 0 and not(damage) and recovered.size() == 1 "#,
+             "and recovered.forall(r => r.id == 3)")),
+];
+
+/// Each mutant removes one gate of a second use, or the premise under it, and a late landing replaces a block at
+/// or above the cut.
+#[rustfmt::skip]
+const RING_MUTANTS: &[(&str, &str, Recipe, Pairs)] = &[
+    ("stray-keeps-the-ring", "HistoryNotReused",
+     &[STRAYED, NEAR_WRAP, WRAP, &["nondet b = stray.oneOf() landStray(b)"]],
+     &[("      origin' = origin, ring' = \"ended\",\n", "      origin' = origin, ring' = ring,\n")]),
+    ("reuse-ahead-of-the-publication", "HistoryNotReused", &[ASKED, NEAR_WRAP, WRAP],
+     &[("    start' = start, capacity' = capacity, askedCut' = passCut,\n",
+        "    start' = raisedStart(passCut, true), capacity' = settled(passCut + J), askedCut' = passCut,\n")]),
+    ("completed-lands-later", "HistoryNotReused",
+     &[HIDDEN, NEAR_WRAP, WRAP, &["nondet b = hidden.oneOf() landHidden(b)"]],
+     &[("    sameAsked, sameReach, stray' = stray,\n    hidden' = hidden.exclude(Set(b)),\n",
+        "    sameAsked, sameReach, stray' = stray,\n    hidden' = hidden,\n")]),
+    ("ended-ring-raises-at-a-publication", "HistoryNotReused",
+     &[ENDED_BEHIND_A_RAISE,
+       &["certify", "extend", FILL_X, "seal", COMPLETE, "nondet b = stray.oneOf() landStray(b)"]],
+     &[("lsnHead + J else allowed(raised)) },\n", "lsnHead + J else raised) },\n")]),
+];
+
+const RING_TURNS: usize = 7;
+const RING_WITNESSES: &[&str] = &["witnessTurned", "witnessSettledRaise"];
+
 const FALLBACK_TURNS: usize = 7;
 const FALLBACK_WITNESSES: &[&str] = &["witnessWarmBehindDrop", "witnessColdAgain"];
 const DRAIN_ROOT: &[&str] = &[FILL_X, "seal", COMPLETE, "certify"];
@@ -661,6 +732,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     chain_cases(&mut cases)?;
     closed_cases(&mut cases)?;
     cases.extend(attempt::cases()?);
+    ring_cases(&mut cases)?;
     let replay = CaseFields {
         command: Command::Replay,
         family: FAMILY.into(),
@@ -726,6 +798,43 @@ fn fallback_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
             extra: format!("{}  val unreached = not({witness})\n", common.extra),
             ..common.clone()
         })?);
+    }
+    Ok(())
+}
+
+/// The cases of a tenure whose ring turns: the free scheduler `ringStep` behind a root that stands two blocks short
+/// of the tenure's first second use, its witnesses, the directed runs and the mutants.
+fn ring_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
+    let root = [TURNED, NEAR_WRAP].concat();
+    let bound = root.len() + RING_TURNS;
+    let prefix: Vec<_> = root.iter().copied().map(String::from).collect();
+    let common = CaseFields {
+        step: Some("prefixed".into()),
+        settings: settings(bound, &[]),
+        extra: prefixed(&prefix, Some("ringStep")),
+        ..forms::declaration(FAMILY, "suffix-ring-safety".into())
+    };
+    cases.push(Case::try_from(CaseFields {
+        invariant: Some("safety".into()),
+        depth: Some(Depth::after(&Integer::from(bound))),
+        ..common.clone()
+    })?);
+    for witness in RING_WITNESSES {
+        cases.push(Case::try_from(CaseFields {
+            name: format!("suffix-ring-reach-{witness}"),
+            invariant: Some("unreached".into()),
+            expected: Expected::Violation,
+            after: Some(Integer::from(root.len() + 1)),
+            extra: format!("{}  val unreached = not({witness})\n", common.extra),
+            ..common.clone()
+        })?);
+    }
+    for &(name, recipe, outcome) in RING_RUNS {
+        let recipe = recipe.concat();
+        cases.extend(run_cases(name, &recipe, outcome, &[])?);
+    }
+    for &(name, property, recipe, mutations) in RING_MUTANTS {
+        cases.push(mutant(name, property, recipe, mutations, &[])?);
     }
     Ok(())
 }

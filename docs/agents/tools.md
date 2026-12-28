@@ -755,8 +755,13 @@ that the family's cases begin to read, and quotes the case's name in
 count and the models to the runner, and `each_family_of_the_run_table_has_one_command_level_replay` of
 `crates/kestrike-tools/tests/quint_starts/mod.rs` holds the quoted names.
 The same change adds a case to the family's test file for the new case's
-fields, argv and input texts. The mint family's case takes them from the recorded rows of the two
-cases whose search and whose mutation the added case shares. The join family's case takes its
+fields, argv and input texts. The mint family's case
+`mint-mutant-write-skips-a-version-at-the-write` takes them from the recorded rows of the two
+cases whose search and whose mutation the added case shares. Each other added mint case takes the
+argv of a recorded case of its form under its own invariant, and holds its `case.qnt` to a digest
+of its own. While `quint/mint.qnt` has the recorded blob, the test applies the case's mutation and
+holds the mutated `mint.qnt` to a second digest; where the blob differs, it skips both.
+The join family's case takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
 the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
 recorded `joins.qnt`.
@@ -849,6 +854,15 @@ whose three further mutants replace other text;
 each digest of the model's copy in `suffix_run_recorded.json`, with the probes and results of the five
 cases of other recipes in its roster; and the two pins, the typecheck rows and the rows of the join of capture with
 suffix in `join_recorded.json` and `join_cli_recorded.json`.
+The same rows took their digests once more at the commit that gives the model the steps of a tenure
+whose ring turns, with the `quint/joins.qnt` that carries its eight further variables, and the `again`
+of each recording names that commit: each digest of the model's copy, of `joins.qnt` and of the nine
+cases' `case.qnt`, the `case.qnt` of the three refusal rows of the join's stray case, and the two rows of
+`suffix_recorded.json` whose replacement no declared case makes, `pure val J = 4` by `pure val J = 3`
+and by `pure val J = 5`, which took the SHA-256 of the model's first module behind it. `blobs` of the
+two suffix heads names the blob of that module, and `PROVENANCE` of `tests/quint_suffix.rs` holds the
+second head whole. The tool `suffix_fixtures` wrote the 36 replay traces again at that commit. The
+family's 25 cases of the ring stand in `added_cases.json` and take no row of these recordings.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in
@@ -5668,7 +5682,8 @@ under: GCC searches
 the headers `native/bindings.h` reaches. Seven headers of the install stand outside the digest:
 the C sources under `native/` reach them and `bindings.h` does not. They are `bus_driver.h`,
 `bus_pci_driver.h`, `dev_driver.h`, `rte_bus_pci.h`, `rte_pci.h` and `rte_tailq.h`, which
-`native/registry.c` reaches, and `spdk/log.h`, which `native/shim.c` and `native/log.c` reach.
+`native/registry.c` and `native/ena_probe.c` reach, and `spdk/log.h`, which `native/shim.c` and
+`native/log.c` reach.
 A change to one of the seven changes no record's header digest. The digest's set stays as it is,
 since another set gives every install's record another digest.
 `select_tests::the_guide_names_each_header_the_shim_reaches_outside_the_header_digest` of

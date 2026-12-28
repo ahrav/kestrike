@@ -157,6 +157,7 @@ pub(super) struct Pool {
     /// the storage's life. The close service reads it without the gate.
     pub(super) warm_hold: AtomicBool,
     pub(super) failed_writes: super::failed_writes::FailedWrites,
+    pub(super) place: super::place::PlaceLists,
 }
 
 impl Pool {
@@ -189,6 +190,11 @@ impl Pool {
     /// pool gate.
     pub(super) fn commit_warm(&self) {
         self.warm_hold.store(false, Ordering::Release);
+    }
+
+    /// `list_places` attempts to build place lists for every slot.
+    pub(super) fn list_places(&self) {
+        let _ = self.place.build_allocated(self.records());
     }
 }
 

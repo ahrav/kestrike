@@ -772,11 +772,11 @@ Pull requests and pushes to `main` run, in dependency order:
    the copy follows. The step's `env` unsets
    `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
    `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
-   lane exports: the check's build refuses an environment that sets
-   `CARGO_INCREMENTAL` or a `CARGO_PROFILE_` variable other than the two
-   profile values, and a case of the check runs that build under the
-   environment of its test process. Neither package holds a build script
-   or a procedural macro, so the first variable changes no unit of theirs. In three runs of the step's text from an
+   lane exports. No case needs that: the check's build refuses an
+   environment that sets one of the three, and its cases either run it in
+   a child with a cleared environment or take that refusal. Neither
+   package holds a build script or a procedural macro, so the first
+   variable changes no unit of theirs. In three runs of the step's text from an
    empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
    at two Cargo jobs and four test threads in a cgroup with a four-CPU
    quota, a 16 GiB memory maximum and no swap, the four commands took 22
@@ -4025,8 +4025,10 @@ one.
                          at or after its file's `from`; with none the shard ends as `roles.json` names it, since a
                          version before the span may be followed by one the collection lacks.
   others-keep-owner      clause 2: every version a shard the target did not own holds after its reference names the
-                         reference's owner; a change of a shard with no role on the target meets the guardrail "a
-                         takeover of a shard with no role on the stopped host".
+                         reference's owner, and names the target standby only where the shard's last reference
+                         version does; a change of owner of a shard with no role on the target meets the guardrail
+                         "a takeover of a shard with no role on the stopped host", and a version that names the
+                         target standby meets none.
   no-volume-created      clause 3: `provider.jsonl` holds no volume created in the run window and no CreateVolume call
                          by the reconciler principal in it, the guardrail "any CreateVolume by the reconciler
                          principal".
@@ -4908,8 +4910,8 @@ as `gates_closed_tests` reads each source of the crate for a gate's construction
 owner cases of the gated hardware tests, which build in `cell_unit`, include `host/incarnation.rs`, a case of
 `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
 `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
-attempt, of which its table of declined attempts names one in `host/link.rs` and one in
-`host/lane.rs`, and the case
+attempt, of which its table of declined attempts names one in `host/link.rs`, one in
+`host/lane.rs` and one in `host/plan.rs`, and the case
 `program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c` of
 `crates/kestrike-c/tests/c_client.rs`, which `cargo test -p kestrike-c --test c_client` runs, asserts
 one whole line of `host/keys.rs`, the declaration of `EPOCH`, and one of `host/config.rs`, the
@@ -7639,8 +7641,11 @@ volume, in the family `Activation`, `RecordHeader`, `RecoveryBlock`,
 `CheckpointUnit` or `ClockContract`, adds in the same change a read of the
 forms that a volume holds, from its checkpoint slots and its suffix, and the
 gate's refusal of a transfer and of a restart onto a build that does not read
-one of them. No scan holds a commit to this paragraph; review does. Until that
-read stands, the stops for a person in
+one of them. The change that lets a build stop reading a `CheckpointUnit`
+version, or write another one, adds in the same change the fact that a gate
+can read, the slot's unit version beside the checkpoint's name in the shard
+record, and the gate's rule over it. No scan holds a commit to this paragraph;
+review does. Until that read stands, the stops for a person in
 `docs/runbooks/failover/RB-rollback.md` and
 `docs/runbooks/failover/RB-wave.md` compare the builds that attached a device
 with the release's target alone, and no stop covers a handoff onto a host on

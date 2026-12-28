@@ -3997,6 +3997,7 @@ fn enroll_b(store: &crate::storage::store::sim::Shared) {
         host: b_host(),
         pair: b_pair(),
         attach,
+        limits: None,
     });
     let write = crate::storage::store::Write::Exact {
         expect: item.version,

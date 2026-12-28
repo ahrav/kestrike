@@ -2737,7 +2737,11 @@ fn a_warm_open_starts_its_replay_in_the_turn_whose_poll_saw_the_load_complete() 
 }
 
 super::binding::head_form! {
-    const DEEP_STEPS: usize = 200;
+    const DEEP_STEPS: usize = 199 + DEEP_MARK_TICKS;
+
+    /// The mark stage takes three passes over the 2,000 restored entries at 16 entries a tick, and each pass after
+    /// the first starts in the tick that ends the pass before it.
+    const DEEP_MARK_TICKS: usize = 3 * 2000_usize.div_ceil(16) - 2;
 
     /// The checkpoint supplies enough read windows to reach `shape.values().warm_reads()` concurrent reads.
     fn deep_shape() -> Shape {
@@ -12384,6 +12388,7 @@ fn quiet() -> super::binding::Quiet {
     super::binding::spawn_quiet()
 }
 
+mod program_lock;
 mod reach;
 
 /// The 16 KiB `write_join` case fits four checkpoint units per buffer, leaving one unit for the final write.
@@ -12856,6 +12861,48 @@ fn the_edges_compare_reads_the_first_and_last_64_bytes_and_the_whole_compare_eve
 }
 
 #[test]
+fn keys_in_a_row_take_starts_a_record_apart_and_pass_every_start_of_the_run_once() {
+    use super::ops::{BLOCKS, STEP};
+    let (longest, run) = (200_256, BLOCKS * 1024);
+    let pool = Pool::drawn(SEED, longest, run).unwrap();
+    assert_eq!((pool.run_bytes(), run / STEP), (run as u64, 1024));
+    let (_, rests) = pool.held();
+    let start = |key: u64, len: usize| {
+        let slice = pool.slice(key, 1, len).unwrap();
+        slice.piece(&pool, 64).as_ptr() as usize - rests.as_ptr() as usize
+    };
+    for len in [128, 8192, longest] {
+        let starts: Vec<usize> = (0..1024).map(|key| start(key, len)).collect();
+        let taken: std::collections::HashSet<usize> = starts.iter().copied().collect();
+        assert_eq!(taken.len(), 1024, "every start once: {len}");
+        assert!(starts.iter().all(|at| at.is_multiple_of(STEP) && *at < run));
+        assert!(
+            starts
+                .windows(2)
+                .all(|pair| pair[0].abs_diff(pair[1]) >= longest)
+        );
+        assert_eq!(
+            start(1024, len),
+            starts[0],
+            "the run's starts are taken again"
+        );
+    }
+    assert_eq!(
+        Pool::bytes(longest, run),
+        Some(BLOCKS * 64 + run + longest - 64)
+    );
+    assert_eq!(Pool::bytes(usize::MAX, run), None);
+    let narrow = Pool::drawn(SEED, 3 * BLOCKS * 64, BLOCKS * 64).unwrap();
+    assert_eq!(narrow.run_bytes(), (BLOCKS * 64) as u64);
+    let one = narrow.slice(1, 1, 128).unwrap();
+    assert_ne!(
+        narrow.slice(2, 1, 128),
+        Some(one),
+        "a record longer than the run"
+    );
+}
+
+#[test]
 fn two_objects_of_the_pool_that_differ_in_key_or_in_version_differ_in_an_edge_the_compare_reads() {
     let len = 4160;
     let pool = Pool::drawn(SEED, 200_256, super::ops::BLOCKS * 1024).unwrap();
@@ -12873,8 +12920,8 @@ fn two_objects_of_the_pool_that_differ_in_key_or_in_version_differ_in_an_edge_th
         (6, 2, (true, true)),
         (7, 1, (true, true)),
         (7, 3, (true, true)),
-        (7 + 2048, 2, (false, true)),
-        (7 + 2048, 1, (true, false)),
+        (2053, 2, (false, true)),
+        (7 + 2048, 2, (true, false)),
     ];
     for (key, version, differs) in others {
         let other = object(&pool, key, version, len);

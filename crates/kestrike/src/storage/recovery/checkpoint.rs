@@ -500,8 +500,8 @@ impl Members for [CaptureEntry] {
 /// The words a [`Cut`] packs of one member before its extent words: its rows' leading words and its extent count.
 const HEAD: usize = FIELDS + 1;
 
-/// The words of one [`Cut`] chunk: 64 KiB, which holds the 451 words of one walk turn's one-extent members many
-/// times over. A member larger than a chunk gets a chunk of its own size.
+/// The words of one [`Cut`] chunk: 64 KiB, which holds the 4,510 words of the one-extent members of a walk turn of
+/// 410 slots. A member larger than a chunk gets a chunk of its own size.
 const CHUNK: usize = 8192;
 
 /// A capture's cut as its walk copies it: each walked member's fields and extent words packed into word chunks of a
@@ -2021,6 +2021,7 @@ pub struct DestJob {
 #[derive(Debug)]
 pub struct ReplayJob {
     context: Arc<Context>,
+    run: u64,
     prefix: Layout,
     cut: u64,
     ancestry: Vec<Suffix>,
@@ -2147,7 +2148,7 @@ impl ReplayJob {
         REPLAYS.with(|replays| replays.set(replays.get() + 1));
         let context = Arc::clone(&self.context);
         let replayed = patch(
-            context.write,
+            (context.write, self.run),
             (context.crc, context.checkpoint.shard, context.reader),
             (&self.prefix, &context.limits),
             self.cut,
@@ -2462,6 +2463,7 @@ impl Window {
 /// released once every destination applied it. The replay job runs once every suffix LSN landed, and each guard seals
 /// with its patch in the job after every unit stitched. `window` returns `None` for a window it stores in `waiting`;
 /// while [`waits`](Self::waits) is `true`, [`resume`](Self::resume) selects a waiting window with the lowest `first`.
+/// [`landed`](Self::landed) queues a [`Reread::Units`] for a first read with a failed unit and a [`Reread::Blocks`] for each first read of the adopted replay.
 #[derive(Debug)]
 pub struct SlotDecode {
     context: Arc<Context>,
@@ -2535,6 +2537,12 @@ struct Rest {
 }
 
 impl SlotDecode {
+    pub fn runs(&mut self, run: u64) {
+        if let Some(replay) = &mut self.replay {
+            replay.run = run;
+        }
+    }
+
     /// A decode of the `units` units of `checkpoint` and of the suffixes `ancestry` from `cut` over the delta region of
     /// `prefix`, for a reader of session `reader`, guarded by `limits`, over `destinations` destinations whose keys
     /// route by `hasher`, one per enabled shard in enabled-shard order; `None` for zero `units`, `units` above
@@ -2594,6 +2602,7 @@ impl SlotDecode {
             confirmed: zeros(destinations)?,
             replay: Some(Box::new(ReplayJob {
                 context: Arc::clone(&context),
+                run: 1,
                 prefix,
                 cut,
                 ancestry: ancestry.to_vec(),
@@ -2958,6 +2967,7 @@ impl SlotDecode {
     /// [`landed`](Self::landed) states: the replay once every suffix LSN
     /// landed, else a destination whose guard is home and unsealed and that has a stitched window to apply or, once
     /// every unit stitched and the patch landed, its seal.
+    /// When `landed` adopts the second read, the deferred window becomes available to `stitch()`.
     #[must_use]
     pub fn work(&mut self) -> Option<Work> {
         if self.helper_failed {
@@ -3004,6 +3014,7 @@ impl SlotDecode {
     /// home with the windows it did not apply queued first, failing the decode when the allocator refused its bitmaps,
     /// a window's room or its seal's scratch; a window whose chunk reservation failed fails the decode, and the
     /// replay's result is kept.
+    /// `landed` defers a first read that holds a failed unit: it keeps the units' results in `confirming` and queues a `Reread::Units`.
     pub fn landed(&mut self, done: Done) {
         let ours = |context: &Arc<Context>| Arc::ptr_eq(context, &self.context);
         match done {

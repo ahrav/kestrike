@@ -2762,6 +2762,7 @@ fn an_altered_local_record_refuses_before_any_device_command() {
             host: host(),
             pair,
             attach: 0,
+            limits: None,
         }],
         ..volume_record()
     };
@@ -2990,6 +2991,7 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
             host: host(),
             pair: issued.pair(),
             attach: 0,
+            limits: None,
         }],
         ..volume_record()
     };
@@ -3030,6 +3032,7 @@ fn the_fresh_path_enrolls_its_pair_after_the_local_record_and_before_the_bump() 
                 host: host(),
                 pair: own(),
                 attach: 0,
+                limits: None,
             }],
             "{commit}"
         );

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 101 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -110,8 +110,12 @@
   [the comparison of two builds](RB-rollback.md#the-comparison-of-two-builds) (step 2's Deviation, the third cause). Each digest names the build of the process that sealed its report, and the gate's inputs hold no other
   build of a host: where the shard's owner process, or the process that waits on its volume on the target, runs
   another build than its host's report names, the gate compares by the sealing builds. The read of those two
-  processes' executables is `TBD - BLOCKS EXECUTION`. The comparison is of the two ends of this handoff alone: a
-  form that an earlier owner's build left on the volume or in the store is outside it, whether or not a host
+  processes' executables is `TBD - BLOCKS EXECUTION`. The comparison is of the two ends of this handoff alone.
+  The checkpoint slot that the target loads is the owner's own: the owner withdraws only behind a checkpoint
+  that its own tenure published, in its drain or ahead of it (W2 and `skips_capture` in
+  `crates/kestrike/src/failover/planned/machine.rs`), so the slot holds a version that the owner process's build writes, which the comparison covers only where that process runs the
+  build that its host's report names. A root pair, the header of a cached
+  record or a form in the store that an earlier owner's build left is outside it, whether or not a host
   still reports that build, and the list of the builds that attached the device, which
   [RB-rollback](RB-rollback.md) step 1 reads for a rollback's target, is `TBD - BLOCKS EXECUTION` for a handoff's
   target.
@@ -480,6 +484,15 @@
   process has ended, the exit stands there alone. The gate's `handled` reads the same entry: it reads `entries.exit`
   on an entry for the shard at the action's tenure, in the owner's fresh report (`admitted_entries` in
   `failover/rollout/grade.rs`; [step 4](#step-4-verify-the-target-serves)'s condition 2).
+  From this step until the shard's record names another host owner whose entry in a fresh report reads
+  `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure (step 4's Action),
+  an `Abandon` of the action or no `Abandon`, do not stop, start or reboot the outgoing
+  owner's instance: the target completes its recovery by preempting that host's registration as the reservation's
+  holder, and where a boot has ended that registration
+  ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)) the target's restart finds nobody
+  holding, refuses `unheld` and parks (`hold-no-holder`,
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding)). This end is the one shard's: a host that still
+  owns another shard of shared reach keeps running.
 - **Expected invariant:** `resumed-*` leaves the owner serving at its tenure. `withdrawn` means the owner's authority
   withdrew while the request was received or draining. Only a withdrawal for the plan (`entries.withdrawal`
   `planned`) submits the transfer write, in the same turn. Even after a transfer write of unknown outcome,
@@ -923,8 +936,11 @@
   `unavailable`. Where the hold's entry reaches a report the readings below this list apply. A gate that took its predecessor's record holds its readings, against the action too. A gate rebuilt from the controller's log alone holds neither kept reading for an action it restores (`Gate::rebuild` in `failover/rollout/gate.rs`): it releases the action only where it reads condition 2 and condition 6 itself.
   [RB-wave](RB-wave.md) step 7 governs `Abandon`; target ownership and a matching `exited` do not prove
   the transfer write committed. While the former owner's host is live,
-  none of the proofs of RB-wave step 7 holds for this action and the target proof of that `Abandon` reads
-  `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}`.
+  proof 3 of RB-wave step 7 is the one that can hold for this action, with no stop of that host: a shard-record read
+  names another host owner at a tenure later than the action's, and that owner's entry in a fresh report reads
+  `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure. Where it does not
+  hold, none of that step's proofs holds: escalate to `{escalation_owner}`. The action's id in the target proof of
+  that `Abandon` reads `TBD - BLOCKS EXECUTION`.
 
   Which write committed is recorded apart from the other three records of this step (Evidence). Where no
   evidence of the transfer write's own outcome stands, this step's record reads "write not attributable". A
@@ -999,6 +1015,29 @@
   refusal: read the shard record and the record of its active volume, and where the volume's record names
   another shard follow [its branch](#an-active-volume-whose-record-names-another-shard). A record that cannot
   be read or decoded is unknown, and no clean pair.
+  The outgoing owner's instance was stopped ahead of the target's completed recovery: leave it stopped until the
+  shard's record names another host owner whose entry reads `entries.recovery.outcome` `completed` and
+  `entries.serving` `serving` at the record's tenure. From then on its start ends no registration that the shard
+  needs; each other shard of shared reach that the stopped host owns holds the start the same way. On the kernel's
+  driver a stopped
+  holder's registration was read to stand while its instance stayed stopped and to be gone at that host's next
+  start, and on the cache's own driver a stop and a start are unread (the row
+  REGISTRATION-END, as step 3 cites it). Read the shard record. Where it names the target, the target's restart
+  preempts the standing registration, as this step's Action reads it; the stopped host seals no further report, so
+  an action whose exit no tick read goes by proof 1 of [RB-wave](RB-wave.md) step 7. Where the shard record still names that host owner, the shard waits for
+  the takeover of the standby the record names, which commits only behind the zone loop's fence of the stopped host
+  and its mark ([RB-host-replacement](RB-host-replacement.md) step 4's Precondition states that rule): read the
+  active volume record for the stopped host's
+  ended entry and the mark behind it, the shard record for the standby as owner one attempt above the stopped
+  owner's tenure, and that standby's entry at the record's tenure, which this Deviation reads as a takeover.
+  An outgoing host that was booted, planned or not: take no act on it and read the record in the same two ways.
+  Where the boot left the registration, as a hard reboot did on the cache's own driver, the target's restart, the
+  booted owner's own restart or, behind the loop's fence of that host, the standby's takeover goes on. Where the
+  boot ended it, as on the kernel's driver, a restart that reads nobody holding parks, a takeover that reads nobody
+  holding refuses `Holder(Unresolved)` behind its write of the shard record, and no code opens the shard from that
+  table: follow [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). A shard of single reach that the
+  stopped host owns has no takeover: take it by
+  [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance).
   The target serves at `E + 1` without its own bump: the gate grades it `Takeover`; escalate.
   The target's entry at the record's tenure reads `entries.recovery.kind` `takeover`, at `E + 1` or above: the
   target holds the shard by a takeover, not by the transfer, and the gate grades it `Takeover` and keeps the action's
@@ -1121,6 +1160,10 @@
   of its own host and of the target's, or a second client process stood ready toward it; wait for the moved shard's
   new standby (its row `Protected`) and for the release of the moved
   shard's action, which needs every condition of step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild.
+  While the host drains, do not stop, start or reboot its instance: each shard it still owns is handed off from the
+  registration it holds, as step 3 states, so the instance keeps running until no shard record names the host owner
+  and each shard handed off from it reads as step 3's rule asks: its record names another host owner that reads
+  `completed` and `serving` at the record's tenure.
 - **Expected invariant:** a draining host keeps the roles it holds, and a survey that reads it `draining` starts no
   standby enrollment on it: `Zone::choose` in `failover/zone_loop/plan.rs` takes an `active` host, or a `draining`
   one only to keep the standby role its record names (`DirectoryState::Draining`). Once the production gate opens,
