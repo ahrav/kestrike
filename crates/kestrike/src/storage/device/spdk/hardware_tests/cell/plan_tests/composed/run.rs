@@ -481,7 +481,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             (Ok((end_us, _)), Some([begin_us, _])) => {
                 elapsed_us = Some(end_us.saturating_sub(begin_us));
                 let issued = counts.as_ref().map_or(0, |(tally, _)| tally.issued[1]);
-                self.fresh = self.fresh.saturating_add(issued);
+                if let Mode::Fresh { .. } = mode {
+                    self.fresh = self.fresh.saturating_add(issued);
+                }
                 Ok(())
             }
             (Err(cut), Some(_)) => Err(cut),
@@ -620,6 +622,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             true => self.filled(rig, tenure, "fills-load")?,
             false => tenure,
         };
+        let tenure = match self.fills.load && self.backed(steady) {
+            true => self.returned(rig, tenure)?,
+            false => tenure,
+        };
 
         let (tenure, begin_us) = self.begin(rig, tenure, "steady")?;
         let rows = &tape.open()[..steady];
@@ -678,6 +684,28 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ..Span::of(phase)
         };
         self.timed(rig, tenure, (self.tape.load(), mode), span)
+    }
+
+    /// `backed` tells whether the run fills its population back behind the load's phase of fills: its turn is the plan's and the `steady` rows of its tape are gets of the population's keys, so the steady phase fills nothing.
+    fn backed(&self, steady: usize) -> bool {
+        let population = self.plan.population;
+        let hit = |row: &Row| row.request.op == Op::Get && row.request.key < population;
+        self.turn.is_some() && self.tape.open()[..steady].iter().all(hit)
+    }
+
+    /// `returned` runs the phase `fills-back`: one fill of each key of the load, closed, behind a phase of fills that evicted the load's objects. Each fill takes room that an eviction freed and a refused fill asks again to the run's limit, so the gets behind the phase find every key of the population.
+    fn returned<'s, 'a, R: CellRig<'a>>(
+        &mut self,
+        rig: &mut R,
+        tenure: Tenure<'s, 'a, R::Disk>,
+    ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
+        let begun = self.now();
+        let (tenure, begin_us) = live(rig, tenure, begun)?;
+        let span = Span {
+            fresh: Some([begin_us, self.plan.limit_us]),
+            ..Span::of("fills-back")
+        };
+        self.timed(rig, tenure, (self.tape.load(), Mode::Closed), span)
     }
 
     fn refilled<'a, R: CellRig<'a> + Opening>(&mut self, rig: &mut R) -> Result<(), Cut> {

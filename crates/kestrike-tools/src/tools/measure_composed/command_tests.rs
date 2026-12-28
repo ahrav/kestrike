@@ -137,6 +137,71 @@ fn with_fills(composed: &str, load: bool, reads: bool) -> String {
     lines
 }
 
+/// The line of a `fills-back` that filled `population` keys, each acknowledged at its first ask.
+fn fills_back(population: u64) -> String {
+    let causes = "\"refused\":{\"reserve CleanReserve\":40,\"reserve ObjectSlotsFull\":2,\"reserve PayloadFull\":7,\"reserve RetiredPressure\":11,\"unrepeated\":5}";
+    let bytes = format!("\"fill_bytes\":{},", 68_256 * population);
+    [
+        (
+            "\"phase\":\"fills-load\"",
+            "\"phase\":\"fills-back\"".to_owned(),
+        ),
+        ("\"acked\":900,", format!("\"acked\":{population},")),
+        (
+            "\"miss\":0,\"refused\":3}",
+            "\"miss\":0,\"refused\":0}".to_owned(),
+        ),
+        ("\"fill\":903,", format!("\"fill\":{population},")),
+        ("\"restarted\":62,", "\"restarted\":0,".to_owned()),
+        ("\"fill_bytes\":61430400,", bytes),
+        (causes, "\"refused\":{}".to_owned()),
+    ]
+    .iter()
+    .fold(FILLS_LOAD.to_owned(), |line, (from, to)| {
+        changed(&line, from, to)
+    })
+}
+
+/// The golden run evicts nothing in its sampled phases, as a run whose gets all hit does. A `fills-back` line behind `fills-load` shows the volume full by its own evictions.
+#[test]
+fn a_fills_back_of_the_population_stands_for_the_evictions_of_the_sampled_phases_and_another_count_is_refused()
+ {
+    let led = |back: &str| Files {
+        composed: lined_behind(&unedited().composed, 2, &format!("{FILLS_LOAD}{back}")),
+        ..unedited()
+    };
+    let loaded = Files {
+        composed: with_fills(&unedited().composed, true, false),
+        ..unedited()
+    };
+    assert_eq!(loaded.refusal(), format!("{VOID}{UNEVICTED}"));
+    let whole = files().judged(None).unwrap();
+    assert_eq!(led(&fills_back(8)).judged(None).as_ref(), Ok(&whole));
+    let unevicted = changed(&fills_back(8), "\"evicted\":880,", "\"evicted\":0,");
+    assert_eq!(
+        led(&unevicted).refusal(),
+        format!("{VOID}phase fills-back evicted nothing")
+    );
+    for other in [7, 9] {
+        assert_eq!(
+            led(&fills_back(other)).refusal(),
+            "the composed file holds a phase fills-back of another count of acknowledged fills than the population of 8",
+            "{other} fills"
+        );
+    }
+}
+
+fn lined_behind(composed: &str, line: usize, added: &str) -> String {
+    let mut lines = String::new();
+    for (at, held) in composed.split_inclusive('\n').enumerate() {
+        lines.push_str(held);
+        if at + 1 == line {
+            lines.push_str(added);
+        }
+    }
+    lines
+}
+
 fn departs(lines: usize, departure: &str) -> String {
     format!(
         "the files depart from the tape, where a line past {lines} is the composed file's line of that number less {lines}: {departure}"

@@ -193,6 +193,12 @@ phase's end, where it ends refused. A fill that ends otherwise than acknowledged
 of a phase line's members and fill_bytes, the summed bodies of its acknowledged fills, under the name
 fills-load or fills-reads; its elapsed_us runs from the phase's first reading to the later of its last end
 and its seconds' end.
+Under KESTRIKE_CELL_TURN=plan, where the load's phase of fills is asked and the tape's steady rows are gets of
+the population's keys alone, the phase fills-back stands behind fills-load: one fill of each key of the load,
+closed, into what the evictions of fills-load freed, a refused fill asked again to the run's limit. The policy
+evicts first in, first out where nothing was hit, so behind it the volume holds the population, laid by
+evictions, and the gets of steady and saturation find each key. cell-composed holds its line as a phase of
+fills' under the name fills-back, and RECORD states its commands under full.commands.
 Where a phase of fills is asked, each tenure's plan holds rates.concurrency plus retired_units object slots
 above the tape's keys, one for each fill in flight and one for each unit that a retired object can hold, and
 the free-slot mark of its watermarks is one more than that count. With none asked the plan holds the tape's

@@ -249,6 +249,7 @@ fn a_phase_of_fills_at_another_place_a_second_time_behind_a_row_or_of_another_fo
     let golden = golden();
     let order = |line: usize| format!("line {line}: the phase stands out of its order");
     let row = "[5023500,5024250,5026500,\"replace\",0,4096,\"acked\"]\n";
+    let back = changed(FILLS_LOAD, "\"fills-load\"", "\"fills-back\"");
     for (line, added, refused) in [
         (10, FILLS_LOAD.to_owned(), order(11)),
         (11, FILLS_LOAD.to_owned(), order(12)),
@@ -260,10 +261,18 @@ fn a_phase_of_fills_at_another_place_a_second_time_behind_a_row_or_of_another_fo
         (11, format!("{FILLS_READS}{FILLS_READS}"), order(13)),
         (11, format!("{FILLS_READS}{FILLS_LOAD}"), order(13)),
         (2, format!("{row}{FILLS_LOAD}"), "line 4".to_owned()),
+        (2, back.clone(), order(3)),
+        (10, back.clone(), order(11)),
+        (2, format!("{FILLS_LOAD}{back}{back}"), order(5)),
+        (2, format!("{back}{FILLS_LOAD}"), order(3)),
     ] {
         let placed = behind(&golden, line, &added);
         assert_eq!(refusal(&placed), refused, "behind line {line}");
     }
+    let led = behind(&golden, 2, &format!("{FILLS_LOAD}{back}"));
+    let read = Composed::read(sealed(&led).as_bytes()).unwrap();
+    let names: Vec<_> = read.fills.iter().map(|fills| fills.name).collect();
+    assert_eq!(names, [FillsName::Load, FillsName::Back]);
     let ahead = format!("{}{}", FILLS_LOAD, golden.split_once('\n').unwrap().1);
     let first = golden.split_inclusive('\n').next().unwrap();
     assert_eq!(refusal(&format!("{first}{ahead}")), order(2));
