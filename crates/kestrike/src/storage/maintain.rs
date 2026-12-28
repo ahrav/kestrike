@@ -239,9 +239,6 @@ pub(super) struct MaintainCursor {
     /// `kept_limit` holds `1` until the Headroom stage's first reading, then
     /// stores each reading's `min_free_slots` capped at `u32::MAX`.
     pub(super) kept_limit: std::sync::atomic::AtomicU32,
-    /// `met_step` holds `u64::MAX` until the Headroom stage's first reading, then
-    /// stores the pool's insertion clock at that reading and at each later
-    /// reading that is not short while the longest free run holds the kept run.
     pub(super) met_step: AtomicU64,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
@@ -717,7 +714,16 @@ impl<P: Platform> Storage<P> {
                 MaintainStage::Certify => self.certify_stage(budget, report),
                 MaintainStage::Reclaim => self.reclaim_stage(budget, report),
                 MaintainStage::Expiry => self.expiry_stage(budget, report, removed),
-                MaintainStage::Headroom if deferred => report.more_work = true,
+                MaintainStage::Headroom if deferred => {
+                    report.more_work = true;
+                    // An object published while expiry defers the Headroom stage's first
+                    // reading survives the ensuing window eviction.
+                    let met_step = &self.maintain.met_step;
+                    if met_step.load(Ordering::Relaxed) == u64::MAX {
+                        let clock = self.pool.insert_step.load(Ordering::Relaxed);
+                        met_step.store(clock, Ordering::Relaxed);
+                    }
+                }
                 MaintainStage::Headroom => {
                     self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
                 }
