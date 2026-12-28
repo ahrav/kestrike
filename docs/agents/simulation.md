@@ -1291,8 +1291,9 @@ variant declared after the named run. The header names the run and keeps
 the live count of `unplaced` rows. The tool under `verification/reach/tool/`
 writes the register; `oracle::reach_guard_tests` in the workspace suite
 fails when register and source disagree or a row stands out of the order
-`sync` writes, and the case `reach_paths` of the tools' test target fails on
-each path the tool refuses.
+`sync` writes, and the cases `reach_paths` of the tools' test target fail on
+each path the tool refuses and on each site that a row names and the source
+lacks.
 
 Each reason row that an `unreached` row names carries `kind` and
 `missing`. `kind` is `step` (a workload step no profile takes), `fault` (a
@@ -1338,10 +1339,11 @@ root through the module that declares its enum, or through a parent of
 that module that holds no second enum of the name, as
 `crate::net::driver::Refusal::Busy`, or import the enum by such a path.
 
-When the guard reports a variant without a row, a row without a variant or
-a row out of order,
+When a guard reports a variant without a row, a row without a variant,
+a row out of order or a row that names a site the source lacks,
 run the command it prints for the family that failed and commit the
-register. The command parses the source alone and takes seconds:
+register. A change that renames or moves a function that holds such a site
+changes the register too. The command parses the source alone and takes seconds:
 
 ```sh
 cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml -- sync storage
