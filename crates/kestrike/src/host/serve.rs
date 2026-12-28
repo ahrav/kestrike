@@ -19,6 +19,13 @@
 //!   whose bursts are held to that shape's, and starts the owner under the plan's configuration lowered to that
 //!   shape's GETs and PUTs. The storage, the arena and the
 //!   index stand as the start built them: each of their counts is at or above the lower one.
+//! - STOP-TAKES-TERMINALS: [`bring_up`] arms each volume it attaches to take the terminals of its open commands
+//!   at its close ([`STOP_WAIT_US`], `Volume::take_terminals_at_close`). An owner's stop, a withdrawal and a
+//!   serving window that ended all end through the owner's close and its turns, and a bring-up that ends with
+//!   its volume and no owner through that volume's close, so each leaves the driver running for the open
+//!   commands' terminals for that bound at the most and disables a controller that holds none where they
+//!   came. The owner closes its admission and ends every request ahead of the volume's close, so a terminal
+//!   taken in the wait answers no request and publishes nothing.
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -838,6 +845,21 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
     }
 }
 
+/// The microseconds a stop leaves the driver running for the terminals of the commands its volume still holds
+/// (STOP-TAKES-TERMINALS).
+///
+/// A controller that is disabled with writes open has answered its next attach late on an `io2` volume, and one
+/// disabled with none open has not, so a stop first lets its open commands end. The 32 writes an owner holds
+/// open at the most end in 2 milliseconds at 16,000 operations a second, and the longest stall read on a volume
+/// at its host's limit is 289 milliseconds; the bound stands above both. A volume that answers nothing for the
+/// whole bound is stopped with its commands open.
+///
+/// The wait is counted on the clock of the teardown's patience and stands inside it, so the drain's bound holds
+/// as it did. A stop takes at most this much longer than one that disabled the controller at once, and so do
+/// the waits behind it: the unit's stop timeout, the supervisor's wait behind an incarnation's last status,
+/// and a roll's handoff.
+pub const STOP_WAIT_US: u64 = 500_000;
+
 pub const SINGLE_REACH_FOREIGN: &str =
     "serve: a single-reach tenure found a foreign format and requests no flip";
 
@@ -1043,6 +1065,7 @@ where
     if let Some(shaped) = shaped {
         volume.bound_open_writes(shaped.open_writes);
     }
+    volume.take_terminals_at_close(STOP_WAIT_US);
     let issued = storage
         .issue_cache()
         .map_err(|error| format!("{error:?}"))

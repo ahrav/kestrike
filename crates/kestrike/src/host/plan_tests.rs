@@ -59,8 +59,8 @@ use crate::net::{
 use crate::storage::checkpoint::{Checkpoint, SlotReader, encode};
 use crate::storage::device::identify_fixture::{HDD_8061, NVME_CD01, facts_sized};
 use crate::storage::device::sim::{
-    Captured, Fault, Media, Mode, SCRIPT, SimConfig, SimControl, Stage, StatusForm, media,
-    sim_attached,
+    Captured, Fault, Media, Mode, QuiesceMode, SCRIPT, SimConfig, SimControl, Stage, StatusForm,
+    media, sim_attached,
 };
 use crate::storage::device::{
     DeviceAcceptance, DeviceStatus, Operation, assume_label, assume_supplies,
@@ -5127,6 +5127,157 @@ fn the_bring_up_holds_the_volume_s_write_room_to_the_open_writes_of_the_gate_s_s
         room
     };
     assert_eq!((room(None), room(Some(5))), (Some(7), Some(5)));
+}
+
+/// What a stop left that met a PUT whose write stood at the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stopped {
+    /// The writes the device held at the stop, those it delivered behind it and those it accepted behind it.
+    writes: (usize, usize, usize),
+    /// The rounds from the stop's request to the teardown's end.
+    rounds: u64,
+    /// Whether the PUT's client read it published.
+    published: bool,
+    /// What the next tenure read of the object published ahead of the stop, and of the PUT's; `None` for a
+    /// tenure whose duties did not run, which names no checkpoint for a next one to load.
+    next: Option<[Fetched; 2]>,
+}
+
+/// A tenure that publishes one object, takes a PUT of a second while its device answers nothing, and is
+/// stopped once that PUT's write stands at the device. With `ends` the device ends the write 10 rounds behind
+/// the stop's request; else it never does, and the stop of its driver drops the command. With `duties` the
+/// tenure runs its duties and publishes the first object into the suffix behind its first checkpoint, and a
+/// restart over the same volume then loads warm and reads both keys.
+fn stopped_over_an_open_write(plan: &Plan, config: &Config, ends: bool, duties: bool) -> Stopped {
+    let volume = Volume::fresh(plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1024];
+    let (mut first, mut seeded): (Upload, Option<UploadOutcome>) = (None, None);
+    let (mut upload, mut outcome): (Upload, Option<UploadOutcome>) = (None, None);
+    // The round of the stop's request, the writes the device held then and its writes' counts.
+    let mut asked = None::<(u64, usize, [usize; 2])>;
+    let (mut rounds, mut warm, mut device) = (0_u64, !duties, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        // The store's record is read each hundredth round: a round holds no more than a part of a pass.
+        if !warm && rounds % 100 == 0 {
+            let record = volume.shard();
+            warm = record.checkpoint.is_some() && !record.ancestry.as_slice().is_empty();
+        }
+        assert!(warm || rounds < 100_000, "no checkpoint was named");
+        if !warm {
+            return;
+        }
+        let client = &mut round.clients[0];
+        if seeded.is_none() {
+            seeded = put(client, &mut first, (object_key(1), 0), &object, round.now).0;
+            return;
+        }
+        if outcome.is_none() {
+            outcome = put(client, &mut upload, (object_key(2), 0), &object, round.now).0;
+        }
+        let control = round.control;
+        let Some((at, _, _)) = asked else {
+            round.pace.set(u64::MAX);
+            let write = Operation::Write;
+            let counts = [control.accepted(write), control.delivered(write)];
+            let open = counts[0] - counts[1];
+            if open > 0 {
+                control.set_quiesce(QuiesceMode::Reset);
+                round.stop.store(true, Ordering::Relaxed);
+                asked = Some((rounds, open, counts));
+                device = Some(control.clone());
+            }
+            return;
+        };
+        if ends && rounds == at + 10 {
+            round.pace.set(1);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(plan, config.volume_bytes, fresh, (1, duties), script);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(seeded, Some(UploadOutcome::Published), "premise");
+    let (at, open, [accepted, delivered]) = asked.expect("the PUT's write reached the device");
+    let device = device.expect("the stop's round kept the device's control");
+    let writes = (
+        open,
+        device.delivered(Operation::Write) - delivered,
+        device.accepted(Operation::Write) - accepted,
+    );
+    let stopped = rounds - at;
+
+    let next = duties.then(|| {
+        let mut fetches: [Option<(RequestId, Vec<u8>)>; 2] = [None, None];
+        let mut next: [Option<Fetched>; 2] = [None, None];
+        let script = &mut |round: &mut Round<'_, '_>| {
+            for (key, (fetch, read)) in (1..).zip(fetches.iter_mut().zip(&mut next)) {
+                if read.is_none() {
+                    let got = get(&mut round.clients[0], fetch, object_key(key), round.now);
+                    *read = got.map(|(end, _)| end);
+                }
+            }
+            if next.iter().all(Option::is_some) {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let restart = (Role::Restart, &volume);
+        let (exit, loaded) = tenure(plan, config.volume_bytes, restart, (1, true), script);
+        assert_eq!(
+            (exit, loaded),
+            (Exit::Stopped, true),
+            "the restart loads warm"
+        );
+        next.map(|read| read.expect("the restart read both keys"))
+    });
+    Stopped {
+        writes,
+        rounds: stopped,
+        published: outcome == Some(UploadOutcome::Published),
+        next,
+    }
+}
+
+/// STOP-TAKES-TERMINALS keeps a stop's refusals whole (I3): a write that ends in the stop's wait answers no PUT
+/// and publishes nothing.
+///
+/// A PUT's one write stands at the device when the owner is stopped. In the first history the device ends the
+/// write 1 ms behind the stop's request, inside the wait of 500 ms: the stop takes that terminal and ends
+/// within the next few rounds, with no stop asked of a driver that holds a command. In the second the write
+/// never ends: the stop asks its driver's stop 5,000 rounds of 100 microseconds behind its request, with the
+/// write open, and the device delivers nothing. In both the device accepts no write behind the stop's
+/// request, so no metadata command follows the taken terminal, and the PUT's client never reads it published.
+/// Each history runs twice: over an owner that publishes in its own turns, and over one whose duties run, where
+/// the next tenure loads warm, reads the object published ahead of the stop and misses the PUT's.
+///
+/// An owner that kept its requests open through the wait would publish the first history's PUT behind its
+/// write and acknowledge it: the device would accept the journal's write, and the client would read
+/// `Published`.
+#[test]
+fn a_write_that_ends_in_a_stop_s_wait_answers_no_put_and_publishes_nothing() {
+    let config = six_keys();
+    let plan = planned(&config).expect("the configuration plans");
+    let wait = crate::host::serve::STOP_WAIT_US / ROUND_US;
+    assert_eq!(wait, 5_000);
+    for duties in [false, true] {
+        let read = duties.then_some([Fetched::Complete, Fetched::Missing]);
+        let taken = stopped_over_an_open_write(&plan, &config, true, duties);
+        assert_eq!(
+            (taken.writes, taken.published, taken.next),
+            ((1, 1, 0), false, read),
+            "duties {duties}"
+        );
+        assert!(taken.rounds <= 20, "duties {duties}: {taken:?}");
+        let dropped = stopped_over_an_open_write(&plan, &config, false, duties);
+        assert_eq!(
+            (dropped.writes, dropped.published, dropped.next),
+            ((1, 0, 0), false, read),
+            "duties {duties}"
+        );
+        assert!(
+            (wait..wait + 20).contains(&dropped.rounds),
+            "duties {duties}: {dropped:?}"
+        );
+    }
 }
 
 /// An owner planned under a stated rate starts with 32 PUTs at once and answers each. The plan over a volume

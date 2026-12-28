@@ -66,7 +66,8 @@ use crate::host::HostGate;
 use crate::storage::SpdkAttachError;
 use crate::storage::activation::{RECORD_LEN, UNIT};
 pub use crate::storage::device::connect::Connected;
-use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnected, Unready};
+use crate::storage::device::connect::Unready;
+use crate::storage::device::connect::{ConnectError, FreshAdmission, SingleConnected};
 use crate::storage::device::{Mechanism, Supply, mechanism, serves_kind};
 use crate::storage::{
     BufferArena, Classification, CommandTable, CommandToken, Crc32c, DeviceRange, Disk,
