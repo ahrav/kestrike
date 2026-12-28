@@ -105,7 +105,7 @@ use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
 use kestrike::native::{Ended, MarkKeeper, bring_up};
 use kestrike::net::OwnerConfig;
-use kestrike::storage::device::quiet_boot;
+use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
@@ -448,6 +448,7 @@ struct Planned<'p> {
     stop: &'p LabStop,
     /// The write end of the supervisor's status pipe, where the command line named one.
     status: Option<&'p File>,
+    ahead: &'p MarkAhead,
 }
 
 impl Start<'_> {
@@ -509,6 +510,13 @@ impl Start<'_> {
         if let Err(refused) = (self.entered)(words.config.as_path(), plan.budgets()) {
             return self.ended(End::Failed, refused);
         }
+        let ahead = {
+            let identity = (self.identity)();
+            let shown = identity
+                .as_ref()
+                .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
+            marked_ahead(&config.state, shown)
+        };
         let storage = match plan.storage(LinuxPlatform) {
             Ok(storage) => storage,
             Err(failed) => return self.ended(End::Failed, failed),
@@ -542,6 +550,7 @@ impl Start<'_> {
             cpus,
             stop: &stop,
             status: status.as_ref(),
+            ahead: &ahead,
         };
         let (end, line) = self.started(&planned, &lines);
         let status = finished(end, line, lines);
@@ -567,6 +576,7 @@ impl Start<'_> {
             cpus: (cpus, owner),
             stop,
             status,
+            ahead,
         } = *planned;
         let failed = |what: String| (End::Failed, what);
         let bound = CpuSet::from_cpus(&[owner as usize]).map(|one| one.apply_current());
@@ -596,7 +606,7 @@ impl Start<'_> {
         let shown = identity
             .as_ref()
             .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
-        if let Err(ended) = quiet_boot(host, &lock, shown, None) {
+        if let Err(ended) = quiet_boot(host, &lock, shown, None, ahead) {
             return (End::Marked, ended);
         }
         // The steps under the mark and the bring-up with its release, to the custody they left.

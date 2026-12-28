@@ -14,7 +14,7 @@ use super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
 use super::super::quiet::{Certificate, admitted};
 use super::super::withheld::Handed;
 use super::super::withheld_tests::{MARK, Rig, released, rig, stamp_mark};
-use super::{quiet_boot, under_mark};
+use super::{Ahead, marked_ahead, quiet_boot, under_mark};
 use crate::bind::{DEVICE_LOCKS, DeviceLock, InstanceMark};
 use crate::native::{Unopened, registration_tests};
 
@@ -87,10 +87,20 @@ fn read(
     shown: Option<(&str, &str)>,
     mark: Option<InstanceMark>,
 ) -> Read {
+    read_behind(place, double, shown, mark, &Ahead(Ok(false)))
+}
+
+fn read_behind(
+    place: &Place,
+    double: &Double,
+    shown: Option<(&str, &str)>,
+    mark: Option<InstanceMark>,
+    ahead: &Ahead,
+) -> Read {
     let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
     let at_lift = Cell::new(None);
     let address_locked = RefCell::new(Vec::new());
-    let proved = under_mark(host, lock, shown, mark, |entry, lift| {
+    let proved = under_mark(host, lock, shown, mark, ahead, |entry, lift| {
         let second_holder = || {
             let locks = host.under_root(Path::new(DEVICE_LOCKS));
             let second = DeviceLock::acquire(&locks, &entry.bdf).map(drop);
@@ -366,7 +376,8 @@ fn the_host_s_own_route_refuses_a_function_whose_config_does_not_open_and_keeps_
     place.killed();
     let planted = place.standing();
     let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
-    let refused = quiet_boot(host, lock, place.shown(), Place::bound()).unwrap_err();
+    let clear = Ahead(Ok(false));
+    let refused = quiet_boot(host, lock, place.shown(), Place::bound(), &clear).unwrap_err();
     let step = line("step 1 (the function's open by its config): ");
     let (opening, _) = step.split_once("; reboot").unwrap();
     assert!(refused.starts_with(opening), "{refused}");
@@ -462,4 +473,56 @@ fn only_a_mark_that_holds_a_well_formed_running_boot_s_id_reads_as_current() {
         !current(Some(&longer), boot),
         "the id with a byte behind it"
     );
+}
+
+const GONE: &str = "cell-unstopped held this boot's id before this start took its memory and is gone under the \
+                    owner lock: a lift removed it behind that memory, so this start ends here; the next start \
+                    goes on";
+
+#[test]
+fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_under_the_lock() {
+    let place = Place::new("0000:c9:0f.0");
+    let state = place.rig.setup.state.as_path();
+    let looked = || marked_ahead(state, place.shown());
+    let ended = |ahead: &Ahead| {
+        let double = Double::over(Scene::killed());
+        let left = read_behind(&place, &double, place.shown(), Place::bound(), ahead);
+        assert_eq!(double.log(), [""; 0], "no mark stands: no controller call");
+        left
+    };
+    assert_eq!(looked(), Ahead(Ok(false)), "no entry at the mark's name");
+    fs::write(place.mark(), EARLIER).unwrap();
+    assert_eq!(looked(), Ahead(Ok(false)), "another boot's id");
+    fs::remove_file(place.mark()).unwrap();
+
+    place.killed();
+    assert_eq!(marked_ahead(state, None), Ahead(Ok(false)), "no boot shown");
+    let second = looked();
+    assert_eq!(second, Ahead(Ok(true)), "the running boot's id");
+    let double = Double::over(Scene::killed());
+    let first = read(&place, &double, place.shown(), Place::bound());
+    assert_eq!(first.marked.as_deref(), Some(LIFTED), "the first start");
+    assert_eq!(place.standing(), None, "the first start's proof lifted it");
+    let late = Read {
+        marked: Some(GONE.to_owned()),
+        ..ADMITTED
+    };
+    assert_eq!(
+        ended(&second),
+        late,
+        "the start that took its memory under the mark ends, with the lock held and no mark standing"
+    );
+
+    fs::create_dir(place.mark()).unwrap();
+    let unread = looked();
+    fs::remove_dir(place.mark()).unwrap();
+    let line = ended(&unread)
+        .marked
+        .expect("a look that failed ends the start");
+    let opens = "cell-unstopped did not read before this start took its memory (";
+    let closes = "), and no mark of this boot stands under the owner lock: this start ends here; the next \
+                  start reads the mark again";
+    assert!(line.starts_with(opens) && line.ends_with(closes), "{line}");
+
+    assert_eq!(ended(&looked()), ADMITTED, "the next start goes on");
 }

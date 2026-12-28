@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 72 |
+| Revision | 73 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -682,8 +682,13 @@ controller (`storage/device/spdk/marked_start.rs`): under the bound claim of the
 disables the volume's controller while the controller cannot write memory, reads it back as stopped and
 removes the mark. A start whose proof removed the mark ends there, with status 10 and the line
 `kestrike-owner: run: cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: this start took its memory ahead of the proof and ends here; the next start goes on`:
-the start initializes its storage ahead of the owner lock and of the proof, so the next start is the first
-that takes all its memory behind the certificate. A start whose proof is refused ends with status 10 and one
+the start initializes its storage ahead of the owner lock and of the proof, so the supervisor's next start is
+the first that takes all its memory behind the certificate. A second start, as one by hand, can take its
+storage under the mark while the first start proves. So each start also reads the mark once ahead of its
+storage, and one that read this boot's id there and finds no mark of this boot under the lock ends with
+status 10 and a line that opens
+`kestrike-owner: run: cell-unstopped held this boot's id before this start took its memory and is gone under the owner lock`.
+A start whose proof is refused ends with status 10 and one
 line on standard error. The line
 opens `kestrike-owner: run: cell-unstopped holds this boot's id`, names what refused behind the words
 `no proof of a quiet controller lifts the mark:`, and ends `reboot the host before the next start`.
@@ -733,12 +738,18 @@ nothing serves it until a start passes.
   | `cell-unstopped holds this boot's id: ... no proof of a quiet controller lifts the mark: <what refused>; reboot the host before the next start` | A reboot of the owner's host. `<what refused>` is the entry with no instance mark, the mappings, a network function that the mappings record, the bound claim, or a step of the proof by its number and name. |
   | `cell-unstopped holds no boot's id; reboot the host before the next start and remove the file` | A reboot of the owner's host, and behind it the removal of the entry `cell-unstopped` from the state directory. |
   | `cell-unstopped held this boot's id, and the proof of a quiet controller lifted it: ...; the next start goes on` | Nothing. The proof passed and removed the mark, and the supervisor's next start meets none. Record the run. |
+  | `cell-unstopped held this boot's id before this start took its memory and is gone under the owner lock: ...; the next start goes on` | Nothing. A lift removed the mark behind this start's first read of it: another start's proof, or the proven stop of the owner that laid it. This start took its storage under the mark and ended, and the next start meets none. Record the run. |
+  | `cell-unstopped did not read before this start took its memory (<error>), and no mark of this boot stands under the owner lock: ...; the next start reads the mark again` | No reboot by this line alone: the start's first read of the mark failed, and the start ended. Escalate with the line where the next start prints it again. |
   | One of the lines above with `cell-unstopped.<pid>.aside` in the place of `cell-unstopped` | What that line asks. The entry is a mark that a removal set aside (`bind/boot_mark.rs`). No proof lifts a mark at that name, so one that holds this boot's id asks for the reboot. |
   | `cell-unstopped stands and the host's boot id cannot be read; reboot the host before the next start`, or the same line with `is malformed` | A reboot of the owner's host. |
   | `cell-unstopped: <step>: <error>` | No reboot by this line alone: a read or a removal of the mark failed. Escalate with the line. |
 
   Ask `{escalation_owner}` for the reboot by that word, with the host, the volume and the line: a reboot of the
-  instance, which keeps the host's local disks and its attachments. Say with the request that a stop and start
+  instance, which keeps the host's local disks and its attachments, by a platform reset and no kexec. A kexec
+  starts a kernel under a new boot id with no reset of the platform: the next start would read the mark as
+  stale and remove it, and nothing would have shown a device quiet. An owner's start reads the instance's id
+  and the kernel's boot id, and neither tells a kexec from a reset, so the request has to say it. Say with
+  the request that a stop and start
   of the instance, its termination and its replacement are other acts, and that each of them loses the bytes of
   a disk that leaves with its instance, as the disk of a shard of reach `Reach::Instance` does. The reboot's
   command and its approver: `TBD - BLOCKS EXECUTION`, since no owner ruling names either, and the reboot takes

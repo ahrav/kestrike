@@ -172,7 +172,7 @@ pub use hardware_tests::measure;
 pub use limits::LimitsError;
 pub(crate) use limits::MAX_COMMAND;
 #[cfg(any(test, kestrike_lab))]
-pub use marked_start::quiet_boot;
+pub use marked_start::{Ahead as MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{

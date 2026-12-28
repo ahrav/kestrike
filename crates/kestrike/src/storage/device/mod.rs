@@ -229,8 +229,6 @@ pub use spdk::connect;
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
 pub use spdk::measure;
-#[cfg(any(test, kestrike_lab))]
-pub use spdk::quiet_boot;
 #[cfg(kestrike_lab)]
 pub(crate) use spdk::withheld;
 #[cfg(test)]
@@ -247,6 +245,8 @@ pub use spdk::{
     StatisticsFailure, StatisticsHandle, StatisticsReceipt,
 };
 pub(crate) use spdk::{MAX_COMMAND, Native, Spdk};
+#[cfg(any(test, kestrike_lab))]
+pub use spdk::{MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use spdk::{Unattached, attaches_binding, recorded_identity, unattached};
 pub use status::{Classification, ControllerEvent, DeviceStatus};
 pub use table::{

@@ -444,6 +444,24 @@ pub(crate) struct CurrentMark(File);
 
 #[cfg(any(test, kestrike_lab))]
 impl OwnerLock {
+    /// Callers can check the mark before acquiring `OwnerLock`. `boot_mark_ahead` returns `true` when the mark
+    /// entry at `state` marks the supplied, well-formed `boot` as current. A malformed `boot`, an absent
+    /// entry, or a nonmatching mark yields `false` after successful I/O.
+    ///
+    /// # Errors
+    ///
+    /// The check propagates errors opening `state`, errors other than `NotFound` opening the mark entry, and
+    /// the entry's read error.
+    pub(crate) fn boot_mark_ahead(state: &std::path::Path, boot: &str) -> io::Result<bool> {
+        let file = match HeldDirectory::open(state)?.regular(name(), false) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let held = held(&file)?;
+        Ok(formed_boot_id(boot) && MarkedBoot::of(&held, boot) == MarkedBoot::Current)
+    }
+
     pub(crate) fn current_boot_mark(&self, boot: &str) -> Option<CurrentMark> {
         let file = self.directory().regular(name(), false).ok()?;
         let held = held(&file).ok()?;
