@@ -1646,7 +1646,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             _native: PhantomData,
         })
     }
+}
 
+impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     /// Starts the controller disable. [`disable_step`](Self::disable_step) reads CC.EN and CSTS.RDY to decide
     /// whether the disable completed.
     ///
@@ -3262,7 +3264,7 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
             State::Stopped | State::Detached => return QuiesceStatus::Stopped,
             State::Running | State::Gone(_) => {
                 // SAFETY: starts the controller disable; callbacks reach only the staging cell, the outstanding log-page request and a kept Host Identifier request, each of which stays allocated until the detach.
-                let started = unsafe { SpdkDisk::<N>::start_disable(self.ctrlr) };
+                let started = unsafe { Self::start_disable(self.ctrlr) };
                 self.state = State::Stopping;
                 return started;
             }
@@ -3274,7 +3276,7 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         }
         // SAFETY: advances the disable state machine and reads the registers
         // of the attached controller; the masks come from the native layout.
-        let report = unsafe { SpdkDisk::<N>::disable_step(self.ctrlr) };
+        let report = unsafe { Self::disable_step(self.ctrlr) };
         self.stop = Some(report);
         if !report.proven {
             return QuiesceStatus::Pending;
