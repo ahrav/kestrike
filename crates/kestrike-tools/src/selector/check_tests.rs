@@ -10998,6 +10998,47 @@ fn a_test_handed_to_a_root_macro_by_name_is_a_problem() {
     }
 }
 
+/// A macro of another name whose body names a root macro through `$crate` hands a test past the `unit_test!`
+/// in scope, from a file of a tree as from one beside the trees. The body of a `unit_test!` definition, a
+/// comment and a string hand none on.
+#[test]
+fn a_root_macro_in_the_body_of_another_macro_is_a_problem() {
+    let hands = |root: &str| {
+        let body = format!("$crate::{root}_unit_test! {{ $($test)* }}");
+        format!(
+            "\nmacro_rules! hand {{\n    ($($test:tt)*) => {{ {body} }};\n}}\nhand! {{ fn case() {{}} }}\n"
+        )
+    };
+    let probe = "net/probe.rs";
+    let links = ["mod probe;", "test_module! { mod probe; }"];
+    let found = |link: &str, text: &str| {
+        let root = format!("{NET_ROOT}#[cfg(test)]\n{link}\n");
+        net_library_of(&[("mod.rs", WRAPPER), ("net/mod.rs", &root), (probe, text)]).0
+    };
+    let problem = |file: &str| format!("crates/kestrike/src/{file}{}", super::FORWARDED);
+    for name in ["library", "net", "failover", "storage", "cell", "command"] {
+        let text = hands(name);
+        for link in links {
+            let found = found(link, &text);
+            assert_eq!(found.first(), Some(&problem(probe)), "{name}: {link}");
+        }
+        let scratch = crate_of(&[("beside.rs", &text)]);
+        let beside = problem("beside.rs");
+        assert_eq!(rule(&scratch, super::outside_keepers), [beside], "{name}");
+    }
+    let quoted = "// $crate::library_unit_test!\nconst A: &str = \"$crate::library_unit_test!\";\n";
+    for link in links {
+        assert_eq!(found(link, quoted), [""; 0], "{link}");
+    }
+
+    let scratch = Top::new();
+    let kept = "storage/lookup_tests.rs";
+    let file = with_storage(&scratch).join("lookup_tests.rs");
+    append_to(&file, &hands("storage"));
+    let found = rule(&scratch, super::storage_unit_cited);
+    assert_eq!(found, [problem(kept)]);
+}
+
 /// The crate's roots define the root macros by name. No other file may name one so, whatever it quotes and
 /// wherever it stands. A text of no tokens names none, and a file too deep or too long to read is a fault.
 #[test]

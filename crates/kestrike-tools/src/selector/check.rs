@@ -3968,7 +3968,15 @@ impl Split {
                 .iter()
                 .any(|tree| tree.holds(self, file) && tree.below(self).as_deref() != Some(file))
         };
-        for (file, words) in unread.iter().filter(|(file, _)| !below_inner(file)) {
+        // The comparison with the keeper list below reports a listed file that lost its `unit_test!`.
+        let lost = |file: &str| {
+            self.library.iter().any(|(kept, _)| *kept == file)
+                && !own.iter().any(|(held, _)| held == file)
+        };
+        let shown_here = |(file, words): &&(String, &str)| {
+            !below_inner(file) && !(*words == FORWARDED && lost(file))
+        };
+        for (file, words) in unread.iter().filter(shown_here) {
             let shown = format!("crates/kestrike/src/{}/{file}", self.directory());
             problems.push(text!(shown, *words));
         }
@@ -4352,28 +4360,46 @@ const LINKED: &str = " is a symbolic link, an entry whose target this check leav
 const OTHER_NAME: &str = " holds the words of a unit_test! definition under a name that does not end in .rs, a file this check leaves unread";
 const DIRECT: &str = " holds a name that ends in _unit_test, as each root macro's does, other than through $crate, or names unit_test! other than to define or call it: a test handed on by such a name can go to another target than the one of the unit_test! in scope";
 
-/// `names_root` is true where an identifier of the file at `path` ends in `_unit_test`, as the name of each
-/// root macro does, with no `$crate::` ahead of it, or is `unit_test` where the file neither defines nor
-/// calls that macro, as an import that renames it. A `unit_test!` definition names its root macro behind
-/// `$crate::`, and [`unit_tests`] reads that form; another macro's body that holds it is read by neither. A
+/// The words for a body of another macro than `unit_test!` that names a root macro through `$crate`.
+const FORWARDED: &str = " names a root macro in the body of a macro other than unit_test!: a test that it hands on goes to that root macro's target, whatever the unit_test! in scope says";
+
+/// `names_root` gives the refusal of the file at `path`: [`DIRECT`] where an identifier ends in `_unit_test`,
+/// as the name of each root macro does, with no `$crate::` ahead of it, or is `unit_test` where the file
+/// neither defines nor calls that macro, as an import that renames it; and [`FORWARDED`] where a name behind
+/// `$crate::` stands outside the body of a `unit_test!` definition, the one form that [`unit_tests`] reads. A
 /// text that is no Rust is a fault in a `.rs` file alone, and groups that nest too deep are one in any file.
-fn names_root(path: &Path) -> Result<bool, Error> {
+fn names_root(path: &Path) -> Result<Option<&'static str>, Error> {
     let text = read(path).unwrap_or_default();
     let prose = || !rust_file(path) && rust_tokens::read(&text).is_err();
     if !text.contains("unit_test") || prose() {
-        return Ok(false);
+        return Ok(None);
     }
     let refused = |fault| rust_source(path).err().unwrap_or(fault);
     let tokens = tokens_of(path, &text).map_err(refused)?;
     let all = tokens.entries();
     let word_at = |at: usize| all.get(at).map_or("", |entry| word(&text, entry));
-    Ok((0..all.len()).any(|at| {
+    let bodies: Vec<Range<usize>> = (0..all.len())
+        .filter(|at| word_at(*at) == "macro_rules")
+        .filter_map(|at| definition(all, at, &text))
+        .filter(|(name, _)| unraw(word_at(*name)) == "unit_test")
+        .map(|(_, body)| all[body].range())
+        .collect();
+    let mut forwarded = None;
+    for at in (0..all.len()).filter(|at| matches!(all[*at].kind(), Token::Ident { .. })) {
         let name = unraw(word_at(at));
         let ahead = [3, 2, 1].map(|back| word_at(at.wrapping_sub(back)));
-        matches!(all[at].kind(), Token::Ident { .. })
-            && (name.ends_with("_unit_test") && ahead != ["$", "crate", "::"]
-                || name == "unit_test" && ahead[2] != "!" && word_at(at + 1) != "!")
-    }))
+        let root = name.ends_with("_unit_test");
+        if root && ahead != ["$", "crate", "::"]
+            || name == "unit_test" && ahead[2] != "!" && word_at(at + 1) != "!"
+        {
+            return Ok(Some(DIRECT));
+        }
+        let start = all[at].range().start;
+        if root && !bodies.iter().any(|body| body.contains(&start)) {
+            forwarded = Some(FORWARDED);
+        }
+    }
+    Ok(forwarded)
 }
 
 struct Census {
@@ -4429,8 +4455,8 @@ fn own_unit_tests(
             }
             let file = path.strip_prefix(directory).unwrap_or(&path);
             let file = file.to_string_lossy().into_owned();
-            if names_root(&path)? {
-                unread.push((file.clone(), DIRECT));
+            if let Some(words) = names_root(&path)? {
+                unread.push((file.clone(), words));
             }
             if rust_file(&path) {
                 if path != directory.join("mod.rs") && mounted(&file)? {
@@ -4611,8 +4637,8 @@ fn outside_keepers(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         let shown = path.strip_prefix(loaded.top).unwrap_or(&path);
         let file = path.strip_prefix(&source).unwrap_or(&path);
         let root = roots.split(' ').any(|root| file == Path::new(root));
-        if !root && names_root(&path)? {
-            problems.push(text!(shown.display().to_string(), DIRECT));
+        if !root && let Some(words) = names_root(&path)? {
+            problems.push(text!(shown.display().to_string(), words));
         }
         let other = !rust_file(file) && marked(&path).map(|_| true)?;
         if other || file == Path::new("mod.rs") || !may_keep(&path) {
