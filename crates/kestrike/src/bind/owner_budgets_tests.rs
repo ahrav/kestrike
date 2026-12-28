@@ -341,8 +341,23 @@ fn of_two_starts_at_once_each_takes_a_processor_of_its_own() {
     assert_eq!(lines, [format!("1 \"3\" {A}\n"), format!("1 \"2\" {B}\n")]);
 }
 
+fn pages(host: &Host, node: u32, free: &str) {
+    let pool = format!("devices/system/node/node{node}/hugepages/hugepages-2048kB");
+    let pool = host.sys.join(pool);
+    fs::create_dir_all(&pool).unwrap();
+    fs::write(pool.join("free_hugepages"), free).unwrap();
+}
+
+fn apart(wanted: u32) -> String {
+    format!(
+        "the owner's processor stands apart from node {wanted}, the node of the controller {CONTROLLER}: the \
+         start takes the node whose running owners' entries hold the fewest bytes, and passes over a node \
+         with no free processor or no free hugepage"
+    )
+}
+
 #[test]
-fn a_start_takes_the_highest_free_processor_of_its_controller_s_node_and_says_when_that_node_has_none()
+fn a_start_takes_the_node_whose_running_owners_hold_the_fewest_bytes_and_its_controller_s_node_at_a_tie()
  {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;
@@ -366,20 +381,82 @@ fn a_start_takes_the_highest_free_processor_of_its_controller_s_node_and_says_wh
         [seat_line("processor 2 of node 0", &[0, 1, 3, 4, 5])]
     );
     let (_b, b) = taken(B);
+    assert_eq!(
+        (b.processor(), b.node(), b.recovery()),
+        (5, Some(1), &[0, 1, 3, 4][..]),
+        "a start that takes its controller's node whatever its siblings' entries hold takes processor 1"
+    );
+    assert_eq!(
+        b.said(),
+        [seat_line("processor 5 of node 1", &[0, 1, 3, 4]), apart(0)]
+    );
     let (_c, c) = taken(C);
-    assert_eq!((b.processor(), c.processor()), (1, 0));
+    assert_eq!((c.processor(), c.said().len()), (1, 1));
     let (_d, d) = taken(D);
     assert_eq!(
         (d.processor(), d.node(), d.recovery()),
-        (5, Some(1), &[3, 4][..])
+        (4, Some(1), &[0, 3][..])
     );
     assert_eq!(
         d.said(),
+        [seat_line("processor 4 of node 1", &[0, 3]), apart(0)]
+    );
+}
+
+#[test]
+fn eight_starts_with_drives_of_one_node_stand_four_on_each_of_two_nodes_and_pass_over_a_node_with_no_free_hugepage()
+ {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let permitted: Vec<u32> = (0..16).collect();
+    topology(host, &[(0, &permitted[..8]), (1, &permitted[8..])]);
+    controller(host, Some("0\n"));
+    let mut entries = Vec::new();
+    let mut taken = |at: usize| {
+        let owner = format!("/etc/kestrike-owner/{at}.conf");
+        let entry = seated(host, &locks, &owner, &permitted, Some(CONTROLLER));
+        let entry = entry.expect("a free processor");
+        let seat = (entry.seat().processor(), entry.seat().node());
+        entries.push(entry);
+        seat
+    };
+    let seats: Vec<(u32, Option<u32>)> = (0..8).map(&mut taken).collect();
+    let (low, high) = (Some(0), Some(1));
+    assert_eq!(
+        seats,
         [
-            seat_line("processor 5 of node 1", &[3, 4]),
-            "no free processor stands on node 0, the node of the controller 0000:00:1f.0"
-                .to_owned(),
-        ]
+            (7, low),
+            (15, high),
+            (6, low),
+            (14, high),
+            (5, low),
+            (13, high),
+            (4, low),
+            (12, high)
+        ],
+        "a start that takes its controller's node whatever its siblings' entries hold puts the eight \
+         owners on node 0"
+    );
+    pages(host, 0, "0\n");
+    pages(host, 1, "64\n");
+    assert_eq!(
+        taken(8),
+        (11, high),
+        "at four owners a node, a start that reads no hugepage count takes its controller's node 0, \
+         whose hugepages are gone"
+    );
+    pages(host, 1, "0\n");
+    assert_eq!(
+        taken(9),
+        (3, low),
+        "where no node has a free hugepage the start takes the node whose entries hold the fewest bytes"
+    );
+    pages(host, 0, "x\n");
+    pages(host, 1, "64\n");
+    assert_eq!(
+        taken(10),
+        (2, low),
+        "a count that does not read passes over no node: at five owners a node, the controller's"
     );
 }
 
@@ -466,19 +543,22 @@ fn a_start_takes_the_processor_its_thread_stands_on_where_it_is_free_and_on_the_
     let (_d, d) = stood(D, 2, Some(CONTROLLER));
     assert_eq!(
         (d.processor(), d.node(), d.recovery()),
-        (4, Some(1), &[0, 2][..]),
-        "a start that keeps its thread's processor on another node than its controller's takes processor 2"
+        (2, Some(0), &[0, 4][..]),
+        "node 0's entries hold one byte and node 1's two: a start that takes its controller's node \
+         whatever its siblings' entries hold takes processor 4"
+    );
+    assert_eq!(
+        d.said(),
+        [seat_line("processor 2 of node 0", &[0, 4]), apart(1)]
     );
     let (_e, e) = stood(E, 0, Some(CONTROLLER));
-    assert_eq!(e.processor(), 0);
     assert_eq!(
-        e.said(),
-        [
-            seat_line("processor 0 of node 0", &[2]),
-            "no free processor stands on node 1, the node of the controller 0000:00:1f.0"
-                .to_owned(),
-        ]
+        e.processor(),
+        4,
+        "at two bytes a node, a start that keeps its thread's processor on another node than its \
+         controller's takes processor 0"
     );
+    assert_eq!(e.said(), [seat_line("processor 4 of node 1", &[0])]);
 }
 
 #[test]

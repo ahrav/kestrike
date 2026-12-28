@@ -9,16 +9,16 @@
 //!   takes, so the sum counts the locked entries.
 //! - PROCESSOR-TAKEN: while it holds [`TABLE_LOCK`], [`OwnerBudgets::enter`] chooses the caller's processor, binds
 //!   the calling thread to it and writes it into the caller's entry. A free processor is a permitted processor
-//!   that no locked entry names. The candidates are the free processors on the controller's node, or every free
-//!   processor if the controller's node is unknown or holds no free processor. `enter` takes
-//!   [`Seating::standing`] if it is a candidate, and the highest candidate otherwise.
+//!   that no locked entry names. `enter` uses the processors returned by `spread` as candidates, restricting
+//!   them to the controller's node when that node contains at least one of them. `enter` takes
+//!   [`Seating::standing`] if it is a candidate and the highest candidate otherwise.
 //!   A later call reads the locked entry and takes another processor.
 //! - RECOVERY-APART: a seat's recovery set contains the free processors remaining immediately after `enter`
 //!   selects the owner's processor. Processors in that recovery set remain available to later owners. A start
 //!   with at least two permitted processors and exactly one free takes the free processor; its recovery set
 //!   contains the caller's other permitted processors, each of which a locked entry names.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::{self, Display};
 use std::fs::{self, File, TryLockError};
@@ -337,6 +337,48 @@ fn node_of(host: &Host, processor: u32) -> Option<u32> {
     }
 }
 
+fn free_pages(host: &Host, node: u32) -> Option<u64> {
+    let pool = format!("devices/system/node/node{node}/hugepages/hugepages-2048kB/free_hugepages");
+    let stated = Host::attribute(&host.sys.join(pool))?;
+    super::canonical_number(stated.as_bytes())
+}
+
+fn spread(
+    host: &Host,
+    free: &[u32],
+    owners: &[(String, u64)],
+    processors: &[Option<u32>],
+) -> Vec<(u32, Option<u32>)> {
+    let placed = free
+        .iter()
+        .map(|processor| (*processor, node_of(host, *processor)));
+    let placed: Vec<(u32, Option<u32>)> = placed.collect();
+    let mut held: BTreeMap<Option<u32>, u128> = placed.iter().map(|(_, node)| (*node, 0)).collect();
+    for ((_, bytes), processor) in owners.iter().zip(processors) {
+        let node = processor.map(|processor| node_of(host, processor));
+        if let Some(sum) = node.and_then(|node| held.get_mut(&node)) {
+            *sum = sum.saturating_add(u128::from(*bytes));
+        }
+    }
+    let pages = |node: &Option<u32>| node.and_then(|node| free_pages(host, node));
+    let pages: Vec<(Option<u32>, Option<u64>)> =
+        held.keys().map(|node| (*node, pages(node))).collect();
+    if pages
+        .iter()
+        .any(|(_, free)| free.is_some_and(|free| free > 0))
+    {
+        for (node, _) in pages.iter().filter(|(_, free)| *free == Some(0)) {
+            held.remove(node);
+        }
+    }
+    let least = held.values().copied().min();
+    let fewest = |node: &Option<u32>| least.is_some() && held.get(node).copied() == least;
+    placed
+        .into_iter()
+        .filter(|(_, node)| fewest(node))
+        .collect()
+}
+
 fn seat(
     host: &Host,
     seating: &Seating<'_>,
@@ -350,13 +392,14 @@ fn seat(
     }
     let controller = seating.controller;
     let wanted = controller.and_then(|address| Some((address, controller_node(host, address)?)));
+    let spread = spread(host, free, owners, processors);
     let near = wanted.map(|(_, node)| {
-        let near = free.iter().copied();
-        near.filter(|processor| node_of(host, *processor) == Some(node))
-            .collect::<Vec<u32>>()
+        let near = spread.iter().filter(|(_, at)| *at == Some(node));
+        near.map(|(processor, _)| *processor).collect::<Vec<u32>>()
     });
     let near = near.filter(|near| !near.is_empty());
-    let candidates = near.as_deref().unwrap_or(free);
+    let every: Vec<u32> = spread.iter().map(|(processor, _)| *processor).collect();
+    let candidates = near.as_deref().unwrap_or(&every);
     let processor = match candidates.contains(&seating.standing) {
         true => seating.standing,
         false => *candidates.last()?,
@@ -389,9 +432,11 @@ fn seat(
         }
     };
     let mut said = vec![taken];
-    if let (Some((address, wanted)), None) = (wanted, &near) {
+    if let Some((address, wanted)) = wanted.filter(|(_, wanted)| node != Some(*wanted)) {
         said.push(format!(
-            "no free processor stands on node {wanted}, the node of the controller {address}"
+            "the owner's processor stands apart from node {wanted}, the node of the controller {address}: \
+             the start takes the node whose running owners' entries hold the fewest bytes, and passes \
+             over a node with no free processor or no free hugepage"
         ));
     }
     for ((name, _), processor) in owners.iter().zip(processors) {
