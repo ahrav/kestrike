@@ -1829,8 +1829,9 @@ impl SlotReader {
         runs()
             .try_fold(0u64, u64::checked_add)
             .ok_or(ReaderRefusal::Slot)?;
-        let suffixes =
-            runs().try_fold(0usize, |sum, blocks| sum.checked_add(replay_bytes(blocks)?));
+        let suffixes = runs().try_fold(0usize, |sum, blocks| {
+            sum.checked_add(replay_bytes(blocks, limits.extents)?)
+        });
         let windows = (windows, read_len as usize);
         SlotDecode::bytes(
             (named.units, layout.slot_units),

@@ -4672,6 +4672,7 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
         slot_count: 1_835_008,
         n_max: 1_835_008,
         record_chunk_len: 8192,
+        extents: 1,
     };
     let named = NamedCheckpoint {
         units: layout.slot_units,
@@ -4710,9 +4711,13 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
     assert_eq!(bounds, (1_835_008, 1_835_008, 1_835_008, 1_835_008));
     CapturePolicy::new(widest, 0, &mut side).expect("the largest side list alone");
     let sum = read + warm + side.used();
-    assert!(sum <= BUDGET, "{read} + {warm} + {}", side.used());
+    // Every block of the one suffix is charged, 736,324,131 bytes, where the records of 1,027 were: the sum with
+    // both guards at their limit stands under three halves of the least allowance, and the plan's allowance adds
+    // the coverage's share and the arena to it.
     assert_eq!(blocks, 16_387);
-    assert!(BUDGET - sum < 160 << 20, "{sum}");
+    let bound = 3 * BUDGET / 2;
+    assert!(sum <= bound, "{read} + {warm} + {}", side.used());
+    assert!(bound - sum < 32 << 20, "{sum}");
 }
 
 fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
@@ -4895,10 +4900,10 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
         (past, past),
         "the pages' entries add no byte to the attach's charge"
     );
-    assert!(past + beside <= BUDGET, "{past} + {beside}");
+    assert!(past + beside <= plan.allowance(), "{past} + {beside}");
     assert!(within < shares, "{within} < {shares}");
     assert!(
-        shares + beside <= BUDGET,
+        shares + beside <= plan.allowance(),
         "four suffixes: {shares} + {beside}"
     );
     let again = plan.storage(TestPlatform::heap(4096));
@@ -4913,7 +4918,7 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
         plan.depth(),
         TICK,
     );
-    let mut left = EngineBudget::new(BUDGET - beside);
+    let mut left = EngineBudget::new(plan.allowance() - beside);
     let clock = ScriptedClock::trusted();
     let start = Attached::attach(
         &again,
@@ -4929,7 +4934,10 @@ fn a_shard_created_at_the_coverage_ceiling_loads_every_page_full_inside_a_warm_s
     assert_eq!((start, left.used()), (Ok(()), past), "the warm plan");
     assert!(cold.is_ok_and(|cold| cold < past), "{cold:?} < {past}");
     let other = full + beside;
-    assert!(other <= BUDGET - BUDGET / COVERAGE_SHARE, "{other}");
+    assert!(
+        other <= plan.allowance() - BUDGET / COVERAGE_SHARE,
+        "{other}"
+    );
 }
 
 #[test]
@@ -5026,11 +5034,11 @@ fn an_nvme_start_over_a_full_journal_holds_a_coverage_of_3_670_015_entries_in_it
         full, past,
         "one entry more adds no byte to the attach's charge"
     );
-    assert!(past + beside <= BUDGET, "{past} + {beside}");
+    assert!(past + beside <= plan.allowance(), "{past} + {beside}");
     let started = |authority: ServingAuthority| {
         let storage = plan.storage(TestPlatform::heap(4096));
         let storage = storage.expect("the storage of a start");
-        let mut left = EngineBudget::new(BUDGET - beside);
+        let mut left = EngineBudget::new(plan.allowance() - beside);
         let (clock, depth) = (ScriptedClock::trusted(), plan.depth());
         let device = device();
         let volume = Attached::attach(
@@ -6432,10 +6440,12 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
         "needs more than one owner or a larger `engine_bytes`, which the host's memory bounds";
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
-    assert_eq!(most.budgets(), 2_415_919_104);
+    assert_eq!(most.budgets(), 3_035_870_089);
     let plan = keyed(1_835_008, 303_971_616).expect("the sizing plans at its charge");
     assert_eq!(plan.storage.engine_budget().limit(), 303_971_616);
-    assert_eq!(plan.budgets(), 303_971_616 + (2 << 30));
+    let start = plan.allowance() as u64;
+    assert!(start > 3 << 29, "{start}");
+    assert_eq!(plan.budgets(), 303_971_616 + (1 << 30) + start);
     let under = keyed(1_835_008, 303_971_615).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
@@ -6459,16 +6469,24 @@ fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_a
         (TIB, 4 * KIB, 1_533_878),
         (TIB, super::OBJECT_LIMIT, 1_533_878),
     ];
-    for (volume, object, keys) in present {
+    let found = present.map(|(volume, object, keys)| {
         let plan = sized(volume, object, keys).expect("the sizing plans");
         let past = sized(volume, object, keys + 1).expect_err("one key more");
         assert!(past.refusal.starts_with(ENGINE), "{}", past.refusal);
-        assert_eq!(
-            (plan.allowance(), plan.headroom(), plan.budgets()),
-            (1 << 30, 1 << 30, 2_415_919_104),
-            "{volume} {object}"
-        );
-    }
+        assert_eq!(plan.headroom(), 1 << 30, "{volume} {object}");
+        let start = plan.allowance() as u64;
+        assert_eq!(plan.budgets(), (1 << 28) + (1 << 30) + start);
+        start
+    });
+    // The start's allowance passes one GiB at these sizings: it holds a full delta region and the coverage's
+    // share beside the entries' terms.
+    assert_eq!(
+        found,
+        [1_693_591_433, 1_694_019_390, 1_687_716_078, 1_687_716_078]
+    );
+    let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
+    let flat = (small.allowance(), small.headroom(), small.budgets());
+    assert_eq!(flat, (1 << 30, 1 << 30, 2_415_919_104));
     let keyed = |keys_max, engine_bytes| {
         planned(&Config {
             volume_bytes: 128 << 30,
@@ -6484,9 +6502,9 @@ fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_a
         let plan = keyed(keys, engine).expect("the sizing plans");
         let entries = keys as usize + 64;
         let (allowance, headroom) = (plan.allowance(), plan.headroom());
-        // The startup allowance's upper bound reserves 512 MiB for fixed charges and roughly 1/16 extra for
+        // The startup allowance's upper bound reserves 1 GiB for fixed charges and roughly 1/16 extra for
         // per-entry charges.
-        let start = 353 * entries..=375 * entries + (1 << 29);
+        let start = 353 * entries..=375 * entries + (1 << 30);
         assert!(start.contains(&allowance), "{keys}: {allowance}");
         let pass = 188 * entries..=200 * entries + (1 << 20);
         assert!(pass.contains(&headroom), "{keys}: {headroom}");
@@ -6506,7 +6524,8 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
  {
     let bytes = 64_u64 << 30;
     let rows = [
-        (None, 1_880_000_u64, 1_u64 << 30, false),
+        (None, 100_000_u64, 1_u64 << 30, false),
+        (None, 1_880_000, 1 << 30, true),
         (None, 2_050_000, 1 << 30, true),
         (Some(DeviceKind::Nvme), 2_050_000, 1 << 30, true),
         (None, 8_000_000, 2 << 30, true),
@@ -6648,7 +6667,7 @@ fn the_start_s_allowance_is_the_warm_terms_over_the_arena_s_own_charge_and_grows
     };
     let grown = 73 << 20;
     let rows = [
-        (8_u64 << 30, 1_834_172, ENGINE_BYTES, false),
+        (8_u64 << 30, 4_096, ENGINE_BYTES, false),
         (64 << 30, 8_000_000, 2 << 30, true),
     ];
     for (bytes, keys, engine, past) in rows {
@@ -6707,6 +6726,7 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
             slot_count: entries,
             n_max: entries,
             record_chunk_len: 8192,
+            extents: 1,
         };
         let named = NamedCheckpoint {
             units: layout.slot_units,
@@ -6730,15 +6750,17 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
         let mut side = EngineBudget::new(BUDGET);
         CapturePolicy::new(plan.capture, 0, &mut side).expect("the plan's side list alone");
         let sum = read + entries * WARM_ATTACH_BYTES_AN_ENTRY + 2 * guard + side.used();
-        let room = BUDGET.checked_sub(sum);
+        let room = plan.allowance().checked_sub(sum);
         let room = room.expect("the summed terms fit the start's budget");
         assert!(
             copy(START_COVERAGE_ENTRIES) <= room && room < copy(START_COVERAGE_ENTRIES + 1),
             "{volume} {object}: {room} bytes beside {sum}"
         );
-        let at_the_limit = BUDGET.checked_sub(sum - 2 * guard + 2 * (1 << 26));
+        let at_the_limit = plan
+            .allowance()
+            .checked_sub(sum - 2 * guard + 2 * (1 << 26));
         at_the_limit.expect("the terms fit with both guards at 64 MiB");
-        let four = BUDGET.checked_sub(sum - read + chained);
+        let four = plan.allowance().checked_sub(sum - read + chained);
         four.expect("the terms fit with four suffixes behind one cut over the region");
     }
     assert_eq!(

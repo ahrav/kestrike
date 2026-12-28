@@ -108,6 +108,7 @@ impl<'v> Composed<'v> {
             slot_count: self.slot_count,
             n_max: entries as usize,
             record_chunk_len: self.record.chunk_len(),
+            extents: self.largest.extents() as usize,
         }
     }
 

@@ -159,19 +159,34 @@ from the layout's entries, `keys_max` and 64 more:
   start's charges: the storage's estimate of the checkpoint slot's decode
   and of the replay of a full delta region in four suffixes, 136 bytes an
   entry for the warm attach, the recovery's input bytes twice, the capture
-  policy's side list, the arena's backing, and a thirty-second of that sum.
+  policy's side list, the arena's backing, a fifth of 1,073,741,824 bytes
+  for the shard's coverage, and a thirty-second of that sum.
   The recovery's input bytes hold the warm load's guard, so this budget
   follows the volume's units as well.
 - **The capture's headroom** is the larger of 1,073,741,824 bytes and a
   pass's charges: 88 bytes an entry for its copy of the cut, 4,105 bytes for
   each unit of the checkpoint slot, and a thirty-second of that sum.
 
+A full delta region in four suffixes is 736,371,941 bytes of a warm start's
+charges, and the coverage's share 214,748,364. An earlier build charged a
+start the records of 1,027 blocks a suffix and no coverage, and its
+allowance stood at 1,073,741,824 bytes for every sizing the absent
+`engine_bytes` admits.
+On a volume of 64 GiB with objects of 1,024 bytes the allowance is
+1,073,741,824 bytes at 4,096 keys and at 100,000, 1,396,069,449 at 1,000,000
+and 1,693,668,100 at 1,817,612, the most keys the absent `engine_bytes`
+admits there.
+An owner of 100,000 keys or fewer asks what it asked under the earlier
+charge.
+28 owners of 1,000,000 keys ask 9,025,173,500 bytes more for their starts
+than under that charge, and 219 such owners 70,589,749,875.
+
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
 3,109,428,512 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
-allowance is about 7,693 MB, the capture's headroom 3,880,034,268 bytes
-and the sum about 15,868 MB.
+allowance is about 8,318 MB, the capture's headroom 3,880,034,268 bytes
+and the sum about 16,493 MB.
 
 The layout follows `keys_max` and no budget, so a start under a changed
 `engine_bytes` opens warm over a volume that the same `keys_max` laid out.
@@ -398,8 +413,20 @@ the device posted:
   age.
 - **The records' bytes.** Changes that arrive together share a block, and
   the records of one tenure above its last checkpoint's cut fill at most the
-  room of 1,027 blocks: 4,087,460 bytes with their part headers, which is
-  what a warm start is charged for a tenure's records. A publication takes
+  room of 1,027 blocks: 4,087,460 bytes with their part headers. A warm
+  start is charged for each block above the cut it loads, whatever the
+  block holds: 4,096 bytes for the block and 40,837 bytes for its records,
+  the 985 bytes that a replay holds for a publication of one extent over
+  the 96 bytes that record takes of the block. A full region of 16,387
+  blocks is charged 736,324,131 bytes and one of 259 blocks 11,653,443
+  (`bytes` in `crates/kestrike/src/storage/recovery/delta_replay.rs`). A
+  replay keeps the publications of up to as many extents as the storage's
+  largest object takes, which is one for every plan. It counts a
+  publication of more extents, keeps no entry of it and applies the records
+  around it. An earlier build charged a suffix the records of 1,027 blocks
+  alone and reads every block of it: over a suffix that holds more it
+  starts warm and holds memory it did not charge. A tenure of this build
+  writes no such suffix. A publication takes
   96 of those bytes, a removal 73 and a replacement 153, so a tenure holds at
   most 42,577 publications above one cut. A checkpoint pass is due the room
   of 32 blocks ahead of that bound, at 3,960,100 bytes, and the settled

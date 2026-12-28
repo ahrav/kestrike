@@ -80,6 +80,7 @@ const LIMITS: LoadLimits = LoadLimits {
     slot_count: 1 << 10,
     n_max: 1 << 10,
     record_chunk_len: 8192,
+    extents: super::geometry::EXTENT_LIMIT as usize,
 };
 
 const FOREIGN: &str =

@@ -365,6 +365,7 @@ impl<'s> Replay<'s> {
             slot_count: descriptor.slot_count,
             n_max: SLOTS,
             record_chunk_len: self.storage.record.chunk_len(),
+            extents: crate::storage::geometry::EXTENT_LIMIT as usize,
         }
     }
 

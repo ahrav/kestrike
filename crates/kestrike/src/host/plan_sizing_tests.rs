@@ -728,6 +728,52 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(paid),
         grouped(cap)
     ));
+    // A publication of one extent takes 16 bytes of part header and 80 of body, and a replay holds 865 bytes for
+    // its record and 120 for its extent: the storage's own case works the same sums against its charge.
+    let (room, taken, held) = (delta_room() as u64, 16 + 72 + 8, 865 + 120);
+    let records = |blocks: u64| (blocks * room * held).div_ceil(taken);
+    let parts = 2 * room.div_ceil(16) * 32;
+    let charged = |blocks: u64| blocks * IO_UNIT as u64 + parts + records(blocks);
+    page.states(&format!(
+        "{} bytes for the block and {} bytes for its records, the {held} bytes that a replay holds for a \
+         publication of one extent over the {taken} bytes that record takes of the block. A full region of \
+         {} blocks is charged {} bytes and one of {few} blocks {}",
+        grouped(IO_UNIT as u64),
+        grouped(records(1)),
+        grouped(delta),
+        grouped(charged(delta)),
+        grouped(charged(few))
+    ));
+    let quarter = delta / 4;
+    let four = 3 * charged(quarter) + charged(delta - 3 * quarter);
+    let share = BUDGET as u64 / 5;
+    page.states(&format!(
+        "A full delta region in four suffixes is {} bytes of a warm start's charges, and the coverage's share \
+         {}.",
+        grouped(four),
+        grouped(share)
+    ));
+    let flat = BUDGET as u64;
+    let allowed = |keys: u64| sized(64 * GIB, keys, 1024).allowance as u64;
+    let most = most_keys(64 * GIB, 1024);
+    assert_eq!([allowed(4_096), allowed(100_000)], [flat; 2]);
+    let (million, full) = (allowed(1_000_000), allowed(most));
+    let sentence = format!(
+        "On a volume of 64 GiB with objects of 1,024 bytes the allowance is {} bytes at 4,096 keys and at \
+         100,000, {} at 1,000,000 and {} at {}, the most keys the absent `engine_bytes` admits there.",
+        grouped(flat),
+        grouped(million),
+        grouped(full),
+        grouped(most)
+    );
+    page.states(&sentence);
+    let sentence = format!(
+        "28 owners of 1,000,000 keys ask {} bytes more for their starts than under that charge, and 219 such \
+         owners {}.",
+        grouped(28 * (million - flat)),
+        grouped(219 * (million - flat))
+    );
+    page.states(&sentence);
     page.states(&format!(
         "A publication takes 96 of those bytes, a removal 73 and a replacement 153, so a tenure holds at \
          most {} publications above one cut.",

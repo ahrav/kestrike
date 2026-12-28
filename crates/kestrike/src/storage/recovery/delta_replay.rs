@@ -39,8 +39,8 @@ use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, admits};
 use super::capture::CaptureEntry;
 use super::delta::{
-    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, PAYLOAD_BLOCKS, Part, Record,
-    UNIT_LEN, blocks, identity_of, open, room, span, verifies,
+    Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, UNIT_LEN,
+    blocks, identity_of, open, room, span, verifies,
 };
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, extent_range, fingerprint, last_fits, sort_high,
@@ -92,6 +92,8 @@ pub struct SuffixReport {
     /// `missed` counts blocks whose decode returned `BlockHole::Unread`.
     pub missed: u64,
     pub first_missed: Option<u64>,
+    /// `wide` counts whole INSERTs that pass the reader's check and carry more than [`LoadLimits::extents`] extents.
+    pub wide: u64,
 }
 
 impl SuffixReport {
@@ -596,43 +598,59 @@ pub fn patch(
     Ok((live, report, patch, checked))
 }
 
-/// The replay bound counts each block's unit. For the lesser of `blocks` and
-/// [`PAYLOAD_BLOCKS`] blocks it counts the parts and charges each payload byte the larger
-/// of two rates: a record's, one insert per `PART_HEADER + INSERT_FIXED` bytes, and an extent's, one per 8 bytes.
-/// A REMOVE body packs denser, but a REMOVE holds only its excluded identity in the
+/// The bytes a replay holds for one record that keeps an entry: its entry, its routed copy, its report identity, its
+/// key run's identities and key, its key and slot sort words, its fate, its slot pair, its patch key and slot, its
+/// key's filter word and the two ends of its key's bucket. The bound budgets twice the entry and routed-copy storage.
+const RECORD: usize = 2 * (size_of::<CaptureEntry>() + size_of::<(CaptureEntry, u64)>())
+    + 4 * size_of::<Identity>()
+    + 2 * (size_of::<Key>() + size_of::<usize>())
+    + 2 * size_of::<(usize, usize)>()
+    + 4 * size_of::<u64>()
+    + 1
+    + (size_of::<u64>() + 8)
+    + 2 * size_of::<usize>()
+    + 64;
+/// The bytes a replay holds for one extent of a kept entry: its locator, in its entry and then in its destination's
+/// run, its span sort words, its overlap claim and its patch span. The bound budgets two filter words per extent.
+const EXTENT: usize = 2 * size_of::<u64>()
+    + 3 * size_of::<u64>()
+    + size_of::<(u64, usize)>()
+    + 2 * size_of::<(u64, u64)>()
+    + 2 * (size_of::<u64>() + 8);
+/// The bytes of one extent's locator in an INSERT body.
+const LOCATOR: usize = size_of::<u64>();
+/// The bytes of one block's decoded parts: a part takes at least its header of the block's payload, and the bound
+/// budgets twice the parts' storage.
+const PARTS: usize = 2 * room().div_ceil(PART_HEADER) * size_of::<Part>();
+
+// `EXTENT / LOCATOR >= RECORD / (PART_HEADER + INSERT_FIXED)`, so the bytes held for each payload byte of an INSERT,
+// `(RECORD + e * EXTENT) / (PART_HEADER + INSERT_FIXED + e * LOCATOR)`, stay constant or increase with the extent
+// count `e`.
+const _: () = assert!(EXTENT * (PART_HEADER + INSERT_FIXED) >= RECORD * LOCATOR);
+
+/// The replay bound of `blocks` suffix blocks for a reader that keeps an INSERT of at most `extents` extents
+/// ([`LoadLimits::extents`]). The bound counts each block's unit, [`PARTS`] once, and every payload byte of every
+/// block at the rate of a single-part INSERT with `extents` extents. A REMOVE body packs denser, but a REMOVE holds
+/// only its excluded identity in the
 /// report, the patch and a key run, its sort words and one filter word, which a record's share over the bytes of a
-/// REMOVE's part covers with the two ends of its identity's bucket. A record holds its entry, its routed copy, its
-/// report identity, its key run's identities and key, its key and slot sort words, its fate, its slot pair, its patch
-/// key and slot, its key's filter word and the two ends of its key's bucket; an extent holds its locator, in its
-/// entry and then in its destination's run, its span sort words, its overlap claim, its patch span and two filter
-/// words, an extent spanning at most `DIRECT_UNITS` units and so two 64-unit blocks. Each vector holds up to twice
-/// its length, each filter word up to eight filter bytes, and a patch up to two buckets per key. `None` when the
-/// bound overflows `usize`.
-pub fn bytes(blocks: u64) -> Option<usize> {
-    let record = 2 * (size_of::<CaptureEntry>() + size_of::<(CaptureEntry, u64)>())
-        + 4 * size_of::<Identity>()
-        + 2 * (size_of::<Key>() + size_of::<usize>())
-        + 2 * size_of::<(usize, usize)>()
-        + 4 * size_of::<u64>()
-        + 1
-        + (size_of::<u64>() + 8)
-        + 2 * size_of::<usize>()
-        + 64;
-    let extent = 2 * size_of::<u64>()
-        + 3 * size_of::<u64>()
-        + size_of::<(u64, usize)>()
-        + 2 * size_of::<(u64, u64)>()
-        + 2 * (size_of::<u64>() + 8);
-    let per_byte = record
-        .div_ceil(PART_HEADER + INSERT_FIXED)
-        .max(extent.div_ceil(8));
-    let parts = size_of::<Part>().div_ceil(PART_HEADER);
-    let paid = usize::try_from(blocks.min(PAYLOAD_BLOCKS)).ok()?;
-    let records = paid.checked_mul(room() * (per_byte + parts))?;
-    usize::try_from(blocks)
-        .ok()?
+/// REMOVE's part covers with the two ends of its identity's bucket. `None` when the bound overflows `usize`.
+pub fn bytes(blocks: u64, extents: usize) -> Option<usize> {
+    let held = extents.checked_mul(EXTENT)?.checked_add(RECORD)?;
+    let taken = extents
+        .checked_mul(LOCATOR)?
+        .checked_add(PART_HEADER + INSERT_FIXED)?;
+    let blocks = usize::try_from(blocks).ok()?;
+    if blocks == 0 {
+        return Some(0);
+    }
+    let payload = blocks.checked_mul(room())?;
+    let records = (payload as u128)
+        .checked_mul(held as u128)?
+        .div_ceil(taken as u128);
+    blocks
         .checked_mul(UNIT_LEN)?
-        .checked_add(records)
+        .checked_add(PARTS)?
+        .checked_add(usize::try_from(records).ok()?)
 }
 
 /// # Errors
@@ -745,6 +763,11 @@ fn records(
                     failed.get_or_insert((BlockHole::Content, limited, Some(start)));
                     continue;
                 }
+                // Replay counts a range-checked INSERT with more than `limits.extents` extents in `load.wide` and
+                // skips the entire entry.
+                let wide = |entry: &CaptureEntry| entry.extents.len() > limits.extents;
+                load.wide += u64::from(inserted.as_ref().is_some_and(wide));
+                let inserted = inserted.filter(|entry| !wide(entry));
                 #[cfg(test)]
                 let first = first.filter(|_| !planted(Plant::SkipHoles));
                 #[cfg(test)]

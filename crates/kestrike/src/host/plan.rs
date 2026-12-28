@@ -217,6 +217,8 @@ const CLIENTS: [&str; 1] = ["client"];
 const METADATA_CAP: usize = 64;
 /// An owner caches each object in one extent, so the body must leave room for `METADATA_CAP` bytes of metadata.
 const OBJECT_LIMIT: u64 = EXTENT_PAYLOAD - METADATA_CAP as u64;
+const EXTENTS: usize = (OBJECT_LIMIT + METADATA_CAP as u64).div_ceil(EXTENT_PAYLOAD) as usize;
+const _: () = assert!(EXTENTS == 1);
 /// The fewest delta blocks a layout asks, ahead of the three by which the root's unit rounds every prefix up: the
 /// margins of the suffix bounds a tenure runs under ([`SUFFIX`]), twice a reservation's step and the margin ahead
 /// of its end, and the blocks a tenure keeps above its certified end. The duties open a tenure's suffix only
@@ -498,6 +500,7 @@ fn warm_terms(
         slot_count: entries,
         n_max: entries,
         record_chunk_len: CHUNK,
+        extents: EXTENTS,
     };
     let named = NamedCheckpoint {
         units: layout.slot_units,
@@ -527,7 +530,8 @@ fn warm_terms(
         .and_then(|install| install.checked_add(read))
         .and_then(|sum| sum.checked_add(guard.checked_mul(2)?))
         .and_then(|sum| sum.checked_add(side))
-        .and_then(|sum| sum.checked_add(backing))?;
+        .and_then(|sum| sum.checked_add(backing))
+        .and_then(|sum| sum.checked_add(BUDGET / COVERAGE_SHARE))?;
     terms.checked_add(terms / TERMS_MARGIN)
 }
 
