@@ -291,6 +291,21 @@ higher than each of the five allows on the host:
 - the device commands and the bytes a second that the instance type passes
   to its volumes, over what one owner asks of its volume.
 
+**The hosts' partitions.** The roles give a zone a count of hosts and no
+shape, and a takeover needs a shape. A standby takes its shard over on DEAD
+votes of hosts in 2 partitions other than its owner's (`QUORUM_MIN` in
+`crates/kestrike/src/failover/arbiter.rs`), and each host's `partition` is
+its entry's in the directory file. So a zone's hosts stand in four
+partitions or more with two hosts or more in each, or in three partitions
+with three hosts or more in each
+([the partitions a zone needs](agents/reconciler.md#the-partitions-a-zone-needs)).
+Below that shape the loss of one host can leave a named standby that
+gathers no quorum once its owner is lost, and the shard then waits for a
+person. A zone of that shape takes 8 hosts at the least, whatever its
+roles. The directory's load refuses no count of partitions, and no program
+holds a zone to the shape: step 4 of
+[RB-activation](runbooks/failover/RB-activation.md) does.
+
 **What an owner asks of its volume.** In commands a second an owner asks
 its hits, at most twice its changes, and a pass's own commands in the
 seconds of a checkpoint pass. A hit is one read command where the object
@@ -1202,7 +1217,9 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
 1 TiB rest 6,131,672 objects, under 4 percent of the workload.
 
 - **Hosts.** 23 hosts leave 8 roles free. To keep a standby for each shard
-  with one host lost takes 24. A host of 10 roles takes 11 network
+  with one host lost takes 24, which stand as 12 partitions of two hosts
+  ([What each owner and each standby takes](#what-each-owner-and-each-standby-takes)).
+  A host of 10 roles takes 11 network
   interfaces, 11 CPUs, 10 volume attachments, about 24,304 MB of memory,
   10 times the `sum_bytes` of this owner, and 210 hugepages of 2 MiB,
   beside what the native environment takes. The

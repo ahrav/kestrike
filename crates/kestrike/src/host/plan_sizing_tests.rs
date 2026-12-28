@@ -1482,11 +1482,23 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let max = u64::from(HOST_ROLES_MAX);
     let spared = hosts + u64::from((hosts - 1) * max < roles);
+    // The example's hosts take the shape of the partitions' rule: two hosts a partition, four partitions or more.
+    assert!(spared.is_multiple_of(2) && spared / 2 >= 4);
     page.states(&format!(
         "{hosts} hosts leave {} roles free. To keep a standby for each shard with one host lost takes \
-         {spared}.",
-        hosts * max - roles
+         {spared}, which stand as {} partitions of two hosts",
+        hosts * max - roles,
+        spared / 2
     ));
+    page.states(&format!(
+        "A standby takes its shard over on DEAD votes of hosts in {} partitions other than its owner's",
+        crate::failover::arbiter::QUORUM_MIN
+    ));
+    page.states(
+        "So a zone's hosts stand in four partitions or more with two hosts or more in each, or in three \
+         partitions with three hosts or more in each",
+    );
+    page.states("A zone of that shape takes 8 hosts at the least, whatever its roles.");
     // A role enters its plan's budgets in its host's table, and the example's owner stands near the most keys,
     // where a warm start's charges pass the start budget: three budgets at that budget's least size state less
     // than the host's table sums.
