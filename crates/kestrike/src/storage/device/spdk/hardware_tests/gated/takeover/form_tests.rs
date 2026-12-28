@@ -411,11 +411,11 @@ fn each_command_of_the_exercise_ends_at_a_word_of_no_form_ahead_of_its_own_varia
     }
 }
 
-/// The commands of the second host behind the provider's detach refuse each word of a form, and a word of none, at
-/// their first read, ahead of the launch, the entry and the form's record. An unset or empty word leaves them as they
-/// were.
+/// The commands of the second host behind the provider's detach refuse each word of a form, and a word of none, ahead
+/// of the launch, the entry and the form's record: the word is the last variable each reads, behind the start's one
+/// reading of the values it passes to its unit. An unset or empty word leaves them as they were.
 #[test]
-fn the_second_host_s_commands_refuse_each_form_at_their_first_read() {
+fn the_second_host_s_commands_refuse_each_form_ahead_of_their_other_variables() {
     let commands: [fn(Var<'_>) -> i32; 4] = [
         successor::start_command,
         successor::restart_command,
@@ -424,11 +424,14 @@ fn the_second_host_s_commands_refuse_each_form_at_their_first_read() {
     ];
     for (at, command) in commands.into_iter().enumerate() {
         for word in ["self", "foreign", "refused", "selff"] {
-            let read = vec!["KESTRIKE_CELL_TAKEOVER".to_owned()];
-            assert_eq!(told(command, word), (2, read), "command {at}, {word}");
+            let (exit, read) = told(command, word);
+            let last = read.last().map(String::as_str);
+            let expected = (2, Some("KESTRIKE_CELL_TAKEOVER"));
+            assert_eq!((exit, last), expected, "command {at}, {word}");
         }
         let (_, read) = told(command, "");
-        assert!(read.len() > 1, "command {at}: {read:?}");
+        let last = read.last().map(String::as_str);
+        assert_ne!(last, Some("KESTRIKE_CELL_TAKEOVER"), "command {at}");
     }
     let unarmed = |word: &'static str| {
         let var =

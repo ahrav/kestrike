@@ -1419,11 +1419,11 @@ pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
 }
 
 fn start_of(var: Var<'_>, takes: bool) -> i32 {
+    let var: Var<'_> = &cell::passed_once(var);
     let var: Var<'_> = &once(var, Reader::name(takeover::TAKEOVER));
     if let Err(why) = unarmed(var) {
         return usage(&why);
     }
-    let var: Var<'_> = &cell::passed_once(var);
     let read = taken(var, takes).and_then(|words| match words {
         Some(_) => Words::passed(var),
         None => Ok(Vec::new()),
