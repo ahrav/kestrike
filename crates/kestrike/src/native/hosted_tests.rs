@@ -25,7 +25,8 @@ use std::time::{Duration, Instant};
 
 use super::bringup::{Native, ReleaseStage, Stage, Stages};
 use super::bringup_tests::{
-    self, Hooks, Plant, Process, Seen, Steps, hosted_guarded, hosted_started, run_in_scratch,
+    self, Hooks, Plant, Process, Seen, Steps, also_under_a_refused_temporary_directory,
+    hosted_guarded, hosted_started, run_in_scratch,
 };
 use super::dataplane_tests::{COVERS, MOUNTS, REFUSED_VALUES, SHARED_ID, mappings, written_with};
 use super::ena::PortError;
@@ -44,10 +45,13 @@ use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
 
 mod boot_mark;
 mod host_counts;
+mod identity;
 mod interrupted_notify;
 mod judged_directory;
 mod kept_log;
 mod level;
+mod lock_fixture;
+mod proc_rule;
 mod record_bound;
 mod two_mounts;
 mod unlocked_check;
@@ -130,17 +134,22 @@ fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(&base, &format!("hosted-{name}"), 0o700)
 }
 
+const BASED: &str =
+    "native::hosted_tests::a_case_s_state_directory_is_an_entry_of_the_checked_scratch_base";
+
 /// A case's state directory grants group and others nothing and is an
 /// entry of the checked scratch base, so no other user can rename it, or a
 /// directory on the path to it, under a case that reads its records.
 #[test]
 fn a_case_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
-    let state = scratch("base");
-    let base = crate::bind::fixture::temp_base();
-    assert_eq!(state.parent(), Some(base.as_path()), "the cases' base");
-    let mode = std::fs::metadata(&state).unwrap().mode();
-    assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
-    let _ = std::fs::remove_dir_all(&state);
+    also_under_a_refused_temporary_directory(BASED, || {
+        let state = scratch("base");
+        let base = crate::bind::fixture::temp_base();
+        assert_eq!(state.parent(), Some(base.as_path()), "the cases' base");
+        let mode = std::fs::metadata(&state).unwrap().mode();
+        assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+        let _ = std::fs::remove_dir_all(&state);
+    });
 }
 
 /// The pools of the bring-up cases' configuration, which back the arena
@@ -4054,25 +4063,43 @@ pub(super) fn private_scratch(name: &str) -> PathBuf {
         .join(".tmp/kestrike-hosted-tests");
     let user = std::fs::metadata("/proc/self").unwrap().uid();
     crate::bind::prepare_state_dir(&base, user).unwrap();
+    let base = std::fs::canonicalize(&base).unwrap();
     crate::scratch::own_dir(&base, &format!("hosted-{name}"), 0o700)
 }
 
-/// The regular files of `dir`, each by its name with its bytes, in the names' order.
+/// `files` sorts entries by their returned keys. Regular files map `<name>` to file bytes; symlinks map `<name>/link` to target path bytes. Directories, sockets, and remaining entries use the suffixes `/directory`, `/socket`, and `/other`, respectively, and carry empty byte vectors.
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
     let entries = std::fs::read_dir(dir).unwrap();
     let mut files: Vec<_> = entries
         .map(|entry| entry.unwrap())
-        .filter(|entry| entry.file_type().unwrap().is_file())
         .map(|entry| {
             let name = entry.file_name().into_string().unwrap();
-            (name, std::fs::read(entry.path()).unwrap())
+            let kind = entry.file_type().unwrap();
+            if kind.is_file() {
+                return (name, std::fs::read(entry.path()).unwrap());
+            }
+            if kind.is_symlink() {
+                let target = std::fs::read_link(entry.path()).unwrap();
+                return (
+                    format!("{name}/link"),
+                    target.as_os_str().as_bytes().to_vec(),
+                );
+            }
+            let kind = match (kind.is_dir(), kind.is_socket()) {
+                (true, _) => "directory",
+                (_, true) => "socket",
+                _ => "other",
+            };
+            (format!("{name}/{kind}"), Vec::new())
         })
         .collect();
     files.sort();
     files
 }
 
-/// The regular files of `dir` but the lock file, which a start that took its lock leaves there: each by its name with its bytes.
+/// A start that acquires the lock leaves its lock file in `dir`. The snapshot filters that file from the [`files`] result.
 fn kept_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut files = files(dir);
     files.retain(|(name, _)| name != "bind.lock");
@@ -4102,10 +4129,13 @@ struct Client {
     bound: PathBuf,
     kind: Kind,
     start: Start,
+    /// A child that another case forks while a lock's file is open here would hold the lock until it executes.
+    _live: Live,
 }
 
 impl Client {
     fn new(step: &str, one: bool) -> Self {
+        let live = Live::enter();
         let root = private_scratch("lock");
         let state = root.join("state");
         let bound = if one {
@@ -4118,22 +4148,28 @@ impl Client {
         for directory in [&state, &bound] {
             private.create(directory).unwrap();
         }
-        let mappings = bound.join("mappings");
-        let key_file = key_file(&root, &format!("3089={}\n", "6b".repeat(32)));
-        let changed = [
-            ("--mappings", mappings.to_str().unwrap()),
-            ("--key-file", key_file.to_str().unwrap()),
-        ];
-        let (kind, start) = start_with(step, &state, ROUTED, &changed);
+        key_file(&root, &format!("3089={}\n", "6b".repeat(32)));
+        let (kind, start) = Self::start_in(&root, step, &state, &bound.join("mappings"));
         let client = Self {
             root,
             state,
             bound,
             kind,
             start,
+            _live: live,
         };
         client.plant();
         client
+    }
+
+    /// [`key_file`] writes `root/principal.key`.
+    fn start_in(root: &Path, step: &str, state: &Path, mappings: &Path) -> (Kind, Start) {
+        let key_file = root.join("principal.key");
+        let changed = [
+            ("--mappings", mappings.to_str().unwrap()),
+            ("--key-file", key_file.to_str().unwrap()),
+        ];
+        start_with(step, state, ROUTED, &changed)
     }
 
     /// Writes the two records an earlier start left.
@@ -4185,7 +4221,10 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let removed = std::fs::remove_dir_all(&self.root);
+        if !std::thread::panicking() {
+            removed.unwrap_or_else(|error| panic!("remove {}: {error}", self.root.display()));
+        }
     }
 }
 
@@ -4481,77 +4520,6 @@ fn a_start_is_refused_where_a_holder_keeps_the_state_directory_s_lock_past_the_b
     }
 }
 
-/// A start refuses a state directory, and a mappings' directory, whose path
-/// reads an entry of a proc file system of the host's mount table, ahead
-/// of every lock: it takes no lock and the records stand. The stand-in
-/// mount tables name the client's own directories as proc mounts, so the
-/// rule of owner admits every directory of each path and the refusal is
-/// the mount's alone; under a table that names neither, the same start is
-/// admitted and goes on to its mappings.
-#[test]
-fn a_start_refuses_a_directory_under_a_proc_mount_of_the_host_s_mount_table() {
-    let client = Client::new("serve", false);
-    let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
-    let host = |name: &str, mount: Option<&Path>| {
-        let proc = client.root.join(name);
-        std::fs::create_dir_all(proc.join("thread-self")).unwrap();
-        let mount = mount.map(|at| {
-            let at = at.to_str().expect("a scratch path of plain text");
-            assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
-            format!("26 25 0:25 / {at} rw,relatime - proc proc rw\n")
-        });
-        let table = format!("{own}{}", mount.unwrap_or_default());
-        std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
-        Host {
-            proc,
-            ..Host::system()
-        }
-    };
-    let admit = |host: &Host| {
-        super::hosted::admitted_on(host, &client.start, Duration::ZERO, &mut Vec::new())
-    };
-    let proc =
-        "is an entry of a proc file system, which names another directory to another process";
-    let stood = files(&client.state);
-    for (name, mount, said) in [
-        ("proc-state", &client.state, "--state"),
-        ("proc-bound", &client.bound, "the mappings' directory"),
-    ] {
-        let refused = admit(&host(name, Some(mount.as_path()))).map(drop);
-        assert_eq!(refused, Err(format!("{said}: {mount:?} {proc}")));
-        assert_eq!(files(&client.state), stood, "{said}: the records stand");
-        assert_eq!(names(&client.bound), [""; 0], "{said}: no lock");
-    }
-    let admitted = admit(&host("proc-plain", None)).map(drop);
-    let went_on = admitted
-        .as_ref()
-        .is_err_and(|said| said.starts_with("the mappings: "));
-    assert!(went_on, "{admitted:?}");
-    assert_eq!(
-        names(&client.state),
-        ["bind.lock"],
-        "the start took its locks"
-    );
-}
-
-#[test]
-fn a_start_names_the_mount_table_s_file_and_the_error_of_its_failed_read() {
-    let client = Client::new("serve", false);
-    let host = Host {
-        proc: client.root.join("no-table"),
-        ..Host::system()
-    };
-    let refused =
-        super::hosted::admitted_on(&host, &client.start, Duration::ZERO, &mut Vec::new()).map(drop);
-    let line = format!(
-        "--state: the mount table: the mount table is unreadable: {}: {}",
-        host.proc.join("thread-self/mountinfo").display(),
-        std::io::Error::from_raw_os_error(libc::ENOENT)
-    );
-    assert_eq!(refused, Err(line));
-    assert_eq!(names(&client.bound), [""; 0], "no lock");
-}
-
 /// A stand-in file system type of `0x6969` makes `admitted_on` refuse the state directory.
 #[test]
 fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
@@ -4630,64 +4598,6 @@ fn a_start_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user() {
     assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
     assert_eq!(files(&client.state), stood, "the records stand");
     assert_eq!(names(&client.bound), [""; 0], "no lock");
-}
-
-/// A start refuses a mappings file whose own entry is a proc mount of the host's mount table, ahead of both
-/// locks. The file is a whole inventory that the rule of owner admits, and the stand-in table names its
-/// entry, `mappings` in the admitted mappings' directory, and nothing else of the client as a proc mount:
-/// the start ends with the proc refusal, takes neither lock, and the records an earlier start left stand
-/// byte for byte. The control, the same client under a table that does not name the entry, starts: it takes
-/// both locks, removes the earlier records under them and is given the inventory.
-#[test]
-fn a_start_refuses_a_mappings_entry_that_is_a_proc_mount_ahead_of_both_locks() {
-    let client = Client::new("serve", false);
-    let entry = client.bound.join("mappings");
-    let inventory = mappings(false);
-    inventory.write(&entry).unwrap();
-    let host = |name: &str, mount: Option<&Path>| {
-        let proc = client.root.join(name);
-        std::fs::create_dir_all(proc.join("thread-self")).unwrap();
-        let own = "25 1 0:24 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n";
-        let mount = mount.map(|at| {
-            let at = at.to_str().expect("a scratch path of plain text");
-            assert!(!at.contains([' ', '\\', '\t', '\n']), "no escape: {at}");
-            format!("26 25 0:25 / {at} rw,relatime - proc proc rw\n")
-        });
-        let table = format!("{own}{}", mount.unwrap_or_default());
-        std::fs::write(proc.join("thread-self/mountinfo"), table).unwrap();
-        Host {
-            proc,
-            ..Host::system()
-        }
-    };
-    let admit = |host: &Host| {
-        super::hosted::admitted_on(host, &client.start, Duration::ZERO, &mut Vec::new())
-    };
-    let stood = files(&client.state);
-    let refused = admit(&host("proc-entry", Some(&entry))).map(drop);
-    let left = (files(&client.state), names(&client.bound));
-    let started = admit(&host("proc-plain", None));
-    let proc = "is an entry of a proc file system, which reads as another file to another process";
-    assert_eq!(refused, Err(format!("--mappings: {entry:?} {proc}")));
-    assert_eq!(left.0, stood, "the earlier records stand byte for byte");
-    assert_eq!(left.1, ["mappings"], "no lock of the mappings' directory");
-    assert!(!stood.is_empty(), "the premise: an earlier start's records");
-    let (_locks, given, run) = started.expect("the control: the entry unmarked");
-    assert_eq!(given, inventory, "the control is given the inventory");
-    let hyphens = [8, 13, 18, 23];
-    let spelled = run
-        .trim()
-        .bytes()
-        .enumerate()
-        .all(|(at, byte)| match hyphens.contains(&at) {
-            true => byte == b'-',
-            false => byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte),
-        });
-    let identity = run.trim().len() == 36 && spelled;
-    assert!(identity, "the control has the kernel's identity: {run:?}");
-    assert_eq!(names(&client.state), ["bind.lock"], "the control's records");
-    let locked = names(&client.bound);
-    assert_eq!(locked, ["bind.lock", "mappings"], "the control's locks");
 }
 
 /// The mappings file's rule of owner and mode judges the file whose bytes
