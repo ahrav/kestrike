@@ -377,6 +377,35 @@ fn a_slot_of_two_one_byte_short_of_its_whole_is_refused_at_load_and_the_whole_th
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
+/// The scripted pair whose clients differ in the two windows that size a client's own tables, under the owner's two request slots and its batch of two for both: the owner's session window is 4 fragments and its fetch window 2, the standby's session window is 65 fragments and its fetch window 4. The standby's values are the larger of each pair, so its sessions and its fetch core charge more than the owner's.
+fn pair_of_other_windows() -> Config {
+    let mut config = scripted_pair(4, 2);
+    config.clients[0].fetch.window = 2;
+    config.clients[1].caps.window = 65;
+    config
+}
+
+/// EQUALITY, FOR A SLOT OF TWO WHOSE WINDOWS DIFFER: a start of an owner and its standby that differ in their session window and their fetch window comes up over the scripted stages with `dataplane.engine_bytes` at the public sum, and its budget reads that sum as used where the start returns. The budget's own count, which each client's sessions and fetch core debit by that client's values, is the reference. A sum that sized each client's sessions by the first client's session window, or each client's fetch core by the first client's fetch window, states less than this start charges, and the start at that sum is refused at the stage whose charge passes it; the pair that differs in its batch and its request slots passes such a sum, since its clients share both windows.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_of_a_slot_of_two_whose_windows_differ_comes_up_with_its_budget_s_use_at_the_sum() {
+    let pair = pair_of_other_windows();
+    let (owner, standby) = (pair.clients[0], pair.clients[1]);
+    assert!(
+        owner.caps.window < standby.caps.window && owner.fetch.window < standby.fetch.window,
+        "premise: the standby's two windows are above the owner's"
+    );
+    assert_eq!(
+        (owner.caps.slots, owner.batch),
+        (standby.caps.slots, standby.batch),
+        "premise: the clients share their request slots and their batch"
+    );
+    super::started_at_its_sum(pair);
+}
+
 /// Each client's source slots debit the start's one budget. Over two links, the body debits the polling side's storage and then, for each client in turn, the records of its 4 source slots. A budget one byte short of the second client's slots refuses the body at its memory stage with the budget's own refusal of that share, behind the first client's debit, and the first client's buffers go back to the pool. A budget of exactly both shares passes them, and the next charge, the shard routes', refuses. A start that charges the first client's slots alone, or that keeps a refused start's earlier shares out of the pool, fails here.
 #[cfg_attr(
     miri,
