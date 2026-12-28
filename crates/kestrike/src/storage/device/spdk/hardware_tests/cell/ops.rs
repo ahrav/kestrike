@@ -80,6 +80,7 @@ pub(crate) struct Written {
     pub(crate) members: u64,
 }
 
+/// `Work` holds running totals of the owner's work on fills. The timed loop compares two of them for equality.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Work {
     pub(crate) writes_submitted: u64,
@@ -132,6 +133,7 @@ pub(crate) trait Ops {
         false
     }
 
+    /// In the load, the timed loop calls `work` ahead of `poll` and behind `settle` and counts the turn as busy where the two differ. A wrapper returns the wrapped operations' value.
     fn work(&self) -> Work {
         Work::default()
     }
@@ -476,6 +478,8 @@ struct Reading {
     class: Class,
     seen: usize,
     pattern: Option<(u64, Check)>,
+    /// `asked` holds the get's version under `holds_version`.
+    asked: Option<u64>,
     whole: bool,
     matched: bool,
     /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
@@ -526,6 +530,8 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     /// With `keep_hits`, a read's `Done` sets `verified` to `Some` for a complete read under the requested key and to `None` for every other end. The caller takes `verified` after the `settle` that reports that get: in the `Done` turn, or in a later turn for a get that drains. `verified` is one slot and holds the bytes of one get in flight.
     pub(crate) verified: Option<Verified>,
     pub(crate) versions: Option<Vec<(u64, u64)>>,
+    /// With `holds_version`, a hit at another version than its get's reads `Mismatched`.
+    pub(crate) holds_version: bool,
     pub(crate) pool: Option<&'t Pool>,
     pub(crate) timed: bool,
     compared: Compared,
@@ -587,6 +593,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             keep_hits: false,
             verified: None,
             versions: None,
+            holds_version: false,
             pool: None,
             timed: false,
             compared: Compared {
@@ -658,7 +665,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     /// With `keep_hits`, `get` panics if another get is reading or draining: `verified` holds one get's bytes from its read's `Done` until the `settle` that reports it.
-    fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
+    fn get(&mut self, id: u64, request: Request, class: Class) -> Option<Outcome> {
+        let Request { key, version, .. } = request;
+
         assert!(
             !self.keep_hits || (self.reads.is_empty() && self.draining.is_empty()),
             "a get starts under `keep_hits` while another get reads or drains"
@@ -680,6 +689,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     class,
                     seen: 0,
                     pattern: None,
+                    asked: self.holds_version.then_some(version),
                     whole: self.pool.is_some_and(|pool| pool.whole(id)),
                     matched: true,
                     ahead: self.storage.read_ahead,
@@ -934,8 +944,11 @@ fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) 
         return Outcome::Error;
     };
     let identity = info.identity();
-    let version =
-        (reading.pattern.as_ref()).is_none_or(|(version, _)| *version == identity.version);
+    let first = reading.pattern.as_ref().map(|(version, _)| *version);
+    let version = [first, reading.asked].into_iter().flatten();
+    let version = version
+        .into_iter()
+        .all(|version| version == identity.version);
     let split = (info.metadata_len() as usize, info.body_len() as usize) == (metadata, body);
     let whole = split && reading.seen == length;
     if identity.key == key_bytes(reading.key) && version && whole {
@@ -1011,7 +1024,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
             return Some(Outcome::Error);
         }
         match (request.op, body) {
-            (Op::Get, _) => self.get(id, request.key, class),
+            (Op::Get, _) => self.get(id, request, class),
             (Op::Fill, None) => Some(Outcome::Refused),
             (Op::Fill, Some(body)) => self.fill(id, request, (class, body)),
             (Op::Invalidate, _) => self.invalidate(id, request.key),

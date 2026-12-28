@@ -160,11 +160,21 @@ pub(crate) fn busy_text(busy: &Busy) -> String {
     stated.to_string()
 }
 
-/// `busy_ns` represents `turns.busy_us` in nanoseconds; `made_ns` represents `turns.made_us` in nanoseconds. Each field is JSON `null` if its own conversion overflows `u64`.
-pub(crate) fn fill_busy_text(busy: &Busy) -> String {
+/// `Prepared` states what stands between the timed loop's two readings around a fill's preparation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Prepared {
+    MakingAlone,
+    WithMaintenance,
+}
+
+/// `busy_ns` represents `turns.busy_us` in nanoseconds; `made_ns` represents `turns.made_us` in nanoseconds. Each field is JSON `null` if its own conversion overflows `u64`, and `made_ns` is also `null` under [`Prepared::WithMaintenance`].
+pub(crate) fn fill_busy_text(busy: &Busy, prepared: Prepared) -> String {
     let mut stated = turned("load", busy);
     stated["fills"] = busy.turns.fills.into();
-    stated["made_ns"] = busy.turns.made_us.checked_mul(1_000).into();
+    stated["made_ns"] = match prepared {
+        Prepared::MakingAlone => busy.turns.made_us.checked_mul(1_000).into(),
+        Prepared::WithMaintenance => Value::Null,
+    };
     stated.to_string()
 }
 
@@ -186,14 +196,22 @@ fn turned(phase: &str, busy: &Busy) -> Value {
     })
 }
 
-pub(crate) fn busy_relayed(mut ended: Ended, ran: Option<&Ran>) -> Ended {
+pub(crate) fn busy_relayed(ended: Ended, ran: Option<&Ran>) -> Ended {
+    relayed(ended, ran, Prepared::MakingAlone)
+}
+
+pub(crate) fn composed_busy_relayed(ended: Ended, ran: Option<&Ran>) -> Ended {
+    relayed(ended, ran, Prepared::WithMaintenance)
+}
+
+fn relayed(mut ended: Ended, ran: Option<&Ran>, prepared: Prepared) -> Ended {
     let Some(ran) = ran.filter(|_| ended.exit == 0) else {
         return ended;
     };
     let hits = ran.busy_in("saturation");
     let hits = hits.map(|busy| format!("BUSY {}", busy_text(&busy)));
     let fills = ran.busy_in("load");
-    let fills = fills.map(|busy| format!("FILL-BUSY {}", fill_busy_text(&busy)));
+    let fills = fills.map(|busy| format!("FILL-BUSY {}", fill_busy_text(&busy, prepared)));
     ended.measures.extend(hits.into_iter().chain(fills));
     ended
 }

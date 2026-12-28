@@ -12732,13 +12732,93 @@ fn a_turn_of_the_load_that_only_retries_a_refused_submit_is_idle() {
     assert_eq!(often, retried, "the first refusal's turn took the bytes");
 }
 
+fn refused_turn<'a>(ops: &mut Local<'_, '_, 'a, Sim<'a>>, control: &SimControl) -> (Work, Work) {
+    let (ahead, mut ended) = (ops.work(), Vec::new());
+    ops.poll();
+    assert!(!ops.found());
+    control.refuse_next(crate::storage::SubmitRefusal {
+        reason: crate::storage::RefusalReason::QueueFull,
+        code: None,
+    });
+    ops.settle(&mut ended);
+    assert!(ended.is_empty(), "{ended:?}");
+    (ahead, ops.work())
+}
+
+fn read_alike<'a>(ops: &Local<'_, '_, 'a, Sim<'a>>) -> Work {
+    let (work, report) = (ops.work(), ops.report());
+    let read = Work {
+        writes_submitted: report.writes_submitted,
+        writes_done: report.writes_done,
+        writes_failed: report.writes_failed,
+        metadata_submitted: report.metadata_submitted,
+        metadata_done: report.metadata_done,
+        metadata_failed: report.metadata_failed,
+        taken: work.taken,
+    };
+    assert_eq!(work, read);
+    work
+}
+
 #[test]
-fn the_seam_s_work_is_the_volume_s_six_counters_and_the_bytes_its_fills_took() {
+fn a_refused_first_submit_leaves_the_bytes_its_fill_took_in_that_turn_and_a_retry_takes_none() {
     let scratch = Scratch::new();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
     let storages = Storages::default();
     let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let control = rig.control().unwrap().clone();
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    assert_eq!(ops.start(0, request(Op::Fill, 0)), None);
+    let (ahead, first) = refused_turn(&mut ops, &control);
+    let taken = classes[0].staged() as u64;
+    assert_eq!((ahead.taken, first), (0, Work { taken, ..ahead }));
+    assert_eq!(refused_turn(&mut ops, &control), (first, first));
+    assert_eq!(ops.report().writes_refused, 2);
+    drop(ops);
+    let _ = stop(&mut rig, tenure);
+}
+
+#[test]
+fn a_hit_of_right_bytes_at_another_version_than_its_get_s_is_mismatched_where_the_version_is_held()
+{
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let classes = shape().classes;
+    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+    let at = |op: Op, version: u64| Request {
+        version,
+        ..request(op, 0)
+    };
+    assert_eq!(ops.start(0, at(Op::Fill, 2)), None);
+    assert_eq!(drained(&mut ops, || {}), [(0, Outcome::Acked)]);
+    for (id, holds, version, outcome) in [
+        (1, false, 1, Outcome::Hit),
+        (2, true, 1, Outcome::Mismatched),
+        (3, true, 2, Outcome::Hit),
+    ] {
+        ops.holds_version = holds;
+        assert_eq!(ops.start(id, at(Op::Get, version)), None);
+        assert_eq!(drained(&mut ops, || {}), [(id, outcome)]);
+    }
+    drop(ops);
+    stop(&mut rig, tenure).unwrap();
+}
+
+#[test]
+fn the_seam_s_work_follows_the_volume_s_counters_through_failed_writes_and_counts_the_bytes_taken()
+{
+    use crate::storage::device::sim::{Fault, Stage};
+    let scratch = Scratch::new();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let storages = Storages::default();
+    let (_, mut tenure) = opened(&mut rig, scratch.path(), &storages);
+    let control = rig.control().unwrap().clone();
     let classes = shape().classes;
     let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
     let begun = ops.work();
@@ -12753,17 +12833,7 @@ fn the_seam_s_work_is_the_volume_s_six_counters_and_the_bytes_its_fills_took() {
     let mut ended = Vec::new();
     for _ in 0..65536 {
         ops.step(&mut ended);
-        let (work, report) = (ops.work(), ops.report());
-        let read = Work {
-            writes_submitted: report.writes_submitted,
-            writes_done: report.writes_done,
-            writes_failed: report.writes_failed,
-            metadata_submitted: report.metadata_submitted,
-            metadata_done: report.metadata_done,
-            metadata_failed: report.metadata_failed,
-            taken: work.taken,
-        };
-        assert_eq!(work, read);
+        read_alike(&ops);
         if ops.in_flight() == 0 {
             break;
         }
@@ -12773,8 +12843,24 @@ fn the_seam_s_work_is_the_volume_s_six_counters_and_the_bytes_its_fills_took() {
     let work = ops.work();
     assert_eq!(work.taken, staged as u64);
     assert!(work.writes_submitted > 0 && work.writes_done == work.writes_submitted);
+    assert_eq!((work.writes_failed, work.metadata_failed), (0, 0));
+    for (id, key) in [(2, 2), (3, 3)] {
+        assert_eq!(ops.start(id, request(Op::Fill, key)), None);
+    }
+    let failed = (0..65536).any(|_| {
+        for token in control.ready(Stage::Execute) {
+            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+        }
+        ops.step(&mut ended);
+        read_alike(&ops).writes_failed > 0
+    });
+    let work = ops.work();
+    assert!(
+        failed && work.writes_failed > work.metadata_failed,
+        "{work:?}"
+    );
     drop(ops);
-    stop(&mut rig, tenure).unwrap();
+    let _ = stop(&mut rig, tenure);
 }
 
 #[test]

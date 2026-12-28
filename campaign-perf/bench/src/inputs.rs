@@ -1,5 +1,8 @@
 //! Contract input directories use checkout-relative paths. Each directory's `workload.json` specifies the run's device kind.
 
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use crate::json::Value;
 
 pub(crate) const WORKLOAD: &str = "workload.json";
@@ -36,4 +39,19 @@ pub(crate) fn directory(text: &str) -> Result<(), String> {
             "{text:?} is no path of plain names below the checkout root"
         )),
     }
+}
+
+/// `placed` returns `text` below `top` where each of its names is a directory and no link.
+pub(crate) fn placed(top: &Path, text: &str) -> Result<PathBuf, String> {
+    directory(text)?;
+    let mut at = top.to_owned();
+    for name in text.split('/') {
+        at.push(name);
+        match fs::symlink_metadata(&at) {
+            Ok(found) if found.is_dir() => {}
+            Ok(_) => return Err(format!("{} is no directory", at.display())),
+            Err(error) => return Err(format!("{} cannot be read: {error}", at.display())),
+        }
+    }
+    Ok(at)
 }

@@ -1,6 +1,6 @@
 {
   "admitted": [
     {"path": "campaign-perf/bench/", "reason": "The benchmark driver of the performance contract campaign-perf, with the contract's correctness check under campaign-perf/bench/check/ and its unit's workload and shape record: std-only Rust packages and inputs that the campaign binary reads at campaign-perf/bench/ alone and that wrap the measurement cell's committed measure command, as the entry of 2026-12-15 under What is committed in docs/DECISIONS.md states."},
-    {"path": "campaign-perf/nvme/bench/", "reason": "The inputs of the performance contract campaign-perf/nvme: the workload, the shape record and the run file of its units nvme-hit-path and nvme-fill-path, which the campaign binary keeps at campaign-perf/nvme/bench/ alone and which the driver and the check of campaign-perf/bench/ read, as the entry of 2026-12-27 under What is committed in docs/DECISIONS.md states."}
+    {"path": "campaign-perf/nvme/bench/", "reason": "The inputs of the performance contract campaign-perf/nvme: the workload, the shape record and the run file of its units nvme-hit-path and nvme-fill-path, which the campaign binary keeps at campaign-perf/nvme/bench/ alone. The driver of campaign-perf/bench/ reads the run file and the workload, its check reads the workload, and the measure reads the workload and the shape, as the entry of 2026-12-27 under What is committed in docs/DECISIONS.md that opens One driver and one check serve two performance contracts states."}
   ]
 }

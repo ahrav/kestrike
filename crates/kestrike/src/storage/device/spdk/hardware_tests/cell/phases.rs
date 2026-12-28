@@ -781,6 +781,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let Some(mut ops) = Local::new(rig, &mut tenure, seed, &shape.classes) else {
             return Err(halt(rig, tenure, Cut::new("reader")));
         };
+        ops.holds_version = true;
         ops.pool = self.pool;
         ops.timed = span.phase == "saturation";
         let limit_us = self.plan.limit_us;

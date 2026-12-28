@@ -1,6 +1,7 @@
 //! The samples reader tests use hand-built files in the writer's format and the writer's recorded file.
 
-use crate::samples::{Fault, LINE_LIMIT, Saturation, saturation};
+use crate::inputs::Kind;
+use crate::samples::{Fault, LINE_LIMIT, Launched, Saturation, saturation};
 
 const HEADER: &str =
     "{\"form\":1,\"kind\":\"ebs\",\"seed\":1,\"workload_sha256\":\"00\",\"run\":\"r\"}";
@@ -14,8 +15,17 @@ fn file(lines: &[&str]) -> String {
     text
 }
 
+fn launched() -> Launched {
+    Launched {
+        run: "r".to_owned(),
+        kind: Kind::Ebs,
+        seed: 1,
+        workload_sha256: "00".to_owned(),
+    }
+}
+
 fn read(text: &str) -> Result<Saturation, Fault> {
-    saturation(text.as_bytes())
+    saturation(text.as_bytes(), &launched())
 }
 
 const LOAD: [&str; 3] = [
@@ -179,10 +189,34 @@ fn a_header_of_another_form_and_a_line_above_the_limit_are_refused() {
 }
 
 #[test]
+fn a_header_of_another_run_kind_seed_or_workload_is_refused() {
+    let clean = saturated(&[]);
+    for (from, to) in [
+        ("\"run\":\"r\"", "\"run\":\"s\""),
+        ("\"kind\":\"ebs\"", "\"kind\":\"nvme\""),
+        ("\"seed\":1", "\"seed\":2"),
+        ("\"workload_sha256\":\"00\"", "\"workload_sha256\":\"01\""),
+    ] {
+        assert_eq!(clean.matches(from).count(), 1, "{from}");
+        let what = "a header of another run, kind, seed or workload";
+        let refused = read(&clean.replace(from, to));
+        assert_eq!(refused, Err(Fault::Line(1, what)), "{to}");
+    }
+}
+
+#[test]
 fn the_writer_s_recorded_file_reads_with_its_saturation_counts() {
     let path = crate::custody_tests::repository()
         .join("crates/kestrike/src/storage/device/spdk/hardware_tests/cell/fixtures/merged.jsonl");
-    let file = std::fs::File::open(path).expect("the recorded samples file opens");
+    let text = std::fs::read_to_string(path).expect("the recorded samples file reads");
+    let text = text.replacen("\"kind\":\"made\"", "\"kind\":\"nvme\"", 1);
+    let launched = Launched {
+        run: "made-run-1".to_owned(),
+        kind: Kind::Nvme,
+        seed: 6,
+        workload_sha256: "37bd711137ac7c49a1ef8d76651c215a12478f64e10f886a2c6677e0c63540fc"
+            .to_owned(),
+    };
     let counted = Saturation {
         gets: 20,
         hits: 18,
@@ -190,7 +224,7 @@ fn the_writer_s_recorded_file_reads_with_its_saturation_counts() {
         first_error: None,
         ..Saturation::default()
     };
-    assert_eq!(saturation(std::io::BufReader::new(file)), Ok(counted));
+    assert_eq!(saturation(text.as_bytes(), &launched), Ok(counted));
 }
 
 #[test]
@@ -246,5 +280,8 @@ fn bytes_that_are_not_utf8_are_refused_at_their_line() {
     let mut bytes = file(&LOAD).into_bytes();
     bytes.extend_from_slice(b"[\xff]\n");
     let what = "bytes that are not UTF-8";
-    assert_eq!(saturation(bytes.as_slice()), Err(Fault::Line(5, what)));
+    assert_eq!(
+        saturation(bytes.as_slice(), &launched()),
+        Err(Fault::Line(5, what))
+    );
 }

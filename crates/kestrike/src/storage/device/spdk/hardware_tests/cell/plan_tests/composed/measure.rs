@@ -20,7 +20,7 @@ use super::cell::measure::{
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
 use super::cell::phases::{self, Plan, Stretch};
 use super::cell::record::{
-    Attached, Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
+    Attached, Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, cell_ended, composed_busy_relayed,
 };
 use super::cell::said::{entered, said};
 use super::cell::shape::{Arena, Record, VARIABLE};
@@ -117,8 +117,9 @@ refill's span begins ahead of their open and the counts beside it begin behind i
 refused has no line. The BUSY line is the saturation loop's, and its busy_ns sums the busy turns, those whose
 poll found a read event: it counts a maintenance call and a second call behind a refusal where the turn they
 run in is busy, and none of an idle turn. The FILL-BUSY line is the load loop's, under the rule for a busy turn of
-the load that the cell's measure command states; its made_ns holds the maintenance call that runs ahead of a
-fill's preparation. cell-composed holds at most 1073741824 bytes, its
+the load that the cell's measure command states. Its made_ns is null: a maintenance call and the restart of each
+refused fill can run between the loop's two readings around a fill's preparation, and a restart that a poll runs
+makes its bytes outside them. cell-composed holds at most 1073741824 bytes, its
 digest line of 171 bytes among them: a row or a phase line that would leave that line no room cuts the run, and the file of such a run can end in rows with no line for their
 phase. The last line of the published cell-composed of a run whose record states no cut states the SHA-256 of the bytes
 ahead of it and of the published cell-samples, as composed_sha256 and samples_sha256, and measure-composed
@@ -694,7 +695,7 @@ fn measured(var: Var<'_>, kind: Kind<'_>) -> i32 {
     );
     let locked = sealing.is_some();
     drop((copy, lines));
-    let ended = busy_relayed(ended, ran.as_ref().ok());
+    let ended = composed_busy_relayed(ended, ran.as_ref().ok());
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
     let stopped_in = stopped_in(custody.as_ref(), &sealed_in.state);
     let hold = || {

@@ -18,8 +18,8 @@ use super::owner_tests::Scratch;
 use super::phases::{Plan, Ran, five_phases};
 use super::phases_tests::{SAMPLES, TAPE, WARM_TAPE, plan, planned, ran};
 use super::record::{
-    Attached, Provenance, Released, Unjudged, busy_relayed, cell_ended, ended, ended_on, identity,
-    membered,
+    Attached, Prepared, Provenance, Released, Unjudged, busy_relayed, cell_ended,
+    composed_busy_relayed, ended, ended_on, identity, membered,
 };
 use super::samples::{FILE_LIMIT, Samples};
 use super::shape::{Arena, TABLE_DEPTH};
@@ -4445,6 +4445,7 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
         end,
         "a run that left no count"
     );
+    let composed = composed_busy_relayed(end.clone(), Some(&ran)).measures;
     let end = busy_relayed(end, Some(&ran));
     let [_, relayed, filled] = end.measures.as_slice() else {
         panic!("{:?}", end.measures);
@@ -4488,6 +4489,12 @@ fn a_run_of_exit_0_states_the_saturation_s_busy_turns_and_a_refused_run_states_n
     assert_eq!((count("fills"), count("span_us")), (fills, span_us));
     let (busy_ns, made_ns) = (count("busy_ns"), count("made_ns"));
     assert!(made_ns > 0 && made_ns < busy_ns, "{stated}");
+    let mut unmade = stated.clone();
+    unmade["made_ns"] = serde_json::Value::Null;
+    assert_eq!(
+        composed[1..],
+        [relayed.clone(), format!("FILL-BUSY {unmade}")]
+    );
     assert!(made_ns.is_multiple_of(1_000) && busy_ns.is_multiple_of(1_000));
     assert!(busy_ns <= span_us * 1_000, "{stated}");
     assert!(count("busy_turns") >= 1 && count("cpu_ns") > 0 && count("owner_cpu_ns") > 0);
@@ -4595,7 +4602,8 @@ fn the_load_s_line_states_its_fills_and_their_making_each_null_where_its_nanosec
         (past, 80, None, Some(80_000)),
         (past, past, None, None),
     ] {
-        let text = super::record::fill_busy_text(&busy(busy_us, made_us));
+        let ran = busy(busy_us, made_us);
+        let text = super::record::fill_busy_text(&ran, Prepared::MakingAlone);
         let text: serde_json::Value = serde_json::from_str(&text).unwrap();
         let stated = serde_json::json!({
             "phase": "load",
@@ -4609,6 +4617,11 @@ fn the_load_s_line_states_its_fills_and_their_making_each_null_where_its_nanosec
             "owner_cpu_ns": null,
         });
         assert_eq!(text, stated);
+        let composed = super::record::fill_busy_text(&ran, Prepared::WithMaintenance);
+        let composed: serde_json::Value = serde_json::from_str(&composed).unwrap();
+        let mut unmade = stated;
+        unmade["made_ns"] = serde_json::Value::Null;
+        assert_eq!(composed, unmade, "the composed measure's line");
     }
 }
 

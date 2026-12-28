@@ -5,7 +5,10 @@ mod custody;
 #[path = "../../src/inputs.rs"]
 mod inputs;
 #[path = "../../src/json.rs"]
-#[expect(dead_code, reason = "the check reads a workload's kind alone")]
+#[expect(
+    dead_code,
+    reason = "the check reads a workload's kind, a samples file's header and its whole numbers"
+)]
 mod json;
 mod measuring;
 mod recipe;

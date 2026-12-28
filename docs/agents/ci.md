@@ -740,8 +740,10 @@ Pull requests and pushes to `main` run, in dependency order:
    the copy follows. A second case holds
    `campaign-perf/nvme/bench/workload.json` to the sealed
    `verification/measurement/targets/workload-nvme.json` but for three
-   values and the digests of its `inputs`, so a path that enters or leaves
-   that list fails the step and a changed digest passes. The step's `env` unsets
+   values in the same way. A third case holds
+   `campaign-perf/nvme/bench/shape.json` to the line that
+   `verification/measurement/targets/shape-records.md` states for the
+   `nvme` cells. The step's `env` unsets
    `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
    `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
    lane exports: the check's build refuses an environment that sets
@@ -759,7 +761,8 @@ Pull requests and pushes to `main` run, in dependency order:
    so the step adds nothing to the sum of the lane's deadlines. No
    pre-push row starts the four commands. The step is their one automatic
    run, and no runner runs the lane today: run them before pushing a
-   change under `campaign-perf/` or to either sealed file.
+   change under `campaign-perf/`, to either sealed file or to
+   `shape-records.md`.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`

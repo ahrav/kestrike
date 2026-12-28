@@ -140,6 +140,27 @@ fn the_policy_holds_the_driver_to_each_admission_rule_of_verify() {
 }
 
 #[test]
+fn each_policy_bars_a_harness_task_from_every_source_that_the_check_includes() {
+    let own = tracked("campaign-perf/bench/check/src/main.rs");
+    let included = own.split("#[path = \"../../src/").skip(1);
+    let included: Vec<&str> = included.filter_map(|rest| rest.split('"').next()).collect();
+    assert!(included.len() >= 3, "{included:?}");
+    for contract in CONTRACTS {
+        let policy = tracked(&format!("{contract}/policy.md"));
+        let policy = policy.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (_, rest) = policy
+            .split_once("A harness task changes none of ")
+            .expect("the policy states the bar");
+        let (bar, _) = rest.split_once(". ").expect("the sentence ends");
+        assert!(bar.contains("`campaign-perf/bench/check/`"), "{contract}");
+        for source in &included {
+            let named = format!("`campaign-perf/bench/src/{source}`");
+            assert!(bar.contains(&named), "{contract}: {named}");
+        }
+    }
+}
+
+#[test]
 fn each_env_pass_carries_each_name_the_check_reads() {
     for contract in CONTRACTS {
         let passed = command(&project(contract), "env_pass");
@@ -168,29 +189,23 @@ fn each_correctness_command_s_seed_and_bytes_are_its_workload_s() {
     }
 }
 
+fn differing<'a>(sealed: &'a str, own: &'a str) -> Vec<(&'a str, &'a str)> {
+    let lines = |text: &'a str| text.split('\n');
+    assert_eq!(lines(sealed).count(), lines(own).count());
+    let pairs = lines(sealed).zip(lines(own));
+    pairs.filter(|(sealed, own)| sealed != own).collect()
+}
+
 #[test]
-fn the_disk_s_workload_is_the_sealed_nvme_workload_but_for_three_values_and_its_rows_digests() {
+fn the_disk_s_workload_is_the_sealed_nvme_workload_but_for_the_three_ruled_values() {
     let sealed = tracked("verification/measurement/targets/workload-nvme.json");
     let own = tracked(&format!("{DISK_BENCH}/{WORKLOAD}"));
-    let (sealed, own): (Vec<&str>, Vec<&str>) =
-        (sealed.split('\n').collect(), own.split('\n').collect());
-    assert_eq!(sealed.len(), own.len());
-    let digest = |line: &str| {
-        let held = line.strip_prefix("   \"sha256\": \"")?.strip_suffix('"')?;
-        let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-        (held.len() == 64 && held.bytes().all(hex)).then_some(())
-    };
-    let differing: Vec<(&str, &str)> = (sealed.iter().zip(&own))
-        .filter(|(sealed, own)| sealed != own)
-        .filter(|(sealed, own)| digest(sealed).and(digest(own)).is_none())
-        .map(|(sealed, own)| (*sealed, *own))
-        .collect();
     let ruled = [
         ("  \"steady_s\": 300,", "  \"steady_s\": 1,"),
         ("  \"restart_span_s\": 60,", "  \"restart_span_s\": 1,"),
         ("  \"refill_cap_s\": 1800", "  \"refill_cap_s\": 300"),
     ];
-    assert_eq!(differing, ruled);
+    assert_eq!(differing(&sealed, &own), ruled);
 }
 
 #[test]
@@ -211,13 +226,6 @@ fn the_disk_s_shape_record_is_the_one_the_shape_records_state_for_the_nvme_cells
 fn the_workload_is_the_sealed_ebs_workload_but_for_the_five_ruled_values() {
     let sealed = tracked("verification/measurement/targets/workload-ebs.json");
     let own = input(WORKLOAD);
-    let (sealed, own): (Vec<&str>, Vec<&str>) =
-        (sealed.split('\n').collect(), own.split('\n').collect());
-    assert_eq!(sealed.len(), own.len());
-    let differing: Vec<(&str, &str)> = (sealed.iter().zip(&own))
-        .filter(|(sealed, own)| sealed != own)
-        .map(|(sealed, own)| (*sealed, *own))
-        .collect();
     let ruled = [
         (
             "  \"population_objects\": 600000,",
@@ -228,7 +236,7 @@ fn the_workload_is_the_sealed_ebs_workload_but_for_the_five_ruled_values() {
         ("  \"restart_span_s\": 60,", "  \"restart_span_s\": 1,"),
         ("  \"refill_cap_s\": 1800", "  \"refill_cap_s\": 300"),
     ];
-    assert_eq!(differing, ruled);
+    assert_eq!(differing(&sealed, &own), ruled);
 }
 
 #[test]

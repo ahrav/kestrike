@@ -78,13 +78,15 @@ byte for byte: each merge of `main` into the contract's branch sets the list aga
 the merged sealed file. A case of the check compares the two files whole and admits the
 five values alone as their difference.
 
-A harness task changes none of `campaign-perf/bench/check/`,
+A harness task changes none of `campaign-perf/bench/check/`, the three sources that the
+check includes from the driver (`campaign-perf/bench/src/inputs.rs`,
+`campaign-perf/bench/src/json.rs` and `campaign-perf/bench/src/sha256.rs`),
 `campaign-perf/bench/workload.json` and `campaign-perf/bench/shape.json`. They are the
 contract's correctness check and the unit's two inputs, and they stand under
 `campaign-perf/bench/` because the campaign's judge keeps that directory alone of the
 contract in its session, smoke and doctor copies. The driver's own files are
-`campaign-perf/bench/Cargo.toml`, `campaign-perf/bench/Cargo.lock`, its sources under
-`campaign-perf/bench/src/` and its run files.
+`campaign-perf/bench/Cargo.toml`, `campaign-perf/bench/Cargo.lock`, its other sources
+under `campaign-perf/bench/src/` and its run files.
 
 The metric is `busy_ns_per_hit`, and lower is better: the time the owner's thread spends
 in the busy turns of the saturation phase's timed loop, in nanoseconds, divided by the
@@ -93,16 +95,21 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
 
 - The measure counts the turns and prints the count. Beside exit 0 it prints one line
   of its standard output, `BUSY` followed by a JSON object, behind its `MEASURE` lines
-  and ahead of `RECORD`, and behind it one line `FILL-BUSY` with the load's count, which
-  this unit's row does not read. The `BUSY` object holds `busy_ns`, `busy_turns`,
-  `idle_turns`, `hits`, `span_us`, `cpu_ns` and `owner_cpu_ns` of the saturation phase.
-  The driver reads `busy_ns` and `hits` from that line and divides.
+  and ahead of `RECORD`, and behind it one line `FILL-BUSY` with the load's count. The
+  `BUSY` object holds `phase`, which reads `saturation`, and `busy_ns`, `busy_turns`,
+  `idle_turns`, `hits`, `span_us`, `cpu_ns` and `owner_cpu_ns` of that phase. The driver
+  reads `busy_ns` and `hits` from that line and divides. This unit's row reads nothing of
+  `FILL-BUSY`, and the driver refuses a run that prints none.
 - A turn of the timed loop (`timed.rs` under
   `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`) runs from the loop's
   clock reading ahead of one poll of the volume to its reading ahead of the next poll,
-  or to the loop's last reading. A turn is busy where its poll hands the loop a read
-  event, which is a verified chunk or a read's end, and idle otherwise. `busy_ns` is the
-  summed length of the busy turns.
+  or to the loop's last reading. A turn of the saturation is busy where its poll hands the
+  loop a read event, which is a verified chunk or a read's end, and idle otherwise.
+  `busy_ns` is the summed length of the busy turns. The load has a wider rule, which
+  `campaign-perf/nvme/policy.md` states under "nvme-fill-path".
+- The driver prints no figure and names the generator where the run's `cell-record` states
+  a `generator.share_ppm` of 250,000 or more, or null: the harness's own compare then
+  takes too much of the saturation.
 - A busy turn holds the poll that found the work. That poll is the volume's tick, which
   applies the device's terminals, verifies the arrived bytes by their checksums and
   submits the next commands, so the turn holds the execution of the surface on the

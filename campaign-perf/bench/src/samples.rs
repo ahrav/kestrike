@@ -5,8 +5,8 @@ use crate::json;
 
 pub(crate) const PHASES: [&str; 5] = ["load", "steady", "saturation", "restart", "refill"];
 
-const LOAD: usize = 0;
-const SATURATION: usize = 2;
+pub(crate) const LOAD: usize = 0;
+pub(crate) const SATURATION: usize = 2;
 
 const GETS: [&str; 5] = ["hit", "miss", "refused", "error", "mismatched"];
 const FILLS: [&str; 3] = ["acked", "refused", "error"];
@@ -42,19 +42,20 @@ fn header(line: &str) -> Option<Header> {
     })
 }
 
-/// `boundary` returns the index in [`PHASES`] of the phase that `line` opens (`true`) or closes (`false`).
-fn boundary(line: &str) -> Option<(usize, bool)> {
+/// `boundary` returns the index in [`PHASES`] of the phase that `line` opens (`true`) or closes (`false`), and the time it states.
+fn boundary(line: &str) -> Option<(usize, bool, u64)> {
     let value = json::parse(line).ok()?;
     let name = value.member("phase")?.text()?;
     let at = PHASES.iter().position(|phase| *phase == name)?;
     if let Ok([_, end]) = value.members(["phase", "end_us"]) {
-        return end.whole().map(|_| (at, false));
+        return end.whole().map(|end_us| (at, false, end_us));
     }
     if let Ok([_, begin]) = value.members(["phase", "begin_us"]) {
-        return begin.whole().map(|_| (at, true));
+        return begin.whole().map(|begin_us| (at, true, begin_us));
     }
     let [_, begin, command] = value.members(["phase", "begin_us", "command_us"]).ok()?;
-    begin.whole().and(command.whole()).map(|_| (at, true))
+    command.whole()?;
+    begin.whole().map(|begin_us| (at, true, begin_us))
 }
 
 fn word(field: &str, known: &[&'static str]) -> Option<&'static str> {
@@ -98,11 +99,13 @@ pub(crate) struct Samples {
     pub(crate) hit_us: Vec<u64>,
     /// `fills` counts the load's fill rows that read `acked`.
     pub(crate) fills: u64,
+    /// `span_us` holds each phase's end less its begin, in the order of [`PHASES`].
+    pub(crate) span_us: [u64; 5],
 }
 
 pub(crate) fn read(mut reader: impl BufRead) -> Result<Samples, String> {
     let mut samples: Option<Samples> = None;
-    let (mut open, mut opened, mut rows) = (None::<usize>, 0usize, 0u64);
+    let (mut open, mut opened, mut rows) = (None::<(usize, u64)>, 0usize, 0u64);
     let mut bytes = Vec::with_capacity(LINE_LIMIT + 1);
     let mut number = 0u64;
     let limit = u64::try_from(LINE_LIMIT + 1).unwrap_or(u64::MAX);
@@ -130,26 +133,36 @@ pub(crate) fn read(mut reader: impl BufRead) -> Result<Samples, String> {
                 gets: 0,
                 hit_us: Vec::new(),
                 fills: 0,
+                span_us: [0; 5],
             });
             continue;
         };
         if line.starts_with('{') {
             let found = boundary(line).ok_or_else(|| fault("a phase line of no known form"))?;
             match (found, open) {
-                ((at, true), None) if at == opened => {
-                    (open, opened, rows) = (Some(at), opened + 1, 0);
+                ((at, true, begin_us), None) if at == opened => {
+                    (open, opened, rows) = (Some((at, begin_us)), opened + 1, 0);
                 }
-                ((_, true), None) => {
+                ((_, true, _), None) => {
                     return Err(fault("a phase that opens out of the writer's order"));
                 }
-                ((_, true), Some(_)) => return Err(fault("a phase that opens inside a phase")),
-                ((at, false), Some(held)) if at == held => open = None,
-                ((_, false), _) => return Err(fault("a closing line of a phase that is not open")),
+                ((_, true, _), Some(_)) => {
+                    return Err(fault("a phase that opens inside a phase"));
+                }
+                ((at, false, end_us), Some((phase, begin_us))) if at == phase => {
+                    let span_us = end_us.checked_sub(begin_us);
+                    held.span_us[at] =
+                        span_us.ok_or_else(|| fault("a phase that ends before it begins"))?;
+                    open = None;
+                }
+                ((_, false, _), _) => {
+                    return Err(fault("a closing line of a phase that is not open"));
+                }
             }
             continue;
         }
         let row = row(line).ok_or_else(|| fault("a line of no known form"))?;
-        let at = open.ok_or_else(|| fault("a row outside a phase"))?;
+        let (at, _) = open.ok_or_else(|| fault("a row outside a phase"))?;
         rows += 1;
         if rows > ROW_LIMIT {
             return Err(fault("a phase with more rows than the limit"));

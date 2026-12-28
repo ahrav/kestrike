@@ -48,13 +48,19 @@ CAMPAIGN_PERF_STATE_ROOT, and prints the METRIC lines and the WORK line. busy_ns
 hits of BUSY, and busy_ns_per_fill is busy_ns less made_ns over fills of FILL-BUSY. With
 CAMPAIGN_SLOW=<f>, a decimal above 0 and at most 1, it spends f times each of those two times of
 processor time behind the run and adds each spend to its time. It exits with the check's status where
-that is not 0, and 128 where it read no whole run.";
+that is not 0, and 128 where it read no whole run or where the run's cell-record states a
+generator.share_ppm of 250000 or more, or none.";
 
 pub(crate) const UNKNOWN: u8 = 128;
 
 pub(crate) const STATE_ROOT: &str = "CAMPAIGN_PERF_STATE_ROOT";
 
 pub(crate) const SAMPLES: &str = "cell-samples";
+
+pub(crate) const RECORD: &str = "cell-record";
+
+/// The generator's share of a saturation at which a run gives no figure. It equals `BOUND_PPM` of the measurement cell's `merge.rs`.
+pub(crate) const GENERATOR_PPM: u64 = 250_000;
 
 const FILE_LIMIT: u64 = 1 << 20;
 
@@ -187,6 +193,7 @@ fn agree(
     said: &verify::Said,
     samples: &samples::Samples,
     (kind, seed): (Kind, u64),
+    workload_sha256: &str,
 ) -> Result<(), String> {
     let header = &samples.header;
     let hits = u64::try_from(samples.hit_us.len()).ok();
@@ -199,6 +206,24 @@ fn agree(
             said.run,
             kind.word()
         ));
+    }
+    if header.workload_sha256 != workload_sha256 {
+        return Err(format!(
+            "the samples file is of a workload of SHA-256 {}, and the driver read one of {workload_sha256}",
+            header.workload_sha256
+        ));
+    }
+    for (word, at, stated) in [
+        ("BUSY", samples::SATURATION, said.span_us),
+        ("FILL-BUSY", samples::LOAD, said.fill_span_us),
+    ] {
+        let held = samples.span_us[at];
+        if held != stated {
+            let phase = samples::PHASES[at];
+            return Err(format!(
+                "the {phase} holds {held} microseconds, and {word} states {stated}"
+            ));
+        }
     }
     if samples.gets != said.gets || hits != Some(said.hits) || said.busy_hits != said.hits {
         return Err(format!(
@@ -229,6 +254,25 @@ fn agree(
         ));
     }
     Ok(())
+}
+
+/// `unbounded` refuses a run whose record states no share of the harness's own compare, or one at [`GENERATOR_PPM`] or above.
+fn unbounded(record: &str, run: &str) -> Result<(), String> {
+    let record = json::parse(record)?;
+    if record.member("run").and_then(json::Value::text) != Some(run) {
+        return Err(format!("the record is of another run than {run}"));
+    }
+    let generator = record.member("generator");
+    let share = generator.and_then(|generator| generator.member("share_ppm")?.whole());
+    match share {
+        Some(share) if share < GENERATOR_PPM => Ok(()),
+        Some(share) => Err(format!(
+            "the harness bounds the run: generator.share_ppm is {share}, and a figure needs less than {GENERATOR_PPM}"
+        )),
+        None => Err(
+            "generator.share_ppm is no whole number, so the harness's share is unknown".to_owned(),
+        ),
+    }
 }
 
 fn written(out: &mut impl Write, text: &str) -> Result<(), Ended> {
@@ -262,8 +306,11 @@ pub(crate) fn driven(
         return Err(unknown(format!("{STATE_ROOT} is no absolute path")));
     }
     let shown = format!("{}/{WORKLOAD}", options.inputs);
-    let read_workload = workload(&text(&call.top.join(&shown))?);
-    let (kind, seeds) = read_workload.map_err(|fault| unknown(format!("{shown}: {fault}")))?;
+    let directory = inputs::placed(&call.top, &options.inputs).map_err(unknown)?;
+    let read_workload = text(&directory.join(WORKLOAD))?;
+    let workload_sha256 = sha256::hex(read_workload.as_bytes());
+    let (kind, seeds) =
+        workload(&read_workload).map_err(|fault| unknown(format!("{shown}: {fault}")))?;
     let seed = taken(&seeds, judge_seed);
     let seed = seed.ok_or_else(|| unknown(format!("{shown} gives no seed")))?;
     let taking = format!("driver: CAMPAIGN_SEED {judge_seed} takes seed {seed} of {shown}\n");
@@ -287,8 +334,12 @@ pub(crate) fn driven(
     }
     let lines = lines.map_err(unknown)?;
     let said = verify::said(&lines, kind).map_err(unknown)?;
-    let samples = read(&root.join(&said.run).join(SAMPLES))?;
-    agree(&said, &samples, (kind, seed)).map_err(unknown)?;
+    let state = root.join(&said.run);
+    let record = state.join(RECORD);
+    unbounded(&text(&record)?, &said.run)
+        .map_err(|fault| unknown(format!("{}: {fault}", record.display())))?;
+    let samples = read(&state.join(SAMPLES))?;
+    agree(&said, &samples, (kind, seed), &workload_sha256).map_err(unknown)?;
     let work = work::digest(judge_seed, &samples);
     let mut hit_us = samples.hit_us;
     let p99 = samples::nearest_rank(&mut hit_us, 99);

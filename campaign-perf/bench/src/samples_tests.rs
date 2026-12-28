@@ -44,6 +44,7 @@ fn a_clean_file_gives_its_header_its_distinct_rows_and_the_saturation_s_hits() {
     );
     assert_eq!(found.gets, 3);
     assert_eq!(found.hit_us, [10, 3, 1]);
+    assert_eq!((found.fills, found.span_us), (2, [1, 2, 14, 3, 3]));
     let counts = found.distinct.each_ref().map(|kinds| kinds.len());
     assert_eq!(counts, [2, 3, 2, 1, 2]);
     assert!(found.distinct[2].contains(&("get", 1, 15743, "hit")));
@@ -59,6 +60,15 @@ fn a_saturation_get_that_is_no_hit_counts_as_a_get_alone() {
     let found = samples(&text);
     assert_eq!((found.gets, found.hit_us.len()), (3, 2));
     assert!(found.distinct[2].contains(&("get", 0, 8192, "miss")));
+}
+
+#[test]
+fn a_fill_of_the_load_that_is_not_acknowledged_is_left_out_of_the_fills() {
+    let text = CLEAN.replace(
+        "[1,1,2,\"fill\",0,8192,\"acked\"]",
+        "[1,1,2,\"fill\",0,8192,\"refused\"]",
+    );
+    assert_eq!(samples(&text).fills, 1);
 }
 
 #[test]
@@ -98,6 +108,11 @@ fn a_file_of_another_form_is_refused_by_the_line_and_its_fault() {
             "{\"phase\":\"load\",\"end_us\":2}",
             "{\"phase\":\"load\",\"end_us\":2,\"more\":1}",
             "a phase line of no known form",
+        ),
+        (
+            "{\"phase\":\"load\",\"end_us\":2}",
+            "{\"phase\":\"load\",\"end_us\":0}",
+            "line 5 of the samples file: a phase that ends before it begins",
         ),
         (
             "{\"phase\":\"load\",\"end_us\":2}",

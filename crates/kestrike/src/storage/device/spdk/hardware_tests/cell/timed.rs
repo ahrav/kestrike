@@ -194,8 +194,11 @@ pub(crate) fn counted(
     let mut flights: Vec<Flight> = Vec::with_capacity(slots);
     let mut ended = Vec::with_capacity(slots);
     let (mut turns, mut open) = (Turns::default(), Open::default());
-    let (mut hits, mut fills) = (0u64, 0u64);
-    let mut finish = |flight: Flight, outcome: Outcome, end_us: u64, answers: &mut VecDeque<_>| {
+    let mut finish = |flight: Flight,
+                      outcome: Outcome,
+                      end_us: u64,
+                      answers: &mut VecDeque<_>,
+                      turns: &mut Turns| {
         let Request { op, key, .. } = flight.request;
         take(Sample {
             intended_us: flight.intended_us,
@@ -207,8 +210,8 @@ pub(crate) fn counted(
             outcome,
         })?;
         match (op, outcome) {
-            (Op::Get, Outcome::Hit) => hits = hits.saturating_add(1),
-            (Op::Fill, Outcome::Acked) => fills = fills.saturating_add(1),
+            (Op::Get, Outcome::Hit) => turns.hits = turns.hits.saturating_add(1),
+            (Op::Fill, Outcome::Acked) => turns.fills = turns.fills.saturating_add(1),
             _ => {}
         }
         if (op, outcome) == (Op::Get, Outcome::Miss) {
@@ -318,7 +321,7 @@ pub(crate) fn counted(
                 Some(outcome) => {
                     at = now()?;
                     let served = matches!(outcome, Outcome::Hit | Outcome::Acked);
-                    let unfilled = finish(flight, outcome, at, &mut answers)?;
+                    let unfilled = finish(flight, outcome, at, &mut answers, &mut turns)?;
                     last = last.max(Some(at));
                     ranked(at, unfilled)?;
                     accepted |= served;
@@ -338,27 +341,13 @@ pub(crate) fn counted(
         if drained(at, next, &answers, &flights) {
             open.end(at, &mut turns);
             let end_us = closed(at, last, (ids, next), accepted)?;
-            return Ok((
-                end_us,
-                Turns {
-                    hits,
-                    fills,
-                    ..turns
-                },
-            ));
+            return Ok((end_us, turns));
         }
         at = unspent(timely(now()?)?, barren)?;
         open.end(at, &mut turns);
         if drained(at, next, &answers, &flights) {
             let end_us = closed(at, last, (ids, next), accepted)?;
-            return Ok((
-                end_us,
-                Turns {
-                    hits,
-                    fills,
-                    ..turns
-                },
-            ));
+            return Ok((end_us, turns));
         }
         let ahead = bounds.filling.then(|| ops.work());
         ops.poll();
@@ -387,7 +376,7 @@ pub(crate) fn counted(
                 (_, Ok(end_us)) => *end_us,
                 (_, Err(_)) => continue,
             };
-            let cut = finish(flight, outcome, ended_us, &mut answers)?;
+            let cut = finish(flight, outcome, ended_us, &mut answers, &mut turns)?;
             last = last.max(Some(ended_us));
             unfilled = unfilled.or(cut);
         }

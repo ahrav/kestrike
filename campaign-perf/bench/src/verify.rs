@@ -36,11 +36,13 @@ pub(crate) struct Said {
     pub(crate) hits: u64,
     pub(crate) busy_ns: u64,
     pub(crate) busy_hits: u64,
+    pub(crate) span_us: u64,
     pub(crate) cpu_ns: Option<u64>,
     pub(crate) fills: u64,
     /// `fill_ns` is the load's `busy_ns` less its `made_ns`.
     pub(crate) fill_ns: u64,
     pub(crate) made_ns: u64,
+    pub(crate) fill_span_us: u64,
     pub(crate) hit_throughput: u64,
     pub(crate) fill_throughput: u64,
 }
@@ -161,9 +163,9 @@ pub(crate) fn said(lines: &[String], kind: Kind) -> Result<Said, String> {
             "the check printed {own} lines of its own, and a verified run has 2"
         ));
     }
-    let (busy_ns, busy_hits, cpu_ns) =
+    let (hit, busy_hits) =
         busy(only(lines, "BUSY")?).map_err(|fault| format!("the BUSY line: {fault}"))?;
-    let (fill_ns, made_ns, fills) = fill_busy(only(lines, "FILL-BUSY")?)
+    let (fill, made_ns, fills) = fill_busy(only(lines, "FILL-BUSY")?)
         .map_err(|fault| format!("the FILL-BUSY line: {fault}"))?;
     let mut measures: Vec<(String, Option<u64>)> = Vec::new();
     for line in lines
@@ -189,12 +191,14 @@ pub(crate) fn said(lines: &[String], kind: Kind) -> Result<Said, String> {
         run: run.to_owned(),
         gets,
         hits,
-        busy_ns,
+        busy_ns: hit.busy_ns,
         busy_hits,
-        cpu_ns,
+        span_us: hit.span_us,
+        cpu_ns: hit.cpu_ns,
         fills,
-        fill_ns,
+        fill_ns: fill.busy_ns - made_ns,
         made_ns,
+        fill_span_us: fill.span_us,
         hit_throughput: rate("hit-throughput")?,
         fill_throughput: rate("fill-throughput")?,
     })
@@ -250,27 +254,18 @@ fn micros(name: &str, value: &Value) -> Result<u64, String> {
     }
 }
 
-/// `busy` returns `busy_ns`, `hits` and `cpu_ns` of a BUSY line.
-fn busy(text: &str) -> Result<(u64, u64, Option<u64>), String> {
-    let value = json::parse(text)?;
-    let [turns @ .., hits] = value.members([
-        "busy_ns",
-        "busy_turns",
-        "idle_turns",
-        "span_us",
-        "cpu_ns",
-        "owner_cpu_ns",
-        "phase",
-        "hits",
-    ])?;
-    let (busy_ns, cpu_ns) = turned("saturation", turns)?;
-    Ok((busy_ns, whole("hits", hits)?, cpu_ns))
+/// The members that the two lines share.
+struct Turned {
+    busy_ns: u64,
+    span_us: u64,
+    cpu_ns: Option<u64>,
 }
 
-/// `fill_busy` returns `busy_ns` less `made_ns`, `made_ns` and `fills` of a FILL-BUSY line.
-fn fill_busy(text: &str) -> Result<(u64, u64, u64), String> {
+/// `busy` returns the turns and the `hits` of a BUSY line.
+fn busy(text: &str) -> Result<(Turned, u64), String> {
     let value = json::parse(text)?;
-    let [turns @ .., fills, made_ns] = value.members([
+    let [hits, ..] = value.members([
+        "hits",
         "busy_ns",
         "busy_turns",
         "idle_turns",
@@ -278,38 +273,48 @@ fn fill_busy(text: &str) -> Result<(u64, u64, u64), String> {
         "cpu_ns",
         "owner_cpu_ns",
         "phase",
+    ])?;
+    Ok((turned("saturation", &value)?, whole("hits", hits)?))
+}
+
+/// `fill_busy` returns the turns, the `made_ns` and the `fills` of a FILL-BUSY line, with `made_ns` at most `busy_ns`.
+fn fill_busy(text: &str) -> Result<(Turned, u64, u64), String> {
+    let value = json::parse(text)?;
+    let [fills, made_ns, ..] = value.members([
         "fills",
         "made_ns",
+        "busy_ns",
+        "busy_turns",
+        "idle_turns",
+        "span_us",
+        "cpu_ns",
+        "owner_cpu_ns",
+        "phase",
     ])?;
-    let (busy_ns, _) = turned("load", turns)?;
-    let made_ns = micros("made_ns", made_ns)?;
-    let fill_ns = busy_ns.checked_sub(made_ns);
-    let fill_ns =
-        fill_ns.ok_or_else(|| format!("{made_ns} ns of making in {busy_ns} ns of busy turns"))?;
-    Ok((fill_ns, made_ns, whole("fills", fills)?))
+    let turned = turned("load", &value)?;
+    let (made_ns, busy_ns) = (micros("made_ns", made_ns)?, turned.busy_ns);
+    if made_ns > busy_ns {
+        return Err(format!(
+            "{made_ns} ns of making in {busy_ns} ns of busy turns"
+        ));
+    }
+    Ok((turned, made_ns, whole("fills", fills)?))
 }
 
-fn turned(phase: &str, turns: [&Value; 7]) -> Result<(u64, Option<u64>), String> {
-    let [
-        busy_ns,
-        busy_turns,
-        idle_turns,
-        span_us,
-        cpu_ns,
-        owner_cpu_ns,
-        stated,
-    ] = turns;
-    if stated.text() != Some(phase) {
+fn turned(phase: &str, line: &Value) -> Result<Turned, String> {
+    let of = |name: &str| line.member(name).ok_or_else(|| format!("no {name}"));
+    if of("phase")?.text() != Some(phase) {
         return Err(format!("a phase other than {phase}"));
     }
-    let read = |name: &str, value: &Value| match value {
+    let count = |name: &str| whole(name, of(name)?);
+    let read = |name: &str| match of(name)? {
         Value::Null => Ok(None),
         value => whole(name, value).map(Some),
     };
-    let busy_turns = whole("busy_turns", busy_turns)?;
-    whole("idle_turns", idle_turns)?;
-    let span_us = whole("span_us", span_us)?;
-    let busy_ns = micros("busy_ns", busy_ns)?;
+    let busy_turns = count("busy_turns")?;
+    count("idle_turns")?;
+    let span_us = count("span_us")?;
+    let busy_ns = micros("busy_ns", of("busy_ns")?)?;
     if busy_ns > 0 && busy_turns == 0 {
         return Err(format!("{busy_ns} ns of busy turns in no busy turn"));
     }
@@ -319,8 +324,12 @@ fn turned(phase: &str, turns: [&Value; 7]) -> Result<(u64, Option<u64>), String>
             "{busy_ns} ns of busy turns in a span of {span_us} microseconds"
         ));
     }
-    read("owner_cpu_ns", owner_cpu_ns)?;
-    Ok((busy_ns, read("cpu_ns", cpu_ns)?))
+    read("owner_cpu_ns")?;
+    Ok(Turned {
+        busy_ns,
+        span_us,
+        cpu_ns: read("cpu_ns")?,
+    })
 }
 
 fn measure(text: &str) -> Result<(String, Option<u64>), String> {

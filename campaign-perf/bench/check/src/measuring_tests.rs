@@ -15,10 +15,12 @@ use crate::measuring::{
     UNSTOPPED, admitted, cell, contract, hold, judged, made, measure_command, node, pinned, placed,
     private_dir, recorded, room, status, verified,
 };
-use crate::samples::Saturation;
+use crate::samples::{Launched, Saturation};
 use crate::tree::tree_id;
 
 const BENCH: &str = "campaign-perf/bench";
+
+const DISK_BENCH: &str = "campaign-perf/nvme/bench";
 
 const BOOT: &str = "0123abcd-0123-4567-89ab-0123456789ab";
 
@@ -111,20 +113,31 @@ fn the_device_s_serial_must_equal_the_named_volume() {
     }
 }
 
-const CLEAN: &str = "{\"form\":1,\"run\":\"r\"}\n\
+const CLEAN: &str = "{\"form\":1,\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"run\":\"r\"}\n\
 {\"phase\":\"load\",\"begin_us\":1}\n{\"phase\":\"load\",\"end_us\":2}\n\
 {\"phase\":\"steady\",\"begin_us\":3}\n{\"phase\":\"steady\",\"end_us\":4}\n\
 {\"phase\":\"saturation\",\"begin_us\":5}\n[5,5,6,\"get\",1,8192,\"hit\"]\n{\"phase\":\"saturation\",\"end_us\":7}\n\
 {\"phase\":\"restart\",\"begin_us\":8}\n{\"phase\":\"restart\",\"end_us\":9}\n\
 {\"phase\":\"refill\",\"begin_us\":10}\n{\"phase\":\"refill\",\"end_us\":11}\n";
 
+fn launched() -> Launched {
+    Launched {
+        run: "r".to_owned(),
+        kind: Kind::Ebs,
+        seed: 3,
+        workload_sha256: "ab".to_owned(),
+    }
+}
+
 #[test]
 fn an_exit_0_with_a_clean_samples_file_passes_and_one_with_none_is_unknown() {
     let scratch = Scratch::new("judged");
     let passed = ExitStatus::from_raw(0);
-    assert!(judged("r", &scratch.0, passed).is_err_and(|reason| reason.contains("unknown")));
+    assert!(
+        judged(&launched(), &scratch.0, passed).is_err_and(|reason| reason.contains("unknown"))
+    );
     fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
-    let counted = judged("r", &scratch.0, passed).expect("the run passes");
+    let counted = judged(&launched(), &scratch.0, passed).expect("the run passes");
     assert_eq!((counted.gets, counted.hits), (1, 1));
 }
 
@@ -137,7 +150,7 @@ fn an_exit_0_with_a_fifo_in_the_samples_file_s_place_is_unknown_with_no_wait_for
     assert!(made.expect("mkfifo starts").success());
     let (sender, receiver) = std::sync::mpsc::channel();
     let state = scratch.0.clone();
-    std::thread::spawn(move || sender.send(judged("r", &state, ExitStatus::from_raw(0))));
+    std::thread::spawn(move || sender.send(judged(&launched(), &state, ExitStatus::from_raw(0))));
     let ended = receiver.recv_timeout(Duration::from_secs(10));
     let refusal = ended
         .expect("the read ends with no writer")
@@ -151,7 +164,7 @@ fn an_exit_0_with_a_fifo_in_the_samples_file_s_place_is_unknown_with_no_wait_for
 fn a_measure_exit_other_than_0_fails_by_an_assertion_over_a_clean_file() {
     let scratch = Scratch::new("exited");
     fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
-    let _ = judged("r", &scratch.0, ExitStatus::from_raw(1 << 8));
+    let _ = judged(&launched(), &scratch.0, ExitStatus::from_raw(1 << 8));
 }
 
 #[test]
@@ -160,7 +173,7 @@ fn an_exit_0_with_a_saturation_error_row_fails_by_an_assertion() {
     let scratch = Scratch::new("error-row");
     let text = CLEAN.replace("8192,\"hit\"", "8192,\"error\"");
     fs::write(scratch.0.join("cell-samples"), text).expect("written");
-    let _ = judged("r", &scratch.0, ExitStatus::from_raw(0));
+    let _ = judged(&launched(), &scratch.0, ExitStatus::from_raw(0));
 }
 
 #[test]
@@ -569,20 +582,29 @@ fn a_link_at_an_input_s_name_is_refused() {
         assert!(refusal.contains(&wanted), "{refusal}");
         fs::rename(&kept, bench.join(name)).expect("moved back");
     }
+    let outside = Scratch::new("linked-outside");
+    laid_contract(&outside.0);
+    let linked = scratch.0.join("campaign-perf/nvme");
+    std::os::unix::fs::symlink(outside.0.join("campaign-perf"), &linked).expect("linked");
+    assert!(scratch.0.join(DISK_BENCH).join(WORKLOAD).is_file());
+    let refusal = contract(&scratch.0, DISK_BENCH, None).err();
+    let refusal = refusal.expect("a linked directory is refused");
+    let wanted = format!("{} is no directory", linked.display());
+    assert_eq!(refusal, wanted);
 }
 
 #[test]
 fn the_kind_of_a_run_is_the_one_its_directory_s_workload_states() {
     let scratch = Scratch::new("kinds");
     laid_contract(&scratch.0);
-    let disk = scratch.0.join("campaign-perf/nvme/bench");
+    let disk = scratch.0.join(DISK_BENCH);
     fs::create_dir_all(&disk).expect("made");
     fs::write(disk.join(SHAPE), b"{}\n").expect("written");
     let workload = disk.join(WORKLOAD);
     fs::write(&workload, b"{\"kind\": \"nvme\"}\n").expect("written");
     let of = |inputs: &str| contract(&scratch.0, inputs, None).map(|found| found.kind);
     assert_eq!(of(BENCH), Ok(Kind::Ebs));
-    assert_eq!(of("campaign-perf/nvme/bench"), Ok(Kind::Nvme));
+    assert_eq!(of(DISK_BENCH), Ok(Kind::Nvme));
     for (text, part) in [
         ("{\"kind\": \"hdd\"}", "\"hdd\""),
         ("{}", "no kind"),
@@ -590,12 +612,12 @@ fn the_kind_of_a_run_is_the_one_its_directory_s_workload_states() {
         ("{\"kind\": \"nvme\", \"kind\": \"ebs\"}", "stands twice"),
     ] {
         fs::write(&workload, text).expect("written");
-        let refusal = of("campaign-perf/nvme/bench").expect_err("refused");
+        let refusal = of(DISK_BENCH).expect_err("refused");
         assert!(refusal.contains(part), "{text}: {refusal}");
     }
     let long = format!("{{\"kind\": \"nvme\"}}{}", " ".repeat(1 << 20));
     fs::write(&workload, long).expect("written");
-    let refusal = of("campaign-perf/nvme/bench").expect_err("refused");
+    let refusal = of(DISK_BENCH).expect_err("refused");
     assert!(refusal.contains("passes 1048576 bytes"), "{refusal}");
 }
 
@@ -988,7 +1010,13 @@ plan="$KESTRIKE_CELL_TOP/plan"
 printf '%s\n' "$@" > "$state/arguments"
 env | grep -E '^KESTRIKE_(CELL_|ALLOW_NO_IOMMU=)' | LC_ALL=C sort > "$state/environment"
 readlink "/proc/$$/fd/0" > "$state/input"
-if [ -e "$plan/samples" ]; then cp "$plan/samples" "$state/cell-samples"; fi
+workload="$(sha256sum < "$KESTRIKE_CELL_WORKLOAD")"
+if [ -e "$plan/samples" ]; then
+  printf '{"form":1,"kind":"%s","seed":%s,"workload_sha256":"%s","run":"%s"}\n' \
+    "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" "${workload%% *}" \
+    "$(cat "$plan/run" 2> /dev/null || echo "$KESTRIKE_CELL_RUN")" > "$state/cell-samples"
+  tail -n +2 "$plan/samples" >> "$state/cell-samples"
+fi
 if [ -e "$plan/hold" ]; then
   n=0; while [ ! -e "$plan/go" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done
 fi
@@ -1212,7 +1240,8 @@ fn a_reader_that_ends_behind_the_first_line_leaves_a_verified_run_at_128_and_nev
     };
     assert_eq!(first.expect("the first line reads"), cell.first_line(state));
     assert!(state.join("arguments").is_file(), "the measure ran");
-    assert_eq!(text(state.join("cell-samples")), CLEAN);
+    let (rows, held) = (CLEAN.lines().skip(1), text(state.join("cell-samples")));
+    assert!(held.lines().skip(1).eq(rows), "{held}");
     let reason = shown(err);
     let wanted = "check verify: standard output cannot be written: Broken pipe (os error 32)\n";
     assert_eq!(reason, wanted);
@@ -1298,10 +1327,17 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
 #[test]
 fn a_verified_run_of_a_local_disk_starts_its_word_with_the_disk_s_serial_and_the_cache_s_name() {
     let cell = Cell::new("disk");
-    let workload = cell.top.join(BENCH).join(WORKLOAD);
-    fs::write(workload, b"{\"kind\": \"nvme\"}\n").expect("written");
+    let disk = cell.top.join(DISK_BENCH);
+    fs::create_dir_all(&disk).expect("made");
+    fs::write(disk.join(WORKLOAD), b"{\"kind\": \"nvme\"}\n").expect("written");
+    fs::write(disk.join(SHAPE), b"{}\n").expect("written");
     cell.plan(0, Some(CLEAN));
-    cell.run().expect("the run is verified");
+    let options = Options {
+        inputs: DISK_BENCH.to_owned(),
+        ..options()
+    };
+    let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
+    ran.expect("the run is verified");
     let runs = cell.runs();
     let [state] = runs.as_slice() else {
         panic!("the state root holds {runs:?}, not one run directory");
@@ -1314,6 +1350,8 @@ fn a_verified_run_of_a_local_disk_starts_its_word_with_the_disk_s_serial_and_the
         "KESTRIKE_CELL_SERIAL=vol0123456789abcdef0",
         "KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0",
         "KESTRIKE_CELL_VOLUME=vol-0",
+        &format!("KESTRIKE_CELL_WORKLOAD={}", disk.join(WORKLOAD).display()),
+        &format!("KESTRIKE_CELL_SHAPE={}", disk.join(SHAPE).display()),
     ] {
         assert!(
             environment.lines().any(|held| held == line),
@@ -1337,6 +1375,16 @@ fn with_no_base_commit_the_run_s_record_and_the_measure_name_the_copy_s_tree() {
     assert_eq!(text(state.join(RECORD)), record);
     let commit = format!("KESTRIKE_CELL_COMMIT={tree}\n");
     assert!(text(state.join("environment")).contains(&commit));
+}
+
+#[test]
+fn a_run_whose_samples_state_another_run_is_unknown() {
+    let cell = Cell::new("other-run");
+    cell.plan(0, Some(CLEAN));
+    fs::write(cell.top.join("plan/run"), b"check-1-2-3\n").expect("written");
+    let refusal = cell.run().expect_err("another run's samples are refused");
+    assert!(refusal.contains("its outcome is unknown"), "{refusal}");
+    assert!(refusal.contains("a header of another run"), "{refusal}");
 }
 
 #[test]

@@ -13,8 +13,8 @@ use std::time::Duration;
 use crate::building::{MEASURE_NAME, OUT, TOOLS_NAME};
 use crate::custody::{self, Lock};
 use crate::inputs::{self, Kind, WORKLOAD};
-use crate::samples::{self, Saturation};
-use crate::{json, system, tree};
+use crate::samples::{self, Launched, Saturation};
+use crate::{json, sha256, system, tree};
 
 /// `verify` exits `UNKNOWN` when preparation, command execution, sample processing, or a write of
 /// one of its lines to standard output returns an error.
@@ -241,25 +241,30 @@ pub(crate) fn verified(
         out,
         format_args!(
             "verify: run {}: KESTRIKE_CELL_COMMIT {} is {}",
-            run.name,
+            run.launched.run,
             run.named.id(),
             run.named.said()
         ),
     )?;
     let status = (run.command(host)?.status())
         .map_err(|error| format!("{} cannot start: {error}", run.measure.display()))?;
-    let counted = judged(&run.name, &run.state, status)?;
+    let counted = judged(&run.launched, &run.state, status)?;
     said(
         out,
         format_args!(
             "verify: run {}: the saturation's {} get rows hold {} hits and no error row",
-            run.name, counted.gets, counted.hits
+            run.launched.run, counted.gets, counted.hits
         ),
     )?;
     Ok(counted)
 }
 
-pub(crate) fn judged(name: &str, state: &Path, status: ExitStatus) -> Result<Saturation, String> {
+pub(crate) fn judged(
+    launched: &Launched,
+    state: &Path,
+    status: ExitStatus,
+) -> Result<Saturation, String> {
+    let name = &launched.run;
     assert!(
         status.success(),
         "the measure run {name} exited {status}; its records stand in {}",
@@ -280,7 +285,7 @@ pub(crate) fn judged(name: &str, state: &Path, status: ExitStatus) -> Result<Sat
             }
         });
     let counted = opened
-        .and_then(|file| samples::saturation(BufReader::new(file)))
+        .and_then(|file| samples::saturation(BufReader::new(file), launched))
         .map_err(|fault| {
             format!(
                 "the measure run {name} exited 0 and its outcome is unknown: {}: {fault}",
@@ -361,6 +366,7 @@ pub(crate) struct Contract {
     pub(crate) workload: PathBuf,
     pub(crate) shape: PathBuf,
     pub(crate) kind: Kind,
+    pub(crate) workload_sha256: String,
     pub(crate) named: Named,
 }
 
@@ -369,17 +375,20 @@ pub(crate) fn contract(
     inputs: &str,
     base: Option<OsString>,
 ) -> Result<Contract, String> {
-    let directory = top.join(inputs);
+    let directory = inputs::placed(top, inputs)?;
     let workload = regular(directory.join(WORKLOAD))?;
+    let (kind, workload_sha256) = kind(&workload)?;
     Ok(Contract {
-        kind: kind(&workload)?,
+        kind,
+        workload_sha256,
         workload,
         shape: regular(directory.join(SHAPE))?,
         named: Named::of(top, base)?,
     })
 }
 
-fn kind(workload: &Path) -> Result<Kind, String> {
+/// `kind` returns the device kind and the SHA-256 of the bytes that state it.
+fn kind(workload: &Path) -> Result<(Kind, String), String> {
     let named = |fault: String| format!("{}: {fault}", workload.display());
     let found = fs::symlink_metadata(workload).map_err(|error| named(error.to_string()))?;
     let held = custody::read_held(workload, &found, WORKLOAD_LIMIT + 1)?;
@@ -387,9 +396,8 @@ fn kind(workload: &Path) -> Result<Kind, String> {
         return Err(named(format!("it passes {WORKLOAD_LIMIT} bytes")));
     }
     let text = std::str::from_utf8(&held).map_err(|_| named("it is not UTF-8".to_owned()))?;
-    json::parse(text)
-        .and_then(|value| Kind::of(&value))
-        .map_err(named)
+    let kind = json::parse(text).and_then(|value| Kind::of(&value));
+    Ok((kind.map_err(named)?, sha256::hex(&held)))
 }
 
 fn regular(path: PathBuf) -> Result<PathBuf, String> {
@@ -401,11 +409,10 @@ fn regular(path: PathBuf) -> Result<PathBuf, String> {
 }
 
 struct Run {
-    name: String,
+    launched: Launched,
     measure: PathBuf,
     state: PathBuf,
     named: Named,
-    kind: Kind,
     cell: Vec<(String, String)>,
     allowed: Vec<(String, OsString)>,
     gate: Lock,
@@ -462,11 +469,15 @@ impl Run {
             .filter_map(|name| Some(((*name).to_owned(), host.var(name)?.clone())))
             .collect();
         Ok(Self {
-            name,
+            launched: Launched {
+                run: name,
+                kind: contract.kind,
+                seed: options.seed,
+                workload_sha256: contract.workload_sha256,
+            },
             measure,
             state,
             named: contract.named,
-            kind: contract.kind,
             cell,
             allowed,
             gate,
@@ -478,7 +489,7 @@ impl Run {
             .map_err(|error| format!("{} cannot be held: {error}", self.gate.path.display()))?;
         Ok(measure_command(
             &self.measure,
-            self.kind,
+            self.launched.kind,
             &self.cell,
             &self.allowed,
             host.vars.iter().map(|(name, _)| name.clone()),

@@ -316,7 +316,7 @@ The compare of a get reads, for every get, the first 64 bytes and the last 64 by
 against the object of the asked key, of the version of the read's first chunk and of the asked class's length,
 and for one get in 64, drawn from the seed and the get's number in its phase's loop, every byte. The key, the
 split and the length that the read completes with are held to the asked ones, and the version to the one of
-the read's first chunk, under either word,
+the read's first chunk and to the get's own, under either word,
 and the product verifies each byte it hands off against its own checksums under either word. The edges
 compare does not read the bytes between a get's first and last 64 on 63 gets of 64: a read that hands off
 other bytes there with both ends and the length right ends hit on those gets, where the whole compare ends it
@@ -384,8 +384,9 @@ processor time of the process (CLOCK_PROCESS_CPUTIME_ID) and of the owner's thre
 from the loop's entry to its return. Behind BUSY it prints one line FILL-BUSY with the same members of the
 load's loop, with fills (the fills that ended acknowledged) in the place of hits, and with made_ns: the part of
 busy_ns between the loop's two readings around the preparation of each fill, in which the harness makes the
-fill's pattern bytes under the whole compare and none under edges. The load's first fills are prepared ahead of its first turn, and their preparation is in
-neither figure. busy_ns less made_ns, over fills, is the owner thread's busy time an acknowledged fill.
+fill's pattern bytes under the whole compare and none under edges. The load's first fills are prepared ahead of
+its first turn, and their preparation is in neither figure. busy_ns less made_ns, over fills, is the owner
+thread's busy time an acknowledged fill.
 busy_ns or made_ns is null where the count in nanoseconds passes the largest 64-bit
 count, and cpu_ns or owner_cpu_ns is null where a reading of its clock failed or fell. cell-record holds no
 member of either line.
@@ -458,7 +459,7 @@ counts more than 2^25 rows, the judge's limit of rows of one measure. A GETS lin
 phase, and its counts are held to no limit of rows.
 A get ends mismatched in each of these states: its read handed off a chunk of other bytes than the pattern's,
 or more bytes than its class holds, whether the read then completed or failed; its read completed under another
-key than the one asked; it completed under another version than its first chunk's; it completed with another
+key than the one asked; it completed under another version than its first chunk's or its get's; it completed with another
 split of metadata and body than its class's; it completed with another count of bytes than its class's. A read
 that did not complete and handed off the pattern's bytes alone, no more than its class holds, or none, ends
 error. A samples file in which a get ended mismatched is one the judge refuses: it exits 1 and the command ends

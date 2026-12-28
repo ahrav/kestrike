@@ -4757,6 +4757,24 @@ is not above 365 seconds plus the prefill's seconds plus the workload's timed se
 4 GiB of the span, rounded up. A device that takes the prefill's writes more slowly spends the
 difference inside the limit as well.
 
+## The busy time of the measuring owner
+
+Beside exit 0 `kestrike-measure` prints two lines that no `measure-` tool reads: `BUSY`, the
+saturation's busy turns with its hits, and `FILL-BUSY`, the load's busy turns with its
+acknowledged fills and `made_ns`, the harness's own preparation of those fills. The usage text of
+its word `measure` states the rule of a busy turn and each member.
+
+`campaign-perf/bench/` holds the two programs that read them. They are no tools of this crate and
+the launcher does not start them.
+
+| Program | What it does |
+| --- | --- |
+| `check verify --inputs <dir>` | makes one measure run on the workload and the shape of that directory and holds its samples to the correctness rules |
+| `driver <run file>` | starts that check once and prints `busy_ns_per_hit` and `busy_ns_per_fill` of the run |
+
+The directory's workload states the device kind. `campaign-perf/policy.md` states the unit that
+reads an EBS volume, and `campaign-perf/nvme/policy.md` the two units that read a local disk.
+
 ## The tool lane-supervise
 
 ```sh

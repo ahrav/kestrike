@@ -1,15 +1,15 @@
 //! [`saturation`] reads a measure run's samples file and counts the get rows of its saturation phase
 //! and the `mismatched` get rows of every phase.
 //!
-//! The file opens with a header line that begins `{"form":1,` and ends `}`. The five phases follow in
-//! the writer's order `load`, `steady`, `saturation`, `restart`, `refill`, each as an opening line
+//! The file opens with a header line, an object of `form` 1, `kind`, `seed`, `workload_sha256` and `run`,
+//! which has to state the run the check launched. The five phases follow in the writer's order `load`, `steady`, `saturation`, `restart`, `refill`, each as an opening line
 //! `{"phase":NAME,"begin_us":N}` (with `,"command_us":N` before its brace for a commanded phase), its
 //! rows `[intended_us,start_us,end_us,"op",key,bytes,"outcome"]` and a closing line
 //! `{"phase":NAME,"end_us":N}`. A number matches `0|[1-9][0-9]*`. A row's op is `get`, with an outcome
 //! of `hit`, `miss`, `refused`, `error` or `mismatched`, or `fill`, with an outcome of `acked`,
 //! `refused` or `error`.
 //!
-//! The reader returns a fault for a line of another form, invalid UTF-8, a line longer than
+//! The reader returns a fault for a header of another run, a line of another form, invalid UTF-8, a line longer than
 //! [`LINE_LIMIT`] bytes before its line feed, an unterminated last line, a row outside a phase, a get
 //! row under `load` or `refill`, a phase that opens inside another or out of the writer's order, a
 //! closing line of a phase other than the open one, a phase still open at the end, and a file that ends
@@ -17,12 +17,49 @@
 
 use std::io::{BufRead, Read};
 
+use crate::inputs::Kind;
+use crate::json::{self, whole as number};
+
 /// The reader applies `LINE_LIMIT` to the bytes before each line feed.
 pub(crate) const LINE_LIMIT: usize = 4096;
 
 const SATURATION: &str = "saturation";
 const GETS: [&str; 5] = ["hit", "miss", "refused", "error", "mismatched"];
 const FILLS: [&str; 3] = ["acked", "refused", "error"];
+
+/// What the check launched, which a samples file's header has to state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Launched {
+    pub(crate) run: String,
+    pub(crate) kind: Kind,
+    pub(crate) seed: u64,
+    /// The SHA-256 of the workload bytes the check read for the kind.
+    pub(crate) workload_sha256: String,
+}
+
+impl Launched {
+    fn heads(&self, line: &str) -> Result<(), &'static str> {
+        let value = json::parse(line).ok();
+        let members = value.as_ref().and_then(|value| {
+            let names = ["form", "kind", "seed", "workload_sha256", "run"];
+            value.members(names).ok()
+        });
+        let Some([form, kind, seed, workload, run]) = members else {
+            return Err("a header of another form");
+        };
+        if form.whole() != Some(1) {
+            return Err("a header of another form");
+        }
+        let same = kind.text() == Some(self.kind.word())
+            && seed.whole() == Some(self.seed)
+            && workload.text() == Some(&self.workload_sha256)
+            && run.text() == Some(&self.run);
+        match same {
+            true => Ok(()),
+            false => Err("a header of another run, kind, seed or workload"),
+        }
+    }
+}
 
 /// The get rows of the saturation phase, counted by outcome.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -71,7 +108,10 @@ enum Item {
     },
 }
 
-pub(crate) fn saturation(mut reader: impl BufRead) -> Result<Saturation, Fault> {
+pub(crate) fn saturation(
+    mut reader: impl BufRead,
+    launched: &Launched,
+) -> Result<Saturation, Fault> {
     let mut counted = Saturation::default();
     let (mut open, mut opened) = (None::<&'static str>, 0usize);
     let mut bytes = Vec::with_capacity(LINE_LIMIT + 1);
@@ -96,9 +136,7 @@ pub(crate) fn saturation(mut reader: impl BufRead) -> Result<Saturation, Fault> 
         let line = std::str::from_utf8(line)
             .map_err(|_| Fault::Line(number, "bytes that are not UTF-8"))?;
         if number == 1 {
-            if !(line.starts_with("{\"form\":1,") && line.ends_with('}')) {
-                return Err(Fault::Line(number, "a header of another form"));
-            }
+            (launched.heads(line)).map_err(|what| Fault::Line(number, what))?;
             continue;
         }
         let fault = |what| Fault::Line(number, what);
@@ -207,12 +245,4 @@ fn item(line: &str) -> Option<Item> {
 
 fn quoted(field: &str) -> Option<&str> {
     field.strip_prefix('"')?.strip_suffix('"')
-}
-
-/// Reads a whole number as the measure writes it: decimal digits with no sign and no leading zero.
-fn number(text: &str) -> Option<u64> {
-    let canonical = text == "0" || (!text.starts_with('0') && !text.is_empty());
-    (canonical && text.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| text.parse().ok())
-        .flatten()
 }

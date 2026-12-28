@@ -38,10 +38,12 @@ fn a_verified_run_s_output_gives_the_run_the_counts_and_the_figures() {
         hits: 918_106,
         busy_ns: 54_668_971_000,
         busy_hits: 918_106,
+        span_us: 60_000_650,
         cpu_ns: Some(60_002_553_724),
         fills: 60_000,
         fill_ns: 7_400_000_000,
         made_ns: 3_100_000_000,
+        fill_span_us: 15_000_400,
         hit_throughput: 1_052_000_849,
         fill_throughput: 880_321_041,
     };
