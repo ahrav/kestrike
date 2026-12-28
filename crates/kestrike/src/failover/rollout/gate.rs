@@ -5660,6 +5660,8 @@ fn listed(volumes: Option<&[ListedVolume]>, names: &BTreeSet<(Shard, VolumeId)>)
 /// For each family, the first flag requires the running build to read every version the target writes, and the
 /// second requires the target to read every version the running build writes. A new family compiles only with
 /// its two flags. The gate checks [`Family::WaveGrade`] only when `rollback` is false.
+///
+/// The zone loop both writes and reads [`Family::Census`].
 pub(super) const fn own(family: Family, rollback: bool) -> (bool, bool) {
     match family {
         Family::ShardRecord | Family::VolumeRecord => (true, true),
