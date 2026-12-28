@@ -6353,11 +6353,12 @@ fn an_entry_s_step_runs_under_the_owner_lock_ahead_of_the_tenure_record_of_the_o
     assert_eq!(published(Some(&|| Ok(()))), none);
 }
 
-/// A gated owner writes nine of these records of its start behind that start's tenure record, the fixture owner
-/// writes its hold record there, and no other command writes one of the ten. Where one of them is the one owner
+/// A gated owner writes ten of these records of its start behind that start's tenure record, the fixture owner
+/// writes its hold record there, and no other command writes one of the eleven. Where one of them is the one owner
 /// record that stands of the last start, an owner of that start has run: a second owner is refused at its entry and
 /// leaves no tenure record, whether the entry is empty, ends in a cut line or is a link to no entry. With no such
-/// entry, and beside its staging name alone, the owner enters.
+/// entry, and beside its staging name alone, the owner enters. Beside a tenure record the entry changes no answer, as
+/// an owner that was killed ahead of its open record leaves the two.
 #[test]
 fn a_second_owner_is_refused_where_one_owner_record_of_the_start_stands() {
     let _quiet = super::binding::spawn_quiet();
@@ -6387,6 +6388,10 @@ fn a_second_owner_is_refused_where_one_owner_record_of_the_start_stands() {
     // second owner.
     let dangling: Effect = |at| std::os::unix::fs::symlink("gone", at).unwrap();
     let staging: Effect = |at| std::fs::write(at.with_extension("1.tmp"), b"").unwrap();
+    let killed: Effect = |at| {
+        std::fs::write(at.with_file_name(record_name("tenure", 1)), b"").unwrap();
+        std::fs::write(at, b"").unwrap();
+    };
     for kind in super::exercise_tests::ENTERED {
         assert_eq!(
             [empty, cut, dangling].map(|lay| entry(Some((kind, lay)))),
@@ -6395,6 +6400,12 @@ fn a_second_owner_is_refused_where_one_owner_record_of_the_start_stands() {
         );
         let staged = entry(Some((kind, staging)));
         assert_eq!(staged, (Ok(()), true), "{kind}: its staging name");
+        let beside = entry(Some((kind, killed)));
+        assert_eq!(
+            beside,
+            (refused().0, true),
+            "{kind}: beside a tenure record"
+        );
     }
 }
 
