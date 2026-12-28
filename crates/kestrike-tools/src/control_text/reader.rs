@@ -484,7 +484,9 @@ impl<'a> Reader<'a> {
     /// A case table counts when the build's `main` passes the table to a call, in the form
     /// [`table_dispatch`] accepts, of a function that is the target's own: the call's path
     /// names, from the root, one function that the target's sources declare under that
-    /// path, as a lookup from one root reads it, and that the build compiles. A call of any
+    /// path, as a lookup from one root reads it, and that the build compiles. The `main`
+    /// stands at the root's own scope, so a leading `crate::` or `self::` of the call's path
+    /// names the root and the lookup takes the path behind it. A call of any
     /// other function, one of the prelude, of another crate or of a declaration the build
     /// leaves out, gives an inner `Err`: no reader follows the table into it.
     ///
@@ -522,8 +524,12 @@ impl<'a> Reader<'a> {
             Ok(callee) => callee,
             Err(unread) => return Ok(Err(unread)),
         };
-        // The call runs the table's cases where its function is the target's own.
-        let (_, held) = self.definition(&callee, crate_name, start, build, gate)?;
+        // The call runs the table's cases where its function is the target's own. In the
+        // root's `main`, `crate::` and `self::` both open a path at the root.
+        let rooted = ["crate::", "self::"];
+        let own = rooted.iter().find_map(|root| callee.strip_prefix(*root));
+        let own = own.unwrap_or(&callee);
+        let (_, held) = self.definition(own, crate_name, start, build, gate)?;
         if held.is_empty() {
             return Ok(Err(format!(
                 "declares a `fn main` that passes its table to `{callee}`, which is no \

@@ -510,8 +510,10 @@ fn a_read_from_one_root_takes_no_function_inside_a_macro_call_s_input() {
 /// ignores any other attribute there, and the spliced text would carry it on the first item
 /// alone. The root's read is refused with
 /// the root's path, for an attribute on one line and for one that spans lines with a doc comment
-/// behind it, from each start. An inner attribute ahead of the include reads on, and so does an
-/// attributed include of a file that does not stand, which is left as written.
+/// behind it, from each start. An inner attribute ahead of the include reads on. A splice asks
+/// for an include's file ahead of the include's attributes: where the file of an attributed
+/// include does not stand, the walk over the package's roots leaves the include as written
+/// and reads on, and a read from the library's root refuses the file as one it cannot read.
 #[test]
 fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
     use std::ffi::OsStr;
@@ -566,7 +568,16 @@ fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
             .declares_test_from("second", inner, Start::Library)
             .unwrap()
     );
-    assert!(reader.declares_test("own", OsStr::new("absent")).unwrap());
+    let absent = OsStr::new("absent");
+    assert!(reader.declares_test("own", absent).unwrap());
+    let refused = reader.declares_test_from("own", absent, Start::Library);
+    let refused = refused.unwrap_err();
+    let unread = top.0.join("crates/absent/src/body.rs");
+    assert_eq!(refused.path(), unread);
+    assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
+    let words = refused.error().to_string();
+    let named = "includes this file, and a strict read takes no sibling it cannot read: ";
+    assert!(words.contains(named), "{words}");
 }
 
 /// Rust decodes the escapes of a cooked string literal, so the root's `include!("a\x2ers")`
@@ -1222,7 +1233,9 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
 
 /// A table of cases counts where the build's one `main` passes it to a function of the
 /// target itself: a function that the root declares, at its own scope or in a module on
-/// the path the call writes, and that the build compiles. A call of a function the root
+/// the path the call writes, and that the build compiles. A call's path that opens with
+/// `crate::` or `self::` names that function from the root, where `main` stands, and one
+/// that names it under no module of the root is refused. A call of a function the root
 /// does not declare, as one of the prelude or of another crate, or of one that the build
 /// leaves out, runs no case the reader can name. A `main` whose body binds a name of its
 /// own, here an import that gives the table's module another meaning, is refused.
@@ -1251,6 +1264,18 @@ fn a_table_of_cases_counts_where_a_compiled_main_passes_it_to_a_function_of_its_
         (
             "outer",
             format!("{bare}{runner}{}", main("run(&cases::CASES);")),
+        ),
+        (
+            "rooted",
+            format!("{cases}{}", main("crate::cases::run(&cases::CASES);")),
+        ),
+        (
+            "own",
+            format!("{bare}{runner}{}", main("self::run(&cases::CASES);")),
+        ),
+        (
+            "misplaced",
+            format!("{cases}{}", main("crate::run(&cases::CASES);")),
         ),
         (
             "dropped",
@@ -1303,6 +1328,9 @@ fn a_table_of_cases_counts_where_a_compiled_main_passes_it_to_a_function_of_its_
         ("inner", "held::case"),
         ("nested", "held::case"),
         ("outer", "held::case"),
+        ("rooted", "held::case"),
+        ("own", "held::case"),
+        ("misplaced", undeclared),
         ("dropped", undeclared),
         ("foreign", undeclared),
         ("gated", undeclared),

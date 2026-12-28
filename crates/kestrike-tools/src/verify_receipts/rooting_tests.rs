@@ -1500,6 +1500,31 @@ fn an_example_or_a_bench_whose_tests_are_on_is_a_second_test_executable_of_its_k
     }
 }
 
+/// An example or a bench whose table sets `test = true` is the one test executable of its
+/// key where no library, test or binary stands under that key. A command that names no kind
+/// builds it, and no reader takes a root from an example or a bench, so the rooting refuses
+/// the key with the table's name. With the table's tests off the key builds no test
+/// executable, and a `--test` command counts no example and no bench.
+#[test]
+fn an_example_or_a_bench_whose_tests_are_on_is_refused_as_the_one_test_executable_of_its_key() {
+    for (kind, directory) in [("example", "examples"), ("bench", "benches")] {
+        let file = format!("{directory}/probe.rs");
+        let files = [file.as_str()];
+        let tabled = |setting: &str| format!("{OPEN}\n[[{kind}]]\nname = \"probe\"\n{setting}");
+        let clause = format!(
+            "builds the {kind} target probe with its tests on as the test executable of \
+             probe, and no reader takes a root from an example or a bench"
+        );
+        let on = tabled("test = true\n");
+        let found = selected(&on, &files, "probe", Kind::Every);
+        assert_eq!(found, Ok(unread(&clause)), "{kind}");
+        let found = selected(&on, &files, "probe", Kind::Test);
+        assert_eq!(found, Ok(Rooting::Unbuilt), "{kind}");
+        let found = selected(&tabled(""), &files, "probe", Kind::Every);
+        assert_eq!(found, Ok(Rooting::Unbuilt), "{kind}");
+    }
+}
+
 /// A binary runs its own harness by the `[[bin]]` table that roots it: with `harness = false`
 /// Cargo builds its test executable without libtest, and with the harness on, or with no
 /// `harness` member, libtest runs its `#[test]` functions. The setting is that table's

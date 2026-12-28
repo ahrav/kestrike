@@ -469,7 +469,8 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// The read is bound in its work as in its result. A sibling file is opened and read once,
 /// whatever the count of its includes and whether its text is spliced or left as written,
 /// and the bytes of the files read stay within [`LIMIT`] in all: `FileTooLarge` with the
-/// root's path where a file read passes that sum. The delimiters ahead of the includes
+/// root's path where a file read passes that sum, and behind it for each sibling not yet
+/// read, which is not opened. The delimiters ahead of the includes
 /// are read in one pass over the root, for the includes inside an opaque token tree as for
 /// the ones that are spliced.
 ///
@@ -528,8 +529,9 @@ struct Sibling {
 /// asked for by the name its include writes, read once, and the bytes charged for the files
 /// read. The splice of the root's own scope and each later splice of one of its inline
 /// modules share the files read and the charge, and so does each copy of these siblings:
-/// every lookup from one root reads a sibling once, and the charge is the root's over all
-/// of them.
+/// every lookup that one holder of the root makes, as the receipt verifier's `LaneRoot`
+/// does across its lookups, reads a sibling once, and the charge is that holder's over all
+/// of them. A reader that reads the root anew for a lookup starts a record of its own.
 #[derive(Clone, Debug)]
 pub(crate) struct Siblings {
     /// The directory the root stands in, where an include's file is looked up.
@@ -577,10 +579,13 @@ impl Siblings {
     /// # Errors
     ///
     /// `FileTooLarge` with the root's path where the bytes of the files read pass [`LIMIT`]
-    /// in all. For a strict splice, [`Self::unspliced`] for each such file: the splice asks
-    /// for the siblings of a scope it takes alone, where the build compiles the include, so
-    /// a file it cannot read stands for items no reader holds, and no test of the root is
-    /// certified beside them.
+    /// in all; behind that, each name not yet asked for gets the same refusal and no file
+    /// is opened. For a strict splice, [`Self::unspliced`] for each file that the walk over
+    /// a package's roots leaves as written. The splice asks for the
+    /// sibling of each include it would take, at a scope it takes, ahead of the include's
+    /// own attributes, so it refuses a file it cannot read under a `cfg` that leaves the
+    /// include out of the build as well: a file it cannot read stands for items no reader
+    /// holds, and no test of the root is certified beside them.
     fn sibling(
         &mut self,
         name: &str,
@@ -591,6 +596,10 @@ impl Siblings {
             let refused =
                 |(path, kind, words): Refused| PathError::new(&path, io::Error::new(kind, words));
             return known.clone().map_err(refused);
+        }
+        // The charge never falls, so a read behind the limit could only be refused.
+        if reads.charged > LIMIT {
+            return Err(self.over_total());
         }
         let file = self.source.join(name);
         opened(&file);
@@ -613,9 +622,7 @@ impl Siblings {
         // Every byte read is charged, ahead of the answer on the file's text.
         let found = sibling(file, &self.package, charged);
         if *charged > LIMIT {
-            let words =
-                format!("the root includes sibling files of more than {LIMIT} bytes in all");
-            return Err(generated::too_large(&self.root, words));
+            return Err(self.over_total());
         }
         let found = match found {
             Ok(body) => Some(body),
@@ -747,6 +754,13 @@ impl Siblings {
 
     fn over_limit(&self) -> PathError {
         let words = format!("the root holds more than {LIMIT} bytes with its includes");
+        generated::too_large(&self.root, words)
+    }
+
+    /// The refusal for the root's sibling files, whose bytes read pass [`LIMIT`] in all:
+    /// `FileTooLarge` with the root's path.
+    fn over_total(&self) -> PathError {
+        let words = format!("the root includes sibling files of more than {LIMIT} bytes in all");
         generated::too_large(&self.root, words)
     }
 
