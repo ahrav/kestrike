@@ -329,6 +329,14 @@ fn a_measure_changed_at_its_rename_or_behind_a_failed_sync_is_withdrawn() {
     let refusal = finish(&out, vec![vetted(), tools], &held, undriven).expect_err("refused");
     let wanted = "/kestrike-tools is another file than the staged one";
     assert!(refusal.ends_with(wanted), "{refusal}");
+    let mut tools = copied("kestrike-tools");
+    fs::remove_file(&tools.path).expect("removed");
+    fs::write(&tools.path, b"bytes").expect("another file at the staging name");
+    tools.rename = |_, _| panic!("the rename runs");
+    let refusal = finish(&out, vec![tools], &held, undriven).expect_err("refused");
+    let wanted = "/.kestrike-tools.staged is another file than the staged one";
+    assert!(refusal.ends_with(wanted), "{refusal}");
+    assert_eq!(standing(&out), NONE);
     let core = || vec![vetted(), copied("kestrike-tools"), copied("check")];
     let syncs = Syncs::failing(&out, 0);
     let refusal = finish_by(&out, core(), &held, undriven, |path| syncs.sync(path));
@@ -345,6 +353,15 @@ fn a_measure_changed_at_its_rename_or_behind_a_failed_sync_is_withdrawn() {
     assert_eq!(standing(&out), CORE);
     let seen = [CORE, [true; 4], CORE].map(|names| (out.clone(), names));
     assert_eq!(*syncs.seen.borrow(), seen);
+    let changed = || {
+        let mut driver = copied("driver");
+        driver.rename = replaced;
+        Ok(Some(driver))
+    };
+    let refusal = finish(&out, core(), &held, changed).expect_err("refused");
+    let wanted = "/driver is another file than the staged one";
+    assert!(refusal.ends_with(wanted), "{refusal}");
+    assert_eq!(standing(&out), CORE);
     fs::remove_file(out.join("measure")).expect("removed");
     fs::create_dir(out.join("measure")).expect("a directory at a published name");
     let refusal = finish(&out, core(), &held, undriven).expect_err("refused");
@@ -625,6 +642,19 @@ fn a_withdrawal_removes_the_four_names_and_refuses_a_directory() {
     fs::write(&file, b"").expect("written");
     let beyond = crate::custody::remove_entry(&file.join("measure"));
     assert!(beyond.is_err_and(|refusal| refusal.contains("cannot be read")));
+    let faults = withdraw(&file, &NAMES, sync_directory).expect_err("a file is no directory");
+    let faults: Vec<&str> = faults.split("; ").collect();
+    assert_eq!(faults.len(), NAMES.len() + 1, "{faults:?}");
+    for (fault, name) in faults.iter().zip(NAMES) {
+        assert!(
+            fault.contains(&format!("/file/{name} cannot be read")),
+            "{fault}"
+        );
+    }
+    assert!(
+        faults[NAMES.len()].contains("/file cannot be synced"),
+        "{faults:?}"
+    );
 }
 
 fn shell(script: &str) -> Result<(std::process::ExitStatus, String), String> {
