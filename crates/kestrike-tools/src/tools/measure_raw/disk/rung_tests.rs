@@ -168,6 +168,18 @@ fn an_output_that_is_not_the_job_s_is_refused_by_name() {
             "a short or a dropped request",
         ),
         (
+            writes("\"drop_ios\": 0", "\"drop_ios\": 1"),
+            "a short or a dropped request",
+        ),
+        (
+            text.replace("\"short_ios\": 0", "\"short_ios\": 1"),
+            "holds a short or a dropped request",
+        ),
+        (
+            whole("\"bins\": {\"700\": 0, ", "\"bins\": {\"700\": 1, "),
+            "holds 1001 of 1000 requests in its bins",
+        ),
+        (
             writes("\"runtime\": 1000", "\"runtime\": 998"),
             "ran 998 ms of the 1 s asked",
         ),

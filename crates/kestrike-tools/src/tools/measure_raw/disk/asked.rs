@@ -279,7 +279,9 @@ refused run end fio, and the command writes its record with exit 1 and the cause
 steps of the condition hold no refused or cut step, which can have changed the drive all the same; a
 step of overwrites that was cut holds its finished runs. A line of another form, a refusal of the
 drive or the shape and a record that cannot be made leave no record. A SIGKILL of the command leaves
-fio to its own end. An empty record is that of a command that was killed or could not write it.
+fio to its own end. The outcome is decided once behind the last run of fio: a stop up to there
+leaves the finished point or climbs in a record of exit 1, and a later one changes neither the
+record nor the exit. An empty record is that of a command that was killed or could not write it.
 The command refuses a shape for which fio's data buffers would take more than half of the memory
 that is available. That is an estimate of the buffers and no promise against an end by the kernel.
 The record names each processor with the device queue that the kernel gives it, the entries of a
