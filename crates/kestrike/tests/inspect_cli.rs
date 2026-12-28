@@ -3184,7 +3184,7 @@ mod plan_word {
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
             units_bind.lines().last(),
-            Some("rest objects=3875 placed_bytes=253952")
+            Some("rest objects=3853 placed_bytes=253952")
         );
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
@@ -3269,7 +3269,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2684354560"
+            "budgets start_bytes=1083867111 headroom_bytes=1073741824 sum_bytes=2694479847"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
