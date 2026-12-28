@@ -99,6 +99,9 @@ impl Cell {
             cell.fact(minor, "queue/discard_max_bytes", "4096\n");
             cell.fact(minor, "stat", STAT);
             cell.fact(minor, "device/sqsize", "0\n");
+            for (queue, cpus) in ["0, 2", "1, 3"].into_iter().enumerate() {
+                cell.fact(minor, &format!("mq/{queue}/cpu_list"), &format!("{cpus}\n"));
+            }
         }
         cell
     }
@@ -173,7 +176,7 @@ const POINT: &str = "--load random-read --size 4096 --depth 2 --queues 1";
 #[test]
 fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
     type Edit = fn(&mut Cell);
-    let cases: [(Edit, &str); 13] = [
+    let cases: [(Edit, &str); 15] = [
         (
             |cell| cell.fact(0, "device/serial", "OTHER\n"),
             "the drive of serial \"OTHER\"",
@@ -190,6 +193,14 @@ fn a_refusal_ahead_of_the_first_write_starts_no_fio_and_makes_no_record() {
         (
             |cell| cell.fact(0, "queue/discard_max_bytes", "0\n"),
             "takes no discard",
+        ),
+        (
+            |cell| cell.fact(0, "mq/1/cpu_list", "none\n"),
+            "is no queue with processors",
+        ),
+        (
+            |cell| cell.fact(0, "mq/1/cpu_list", "3\n"),
+            "has no queue for one of [0, 1]",
         ),
         (
             |cell| cell.fact(0, "stat", "1 2 3\n"),
@@ -271,8 +282,14 @@ fn a_point_drives_every_drive_in_one_run_of_fio_and_holds_each_locked() {
     assert_eq!(*of(&record, "condition.name"), text("as-found"));
     assert!(items(of(&record, "condition.steps")).is_empty());
     assert_eq!(*of(&record, "drives.1.serial"), text("SERIAL1"));
-    assert_eq!(*of(&record, "drives.1.queue_entries"), Value::Integer(1));
-    assert_eq!(*of(&record, "cpus.1"), Value::Integer(1));
+    assert_eq!(
+        *of(&record, "drives.1.processor_queues.0.0"),
+        Value::Integer(1)
+    );
+    assert_eq!(
+        *of(&record, "drives.1.processor_queues.0.1"),
+        Value::Integer(1)
+    );
     assert_eq!(*of(&record, "drives.1.bytes"), Value::Integer(DRIVE_BYTES));
     let rungs = items(of(&record, "rungs"));
     assert_eq!(rungs.len(), 2);
@@ -293,7 +310,7 @@ fn a_point_drives_every_drive_in_one_run_of_fio_and_holds_each_locked() {
             Value::Decimal("3.50".to_owned())
         );
         assert_eq!(
-            *of(rung, "depth_levels.1"),
+            *of(rung, "parts.0.depth_levels.1"),
             Value::Decimal("60.5".to_owned())
         );
     }
@@ -395,4 +412,145 @@ fn a_condition_is_made_by_the_command_in_its_order() {
         pass.map(String::from).to_vec(),
     );
     assert_eq!(steps("preconditioned"), made);
+}
+
+fn workload() -> String {
+    let path = "../../verification/measurement/targets/workload-nvme.json";
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+    path.to_str().expect("UTF-8").to_owned()
+}
+
+#[test]
+fn a_sweep_climbs_every_load_and_size_to_its_plateau_in_the_condition_it_made() {
+    let cell = Cell::new("measure-raw-sweep");
+    cell.write("behavior", "echo \"$2\" >> \"$dir/order\"\n");
+    let (drive, workload) = (cell.drive(0), workload());
+    let line = format!("{drive} --condition fresh --workload {workload} {COMMON}");
+    cell.run(Word::Sweep, &line).expect("the sweep ends");
+    let record = cell.record();
+    let climbs = items(of(&record, "climbs"));
+    let loads = ["random-read", "sequential-write", "mixed-95-5"].map(text);
+    let sizes = (12..=20).map(|power| Value::Integer(1 << power));
+    let sizes: Vec<Value> = sizes.chain([text("workload")]).collect();
+    assert_eq!(climbs.len(), loads.len() * sizes.len());
+    let asked = loads
+        .iter()
+        .flat_map(|load| sizes.iter().map(move |size| (load, size)));
+    let walked = [(1, 1), (2, 1), (4, 1), (8, 1), (4, 2)];
+    for (climb, asked) in climbs.iter().zip(asked) {
+        assert_eq!((of(climb, "load"), of(climb, "size")), asked);
+        assert_eq!(*of(climb, "bound"), text("drive"));
+        assert_eq!(*of(climb, "least_in_flight"), Value::Integer(4));
+        assert_eq!(*of(climb, "ceiling.requests_per_s"), Value::Integer(4_000));
+        let rungs = items(of(climb, "rungs")).iter();
+        let rungs = rungs.map(|rung| (of(rung, "depth").clone(), of(rung, "queues").clone()));
+        let expected =
+            walked.map(|(depth, queues)| (Value::Integer(depth), Value::Integer(queues)));
+        assert_eq!(rungs.collect::<Vec<_>>(), expected);
+    }
+    let payload = |at: usize| of(&climbs[at], "ceiling.payload_bytes_per_s");
+    assert_eq!(*payload(0), Value::Null);
+    assert!(matches!(payload(sizes.len() - 1), Value::Integer(1..)));
+    let steps = items(of(&record, "condition.steps")).iter();
+    let steps: Vec<_> = steps
+        .map(|step| (of(step, "step"), of(step, "ahead_of")))
+        .collect();
+    let (discard, fill) = (text("discard"), text("fill"));
+    let ahead = [&Value::Null, &loads[1], &loads[2]];
+    let made = ahead
+        .into_iter()
+        .flat_map(|load| [(&discard, load), (&fill, load)]);
+    assert_eq!(steps, made.collect::<Vec<_>>());
+    let order = fs::read_to_string(cell.at("order")).expect("the stand-in's order");
+    let order: Vec<&str> = order.lines().collect();
+    let load = 2 + walked.len() * sizes.len();
+    assert_eq!(order.len(), 3 * load);
+    for first in [0, load, 2 * load] {
+        let expected = ["--name=drive-0-discard", "--name=drive-0-fill"];
+        assert_eq!(order[first..first + 2], expected);
+    }
+}
+
+#[test]
+fn a_sweep_on_queues_of_one_half_goes_on_to_the_plateau_of_both() {
+    let cell = Cell::new("measure-raw-halves");
+    cell.write("proc/self/status", "Cpus_allowed_list:\t0-7\n");
+    cell.fact(0, "mq/0/cpu_list", "0, 1\n");
+    cell.fact(0, "mq/1/cpu_list", "2, 3, 4, 5, 6, 7\n");
+    let served = "[[ \"$*\" == *--numjobs=[48]\\ * ]] && cap=8";
+    cell.write(
+        "behavior",
+        &format!("{served}\n[ \"$count\" = 11 ] && error=5\n"),
+    );
+    let line = format!(
+        "{} --condition fresh --cpus 0-7 --limit-s 600",
+        cell.drive(0)
+    );
+    cell.run(Word::Sweep, &line)
+        .expect_err("the first climb's end");
+    let record = cell.record();
+    let climb = of(&record, "climbs.0");
+    assert_eq!(*of(climb, "bound"), text("drive"));
+    assert_eq!(*of(climb, "ceiling.requests_per_s"), Value::Integer(8_000));
+    assert_eq!(*of(climb, "least_in_flight"), Value::Integer(16));
+    assert_eq!(*of(climb, "rungs.4.queues"), Value::Integer(2));
+    assert_eq!(*of(climb, "rungs.4.requests_per_s"), Value::Integer(4_000));
+}
+
+#[test]
+fn a_cut_sweep_keeps_its_finished_climbs_and_reads_the_open_one_as_cut() {
+    let cell = Cell::new("measure-raw-cut");
+    cell.write("behavior", "[ \"$count\" = 10 ] && error=5\n");
+    let line = format!("{} --condition fresh {COMMON}", cell.drive(0));
+    let refusal = cell
+        .run(Word::Sweep, &line)
+        .expect_err("the tenth run fails");
+    let record = cell.record();
+    assert_eq!(*of(&record, "exit"), Value::Integer(1));
+    assert_eq!(*of(&record, "refusal"), text(&refusal));
+    let climbs = items(of(&record, "climbs"));
+    let read = climbs
+        .iter()
+        .map(|climb| (of(climb, "bound"), items(of(climb, "rungs")).len()));
+    assert_eq!(
+        read.collect::<Vec<_>>(),
+        [(&text("drive"), 5), (&text("cut"), 2)]
+    );
+    assert_eq!(*of(&climbs[1], "ceiling"), Value::Null);
+}
+
+#[test]
+fn a_paced_split_runs_one_job_a_size_and_holds_each_size_s_p99() {
+    let cell = Cell::new("measure-raw-paced");
+    cell.write("behavior", "echo \"$*\" > \"$dir/words\"\n");
+    let (drive, workload) = (cell.drive(0), workload());
+    let shape = "--load mixed-95-5 --depth 2 --queues 2";
+    let point = |rate: u64| format!("{drive} {COMMON} --workload {workload} {shape} --rate {rate}");
+    cell.run(Word::Point, &point(1_000))
+        .expect("the point is taken");
+    let words = fs::read_to_string(cell.at("words")).expect("the stand-in's words");
+    let rates = words
+        .split_whitespace()
+        .filter_map(|word| word.strip_prefix("--rate_iops="));
+    assert_eq!(rates.collect::<Vec<_>>(), ["237,12", "118,6", "118,6"]);
+    let record = cell.record();
+    let rung = of(&record, "rungs.0");
+    assert_eq!(*of(rung, "pacing.form"), text("linear"));
+    let offered = 2 * (237 + 12 + 118 + 6 + 118 + 6);
+    assert_eq!(*of(rung, "pacing.offered_per_s"), Value::Integer(offered));
+    let parts = items(of(rung, "parts"));
+    assert_eq!(parts.len(), 3);
+    for (part, size) in parts.iter().zip([8192, 16_384, 241_664]) {
+        assert_eq!(*of(part, "size"), Value::Integer(size));
+        assert_eq!(*of(part, "read_p99_ns"), Value::Integer(size + 4));
+        assert_eq!(*of(part, "write_p99_ns"), Value::Integer(size + 4));
+    }
+    assert_eq!(*of(rung, "read.p50_ns"), Value::Integer(16_384 + 4));
+    assert_eq!(*of(rung, "read.p99_ns"), Value::Integer(241_664 + 4));
+    fs::remove_file(cell.at("record")).expect("the record goes");
+    let refusal = cell
+        .run(Word::Point, &point(100))
+        .expect_err("a queue under one a second");
+    assert!(refusal.contains("under one request a second"), "{refusal}");
+    assert_eq!(cell.starts(), 1);
 }

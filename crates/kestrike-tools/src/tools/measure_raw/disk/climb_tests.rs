@@ -1,0 +1,163 @@
+use super::*;
+
+type Walk = (Bound, Vec<(u64, u64)>);
+
+fn walked(queues_max: u64, rate: impl Fn(u64, u64) -> u64) -> Walk {
+    walked_on(queues_max, |_| true, rate)
+}
+
+fn walked_on(
+    queues_max: u64,
+    both_halves: impl Fn(u64) -> bool,
+    rate: impl Fn(u64, u64) -> u64,
+) -> Walk {
+    let mut rungs = Vec::new();
+    let bound = climbed(queues_max, both_halves, |depth, queues| {
+        rungs.push((depth, queues));
+        Ok::<_, ()>(rate(depth, queues))
+    });
+    (bound.expect("a made table refuses no rung"), rungs)
+}
+
+#[test]
+fn queues_of_one_half_end_the_climb_only_behind_two_doublings_that_raise_nothing() {
+    let halves = |depth: u64, queues: u64| 9_500 * depth.min(2) * if queues < 4 { 1 } else { 2 };
+    let (bound, rungs) = walked_on(8, |queues| queues > 2, halves);
+    assert_eq!(bound, Bound::Drive);
+    let ahead = [(1, 1), (2, 1), (4, 1), (2, 2)];
+    assert_eq!(rungs, [&ahead[..], &[(2, 4), (4, 4), (2, 8)]].concat());
+    let one = |depth: u64, _| 9_500 * depth.min(2);
+    let (bound, rungs) = walked_on(4, |_| false, one);
+    assert_eq!(
+        (bound, &rungs[..]),
+        (Bound::Drive, &[&ahead[..], &[(2, 4)]].concat()[..])
+    );
+    let (bound, rungs) = walked_on(2, |_| false, one);
+    assert_eq!(
+        (bound, &rungs[..]),
+        (Bound::Unsettled("processors"), &ahead[..])
+    );
+    let (bound, rungs) = walked_on(2, |_| true, one);
+    assert_eq!((bound, &rungs[..]), (Bound::Drive, &ahead[..]));
+}
+
+#[test]
+fn a_climb_ends_as_the_drive_s_where_both_doubles_raise_nothing() {
+    let (bound, rungs) = walked(8, |depth, queues| 1000 * (depth * queues).min(4));
+    assert_eq!(bound, Bound::Drive);
+    assert_eq!(rungs, [(1, 1), (2, 1), (4, 1), (8, 1), (4, 2)]);
+}
+
+#[test]
+fn a_rate_flat_in_depth_and_rising_in_queues_goes_on() {
+    let (bound, rungs) = walked(8, |depth, queues| 9_600 * depth.min(2) * queues.min(4));
+    assert_eq!(bound, Bound::Drive);
+    let expected = [
+        (1, 1),
+        (2, 1),
+        (4, 1),
+        (2, 2),
+        (4, 2),
+        (2, 4),
+        (4, 4),
+        (2, 8),
+    ];
+    assert_eq!(rungs, expected);
+}
+
+#[test]
+fn a_rate_that_still_rises_where_processors_or_depth_run_out_is_unsettled() {
+    let at_the_last_processor = |depth: u64, queues| 100 * depth.min(4) * queues;
+    let (bound, rungs) = walked(4, at_the_last_processor);
+    assert_eq!(bound, Bound::Unsettled("processors"));
+    assert_eq!(rungs.last(), Some(&(8, 4)));
+    let (bound, rungs) = walked(8, |depth, _| 100 * depth);
+    assert_eq!(bound, Bound::Unsettled("depth"));
+    assert_eq!(rungs[rungs.len() - 3..], [(256, 1), (256, 2), (128, 2)]);
+    let (bound, _) = walked(1, |depth, _| 100 * depth);
+    assert_eq!(bound, Bound::Unsettled("processors and depth"));
+    let (bound, _) = walked(1, |depth, _| 100 * depth.min(4));
+    assert_eq!(bound, Bound::Unsettled("processors"));
+}
+
+#[test]
+fn a_plateau_of_more_than_one_queue_s_depth_is_found_at_half_the_depth() {
+    let (bound, rungs) = walked(16, |depth, queues| (depth * queues).min(1024));
+    assert_eq!(bound, Bound::Drive);
+    assert_eq!(
+        rungs[rungs.len() - 5..],
+        [(256, 4), (256, 8), (128, 8), (256, 8), (128, 16)]
+    );
+    let (bound, _) = walked(8, |depth, queues| (depth * queues).min(1024));
+    assert_eq!(bound, Bound::Unsettled("processors"));
+}
+
+#[test]
+fn a_double_raises_the_rate_from_two_percent_on() {
+    let step = |deeper| walked(2, move |depth, _| if depth == 1 { 1000 } else { deeper }).1;
+    assert_eq!(step(1019), [(1, 1), (2, 1), (1, 2)]);
+    assert_eq!(step(1020), [(1, 1), (2, 1), (4, 1), (2, 2)]);
+}
+
+#[test]
+fn the_plateau_s_least_in_flight_is_the_fewest_within_two_percent_of_the_best() {
+    let rungs = [(1, 500), (32, 979), (64, 980), (256, 1000), (128, 990)];
+    assert_eq!(plateau(&rungs), Some((3, 64)));
+    assert_eq!(plateau(&[]), None);
+}
+
+#[test]
+fn five_rates_settle_within_a_range_of_twenty_and_a_line_of_ten_percent() {
+    assert!(
+        settled(&[1000, 1100, 900, 1000, 1000]),
+        "a range of 20 percent"
+    );
+    assert!(
+        !settled(&[1000, 1105, 895, 1000, 1000]),
+        "a range of 21 percent"
+    );
+    assert!(
+        settled(&[1900, 1950, 2000, 2050, 2100]),
+        "a line that moves by 10 percent"
+    );
+    assert!(
+        !settled(&[1890, 1945, 2000, 2055, 2110]),
+        "a line that rises by 11 percent"
+    );
+    assert!(
+        !settled(&[2110, 2055, 2000, 1945, 1890]),
+        "a line that falls by 11 percent"
+    );
+}
+
+fn overwrites(least_s: u64, rates: impl Fn(u64) -> Vec<u64>) -> Settling {
+    let mut run = 0;
+    let made = overwritten(Duration::from_secs(least_s), || {
+        run += 1;
+        Ok::<_, ()>(Overwrite {
+            start: Duration::from_secs((run - 1) * OVERWRITE_S),
+            end: Duration::from_secs(run * OVERWRITE_S),
+            rates: rates(run),
+        })
+    });
+    made.expect("a made run refuses nothing")
+}
+
+#[test]
+fn settled_overwrites_end_at_their_least_time_and_no_sooner() {
+    let settling = overwrites(1_800, |_| vec![1000]);
+    assert!(settling.settled);
+    assert_eq!((settling.runs, settling.took.as_secs()), (24, 1_800));
+    assert_eq!(settling.window.as_secs(), 300);
+    assert_eq!(settling.rates, [[1000; 5]]);
+    assert_eq!(overwrites(0, |_| vec![1000]).runs, 5);
+    let late = overwrites(0, |run| vec![if run < 4 { 2000 } else { 1000 }]);
+    assert_eq!((late.settled, late.runs), (true, 8));
+}
+
+#[test]
+fn overwrites_that_never_settle_on_every_drive_end_at_ninety_minutes() {
+    let settling = overwrites(1_800, |run| vec![1000, 1000 + run % 2 * 500]);
+    assert!(!settling.settled);
+    assert_eq!((settling.runs, settling.took.as_secs()), (72, 5_400));
+}

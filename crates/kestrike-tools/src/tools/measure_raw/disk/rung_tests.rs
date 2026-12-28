@@ -7,11 +7,12 @@ fn job(load: Load) -> Job {
         name: "drive-0-4096".to_owned(),
         word: "rung.img".to_owned(),
         load,
-        block: 4096,
+        blocks: vec![("bs", "4096".to_owned())],
         depth: 4,
         queues: 2,
         region: 33_554_432,
         timed: Some((1, 1)),
+        rates: None,
         cpus: vec![20, 21],
     }
 }
@@ -159,4 +160,14 @@ fn a_pass_moves_each_whole_block_of_its_region() {
     let short = text.replace(&(4096 * 1000).to_string(), &(4096 * 999).to_string());
     let refusal = groups(short.as_bytes(), &[pass]).expect_err("a pass short of a block");
     assert!(refusal.contains("and not its whole region"), "{refusal}");
+}
+
+#[test]
+fn a_rate_of_the_mix_is_paced_on_each_side() {
+    let paced = Job {
+        rates: Some([95, 5, 0]),
+        ..job(Load::Mixed)
+    };
+    let last = paced.arguments().last();
+    assert_eq!(last.as_deref(), Some("--rate_iops=95,5"));
 }

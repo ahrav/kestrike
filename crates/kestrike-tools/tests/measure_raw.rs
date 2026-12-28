@@ -2033,7 +2033,7 @@ fn a_record_that_is_not_published_prints_no_line_and_lines_not_written_leave_exi
 fn each_word_prints_a_usage_text_of_its_own_and_a_fault_the_word_s_usage_lines() {
     let mut cell = Cell::new();
     cell.variables.clear();
-    for word in ["point", "condition"] {
+    for word in ["sweep", "point", "condition"] {
         let opening = format!("usage: measure-raw {word} --drive PATH=SERIAL ");
         let run = cell.run(&[word, "--help"]);
         assert_eq!(run.status.code(), Some(0), "{word}: {}", stderr(&run));
@@ -2046,7 +2046,8 @@ fn each_word_prints_a_usage_text_of_its_own_and_a_fault_the_word_s_usage_lines()
         assert!(run.stderr.is_empty(), "{word}");
         let run = cell.run(&[word, "--bogus", "1"]);
         assert_eq!(run.status.code(), Some(2), "{word}: {}", stderr(&run));
-        let fault = format!("measure-raw: {word} takes one --drive or more\n{opening}");
+        let more = if word == "sweep" { "" } else { " or more" };
+        let fault = format!("measure-raw: {word} takes one --drive{more}\n{opening}");
         assert!(stderr(&run).starts_with(&fault), "{}", stderr(&run));
         assert!(
             stderr(&run).ends_with(&format!("measure-raw {word} --help\n")),

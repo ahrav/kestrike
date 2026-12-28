@@ -1,6 +1,7 @@
 //! `Drive` is a whole block device whose serial the caller named. While a `Drive` lives, the command
 //! holds the device open with `O_EXCL` and holds its `flock`.
 
+use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
@@ -9,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::bounded::until;
+use super::asked::processors;
 use crate::measure::fio;
 use crate::tools::measure_judge::{self, DeviceHold};
 
@@ -141,6 +143,26 @@ impl Drive {
             _lock: locked(path)?,
         };
         drive.unchanged(host).map(|()| drive)
+    }
+
+    pub(super) fn queues(&self, cpus: &[u32]) -> Result<Vec<u64>, String> {
+        let unread = |error: io::Error| format!("{:?}: its queues do not read: {error}", self.path);
+        let mut serves = HashMap::new();
+        for entry in fs::read_dir(self.facts.node.join("mq")).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let queue = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse().ok());
+            let served = processors(&line(&entry.path().join("cpu_list"))?.replace(' ', ""));
+            let (Some(queue), Some(served)) = (queue, served) else {
+                return Err(format!("{:?} is no queue with processors", entry.path()));
+            };
+            serves.extend(served.into_iter().map(|cpu| (cpu, queue)));
+        }
+        let queue = |cpu: &u32| serves.get(cpu).copied();
+        let queues = cpus.iter().map(queue).collect::<Option<_>>();
+        queues.ok_or_else(|| format!("{:?} has no queue for one of {cpus:?}", self.path))
     }
 
     pub(super) fn discards(&self) -> bool {

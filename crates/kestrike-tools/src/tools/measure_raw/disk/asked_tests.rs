@@ -34,7 +34,7 @@ fn a_list_of_processors_names_each_once() {
 fn a_point_reads_whole_and_states_no_condition_as_found() {
     let line = format!(
         "--drive {DRIVE} --load mixed-95-5 --size 8192 --drive /dev/a=b=2 --depth 16 --queues 2 \
-         --cpus 4-7 --limit-s 60 --fio /usr/bin/fio --record out.json"
+         --rate 900 --cpus 4-7 --limit-s 60 --fio /usr/bin/fio --record out.json"
     );
     let asked = read(Word::Point, &words(&line)).expect("the line reads");
     let drives = [("/dev/nvme1n1", "AWS1"), ("/dev/a=b", "2")];
@@ -45,9 +45,10 @@ fn a_point_reads_whole_and_states_no_condition_as_found() {
     assert_eq!(asked.condition, Condition::AsFound);
     let point = Point {
         load: Load::Mixed,
-        size: 8192,
+        size: Some(8192),
         depth: 16,
         queues: 2,
+        rate: Some(900),
     };
     assert_eq!((asked.point, asked.cpus), (Some(point), vec![4, 5, 6, 7]));
 }
@@ -59,9 +60,34 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
     let read = format!("--drive {DRIVE} {rest} --load random-read");
     let cases = [
         (
+            Word::Sweep,
+            format!("{made} fresh --depth 4"),
+            "sweep takes no --depth",
+        ),
+        (
+            Word::Sweep,
+            format!("{made} fresh --drive /dev/b=2"),
+            "sweep takes one --drive",
+        ),
+        (
+            Word::Sweep,
+            format!("--drive {DRIVE} {rest}"),
+            "--condition is fresh, preconditioned",
+        ),
+        (
+            Word::Condition,
+            format!("{made} fresh --workload w"),
+            "condition takes no --workload",
+        ),
+        (
+            Word::Point,
+            format!("{read} --size 4096 --workload w"),
+            "one of --size and --workload",
+        ),
+        (
             Word::Condition,
             format!("{made} as-found"),
-            "--condition is fresh or",
+            "--condition is fresh, preconditioned or sustained",
         ),
         (
             Word::Condition,
@@ -103,7 +129,11 @@ fn a_line_that_a_word_does_not_take_is_refused_by_its_cause() {
             format!("--drive {DRIVE} {rest} --load discard"),
             "\"discard\" is no load",
         ),
-        (Word::Point, read.clone(), "point needs --size"),
+        (
+            Word::Point,
+            read.clone(),
+            "point takes one of --size and --workload",
+        ),
         (
             Word::Point,
             format!("{read} --size 100"),

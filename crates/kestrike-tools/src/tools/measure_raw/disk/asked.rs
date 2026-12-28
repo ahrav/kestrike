@@ -1,4 +1,4 @@
-//! `read` parses arguments after `point` or `condition` into an `Asked`. It rejects flags
+//! `read` parses arguments after `sweep`, `point` or `condition` into an `Asked`. It rejects flags
 //! invalid for the selected subcommand and values outside their bounds.
 
 use std::collections::HashSet;
@@ -14,30 +14,35 @@ pub(super) const MIB: u64 = 1 << 20;
 pub(super) const SIZE_LEAST: u64 = 4096;
 pub(super) const DEPTH_MAX: u64 = 256;
 const CPUS_MAX: u32 = 4096;
-const FLAGS: [&str; 10] = [
+const RATE_MAX: u64 = 1_000_000_000;
+const FLAGS: [&str; 12] = [
     "--condition",
     "--cpus",
     "--limit-s",
     "--fio",
     "--record",
     "--span",
+    "--workload",
     "--load",
     "--size",
     "--depth",
     "--queues",
+    "--rate",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Word {
+    Sweep,
     Point,
     Condition,
 }
 
 impl Word {
-    pub(in super::super) const ALL: [Word; 2] = [Word::Point, Word::Condition];
+    pub(in super::super) const ALL: [Word; 3] = [Word::Sweep, Word::Point, Word::Condition];
 
     pub(in super::super) fn name(self) -> &'static str {
         match self {
+            Word::Sweep => "sweep",
             Word::Point => "point",
             Word::Condition => "condition",
         }
@@ -45,6 +50,7 @@ impl Word {
 
     fn flags(self) -> &'static [&'static str] {
         match self {
+            Word::Sweep => &FLAGS[..7],
             Word::Point => &FLAGS,
             Word::Condition => &FLAGS[..6],
         }
@@ -56,26 +62,34 @@ pub(super) enum Condition {
     AsFound,
     Fresh,
     Preconditioned,
+    Sustained,
 }
 
 impl Condition {
-    const MADE: [Condition; 2] = [Condition::Fresh, Condition::Preconditioned];
+    const MADE: [Condition; 3] = [
+        Condition::Fresh,
+        Condition::Preconditioned,
+        Condition::Sustained,
+    ];
 
     pub(super) fn name(self) -> &'static str {
         match self {
             Condition::AsFound => "as-found",
             Condition::Fresh => "fresh",
             Condition::Preconditioned => "preconditioned",
+            Condition::Sustained => "sustained",
         }
     }
 }
 
+/// `size` is `None` for the sizes of the workload file. `rate` is one drive's requests a second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Point {
     pub(super) load: Load,
-    pub(super) size: u64,
+    pub(super) size: Option<u64>,
     pub(super) depth: u64,
     pub(super) queues: u64,
+    pub(super) rate: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +101,7 @@ pub(super) struct Asked {
     pub(super) fio: String,
     pub(super) record: PathBuf,
     pub(super) span: Option<u64>,
+    pub(super) workload: Option<PathBuf>,
     pub(super) point: Option<Point>,
 }
 
@@ -126,8 +141,10 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
         }
     }
     let name = word.name();
-    if drives.is_empty() {
-        return Err(format!("{name} takes one --drive or more"));
+    let one = word == Word::Sweep;
+    if drives.is_empty() || (one && drives.len() > 1) {
+        let more = if one { "" } else { " or more" };
+        return Err(format!("{name} takes one --drive{more}"));
     }
     let values = input::flags(&rest, FLAGS)?;
     let mut stated = [None; FLAGS.len()];
@@ -162,20 +179,26 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
         stated => Condition::MADE
             .into_iter()
             .find(|made| Some(made.name()) == stated)
-            .ok_or("--condition is fresh or preconditioned")?,
+            .ok_or("--condition is fresh, preconditioned or sustained")?,
     };
     let list = needed("--cpus")?;
+    let workload = of("--workload").map(PathBuf::from);
     let point = match word {
-        Word::Condition => None,
+        Word::Sweep | Word::Condition => None,
         Word::Point => {
             let load = needed("--load")?;
             let known = Load::CLIMBED.into_iter().find(|known| known.name() == load);
             let load = known.ok_or_else(|| format!("--load {load:?} is no load"))?;
+            let size = sized("--size", SIZE_LEAST, MIB)?;
+            if size.is_some() == workload.is_some() {
+                return Err("point takes one of --size and --workload".to_owned());
+            }
             Some(Point {
                 load,
-                size: sized("--size", SIZE_LEAST, MIB)?.ok_or("point needs --size")?,
+                size,
                 depth: counted("--depth", DEPTH_MAX)?,
                 queues: counted("--queues", u64::from(CPUS_MAX))?,
+                rate: sized("--rate", 1, RATE_MAX)?,
             })
         }
     };
@@ -188,6 +211,7 @@ pub(super) fn read(word: Word, args: &[OsString]) -> Result<Asked, String> {
         fio: needed("--fio")?.to_owned(),
         record: PathBuf::from(needed("--record")?),
         span: sized("--span", MIB, u64::MAX)?,
+        workload,
         point,
     })
 }
@@ -231,8 +255,9 @@ Conditions, made by the command:
 the drive or the span once is bounded by --limit-s alone. SIGINT, SIGTERM, SIGHUP, the limit and a
 refused run end fio, and the command writes its record with exit 1 and the cause as refusal. A
 SIGKILL of the command leaves fio to its own end and the record empty.
-The record states the entries of a device queue. device_depth is the part of a queue's depth that
-those entries hold; the rest waits in the kernel.
+The record names each processor with the device queue that the kernel gives it, and the entries of a
+queue. device_depth is the part of a queue's depth that those entries hold; the rest waits in the
+kernel.
 The latency figures are fio's lat_ns, from ahead of a request's submit to its completion. A write
 is direct; the record holds the drive's write-cache report, and the command flushes nothing.
 Exit 0 behind a whole record, 1 for a refusal, 2 for a command line of another form."
@@ -242,26 +267,63 @@ Exit 0 behind a whole record, 1 for a refusal, 2 for a command line of another f
 
 pub(super) fn usage(word: Word) -> &'static str {
     match word {
+        Word::Sweep => usage!(
+            "sweep",
+            " --drive PATH=SERIAL --condition fresh|preconditioned|sustained
+                         --cpus LIST --limit-s N --fio PATH --record FILE [--span BYTES]
+                         [--workload FILE]",
+            "Drives one raw disk to the plateau of each load and size, and records each plateau with the
+drive's condition and what bound it. The loads are random reads, sequential writes and a mix of 95
+percent random reads and 5 percent sequential writes. The sizes are the powers of two from 4 KiB
+to 1 MiB, and with --workload the object sizes of that workload file, drawn as measure-raw's
+standing job file splits them. The record then gives payload bytes a second beside the drive's.",
+            "  sustained       those passes, then random 4 KiB overwrites of the span in runs of 75 s, back to
+                  back, for 1,800 s or more and until the last five runs settle: their range is
+                  at most 20 percent of their mean, and the best line through them moves by at
+                  most 10 percent of it. The five starts span five minutes, which the record
+                  names as window_s: a slower drift is not seen. A drive that has not settled in
+                  5,400 s ends the command with exit 1.
+Reads come first. Ahead of each load that writes, fresh is made again, and under sustained the
+overwrites run again until five runs settle.
+Each climb starts at one queue of depth 1. It doubles the depth while that raises the bytes a
+second by 2 percent or more, else the queues, and goes back to the depth behind each gain, so a
+rate that is flat in depth on one queue goes on. Each rung runs 10 s behind 2 s of warm-up. bound
+is drive where a doubled depth and a doubled count of queues each raised the rate by under 2
+percent; the climb then has a ceiling. Some drives serve even and odd device queues from two halves,
+and the processor picks the queue. So where the doubled count's processors stand on queues of one
+parity, the count is doubled once more before the climb ends. The record holds each processor with
+its queue. It is unsettled, with no ceiling, where the processors or
+the depth of 256 ran out first, and ran_out names which. It is cut where the command ended. A
+count of processors that is no power of two leaves the rest unused. least_in_flight is the least
+depth times queues within 2 percent of the best rung.
+"
+        ),
         Word::Point => usage!(
             "point",
             " --drive PATH=SERIAL [--drive PATH=SERIAL ...]
                          --load random-read|sequential-write|mixed-95-5
-                         --size BYTES --depth N --queues N [--condition fresh|preconditioned]
-                         --cpus LIST --limit-s N --fio PATH --record FILE [--span BYTES]",
+                         --size BYTES|--workload FILE --depth N --queues N [--rate N]
+                         [--condition fresh|preconditioned|sustained] --cpus LIST --limit-s N
+                         --fio PATH --record FILE [--span BYTES]",
             "Measures one raw point for 10 s behind 2 s of warm-up, on each named drive at the same time.
 --depth is a queue's, 1 to 256, and --queues each drive's; the drives share LIST in equal parts.
-The loads are random reads, sequential writes and a mix of 95 percent random reads and 5 percent
-sequential writes. --size is a multiple of 4 KiB up to 1 MiB.",
-            "Without --condition the record reads as-found, which is no condition for a ceiling or a share.
+--rate is each drive's requests a second, divided over its queues and rounded down for each job;
+the record holds what the jobs offered together. Pacing is linear. fio waits for the requests in
+flight ahead of each pause, so how many are in flight follows from the rate and the drive, and the
+record holds fio's own depth levels. At a rate the sizes of a workload run as one job each, and the
+record holds the p99 of each size.",
+            "  sustained       as measure-raw sweep --help states it.
+Without --condition the record reads as-found, which is no condition for a ceiling or a share.
 "
         ),
         Word::Condition => usage!(
             "condition",
             " --drive PATH=SERIAL [--drive PATH=SERIAL ...]
-                             --condition fresh|preconditioned --cpus LIST --limit-s N --fio PATH
-                             --record FILE [--span BYTES]",
+                             --condition fresh|preconditioned|sustained --cpus LIST --limit-s N
+                             --fio PATH --record FILE [--span BYTES]",
             "Makes a condition on each named drive at the same time and measures no load.",
-            ""
+            "  sustained       as measure-raw sweep --help states it.
+"
         ),
     }
 }

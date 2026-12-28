@@ -4706,7 +4706,7 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 | 4 | `kestrike-measure` | the cell's `KESTRIKE_CELL_` variables and the workload file; `measure` starts `measure-tape tape` and `measure-judge samples` from the tools binary | the run's samples file `cell-samples`, its `MEASURE` lines and its `RECORD` line |
 | 5 | `measure-trace` | a checkout, the binary `kestrike-measure` and a bound in seconds | a new evidence directory of one run of `kestrike-measure measure` under trace |
 | 6 | `measure-judge` | a workload file and a samples file; `fio` and `fio-shape` read an fio output and its receipt | the `MEASURE` lines of a judged run; `fio-run` writes the fio output and its receipt |
-| 7 | `measure-raw` | the cell's `KESTRIKE_CELL_` variables; it runs `measure-judge fio-run` and `measure-judge fio`; `point` and `condition` read a drive named by its serial | the record and the `MEASURE` lines of one raw measure of a cell; `point` and `condition` write the record of a raw drive |
+| 7 | `measure-raw` | the cell's `KESTRIKE_CELL_` variables; it runs `measure-judge fio-run` and `measure-judge fio`; `sweep`, `point` and `condition` read a drive named by its serial | the record and the `MEASURE` lines of one raw measure of a cell; `sweep`, `point` and `condition` write the record of a raw drive |
 | 8 | `measure-raw-pair` | a workload file and the raw samples files of the volume and of the wire | the `MEASURE` lines of the kind's raw pair; `--record` writes its record |
 | 9 | `measure-drive` | `plan` reads a workload file; `dry` reads a plan and a tape | the measuring driver's plan; `dry` writes the samples file of a run on the stand-in |
 | 10 | `measure-pair` | a workload file and the samples file of the measuring driver or of the hit gate | the `MEASURE` lines of a judged pair; `--record` writes its record |
@@ -4755,11 +4755,12 @@ difference inside the limit as well.
 ## The raw drive words
 
 `measure-raw` without a word is sized by a workload file and stays the raw side of the sealed rows.
-Two words of the same tool are sized by the drive. Each destroys the data of the drive it names, and
+Three words of the same tool are sized by the drive. Each destroys the data of the drive it names, and
 `bash scripts/tool.sh measure-raw WORD --help` states its flags, refusals and exit codes.
 
 | Word | What it does |
 | --- | --- |
+| `measure-raw sweep` | climbs over depth and queues to the plateau of each load and size on one drive, and names what bound each |
 | `measure-raw point` | measures one load at one request size, depth and count of queues, on one or more drives at the same time |
 | `measure-raw condition` | puts one or more drives into a stated condition and measures nothing |
 
@@ -4771,7 +4772,19 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
 
 - `--drive PATH=SERIAL` is the mark of a drive that may be destroyed. `lsblk -d -o NAME,SERIAL`
   prints the serial. The command needs read and write access to the drive's node and no other right.
-- The command makes the condition itself: `fresh` or `preconditioned`. Without one the record reads
+- A climb is a ceiling only where its `bound` reads `drive`. Read `ceiling` alone: it is null where
+  the bound reads `unsettled`, because the processors or the depth of 256 ran out, and where it reads
+  `cut`, because the command ended. For an `unsettled` climb give the sweep more processors.
+- Some local disks serve their even and their odd device queues from two halves, and the kernel gives
+  each processor one queue. A climb over queues of one parity therefore ends behind a second doubling.
+  The record lists each processor with its queue as `processor_queues`.
+- With `--workload FILE` a sweep adds the sizes of that workload, and `payload_bytes_per_s` counts the
+  objects' own bytes. A point at `--rate` runs each size as a job of its own and states the p99 of
+  each size.
+- A sweep has no fixed length: it takes the runs of each climb, 12 s each, and the condition ahead of
+  each load. Two passes over the whole drive open `preconditioned` and `sustained`, whatever the
+  span. Set `--limit-s` with room: a sweep that reaches it keeps its finished climbs and exits 1.
+- The command makes the condition itself: `fresh`, `preconditioned` or `sustained`. Without one the record reads
   `as-found`, and no ceiling and no share is read from such a record.
 - The command holds the drive with `O_EXCL`, which another fio started by hand passes by. It
   therefore compares the kernel's count of the drive's sectors around each run of fio with the
@@ -4779,7 +4792,7 @@ bash scripts/tool.sh measure-raw point --drive /dev/nvme1n1=SERIAL --condition f
   what it read from every disk, so a foreign request smaller than fio's reads of its own program can
   pass on the first run.
 - The record is one JSON object of `form` 1. It names the drive, the machine, the boot, the tools
-  binary's digest, the condition's steps and, for each point, the rates, the p50, p90 and p99 of the
+  binary's digest, the condition's steps and, for each rung or point, the rates, the p50, p90 and p99 of the
   reads and of the writes from ahead of the submit, a queue's share of its processor and fio's own
   depth levels. It states the entries of a device queue: a depth above them waits in the
   kernel, so a rung holds `depth` as asked and `device_depth` as the device holds it. `exit` is 1 and `refusal` holds the cause where the command ended early. An empty
