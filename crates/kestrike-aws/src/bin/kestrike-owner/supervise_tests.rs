@@ -6,14 +6,16 @@
 //! cases of the exercise's four words, `start`, `kill`, `supervised-restart` and `stop`, which read the
 //! same record: each runs its word over stand-ins for the unit's service manager, the bind command and the
 //! wait between two looks ([`Stand`]), and the wait writes what a supervisor would have written by then, so
-//! no case of them reads a clock. The stand-ins also say which of the record's children run. The kill's
-//! case and the case of the process's own word alone start a process, a `sleep` that their record names.
+//! no wait of them reads a clock. The stand-ins also say which of the record's children run. The kill's
+//! case and the case of the process's own word alone start a process, a `sleep` that their record names,
+//! and the kill's case takes real readings of the boot clock, which its word prints.
 //!
 //! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The three
-//! process cases run the word in a fresh process of this test executable. One gives the word a stub script
-//! as its program. In the other two the test executable is the executable the supervisor starts as its
-//! child: it answers the words of `run` as libtest answers an option it does not know, with one line on
-//! standard error and a status that is no end of `run`.
+//! process cases of `supervise` and `status` run the word in a fresh process of this test executable, and
+//! so do the exercise's two beside them. Of the three, one gives the word a stub script as its program. In
+//! the other two the test executable is the executable the supervisor starts as its child: it answers the
+//! words of `run` as libtest answers an option it does not know, with one line on standard error and a
+//! status that is no end of `run`.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
