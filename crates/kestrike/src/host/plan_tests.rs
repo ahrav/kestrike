@@ -2755,12 +2755,32 @@ fn single_reach_serving(
 }
 
 fn single_reach_served(
-    (kind, facts): (DeviceKind, AttachFacts),
+    device: (DeviceKind, AttachFacts),
     plan: &Plan,
     bytes: u64,
     (role, volume): (Role, &Volume),
     serving: (usize, Option<Stepping>),
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> Exit {
+    let held = (bytes, (role, volume));
+    single_reach_over(device, plan, held, serving, script, |_, _, storage| {
+        let client = StoreClient::open(volume.store.clone(), MemLog::default());
+        Lane::inline(client.unwrap(), storage)
+    })
+}
+
+/// Tests use `lane` to supply the store for the tenure's duties.
+fn single_reach_over<S: Store, L: WatermarkLog>(
+    (kind, facts): (DeviceKind, AttachFacts),
+    plan: &Plan,
+    (bytes, (role, volume)): (u64, (Role, &Volume)),
+    serving: (usize, Option<Stepping>),
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+    lane: impl for<'s, 'e> FnOnce(
+        &HostGate,
+        &'s Scope<'s, 'e>,
+        &'s Storage<TestPlatform>,
+    ) -> Lane<'s, S, L, TestPlatform>,
 ) -> Exit {
     let _assumed = assume_label(kind);
     let (storage, arena) = initialized(plan, role);
@@ -2798,18 +2818,7 @@ fn single_reach_served(
         time,
         renewal: Some(&mut renewal),
     };
-    served(
-        plan,
-        &storage,
-        acquired,
-        serving,
-        script,
-        |_, _, storage| {
-            let client = StoreClient::open(volume.store.clone(), MemLog::default());
-            Lane::inline(client.unwrap(), storage)
-        },
-        None,
-    )
+    served(plan, &storage, acquired, serving, script, lane, None)
 }
 
 #[test]

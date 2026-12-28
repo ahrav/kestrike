@@ -28957,7 +28957,11 @@
         "storage::checkpoint::tests::open_suffix_reserves_up_to_the_last_lsn",
         "storage::recovery::suffix_tests::an_append_whose_extents_need_the_overlap_sort_allocates_nothing_once_the_span_buffer_is_sized",
         "storage::recovery::suffix_tests::the_overlap_check_of_an_entry_reads_only_its_own_spans",
-        "storage::recovery::delta_tests::the_overlap_check_ignores_what_its_buffer_held_and_leaves_it_empty"
+        "storage::recovery::delta_tests::the_overlap_check_ignores_what_its_buffer_held_and_leaves_it_empty",
+        "host::plan::tests::ring::a_power_cut_at_a_drawn_block_of_a_turned_journal_restarts_on_each_acknowledged_removal",
+        "host::plan::tests::ring::a_publish_the_store_leaves_unanswered_under_reuse_frees_no_unit_until_a_commit_is_acknowledged",
+        "host::plan::tests::ring::a_tenure_whose_capacity_counts_no_floor_ends_at_the_end_its_store_reserved_and_restarts_on_each_removal",
+        "host::plan::tests::ring::a_failed_block_write_that_lands_at_the_cut_finds_its_own_block_on_its_unit"
       ],
       "controls": [
         {
