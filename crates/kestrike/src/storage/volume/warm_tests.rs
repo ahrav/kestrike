@@ -2252,8 +2252,9 @@ fn steps(storage: &Storage<TestPlatform>, slots: impl Iterator<Item = usize>) ->
         .collect()
 }
 
-/// Before the final `Stage::Install` tick, the eviction list read from its tail holds each lane's slots in ascending
-/// order.
+/// A load whose entries ascend by slot over three destinations installs each lane's slots in slot order, whatever
+/// destination holds an entry and across the ticks a lane takes: within a lane the insertion steps ascend with the
+/// slots.
 #[test]
 fn an_ascending_load_installs_each_lane_in_slot_order_across_destinations_and_ticks() {
     let (store, entries, _) = written_in(many, 200);
@@ -2277,12 +2278,7 @@ fn an_ascending_load_installs_each_lane_in_slot_order_across_destinations_and_ti
                     .all(|converted| converted.late.is_empty())
             );
             let mut installs = 0;
-            let mut spliced = Vec::new();
             while stage(volume) == Some(Stage::Install) {
-                let pool = storage.live_pool().unwrap();
-                let mut access = pool.lock().unwrap();
-                spliced = access.tables().queue().members();
-                access.release();
                 tick(volume, control);
                 installs += 1;
                 assert!(installs < 64, "the installs end");
@@ -2290,20 +2286,11 @@ fn an_ascending_load_installs_each_lane_in_slot_order_across_destinations_and_ti
             assert!(installs > 1, "{installs} install ticks");
             let installed = steps(storage, entries.iter().map(CaptureEntry::slot));
             assert!(installed.iter().all(|&(_, step)| step > 0));
-            assert!(
-                spliced.len() > lane,
-                "the ticks ahead of the last filled a lane"
-            );
-            spliced.reverse();
-            for first in 0..spliced.len() {
-                let later = spliced[first + 1..].iter();
-                let next = later
-                    .copied()
-                    .find(|slot| slot / lane == spliced[first] / lane);
+            for pair in installed.windows(2) {
+                let ((low, before), (high, after)) = (pair[0], pair[1]);
                 assert!(
-                    next.is_none_or(|next| spliced[first] < next),
-                    "slot {} spliced ahead of slot {next:?}",
-                    spliced[first]
+                    low / lane != high / lane || before < after,
+                    "slot {low} at step {before}, slot {high} at step {after}"
                 );
             }
         },
@@ -3568,7 +3555,7 @@ fn a_load_with_nothing_to_restore_opens_empty_and_reaches_live() {
 #[test]
 fn an_install_reaching_the_last_insertion_step_loads_and_one_past_it_refuses() {
     let (store, entries, _) = written(3);
-    for (clock, loads) in [(u64::MAX - 128, true), (u64::MAX - 127, false)] {
+    for (clock, loads) in [(u64::MAX - 3, true), (u64::MAX - 2, false)] {
         relaunch(&store, whole(&entries), |storage, volume, control| {
             reach(volume, control, Stage::Install);
             let pool = storage.live_pool().unwrap();

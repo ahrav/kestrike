@@ -1309,8 +1309,8 @@ pub(super) fn walk_turn<P: Platform>(
     mut cut: Cut,
 ) -> Walked {
     let mut copied = true;
-    let visited = storage.capture_walk(counter, UNIT_ENTRIES as usize, |entry, age| {
-        copied = copied && cut.push_aged(entry, age, &budget).is_ok();
+    let visited = storage.capture_walk(counter, UNIT_ENTRIES as usize, |entry, visited| {
+        copied = copied && cut.push_marked(entry, visited, &budget).is_ok();
     });
     match visited {
         // `copied` turns false only inside the sink, which `capture_walk` runs for an unabandoned pass.

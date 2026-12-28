@@ -586,9 +586,9 @@ The places differ on three more points.
   `crates/kestrike/src/storage/recovery/delta_replay.rs`, `patch`:
   "the suffix's live entries in replay order"; `crates/kestrike/src/storage/volume/warm.rs`, `convert`:
   "is omitted, and its units stay free"). A slot
-  of checkpoint unit version 3 also states the eviction hand and, for each member, a read mark and an age class:
-  the load sets the restored members' marks and their order in the eviction list from them, and they decide no
-  entry that the load installs and no byte that it serves. A
+  of checkpoint unit version 3 also states the eviction hand and, for each member, a read mark: the load sets
+  the restored members' marks and the slot its eviction list starts at from them, and they decide no entry
+  that the load installs and no byte that it serves. A
   change of the definition is a decision (`docs/DECISIONS.md`, the decision that defines the eligible
   membership: "A change of this definition is a decision of this file."). At a planned transfer the code stops
   fills ahead of the drain's capture pass. Before the deadline the machine returns `Step::StopFills` on its

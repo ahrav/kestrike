@@ -73,8 +73,6 @@ const COMPACT_FORM: u32 = 1;
 /// Unit 0 of a slot sets `STATES_HAND` in the word at `STATED` when it records an eviction hand.
 const STATED: usize = HEADER + 24;
 const STATES_HAND: u64 = 2;
-#[cfg(test)]
-const STATES_CLASSES: u64 = 4;
 
 /// Unit 0 of a slot holds the hand's slot in the word at `HAND_SLOT` and the session that set the hand at
 /// `HAND_SESSION`.
@@ -105,11 +103,11 @@ const BLOCK: &str = "an accepted journal block sealed again differs from its byt
 const SLOT: &str = "an accepted slot of the written form encoded again differs from its bytes";
 const COMPACT: &str = "an accepted slot of the compact form loads other entries than its encoding";
 
-/// `Stated` supplies the encoder with an accepted slot's `entries`, the age byte of each in `ages`, and the key
+/// `Stated` supplies the encoder with an accepted slot's `entries`, the read mark of each in `marks`, and the key
 /// pair and the hand that the slot's unit 0 records.
 struct Stated<'e> {
     entries: &'e [CaptureEntry],
-    ages: &'e [u8],
+    marks: &'e [bool],
     pair: Option<KeyPair>,
     hand: Option<CutHand>,
 }
@@ -119,8 +117,8 @@ impl Members for Stated<'_> {
         &self,
         mut each: impl FnMut(Member<'_>) -> Result<(), EncodeRefusal>,
     ) -> Result<(), EncodeRefusal> {
-        let mut ages = self.ages.iter().copied();
-        (self.entries).members(|member| each(member.aged(ages.next().unwrap_or(0))))
+        let mut marks = self.marks.iter().copied();
+        (self.entries).members(|member| each(member.marked(marks.next().unwrap_or(false))))
     }
 
     fn pair(&self) -> Option<KeyPair> {
@@ -507,10 +505,10 @@ impl Generation {
                 let Some(entries) = accepted(&load) else {
                     return Ok(());
                 };
-                let (ages, hand) = (ages(&load), stated_hand(unit(bytes, 0)));
+                let (marks, hand) = (marks(&load), stated_hand(unit(bytes, 0)));
                 let stated = Stated {
                     entries: &entries,
-                    ages: &ages,
+                    marks: &marks,
                     pair: load.pair,
                     hand: hand.map(|(slot, session)| CutHand {
                         slot,
@@ -540,7 +538,7 @@ impl Generation {
                     return held(seals_to(&encoded, bytes), SLOT);
                 }
                 let again = self.loaded(checkpoint, &encoded);
-                let same = accepted(&again) == Some(entries) && self::ages(&again) == ages;
+                let same = accepted(&again) == Some(entries) && self::marks(&again) == marks;
                 held(same, COMPACT)
             }
             Format::Blocks(first) => (0..self.units()).try_for_each(|at| {
@@ -654,12 +652,11 @@ fn installed(load: &SlotLoad) -> Option<Vec<CaptureEntry>> {
     installs.then(|| chunks.flat_map(|chunk| chunk.placed().map(entry)).collect())
 }
 
-/// `ages` returns age bytes in the same order as the entries from `accepted(&load)`: the read mark in bit 0 and the
-/// age class above it.
-fn ages(load: &SlotLoad) -> Vec<u8> {
+/// `marks` returns read marks in the same order as the entries from `accepted(&load)`.
+fn marks(load: &SlotLoad) -> Vec<bool> {
     let chunks = load.shards.iter().flatten();
     (chunks.flat_map(|chunk| chunk.placed()))
-        .map(|(_, loaded, _)| u8::from(loaded.visited()) | loaded.class() << 1)
+        .map(|(_, loaded, _)| loaded.visited())
         .collect()
 }
 

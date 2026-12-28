@@ -200,19 +200,6 @@ pub struct CutHand {
     pub slot: u32,
     pub swept: bool,
 }
-
-pub(crate) const AGE_CLASSES: u64 = 128;
-
-/// For a pass cut at `t0`, the class is nondecreasing in `step`. Steps at or below the effective lower bound take
-/// class 0. The bound is `oldest` when `oldest` lies in `1..=t0`, and `t0` otherwise.
-pub(crate) fn age_class(step: u64, oldest: u64, t0: u64) -> u8 {
-    let low = match (1..=t0).contains(&oldest) {
-        true => oldest,
-        false => t0,
-    };
-    let width = (t0 - low) / AGE_CLASSES + 1;
-    (step.saturating_sub(low) / width).min(AGE_CLASSES - 1) as u8
-}
 // One in-flight pass. `saved` is the side list of removed, unvisited snapshot members and holds at most `cap` entries.
 #[derive(Debug)]
 struct Pass {
@@ -278,7 +265,6 @@ pub struct Capture {
     counter: u64,
     pass: Option<Pass>,
     pub(crate) scratch: CaptureEntry,
-    pub(crate) span: u32,
     /// The tenure's mutation suffix, guarded by the same mutex as the membership so its sequence is the
     /// linearization order of membership changes and capture starts.
     pub(crate) suffix: super::suffix::SuffixLog,

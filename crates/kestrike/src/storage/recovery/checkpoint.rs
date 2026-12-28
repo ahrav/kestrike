@@ -36,16 +36,16 @@
 //! 0 for the rows below, 1 for the compact form. A unit of a form above 1 fails its content check.
 //!
 //! - Unit 0: `0..8` row count, `8..16` entry count, `16..20` unit count, `20..24` form, `24..32` the parts it states
-//!   (bit 0 the writer's index key pair, bit 1 the eviction hand, bit 2 the age classes), `32..48` the pair,
-//!   `48..52` the hand's slot, `52..56` zero, `56..64` the hand's session. Bits 1 and 2 are set together. A clear
-//!   bit 0 or bit 1 requires every byte of its part to be zero, and every byte from 64 on is zero.
+//!   (bit 0 the writer's index key pair, bit 1 the eviction hand), `32..48` the pair, `48..52` the hand's slot,
+//!   `52..56` zero, `56..64` the hand's session. A clear bit in `24..32` requires every byte of its part to be
+//!   zero, and every byte from 64 on is zero.
 //! - A later unit: `0..4` its row count, `4` its form, `5` its mask, `6..8` zero, then from byte 8 its stated
 //!   fields and rows, followed by zero padding. Form 0 uses a zero mask and starts its rows at byte 8.
 //! - A row of form 0: `0..32` entry key, `32..40` allocation, `40..48` session, `48..56` cache version, `56..64`
 //!   deadline, `64..68` lifetime, `68..70` tail, `70..72` the extent's index in its entry, `72..74` the entry's extent
-//!   count, `74` the entry's read mark in bit 0 and its age class in bits 1 to 7, `75..80` zero, `80..88` the
-//!   extent's locator bits, `88..96` zero. A row behind the sector tags holds bytes `0..88` of this layout. Byte 74
-//!   is nonzero only in the first row of an entry, in a slot whose unit 0 states the hand and the age classes.
+//!   count, `74` the entry's read mark in bit 0, `75..80` zero, `80..88` the extent's locator bits, `88..96` zero.
+//!   A row behind the sector tags holds bytes `0..88` of this layout. The read mark is set only in the first row of
+//!   an entry, in a slot whose unit 0 states the hand.
 //! - A compact data unit (form 1) states once, from byte 8, each field its mask names, in mask-bit order: bit 0 the
 //!   session (8 bytes), bit 1 the cache version (8), bit 2 the deadline (8), bit 3 the lifetime (4), bit 4 the tail
 //!   (2), bit 5 the extent's index (2) and bit 6 the entry's extent count (2); bit 7 is zero. Each row then holds the key (32), the allocation (8) and the extent's locator (8), then each field the
@@ -260,11 +260,8 @@ const STATES_PAIR: u64 = 1;
 /// Bit 1 of unit 0's word at [`KEYED_AT`] states the eviction hand.
 const STATES_HAND: u64 = 2;
 
-/// Bit 2 of unit 0's word at [`KEYED_AT`] states that byte 74 of an entry's first row holds its age class.
-const STATES_CLASSES: u64 = 4;
-
-/// A row's word at byte 72 holds byte 74, the entry's read mark and age class, in bits 16 to 23.
-const ROW_AGE: u32 = 16;
+/// Bit 16 of a row's word at byte 72 is bit 0 of byte 74, the entry's read mark.
+const ROW_MARK: u64 = 1 << 16;
 
 pub(crate) const KEYED_VERSION: u32 = READ_FORM + 1;
 
@@ -459,14 +456,14 @@ const FIELDS: usize = 9;
 pub(crate) struct Member<'a> {
     fields: &'a [u64; FIELDS],
     extents: &'a [u64],
-    /// Bit 0 of `age` is the member's read mark and bits 1 to 7 its age class.
-    age: u8,
+    /// `visited` carries the member's read mark.
+    visited: bool,
 }
 
 #[cfg(any(test, fuzzing))]
 impl Member<'_> {
-    pub(crate) fn aged(self, age: u8) -> Self {
-        Self { age, ..self }
+    pub(crate) fn marked(self, visited: bool) -> Self {
+        Self { visited, ..self }
     }
 }
 
@@ -529,7 +526,7 @@ impl Members for [CaptureEntry] {
             each(Member {
                 fields: &fields(entry),
                 extents: &entry.extents,
-                age: 0,
+                visited: false,
             })
         })
     }
@@ -538,8 +535,8 @@ impl Members for [CaptureEntry] {
 /// The words a [`Cut`] packs of one member before its extent words: its rows' leading words and its extent count.
 const HEAD: usize = FIELDS + 1;
 
-/// Bits 56 to 63 of a [`Cut`] member's count word carry the member's age byte.
-const CUT_AGE: u32 = 56;
+/// Bit 63 of a [`Cut`] member's count word carries the member's read mark.
+const CUT_MARK: u64 = 1 << 63;
 
 /// The words of one [`Cut`] chunk: 64 KiB, which holds the 451 words of one walk turn's one-extent members many
 /// times over. A member larger than a chunk gets a chunk of its own size.
@@ -582,19 +579,19 @@ impl Cut {
         entry: &CaptureEntry,
         budget: &EngineBudget,
     ) -> Result<(), EncodeRefusal> {
-        self.push_aged(entry, 0, budget)
+        self.push_marked(entry, false, budget)
     }
 
-    /// Bit 0 of `age` sets the copied member's read mark and bits 1 to 7 its age class.
+    /// `visited` sets the copied member's read mark.
     ///
     /// # Errors
     ///
     /// As [`push`](Self::push).
     #[inline]
-    pub fn push_aged(
+    pub fn push_marked(
         &mut self,
         entry: &CaptureEntry,
-        age: u8,
+        visited: bool,
         budget: &EngineBudget,
     ) -> Result<(), EncodeRefusal> {
         let extents = &entry.extents[..];
@@ -606,7 +603,7 @@ impl Cut {
         }
         let chunk = &mut self.chunks[self.used - 1];
         let [f0, f1, f2, f3, f4, f5, f6, f7, f8] = fields(entry);
-        let mark = u64::from(age) << CUT_AGE;
+        let mark = if visited { CUT_MARK } else { 0 };
         // A member of one extent, the common shape, is one copy of a length the compiler knows.
         match extents {
             [extent] => {
@@ -743,11 +740,11 @@ impl Members for Cut {
             let mut rest = &chunk[..];
             while let Some((head, after)) = rest.split_first_chunk::<HEAD>() {
                 let [fields @ .., count] = head;
-                let (extents, after) = after.split_at((*count & !(0xFF << CUT_AGE)) as usize);
+                let (extents, after) = after.split_at((*count & !CUT_MARK) as usize);
                 each(Member {
                     fields,
                     extents,
-                    age: (*count >> CUT_AGE) as u8,
+                    visited: *count & CUT_MARK != 0,
                 })?;
                 rest = after;
             }
@@ -843,20 +840,17 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
             }
             let unit = &mut out[used - 1];
             let at = start + ROWS_AT + filled * stride;
-            let age = match hand.is_some() && index == 0 {
-                true => member.age,
-                false => 0,
-            };
+            let marked = member.visited && hand.is_some() && index == 0;
             if write == BlockWrite::Atomic {
                 put_row(
                     &mut unit[at..at + ROW_LEN],
                     &member,
-                    (index as u16, age),
+                    (index as u16, marked),
                     *extent,
                 );
             } else {
                 let mut row = [0; ROW_LEN];
-                put_row(&mut row, &member, (index as u16, age), *extent);
+                put_row(&mut row, &member, (index as u16, marked), *extent);
                 debug_assert!(row[stride..].iter().all(|&byte| byte == 0));
                 unit[at..at + stride].copy_from_slice(&row[..stride]);
             }
@@ -873,8 +867,7 @@ pub(crate) fn encode_counted<M: Members + ?Sized>(
     first[start + 16..start + 20].copy_from_slice(&count.to_le_bytes());
     let mut written = FORM_AT;
     if pair.is_some() || hand.is_some() {
-        let stated =
-            pair.map_or(0, |_| STATES_PAIR) | hand.map_or(0, |_| STATES_HAND | STATES_CLASSES);
+        let stated = pair.map_or(0, |_| STATES_PAIR) | hand.map_or(0, |_| STATES_HAND);
         let [k0, k1] = pair.map_or([0, 0], KeyPair::words);
         first[start + FORM_AT..start + KEYED_AT].fill(0);
         first[start + KEYED_AT..start + PAIR_AT].copy_from_slice(&stated.to_le_bytes());
@@ -937,10 +930,10 @@ fn zeros<T: Clone + Default>(len: usize) -> Option<Vec<T>> {
 }
 
 /// Writes the row of extent `extent`, the `index`th of `member`, whose extent count a row's 16 bits hold.
-fn put_row(row: &mut [u8], member: &Member<'_>, (index, age): (u16, u8), extent: u64) {
+fn put_row(row: &mut [u8], member: &Member<'_>, (index, marked): (u16, bool), extent: u64) {
     let [f0, f1, f2, f3, f4, f5, f6, f7, expiry] = *member.fields;
     let count = member.extents.len() as u16;
-    let mark = u64::from(age) << ROW_AGE;
+    let mark = if marked { ROW_MARK } else { 0 };
     #[cfg(test)]
     let tail = u64::from(ROW_TAIL.with(std::cell::Cell::get));
     #[cfg(not(test))]
@@ -981,9 +974,8 @@ struct Row {
     print: u64,
     dest: u32,
     form: Form,
-    /// Only a row with `index == 0` carries a nonzero `age`: the entry's read mark in bit 0 and its age class in
-    /// bits 1 to 7.
-    age: u8,
+    /// Only a row with `index == 0` can carry the entry's read mark.
+    visited: bool,
 }
 
 impl Row {
@@ -1009,7 +1001,6 @@ impl Row {
 
     /// The entry of a row that is its entry's only one, without its extent.
     fn loaded(&self) -> Loaded {
-        let (tail, extents) = pack(self.tail, 1, self.age);
         Loaded {
             identity: Identity {
                 key: self.key,
@@ -1019,8 +1010,8 @@ impl Row {
             },
             deadline_ns: self.deadline_ns,
             lifetime_ms: self.lifetime_ms,
-            tail,
-            extents,
+            tail: marked(self.tail, self.visited),
+            extents: 1,
             print: self.print,
         }
     }
@@ -1055,13 +1046,13 @@ fn row(bytes: &[u8; ROW_LEN], marks: bool) -> Option<Row> {
     let u64_at = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
     let u16_at = |at: usize| u16::from_le_bytes(bytes[at..at + 2].try_into().unwrap());
     // Bytes `74..80` are the word at 72 above its low 16 bits, which hold the extent count.
-    let above = u64_at(72) >> ROW_AGE;
-    let age = above as u8;
-    if above > 0xFF || (age != 0 && !marks) || u64_at(88) != 0 {
+    let above = u64_at(72) & !0xFFFF;
+    let visited = above == ROW_MARK;
+    if (above != 0 && !(visited && marks)) || u64_at(88) != 0 {
         return None;
     }
     let (index, count) = (u16_at(70), u16_at(72));
-    (count > 0 && index < count && !(age != 0 && index != 0)).then(|| Row {
+    (count > 0 && index < count && !(visited && index != 0)).then(|| Row {
         key: bytes[..32].try_into().unwrap(),
         allocation: u64_at(32),
         session: u64_at(40),
@@ -1075,7 +1066,7 @@ fn row(bytes: &[u8; ROW_LEN], marks: bool) -> Option<Row> {
         print: 0,
         dest: 0,
         form: Form::Rows,
-        age,
+        visited,
     })
 }
 
@@ -1124,7 +1115,7 @@ fn compact_row(bytes: &[u8], mask: u8, shared: &Shared) -> Option<Row> {
         print: 0,
         dest: 0,
         form: Form::Compact,
-        age: 0,
+        visited: false,
     })
 }
 
@@ -1237,78 +1228,42 @@ pub struct Loaded {
     pub identity: Identity,
     pub deadline_ns: u64,
     pub lifetime_ms: u32,
-    /// [`pack`] encodes the record tail, the extent count and the age byte into `tail` and `extents`.
+    /// Bits 0 to 14 hold the record's tail and bit 15 the entry's read mark.
     tail: u16,
-    extents: u16,
+    pub extents: u16,
     pub print: u64,
 }
 
-const LOW: u16 = 0x0FFF;
+const LOADED_MARK: u16 = 1 << 15;
 
-const _: () = assert!(IO_UNIT <= LOW as usize + 1 && EXTENT_LIMIT <= LOW as u64);
+const _: () = assert!(IO_UNIT <= LOADED_MARK as usize);
 
-/// A tail and a nonzero count of at most [`LOW`] occupy the low 12 bits of a [`Loaded`]'s `tail` and `extents`,
-/// with the age byte's low half above the tail and its high half above the count. Any other pair drops the age
-/// byte: for counts from 1 to 15, `pack` returns `(tail, count << 12)`, preserving the full tail. For every other
-/// count, `pack` returns `(count, 0)`, which decodes with a tail of `u16::MAX`.
-fn pack(tail: u16, extents: u16, age: u8) -> (u16, u16) {
-    if tail <= LOW && (1..=LOW).contains(&extents) {
-        let (low, high) = (u16::from(age & 0xF), u16::from(age >> 4));
-        return (tail | low << 12, extents | high << 12);
-    }
-    match extents {
-        1..=15 => (tail, extents << 12),
-        _ => (extents, 0),
+fn marked(tail: u16, visited: bool) -> u16 {
+    match visited && tail < LOADED_MARK {
+        true => tail | LOADED_MARK,
+        false => tail,
     }
 }
 
 impl Loaded {
     /// `entry`, of at most `u16::MAX` extents, with its key's routing fingerprint `print`.
     fn of(entry: &CaptureEntry, print: u64) -> Self {
-        Self::aged(entry, print, 0)
-    }
-
-    fn aged(entry: &CaptureEntry, print: u64, age: u8) -> Self {
-        let (tail, extents) = pack(entry.tail, entry.extents.len() as u16, age);
         Self {
             identity: identity_of(entry),
             deadline_ns: entry.deadline_ns,
             lifetime_ms: entry.lifetime_ms,
-            tail,
-            extents,
+            tail: entry.tail,
+            extents: entry.extents.len() as u16,
             print,
         }
     }
 
     pub fn tail(&self) -> u16 {
-        match (self.extents & LOW, self.extents >> 12) {
-            (0, 0) => u16::MAX,
-            (0, _) => self.tail,
-            _ => self.tail & LOW,
-        }
-    }
-
-    pub fn extents(&self) -> u16 {
-        match (self.extents & LOW, self.extents >> 12) {
-            (0, 0) => self.tail,
-            (0, count) => count,
-            (count, _) => count,
-        }
-    }
-
-    fn age(&self) -> u8 {
-        match self.extents & LOW {
-            0 => 0,
-            _ => (self.tail >> 12) as u8 | ((self.extents >> 12) as u8) << 4,
-        }
+        self.tail & !LOADED_MARK
     }
 
     pub fn visited(&self) -> bool {
-        self.age() & 1 != 0
-    }
-
-    pub fn class(&self) -> u8 {
-        self.age() >> 1
+        self.tail & LOADED_MARK != 0
     }
 }
 
@@ -1409,7 +1364,7 @@ impl Chunk {
         self.held.entries[self.entries.clone()]
             .iter()
             .map(move |entry| {
-                let (own, later) = rest.split_at(usize::from(entry.extents()));
+                let (own, later) = rest.split_at(usize::from(entry.extents));
                 rest = later;
                 (entry, own)
             })
@@ -1464,7 +1419,7 @@ impl Chunk {
 /// One bit per entry of a chunk, in its entries' order; a missing word holds no bit.
 type Mask = Vec<u64>;
 
-type Route = (u64, u32, u8);
+type Route = (u64, u32, bool);
 
 /// A named slot's load with its ancestry suffixes. A caller installs `shards` once `verdict` is `Ok` and
 /// [`installable`](Self::installable) holds, raises the damage's alarm and reports the suffix; the warm install also
@@ -3483,9 +3438,7 @@ impl Context {
                     })
                 }),
             };
-            let parts = STATES_PAIR | STATES_HAND | STATES_CLASSES;
-            let both = (word & STATES_HAND == 0) == (word & STATES_CLASSES == 0);
-            let stated = (pair.zip(hand)).filter(|_| both && word & !parts == 0);
+            let stated = (pair.zip(hand)).filter(|_| word & !(STATES_PAIR | STATES_HAND) == 0);
             let counted = recorded == named && entries <= rows && stated.is_some();
             let form = Form::of(u32::from_le_bytes(
                 payload[FORM_AT..KEYED_AT].try_into().unwrap(),
@@ -3887,21 +3840,22 @@ impl Regroup {
                         self.put(row.dest as usize, row.loaded(), &[row.extent]);
                         continue;
                     }
-                    (row.open(left), (row.print, row.dest, row.age))
+                    (row.open(left), (row.print, row.dest, row.visited))
                 }
                 held => {
                     if !self.resumes(at, held.is_some(), row) {
                         self.starts += 1;
                     }
                     self.orphan = row.index != 0;
-                    (row.open(left), (row.print, row.dest, row.age))
+                    (row.open(left), (row.print, row.dest, row.visited))
                 }
             };
             if row.index + 1 < row.count {
                 self.open = Some((entry, route, row.index + 1, row.count));
             } else if !std::mem::take(&mut self.orphan) {
-                let (print, dest, age) = route;
-                let whole = Loaded::aged(&entry, print, age);
+                let (print, dest, visited) = route;
+                let mut whole = Loaded::of(&entry, print);
+                whole.tail = marked(whole.tail, visited);
                 self.put(dest as usize, whole, &entry.extents);
             }
         }
@@ -4033,8 +3987,8 @@ mod verification {
     }
 
     /// [`row`] admits exactly the rows whose reserved bytes are zero, whose byte 74 is zero or, for an extent index
-    /// of zero under `marks`, any value, and whose extent index lies below a nonzero extent count. [`put_row`] of an
-    /// admitted row's fields and age byte, for an entry of up to three extents, writes the same bytes back.
+    /// of zero under `marks`, one, and whose extent index lies below a nonzero extent count. [`put_row`] of an
+    /// admitted row's fields and mark, for an entry of up to three extents, writes the same bytes back.
     #[kani::proof]
     #[kani::unwind(97)]
     fn row_codec_round_trips_and_refuses_reserved_bytes() {
@@ -4043,23 +3997,23 @@ mod verification {
         let index = u16::from_le_bytes([bytes[70], bytes[71]]);
         let count = u16::from_le_bytes([bytes[72], bytes[73]]);
         let zero = bytes[75..80].iter().chain(&bytes[88..96]).all(|&b| b == 0);
-        let age = match bytes[74] {
-            0 => Some(0),
-            age if marks && index == 0 => Some(age),
+        let mark = match bytes[74] {
+            0 => Some(false),
+            1 if marks && index == 0 => Some(true),
             _ => None,
         };
         let decoded = row(&bytes, marks);
         kani::cover!(decoded.is_some());
-        kani::cover!(decoded.is_some_and(|row| row.age == 0xFF));
+        kani::cover!(decoded.is_some_and(|row| row.visited));
         kani::cover!(decoded.is_none() && zero && bytes[74] == 1);
         assert_eq!(
             decoded.is_some(),
-            zero && age.is_some() && count > 0 && index < count
+            zero && mark.is_some() && count > 0 && index < count
         );
         let Some(decoded) = decoded else {
             return;
         };
-        assert_eq!(Some(decoded.age), age);
+        assert_eq!(Some(decoded.visited), mark);
         kani::assume(decoded.count <= 3);
         let entry = CaptureEntry {
             key: decoded.key,
@@ -4075,9 +4029,9 @@ mod verification {
         let member = Member {
             fields: &fields(&entry),
             extents: &entry.extents,
-            age: decoded.age,
+            visited: decoded.visited,
         };
-        let place = (decoded.index, decoded.age);
+        let place = (decoded.index, decoded.visited);
         put_row(&mut written, &member, place, decoded.extent);
         assert!(written == bytes);
     }
