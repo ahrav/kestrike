@@ -147,7 +147,11 @@ fn run(plan: Plan) -> Shown {
         last < failed_lsns.end,
         "premise: the replacement of C's fill landed in blocks of its own, from {last} in {failed_lsns:?}"
     );
-    for lsn in failed_lsns.clone() {
+    let flipped = match FIRST_ALONE.get() {
+        true => failed_lsns.start..last,
+        false => failed_lsns.clone(),
+    };
+    for lsn in flipped.clone() {
         world.flip(block_unit(lsn));
     }
     if !plan.fenced && !plan.invalidates_fill {
@@ -158,6 +162,9 @@ fn run(plan: Plan) -> Shown {
     let (taken, _) = world.takeover(d_host());
     let taken = taken.expect("premise: D's takeover");
     let successor = |world: &mut World, d: &mut Serving<'_>, outcome: MetadataOutcome| {
+        let warm = d.owner.recovery_report().warm;
+        let counts = (warm.suffix_damage, warm.suffix_tails, warm.suffix_behind);
+        D_LOAD.set(Some((outcome, counts)));
         assert_eq!(outcome, MetadataOutcome::Open, "premise: D loads warm");
         let mut tenured = loaded(d, outcome);
         if plan.successor == Successor::RecordsNone {
@@ -178,6 +185,7 @@ fn run(plan: Plan) -> Shown {
         let opened = d.open_suffix(&world.records);
         assert!(opened, "premise: D's suffix opens");
         read_sweep(world, d, &mut tenured);
+        D_TOLD.with(|first| *first.borrow_mut() = Some(told(&tenured)));
         let late = Some(late_fill(world, d, plan));
         assert!(d.fill(world, 6), "premise: D publishes fill 6");
         d.capture_pass();
@@ -194,7 +202,7 @@ fn run(plan: Plan) -> Shown {
         clear_page(&world, FILLED);
     }
     let whole = match plan.reread {
-        Reread::Whole => failed_lsns.clone(),
+        Reread::Whole => flipped.clone(),
         Reread::Failing => failed_lsns.start..failed_lsns.start,
         Reread::LastFailing => failed_lsns.start..last,
     };
@@ -676,4 +684,72 @@ fn control_with_the_closed_suffix_read_a_later_start_applies_the_failed_blocks_t
         failed.contains("| opens [Err(\"Store(Successor(Ancestry))\"), "),
         "the record refuses the certified end that the planted load raised behind D's suffix: {failed}"
     );
+}
+
+type Loaded = (MetadataOutcome, (u32, u32, u64));
+
+thread_local! {
+    static FIRST_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static D_LOAD: std::cell::Cell<Option<Loaded>> = const { std::cell::Cell::new(None) };
+    static D_TOLD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn role_row(kind: crate::bind::DeviceKind, first_alone: bool) {
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    let set: fn(&mut crate::storage::AttachFacts) = match kind {
+        Hdd => |facts| facts.kind = Hdd,
+        Ebs => |facts| facts.kind = Ebs,
+        Nvme => |facts| facts.kind = Nvme,
+    };
+    let _kind = crate::storage::volume_fixture::OfKind::hold(set);
+    FIRST_ALONE.set(first_alone);
+    let plan = Plan {
+        replaces_fill: true,
+        ..BASE
+    };
+    let shown = std::panic::catch_unwind(|| run(plan));
+    let load = D_LOAD.get();
+    let first = D_TOLD.with(|first| first.borrow_mut().take());
+    let row = match shown {
+        Ok(shown) => format!(
+            "D's load {load:?} | D's first sweep: {first:?} | failed blocks {:?} | later: {:?} | judged {:?}",
+            shown.failed_lsns,
+            shown.later.iter().map(told).collect::<Vec<_>>(),
+            shown.judged
+        ),
+        Err(_) => format!(
+            "D's load {load:?} | D's first sweep: {first:?} | the history unwound behind the load"
+        ),
+    };
+    println!(
+        "ROWS-ROLE labels: the replacement of object {REPLACED} reads {:?}, the replacement of the fill {FILLED} reads {:?}",
+        relabelled(REPLACED, REPLACEMENT_VERSION),
+        relabelled(FILLED, REPLACEMENT_VERSION)
+    );
+    println!("ROWS-ROLE | {kind:?} first-blocks-alone={first_alone} | {row}");
+}
+
+#[test]
+fn rows_role_ebs_first_blocks_alone() {
+    role_row(crate::bind::DeviceKind::Ebs, true);
+}
+
+#[test]
+fn rows_role_ebs_every_block() {
+    role_row(crate::bind::DeviceKind::Ebs, false);
+}
+
+#[test]
+fn rows_role_nvme_first_blocks_alone() {
+    role_row(crate::bind::DeviceKind::Nvme, true);
+}
+
+#[test]
+fn rows_role_hdd_first_blocks_alone() {
+    role_row(crate::bind::DeviceKind::Hdd, true);
+}
+
+#[test]
+fn rows_role_hdd_every_block() {
+    role_row(crate::bind::DeviceKind::Hdd, false);
 }
