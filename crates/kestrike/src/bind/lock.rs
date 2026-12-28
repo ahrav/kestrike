@@ -1205,7 +1205,7 @@ impl DeviceLock {
 ///
 /// Those [`DeviceLock::acquire`] lists from the read of `/proc/sys/kernel/overflowuid` to the errors of the entry's
 /// pin, open and create, in that order.
-fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File> {
+pub(super) fn lock_directory_entry(dir: &Path, name: &str, owner: u32) -> io::Result<File> {
     if owner == overflow_uid()? {
         return Err(OverflowUserRefusal::error(
             Path::new(OVERFLOW_UID),

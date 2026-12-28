@@ -5143,7 +5143,7 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
 }
 
 fn filling_and_evicted_slots(plan: &Plan) -> usize {
-    3 * plan.owner.put.puts as usize
+    2 * plan.owner.put.puts as usize
 }
 
 #[test]
