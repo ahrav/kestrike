@@ -4182,6 +4182,7 @@
             "host::config::tests::the_file_rules_refuse_each_with_its_own_error",
             "host::config::tests::the_loader_runs_the_file_rules_on_the_look_ahead_of_the_open_that_reads_in_its_source",
             "host::duties::capture_tests::a_busy_capture_at_the_reopen_s_placement_keeps_the_start_owed",
+            "host::duties::capture_tests::a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apart",
             "host::duties::capture_tests::a_cold_tenures_retry_view_of_a_higher_capture_in_its_own_slot_stops_the_open",
             "host::duties::capture_tests::a_cold_tenures_retry_view_of_a_predecessors_suffix_behind_its_own_checkpoint_stops_the_open",
             "host::duties::capture_tests::a_cold_tenures_view_behind_a_failed_step_of_a_checkpoint_it_never_published_stops_the_open",

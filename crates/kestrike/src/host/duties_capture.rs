@@ -800,10 +800,17 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         owner: &Owner<'_, 'a, '_, P, D, T>,
         planned: bool,
     ) -> Result<Pass, Exit> {
-        match owner.replacing() && !planned && !closed_to_writes(owner) {
+        let ends = owner.replacing() || self.first_unplaced();
+        match ends && !planned && !closed_to_writes(owner) {
             true => Err(Exit::Rerun(Rerun::Withdrawn)),
             false => Ok(Pass::Idle),
         }
+    }
+
+    fn first_unplaced(&self) -> bool {
+        let unnamed = (self.read.as_ref()).is_some_and(|read| read.value().checkpoint.is_none());
+        let spent = matches!(&self.possible, Set::Here(set) if set.free_slot().is_none());
+        unnamed && self.unsettled.is_none() && spent
     }
 
     /// `checkpoint_current` returns the checkpoint the duties' read names when it is a checkpoint of the owner's

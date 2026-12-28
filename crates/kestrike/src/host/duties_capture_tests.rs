@@ -3585,12 +3585,16 @@ fn the_settle_of_a_cold_first_publish_with_a_lost_reply_ends_the_wait_for_the_ti
 /// before it and not one view period behind the pass before it; each ends as the first did. The layout holds
 /// three slots, so the third pass spends the last, two ceilings behind the open, and the start the next ceiling
 /// brings is refused for want of a slot.
+/// With every slot quarantined under a shard record whose `checkpoint` is `None`, that refusal ends the
+/// incarnation with `Exit::Rerun(Rerun::Withdrawn)`. The next tenure reuses the same store and media on a
+/// device that completes its writes: it publishes its first checkpoint, then publishes a FILL and removes its
+/// key.
 #[test]
 fn a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apart() {
     use crate::storage::device::sim::{Captured, Fault};
     use crate::storage::device::{DeviceStatus, Operation};
     const CEILING_US: u64 = 24 * VIEW_US;
-    staged_fresh(fresh_store(), |mut stage| {
+    let (volume, registry) = staged_fresh(fresh_store(), |mut stage| {
         let mut duties = capture_duties_under(&stage, policy_every(CEILING_US * 1_000));
         let mut opened_at = None;
         // Each pass's start with whether it serves a due publication, and each pass's end with the passes
@@ -3644,7 +3648,6 @@ fn a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apa
                 },
             )
         });
-        assert_eq!(served.exit, Exit::Stopped);
         let opened_at = opened_at.expect("the open settles");
         assert_eq!(
             starts,
@@ -3674,7 +3677,44 @@ fn a_cold_tenure_under_failing_unit_writes_spends_its_slots_one_time_ceiling_apa
             "the start the next ceiling brings is refused for want of a slot, and the roll is due"
         );
         assert_eq!(published(&duties), 0);
+        assert_eq!(
+            shard_record(&stage.store).checkpoint,
+            None,
+            "premise: the tenure's record names no checkpoint"
+        );
+        assert_eq!(
+            served.exit,
+            Exit::Rerun(Rerun::Withdrawn),
+            "the start refused for want of a slot ends the tenure whose record names no checkpoint"
+        );
+        (
+            (stage.store.clone(), stage.media.clone()),
+            stage.registry.clone(),
+        )
     });
+    let next = staged_over_on(
+        volume,
+        registry,
+        || storage(1),
+        |mut stage| {
+            assert_eq!(shard_record(&stage.store).checkpoint, None, "premise");
+            fill_then_publish(
+                &mut stage,
+                (9, &content(9, 9), false),
+                policy_every(20_000_000),
+                Lands::SuffixThenRemoval,
+            )
+        },
+    );
+    assert!(
+        next.published >= 1,
+        "the next tenure publishes its first checkpoint"
+    );
+    assert_eq!(
+        next.fill,
+        Some(Ok(())),
+        "the next tenure publishes a FILL behind its first Publish"
+    );
 }
 
 /// The time ceiling of the cases of a retry inside a hold: shorter than one view period.
