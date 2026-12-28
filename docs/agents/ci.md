@@ -2809,7 +2809,9 @@ controller.
 
 The manifest holds three platform rows: `x86_64-nitro-ebs` and one aarch64
 row per `r8gb` size, `aarch64-r8gb-4xlarge-ebs` and
-`aarch64-r8gb-8xlarge-ebs`. Each is unsupported with every envelope field
+`aarch64-r8gb-8xlarge-ebs`. Each is unsupported: the x86_64 row declares its
+envelope but for `eni` and the network function of `devices`, and the two
+aarch64 rows hold every envelope field
 empty, so no profile credits until the platform owner fills a row and sets
 `supported`. A row's envelope includes `cpu_family`, the raw `/proc/cpuinfo`
 identity lines (`CPU implementer` and `CPU part` on aarch64, `vendor_id`,
@@ -2817,7 +2819,8 @@ identity lines (`CPU implementer` and `CPU part` on aarch64, `vendor_id`,
 profile names a disposition on every row: `runs`, `pending` while the
 platform owner has not decided whether the profile runs there, or `excluded`
 when the profile does not run on that row, as the FIS profiles do not on the
-aarch64 rows because the FIS job routes to x64 hosts. `cr1-controller-reset`
+aarch64 rows because the FIS job routes to x64 hosts. `prerequisites` is
+`pending` on the x86_64 row. `cr1-controller-reset`
 and `pk1-process-kill` are `pending` on every row, whatever a row's approval:
 their tenures run under fixture authority with a harness-built record and
 coverage copy, and the process-kill case kills a device-holding child outside
