@@ -323,15 +323,16 @@ fn a_return_of_adjoining_extents_across_the_cursor_moves_it_to_the_run_s_start()
     allocator.check(METADATA_UNITS);
 }
 
-/// `fit_from` counts one visit per word and per sibling it reads. All 1,024 units are taken but 600..660, which
+/// `fit_from` counts one visit per word and per sibling it reads. All 1,536 units are taken but 600..660, which
 /// lie in the words of units 576 and 640 of the second chunk. From unit 0 the search reads the first chunk's
 /// eight words, the second chunk's summary, and that chunk's words of units 512, 576 and 640: twelve visits. From
-/// unit 700 it reads the six words from unit 640 to the volume's end and finds no run.
+/// unit 700 it reads the six words from unit 640 to the second chunk's end and the third chunk's summary, and
+/// finds no run: seven visits.
 #[test]
 fn a_search_from_a_unit_counts_its_words_and_siblings() {
-    let mut tables = Tables::new(1024, 64);
+    let mut tables = Tables::new(1536, 64);
     let mut allocator = tables.ordered();
-    for (start, units) in [(0, 600), (600, 60), (660, 364)] {
+    for (start, units) in [(0, 600), (600, 60), (660, 364), (1024, 512)] {
         assert_eq!(reserve(&mut allocator, units), Some(start));
     }
     release(&mut allocator, 600, 60);
@@ -340,7 +341,7 @@ fn a_search_from_a_unit_counts_its_words_and_siblings() {
     assert_eq!(allocator.work, 12);
     allocator.work = 0;
     assert_eq!(allocator.fit_from(700, 59), None);
-    assert_eq!(allocator.work, 6);
+    assert_eq!(allocator.work, 7);
 }
 
 /// A volume of 20,000,000 units has seven summary levels, the two above the fifth of two words a node. Units

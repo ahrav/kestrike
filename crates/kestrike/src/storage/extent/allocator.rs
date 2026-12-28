@@ -466,7 +466,11 @@ impl<'t> ExtentAllocator<'t> {
     pub(crate) fn place_in_order(&mut self, places: u64) {
         assert_eq!(places, 1, "the allocator keeps one cursor");
         self.root.places = places;
-        self.root.cursor = self.longest_run_at().map_or(0, |(start, _)| start);
+        self.root.cursor = match self.longest_free_run() {
+            0 => 0,
+            longest => self.first_fit(longest).unwrap_or(0),
+        };
+        self.work = 0;
     }
 
     /// The payload units, metadata units, index capacity and charge a prior [`init`](Self::init) set on `root`.
