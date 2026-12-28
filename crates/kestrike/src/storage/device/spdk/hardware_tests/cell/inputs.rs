@@ -628,12 +628,13 @@ cold tenure of this command names no checkpoint and no suffix of another tenure 
 fills of a warm tenure wait for their checks, which RECORD counts as waited. The header's command goes once
 every fragment is counted, and the fill is published behind its end. A verdict that fails ends its fill
 mismatched: the storage sends no header of that fill, its key stays a miss, and the run is cut.
-The owner holds each piece as the product's owner does at this build, which RECORD states as edged, for the
-first and the last fragment. From a plain hold the storage copies a first fragment, within the bytes a turn of
-the host's plan copies (turn_copy_bytes), and a last fragment that ends inside a unit. From an edged hold it
-reads both in place, with the record's header written ahead of the first and zeros behind the last. The
-storage reads the whole chunks between in place from either hold, and copies the one fragment of a record of
-one chunk. A fill that lends nothing, as an object of several extents does, takes its counted fragments by the
+The owner holds each piece as the product's owner does, which RECORD states as edged, for the first and the
+last fragment: both by an edged hold. From an edged hold the storage reads a first and a last fragment in
+place, with the record's header written ahead of the first and zeros behind the last; from a plain hold it
+copies a first fragment and a last one that ends inside a unit. The owner offers a first fragment within the
+bytes a turn of the host's plan copies (turn_copy_bytes), as the product's owner charges it. The storage reads
+the whole chunks between in place from either hold, and copies the one fragment of a record of one chunk and
+a first or a last fragment whose buffer another fill in flight holds. A fill that lends nothing, as an object of several extents does, takes its counted fragments by the
 storage's copy, within the turn's copy bytes. A fill is acknowledged as a whole body's fill is. No fill of
 such a run hands the storage a body in one piece.
 RECORD states under bodies, beside the word: begins, the words at the offer, every fragment ready, stated only

@@ -29,7 +29,7 @@ const ENTRY: usize = size_of::<u32>();
 pub(crate) const PLACES: usize = 1024;
 pub(crate) const LIES: &str = "the volume's arena, pool packet-receive";
 pub(crate) const TAGGED: &str = "tag and crc32c";
-pub(crate) const EDGED: [bool; 2] = [false, false];
+pub(crate) const EDGED: [bool; 2] = [true, true];
 const BODY_AT: usize = HEADER_LEN + HEADER_TAG_LEN;
 const RUN: usize = 32;
 const PEER: PeerId = PeerId(0);
@@ -827,7 +827,7 @@ impl Arrival {
                 0 => 1,
                 from => inbound.passed.len().min(from + RUN),
             };
-            if from == 0 && !self.turn.edged[0] && *copy_left < parts.first {
+            if from == 0 && *copy_left < parts.first {
                 break;
             }
             let before = [held(0), held(1)];
@@ -860,9 +860,7 @@ impl Arrival {
             inbound.taken += taken;
             if from == 0 && taken == 1 {
                 inbound.edges[0] = Some(!before[0] && held(0));
-                if !self.turn.edged[0] {
-                    *copy_left -= parts.first;
-                }
+                *copy_left -= parts.first;
             }
             if from > 0 && taken > 0 && inbound.taken == parts.count {
                 inbound.edges[1] = Some(!before[1] && held(1));
