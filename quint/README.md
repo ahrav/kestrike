@@ -256,7 +256,7 @@ there where it is absent. `quint-check cases` starts neither program and
 makes none of these checks.
 
 The tool `quint-check` runs on Linux. `scripts/tool.sh` builds it with the
-pinned Rust toolchain. `quint-check cases` lists the 3,059 cases from all 47
+pinned Rust toolchain. `quint-check cases` lists the 3,066 cases from all 47
 families in declaration order, each with its input texts; `cases --fields`
 lists them without the texts, and `cases --case NAME` lists the named cases
 alone. The `--fields` form alone adds the member `stepped` to each case: for
@@ -1933,6 +1933,36 @@ run of the family's 532 TLC cases gave each of them its registered outcome
 and each of the 180 pinned counts, the restart schedule's six searches at
 6,327,461 and the takeover schedule's twelve at 8,397,440 among them.
 
+### Settlement of a first bump
+
+A fresh start whose first bump gets no reply reads the shard record again
+(`Fresh::settle` in `failover/fresh.rs`). `settle(p)` takes that read and the
+bump behind it as one step: where the record still names the start's
+generation, volume and owner at `E = 0`, attempt `p` ends `refused`, its
+request stays outstanding, and the start goes on as the next attempt under a
+bump of its own. That attempt activates only on its own acknowledged commit.
+`timeout` stands for the other ends: a read that shows another record, a store
+silent past the code's bound, and the end of the process.
+
+The restart schedule alone steps `settle`, which needs a record at `E = 0`. Its
+six searches report 8,631,770 distinct states with the step, where they
+reported 6,327,461. Every other schedule keeps its counts.
+
+[The settlement's table](../crates/kestrike-tools/src/quint_check/tenure/settle.rs)
+declares four cases, the last of the family:
+
+| Case | Outcome |
+| --- | --- |
+| `tenure-mutant-settle-adopts-record` | A settling read that takes the session from the record at `E = 1` breaks `NoEpochReuse`. |
+| `tenure-run-settleReachesFbAheadOfTheLateCopy` | The second bump commits, the start reaches FB and writes, and the store then refuses the first bump. |
+| `tenure-run-settleRefusesBehindTheLateCopy` | The first bump commits ahead of the second. The second is refused, and the start activates nothing and issues no device command. |
+| `tenure-run-settleRefusesBesideAPausedTwin` | Another attempt of the same host commits between the settling read and the second bump. It alone activates. |
+
+The model conditions a bump on the record's fields and holds no version, so a
+late copy that meets a changed spare at `E = 0` is a Rust test boundary
+(`failover/settled_bump_tests.rs`), as are the bound of the settlement and the
+retained refusal.
+
 ### Reclaim schedule
 
 The reclaim schedule, `reclaimStep` from `reclaimInit`, carries attaches of the
@@ -2878,7 +2908,8 @@ holder.
 | `restartReport1` | Report #1 and the volume reread that judges it; the bump waits at the proxy |
 | `restartBump` | the waiting bump becomes the model's request |
 | `decide` | the store applies the write under its own exact-version condition |
-| `reply`, `timeout` | the write's outcome, or `Unknown`, returns to the sequence |
+| `reply`, `timeout` | the write's outcome, or `Unknown`, returns to the sequence; behind the `Unknown` of a first bump that has not committed, each settling read is unavailable |
+| `settle` | `Unknown` returns to the first bump, the settling read takes the stored record, and the second bump waits as the next attempt's request |
 | `restartPreempt` | the self Preempt-and-Abort |
 | `restartRegister` | the arm's Register where Report #1 listed no own record, else no call |
 | `restartReread` | the arm's volume and shard rereads |
@@ -2967,11 +2998,12 @@ coverage pages. The generator admits no recipe in which one of those writes
 changes what a later model step reads: its recipes run one first
 acquisition alone.
 
-[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 21 traces committed
-under `crates/kestrike/src/failover/tenure_replay_fixtures`, 264 steps in
+[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 23 traces committed
+under `crates/kestrike/src/failover/tenure_replay_fixtures`, 277 steps in
 all, each the recipe of one of its `RECIPES` from the root the entry names:
-three from `init` (the first acquisition, its bump's reply lost after the
-commit and before it) and eighteen from `reclaimInit` (a takeover to its
+five from `init` (the first acquisition, its bump's reply lost after the
+commit and before it, and its settled bump with the late copy refused and with
+the late copy committed first) and eighteen from `reclaimInit` (a takeover to its
 FB, by an unnamed host, by `h3` after the record names it in `h2`'s place; a
 takeover whose reply was lost or whose successor stopped, and the same
 host's restart through the lineage arm, to its FB and with its Register or
@@ -2995,7 +3027,7 @@ or ahead of it. The fence's end writes the shard record back and so moves the
 version that bump expects, and the model conditions on the record's fields
 and has no versions. No trace holds that order, and
 `a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it` in
-`failover/reconcile_deposition_tests.rs` pins the refusal. A recipe names only actions of the generator's `ACTIONS`, 26 names. The
+`failover/reconcile_deposition_tests.rs` pins the refusal. A recipe names only actions of the generator's `ACTIONS`, 27 names. The
 replay requires each step's event to be one that the recipe's action for the
 step records: `decideAny` and `decideOf` both record `decide`,
 `restartDeviceFail` records `restartLineagePreemptFailed` where it fails the
@@ -3006,7 +3038,7 @@ is the host of the process the step starts, the host of `nameStandby` is the
 record's standby, the cause of `observe` is the observation the step
 records, and the flag of `restartPreempt` is what the registrants show where
 the preempt's own key was registered and holding before the step. The committed
-recipes name each of the 26 actions, and the traces reach each of the 26
+recipes name each of the 27 actions, and the traces reach each of the 27
 events. A trace records
 the model's SHA-256, its root, its seed and its recipe under `#meta.tenure`,
 and the replay refuses a trace whose digest differs from the model's. The

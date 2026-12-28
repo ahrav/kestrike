@@ -2412,8 +2412,6 @@ fn a_sequence_that_refuses_before_its_start_runs_no_connect() {
 }
 
 /// `NoEpochReuse`, CAS-BEFORE-DEVICE: a write whose outcome is unknown licenses nothing, whether or not it committed.
-/// A fresh bump and a takeover compare-and-swap of unknown outcome each refuse before the connect closure runs, and
-/// a restart whose bump is unknown refuses with Report #1 as its only command.
 #[test]
 fn a_write_of_unknown_outcome_is_followed_by_no_connect_and_no_fencing_command() {
     use crate::failover::fresh::tests::{self as fresh_tests, records as fresh_records};
@@ -2438,9 +2436,8 @@ fn a_write_of_unknown_outcome_is_followed_by_no_connect_and_no_fencing_command()
             &clock,
         );
         let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
-        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, unknown] {
-            store.schedule(arm);
-        }
+        (0..3).for_each(|_| store.schedule(Arm::Pass));
+        fresh_tests::lose_first_bump(&store, unknown);
         let refused =
             fresh_tests::fresh_of(crate::storage::store_tests::shard(), fresh_tests::holder())
                 .run(

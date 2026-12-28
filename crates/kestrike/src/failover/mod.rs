@@ -141,6 +141,8 @@ mod serving_record_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_window_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod settled_bump_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod sim;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tenure_replay_tests;

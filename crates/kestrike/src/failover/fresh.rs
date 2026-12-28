@@ -22,9 +22,7 @@
 //!   refusal. At `E > 0` the volume belongs to the restart sequence.
 //! - NoWriteBeforeFB: `Fresh::run` passes the FB value from its own fresh Report to [`Device::look`],
 //!   [`Device::write`] and [`Device::read`].
-//! - NoEpochReuse: the session comes only from the acknowledged success of the path's own bump. A failed bump, a
-//!   timeout and a lost acknowledgment refuse, and a rerun at `E = 1` takes the restart sequence, whose own bump
-//!   activates `a = 4`.
+//! - NoEpochReuse: the session comes only from the acknowledged success of the path's own bump.
 //! - FreshIsEmpty, attachment scope: the path continues only on a listing of exactly the own attachment, the
 //!   listing premise of [`poll::fresh`].
 //! - Every refusal issues no later device command. A refusal on records that name this host and this volume active
@@ -82,7 +80,7 @@ use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, ShardRecord, VolumeId,
+    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, Record, ShardRecord, VolumeId,
     VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
@@ -92,13 +90,24 @@ use crate::failover::single_reach::other_instance;
 use crate::net::ownership::Shard;
 use crate::storage::activation::{Action, ActivationStep, Command, Fault, RECORD_LEN};
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
-use crate::storage::store::{Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Bumped, Client, Key, Read, Refusal, Store, StoreError, WatermarkLog};
 use crate::storage::{
     ControllerEvent, Crc32c, DeviceStatus, Fenced, ReservationLimits, Session, SessionRefusal,
     Unwritten,
 };
 
 use crate::failover::admission::AdmissionError;
+
+/// First-bump settlement reads the shard record at most `SETTLE_ROUNDS` times.
+pub const SETTLE_ROUNDS: usize = 16;
+
+/// The pause, in microseconds, ahead of each settling read after the first.
+pub const SETTLE_WAIT_US: u64 = 2_000_000;
+
+/// First-bump settlement starts a later round only while less than `SETTLE_SPAN_US` microseconds have passed since it
+/// began. The time limit applies to a round only when both the initial and that round's [`Client::pause`] calls return
+/// timestamps.
+pub const SETTLE_SPAN_US: u64 = 30_000_000;
 
 /// Device completions preserve their raw failure status. `Ok` acknowledges the step's completion; Report
 /// supplies the complete extended report used to establish the fencing boundary.
@@ -513,7 +522,11 @@ impl Fresh {
     ) -> Result<Activated, Refused> {
         let read = Target::of(shard.value());
         let own = record.pair();
-        let bumped = client.bump(shard).map_err(|error| {
+        let sent = match client.bump(shard) {
+            Err(StoreError::Unknown) => self.settle(client, shard),
+            sent => sent,
+        };
+        let bumped = sent.map_err(|error| {
             let unknown = matches!(error, StoreError::Unknown);
             let refused = Refused {
                 flip: (!uncommitted(&error)).then(|| bump_target(&error, read)),
@@ -552,6 +565,38 @@ impl Fresh {
             enrolled.value(),
             self.holder.host,
         ))
+    }
+
+    /// Settles a first bump of unknown outcome, which was sent over `first`. Each round reads the shard record from the
+    /// store and, where the record still holds `first`'s tenure, sends a bump over the version it read.
+    fn settle<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        first: &Read<ShardRecord>,
+    ) -> Result<Bumped, StoreError> {
+        let started = client.pause(0);
+        for round in 0..SETTLE_ROUNDS {
+            if round > 0 {
+                let waited = client.pause(SETTLE_WAIT_US).zip(started);
+                if waited.is_some_and(|(now, from)| now.saturating_sub(from) >= SETTLE_SPAN_US) {
+                    break;
+                }
+            }
+            let read = match client.read::<ShardRecord>(Key::Shard(self.shard)) {
+                Ok(read) => read,
+                Err(_) if client.withdrawn() => break,
+                Err(_) => continue,
+            };
+            if read.value().succeeds(first.value()).is_err() {
+                break;
+            }
+            match client.bump(&read) {
+                Ok(bumped) => return Ok(bumped),
+                Err(error @ (StoreError::Log | StoreError::Regression(_))) => return Err(error),
+                Err(_) => {}
+            }
+        }
+        Err(StoreError::Unknown)
     }
 
     pub(super) fn look(

@@ -2260,6 +2260,10 @@ when the step's test selection or the nightly pin changes.
   workers and 239 in the three witnesses and the variant
   `tenure-mutant-resume-ignores-page-fence` at eight workers, all four on
   shard 0, the variant taking 164,
+  the four tenure cases of a first bump's settlement, which took 27
+  case-seconds one case at a time at eight workers on a 32-vCPU Graviton4
+  (Neoverse V2) host under those builds, beside a build, and with which the
+  restart schedule's six searches stand at 8,631,770 distinct states,
   the two tenure cases that read the takeover fence from the attach entries,
   which took 389 case-seconds one case at a time at eight workers on that
   host under those builds, beside a build: 383 in the search and 6 in its

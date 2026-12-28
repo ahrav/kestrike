@@ -98,6 +98,13 @@ pub(crate) fn store_naming(
     store
 }
 
+pub(crate) fn lose_first_bump(store: &Shared, bump: Arm) {
+    let committed = matches!(bump, Arm::Timeout { commit: true });
+    let silent = if committed { 0 } else { SETTLE_ROUNDS };
+    store.schedule(bump);
+    (0..silent).for_each(|_| store.schedule(Arm::Unavailable));
+}
+
 fn spare_id() -> VolumeId {
     shard_of().spare.unwrap().0
 }
@@ -771,14 +778,8 @@ fn a_retained_refusal_prevents_fresh_rerun_and_restart_activation() {
         if after_fb {
             card.fail = Some("write");
         } else {
-            for arm in [
-                Arm::Pass,
-                Arm::Pass,
-                Arm::Pass,
-                Arm::Timeout { commit: committed },
-            ] {
-                store.schedule(arm);
-            }
+            (0..3).for_each(|_| store.schedule(Arm::Pass));
+            lose_first_bump(&store, Arm::Timeout { commit: committed });
         }
         let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
         assert!(local.refused);
@@ -2269,9 +2270,8 @@ fn fresh_reservation_loss_before_the_boundary_refuses_and_retires() {
 fn fresh_unknown_bump_retires_the_spare_in_both_arms() {
     for commit in [false, true] {
         let store = store(shard_record(0), volume_record());
-        for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Timeout { commit }] {
-            store.schedule(arm);
-        }
+        (0..3).for_each(|_| store.schedule(Arm::Pass));
+        lose_first_bump(&store, Arm::Timeout { commit });
         let log = Log::default();
         let mut card = Card::new(&log);
         let mut local = records(&log);
@@ -2297,9 +2297,8 @@ fn fresh_unknown_bump_retires_the_spare_in_both_arms() {
 
 fn held_bump(log: &Log) -> (Shared, Records, Card, Refused) {
     let store = store(shard_record(0), volume_record());
-    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Hold] {
-        store.schedule(arm);
-    }
+    (0..3).for_each(|_| store.schedule(Arm::Pass));
+    lose_first_bump(&store, Arm::Hold);
     let mut card = Card::new(log);
     let mut local = records(log);
     let refused = run(&store, &mut plane(), &mut local, &mut card).expect_err("held bump");
