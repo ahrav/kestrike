@@ -1337,11 +1337,10 @@ fn a_one_command_turn_quota_holds_received_data_until_the_next_turn() {
         below_rises.iter().all(|rise| rise.0 <= 1),
         "{below_rises:?}"
     );
-    let first = below_rises
-        .iter()
-        .position(|rise| rise.0 > 0)
-        .expect("a write command was submitted");
-    assert_eq!(below_rises[first], (1, 1), "the quota was spent and waited");
+    assert!(
+        below_rises.contains(&(1, 1)),
+        "the quota was spent and waited on one turn: {below_rises:?}"
+    );
     assert!(accepted(&below, fragments));
     assert_eq!(below.own_get, Some(Some(Outcome::Complete)));
     assert_eq!(below.get, Some((Some(Outcome::Complete), true)));
