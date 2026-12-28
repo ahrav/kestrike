@@ -1392,9 +1392,9 @@ pub use volume::{
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{Bomb, Bound, Dropped, INLINE_RECOVERY, PARK_RECOVERY};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{ChunkFold, contain};
+pub(crate) use volume::{ByteBound, Holder, JoinedRefusal, KeyRead};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use volume::{Holder, JoinedRefusal, KeyRead};
+pub(crate) use volume::{ChunkFold, contain};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{ReadShape, ReadSpan};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

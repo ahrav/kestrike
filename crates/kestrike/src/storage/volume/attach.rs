@@ -1239,7 +1239,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// As [`read_key`](Self::read_key); `ForeignRegistration`, before any step, when `registration` or `prepared` belongs to another storage.
-    /// After its checks and before command submission, the read calls `admit` once with [`byte_bound`] of the object's locator. If `admit` returns `false`, the read releases the response buffer and the right and returns `Read(Declined)`.
+    /// After its checks and before command submission, the read calls `admit` once with the object's [`ByteBound`]. If `admit` returns `false`, the read releases the response buffer and the right and returns `Read(Declined)`.
     #[expect(
         clippy::too_many_arguments,
         reason = "a key read takes its lookup's inputs, its read's inputs and the caller's predicate"
@@ -1252,7 +1252,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         retries: usize,
         budget: &mut WorkBudget,
         deadline: u64,
-        admit: impl FnOnce(u64) -> bool,
+        admit: impl FnOnce(ByteBound<'_>) -> bool,
     ) -> Result<ReadOp, KeyReadError> {
         if !std::ptr::eq(registration.storage(), self.storage) || !prepared.is_for(self.storage) {
             return Err(KeyReadError::ForeignRegistration);
@@ -1287,7 +1287,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         retries: usize,
         budget: &mut WorkBudget,
         deadline: u64,
-        admit: impl FnOnce(u64) -> bool,
+        admit: impl FnOnce(ByteBound<'_>) -> bool,
     ) -> Result<KeyRead<'s, P>, KeyReadError> {
         if !std::ptr::eq(registration.storage(), self.storage) || !prepared.is_for(self.storage) {
             return Err(KeyReadError::ForeignRegistration);
@@ -1345,6 +1345,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// refusal; `Read` with `ForeignLease` for another storage's follower,
     /// which detaches, or with the read's refusal after the acquisition, the
     /// right released.
+    /// `read_joined` passes `admit` to the read's last check, as `read_key_prepared` does.
     pub(crate) fn read_joined(
         &mut self,
         follower: FillFollower<'s, P>,
@@ -1352,6 +1353,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         tries: usize,
         budget: &mut WorkBudget,
         deadline: u64,
+        admit: impl FnOnce(ByteBound<'_>) -> bool,
     ) -> Result<ReadOp, JoinedRefusal<'s, P>> {
         if !std::ptr::eq(follower.storage(), self.storage) {
             return Err(JoinedRefusal::Read(ReadRefusal::ForeignLease));
@@ -1360,21 +1362,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let right = follower
             .acquire_right(tries, budget)
             .map_err(|(follower, error)| JoinedRefusal::Follower(follower, error))?;
-        self.read_right(&key, right, holder, deadline, |_| true)
+        self.read_right(&key, right, holder, deadline, admit)
             .map_err(JoinedRefusal::Read)
     }
 
     /// Begins the read of `key`'s object, whose right a lookup reserved,
     /// with [`read`](Self::read)'s checks in its order, `ForeignLease`
     /// aside; a refusal releases the right.
-    /// As its last check, `read_right` calls `admit` with the object's [`byte_bound`]. If `admit` returns `false`, `read_right` returns `Declined`.
+    /// As its last check, `read_right` calls `admit` with the object's [`ByteBound`]. If `admit` returns `false`, `read_right` returns `Declined`.
     fn read_right(
         &mut self,
         key: &Key,
         right: ReadRight<'s, P>,
         holder: Option<Holder>,
         deadline: u64,
-        admit: impl FnOnce(u64) -> bool,
+        admit: impl FnOnce(ByteBound<'_>) -> bool,
     ) -> Result<ReadOp, ReadRefusal> {
         self.admission_at_sample()?;
         let Some(pool) = self.storage.live_pool() else {
@@ -1389,9 +1391,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let request = Self::request(pool, right.id(), key);
         // `right` drops on a refusal here, releasing the lookup's right.
         let buffer = self.admit(&request)?;
-        let bound = byte_bound(request.locator, |last| {
-            pool.sequence_extent(right.id(), last)
-        });
+        let bound = ByteBound {
+            locator: request.locator,
+            pool,
+            id: right.id(),
+        };
         if !admit(bound) {
             return Err(ReadRefusal::Declined);
         }
@@ -2222,14 +2226,25 @@ fn locate<P: Platform>(
     storage.live_pool()?.sequence_extent(id, index)
 }
 
-/// Read admission uses `byte_bound` as an upper bound on deliverable payload bytes. For a sequence, each extent before the last contributes [`EXTENT_PAYLOAD`]. The last contributes the [`record_end`](ExtentLocator::record_end) of the locator `last` returns for its index, capped at [`EXTENT_PAYLOAD`], or [`EXTENT_PAYLOAD`] if `last` returns `None`. For other locators, the bound is `locator.record_end()`.
-fn byte_bound(locator: ExtentLocator, last: impl FnOnce(u32) -> Option<ExtentLocator>) -> u64 {
-    match Held::decode(locator) {
-        Some(Held::Sequence { count, .. }) => {
-            let tail = last(count - 1).map_or(EXTENT_PAYLOAD, ExtentLocator::record_end);
-            u64::from(count - 1) * EXTENT_PAYLOAD + tail.min(EXTENT_PAYLOAD)
+/// Read admission uses `ByteBound` as an upper bound on the payload bytes a read delivers for object `id`.
+pub(crate) struct ByteBound<'p> {
+    locator: ExtentLocator,
+    pool: &'p Pool,
+    id: AllocationId,
+}
+
+impl ByteBound<'_> {
+    /// `look` controls whether a sequence hint can tighten the bound for the final extent. Each preceding extent contributes [`EXTENT_PAYLOAD`]. The final extent contributes [`EXTENT_PAYLOAD`] unless `look` is true and [`Pool::sequence_hint`] returns its locator; then it contributes the locator's [`record_end`](ExtentLocator::record_end) capped at [`EXTENT_PAYLOAD`]. For other locators, `bytes` returns `locator.record_end()`.
+    #[inline]
+    pub(crate) fn bytes(&self, look: bool) -> u64 {
+        match Held::decode(self.locator) {
+            Some(Held::Sequence { count, .. }) => {
+                let hint = look.then(|| self.pool.sequence_hint(self.id, count - 1));
+                let tail = (hint.flatten()).map_or(EXTENT_PAYLOAD, ExtentLocator::record_end);
+                u64::from(count - 1) * EXTENT_PAYLOAD + tail.min(EXTENT_PAYLOAD)
+            }
+            _ => self.locator.record_end(),
         }
-        _ => locator.record_end(),
     }
 }
 

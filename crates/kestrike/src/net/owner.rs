@@ -43,10 +43,10 @@ use crate::storage::page_coverage::{
 };
 use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    AHEAD, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant, Holder,
-    JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError, Platform,
-    Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal, Registration,
-    ValidatedChunk, Volume, WorkBudget,
+    AHEAD, ByteBound, Cache, ControlRefusal, Disk, EngineBudget, EngineBudgetExceeded, Grant,
+    Holder, JoinError, JoinedReadError, JoinedRefusal, KeyRead, KeyReadError, LookupError,
+    Platform, Preparation, PreparedLookup, ReadEvent, ReadOp, ReadRefusal, ReadStatus, Refusal,
+    Registration, ValidatedChunk, Volume, WorkBudget,
 };
 use crate::storage::{
     Advance, CoverageError, ExtentLease, FillFailure, FillPublishError, HeaderMismatch,
@@ -3998,7 +3998,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let mut work = WorkBudget::new(self.config.lookup_work);
         let (retries, registration) = (self.config.lookup_retries, &mut self.registration);
         let (serve, requests) = (&mut self.serve, &mut self.requests);
-        let admit = |payload| serve.admit_bytes(requests, id, payload, now_us);
+        let admit = |bound: ByteBound<'_>| {
+            serve.admit_bytes(requests, id, |look| bound.bytes(look), now_us)
+        };
         // With joins off a miss ends at the lookup, as a GET's lookup alone answers it.
         let started = if self.parked.enabled() {
             self.volume.read_or_join_prepared(
@@ -4221,12 +4223,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         peer,
                         follower,
                     } = self.parked.take(slot);
+                    let (serve, requests) = (&mut self.serve, &mut self.requests);
                     match self.volume.read_joined(
                         follower,
                         Holder::new(peer.0),
                         retries,
                         &mut work,
                         deadline_us,
+                        |bound| serve.admit_bytes(requests, id, |look| bound.bytes(look), now_us),
                     ) {
                         Ok(op) => {
                             self.parked.woke(id);

@@ -1414,13 +1414,13 @@ impl ServeCore {
         }
     }
 
-    /// `admit_bytes` checks the shaped backlog using the DATA wire size of `payload` capped at `metadata_cap + body_cap`, and adds that size to `unsent` when it admits the read. It returns `false` if the serve record is missing or the backlog would drain after the deadline. Both refusals preserve `unsent`; only the deadline refusal increments `refused_deadline`.
+    /// `admit_bytes` calls `payload` with whether the egress is shaped. It checks the shaped backlog using the DATA wire size of the returned bytes capped at `metadata_cap + body_cap`, and adds that size to `unsent` when it admits the read. It returns `false` if the serve record is missing or the backlog would drain after the deadline. Both refusals preserve `unsent`; only the deadline refusal increments `refused_deadline`.
     #[inline]
     pub(super) fn admit_bytes<C, F>(
         &mut self,
         requests: &mut Requests<C, F>,
         id: RequestId,
-        payload: u64,
+        payload: impl FnOnce(bool) -> u64,
         now_us: u64,
     ) -> bool {
         let Some(serve) = requests.serve_mut(id) else {
@@ -1428,9 +1428,10 @@ impl ServeCore {
         };
         let caps = serve.fingerprint;
         let served = u64::from(caps.metadata_cap) + u64::from(caps.body_cap);
-        let bytes = unsent_bytes(payload.min(served), 0);
         let rate = self.shaper.rate();
-        if rate != Shaper::UNSHAPED {
+        let shaped = rate != Shaper::UNSHAPED;
+        let bytes = unsent_bytes(payload(shaped).min(served), 0);
+        if shaped {
             let owed = u128::from(self.unsent.saturating_add(bytes)) * 1_000_000;
             let left_us = serve.deadline_us.saturating_sub(now_us);
             if owed > u128::from(rate) * u128::from(left_us) {

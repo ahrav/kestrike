@@ -1085,6 +1085,22 @@ impl Pool {
         Some(ExtentLocator::from_bits(bits))
     }
 
+    /// `sequence_hint` returns the locator at `index` of the prefix that `id`'s slot names, read under one [`try_lock_quiet`](Self::try_lock_quiet).
+    /// It returns `None` if `try_lock_quiet` fails, the slot's locator does not decode as `Held::Sequence`, `prefix(block, id, count)` fails, or `index` falls outside the returned prefix.
+    pub(super) fn sequence_hint(&self, id: AllocationId, index: u32) -> Option<ExtentLocator> {
+        let mut access = self.try_lock_quiet().ok()?;
+        let mut tables = access.tables();
+        let bits = match Held::decode(tables.held_locator(id.slot().0)) {
+            Some(Held::Sequence { block, count }) => {
+                (tables.blocks().prefix(block, id, count).ok())
+                    .and_then(|prefix| prefix.get(index as usize).copied())
+            }
+            _ => None,
+        };
+        access.release();
+        bits.map(ExtentLocator::from_bits)
+    }
+
     /// The headroom watermarks, or `None` for a storage configured without
     /// maintenance.
     pub(super) fn watermarks(&self) -> Option<VolumeWatermarks> {

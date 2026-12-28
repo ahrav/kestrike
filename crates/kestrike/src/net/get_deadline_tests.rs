@@ -24,6 +24,8 @@ use super::owner::{Bundle, Keys, Owner, OwnerConfig};
 use super::owner_tests::{Mux, OWNER, PRINCIPALS, client_config, entries, key, payload};
 use super::pace::Shaper;
 use super::packet::PacketPool;
+use super::parked_tests::{NAME, drive, open_upload};
+use super::put_tests::{Scene, scene};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{GetOutcome, Manifest, ReadEnd, ServeConfig};
 use super::serve_tests::{CONFIG, Core, get, payload as serve_bytes, session};
@@ -350,7 +352,9 @@ fn asked_within(
     let GetOutcome::Read { id, .. } = core.get(admitted, &header, AT) else {
         panic!("a fresh GET");
     };
-    let fits = core.serve.admit_bytes(&mut core.requests, id, payload, AT);
+    let fits = core
+        .serve
+        .admit_bytes(&mut core.requests, id, |_| payload, AT);
     if !fits {
         core.read_refused(id, Status::RequestPressure, AT);
     }
@@ -454,8 +458,8 @@ fn a_read_is_judged_by_its_get_s_caps_where_they_lie_below_its_bound() {
         "two extents' 507,904 bytes are 522,412 on the wire, past the 500,000 of 1 ms"
     );
     assert!(
-        asked_within(&mut core, (0, 1), (extents, 1), (0, 253_953)).2,
-        "caps of 253,953 bytes are 261,441 on the wire, which fit 1 ms"
+        asked_within(&mut core, (0, 1), (extents, 1), (8_192, 245_761)).2,
+        "caps of 8,192 and 245,761 bytes are 253,953, or 261,441 on the wire, which fit 1 ms"
     );
     let fragment = u64::from(FRAGMENT_LEN);
     assert!(
@@ -466,5 +470,172 @@ fn a_read_is_judged_by_its_get_s_caps_where_they_lie_below_its_bound() {
         asked(&mut core, (0, 3), (28 * fragment, 1)).2,
         "28 fragments' 235,928 bytes fit them"
     );
+    core.check_indexes();
+}
+
+/// What the wake of GETs parked behind one upload showed.
+#[derive(Debug, PartialEq, Eq)]
+struct Woken {
+    /// Each GET's outcome at its client, in the order asked.
+    outcomes: Vec<Option<Outcome>>,
+    /// Read commands the volume took for them, submitted or waiting.
+    commands: bool,
+    /// Reads the volume completed for them.
+    complete: u64,
+    refused: u64,
+}
+
+/// One round at the instant `now_us`: both clients poll, each link advances one turn, the disk ticks and the owner polls.
+fn instant(scene: &mut Scene<'_, '_>, now_us: u64) {
+    let turn = scene.turn;
+    let [uploader, reader] = &mut scene.clients;
+    let [up, down] = &scene.nets;
+    let (control, owner) = (&scene.control, &mut scene.owner);
+    let mut upload = || {
+        let _ = uploader.poll(now_us);
+    };
+    let mut fetch = || {
+        let _ = reader.poll(now_us);
+    };
+    let mut first = || up.borrow_mut().advance(turn);
+    let mut second = || down.borrow_mut().advance(turn);
+    let mut tick = || control.tick(64);
+    let mut serve = || owner.poll(now_us);
+    round(&mut [
+        Act::new(Actor::Client(0), &mut upload),
+        Act::new(Actor::Client(1), &mut fetch),
+        Act::new(Actor::Link(0), &mut first),
+        Act::new(Actor::Link(1), &mut second),
+        Act::new(Actor::Disk(0), &mut tick),
+        Act::new(Actor::Owner(0), &mut serve),
+    ]);
+    scene.turn += 1;
+}
+
+/// `gets` GETs with 1 ms to their deadline park behind an upload of two fragments at a floor-shaped owner, all in one owner turn. The upload then ends, and the owner wakes them `left_us` ahead of their deadline.
+///
+/// The object's record ends at 16,896 bytes, three DATA frames of 17,598 wire bytes, and the floor carries 500 bytes each microsecond.
+fn woken(gets: usize, left_us: u64) -> Woken {
+    let mut seen = None;
+    scene(&PRINCIPALS, |mut scene| {
+        for exceeded in [0, 1] {
+            scene.owner.transport_mut().exceeded = Some(exceeded);
+            drive(&mut scene, Shaper::CONTROL_US / 100 + 1);
+        }
+        scene.owner.transport_mut().exceeded = None;
+        let rate = scene.owner.serve_report().shaped_bytes_per_s;
+        assert_eq!(rate, Shaper::FLOOR);
+        let (put, object) = open_upload(&mut scene);
+        let asked_us = scene.turn * 100;
+        let ids: Vec<RequestId> = (0..gets)
+            .map(|_| {
+                let reader = &mut scene.clients[1];
+                reader.get(key(NAME), 0, 1 << 20, asked_us, 1_000).unwrap()
+            })
+            .collect();
+        for _ in 0..400 {
+            if scene.owner.parked_count() > 0 {
+                break;
+            }
+            instant(&mut scene, asked_us);
+        }
+        assert_eq!(scene.owner.parked_count() as usize, gets, "one turn parks");
+        let before = scene.owner.volume_report();
+        let rest = &object[FRAGMENT_LEN as usize..];
+        scene.clients[0].supply(put, 1, rest).unwrap();
+        let mut outcomes = vec![None; gets];
+        for _ in 0..2_000 {
+            if outcomes.iter().all(Option::is_some) {
+                break;
+            }
+            instant(&mut scene, asked_us + 1_000 - left_us);
+            for (id, outcome) in ids.iter().zip(&mut outcomes) {
+                while scene.clients[1].take(*id).is_some() {}
+                *outcome = scene.clients[1].outcome(*id);
+            }
+        }
+        let volume = scene.owner.volume_report();
+        let taken =
+            |report: crate::storage::VolumeReport| report.reads_submitted + report.reads_waited;
+        seen = Some(Woken {
+            outcomes,
+            commands: taken(volume) > taken(before),
+            complete: volume.complete - before.complete,
+            refused: scene.owner.serve_report().refused_deadline,
+        });
+    });
+    seen.unwrap()
+}
+
+#[test]
+fn a_woken_get_whose_bytes_cannot_leave_by_its_deadline_is_refused_with_no_read() {
+    let pressure = Outcome::Pressure(Status::RequestPressure);
+    assert_eq!(
+        woken(1, 30),
+        Woken {
+            outcomes: vec![Some(pressure)],
+            commands: false,
+            complete: 0,
+            refused: 1,
+        },
+        "30 us carry 15,000 bytes"
+    );
+    assert_eq!(
+        woken(1, 40),
+        Woken {
+            outcomes: vec![Some(Outcome::Complete)],
+            commands: true,
+            complete: 1,
+            refused: 0,
+        },
+        "40 us carry 20,000 bytes"
+    );
+}
+
+#[test]
+fn a_woken_get_s_bytes_count_against_the_get_woken_behind_it() {
+    let pressure = Outcome::Pressure(Status::RequestPressure);
+    assert_eq!(
+        woken(2, 50),
+        Woken {
+            outcomes: vec![Some(Outcome::Complete), Some(pressure)],
+            commands: true,
+            complete: 1,
+            refused: 1,
+        },
+        "50 us carry 25,000 bytes: one GET's 17,598 and not two GETs' 35,196"
+    );
+}
+
+#[test]
+fn an_unshaped_core_charges_a_read_s_bound_with_no_look_and_a_shaped_one_looks() {
+    let table = RequestTable::<Request<Chunk>>::new(16, 2, 8);
+    let mut core = Core::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut looks = Vec::new();
+    let mut ask = |core: &mut Core<Chunk>, slot| {
+        let header = Header {
+            remaining_ms: 2,
+            metadata_len: 1 << 10,
+            body_len: 1 << 20,
+            ..get(slot, 1, 4)
+        };
+        let GetOutcome::Read { id, .. } = core.get(session(4), &header, AT) else {
+            panic!("a fresh GET");
+        };
+        let bound = |look| {
+            looks.push(look);
+            HALF
+        };
+        core.serve.admit_bytes(&mut core.requests, id, bound, AT)
+    };
+    assert!(ask(&mut core, 0), "an unshaped core admits every read");
+    core.control(0, Some(0));
+    core.control(AT, Some(1));
+    assert_eq!(core.report().shaped_bytes_per_s, Shaper::FLOOR);
+    assert!(
+        !ask(&mut core, 1),
+        "the unshaped read's 539,264 bytes stand in the sum, so a second read's pass 2 ms"
+    );
+    assert_eq!(looks, [false, true]);
     core.check_indexes();
 }
