@@ -123,6 +123,8 @@ pub(super) struct Plan {
     whole_unit: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
+    /// `Lending::bytes` and `Lending::new` use the same pair: total fill records across all index shards, then piece count.
+    lending: (usize, usize),
 }
 
 impl Plan {
@@ -227,6 +229,10 @@ pub struct VolumeReport {
     pub writes_kept_back: u64,
     pub writes_done: u64,
     pub writes_failed: u64,
+    /// Write commands submitted as a write list; each also counts in `writes_submitted`.
+    pub write_lists: u64,
+    pub write_lists_copied: u64,
+    pub lends_checked: u64,
     /// Read commands that ended short; each also counts in `reads_failed`.
     pub short: u64,
     /// Counts reads with `ReadStatus::Complete`.
@@ -408,6 +414,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// Each read-response buffer's row of the verified checksums of the windows its chunk spans, `read_windows` entries per buffer, written when the chunk is handed off and read through [`chunk_crcs`](Self::chunk_crcs) while the chunk lives.
     pub(super) window_crcs: Box<[u32]>,
     pub(super) writes: Records<WriteRecord<'s>>,
+    pub(super) lending: super::write::Lending<'a>,
     pub(super) write_join: u32,
     pub(super) runs: Box<[super::write::Run<'a>]>,
     pub(super) open_runs: std::collections::VecDeque<u32>,
@@ -420,6 +427,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// The physical-clock provider attach took, read by a publication made a millisecond or more of the monotonic clock after the latest reading's sample.
     pub(super) clock: Clock,
     pub(super) closed: bool,
+    pub(super) ahead: bool,
     /// Sticky once the table's admission was seen `Lost` or a driver call unwound; each tick and each `close` latch it first, because a proven stop moves the table's admission from `Lost` to `Stopped`.
     pub(super) lost: bool,
     /// The flag stays set during a tick, `close`'s quiesce, and each driver loss query outside a tick. If any of those operations unwinds, the flag stays set and marks the volume lost. [`is_lost`](Volume::is_lost) uses a `Cell` to set the flag through `&self`.
@@ -585,6 +593,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 whole_unit,
                 order,
                 following,
+                lending,
             },
             composed,
         ) = match checked() {
@@ -718,6 +727,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             ]
             .into_boxed_slice(),
             writes: Records::new(write_sets),
+            lending: super::write::Lending::new(write_sets, lending.0, lending.1),
             write_join: storage.write_join,
             runs: (0..run_records(storage.write_join, depth))
                 .map(|_| super::write::Run::idle(storage.write_join as usize / IO_UNIT))
@@ -734,6 +744,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             report: VolumeReport::default(),
             clock: Clock::new(clock),
             closed: false,
+            ahead: false,
             lost: false,
             armed: Cell::new(false),
             quiesced: false,
@@ -956,8 +967,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let maintenance = pooled.pool(PoolKind::Maintenance).buffer_len;
         let run_units = (maintenance.min(geometry.max_transfer()) as usize / UNIT_LEN).max(1);
         let unit_copy = run_units * UNIT_LEN;
+        let lending = (
+            composed.fill_records,
+            super::write::Lending::pieces(write_max, chunk_len, write_join),
+        );
         // Saturating, so a sum past `usize` meets the envelope check, which refuses it.
         let arrays = [
+            super::write::Lending::bytes(write_sets, lending.0, lending.1),
             Records::<ReadRecord<'a>>::metadata_bytes(read_ops),
             SlotSet::metadata_bytes(read_ops).saturating_add(WaitingSet::metadata_bytes(read_ops)),
             (read_ops as usize)
@@ -1064,6 +1080,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             whole_unit: AttachShape::facts(facts.kind).whole_unit,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
+            lending,
         })
     }
 

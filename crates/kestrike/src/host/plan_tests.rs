@@ -7902,7 +7902,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
  {
     let present = [
         (1 << 30, KIB, 1_834_944),
-        (8 << 30, KIB, 1_834_172),
+        (8 << 30, KIB, 1_834_171),
         (TIB, 4 * KIB, 1_533_878),
         (TIB, super::OBJECT_LIMIT, 1_533_878),
     ];
@@ -7919,7 +7919,7 @@ fn the_capture_s_headroom_stands_at_one_gib_under_the_absent_key_the_start_s_all
     // share beside the entries' terms.
     assert_eq!(
         found,
-        [1_713_057_147, 1_713_508_304, 1_709_019_624, 1_709_019_624]
+        [1_713_057_147, 1_713_508_048, 1_709_019_624, 1_709_019_624]
     );
     let small = sized(1 << 30, KIB, 100_000).expect("the sizing plans");
     let flat = (small.allowance(), small.headroom(), small.budgets());

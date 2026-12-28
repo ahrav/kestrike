@@ -936,6 +936,21 @@ unsafe impl Disk for Reserving {
         accepted
     }
 
+    unsafe fn submit_write_list(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        pieces: &[DmaRange],
+    ) -> Result<(), SubmitRefusal> {
+        self.medium_submitted()?;
+        // SAFETY: The caller satisfies `inner.submit_write_list`'s preconditions because the wrapper forwards `token`, `device`, and `pieces` unchanged.
+        let accepted = unsafe { self.inner.submit_write_list(token, device, pieces) };
+        if accepted.is_ok() {
+            self.mark_unrung(token);
+        }
+        accepted
+    }
+
     fn admit_medium(&mut self, gate: &super::Fenced) {
         let mut registry = self.registry.borrow_mut();
         let logged = registry.log.len();
@@ -1104,6 +1119,10 @@ unsafe impl Disk for Reserving {
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
         self.inner.attach_facts()
+    }
+
+    fn write_lane(&mut self, lane: Option<(u32, u64)>) {
+        self.inner.write_lane(lane);
     }
 }
 

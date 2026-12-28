@@ -163,7 +163,7 @@ slot in such a stop ends `StoragePressure` at its start and stores nothing.
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
   charge of 196,402,472 bytes. Under the absent `engine_bytes` a volume of
-  7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
+  7,690,388,750,336 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
   1,073,741,824 bytes. The storage places at most 137,438,953,472 units in a volume.
@@ -614,7 +614,7 @@ device at once, under the 39 write slots and the metadata slot. Its arena holds 
 of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
 volume of 1 GiB, an owner on `hdd` charges 82,465,388 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,759,892;
+stages and the capture's side list, where one on `ebs` charges 58,778,844;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

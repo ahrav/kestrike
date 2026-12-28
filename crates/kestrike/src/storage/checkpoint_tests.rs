@@ -8948,3 +8948,31 @@ fn an_opening_on_a_cold_attach_s_ends_is_refused_over_inherited_history_and_one_
         }
     }
 }
+
+#[test]
+fn the_certain_end_is_the_larger_of_the_cut_and_the_own_first_suffix_s_certified_end() {
+    let other = SESSION + 2;
+    let rows: [(&[crate::failover::records::Suffix], u64, u64); 5] = [
+        (&[], 9, 9),
+        (&[suffix(SESSION, 4, 7, 20)], 9, 9),
+        (&[suffix(SESSION, 4, 12, 20)], 9, 12),
+        (&[suffix(other, 0, 30, 40)], 9, 9),
+        (
+            &[suffix(other, 0, 30, 40), suffix(SESSION, 40, 44, 60)],
+            41,
+            44,
+        ),
+    ];
+    for (chain, cut, end) in rows {
+        let stored = ShardRecord {
+            cut,
+            ancestry: Ancestry::new(chain).unwrap(),
+            ..record()
+        };
+        assert_eq!(
+            crate::storage::checkpoint::certain_end(&stored, SESSION),
+            end,
+            "{chain:?} at the cut {cut}"
+        );
+    }
+}
