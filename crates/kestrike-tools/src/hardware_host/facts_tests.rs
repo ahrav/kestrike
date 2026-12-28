@@ -805,7 +805,7 @@ enum Parameter {
     Failing,
 }
 
-/// A parameter that stands and gives no text may hold `Y`, so `vfio` is `unreadable` for it, beside
+/// A parameter that stands and was not read may hold `Y`, so `vfio` is `unreadable` for it, beside
 /// an IOMMU group and beside none, and `vfio_noiommu` is null. A directory and a FIFO at the
 /// parameter's name give no user a text. A file of mode 0 gives none to a user whom its mode bits
 /// bind; a user who passes them, as root does, reads its `Y`, and the row then holds `noiommu`. A

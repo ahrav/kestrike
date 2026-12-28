@@ -403,10 +403,11 @@ fn optional(text: Option<Text>) -> Value {
 /// `cpu` its processor word. `hugepage_size` is the stripped value of the first `Hugepagesize` line of
 /// `meminfo`, and `hugepages` every line that starts with `HugePages_` or `Hugepagesize`.
 /// `iommu_groups` counts the entries of `<sys>/kernel/iommu_groups` where it is a directory;
-/// `vfio` is `noiommu` for a `vfio_noiommu` of `Y`, else `unreadable` for a parameter that is not
-/// absent and gave no text, else `iommu` for a count above 0, else `unavailable`. A null
-/// `vfio_noiommu` is an absent or an unread parameter, and `vfio` tells the two apart.
-/// `vfio_pci_loaded` is whether `<sys>/module/vfio_pci` exists.
+/// `vfio` is read from `<sys>/module/vfio/parameters/enable_unsafe_noiommu_mode`: `noiommu` for a
+/// text of `Y`, else `unreadable` where that file could not be read and is not absent by
+/// [`Opened::Absent`], as a link to itself or to nothing is, else `iommu` for a count above 0,
+/// else `unavailable`. A null `vfio_noiommu` is an absent or an unread file, and `vfio` tells the
+/// two apart. `vfio_pci_loaded` is whether `<sys>/module/vfio_pci` exists.
 ///
 /// `host_facts` normalizes each root lexically: it drops empty and `.` components and preserves `..`
 /// and symbolic-link names. Status checks, directory listings and reads use the normalized root, and
