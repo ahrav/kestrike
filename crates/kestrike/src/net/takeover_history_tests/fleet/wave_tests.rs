@@ -1279,14 +1279,14 @@ fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
     let whole = lost_at(&Config::wave(1), &[]);
     let restarted = admitted_in_zone_1(&whole);
     assert_eq!(restarted.len(), 5, "{restarted:?}");
-    let losses = [12, 30, 80, 234, 252, 320, 376, 392];
+    let losses = [12, 30, 80, 214, 232, 300, 356, 368];
     for (lost, logged) in losses.into_iter().zip([0, 1, 1, 3, 4, 5, 5, 0]) {
         let report = lost_at(&Config::wave(1), &[lost]);
         assert_eq!(
             report.waves.replayed,
             [logged],
             "the loop lost at round {lost}: the log that the controller gives the successor's rebuild holds each \
-             restart admitted so far, at rounds {restarted:?}, until the last color reads `Done` at round 386, \
+             restart admitted so far, at rounds {restarted:?}, until the last color reads `Done` at round 366, \
              and none behind it; a log of the unreleased actions alone holds one row or none at each loss"
         );
         let states = gate_of_zone_1(&report);
@@ -1300,11 +1300,11 @@ fn a_successor_loop_of_a_served_zone_restarts_no_shard_of_its_wave_again() {
             "the loop lost at round {lost}: {states:?}"
         );
         assert_eq!((report.recon.restarts, report.credit()), (1, Verdict::Pass));
-        if lost == 252 {
+        if lost == 232 {
             assert_eq!(
                 rounds_in_zone_1(&report),
                 rounds_in_zone_1(&whole),
-                "the loop lost at round 252, between the fourth admission and the fifth: the successor holds \
+                "the loop lost at round 232, between the fourth admission and the fifth: the successor holds \
                  each verified restart by its record, so the wave admits and ends at the rounds of the run with \
                  no loss; a successor that grades those restarts again from the log's rows holds the fifth \
                  admission behind its canary: {states:?}"
@@ -1320,14 +1320,14 @@ fn a_restart_leaves_the_controller_s_log_at_the_admission_of_its_retry() {
     let whole = lost_at(&config, &[]);
     let restarted = admitted_in_zone_1(&whole);
     assert_eq!(restarted[..2], [(1001, 1), (1001, 1)], "{restarted:?}");
-    assert_eq!(rounds_in_zone_1(&whole).0[..3], [20, 70, 154]);
+    assert_eq!(rounds_in_zone_1(&whole).0[..3], [20, 70, 146]);
     for (lost, logged) in [(60, 1), (100, 1), (180, 2)] {
         let report = lost_at(&config, &[lost]);
         assert_eq!(
             report.waves.replayed,
             [logged],
             "the loop lost at round {lost}: the canary's restart is admitted at round 20, its retry at round \
-             70 and the next restart at round 154, and the restart leaves the log at the admission of its \
+             70 and the next restart at round 146, and the restart leaves the log at the admission of its \
              retry; a log that keeps it beside the retry holds 2 rows at round 100 and 3 at round 180"
         );
         assert_eq!(
@@ -1493,7 +1493,12 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
         (3_000, 30, 100),
         "`LADDER_ROUNDS`: 3,000 us x (1 + 2 + 4 + 28 x 8) = 693,000 us, which is 6,930 rounds of 100 us"
     );
-    let legal = restarted_in_sweep(&Config::wave_case(1, WaveCase::Apart));
+    let apart = |root: u64| {
+        let mut config = Config::wave_case(root, WaveCase::Apart);
+        config.shape.objects += 1;
+        config
+    };
+    let legal = restarted_in_sweep(&apart(1));
     assert_eq!(
         legal.report.credit(),
         Verdict::Pass,
@@ -1506,7 +1511,7 @@ fn a_restart_sent_inside_a_recovery_sweep_ends_each_get_of_the_sweep_and_tears_i
         "under the unplanted gate the tenure withdraws behind its sweep, and its owner answers every GET"
     );
     let planted = [1, 2].map(|root| {
-        let config = Config::wave_case(root, WaveCase::Apart).hostile(Plant::HealthyAtBump, 0);
+        let config = apart(root).hostile(Plant::HealthyAtBump, 0);
         let run = restarted_in_sweep(&config);
         assert!(run.report.planted, "root {root}: the plant fired");
         (run.answered, run.waited, run.cut)

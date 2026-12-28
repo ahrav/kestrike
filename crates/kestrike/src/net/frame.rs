@@ -696,7 +696,7 @@ pub(super) fn canonical(head: &[u8; HEADER_LEN], body: &[u8]) -> Option<Kind> {
         Kind::PutData if !serial() => false,
         Kind::Data | Kind::PutData => {
             status_word() | grant_only() == 0
-                && index() < count()
+                && (index() < count() || kind == Kind::Data && word(INDEX_AT) == 0)
                 && manifest()
                 && offset() == u64::from(index()) * u64::from(FRAGMENT_LEN)
                 && u64::from(datagram) == (total() - offset()).min(u64::from(FRAGMENT_LEN))
@@ -1049,7 +1049,7 @@ fn encodable(header: &Header, body: &[u8]) -> bool {
             Kind::Data | Kind::PutData => {
                 (h.kind == Kind::Data || h.allocation != 0)
                     && h.remaining_ms | h.grant == 0
-                    && h.index < h.count
+                    && (h.index < h.count || h.kind == Kind::Data && h.index | h.count == 0)
                     && manifest()
                     && h.offset == u64::from(h.index) * u64::from(FRAGMENT_LEN)
                     && u64::from(h.datagram_len)
@@ -1188,6 +1188,10 @@ fn manifest(header: &Header) -> Result<(), Field> {
 /// A DATA fragment's index, offset and length match the manifest: offset `index * 8192`, 8192 bytes except the last, which carries the exact remainder.
 #[inline(always)]
 fn fragment(header: &Header) -> Result<(), Field> {
+    if header.kind == Kind::Data && header.index | header.count == 0 {
+        require(header.offset == 0, Field::Offset)?;
+        return require(header.datagram_len == 0, Field::DatagramLen);
+    }
     require(header.index < header.count, Field::Index)?;
     let range = FragmentGeometry::fragment(header.index, header.total);
     require(header.offset == range.start, Field::Offset)?;

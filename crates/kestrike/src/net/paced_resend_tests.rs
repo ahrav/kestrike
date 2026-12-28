@@ -197,29 +197,19 @@ fn spans_past_the_bound(sent: &[Frame]) -> Vec<(u64, u64, u64)> {
 /// burst and each later poll one fragment, so every span of the episode stays within `burst + rate * t`.
 #[test]
 fn a_retry_round_sends_within_the_burst_and_the_rate() {
-    let seen = episode(Receipt::BaseOnly, RETRY_AT_US + 6 * STEP_US);
+    let second = RETRY_AT_US + 2 * RETRY_US;
+    let seen = episode(Receipt::BaseOnly, second + 6 * STEP_US);
     premises(&seen);
     let resent = since(&seen.sent, ACK_US);
     assert_eq!(
         (seen.retries, seen.hole_resends),
-        (1, 0),
-        "premise: one retry round ran and no hole round: {seen:?}"
+        (2, 0),
+        "premise: two retry rounds ran and no hole round: {seen:?}"
     );
     assert_eq!(
-        resent
-            .iter()
-            .map(|frame| (frame.1, frame.2))
-            .collect::<Vec<_>>(),
-        (0..FRAGMENTS)
-            .map(|index| (Kind::Data, index))
-            .collect::<Vec<_>>(),
-        "premise: the retry round resends every fragment from the base, once, and nothing else: \
-         {seen:?}"
-    );
-    assert_eq!(
-        resent.first().map(|frame| frame.0),
-        Some(RETRY_AT_US),
-        "premise: the round starts at the retry time: {seen:?}"
+        resent.first(),
+        Some(&(RETRY_AT_US, Kind::Data, FRAGMENTS - 1)),
+        "the first retry resends the last fragment alone: {seen:?}"
     );
     assert_eq!(
         spans_past_the_bound(&seen.sent),
@@ -228,16 +218,17 @@ fn a_retry_round_sends_within_the_burst_and_the_rate() {
          {seen:?}"
     );
     assert_eq!(
-        resent,
+        resent[1..],
         [
-            (RETRY_AT_US, Kind::Data, 0),
-            (RETRY_AT_US, Kind::Data, 1),
-            (RETRY_AT_US + STEP_US, Kind::Data, 2),
-            (RETRY_AT_US + 2 * STEP_US, Kind::Data, 3),
-            (RETRY_AT_US + 3 * STEP_US, Kind::Data, 4),
-            (RETRY_AT_US + 4 * STEP_US, Kind::Data, 5),
+            (second, Kind::Data, 0),
+            (second, Kind::Data, 1),
+            (second + STEP_US, Kind::Data, 2),
+            (second + 2 * STEP_US, Kind::Data, 3),
+            (second + 3 * STEP_US, Kind::Data, 4),
+            (second + 4 * STEP_US, Kind::Data, 5),
         ],
-        "the poll at the retry time sends the burst and each later poll one fragment: {seen:?}"
+        "the second retry, two retry intervals behind the first, resends from the base: its poll \
+         sends the burst and each later poll one fragment: {seen:?}"
     );
 }
 

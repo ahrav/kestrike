@@ -491,7 +491,7 @@ const I1_PUT_RELEASED_WITNESSES: &[&str] = &[
 ];
 
 pub(super) const CLIENT: usize = 0;
-const OWNER_SIDE: usize = 1;
+pub(super) const OWNER_SIDE: usize = 1;
 
 pub(super) fn set_rules(world: &mut Mixed<'_, '_, '_>, rules: Vec<Rule>) {
     let taps = [rules.len()];
@@ -540,13 +540,18 @@ fn drop_every_final_data(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     mark(world, "the final DATA drop armed")
 }
 
-pub(super) fn drop_complete(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn drop_final_ack(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    let count = fragments();
     let selector = Selector::All(vec![
-        Selector::Kind(Kind::Complete),
-        Selector::Toward(CLIENT),
+        Selector::Kind(Kind::Ack),
+        Selector::Toward(OWNER_SIDE),
+        Selector::Fragments {
+            first: count,
+            last: count,
+        },
     ]);
     set_rules(world, vec![Rule::new(selector, Effect::Drop).window(0, 1)]);
-    mark(world, "the COMPLETE drop armed")
+    mark(world, "the final ACK drop armed")
 }
 
 /// The GET after the one dropped final frame completes with the object's
@@ -582,8 +587,8 @@ fn data_lost(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     lost(world, Kind::Data, "the final DATA was lost")
 }
 
-fn complete_lost(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    lost(world, Kind::Complete, "the COMPLETE was lost")
+fn final_ack_lost(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    lost(world, Kind::Ack, "the final ACK was lost")
 }
 
 fn publish_long(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
@@ -609,10 +614,10 @@ const I3_GET_COMPLETE: [Step; 11] = replaced(
     replaced(
         I3_GET_DATA,
         "arm-drop",
-        step("arm-drop", always, drop_complete),
+        step("arm-drop", always, drop_final_ack),
     ),
     "lost",
-    step("lost", always, complete_lost),
+    step("lost", always, final_ack_lost),
 );
 
 const I3_GET_DATA_NEVER_RESENT: [Step; 11] = replaced(
@@ -629,9 +634,9 @@ const I3_DATA_WITNESSES: &[&str] = &[
 ];
 
 const I3_COMPLETE_WITNESSES: &[&str] = &[
-    "the COMPLETE drop armed",
+    "the final ACK drop armed",
     "the GET after the loss ended exactly",
-    "the COMPLETE was lost",
+    "the final ACK was lost",
     "unrelated work progressed",
 ];
 
@@ -1487,7 +1492,7 @@ pub(super) fn receipt_base(world: &Mixed<'_, '_, '_>) -> u32 {
         .map_or(0, |(_, base, _)| base)
 }
 
-fn fragments() -> u32 {
+pub(super) fn fragments() -> u32 {
     (LONG_B_LEN as u32).div_ceil(FRAGMENT_LEN)
 }
 
@@ -4669,9 +4674,7 @@ fn i7_share_held(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
     world.scene.owner.peer_census(PeerId(1)).active >= 2 && world.history.held.len() >= 2
 }
 
-/// Client 1's GET past its saturated share; with `delayed`, its refusal
-/// reaches the client after its GET retries and the START those retries
-/// earn after the refusal.
+/// Client 1 issues a GET beyond its saturated share. With `delayed`, the link delays the refusal past the client's first GET retransmissions and delays DATA for the refused identity past the refusal.
 fn i7_third_get(world: &mut Mixed<'_, '_, '_>, now: u64, delayed: bool) -> u64 {
     let Ok(id) = world.scene.clients[1].get(key(1), 0, 1 << 20, now, super::super::WAIT_US) else {
         return STAY;
@@ -4683,8 +4686,8 @@ fn i7_third_get(world: &mut Mixed<'_, '_, '_>, now: u64, delayed: bool) -> u64 {
     world.history.peer = Some(id);
     world.history.since = now;
     if delayed {
-        let start = Selector::All(vec![
-            Selector::Kind(Kind::Start),
+        let data = Selector::All(vec![
+            Selector::Kind(Kind::Data),
             Selector::Request(wire),
             Selector::Toward(CLIENT),
         ]);
@@ -4693,12 +4696,12 @@ fn i7_third_get(world: &mut Mixed<'_, '_, '_>, now: u64, delayed: bool) -> u64 {
             1,
             vec![
                 Rule::new(toward_client(Kind::Error), Effect::Delay(300)),
-                Rule::new(start, Effect::Delay(600)),
+                Rule::new(data, Effect::Delay(600)),
             ],
         );
         return mark(
             world,
-            "a GET past the share issued, its refusal and START delayed",
+            "a GET past the share issued, its refusal and DATA delayed",
         );
     }
     mark(world, "a GET past the share issued")
@@ -4765,7 +4768,7 @@ const I7_GET_PROMPT: [Step; 7] = replaced(
 const I7_GET_DELAYED_WITNESSES: &[&str] = &[
     "reads held",
     "share saturated",
-    "a GET past the share issued, its refusal and START delayed",
+    "a GET past the share issued, its refusal and DATA delayed",
     "the GET past the share was refused typed",
     "the settled GET left no admitted request",
 ];

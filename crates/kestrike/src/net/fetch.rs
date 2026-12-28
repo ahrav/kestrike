@@ -20,7 +20,7 @@ use std::cell::Cell;
 
 use crate::storage::{EngineBudget, EngineBudgetExceeded};
 
-use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left};
+use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left, Receipt};
 use super::datagram::{HEADER_LEN, MAX_PACKED_GETS, PeerId};
 use super::frame::{Header, Kind, MAX_WINDOW, RETRY_DOUBLINGS, Status, retry_wait};
 use super::geometry::FRAGMENT_LEN;
@@ -640,10 +640,6 @@ impl Fetch {
             && self.manifest.is_none_or(|bound| bound == manifest)
     }
 
-    fn final_ack_due(&self) -> bool {
-        self.ack_due && self.outcome == Some(Outcome::Complete)
-    }
-
     /// The window entry of fragment `index`, which [`fits`](Self::fits) placed within one window above the base.
     fn entry_of(&self, index: u32, window: u32) -> usize {
         wrap(self.base_at + (index - self.base), window) as usize
@@ -1170,9 +1166,7 @@ impl<'p> FetchCore<'p> {
             Hold::Dropped => {
                 self.report.dropped += 1;
                 // A fragment below the base is a resend: the owner missed the ACK that covers it.
-                if header.index < fetch.base
-                    && matches!(fetch.outcome, None | Some(Outcome::Complete))
-                {
+                if header.index < fetch.base && fetch.outcome.is_none() {
                     fetch.ack_due = true;
                     self.marked.set(id.slot());
                 } else if fetch.outcome.is_some() && fetch.cancel_due.is_none() {
@@ -1209,15 +1203,35 @@ impl<'p> FetchCore<'p> {
         } else {
             advance(fetch, &self.held[entries(id, window)], &self.marked, id);
         }
-        if fetch
+        let received = fetch
             .manifest
-            .is_some_and(|bound| bound.count() > 0 && fetch.base == bound.count())
-        {
+            .filter(|bound| bound.count() > 0 && fetch.base == bound.count());
+        let mut left = None;
+        if let Some(manifest) = received {
             fetch.decide(Outcome::Complete, Decider::Owner, now_us);
             self.count(Outcome::Complete, Decider::Owner);
+            fetch.ack_due = false;
+            fetch.gap_ack_due = false;
+            let receipt = Receipt {
+                manifest,
+                grant: fetch.granted,
+            };
+            let kept = Left {
+                peer: fetch.peer,
+                epoch: fetch.epoch,
+                wire: fetch.wire,
+                key: fetch.key,
+                serial: 0,
+                status: Status::Cancelled,
+                operation: Operation::Get,
+            };
+            left = Some((kept, receipt));
         }
         fetch.track_gap(now_us);
         self.retime(id.slot(), fetch);
+        if let Some((left, receipt)) = left {
+            requests.leave_received(left, receipt, now_us.saturating_add(GAP_WAIT_US));
+        }
     }
 
     /// Takes an admitted COMPLETE: success once every fragment arrived under the bound manifest.
@@ -1417,9 +1431,10 @@ impl<'p> FetchCore<'p> {
     /// Retires request `id` after its outcome is decided and any CANCEL is sent. Retirement drops unclaimed fragments and frees the wire slot for the peer's next request. Issued leases remain valid. Returns whether the entry was retired.
     pub fn close(&mut self, requests: &mut ClientRequests<'p>, id: RequestId) -> bool {
         self.check_pair(requests);
-        let Some(fetch) = requests.fetch(id).filter(|fetch| {
-            fetch.outcome.is_some() && fetch.cancel_due.is_none() && !fetch.final_ack_due()
-        }) else {
+        let Some(fetch) = requests
+            .fetch(id)
+            .filter(|fetch| fetch.outcome.is_some() && fetch.cancel_due.is_none())
+        else {
             return false;
         };
         let window = &mut self.held[entries(id, self.config.window)];
@@ -1466,6 +1481,7 @@ impl<'p> FetchCore<'p> {
     pub fn tick(&mut self, requests: &mut ClientRequests<'p>, now_us: u64) {
         self.check_pair(requests);
         self.begin(now_us);
+        requests.ripen(now_us);
         if self.timers.floor().is_some_and(|floor| now_us >= floor) {
             self.tick_timers(requests, now_us, true);
         }
@@ -1557,7 +1573,11 @@ impl<'p> FetchCore<'p> {
     /// The earliest retry or deadline [`tick`](Self::tick) acts on, or `None` with no live request waiting on a timer.
     pub fn deadline(&self, requests: &ClientRequests<'_>) -> Option<u64> {
         self.check_pair(requests);
-        self.timers.least(requests.table().high_water() as usize)
+        let timer = self.timers.least(requests.table().high_water() as usize);
+        match (timer, requests.ack_deadline()) {
+            (Some(timer), Some(ack)) => Some(timer.min(ack)),
+            (timer, ack) => timer.or(ack),
+        }
     }
 
     pub(super) fn wake(&self, requests: &ClientRequests<'_>) -> Wake {
@@ -1576,7 +1596,7 @@ impl<'p> FetchCore<'p> {
             return false;
         };
         if fetch.outcome.is_some() {
-            return fetch.cancel_due.is_some() || fetch.final_ack_due();
+            return fetch.cancel_due.is_some();
         }
         fetch.get_due || fetch.ack_due || fetch.grant_due(fetch.grant(self.releases.released(id)))
     }
@@ -1628,8 +1648,11 @@ impl<'p> FetchCore<'p> {
     /// Puts back a frame [`poll`](Self::poll) handed to its `send` that the transport then refused, so the request's CANCEL, GET or ACK stays due. A GET put back leaves the request's count of GETs handed over, and a request with none left waits on its deadline alone until `poll` hands its GET over again.
     pub(super) fn unsend(&mut self, requests: &mut ClientRequests<'p>, frame: Asked) {
         self.check_pair(requests);
-        let Some(fetch) = frame.fetch_mut(requests) else {
-            if matches!(frame.kind, Kind::Cancel | Kind::PutCancel) {
+        let live = frame
+            .fetch_mut(requests)
+            .filter(|fetch| fetch.outcome.is_none() || frame.kind == Kind::Cancel);
+        let Some(fetch) = live else {
+            if matches!(frame.kind, Kind::Cancel | Kind::PutCancel | Kind::Ack) {
                 requests.unsend_left(frame.request);
             }
             return;
@@ -1849,7 +1872,7 @@ impl FetchCore<'_> {
             };
             if fetch.outcome.is_some() {
                 assert_eq!(timer, None, "decided slot {slot} carries a timer");
-                due |= fetch.cancel_due.is_some() || fetch.final_ack_due();
+                due |= fetch.cancel_due.is_some();
                 continue;
             }
             let at = fetch.timer(retry_us);
@@ -1860,6 +1883,9 @@ impl FetchCore<'_> {
             earliest = Some(earliest.map_or(at, |earliest: u64| earliest.min(at)));
         }
         due |= requests.left_due();
+        if let Some(ack) = requests.ack_deadline() {
+            earliest = Some(earliest.map_or(ack, |earliest: u64| earliest.min(ack)));
+        }
         assert_eq!(
             self.wake(requests),
             Wake {
@@ -1917,19 +1943,33 @@ fn send_left(
     while sent < room
         && let Some(left) = requests.take_left()
     {
-        let kind = match left.operation {
-            Operation::Get => Kind::Cancel,
-            Operation::Put => Kind::PutCancel,
-        };
-        let ask = Ask {
-            peer: left.peer,
-            slot: 0,
-            epoch: left.epoch,
-            header: Header {
-                allocation: left.serial,
-                status: left.status as u16,
-                ..header(kind, left.wire, left.key)
+        let ask = match requests.receipt(&left) {
+            Some(receipt) => Ask {
+                peer: left.peer,
+                slot: 0,
+                epoch: left.epoch,
+                header: Header {
+                    index: receipt.manifest.count(),
+                    grant: receipt.grant,
+                    ..manifest_header(Kind::Ack, left.wire, left.key, &receipt.manifest)
+                },
             },
+            None => {
+                let kind = match left.operation {
+                    Operation::Get => Kind::Cancel,
+                    Operation::Put => Kind::PutCancel,
+                };
+                Ask {
+                    peer: left.peer,
+                    slot: 0,
+                    epoch: left.epoch,
+                    header: Header {
+                        allocation: left.serial,
+                        status: left.status as u16,
+                        ..header(kind, left.wire, left.key)
+                    },
+                }
+            }
         };
         if !send(ask) {
             requests.unsend_left(left.wire);
@@ -2015,10 +2055,7 @@ impl Due {
             return Some(Self::Cancel(status));
         }
         if fetch.outcome.is_some() {
-            return fetch
-                .manifest
-                .filter(|_| fetch.final_ack_due())
-                .map(Self::Ack);
+            return None;
         }
         if fetch.get_due {
             return Some(Self::Get);
