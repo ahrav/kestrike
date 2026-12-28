@@ -88,7 +88,7 @@ impl Host for Real<'_> {
     }
 
     fn start(&self, owners: &Owners) -> Result<Ran, String> {
-        start::kept(owners)
+        start::kept(owners).map_err(|(_, why)| why)
     }
 
     fn node(&self, serial: &str) -> Option<String> {

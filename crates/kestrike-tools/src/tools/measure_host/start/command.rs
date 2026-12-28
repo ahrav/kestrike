@@ -1,27 +1,29 @@
 use std::ffi::OsString;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
 
 use super::super::command::said;
 use super::super::record::or_null;
-use super::super::share::members;
-use super::super::unit::listed;
+use super::super::share::rows::members;
+use super::super::unit::{in_host_time, listed};
 use super::gate::WORDS;
 use super::held::holder;
 use super::owners::{Asked, CPUS_BELOW, KIND, LOCAL, OWN, Owner, Ran};
 use crate::environ::{self, Environ};
-use crate::hardware_host::{Clocks, System};
+use crate::hardware_host::{self, BOOT_ID, Clocks, System};
 use crate::measure::input;
 use crate::measure::tape::quoted;
+use crate::ownership::shared_directories;
 use crate::process::{self, INTERRUPT};
 use crate::tools::measure_pair::published;
-use crate::tools::measure_raw::processors;
+use crate::tools::measure_raw::{self, LIMIT_MAX_S, processors};
 
 const CPUS_LEAST: usize = 2;
 const SLACK_S: u64 = 120;
-const LIMIT_MAX_S: u64 = 604_800;
 const RECORD: &str = "start-record";
 const NODE: &str = "/sys/devices/system/node/node0/hugepages/hugepages-2048kB/free_hugepages";
+const COUNT_MAX_BYTES: usize = 4096;
 
 const USAGE: &str = "\
 usage: measure-host start --owner DEVICE=SERIAL@CPUS [--owner DEVICE=SERIAL@CPUS]... --dir DIR
@@ -32,27 +34,35 @@ KESTRIKE_CELL_KIND set to nvme or hdd for those kinds. This command's environmen
 the owners share, KESTRIKE_CELL_LIMIT_S among them. The command adds each owner's own and refuses one that is
 set already: KESTRIKE_CELL_DEVICE and _ADMITTED_SERIAL from --owner; _STATE, a new directory of mode 0700 in
 DIR; _STEP, the ends of two pipes that no other owner inherits; and _HUGEPAGES, an equal share of node 0's
-free 2 MiB pages. Where KESTRIKE_CELL_KIND is set it also adds _SERIAL, the drive's serial, and _VOLUME, a
+free 2 MiB pages, which bounds the owner's arena alone: its driver takes further pages from the same pool, so
+leave some free. Where KESTRIKE_CELL_KIND is set it also adds _SERIAL, the drive's serial, and _VOLUME, a
 cache name made from that serial; an st1 volume gets its volume ID as _VOLUME and no _SERIAL.
-DIR is a new directory, which the command makes.
-CPUS is a list as 0-3,8 of two processors or more below 128, on which the owner alone runs. The measuring
-thread takes the one it starts on, and the others hold its helpers.
+DIR is a new directory, which the command makes: an absolute path with no .. in it, below directories that no
+other user can write.
+CPUS is a list as 0-3,8 of two processors or more below 128, to which the owner is bound and no other owner of
+the call. Take them from node 0, where the pages are, and keep other work and this command off them and off
+their sibling threads. The measuring thread takes the one it starts on, and the others hold its helpers.
 No owner starts while a drive is held: the command asks every 200 ms, for 180 seconds at the most, whether a
 process has a drive open or udev holds events back, and starts all owners once two asks in a row find none.
 udev opens a drive again behind a writer's close, and an owner refuses to bind a drive that anyone has open.
 An owner writes a phase's word when it is ready for the phase. The command writes the word back to all once
-every owner's stands, and load not before --load-at-us, microseconds of CLOCK_MONOTONIC. The words are load,
-steady, saturation, restart and refill, or the first three where KESTRIKE_CELL_ENDS reads saturation.
-An owner that ends its gate early or writes another word closes every gate, and so do SIGINT, SIGTERM and
-SIGHUP to this command: each owner then ends by itself at its next wait. The command signals no owner. On a
-host with no IOMMU a killed owner leaves its drive able to write to memory. An owner's own limit ends it, and
-the command waits at most that limit and 120 seconds more; it then ends, names the owner and leaves it running.
+every owner's stands, and load not before --load-at-us, microseconds of the host's CLOCK_MONOTONIC in this
+boot, which has to come ahead of the command's own end. The words are load, steady, saturation, restart and
+refill, or the first three where KESTRIKE_CELL_ENDS reads saturation.
+An owner that exits or ends its gate early or writes another word closes every gate, and so do SIGINT, SIGTERM
+and SIGHUP to this command: each owner then ends by itself at its next wait. PROGRAM leaves its gate's ends
+open in no process that it starts. The command signals no owner. On a host with no IOMMU a killed owner leaves
+its drive able to write to memory. An owner's own limit ends it, and the command waits at most that limit and
+120 seconds more, beside the start of an owner that the kernel holds; it then ends, names the owner and leaves
+it running. docs/agents/tools.md, section Owners in step, says when its drive may be bound again.
 DIR keeps each owner's state directory owner-N, its standard output owner-N.out and error owner-N.err, and
-start-record, one JSON object with the count of asks, each release's instant, each owner's exit or signal, and the refusal, which
-ends with the first line of a failed owner's error.
-Exit 0: every owner exited 0 behind its last phase. Exit 1: another end; start-record holds the cause. Exit 2:
-a usage fault, too few pages, a variable or a clock that is not read, or an entry at DIR. Exit 3: start-record
-is not written.
+start-record, one JSON object with the boot, the count of asks, the releases, each owner's exit or signal and the
+refusal, which ends with the first line of a failed owner's error. released_us of a phase is the clock's reading
+ahead of its first word, for a phase whose word every owner's pipe took. Under an owner whose exit and signal are
+null and whose pid is not, unread says what the last look found.
+Exit 0: every owner exited 0 behind its last phase, and no signal arrived. Exit 1: another end; start-record
+holds the cause. Exit 2: a usage fault, too few pages, a variable, the boot or the host's clock that is not read,
+or an entry at DIR. Exit 3: a write failed, and start-record may stand; its text follows on standard error.
 ";
 
 pub(in super::super) fn owner(word: Option<&OsString>) -> Option<Owner> {
@@ -83,7 +93,7 @@ pub(in super::super) fn doubled(owners: &[Owner]) -> Option<String> {
 }
 
 fn number(name: &str, text: Option<&OsString>) -> Result<u64, String> {
-    let read = text.and_then(|text| text.to_str()?.parse().ok());
+    let read = text.and_then(|text| measure_raw::number(name, text.to_str()?).ok());
     read.ok_or_else(|| format!("{name} takes a whole number, not {text:?}"))
 }
 
@@ -124,14 +134,14 @@ fn arguments(args: &[OsString], environ: Environ) -> Result<Asked, String> {
         return Err(format!("{KIND} reads {kind:?} and takes nvme or hdd"));
     }
     let limit = "KESTRIKE_CELL_LIMIT_S";
-    let limit_s = number(
-        limit,
-        environ::get(&environ, limit)
-            .map(|value| value.to_owned())
-            .as_ref(),
-    )?;
+    let limit_s = number(limit, environ::get(&environ, limit))?;
     if !(1..=LIMIT_MAX_S).contains(&limit_s) {
         return Err(format!("{limit} takes 1 to {LIMIT_MAX_S}"));
+    }
+    let dir = PathBuf::from(dir.ok_or("--dir is missing")?);
+    let up = dir.components().any(|part| part == Component::ParentDir);
+    if !dir.is_absolute() || up || dir.to_str().is_none() {
+        return Err("--dir takes an absolute path in UTF-8 with no .. in it".to_owned());
     }
     let words = match environ::get(&environ, "KESTRIKE_CELL_ENDS") {
         None => &WORDS[..],
@@ -143,7 +153,7 @@ fn arguments(args: &[OsString], environ: Environ) -> Result<Asked, String> {
         args: rest.to_vec(),
         environ,
         owners,
-        dir: PathBuf::from(dir.ok_or("--dir is missing")?),
+        dir,
         pages: 0,
         words,
         load_at_us: load_at.map_or(Ok(0), |at| number("--load-at-us", Some(at)))?,
@@ -152,10 +162,11 @@ fn arguments(args: &[OsString], environ: Environ) -> Result<Asked, String> {
 }
 
 fn share(free: &str, owners: usize) -> Result<u64, String> {
-    let free: u64 = free
-        .trim()
+    let read = free
         .parse()
-        .map_err(|_| format!("node 0's free pages read {free:?}"))?;
+        .ok()
+        .filter(|read: &u64| read.to_string() == free);
+    let free = read.ok_or_else(|| format!("node 0's free pages read {free:?}"))?;
     match free / owners as u64 {
         0 => Err(format!(
             "node 0 has {free} free 2 MiB pages for {owners} owners"
@@ -164,12 +175,26 @@ fn share(free: &str, owners: usize) -> Result<u64, String> {
     }
 }
 
-pub(in super::super) fn free_share(owners: usize) -> Result<u64, String> {
-    let free = fs::read_to_string(Path::new(NODE)).map_err(|error| format!("{NODE}: {error}"))?;
-    share(&free, owners)
+fn free(count: &Path) -> Result<String, String> {
+    let read = hardware_host::read_within(count, COUNT_MAX_BYTES).unwrap_or(None);
+    let read = read.and_then(|text| text.to_str().map(str::to_owned));
+    read.ok_or_else(|| format!("{count:?} is not read"))
 }
 
-fn record(asked: &Asked, ran: &Ran) -> String {
+pub(in super::super) fn free_share(owners: usize) -> Result<u64, String> {
+    share(&free(Path::new(NODE))?, owners)
+}
+
+fn host_clock(namespaces: &Path) -> io::Result<bool> {
+    let own = in_host_time(namespaces)?;
+    let inode = |name: &str| match namespaces.join(name).metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        meta => meta.map(|meta| Some(meta.ino())),
+    };
+    Ok(own && inode("time")? == inode("time_for_children")?)
+}
+
+fn record(asked: &Asked, ran: &Ran, boot: &str) -> String {
     let owners = asked.owners.iter().zip(&ran.owners).map(|(owner, ended)| {
         members([
             ("device", quoted(&owner.device)),
@@ -179,6 +204,7 @@ fn record(asked: &Asked, ran: &Ran) -> String {
             ("pid", or_null(ended.pid)),
             ("exit", or_null(ended.exit)),
             ("signal", or_null(ended.signal)),
+            ("unread", or_null(ended.unread.as_deref().map(quoted))),
         ])
     });
     let releases = ran
@@ -188,6 +214,7 @@ fn record(asked: &Asked, ran: &Ran) -> String {
     let record = members([
         ("form", "1".to_owned()),
         ("word", quoted("start")),
+        ("boot_id", quoted(boot)),
         ("load_at_us", asked.load_at_us.to_string()),
         ("hugepages", asked.pages.to_string()),
         ("owners", listed(owners)),
@@ -199,23 +226,21 @@ fn record(asked: &Asked, ran: &Ran) -> String {
     format!("{record}\n")
 }
 
-pub(in super::super) fn kept(asked: &Asked) -> Result<Ran, String> {
-    let now_us = || System.monotonic_ns().map(|now| now / 1_000);
-    let (proc, queue) = (Path::new("/proc"), Path::new("/run/udev/queue"));
-    let ran = asked.ran(&now_us, &|device| holder(proc, queue, device));
-    let ran = ran.map_err(|error| format!("{:?}: {error}", asked.dir))?;
-    published(&asked.dir.join(RECORD), &record(asked, &ran)).map(|()| ran)
-}
-
-fn prepared(args: &[OsString]) -> Result<Asked, String> {
-    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    if !input::supported(os, arch) {
-        return Err("the command runs on 64-bit Linux for x86-64 and aarch64 alone".to_owned());
-    }
-    let environ = std::env::vars_os().collect();
+fn prepared(args: &[OsString], environ: Environ) -> Result<Asked, String> {
     let mut asked = arguments(args, environ).map_err(|why| format!("{why}\n{USAGE}"))?;
     if asked.dir.symlink_metadata().is_ok() {
         return Err(format!("{:?}: an entry stands at --dir", asked.dir));
+    }
+    let above = asked.dir.parent().unwrap_or(&asked.dir).canonicalize();
+    let above = above.map_err(|error| format!("--dir {:?}: {error}", asked.dir))?;
+    let shared = shared_directories(&above).map_err(|error| format!("--dir: {error}"))?;
+    if !shared.is_empty() {
+        return Err(format!("--dir: another user can write {shared:?}"));
+    }
+    asked.dir = above.join(asked.dir.file_name().unwrap_or_default());
+    let host = host_clock(Path::new("/proc/self/ns"));
+    if !host.map_err(|error| format!("the time namespace is not read: {error}"))? {
+        return Err("a time namespace of this command is not the host's".to_owned());
     }
     asked.pages = free_share(asked.owners.len())?;
     process::install_handlers()
@@ -227,29 +252,40 @@ fn prepared(args: &[OsString]) -> Result<Asked, String> {
     Ok(asked)
 }
 
+fn written(asked: &Asked, ran: Ran, boot: &str) -> Result<Ran, (u8, String)> {
+    let record = record(asked, &ran, boot);
+    let written = published(&asked.dir.join(RECORD), &record);
+    let kept = |why| (3, format!("{why}\nits text: {record}"));
+    written.map_err(kept).map(|()| ran)
+}
+
+pub(in super::super) fn kept(asked: &Asked) -> Result<Ran, (u8, String)> {
+    let boot = hardware_host::boot_id(Path::new(BOOT_ID));
+    let boot = boot.and_then(|boot| boot.to_str().map(str::to_owned));
+    let boot = boot.ok_or((2, format!("{BOOT_ID} holds no boot ID")))?;
+    let now_us = || System.monotonic_ns().map(|now| now / 1_000);
+    let (proc, queue) = (Path::new("/proc"), Path::new("/run/udev/queue"));
+    let ran = asked.ran(&now_us, &|device| holder(proc, queue, device), &INTERRUPT);
+    let ran = ran.map_err(|error| (2, format!("{:?}: {error}", asked.dir)))?;
+    written(asked, ran, &boot)
+}
+
 pub(in super::super) fn run(args: &[OsString]) -> u8 {
-    let asked = match prepared(args) {
-        Ok(asked) => asked,
-        Err(why) => {
-            said(&why);
-            return 2;
+    let asked = prepared(args, std::env::vars_os().collect()).map_err(|why| (2, why));
+    match asked.and_then(|asked| kept(&asked)) {
+        Ok(ran) => {
+            let refusal = ran.refusal.iter().cloned();
+            let left = ran.owners.iter().enumerate().filter_map(|(at, owner)| {
+                Some(format!("owner {at}: {}", owner.unread.as_deref()?))
+            });
+            refusal.chain(left).for_each(|why| said(&why));
+            u8::from(ran.refusal.is_some())
         }
-    };
-    let ran = match kept(&asked) {
-        Ok(ran) => ran,
-        Err(why) => {
+        Err((exit, why)) => {
             said(&why);
-            return if asked.dir.join(RECORD).exists() {
-                3
-            } else {
-                2
-            };
+            exit
         }
-    };
-    if let Some(why) = &ran.refusal {
-        said(why);
     }
-    u8::from(ran.refusal.is_some())
 }
 
 #[cfg(test)]

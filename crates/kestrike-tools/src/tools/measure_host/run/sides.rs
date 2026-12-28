@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::command::said;
-use super::super::share::{Doc, Metric, members, pattern, words};
+use super::super::share::rows::members;
+use super::super::share::{Doc, Metric, pattern, words};
 use super::super::start::{Asked as Owners, Ended, Owner, Ran, WORDS};
 use super::super::unit::listed;
 use super::plan::{Asked, Ceiling, Plan};

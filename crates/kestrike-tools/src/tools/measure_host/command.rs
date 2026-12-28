@@ -10,7 +10,6 @@ use super::NAME;
 use super::figure::Figures;
 use super::record;
 use super::share;
-use super::start;
 use super::unit::{self, Host};
 use crate::measure::workload::Workload;
 use crate::measure::{input, sha256};
@@ -204,8 +203,18 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     }
     match args.split_first() {
         Some((word, rest)) if word == "share" => return share::run(rest),
-        Some((word, rest)) if word == "start" => return start::run(rest),
-        Some((word, rest)) if word == "run" => return super::run::run(top, rest),
+        #[cfg(all(
+            target_pointer_width = "64",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        Some((word, rest)) if word == "start" || word == "run" => {
+            let run = word == "run";
+            return if run {
+                super::run::run(top, rest)
+            } else {
+                super::start::run(rest)
+            };
+        }
         _ => {}
     }
     let call = match prepared(args) {

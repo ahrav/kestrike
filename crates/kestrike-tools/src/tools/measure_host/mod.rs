@@ -6,11 +6,19 @@ mod command;
 mod figure;
 #[cfg(target_os = "linux")]
 mod record;
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod run;
 #[cfg(target_os = "linux")]
 mod share;
-#[cfg(target_os = "linux")]
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod start;
 #[cfg(target_os = "linux")]
 mod unit;

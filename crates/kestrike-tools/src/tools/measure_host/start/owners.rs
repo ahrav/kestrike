@@ -1,21 +1,25 @@
-use std::ffi::{OsStr, OsString};
-use std::fs::{DirBuilder, File, OpenOptions};
+//! Every path through this module must leave owners unsignaled: on a host without an IOMMU, a drive can still
+//! write to memory after its owner dies.
+
+use std::ffi::OsString;
+use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use super::gate::{Act, Gate, Heard};
 use crate::environ::{self, Environ};
 use crate::measure::sha256;
-use crate::process::{self, INTERRUPT, Overlong};
+use crate::process::{self, Interrupt, Overlong};
 use crate::text::escaped;
 
 pub(super) const CPUS_BELOW: u32 = 128;
+const MASK_WORDS: usize = 128;
 const WORD_MAX_BYTES: u64 = 64;
 const LOOK: Duration = Duration::from_millis(50);
 pub(super) const OWN: [&str; 5] = [
@@ -52,11 +56,24 @@ pub(in super::super) struct Asked {
     pub(in super::super) limit_us: u64,
 }
 
+#[derive(Default)]
 pub(in super::super) struct Ended {
     pub(in super::super) state: PathBuf,
     pub(in super::super) pid: Option<u32>,
     pub(in super::super) exit: Option<i32>,
     pub(in super::super) signal: Option<i32>,
+    pub(in super::super) unread: Option<String>,
+}
+
+impl Ended {
+    fn fault(&self) -> Option<String> {
+        self.pid?;
+        match (&self.unread, self.exit, self.signal) {
+            (Some(why), ..) => Some(format!(": {why}")),
+            (None, Some(0), _) => None,
+            (None, exit, signal) => Some(format!(" ended with exit {exit:?}, signal {signal:?}")),
+        }
+    }
 }
 
 pub(in super::super) struct Ran {
@@ -68,7 +85,7 @@ pub(in super::super) struct Ran {
 
 struct Started {
     child: Child,
-    go: Option<io::PipeWriter>,
+    go: Option<Sender<&'static str>>,
 }
 
 fn kept(descriptor: RawFd) -> io::Result<()> {
@@ -79,43 +96,76 @@ fn kept(descriptor: RawFd) -> io::Result<()> {
     }
 }
 
-fn placed(command: &mut Command, cpus: &[u32], gate: [RawFd; 2]) {
-    let mut set = [0_u64; CPUS_BELOW as usize / 64];
+fn mask(cpus: &[u32]) -> io::Result<[u64; MASK_WORDS]> {
+    let mut set = [0_u64; MASK_WORDS];
     for cpu in cpus {
+        if *cpu >= CPUS_BELOW {
+            let why = format!("processor {cpu} is not below {CPUS_BELOW}");
+            return Err(io::Error::other(why));
+        }
         set[*cpu as usize / 64] |= 1 << (cpu % 64);
     }
+    Ok(set)
+}
+
+fn placed(command: &mut Command, cpus: &[u32], gate: [RawFd; 2]) -> io::Result<()> {
+    let set = mask(cpus)?;
     let hook = move || {
-        // SAFETY: The closure keeps `set` alive through `sched_setaffinity` and passes its size in
-        // bytes.
+        // SAFETY: `sched_setaffinity` reads `size_of_val(&set)` bytes of `set`, which the closure owns. The
+        // kernel's mask is a list of `unsigned long`, which is `u64` on a 64-bit target.
         let bound = unsafe { libc::sched_setaffinity(0, size_of_val(&set), set.as_ptr().cast()) };
         if bound != 0 {
             return Err(io::Error::last_os_error());
         }
+        let mut held = [0_u64; MASK_WORDS];
+        // SAFETY: `sched_getaffinity` writes at most `size_of_val(&held)` bytes into `held`.
+        let read =
+            unsafe { libc::sched_getaffinity(0, size_of_val(&held), held.as_mut_ptr().cast()) };
+        if read != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if held != set {
+            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        }
+        // SAFETY: `SIG_IGN` is a valid disposition for `SIGPIPE`.
+        if unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } == libc::SIG_ERR {
+            return Err(io::Error::last_os_error());
+        }
         gate.into_iter().try_for_each(kept)
     };
-    // SAFETY: `hook` makes only `sched_setaffinity` and `fcntl` calls and allocates nothing.
+    // SAFETY: `hook` runs in the child between `fork` and `exec`. It calls `sched_setaffinity`,
+    // `sched_getaffinity` and `signal`, reads `errno` on syscall failure, and passes each `gate`
+    // descriptor to `kept` until one fails.
     unsafe { command.pre_exec(hook) };
+    Ok(())
 }
 
-fn heard(at: usize, ready: io::PipeReader, said: &Sender<(usize, Heard)>) {
+type Said = Sender<(usize, Heard)>;
+
+fn heard(at: usize, ready: io::PipeReader, most: usize, said: &Said) {
     let mut ready = BufReader::new(ready);
-    loop {
+    for _ in 0..=most {
         let mut line = Vec::new();
-        let read = (&mut ready)
-            .take(WORD_MAX_BYTES)
-            .read_until(b'\n', &mut line);
-        let word = line.strip_suffix(b"\n");
-        let heard = match (read, word) {
-            (Ok(_), Some(word)) => Heard::Word(String::from_utf8_lossy(word).into_owned()),
-            (Ok(_), None) if !line.is_empty() => {
-                Heard::Word(String::from_utf8_lossy(&line).into_owned())
-            }
-            _ => Heard::End,
+        let mut next = (&mut ready).take(WORD_MAX_BYTES);
+        let read = next.read_until(b'\n', &mut line);
+        let text = String::from_utf8_lossy(&line);
+        let heard = match (read, text.strip_suffix('\n')) {
+            (Ok(0), _) => break,
+            (Ok(_), Some(word)) => Heard::Word(word.to_owned()),
+            (Ok(_), None) => Heard::Fault(format!("wrote {text:?} with no line feed")),
+            (Err(error), _) => Heard::Fault(format!("has a gate that is not read: {error}")),
         };
-        let ended = matches!(heard, Heard::End);
-        if said.send((at, heard)).is_err() || ended {
-            return;
-        }
+        let _ = said.send((at, heard));
+    }
+    let _ = io::copy(&mut ready, &mut io::sink());
+    let _ = said.send((at, Heard::End));
+}
+
+fn told(at: usize, mut go: io::PipeWriter, words: &Receiver<&'static str>, said: &Said) {
+    for word in words {
+        let took = go.write_all(format!("{word}\n").as_bytes());
+        let untaken = |error: io::Error| Heard::Untaken(error.to_string());
+        let _ = said.send((at, took.map_or_else(untaken, |()| Heard::Took)));
     }
 }
 
@@ -138,6 +188,28 @@ fn first_line(path: &Path) -> Option<String> {
     read.is_ok().then(|| escaped(line))
 }
 
+fn private(path: &Path) -> io::Result<File> {
+    DirBuilder::new().mode(0o700).create(path)?;
+    let mut options = OpenOptions::new();
+    let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+    let dir = options.read(true).custom_flags(flags).open(path)?;
+    dir.set_permissions(Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
+fn arrived(interrupt: &Interrupt) -> Option<String> {
+    let signal = interrupt.recorded()?;
+    Some(format!("signal {signal} arrived"))
+}
+
+fn stopped(now: &io::Result<u64>, end_us: u64, interrupt: &Interrupt) -> Option<String> {
+    if let Err(error) = now {
+        return Some(format!("the monotonic clock is not read: {error}"));
+    }
+    let late = now.as_ref().is_ok_and(|now| *now >= end_us);
+    arrived(interrupt).or_else(|| late.then(|| "the command reached its limit".to_owned()))
+}
+
 fn output(dir: &Path, name: String) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
@@ -145,9 +217,15 @@ fn output(dir: &Path, name: String) -> io::Result<File> {
 }
 
 pub(super) type Ask<'a> = &'a dyn Fn(&str) -> io::Result<Option<String>>;
+pub(super) type Clock<'a> = &'a dyn Fn() -> io::Result<u64>;
 
 impl Asked {
-    fn freed(&self, now_us: &dyn Fn() -> io::Result<u64>, held: Ask<'_>) -> (u32, Option<String>) {
+    fn freed(
+        &self,
+        now_us: Clock<'_>,
+        held: Ask<'_>,
+        interrupt: &Interrupt,
+    ) -> (u32, Option<String>) {
         let (mut asks, mut free) = (0, 0);
         let end_us = now_us().map(|now| now.saturating_add(FREE_WITHIN_US));
         loop {
@@ -163,8 +241,8 @@ impl Asked {
             if free == FREE_ASKS {
                 return (asks, None);
             }
-            if let Some(signal) = INTERRUPT.recorded() {
-                return (asks, Some(format!("signal {signal} arrived")));
+            if let Some(why) = arrived(interrupt) {
+                return (asks, Some(why));
             }
             let late = match (&end_us, now_us()) {
                 (Ok(end), Ok(now)) => now >= *end,
@@ -185,161 +263,180 @@ impl Asked {
         self.dir.join(format!("owner-{at}"))
     }
 
-    fn started(&self, at: usize, said: &Sender<(usize, Heard)>) -> io::Result<Started> {
+    fn started(&self, at: usize, said: &Said) -> io::Result<Started> {
         let (owner, state) = (&self.owners[at], self.state(at));
-        DirBuilder::new().mode(0o700).create(&state)?;
+        private(&state)?;
         let (out, err) = (format!("owner-{at}.out"), format!("owner-{at}.err"));
         let (out, err) = (output(&self.dir, out)?, output(&self.dir, err)?);
         let ((go, go_writer), (ready_reader, ready)) = (io::pipe()?, io::pipe()?);
         let gate = [go.as_raw_fd(), ready.as_raw_fd()];
-        let mut environ = self.environ.clone();
-        let step = format!("{},{}", gate[0], gate[1]);
-        let own = [
+        let own: [OsString; OWN.len()] = [
             owner.device.clone().into(),
             owner.serial.clone().into(),
             state.into_os_string(),
-            step.into(),
+            format!("{},{}", gate[0], gate[1]).into(),
             self.pages.to_string().into(),
         ];
-        for (name, value) in OWN.into_iter().zip(own) {
-            environ::set(&mut environ, name, value);
-        }
-        let kind = environ::get(&environ, KIND).and_then(|kind| kind.to_str());
+        let kind = environ::get(&self.environ, KIND).and_then(|kind| kind.to_str());
         let local = kind.map(|kind| local(kind, &owner.serial));
-        for (name, value) in LOCAL.into_iter().zip(local.into_iter().flatten()) {
-            if let Some(value) = value {
-                environ::set(&mut environ, name, value.into());
-            }
-        }
+        let local = LOCAL.into_iter().zip(local.into_iter().flatten());
+        let local: Vec<_> = local
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect();
         let mut streams = Some((out, err));
         let mut set = |command: &mut Command| {
             let (out, err) = streams.take().ok_or(io::Error::other("a second start"))?;
-            command.args(&self.args).process_group(0);
-            command.stdin(Stdio::null()).stdout(out).stderr(err);
-            placed(command, &owner.cpus, gate);
-            Ok(())
+            command
+                .args(&self.args)
+                .envs(OWN.into_iter().zip(&own))
+                .envs(local.iter().cloned())
+                .stdin(Stdio::null())
+                .stdout(out)
+                .stderr(err);
+            process::session(command);
+            placed(command, &owner.cpus, gate)
         };
-        let program: &OsStr = &self.program;
-        let child = process::spawned_hooked(program, &environ, Overlong::Refused, &mut set)?;
-        let said = said.clone();
-        std::thread::spawn(move || heard(at, ready_reader, &said));
+        let (most, hears, tells) = (self.words.len(), said.clone(), said.clone());
+        let (go_words, words) = mpsc::channel();
+        let reads = move || heard(at, ready_reader, most, &hears);
+        std::thread::Builder::new().spawn(reads)?;
+        let writes = move || told(at, go_writer, &words, &tells);
+        std::thread::Builder::new().spawn(writes)?;
+        let (program, environ) = (&self.program, &self.environ);
+        let child = process::spawned_hooked(program, environ, Overlong::Refused, &mut set)?;
         Ok(Started {
             child,
-            go: Some(go_writer),
+            go: Some(go_words),
         })
     }
 
-    pub(super) fn ran(
-        &self,
-        now_us: &dyn Fn() -> io::Result<u64>,
-        held: Ask<'_>,
-    ) -> io::Result<Ran> {
-        DirBuilder::new().mode(0o700).create(&self.dir)?;
-        let (asks, still) = self.freed(now_us, held);
-        let end_us = now_us()?.saturating_add(self.limit_us);
-        let (said, hears) = mpsc::channel();
-        let mut gate = Gate::new(self.owners.len(), self.words, self.load_at_us);
-        let mut started = Vec::new();
-        let starts = if still.is_some() {
-            0
-        } else {
-            self.owners.len()
+    fn ended(&self, at: usize, owner: Option<&mut Started>, left: io::Result<Duration>) -> Ended {
+        let mut ended = Ended {
+            state: self.state(at),
+            ..Ended::default()
         };
-        if let Some(why) = still {
-            gate.close(why);
-            (0..self.owners.len()).for_each(|at| gate.heard(at, Heard::End));
-        }
-        for at in 0..starts {
-            match self.started(at, &said) {
-                Ok(owner) => started.push(owner),
-                Err(error) => {
-                    gate.close(format!("owner {at} does not start: {error}"));
-                    (at..self.owners.len()).for_each(|at| gate.heard(at, Heard::End));
-                    break;
+        let Some(Started { child, .. }) = owner else {
+            return ended;
+        };
+        ended.pid = Some(child.id());
+        let limit = left.as_ref().map_or(Duration::ZERO, |left| *left);
+        ended.unread = match process::exited_within(child, limit, None) {
+            Ok(Some(status)) => {
+                (ended.exit, ended.signal) = (status.code(), status.signal());
+                None
+            }
+            Ok(None) => Some(match left {
+                Ok(_) => "it still ran at the last look".to_owned(),
+                Err(error) => format!("it still ran, and the monotonic clock is not read: {error}"),
+            }),
+            Err(error) => Some(format!("its exit is not read: {error}")),
+        };
+        ended
+    }
+
+    fn stepped(
+        &self,
+        gate: &mut Gate,
+        started: &mut [Started],
+        look: &dyn Fn(&mut Gate) -> u64,
+        (hears, end_us): (&Receiver<(usize, Heard)>, u64),
+    ) -> Option<String> {
+        let mut refusal = None;
+        loop {
+            let now = look(gate);
+            for (at, owner) in started.iter_mut().enumerate() {
+                let exited = !gate.ended(at) && matches!(owner.child.try_wait(), Ok(Some(_)));
+                while exited && !gate.ended(at) {
+                    let (at, heard) = hears.recv_timeout(LOOK).unwrap_or((at, Heard::End));
+                    gate.heard(at, heard);
                 }
             }
-        }
-        let (mut released_us, mut refusal) = (Vec::new(), None);
-        loop {
-            let now = now_us();
-            let now = now.unwrap_or_else(|error| {
-                gate.close(format!("the monotonic clock is not read: {error}"));
-                end_us
-            });
-            if let Some(signal) = INTERRUPT.recorded() {
-                gate.close(format!("signal {signal} arrived"));
-            }
-            if now >= end_us {
-                gate.close("the command reached its limit".to_owned());
-            }
             match gate.act(now) {
-                Act::Done => break,
-                Act::Release(word) => {
-                    released_us.push((word, now));
-                    for (at, owner) in started.iter_mut().enumerate() {
-                        let line = format!("{word}\n");
-                        let go = owner.go.as_mut().map(|go| go.write_all(line.as_bytes()));
-                        if let Some(Err(error)) = go {
-                            gate.close(format!("owner {at} takes no word {word}: {error}"));
-                        }
+                Act::Done => return refusal,
+                Act::Send(at, word) => {
+                    let go = &mut started[at].go;
+                    let _ = go.as_ref().map(|go| go.send(word));
+                    if self.words.last() == Some(&word) {
+                        *go = None;
                     }
                 }
                 Act::Close(why) => {
                     started.iter_mut().for_each(|owner| owner.go = None);
                     refusal = Some(why);
                 }
-                Act::Wait(_) if now >= end_us => break,
+                Act::Wait(_) if now >= end_us => return refusal,
                 Act::Wait(early) => {
                     let left = early.unwrap_or(u64::MAX).min(end_us - now);
-                    match hears.recv_timeout(LOOK.min(Duration::from_micros(left))) {
-                        Ok((at, heard)) => gate.heard(at, heard),
-                        Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => break,
+                    let left = LOOK.min(Duration::from_micros(left));
+                    if let Ok((at, heard)) = hears.recv_timeout(left) {
+                        gate.heard(at, heard);
                     }
                 }
             }
         }
-        let mut owners = Vec::new();
-        for (at, owner) in self.owners.iter().enumerate() {
-            let mut ended = Ended {
-                state: self.state(at),
-                pid: None,
-                exit: None,
-                signal: None,
-            };
-            if let Some(Started { child, .. }) = started.get_mut(at) {
-                ended.pid = Some(child.id());
-                let left = end_us.saturating_sub(now_us().unwrap_or(end_us));
-                let limit = Duration::from_micros(left);
-                match process::exited_within(child, limit, None) {
-                    Ok(Some(status)) => {
-                        (ended.exit, ended.signal) = (status.code(), status.signal());
-                    }
-                    other => {
-                        let why = other.err().map_or("it still runs".to_owned(), |error| {
-                            format!("its exit is not read: {error}")
-                        });
-                        let why = format!("owner {at} of {}: {why}", owner.serial);
-                        refusal.get_or_insert(why);
-                    }
-                }
-                if ended.exit != Some(0) && refusal.is_none() {
-                    let how = format!("exit {:?}, signal {:?}", ended.exit, ended.signal);
-                    refusal = Some(format!("owner {at} of {} ended with {how}", owner.serial));
-                }
-            }
-            owners.push(ended);
+    }
+
+    pub(super) fn ran(
+        &self,
+        now_us: Clock<'_>,
+        held: Ask<'_>,
+        interrupt: &Interrupt,
+    ) -> io::Result<Ran> {
+        let now = now_us()?;
+        if self.load_at_us >= now.saturating_add(self.limit_us) {
+            let (at, limit) = (self.load_at_us, self.limit_us);
+            let why = format!("--load-at-us {at} is no instant within {limit} us of {now}");
+            return Err(io::Error::other(why));
         }
-        let failed = |ended: &Ended| ended.pid.is_some() && ended.exit != Some(0);
+        let dir = private(&self.dir)?;
+        let mut gate = Gate::new(self.owners.len(), self.words, self.load_at_us);
+        let (asks, still) = self.freed(now_us, held, interrupt);
+        gate.close(still);
+        let end_us = now_us().unwrap_or(now).saturating_add(self.limit_us);
+        let (said, hears) = mpsc::channel();
+        let look = |gate: &mut Gate| {
+            let now = now_us();
+            gate.close(stopped(&now, end_us, interrupt));
+            hears
+                .try_iter()
+                .for_each(|(at, heard)| gate.heard(at, heard));
+            now.unwrap_or(end_us)
+        };
+        let mut started = Vec::new();
+        for at in 0..self.owners.len() {
+            look(&mut gate);
+            match gate.is_open().then(|| self.started(at, &said)) {
+                Some(Ok(owner)) => started.push(owner),
+                Some(Err(error)) => gate.close(format!("owner {at} does not start: {error}")),
+                None => break,
+            }
+        }
+        (started.len()..self.owners.len()).for_each(|at| gate.heard(at, Heard::End));
+        let refusal = self.stepped(&mut gate, &mut started, &look, (&hears, end_us));
+        let owners = (0..self.owners.len()).map(|at| {
+            let left = now_us().map(|now| Duration::from_micros(end_us.saturating_sub(now)));
+            self.ended(at, started.get_mut(at), left)
+        });
+        let owners: Vec<Ended> = owners.collect();
+        let named = |place: io::Result<Metadata>| place.map(|meta| (meta.dev(), meta.ino())).ok();
+        let moved = named(self.dir.symlink_metadata()) != named(dir.metadata());
+        let faults = owners.iter().zip(&self.owners).enumerate();
+        let mut faults = faults.filter_map(|(at, (ended, owner))| {
+            Some(format!("owner {at} of {}{}", owner.serial, ended.fault()?))
+        });
+        let refusal = refusal
+            .or_else(|| faults.next())
+            .or_else(|| arrived(interrupt))
+            .or_else(|| moved.then(|| format!("{:?} names another directory now", self.dir)));
         let said = |at: usize| Some((at, first_line(&self.dir.join(format!("owner-{at}.err")))?));
-        let failed = (0..owners.len()).filter(|at| failed(&owners[*at]));
-        if let (Some(why), Some((at, line))) = (&mut refusal, failed.filter_map(said).next()) {
-            *why = format!("{why}; the first line of owner {at}'s error is: {line}");
-        }
+        let failed = (0..owners.len()).filter(|at| owners[*at].fault().is_some());
+        let line = failed.filter_map(said).next();
+        let line =
+            line.map(|(at, said)| format!("; the first line of owner {at}'s error is: {said}"));
         Ok(Ran {
+            refusal: refusal.map(|why| why + &line.unwrap_or_default()),
             owners,
-            released_us,
-            refusal,
+            released_us: gate.opened(),
             asks,
         })
     }

@@ -237,6 +237,7 @@ impl Host for StandIn {
                 pid: Some(1),
                 exit: Some(0),
                 signal: None,
+                unread: None,
             }
         };
         let owned = (0..owners.owners.len()).map(ended).collect();
