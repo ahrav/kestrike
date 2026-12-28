@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use super::bound::{
     Attaching, BoundConfig, CHUNK, OBJECT_RIGHTS, SMOKE_BOUND, SPDK, admit, arena_with, attach,
-    attach_and_drive, conclude, drain, drive, early_exit, inspection_arena, recovery, release,
-    shape_admitted, storage, storage_config, storage_indexed,
+    attach_and_drive, conclude, core_below, current_cpu, drain, drive, early_exit,
+    inspection_arena, recovery, release, shape_admitted, storage, storage_config, storage_indexed,
 };
 use super::stepped::{Stepped, Trace};
 use super::store::session;
@@ -2176,6 +2176,77 @@ fn the_soak_s_recovery_helpers_run_on_every_allowed_cpu_but_the_owner_core() {
     let mut expected = allowed;
     expected.remove(core);
     assert_eq!(limits.cpus, expected);
+}
+
+fn on_the_higher_of_two_cpus<T: Send>(
+    named: impl Fn(u32, u32) -> T + Send,
+) -> Option<(u32, u32, T)> {
+    let ran = move || {
+        let allowed = CpuSet::current().unwrap();
+        let (low, high) = (
+            allowed.cpus().next().unwrap(),
+            allowed.cpus().last().unwrap(),
+        );
+        if low == high {
+            crate::bind::fixture::not_run("the case needs two CPUs its thread may use");
+            return None;
+        }
+        let bind = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap().apply_current().unwrap();
+        let (lower, higher) = (u32::try_from(low).unwrap(), u32::try_from(high).unwrap());
+        let named = (0..1000).find_map(|_| {
+            bind(&[high]);
+            bind(&[low, high]);
+            let ahead = current_cpu();
+            let named = named(lower, higher);
+            ((ahead, current_cpu()) == (Some(higher), Some(higher))).then_some(named)
+        });
+        let named = named.unwrap_or_else(|| {
+            panic!("premise: a thread bound to CPU {high} and then to CPUs {low} and {high} runs on CPU {high}")
+        });
+        Some((lower, higher, named))
+    };
+    std::thread::scope(|scope| scope.spawn(ran).join().unwrap())
+}
+
+#[test]
+fn a_run_on_a_cpu_at_the_environment_s_limit_names_an_allowed_core_below_it() {
+    let named = |low, high| (core_below(high), recovery(low).map(|limits| limits.cpus));
+    let Some((low, high, named)) = on_the_higher_of_two_cpus(named) else {
+        return;
+    };
+    let other = CpuSet::from_cpus(&[high as usize]).unwrap();
+    assert_eq!(
+        named,
+        (Ok(low), Ok(other)),
+        "the limit is CPU {high}, where the thread runs, and the recovery CPUs behind the named core are the thread's other CPU"
+    );
+}
+
+#[test]
+fn a_run_on_a_cpu_below_the_environment_s_limit_names_the_cpu_it_runs_on() {
+    let Some((_, high, named)) = on_the_higher_of_two_cpus(|_, high| core_below(high + 1)) else {
+        return;
+    };
+    assert_eq!(named, Ok(high));
+}
+
+#[test]
+fn a_run_allowed_no_cpu_below_the_environment_s_limit_is_refused_with_the_limit_and_the_act() {
+    let alone = |_, high: u32| {
+        let lone = CpuSet::from_cpus(&[high as usize]).unwrap();
+        lone.apply_current().unwrap();
+        core_below(high)
+    };
+    let Some((_, high, named)) = on_the_higher_of_two_cpus(alone) else {
+        return;
+    };
+    assert_eq!(
+        named,
+        Err(format!(
+            "environment core: this thread runs on CPU {high} and may use no CPU below {high}, the native \
+             environment's limit on a core's number; allow the run a CPU below {high} and run again"
+        ))
+    );
 }
 
 #[test]
