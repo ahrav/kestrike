@@ -21542,7 +21542,7 @@ fn a_panic_in_a_guarded_span_writes_the_queued_lines_ahead_of_the_abort() {
 
 #[test]
 fn an_unwinding_scope_s_write_waits_for_a_full_stream_no_longer_than_its_bound() {
-    use super::said::{UNWIND_WAIT, written_until};
+    use super::said::{AGAIN, UNWIND_WAIT, written_until};
     use std::io::Read;
     use std::os::fd::AsRawFd;
     use std::time::{Duration, Instant};
@@ -21581,10 +21581,14 @@ fn an_unwinding_scope_s_write_waits_for_a_full_stream_no_longer_than_its_bound()
     let scratch = Scratch::new();
     let taking = scratch.path().join("taking");
     let sink = std::fs::File::create(&taking).unwrap();
-    sink.set_modified(std::time::UNIX_EPOCH).unwrap();
     let began = Instant::now();
+    AGAIN.set(true);
     let whole = written_until(sink.as_raw_fd(), &lines, ROOMY);
-    assert_eq!(whole, 2, "a file last written long ago takes both lines");
+    AGAIN.set(false);
+    assert_eq!(
+        whole, 2,
+        "a file that answers the flag with EAGAIN takes both lines"
+    );
     assert!(began.elapsed() < ROOMY / 2, "{:?}", began.elapsed());
     let text = format!("{}\n{}\n", lines[0], lines[1]);
     assert_eq!(std::fs::read_to_string(&taking).unwrap(), text);
@@ -21694,15 +21698,6 @@ fn an_unwinding_scope_s_write_to_a_terminal_takes_no_wait_for_room_another_write
         .open(path.to_str().unwrap())
         .unwrap();
     let fd = slave.as_raw_fd();
-    let byte = libc::iovec {
-        iov_base: b"x".as_ptr().cast_mut().cast(),
-        iov_len: 1,
-    };
-    // SAFETY: `byte` names one readable byte for the duration of the call.
-    let probed = unsafe { libc::pwritev2(fd, &byte, 1, -1, libc::RWF_NOWAIT) };
-    let refused = std::io::Error::last_os_error().raw_os_error();
-    let reopened = (probed, refused) == (-1, Some(libc::EOPNOTSUPP));
-    println!("this host's terminal refuses RWF_NOWAIT: {reopened}");
     // SAFETY: `F_GETFL` takes only the descriptor and command arguments.
     let flags = || unsafe { libc::fcntl(fd, libc::F_GETFL) };
     let stood = flags();

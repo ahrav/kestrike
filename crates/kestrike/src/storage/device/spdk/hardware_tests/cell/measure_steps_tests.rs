@@ -8485,7 +8485,9 @@ fn a_claim_keeps_the_admitted_directory_open_and_seals_in_no_directory_made_behi
     let admitted = claim.dir();
     assert_eq!(admitted, identity_of(&path), "the admitted directory");
     let linked = std::fs::canonicalize(&path).unwrap();
-    let removed = PathBuf::from(format!("{} (deleted)", linked.display()));
+    let mut removed = linked.clone().into_os_string();
+    removed.push(" (deleted)");
+    let removed = PathBuf::from(removed);
     let open_on = |place: &Path| {
         let numbered = std::fs::read_dir("/proc/thread-self/fd").unwrap();
         let of = |entry: io::Result<std::fs::DirEntry>| std::fs::read_link(entry.ok()?.path()).ok();

@@ -114,6 +114,7 @@ thread_local! {
     /// The callback lets tests consume pipe capacity after `poll` reports an event but before `sent` writes.
     pub(crate) static POLLED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(crate) static UNFLAGGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 enum Sent {
@@ -164,6 +165,10 @@ fn sent(out: libc::c_int, own: &mut Option<Second>, bytes: &[u8]) -> Sent {
     let flagged = !UNFLAGGED.get();
     #[cfg(not(test))]
     let flagged = true;
+    #[cfg(test)]
+    if own.is_none() && AGAIN.get() {
+        return Sent::Full;
+    }
     if own.is_none() && flagged {
         let part = libc::iovec {
             iov_base: bytes.as_ptr().cast_mut().cast(),
