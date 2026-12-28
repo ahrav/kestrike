@@ -82,6 +82,12 @@ pub const STANDBY_TARGET_US: u64 = 600_000_000;
 /// 3 s, the age up to which the agent seals a status's entry. `host::agent` asserts that this value is the sum of
 /// its two constants. [`ZoneBounds::standby_silent_us`] adds the fresh window to it.
 pub const STANDBY_WAIT_US: u64 = 63_000_000;
+#[cfg(test)]
+thread_local! {
+    /// The wait that [`ZoneBounds::standby_silent_us`] adds to the fresh window. A history that plays the wait round
+    /// by round shortens it.
+    pub(crate) static STANDBY_WAIT: std::cell::Cell<u64> = const { std::cell::Cell::new(STANDBY_WAIT_US) };
+}
 /// `OWNER_REPORT_US` matches the host agent's default restart grace (`RESTART_GRACE_US`, 60 s).
 pub const OWNER_REPORT_US: u64 = 60_000_000;
 /// [`ZoneConfig::validate`] requires `report_period_us` to exceed 3 s.
@@ -749,7 +755,11 @@ impl ZoneBounds {
     }
 
     pub fn standby_silent_us(&self) -> u64 {
-        STANDBY_WAIT_US.saturating_add(self.fresh_us)
+        #[cfg(test)]
+        let wait_us = STANDBY_WAIT.get();
+        #[cfg(not(test))]
+        let wait_us = STANDBY_WAIT_US;
+        wait_us.saturating_add(self.fresh_us)
     }
 
     pub fn nomination_due_us(&self) -> u64 {

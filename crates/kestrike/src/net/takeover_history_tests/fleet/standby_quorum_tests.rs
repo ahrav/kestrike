@@ -83,7 +83,9 @@ fn a_lost_owner_whose_standby_needs_a_silent_host_s_partition_reads_quorum_unrea
 
 const SILENT_ROOT: u64 = 1;
 const PAUSED: u64 = 31;
-const SILENCE: u64 = crate::failover::zone_loop::config::STANDBY_WAIT_US / super::super::ROUND_US;
+/// The rounds of the standby's wait in these two histories. The shipped wait is 630,000 rounds, and a run keeps its
+/// record of each round.
+const SILENCE: u64 = 2_000;
 const CONTROL_LOSS: u64 = PAUSED + SILENCE + 200;
 
 fn silent_then_lost(owner_lost: Trigger) -> Report {
@@ -96,7 +98,10 @@ fn silent_then_lost(owner_lost: Trigger) -> Report {
     let script = vec![at(5, PAUSED, Action::Pause), lost];
     let horizon = SILENCE + 10_000;
     let config = Config::impaired_reread(SILENT_ROOT);
+    let wait_us = &crate::failover::zone_loop::config::STANDBY_WAIT;
+    let shipped = wait_us.replace(SILENCE * super::super::ROUND_US);
     let played = super::host_tests::played_over(&config, script, |fleet| fleet.horizon = horizon);
+    wait_us.set(shipped);
     played.expect("a run inside the limits")
 }
 
