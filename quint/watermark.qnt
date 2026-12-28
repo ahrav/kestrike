@@ -5,8 +5,10 @@
 /// versions. Each step is one client call, one store event or one host event. A record also names a checkpoint or
 /// none: `at` is the record value of the session that captured it and `n` its capture number, 0 for none. A tenure
 /// activated a capturing session whose attempt counter is above zero. The
-/// client adopts the checkpoint its own acknowledged write names as a floor, which its log holds, and keeps in
-/// memory the checkpoint the last admitted result named with that result's value. The drop is the client's
+/// client adopts the checkpoint its own acknowledged write names as a floor, which its log holds, and keeps the
+/// checkpoint the last admitted result named with that result's value, which its log holds beside the mark: a
+/// process that starts from the log holds its predecessor's last observation. A log that holds the marks and no
+/// observation, as a build that wrote none left it, starts a process with none. The drop is the client's
 /// exact-version write that clears
 /// the named checkpoint of an activated session and keeps the record's value.
 module watermark {
@@ -28,13 +30,16 @@ module watermark {
   /// The floor the client adopted from its own acknowledged writes, and the one the host's log holds.
   var floor: Floor
   var logFloor: Floor
-  /// The observation of the last admitted result, which the client process keeps in memory alone, and its value
-  /// before the last judged call.
+  /// The observation of the last admitted result, which the client process keeps and its log holds, the one the
+  /// host's log holds, and the process's value before the last judged call.
   var pres: Seen
+  var logPres: Seen
   var was: Seen
-  /// Whether this client process has admitted a result, and whether it had before the last judged call. A process
-  /// that admitted a result naming no checkpoint holds that record's value in its mark as a floor for later names.
+  /// Whether this client process holds an observation, whether the host's log holds one, and whether the process
+  /// held one before the last judged call. A process that holds the observation of a result naming no checkpoint
+  /// holds that record's value in its mark as a floor for later names.
   var obs: bool
+  var logObs: bool
   var had: bool
   /// Whether the last step was a client write that the store applied.
   var grew: bool
@@ -111,14 +116,14 @@ module watermark {
     hist' = [0], mark' = NONE, logMark' = NONE, logFails' = false, withdrawn' = false, held' = UNHELD,
     adopted' = Set(), late' = 0, ev' = {act: "init", res: ""}, turn' = 0,
     cks' = [UNNAMED], floor' = NOFLOOR, logFloor' = NOFLOOR, seen' = UNHELD, pres' = UNSEEN, was' = UNSEEN,
-    under' = NONE, obs' = false, had' = false, grew' = false
+    under' = NONE, obs' = false, had' = false, grew' = false, logPres' = UNSEEN, logObs' = false
   }
   action tick = all {turn < BOUND, turn' = turn + 1}
   action unchangedStore = all { hist' = hist, cks' = cks }
-  /// A step that judges no result keeps the floor, its record and the observation.
+  /// A step that judges no result keeps the floor, its record, the observation and its record.
   action unjudgedBehind(applied: bool): bool = all {
     floor' = floor, logFloor' = logFloor, seen' = UNHELD, pres' = pres, was' = UNSEEN, under' = NONE,
-    obs' = obs, had' = false, grew' = applied
+    obs' = obs, had' = false, grew' = applied, logPres' = logPres, logObs' = logObs
   }
   action unjudged = unjudgedBehind(false)
   action unchangedHost = logFails' = logFails
@@ -131,15 +136,18 @@ module watermark {
   }
   /// The client takes the result `got` of a read or, with `own`, of its own acknowledged write. The checkpoint
   /// checks run ahead of the mark's: a result beneath the floor or against the observed checkpoint, and a
-  /// regression, each withdraw it. Its own write adopts the checkpoint it names. A raised mark or floor is recorded
-  /// in the log before the value returns; a failed record withdraws it.
+  /// regression, each withdraw it. Its own write adopts the checkpoint it names. A raised mark or floor, and an
+  /// observation that differs from the one the process holds or is its first, is recorded in the log before the
+  /// value returns; a failed record withdraws it.
   action take(act: str, got: Got, own: bool): bool = taken(act, got, own, false)
   action taken(act: str, got: Got, own: bool, applied: bool): bool = {
     val r = {ver: got.ver, e: got.e}
     val regresses = below(r, mark)
     val falls = beneath(got, floor) or erased(got, pres, mark) or renamed(got, pres, mark, obs)
     val adopts = if (own) adopting(got, floor) else floor
-    val raised = not(regresses) and not(falls) and (r != mark or adopts != floor)
+    val noted = {ck: got.ck, e: got.e}
+    val observes = noted != pres or not(obs)
+    val raised = not(regresses) and not(falls) and (r != mark or adopts != floor or observes)
     val logged = not(raised) or not(logFails)
     val refused = regresses or falls or not(logged)
     val withdraws = refused
@@ -148,11 +156,13 @@ module watermark {
       floor' = if (regresses or falls) floor else adopts,
       logMark' = if (raised and logged) r else logMark,
       logFloor' = if (raised and logged) adopts else logFloor,
+      logPres' = if (raised and logged) noted else logPres,
+      logObs' = if (raised and logged) true else logObs,
       withdrawn' = withdraws,
       held' = if (refused) held else got,
       adopted' = if (refused) adopted else adopted.union(Set((r, mark, got.ck, own))),
       late' = reached, unchangedHost, seen' = got,
-      pres' = if (refused) pres else {ck: got.ck, e: got.e}, was' = pres,
+      pres' = if (refused) pres else noted, was' = pres,
       under' = mark, obs' = if (refused) obs else true, had' = obs, grew' = applied,
       ev' = {act: act,
         res: if (falls) "Checkpoint" else if (regresses) "Regression" else if (not(logged)) "Log" else "Ok"}
@@ -290,15 +300,23 @@ module watermark {
     mark' = mark, logMark' = logMark, withdrawn' = withdrawn, held' = held, adopted' = adopted, late' = late,
     ev' = {act: "otherFlips", res: ""}, unchangedHost, unjudged
   }
-  /// The client process ends and the host starts its next one from the log.
-  action restart = all {
+  /// The client process ends and the host starts its next one from the log: the mark, the floor and the
+  /// observation `p` the log gives it, with whether it gives one, `o`.
+  action restarting(act: str, p: Seen, o: bool): bool = all {
     tick, not(logFails),
     mark' = logMark, withdrawn' = false, held' = UNHELD,
-    floor' = logFloor, logFloor' = logFloor, seen' = UNHELD, pres' = UNSEEN, was' = UNSEEN, under' = NONE,
-    obs' = false, had' = false, grew' = false,
-    logMark' = logMark, adopted' = adopted, late' = late, ev' = {act: "restart", res: ""}, unchangedStore,
+    floor' = logFloor, logFloor' = logFloor, seen' = UNHELD, was' = UNSEEN, under' = NONE,
+    pres' = p, obs' = o, logPres' = p, logObs' = o,
+    had' = false, grew' = false,
+    logMark' = logMark, adopted' = adopted, late' = late, ev' = {act: act, res: ""}, unchangedStore,
     unchangedHost
   }
+  /// The host starts the next client process from the log its predecessor wrote, with the observation it holds.
+  action restart = restarting("restart", logPres, logObs)
+  /// The host starts the next client process from a log that holds the marks and the floor and no observation: a
+  /// log of the format that has no place for one, recorded whole at the open with each mark not observed, or a
+  /// log that a build of that format opened in between.
+  action restartUnobserved = restarting("restartUnobserved", UNSEEN, false)
   /// The host's log starts failing its records.
   action logBreak = all {
     tick, not(logFails), logFails' = true,
@@ -314,7 +332,7 @@ module watermark {
   action step = any {
     readPass, readStale, readUnavailable,
     bumpPass, bumpLost, bumpDoubleWin, bumpTimeoutCommit, bumpTimeoutNoCommit,
-    other, otherKeeps, otherFlips, restart, logBreak, logMend,
+    other, otherKeeps, otherFlips, restart, restartUnobserved, logBreak, logMend,
     dropPass, dropTimeoutCommit, otherPublishes, otherDrops, otherClearsEarly, otherRenames, otherBumpsUnnamed,
   }
   /// No call returns a value below the mark the client held: a lower version, a lower value, or the mark's version
@@ -325,8 +343,9 @@ module watermark {
   val RefusalWithdraws = (ev.res == "Regression" or ev.res == "Checkpoint" or ev.res == "Log") implies withdrawn
   /// No call reaches the store while the client is withdrawn.
   val WithdrawnIsSilent = late == 0
-  /// While the client is not withdrawn, the mark and the floor it checks results against are the ones its log holds.
-  val MarkIsDurable = withdrawn or (mark == logMark and floor == logFloor)
+  /// While the client is not withdrawn, the mark, the floor and the observation it checks results against are the
+  /// ones its log holds.
+  val MarkIsDurable = withdrawn or (mark == logMark and floor == logFloor and pres == logPres and obs == logObs)
   /// No call returns a value beneath a checkpoint that the client's own write of an earlier version named at that
   /// generation: an older checkpoint, or no checkpoint at a value at or below the capturing session's. It reads the
   /// history of adopted values, across restarts.
@@ -335,7 +354,8 @@ module watermark {
       implies (if (b._3.n == 0) b._1.e > a._3.at else not(older(b._3, a._3)))))
   /// The clear is admitted: no result is refused for its checkpoint that names none, is a clear of the floor's
   /// checkpoint or of another generation than the floor's record, and stands above the mark as a stepped clear of
-  /// the checkpoint the process last observed. A clear is of a checkpoint whose capturing session a tenure
+  /// the checkpoint of the observation the process holds, its own or the one its log gave it at its start. A clear
+  /// is of a checkpoint whose capturing session a tenure
   /// activated. A refused call keeps the mark, so `mark` is the mark of that observation.
   val ClearIsAdmitted = ev.res == "Checkpoint" implies not(seen.ck.n == 0
     and (floor.ck.n == 0 or not(sameGeneration(seen.e, floor.e))
@@ -345,13 +365,15 @@ module watermark {
       and (not(sameGeneration(seen.e, pres.e))
         or (sameGeneration(seen.e, pres.ck.at) and pres.ck.at != 0 and pres.ck.at != FLIPPED
           and seen.e > pres.ck.at and seen.ver - mark.ver > seen.e - mark.e)))))
-  /// Within one process, an admitted record that names no checkpoint behind an observed record of its generation
+  /// An admitted record that names no checkpoint behind the observation the process holds, its own or the one its
+  /// log gave it at its start, of a record of its generation
   /// that named one holds a value above the capturing session's, which is of that generation and which a tenure
   /// activated, at a version that rose above that observation's mark by more than its value did.
   val ClearFollowsPresence = (ev.res == "Ok" and seen.ck.n == 0 and was.ck.n > 0 and sameGeneration(seen.e, was.e))
     implies (was.ck.at != 0 and was.ck.at != FLIPPED and sameGeneration(seen.e, was.ck.at) and seen.e > was.ck.at
       and seen.ver - under.ver > seen.e - under.e)
-  /// Within one process, an admitted record that names a checkpoint above an observed record that named none
+  /// An admitted record that names a checkpoint above the observation the process holds, its own or the one its
+  /// log gave it at its start, of a record that named none
   /// names a capture of that record's value or a later one.
   val NameFollowsUnnamed = (ev.res == "Ok" and seen.ck.n > 0 and had and was.ck.n == 0 and seen.ver > under.ver)
     implies seen.ck.at >= under.e
@@ -397,6 +419,14 @@ module watermark {
   val witnessWithdrawn = ev.res == "Withdrawn"
   val witnessRestartKeepsMark = ev.act == "restart" and mark.ver > 0
   val witnessRestartAboveStore = ev.act == "restart" and hist.length() < mark.ver
+  /// A process starts from the log with its predecessor's observation of a record that names a checkpoint.
+  val witnessRestartKeepsNamed = ev.act == "restart" and obs and pres.ck.n > 0
+  /// A process starts with a mark and no observation from a log that holds none.
+  val witnessRestartUnobserved = ev.act == "restartUnobserved" and mark.ver > 0 and not(obs)
+  /// A process that holds a mark and no observation admits a result at the marked version and value: its first
+  /// observation, which its log records though the mark stands.
+  val witnessFirstObservationAtTheMark = ev.res == "Ok" and not(had) and under.ver > 0 and mark == under
+    and logObs and logPres == pres
   val witnessOtherKeeps = ev.act == "otherKeeps"
   val witnessOtherFlips = ev.act == "otherFlips"
   val witnessReusedVersion = ev.act == "readPass" and ev.res == "Regression" and hist.length() == mark.ver

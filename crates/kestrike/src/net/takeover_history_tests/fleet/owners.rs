@@ -624,7 +624,8 @@ where
     let holder = crate::failover::takeover::tests::holder_on(volume, of.host, of.instance);
     let shard = cell.placement.shard;
     let inputs = host::Inputs::new(shard, holder, cell.world.bounds, limits(), 4)
-        .expect("limits that agree with the bounds");
+        .expect("limits that agree with the bounds")
+        .stating(crate::storage::warm_sim::stated(&grounds.storage));
     let now = Rc::new(Slot::new(round * ROUND_US));
     let clock = OwnerClock {
         strategy: cell.world.strategy,
