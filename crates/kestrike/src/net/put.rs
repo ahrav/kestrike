@@ -1828,6 +1828,7 @@ impl<'m> PutCore<'m> {
         }
     }
 
+    #[inline]
     pub(super) fn progress<'s, 'a, C, P: Platform, D: Disk>(
         &mut self,
         requests: &mut Requests<C, Put<'s, 'a, P>>,
@@ -1836,9 +1837,21 @@ impl<'m> PutCore<'m> {
         coverage: Option<&Fencing>,
         now_us: u64,
     ) {
-        if self.pending == 0 {
-            return;
+        if self.pending != 0 {
+            self.progress_pending(requests, serve, volume, coverage, now_us);
         }
+    }
+
+    /// Out-of-line visits keep the hot path in [`progress`](Self::progress) small.
+    #[inline(never)]
+    fn progress_pending<'s, 'a, C, P: Platform, D: Disk>(
+        &mut self,
+        requests: &mut Requests<C, Put<'s, 'a, P>>,
+        serve: &mut ServeCore,
+        volume: &mut Volume<'s, 'a, P, D>,
+        coverage: Option<&Fencing>,
+        now_us: u64,
+    ) {
         self.refresh_wait_floor(requests);
         let storage = volume.storage();
         let all_marked = (self.marked_waiters.iter())
