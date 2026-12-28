@@ -626,7 +626,7 @@ struct Stand<'s> {
     /// What the bind command's run returns: the wait status the kernel states for its end and its first
     /// line, or `None` for a program that does not start.
     bind: Option<(i32, &'s str)>,
-    /// The unit's active state at each look; the last one repeats.
+    /// The unit's active state at each look; the last one repeats. [`UNSEEN`] stands for a look that fails.
     states: &'s [&'s str],
     /// The text each wait appends to the supervisor's record; a wait behind the last appends nothing.
     appended: &'s [&'s str],
@@ -684,6 +684,8 @@ const OWNER_UNIT: &str = "kestrike-owner@owner.service";
 const SHOW: &str = "systemctl show --property=ActiveState --value kestrike-owner@owner.service";
 /// A bind program's path, which no case starts.
 const BIND: &str = "/usr/local/bin/kestrike-bind";
+/// The entry of a stand-in's states at which the service manager refuses the look.
+const UNSEEN: &str = "a look that fails";
 /// The most waits a word takes over a stand-in: above the 360 looks of `stop`, so a word that would wait
 /// on fails its case in place of holding it.
 const WAITS: usize = 1000;
@@ -700,7 +702,10 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
             ["show", ..] => {
                 let at = looks.get().min(stand.states.len().saturating_sub(1));
                 looks.set(looks.get() + 1);
-                Ok(format!("{}\n", stand.states[at]))
+                match stand.states[at] {
+                    UNSEEN => Err(io::Error::other("Failed to connect to bus")),
+                    state => Ok(format!("{state}\n")),
+                }
             }
             _ if stand.unasked => Err(io::Error::other("Failed to connect to bus")),
             _ => Ok(String::new()),
@@ -979,7 +984,9 @@ type Short<'r> = (Stand<'r>, u8, &'r str, &'r str, &'r [&'r str], usize);
 /// whose line ends in a carriage return, and one that signal 9 ends, each end the word with status 3
 /// behind the line `bind status=...`, and the unit is neither read nor asked for; a bind command that does
 /// not start and a report that standard output refuses end it with status 1, the unit not asked for
-/// either; a start the service manager refuses ends it with status 1; and so does a unit that reads
+/// either; a start the service manager refuses ends it with status 1; so does a look that fails behind a
+/// start the service manager took, at that look, where a word that read such a look as a unit that still
+/// starts would wait on; and so does a unit that reads
 /// `failed`, or `inactive`, while the record shows no child that serves, at the look that reads it, where
 /// no record stands yet. Over a record whose newest child is at the phase `Serving` with no `end` line and
 /// whose process does not run, a unit that reads `failed` ends the word the same way: a word that took
@@ -1003,7 +1010,7 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
     let (failed, inactive) = (reads("failed"), reads("inactive"));
     let refused =
         format!("kestrike-owner: start: the unit {OWNER_UNIT}: Failed to connect to bus\n");
-    let rows: [Short<'_>; 7] = [
+    let rows: [Short<'_>; 8] = [
         (
             Stand {
                 bind: Some((75 << 8, held)),
@@ -1069,6 +1076,17 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
         ),
         (
             Stand {
+                states: &["activating", UNSEEN],
+                ..BOUND
+            },
+            1,
+            "bind status=0 line=bound\n",
+            &refused,
+            &[&bound, &asked, SHOW, SHOW],
+            1,
+        ),
+        (
+            Stand {
                 states: &["inactive"],
                 ..BOUND
             },
@@ -1119,7 +1137,9 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
 /// `stop` asks the unit to stop with no wait of the request's own, looks at the unit's state a quarter of
 /// a second apart, and ends with status 0 at the look that reads `inactive`. A unit that reads
 /// `deactivating` at each of the 360 looks ends the word with status 4 and the state it read last, and one
-/// that reads `failed` ends it with status 4 at that look; a stop the service manager refuses, and a
+/// that reads `failed` ends it with status 4 at that look; a stop the service manager refuses, a look that
+/// fails behind a stop it took, which a word that read it as a unit not yet inactive would wait behind
+/// to its bound, and a
 /// report that standard output refuses, end it with status 1. The unit's name holds the whole stem of the
 /// configuration's file: for a second name of the configuration whose stem holds a period, a hyphen and
 /// an underscore, the request and the look both name the unit of that stem, where a name cut at the
@@ -1190,6 +1210,15 @@ fn stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at
         (refused.status, refused.err.as_str(), refused.ran),
         (Some(1), line.as_str(), vec![stopped])
     );
+    let unseen = run(&Stand {
+        states: &["deactivating", UNSEEN],
+        ..BOUND
+    });
+    assert_eq!(
+        (unseen.status, unseen.out.as_str(), unseen.err.as_str()),
+        (Some(1), "", line.as_str())
+    );
+    assert_eq!((unseen.ran.len(), unseen.waits), (3, 1));
     let unread = run(&Stand {
         states: &["inactive"],
         taken: 0,
