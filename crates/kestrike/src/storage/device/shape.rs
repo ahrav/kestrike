@@ -621,7 +621,7 @@ impl AttachShape {
 
     pub(crate) const fn suffix_wait_ns(kind: DeviceKind) -> u64 {
         match kind {
-            DeviceKind::Hdd => 215_000_000,
+            DeviceKind::Hdd => 70_000_000,
             DeviceKind::Nvme | DeviceKind::Ebs => 0,
         }
     }
