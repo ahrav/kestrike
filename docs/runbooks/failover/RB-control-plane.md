@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 66 |
+| Revision | 67 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -45,6 +45,10 @@
   to `fence_us`, 900 s, and to `unserved_us`, 1,083 s. Ahead of a planned restart, read `zones.owners_ended` in
   the last `status.json`, and wait where it is above 0. A restart beside a loss of half the hosts of a zone
   leaves the rest reading `SelfSuspect` until a person acts.
+- A restart of the loop ends its deploy gate. The gate of a deploy wave stands in the memory of the process whose loop opened the deploy phase (`ZoneLoop::open_deploy` in `failover/zone_loop/deploy.rs`), and the loop stores nothing of it: the loop of a new process holds no open phase and no queued command, its clock starts anew, and `gate` in its `status.json` reads `null` until a deploy phase is opened ([reading the reconciler status](README.md#reading-the-reconciler-status)).
+  A request that the ended gate sent stays in transit to its owner, and a restart recalls none.
+  On this tree the service opens no deploy phase and passes the gate no command, so `gate` reads `null` in every document and a restart ends no wave.
+  Under a deploy controller, which this tree does not ship ([the deploy controller](../../agents/deploy-controller.md)), the controller opens the new process's phase by the start order of [RB-wave](RB-wave.md) step 3: a gate opened with the gate before it named unread reads `Halted` with `halted`, `wave-halted` pages, RB-wave step 5 reads that halt and its step 6 sends the `Resume`; a wave that the new gate takes at its rebuild holds a lapsed authorization and admits nothing until RB-wave step 2's renewal.
 - The executable holds the native layer, whose CPU check runs ahead of the service's own first instruction
   ([the reconciler guide](../../agents/reconciler.md#exit-codes) names its source). On a host whose CPU lacks a feature that the check
   compares for the executable's native install, the check prints one line on standard error and the process exits 126:
@@ -971,6 +975,8 @@
     made ahead of a restart as well. Where the restart command exits above 0, or has not returned at 600 s, the
     unit's `TimeoutStopSec` of 300 s and a start's 300 s, no run is shown, as behind a start command.
 
+    A wave at work. Ahead of a start, and ahead of the restart of a running unit, read `gate` in the last `status.json` of the run that ended or is to end ([reading the reconciler status](README.md#reading-the-reconciler-status)), and where it is an object record it whole: its `state`, `reason`, `halt`, `unreleased`, `moves` and `release`. `null` shows a run that opened no deploy phase, as each run of this tree's service does, and the start ends no wave. An object shows the deploy gate of that run, which ends with the run ([What the code does](#what-the-code-does)): the new run's documents read `gate` `null` until a deploy controller opens its phase, and the gate of that phase holds no command that the earlier run had queued. Behind the start read `gate` in each document that counts, and take the wave up at [RB-wave](RB-wave.md) step 5, by the page `wave-halted` or by the first document whose `gate` is an object. This step sends the gate no command.
+
     Two runs in a row, for the Deviation. Another `InvocationID`, or another last `Started` line, shows a
     later run and does not show the next one. Two runs that ended by exit 1, by another status outside 2
     to 4 and 126 or by a signal stand in a row only where the journal read prints the later run's `Started`
@@ -1872,7 +1878,7 @@
   `failover/zone_loop/actuate.rs`, RECORD-SETTLED). On this tree the service sends no mutating call, so nothing is
   left unknown; the step applies once the production gate opens. Where the service reads host reports, this start
   is one that the item on each shard's unserved count under [What the code does](#what-the-code-does) names: read
-  the shard rows of the first document whose `holds.warm_up` reads false as that item states.
+  the shard rows of the first document whose `holds.warm_up` reads false as that item states. Read `gate` beside the rows: behind the end of a run whose `gate` was an object, step 3's paragraph on a wave at work names what the new run reads, and [RB-wave](RB-wave.md) step 5 takes the wave up.
 Read the document's `owed` beside the rows: the number of abandons the loop owes when the tick's survey runs
   ([the reconciler guide](../../agents/reconciler.md#status-output)). An abandon retires a created replacement
   volume and then moves the shard's replacement receipt to its next attempt, and the loop keeps an entry for it in
