@@ -9635,8 +9635,9 @@ fn stream_digest(root: &Path, stream: &[u8]) -> String {
 /// file in a header's place: a name that a line feed cuts, whose first part names a file under
 /// the include root and whose rest stands on a line of its own; a blank line and a second rule
 /// behind the rule's end; the phony target that `-MP` writes for a header, at whose name with
-/// the colon a file stands; a first line of two targets; and a rule whose last line ends in a
-/// continuation.
+/// the colon a file stands; a first line of two targets; a rule whose last line ends in a
+/// continuation; and a listing of no line, which holds no rule and is refused by row L3, also
+/// where the flags force a file in, which row L6 would look for among no names.
 #[test]
 fn the_header_digest_reads_the_listing_as_one_rule_and_refuses_each_line_outside_it() {
     let tree = Tree::new("header-digest-rule");
@@ -9705,6 +9706,12 @@ fn the_header_digest_reads_the_listing_as_one_rule_and_refuses_each_line_outside
         assert_eq!(refused.status.code(), Some(1), "{deps:?}");
         assert!(refused.stdout.is_empty(), "{deps:?} gave a digest");
         assert_eq!(
+        (
+            String::new(),
+            "header-digest.sh: cc lists no rule of the one target x on its first line: "
+                .to_string(),
+            "L3",
+        ),
             String::from_utf8_lossy(&refused.stderr),
             std::format!("{what}{}", listing_row(table)),
             "{deps:?}"
@@ -9716,6 +9723,22 @@ fn the_header_digest_reads_the_listing_as_one_rule_and_refuses_each_line_outside
 /// stand-in GCC prints the file `deps` beside it and then, where the file `more` stands, that
 /// file, and leaves a mark behind a whole write of it. A rule of the bound's bytes, padded with
 /// spaces, gives the digest of its one header; the same rule with one space more is refused by
+    std::fs::write(stub.join("deps"), "").unwrap();
+    let forced = [
+        include.as_os_str(),
+        OsStr::new("-include"),
+        OsStr::new("a.h"),
+    ];
+    let empty = listing_digest(&krate, &stub, &forced);
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(empty.stdout.is_empty(), "a listing of no line: a digest");
+    assert_eq!(
+        String::from_utf8_lossy(&empty.stderr),
+        std::format!(
+            "header-digest.sh: cc lists no rule of the one target x on its first line: {}",
+            listing_row("L3")
+        )
+    );
 /// the bound and its row with no digest, also where 4 MiB follow it, and the mark of a whole
 /// write is absent.
 #[test]

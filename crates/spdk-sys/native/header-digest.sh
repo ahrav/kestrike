@@ -36,7 +36,7 @@
 # | --- | --- |
 # | L1 | The driver `cc` is GCC, whose form of a listing the rows below state: it preprocesses `__GNUC__` to a number and leaves `__clang__` and `__clang_version__` as they stand. Clang writes a slash where a name holds a backslash, so no row below would see such a name. |
 # | L2 | The listing holds at most LISTING_BYTES_MAX bytes, a working value: the listing of a pinned install holds 13,686. The read ends one byte past the bound. |
-# | L3 | The listing is one Make rule, and its first line opens with the rule's one target and a colon, `x:`. |
+# | L3 | The listing is one Make rule, and its first line opens with the rule's one target and a colon, `x:`. A listing of no line holds no rule. |
 # | L4 | Each line of the rule but its last ends in a space and a backslash, the continuation as GCC writes it, and the rule's last line is the listing's last. A line behind the rule's end is refused: a phony target of `-MP`, a second rule, a blank line, and the rest of a name that holds a line feed. |
 # | L5 | Ahead of its continuation a line holds names parted by spaces, and no backslash and no dollar sign: GCC writes a backslash ahead of a space, a tab or a `#` that a name holds, and two dollar signs for one. A name with such a byte, or with a backslash of its own, is refused by the name, since split at spaces it falls into parts, and a file at a part's name would be hashed in the header's place. A backslash that ends a line with no space ahead of it is the last byte of such a name and no continuation. A NUL byte, which the shell would drop from a text it keeps, is read as a dollar sign in the listing and in the driver's answer of row L1, so a name that holds one is refused by this row with a dollar sign in the byte's place. |
 # | L6 | Each file the flags force in with `-include`, as the word behind that flag or as the rest of a word that opens with it, is listed under the include root, as spelled or by its physical path. A forced include that the compiler found in the crate directory or under another search directory is compiled against and stands outside the digest, so it is refused. The listing does not say which of its names a flag forced in: a name outside the include root that is a forced word, or ends in a slash and one, is refused as that include. A flag that forces a file in by another spelling is refused ahead of the compiler, since the script reads no file of it: `--include` and `--imacros`, each also with `=` and a name, `-imacros` with its name behind it or joined to it, a word that opens with `-Wp,`, the word `-Xpreprocessor`, and a response file, a word that opens with `@`. The row covers these spellings and no other way in which a driver takes a file. |
@@ -172,6 +172,7 @@ relative=$(printf '%s' "$listing" | ROOT="$includedir/" PHYSICAL="$physical/" FO
       found = 0
       for (name in listed) {
         if (name != forced[i] && substr(name, length(name) - length(forced[i])) != ("/" forced[i])) continue
+    if (NR == 0) { row = "L3"; what = "cc lists no rule of the one target x on its first line: " }
         if (index(name, ENVIRON["ROOT"]) == 1 || index(name, ENVIRON["PHYSICAL"]) == 1) found = 1
         else {
           row = "L6"
