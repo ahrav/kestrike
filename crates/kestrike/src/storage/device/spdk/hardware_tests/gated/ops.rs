@@ -26,9 +26,9 @@ use crate::net::link::{LinkEnd, Net};
 use crate::net::owner_tests::{MEASURED_OWNER, OWNER, PRINCIPALS, configured_client, packet_arena};
 use crate::net::ownership::Shard;
 use crate::net::{
-    Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, Invalidated, Outcome as Fetched,
-    PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState, ShardRoutes, Status,
-    SupplyRefused, UploadConfig, UploadOutcome,
+    Client, ClientConfig, Datagrams, FRAGMENT_LEN, FetchConfig, GetRefused, Invalidated,
+    Outcome as Fetched, PacketPool, PrepareRefused, PutRefused, Releases, RequestId, SessionState,
+    ShardRoutes, Status, SupplyRefused, UploadConfig, UploadOutcome,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, CacheVersion, EngineBudget, PoolKind};
@@ -146,10 +146,73 @@ struct Flight {
     doing: Stage,
 }
 
-enum Stage {
+pub(super) enum Stage {
     Fill(Filling),
     Invalidate(Invalidating),
     Get(Getting),
+}
+
+fn limits(classes: &[Class]) -> ((u32, u32), usize) {
+    let caps = (classes.iter().copied().filter_map(lengths))
+        .fold((0, 0), |(metadata, body), (m, b)| {
+            (metadata.max(m), body.max(b))
+        });
+    let largest = (classes.iter().map(Class::staged)).max().unwrap_or(0);
+    (caps, largest)
+}
+
+impl Stage {
+    pub(super) fn of(request: Request, classes: &[Class], seed: u64, now_us: u64) -> Option<Self> {
+        let class = classes.get(request.class).copied();
+        let shaped = class.and_then(|class| Some((class, lengths(class)?)));
+        let (caps, largest) = limits(classes);
+        match (request.op, class, shaped) {
+            (Op::Invalidate, Some(_), _) => Some(Self::Invalidate(Invalidating {
+                key: key_bytes(request.key),
+                high: request.version,
+                sent: Vec::new(),
+                due_us: now_us,
+            })),
+            (Op::Fill, _, Some((class, lengths))) => Some(Self::Fill(Filling {
+                lengths,
+                body: content(seed, request.key, request.version, class.staged()),
+                put: None,
+                prepared: false,
+                next: 0,
+            })),
+            (Op::Get, _, Some((_, split))) => Some(Self::Get(Getting {
+                lengths: caps,
+                split,
+                manifests: (None, false),
+                get: None,
+                taken: Taken::new(largest),
+            })),
+            (Op::Invalidate, None, _) | (Op::Fill | Op::Get, _, None) => None,
+        }
+    }
+
+    pub(super) fn step<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        request: Request,
+        at: Deadlines,
+        (high_past, deadline_past): (u64, u64),
+    ) -> Step {
+        match self {
+            Self::Fill(filling) => filling.step(client, request, at, deadline_past),
+            Self::Invalidate(asked) => asked.step(client, high_past, at),
+            Self::Get(getting) => getting.step(client, request, at, deadline_past),
+        }
+    }
+
+    pub(super) fn acknowledged(&self, invalidated: &Invalidated) -> bool {
+        match self {
+            Self::Invalidate(asked) => {
+                acknowledges(&asked.key, asked.high, &asked.sent, invalidated)
+            }
+            Self::Fill(_) | Self::Get(_) => false,
+        }
+    }
 }
 
 /// `Deadlines` compares the turn clock's reading `now_us` with an operation's wait. The wait passes at `end_us`,
@@ -175,17 +238,29 @@ impl Deadlines {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Retire {
+pub(super) enum Retire {
     Upload(RequestId),
     Get(RequestId),
 }
 
+impl Retire {
+    pub(super) fn retired<'m, D: Datagrams<'m>>(self, client: &mut Client<'m, D>) -> bool {
+        match self {
+            Self::Upload(id) => {
+                client.abandon(id);
+                client.retire(id)
+            }
+            Self::Get(id) => client.retire(id),
+        }
+    }
+}
+
 #[derive(Default)]
-struct Step {
-    outcome: Option<Outcome>,
+pub(super) struct Step {
+    pub(super) outcome: Option<Outcome>,
     seen: Option<Seen>,
-    retire: Option<Retire>,
-    verified: Option<Verified>,
+    pub(super) retire: Option<Retire>,
+    pub(super) verified: Option<Verified>,
     refused_as: Option<Status>,
 }
 
@@ -209,7 +284,7 @@ impl Step {
     }
 }
 
-struct Filling {
+pub(super) struct Filling {
     lengths: (u32, u32),
     body: Vec<u8>,
     put: Option<RequestId>,
@@ -223,7 +298,13 @@ impl Filling {
         Phase::of(self.put.is_some(), self.prepared, self.next)
     }
 
-    fn step(&mut self, client: &mut Wired<'_>, request: Request, at: Deadlines, past: u64) -> Step {
+    fn step<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        request: Request,
+        at: Deadlines,
+        past: u64,
+    ) -> Step {
         let Some(id) = self.put else {
             if at.passed() {
                 return Step::ended(Outcome::Error, Seen::Late(Op::Fill), None);
@@ -278,7 +359,11 @@ impl Filling {
 
     /// Each call allows `SOURCES + 1` supply attempts, including attempts that redirect `next` to a requested
     /// prefix.
-    fn supplied(&mut self, client: &mut Wired<'_>, id: RequestId) -> Result<(), SupplyRefused> {
+    fn supplied<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        id: RequestId,
+    ) -> Result<(), SupplyRefused> {
         let fragment = FRAGMENT_LEN as usize;
         for _ in 0..=SOURCES {
             let from = (self.next as usize).saturating_mul(fragment);
@@ -296,7 +381,7 @@ impl Filling {
     }
 }
 
-struct Invalidating {
+pub(super) struct Invalidating {
     key: [u8; 32],
     high: u64,
     sent: Vec<u64>,
@@ -304,7 +389,12 @@ struct Invalidating {
 }
 
 impl Invalidating {
-    fn step(&mut self, client: &mut Wired<'_>, past: u64, at: Deadlines) -> Step {
+    fn step<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        past: u64,
+        at: Deadlines,
+    ) -> Step {
         if at.passed() {
             return Step::ended(Outcome::Error, Seen::Late(Op::Invalidate), None);
         }
@@ -329,7 +419,7 @@ impl Invalidating {
     }
 }
 
-struct Getting {
+pub(super) struct Getting {
     lengths: (u32, u32),
     split: (u32, u32),
     manifests: (Option<(u32, u32)>, bool),
@@ -372,7 +462,13 @@ impl Taken {
 }
 
 impl Getting {
-    fn step(&mut self, client: &mut Wired<'_>, request: Request, at: Deadlines, past: u64) -> Step {
+    fn step<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        request: Request,
+        at: Deadlines,
+        past: u64,
+    ) -> Step {
         let Some(id) = self.get else {
             if at.passed() {
                 return Step::ended(Outcome::Error, Seen::Late(Op::Get), None);
@@ -488,11 +584,6 @@ pub(super) struct Wire<'m, 'c> {
     shard: Shard,
     seed: u64,
     classes: &'c [Class],
-    /// The largest metadata length and the largest body length among the shape's classes; every get uses them as
-    /// its caps.
-    caps: (u32, u32),
-    /// `largest` limits accepted hits to the maximum combined metadata and body length of any class.
-    largest: usize,
     plant: Plant,
     wait_us: u64,
     turn: u64,
@@ -547,14 +638,6 @@ impl<'m, 'c> Wire<'m, 'c> {
         })
         .map_err(|_| "the client's initialization panicked".to_owned())?;
         let plant = PLANT.with(|plant| std::mem::take(&mut *plant.borrow_mut()));
-        let caps = (classes.iter().copied().filter_map(lengths))
-            .fold((0, 0), |(metadata, body), (m, b)| {
-                (metadata.max(m), body.max(b))
-            });
-        let largest = (classes.iter())
-            .map(|class| class.metadata.saturating_add(class.body))
-            .max()
-            .unwrap_or(0);
         Ok(Self {
             client,
             net,
@@ -562,8 +645,6 @@ impl<'m, 'c> Wire<'m, 'c> {
             shard,
             seed,
             classes,
-            caps,
-            largest,
             wait_us: plant.wait_us.unwrap_or(WAIT_US),
             plant,
             turn: 0,
@@ -658,13 +739,8 @@ impl<'m, 'c> Wire<'m, 'c> {
 
     fn acknowledged(&mut self) {
         while let Some(invalidated) = self.client.take_invalidated() {
-            let acked = match &self.flight {
-                Some(Flight {
-                    doing: Stage::Invalidate(asked),
-                    ..
-                }) => acknowledges(&asked.key, asked.high, &asked.sent, &invalidated),
-                _ => false,
-            };
+            let acked = (self.flight.as_ref())
+                .is_some_and(|flight| flight.doing.acknowledged(&invalidated));
             match acked {
                 true => self.end(Outcome::Acked, Some(Ending::Acked)),
                 false => self.note(Seen::Unmatched(invalidated)),
@@ -674,13 +750,7 @@ impl<'m, 'c> Wire<'m, 'c> {
 
     fn retired(&mut self) {
         let client = &mut self.client;
-        self.retiring.retain(|retire| match *retire {
-            Retire::Upload(id) => {
-                client.abandon(id);
-                !client.retire(id)
-            }
-            Retire::Get(id) => !client.retire(id),
-        });
+        self.retiring.retain(|retire| !retire.retired(client));
     }
 
     /// A flight expires when the turn clock reaches its bound: the backstop for an admitted fill or get, the wait
@@ -709,11 +779,8 @@ impl<'m, 'c> Wire<'m, 'c> {
             now_us: self.now_us,
             end_us: flight.end_us,
         };
-        let step = match &mut flight.doing {
-            Stage::Fill(filling) => filling.step(client, flight.request, at, deadline_past),
-            Stage::Invalidate(asked) => asked.step(client, past, at),
-            Stage::Get(getting) => getting.step(client, flight.request, at, deadline_past),
-        };
+        let past = (past, deadline_past);
+        let step = (flight.doing).step(client, flight.request, at, past);
         self.retiring.extend(step.retire);
         if let Some(seen) = step.seen {
             self.note(seen);
@@ -736,39 +803,15 @@ impl Ops for Wire<'_, '_> {
         self.verified = None;
         self.refused_as = None;
         let end_us = self.now_us.saturating_add(self.wait_us);
-        let class = self.classes.get(request.class).copied();
-        let shaped = class.and_then(|class| Some((class, lengths(class)?)));
-        let doing = match (request.op, class, shaped) {
-            (Op::Invalidate, Some(_), _) => Stage::Invalidate(Invalidating {
-                key: key_bytes(request.key),
-                high: request.version,
-                sent: Vec::new(),
-                due_us: self.now_us,
-            }),
-            (Op::Fill, _, Some((class, lengths))) => Stage::Fill(Filling {
-                lengths,
-                body: content(self.seed, request.key, request.version, class.staged()),
-                put: None,
-                prepared: false,
-                next: 0,
-            }),
-            (Op::Get, _, Some((_, split))) => Stage::Get(Getting {
-                lengths: self.caps,
-                split,
-                manifests: (None, false),
-                get: None,
-                taken: Taken::new(self.largest),
-            }),
-            (Op::Invalidate, None, _) | (Op::Fill | Op::Get, _, None) => {
-                self.last = Some(request);
-                self.ended = Some((id, Outcome::Error));
-                self.ending = (request.op != Op::Get).then_some(Ended {
-                    request,
-                    ending: Ending::Unstarted,
-                    phase: None,
-                });
-                return None;
-            }
+        let Some(doing) = Stage::of(request, self.classes, self.seed, self.now_us) else {
+            self.last = Some(request);
+            self.ended = Some((id, Outcome::Error));
+            self.ending = (request.op != Op::Get).then_some(Ended {
+                request,
+                ending: Ending::Unstarted,
+                phase: None,
+            });
+            return None;
         };
         if request.op != Op::Get {
             self.taken += 1;

@@ -2687,3 +2687,121 @@ that it acknowledged that fill and served it behind the product's answer under t
 show the provider's refusal, which is the caller's word, nor the product's answer over the owner's live
 store, nor a new publication by the owner: the fill repeats a version the ledger already held, and the
 checks around the case judge the cycle's own fills.
+
+## The cut's cases
+
+A cut runs the gated owner under the command table that its volume's stated rates derive, serves a client on
+another host, and ends the owner's tenure with that table full: by SIGKILL in the exercise `kill`, and by a
+second host's preempt in the exercise `takeover`. A record in the state directory arms the owner, and two cases
+of `storage::device::spdk::hardware_tests::gated::commands` run beside it: `cut_client`, the client, and
+`cut_check`, the judge. Both exercises use the gated cases above for every other step.
+
+### The record `cell-cut`
+
+The caller lays `cell-cut` in the state directory behind `prepare` or `successor_prepare` and ahead of the
+start: one JSON object in a file of the cell's user. A start and its owner read it; a start with no such
+entry runs as this guide states above. A record that does not parse, or that holds an unknown member, ends the
+start with exit 2.
+
+| Member | Value |
+| --- | --- |
+| `listen`, `peer` | the UDP address the owner's endpoint binds, and the client's address |
+| `fills` | the fills the client sends beyond the pattern's, which the tenure's journal is sized for; 0 where absent |
+| `rated` | `queue`, the commands the driver keeps accepted at once; `operations` and `bytes`, the volume's stated rates; `gets` and `puts`, the GETs and PUTs the endpoint admits over both peers |
+| `ring` | absent, or `end_fulls` and `tell`, each null or set |
+| `hold` | absent, or `bind`, `tell` and `wait_ms` |
+
+The owner takes its attach shape from `AttachShape::derive` under `rated.queue` and the two rates, as the
+host's plan does for an `ebs` volume (`docs/sizing.md`, under a stated rate): a queue of 192 gives a table of
+192 with 128 read commands and 32 open writes, and a queue of 48 a table of 48 with 34 and 11. The volume is
+held to the derived open writes (`Volume::bound_open_writes`). The read operations are `rated.gets` where that
+is more than the shape's, and the PUT cap is `rated.puts`, so the endpoint can admit more requests than the
+table holds commands and keep the table full. The endpoint has two peers: the tenure's own operations on the
+in-memory link, and the client at `peer` over UDP. Each peer's share is half the request slots, half the GETs
+and half the PUTs. A fill beyond the slots that the journal's durable end has returned is refused and reaches
+the client as no acknowledgment.
+
+**The ring.** With `ring` the owner maps `cell-cut-ring.<ordinal>`, a new file of 65,664 bytes, and its
+driver's wrapper writes one entry at each completion poll: the monotonic time read behind the poll and the
+commands still open, as reads, payload writes, metadata commands and reservation commands. A write below the
+layout's metadata prefix counts as a metadata command. The file holds 16 header words and the last 4,096
+entries, each word 8 bytes, little-endian. The full load is the shape's read commands and its open writes, each
+held apart. Every word is written through a shared mapping, so the file keeps what a killed owner wrote.
+
+- `end_fulls`: at the poll that reads the full load for the `end_fulls`-th time, the owner writes the poll's
+  time, its open commands and a second time read as its last step, and sends itself SIGKILL.
+- `tell`: at the poll that reads the full load for the `tell.fulls`-th time, the owner sends one datagram to
+  `tell.to` and serves on.
+- The first poll that returns a command ended by a reservation conflict, a preempt abort, an abort request or a
+  queue deletion, or that reads the device lost, is the shut-out: the ring states its entry, the status and
+  the Unix time, and takes no entry behind it.
+
+**The hold.** With `hold` the driver's wrapper stops ahead of the submit of the takeover's Preempt-and-Abort:
+it publishes `cell-cut-held.<ordinal>`, sends one datagram to `hold.tell`, waits for one datagram at
+`hold.bind` for `wait_ms` at the most, 900 at the most, writes `cell-cut-went.<ordinal>` with `by` as
+`signal` or `limit`, and submits.
+
+### cut_client
+
+The case runs the cache's wire client over UDP as the owner's second principal and needs no device. It reads
+`KESTRIKE_CELL_CUT_BIND` and `KESTRIKE_CELL_CUT_OWNER`, the two addresses; `KESTRIKE_CELL_CUT_LOG`, a new
+file; `KESTRIKE_CELL_CUT_SEED`; `KESTRIKE_CELL_CUT_KEYS`; `KESTRIKE_CELL_CUT_CLASS`, `<metadata
+bytes>:<body bytes>`; `KESTRIKE_CELL_CUT_GETS` and `KESTRIKE_CELL_CUT_PUTS`, the operations it keeps in
+flight; `KESTRIKE_CELL_CUT_LIMIT_S`; and, each optional, `KESTRIKE_CELL_CUT_FILLS`,
+`KESTRIKE_CELL_CUT_STEADY_MS`, `KESTRIKE_CELL_CUT_CONTROL` and `KESTRIKE_CELL_CUT_VERIFY`.
+
+A load fills each key once, then keeps its GETs in flight, invalidates each key whose number is 3 modulo 4 at
+its acknowledged version, and refills keys at their next version: one at a time, and with every PUT slot once
+its burst begins. The burst begins `STEADY_MS` behind the seeding, or, with `CONTROL`, at the first datagram
+that address takes, with no refill ahead of it. The load ends when the owner has been silent for 1.5 s, or at
+its limit. With `VERIFY` the case reads each key once and compares a hit with the generated bytes of each
+version from `VERIFY` down.
+
+The log holds one JSON line an event: `sent` ahead of an operation's first frame, with its sequence number,
+operation, key and version; `ended` with the outcome the client returned (`acked`, `hit`, `miss`, `refused`,
+`error`, `mismatched`), where a hit's version is the one whose generated bytes equal the bytes taken;
+`burst`; and `boundary`. Each line carries the client host's Unix time in nanoseconds. The case prints
+`CUT-CLIENT` with its counts and exits 0, 1 where the client or its log failed, and 2 for a word it cannot take.
+
+### cut_check
+
+The case judges one cut from its records alone. It reads `KESTRIKE_CELL_CUT_KIND`, `kill` or `takeover`;
+`KESTRIKE_CELL_CUT_RING`, the former owner's ring; `KESTRIKE_CELL_CUT_LOG` and
+`KESTRIKE_CELL_CUT_VERIFIED`, the client's two logs; `KESTRIKE_CELL_CUT_OPEN`, the next owner's open record;
+`KESTRIKE_CELL_CUT_PUTS`, the client's PUT slots; for a kill `KESTRIKE_CELL_CUT_SIGNAL`, the signal that ended
+the unit as the service manager states it; and for a takeover `KESTRIKE_CELL_CUT_WENT`, the successor's
+`cell-cut-went.<ordinal>`, and `KESTRIKE_CELL_CUT_ACCEPTED`, 1 where `successor_start` exited 0. It prints one
+line, `CUT` and a JSON object of `verdict`, `point`, `reason`, the open commands at the cut, the times and the
+counts, and exits 0 for `pass`, 1 for `fail`, 3 for `void` and 2 for a word it cannot take.
+
+| The records | Verdict |
+| --- | --- |
+| the ring does not read; a kill's ring states no end, or more than 1 ms between its poll and its signal; a takeover's ring states no shut-out or no entry ahead of it, or the successor left its hold by its limit; the open commands at the cut stand below the full load in reads or in payload writes | `void` |
+| the load holds no acknowledged fill, no hit or no acknowledged invalidation; a key has no answer of the next owner, or one that is neither a hit nor a miss | `void` |
+| a kill's unit ended by another signal than 9, or the successor's start was refused | `fail`, point 2 |
+| a key answers a version at or below its acknowledged invalidation; an acknowledged fill is missing while a fill acknowledged behind it, beyond the PUT slots, is kept; the next owner's open is not `warm` | `fail`, point 4 |
+| a key answers bytes of no whole version, or a version no fill sent; the former owner acknowledged a fill or an invalidation more than 5 ms behind its shut-out | `fail`, point 5 |
+
+An acknowledged fill may be missing where it is among the last acknowledged: an acknowledged record behind the
+journal's first hole is lost as the unflushed tail (`docs/durability-guarantees.md`, the losses), and its key
+then answers a miss or its earlier version. The judge counts each such fill in `lost`, with the nanoseconds
+from its acknowledgment to the last reply the client took from the former owner.
+
+### The two exercises
+
+`kill`, the owner on one host and the client on the other: the caller's act on the device, `wipe`, `prepare`,
+the record with `end_fulls`, `start`, `cut_client`, which ends at the owner's silence; the unit's end read
+from the service manager; the record with no `ring`, `start`, `cut_client` with `VERIFY`, `cut_check`, `stop`.
+
+`takeover`, the former owner on one host, the successor and the client on the other: the former's `wipe`,
+`prepare`, the record with `tell`, `start`; `cut_client` with `CONTROL`; two copies of the former's store a
+second apart, which must be equal; the successor's `wipe`, `successor_prepare`, the store's copy, the record
+with `hold`, `successor_start`; `cut_client` with `VERIFY` against the successor; `cut_check`; both stops.
+The successor's hold tells the client, the client's burst fills the former's table, the former tells the
+successor, and the successor's preempt follows.
+
+What a pass leaves unshown. The client's frames cross kernel UDP sockets, so a pass shows nothing of the ENA
+transport. The successor opens a copy of the former's store, and the two listings and the detach's reading
+that `successor_start` takes are stated by the caller while the volume stays attached to the former's host:
+the takeover's one act against the former owner is the preempt. The owner's gates and platform are the test
+build's. The caller clears the volume's reservation and zeroes its head between cycles; no case here does.
