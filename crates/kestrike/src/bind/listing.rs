@@ -5,9 +5,9 @@
 //! [`admitted`] for the tool's version and [`arrays`] for a listing's
 //! output. A text the check refuses is read for nothing. A bind reads the
 //! version's line, its capture's address listing and each listing of the
-//! ENI's neighbor entries, and fails closed on each; a release reads that line
-//! and each of its two link listings, and fails its `network` step on any
-//! of them with the
+//! ENI's neighbor entries, and fails closed on each; a release that
+//! restores an ENI reads that line and each of its two link listings, and
+//! fails its `network` step on any of them with the
 //! record kept. The form is narrower than JSON: it is what the JSON writer
 //! of iproute2 prints from 6.2.0 to 6.10.0, without `-pretty`, for a
 //! listing the binder decides from.
