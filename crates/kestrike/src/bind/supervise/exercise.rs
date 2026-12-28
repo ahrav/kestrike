@@ -119,7 +119,7 @@ impl fmt::Display for Killed {
 pub enum Unkilled {
     /// The state directory does not open, or the supervisor's record in it does not read.
     Record(io::Error),
-    /// The record holds no child, or its newest child has ended.
+    /// The record holds no child, its newest child has ended, or its last `start` line reads as no child.
     NoChild,
     /// The newest child's `start` line holds no start tick, so the record names no process to hold.
     Unnamed,
