@@ -2861,7 +2861,7 @@ fn a_merge_whose_run_or_unit_directory_overlaps_the_device_directory_is_refused_
     assert_eq!(of_unit(Overlap::StateUnread(denied)), listed);
 }
 
-const RECORD_KEYS: [&str; 47] = [
+const RECORD_KEYS: [&str; 49] = [
     "form",
     "run",
     "cycle",
@@ -2907,6 +2907,8 @@ const RECORD_KEYS: [&str; 47] = [
     "clock_cause",
     "shape_selected",
     "compare",
+    "pool_bytes",
+    "concurrency",
     "journal",
     "phases",
 ];
@@ -4281,7 +4283,7 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
     assert_eq!((exit, &merged["refusal"]), (0, &Value::Null), "{merged}");
     drop(golden);
     let unitless: Value = serde_json::from_str(&earlier_record()).unwrap();
-    assert_eq!(keys_of(&unitless).len(), 20);
+    assert_eq!(keys_of(&unitless).len(), 22);
     let form = unitless["form"].as_u64().unwrap();
     let rows: [(&str, Value); 17] = [
         ("exit", "0".into()),
@@ -4400,13 +4402,14 @@ fn a_run_s_record_of_the_merge_s_keys_with_one_value_the_merge_never_writes_remo
         changed.push((format!("units beside a {key} of another type"), record));
         let stated = match *key {
             "shape" => shape("a", 0),
+            "pool_bytes" => json!(1_u64 << 31),
             _ => stated.clone(),
         };
         assert!(!stated.is_null(), "{key}");
         let mut record = unitless.clone();
         record[*key] = stated;
         changed.push((format!("no unit beside a stated {key}"), record));
-        if *key != "shape" {
+        if !["shape", "pool_bytes"].contains(key) {
             let mut record = merged.clone();
             record[*key] = Value::Null;
             changed.push((format!("units beside a null {key}"), record));
@@ -7010,14 +7013,21 @@ fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_st
     drop(short);
     for (key, value) in [("compare", json!("edges")), ("journal", json!("open"))] {
         let mut pair = Pair::golden();
+        let pooled = |pair: &mut Pair, at: usize| {
+            if key == "compare" {
+                set(pair, at, "pool_bytes", json!(1_u64 << 31));
+            }
+        };
         for at in 0..2 {
             set(&mut pair, at, "class", json!("characterization"));
         }
         set(&mut pair, 1, key, value.clone());
+        pooled(&mut pair, 1);
         let refusal = refused(&pair, None);
         let unlike = format!("differs from unit 1 in {key}");
         assert!(refusal.contains(&unlike), "{key}: {refusal}");
         set(&mut pair, 0, key, value.clone());
+        pooled(&mut pair, 0);
         let (exit, record) = pair.merged(None);
         assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
         assert_eq!(record[key], value, "the run's record states {key}");
@@ -7034,6 +7044,7 @@ fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_st
     );
     let mut untrusted = Pair::golden();
     for at in 0..2 {
+        set(&mut untrusted, at, "class", json!("characterization"));
         set(&mut untrusted, at, "clock", json!("segment-untrusted"));
         set(&mut untrusted, at, "clock_cause", json!("Missing"));
         set(&mut untrusted, at, "shape_selected", json!(at == 0));
@@ -7047,6 +7058,36 @@ fn a_unit_of_another_clock_compare_journal_or_phases_than_the_measure_command_st
         assert_eq!(unit["shape_selected"], (at == 0), "unit {at}");
     }
     drop(untrusted);
+    let mut mixed = Pair::golden();
+    for at in 0..2 {
+        set(&mut mixed, at, "class", json!("characterization"));
+    }
+    set(&mut mixed, 1, "clock", json!("segment-untrusted"));
+    set(&mut mixed, 1, "clock_cause", json!("Missing"));
+    let refusal = refused(&mixed, None);
+    assert!(
+        refusal.contains("differs from unit 1 in clock"),
+        "{refusal}"
+    );
+    set(&mut mixed, 0, "clock", json!("segment-untrusted"));
+    set(&mut mixed, 0, "clock_cause", json!("Missing"));
+    let (exit, record) = mixed.merged(None);
+    assert_eq!(
+        (exit, &record["refusal"]),
+        (0, &Value::Null),
+        "the refusal of two clocks is replaced: {record}"
+    );
+    drop(mixed);
+    for class in ["baseline", "noise"] {
+        let mut sealed = Pair::golden();
+        for at in 0..2 {
+            set(&mut sealed, at, "class", json!(class));
+            set(&mut sealed, at, "clock", json!("segment-untrusted"));
+            set(&mut sealed, at, "clock_cause", json!("Missing"));
+        }
+        let refusal = refused(&sealed, None);
+        assert!(refusal.ends_with(other), "{class}: {refusal}");
+    }
     let pair = Pair::golden();
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
@@ -7078,6 +7119,7 @@ fn compared_bytes_below_the_hit_bytes_merge_under_the_edges_compare_alone() {
     for at in 0..2 {
         set(&mut pair, at, "class", json!("characterization"));
         set(&mut pair, at, "compare", json!("edges"));
+        set(&mut pair, at, "pool_bytes", json!(1_u64 << 31));
         set(&mut pair, at, "generator", below.clone());
     }
     let (exit, record) = pair.merged(None);
@@ -7146,6 +7188,7 @@ fn a_refusal_of_units_of_two_compares_is_replaced_by_the_next_merge() {
         set(&mut pair, at, "class", json!("characterization"));
     }
     set(&mut pair, 1, "compare", json!("edges"));
+    set(&mut pair, 1, "pool_bytes", json!(1_u64 << 31));
     set(&mut pair, 1, "generator", below.clone());
     let refusal = refused(&pair, None);
     assert!(
@@ -7153,12 +7196,46 @@ fn a_refusal_of_units_of_two_compares_is_replaced_by_the_next_merge() {
         "{refusal}"
     );
     set(&mut pair, 0, "compare", json!("edges"));
+    set(&mut pair, 0, "pool_bytes", json!(1_u64 << 26));
     set(&mut pair, 0, "generator", below);
+    let refusal = refused(&pair, None);
+    assert!(
+        refusal.contains("differs from unit 1 in pool_bytes"),
+        "two lengths of the pool's run: {refusal}"
+    );
+    set(&mut pair, 0, "pool_bytes", json!(1_u64 << 31));
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
     assert_eq!(record["compare"], "edges");
+    assert_eq!(record["pool_bytes"], 1_u64 << 31);
     drop(pair);
     let other = "cell-record is not of the form the measure command writes";
+    let mut counted = Pair::golden();
+    set(&mut counted, 1, "concurrency", json!(72));
+    let refusal = refused(&counted, None);
+    assert!(
+        refusal.contains("differs from unit 1 in concurrency"),
+        "two counts of requests in flight: {refusal}"
+    );
+    drop(counted);
+    let refusal = form_refused("concurrency", json!(0));
+    assert!(refusal.ends_with(other), "no request in flight: {refusal}");
+    let refusal = form_refused("pool_bytes", json!(1_u64 << 31));
+    assert!(
+        refusal.ends_with(other),
+        "a pool beside the whole compare: {refusal}"
+    );
+    let mut bare = Pair::golden();
+    for at in 0..2 {
+        set(&mut bare, at, "class", json!("characterization"));
+        set(&mut bare, at, "compare", json!("edges"));
+    }
+    let refusal = refused(&bare, None);
+    assert!(
+        refusal.ends_with(other),
+        "the edges compare with no pool: {refusal}"
+    );
+    drop(bare);
     for class in ["baseline", "noise", "candidate"] {
         let mut sealed = Pair::golden();
         for at in 0..2 {

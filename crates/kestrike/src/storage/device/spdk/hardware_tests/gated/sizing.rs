@@ -14,7 +14,7 @@ use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::ITEM_LIMIT;
 use crate::storage::{
-    AttachShape, EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
+    EXTENT_PAYLOAD, HostGrant, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
     VolumeWatermarks,
 };
 
@@ -71,11 +71,16 @@ pub(crate) fn selected() -> Option<DeviceKind> {
     rows.find(single).map(|(kind, _)| kind)
 }
 
+pub(crate) fn grant() -> HostGrant {
+    selected().map_or(HostGrant::UNSTATED, HostGrant::planned)
+}
+
 pub(crate) fn kinded(shape: Shape) -> Result<Shape, String> {
     let Some(kind) = selected() else {
         return Ok(shape);
     };
-    let members = super::super::cell::binding::shape_of(kind);
+    use super::super::cell::binding::{members_of, shape_of};
+    let members = members_of(&shape_of(kind));
     let record = Record::parse(members.to_string().as_bytes())?;
     Ok(Shape {
         record: Some(record),

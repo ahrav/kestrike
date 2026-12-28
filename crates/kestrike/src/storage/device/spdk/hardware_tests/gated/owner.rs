@@ -2055,6 +2055,7 @@ where
             storage,
             clock: provider,
             depth: planner.table_depth,
+            grant: sizing::grant(),
             tick: planner.tick,
         },
         endpoint,

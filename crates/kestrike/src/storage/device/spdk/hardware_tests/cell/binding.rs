@@ -2156,21 +2156,28 @@ pub(crate) fn label(records: Option<&Records>) -> &'static str {
     }
 }
 
-pub(crate) fn shape_of(kind: DeviceKind) -> serde_json::Value {
-    let granted = crate::storage::AttachShape::expected(kind, super::owner::CHUNK_LEN);
+pub(crate) fn members_of(shape: &crate::storage::AttachShape) -> serde_json::Value {
     serde_json::json!({
-        "read_ops": granted.read_ops,
-        "read_commands": granted.read_commands,
-        "read_ahead": granted.read_ahead,
-        "buffer_bytes": granted.buffer_bytes,
-        "table_depth": granted.table_depth,
-        "metadata_commands": granted.metadata_commands,
-        "write_join": granted.write_join,
+        "read_ops": shape.read_ops,
+        "read_commands": shape.read_commands,
+        "read_ahead": shape.read_ahead,
+        "buffer_bytes": shape.buffer_bytes,
+        "table_depth": shape.table_depth,
+        "metadata_commands": shape.metadata_commands,
+        "write_join": shape.write_join,
     })
 }
 
+pub(crate) fn shape_of(kind: DeviceKind) -> crate::storage::AttachShape {
+    use crate::storage::{AttachShape, DriverGrant, HostGrant};
+    let (driver, host) = (DriverGrant::expected(kind, None), HostGrant::planned(kind));
+    AttachShape::derive(Some(kind), &driver, super::owner::CHUNK_LEN, &host)
+        .expect("each kind's row derives under the kind's own grants")
+        .shape
+}
+
 pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
-    DeviceKind::parse(kind).map(shape_of)
+    DeviceKind::parse(kind).map(|kind| members_of(&shape_of(kind)))
 }
 
 pub(crate) fn shape_admitted<D: crate::storage::Disk>(
@@ -2179,7 +2186,19 @@ pub(crate) fn shape_admitted<D: crate::storage::Disk>(
     disk: &D,
     depth: u16,
 ) -> Option<bool> {
-    Some(crate::storage::AttachShape::admit_granted(storage, arena, disk, depth).is_ok())
+    use crate::storage::device::ShapeHeld;
+    use crate::storage::{AttachShape, HostGrant};
+    let facts = disk.attach_facts();
+    let kind = facts.map(|facts| facts.kind);
+    let host = kind.map_or(HostGrant::UNSTATED, HostGrant::planned);
+    let driver = (disk.geometry(), disk.reservation_limits());
+    let held = ShapeHeld::of(storage, arena);
+    let shaped = AttachShape::admit_derived(&held, driver, kind, depth, &host);
+    let paired = match super::device::granted(facts) {
+        Some((requested, queue)) => queue.pairs >= requested,
+        None => kind.is_none_or(|kind| AttachShape::queue_pairs(kind) == 1),
+    };
+    Some(paired && shaped.is_ok_and(|shaped| shaped.shape.table_depth == depth))
 }
 
 pub(crate) const WAITS: &str = "Recovery::Waits";

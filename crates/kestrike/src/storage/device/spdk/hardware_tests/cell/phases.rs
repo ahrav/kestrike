@@ -838,15 +838,20 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                         owner_cpu_ns,
                     };
                     self.busy.push((span.phase, busy));
-                    if let Some(clocks) = self.clocks {
-                        clocks.read(tenure.volume());
-                    }
+                }
+                if let Some(clocks) = self.clocks {
+                    clocks.read(tenure.volume(), closed.is_ok());
                 }
                 closed.and_then(|()| hits_reported_at_done(span.phase, drained))
             }
             // A cut tries to write the phase's staged rows and leaves the phase open either way, so the samples
             // text ends with that phase's opening line followed by any rows already written.
-            Err(cut) => Err(unwritten(cut, samples.rows())),
+            Err(cut) => {
+                if let Some(clocks) = self.clocks {
+                    clocks.read(tenure.volume(), false);
+                }
+                Err(unwritten(cut, samples.rows()))
+            }
         };
         live(rig, tenure, ended).map(|(tenure, ())| tenure)
     }

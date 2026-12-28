@@ -606,7 +606,7 @@ fn the_cache_s_admission_refuses_another_volume_s_assignment_and_a_missing_one_a
 }
 
 const SHAPES: [(DeviceKind, [u32; 7]); 2] = [
-    (DeviceKind::Nvme, [8, 16, 1, 131_072, 24, 1, 0]),
+    (DeviceKind::Nvme, [72, 72, 1, 131_072, 96, 1, 0]),
     (DeviceKind::Hdd, [8, 8, 0, 262_144, 16, 1, 262_144]),
 ];
 
@@ -665,8 +665,11 @@ fn a_tenure_that_kept_its_default_shape_ends_with_the_shape_s_refusal_and_a_prov
             (Opened::Refused, SHAPE_REFUSED, &Stopped::Clean),
             "{kind:?}: {refused:?}"
         );
-        let departs = "Departs { member: ReadOps, held: 4, shape: 8 }";
-        assert_eq!(refused.reason.as_deref(), Some(departs), "{kind:?}");
+        let departs = format!(
+            "Departs {{ member: ReadOps, held: 4, shape: {} }}",
+            shape_of_kind[0]
+        );
+        assert_eq!(refused.reason, Some(departs), "{kind:?}");
         assert_eq!((drivers.get(), rig.stops), (1, 1), "{kind:?}");
         assert_eq!(SHAPE_REFUSED, "attach-shape");
 

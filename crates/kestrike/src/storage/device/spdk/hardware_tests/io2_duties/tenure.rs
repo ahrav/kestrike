@@ -591,6 +591,7 @@ where
                 clock: ScriptedClock::trusted(),
                 depth: planner.table_depth,
                 tick: planner.tick,
+                grant: crate::storage::HostGrant::UNSTATED,
             },
             Endpoint {
                 config,

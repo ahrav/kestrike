@@ -5174,7 +5174,7 @@ fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_times_the_b
     let tape = Tape::parse(TAPE).unwrap();
     let (whole, _) = ran(&plan, &Scratch::new());
     let longest = plan.shape.largest().unwrap();
-    let pool = Pool::drawn(tape.header().seed, longest).unwrap();
+    let pool = Pool::drawn(tape.header().seed, longest, super::ops::BLOCKS * 1024).unwrap();
     let edges = run_taking(&plan, Some(&pool), End::Refill, STEP_US);
     assert_eq!((cut_of(&whole), cut_of(&edges)), (None, None));
     assert_eq!(edges.samples.text(), whole.samples.text());
@@ -5224,7 +5224,7 @@ fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_times_the_b
     assert_eq!(generator_timed(&edges.samples), stated);
     assert!(generator_timed(&whole.samples).is_null());
     assert!(generator_timed(&Samples::bounded(0)).is_null());
-    let other = Pool::drawn(tape.header().seed ^ 1, longest).unwrap();
+    let other = Pool::drawn(tape.header().seed ^ 1, longest, super::ops::BLOCKS * 1024).unwrap();
     let again = run_taking(&plan, Some(&other), End::Refill, STEP_US);
     assert_eq!(cut_of(&again), None);
     assert_eq!(again.samples.text(), whole.samples.text());
@@ -5255,6 +5255,13 @@ fn the_generator_of_the_edges_compare_states_the_time_of_67108864_bytes_at_the_c
         "samples: a counted close outside the saturation"
     );
     assert_eq!(steady.compare_ns(), None);
+    let mut unopened = Samples::bounded(FILE_LIMIT);
+    unopened.header(&header, "r").unwrap();
+    let outside = unopened.end_counted(2_000, counted).unwrap_err();
+    assert_eq!(
+        outside.what,
+        "samples: a counted close outside the saturation"
+    );
     let figures = timed(1 << 20, Some(500_000));
     let stated = serde_json::json!({
         "pattern_bytes": 67_108_864,
