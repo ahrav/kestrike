@@ -429,9 +429,9 @@ fn valued(line: &[String], word: &str, value: &str) -> Vec<String> {
 /// text and evaluates no expression of either language. The rows hold each
 /// constant's declaration and, for a member of the record, its use.
 const STATED: &str = "\
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: #define WINDOW 4
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->window = WINDOW;
-native/hosted.rs :: const WINDOW: u32 = 4; :: c_words.h :: client->fetch_window = WINDOW;
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: #define WINDOW 16
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->window = WINDOW;
+native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->fetch_window = WINDOW;
 native/hosted.rs :: const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
 native/hosted.rs :: const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
 native/hosted.rs :: const BOOTSTRAP_RETRY_US: u64 = 5_000; :: c_words.h :: #define BOOTSTRAP_RETRY_US 5000

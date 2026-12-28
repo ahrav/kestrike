@@ -72,7 +72,7 @@ use super::namespace::{Operation, Route};
 use super::packet::{PacketLease, PacketPool};
 use super::parked::{Entry, FollowConfig, Parked, ParkedReport, joined_status};
 use super::permit::PutPermits;
-use super::put::{Departed, Put, PutConfig, PutCore, PutLimits};
+use super::put::{Departed, Put, PutConfig, PutCore, PutLimits, next_set};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
     Asker, ChunkInput, FragmentDigest, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd,
@@ -105,6 +105,8 @@ pub struct OwnerConfig {
     pub get_reserve: u32,
     /// A peer's live PUTs leave at least `peer_get_reserve` slots of its share available to its GETs: `put.peer_puts` must be at most `peer_requests - peer_get_reserve`. `peer_get_reserve` must be positive and at most `peer_requests`. Each reserve bounds its own PUT cap, so `get_reserve` may be below the sum of the peers' reserves, and the peers' GETs share the table as every peer's operations do. Their GET records share the owner's read-backed count too: a peer's reserve stays read-backed while `(peers - 1) * peer_requests + peer_get_reserve` is at most that count, which start leaves unchecked; past it, other peers' GETs can leave a peer fewer GETs than its reserve.
     pub peer_get_reserve: u32,
+    /// To reserve slots for a peer's PUTs, GET admission requires that the peer hold fewer than `peer_requests - peer_put_reserve` GET records. Start requires `peer_put_reserve <= peer_requests - peer_get_reserve`.
+    pub peer_put_reserve: u32,
     /// The owner's maintenance stage spends up to `maintain_work` work steps in each storage maintenance call; at zero the stage makes no call. When `put.puts > 0`, start requires maintenance watermarks on the storage's volume ([`NoWatermarks`](OwnerError::NoWatermarks)) and either a positive `maintain_work` or [`caller_maintains`](Self::caller_maintains) set ([`NoMaintainer`](OwnerError::NoMaintainer)). At any `put.puts`, start returns [`Maintenance`](OwnerError::Maintenance) for a positive `maintain_work` below the storage's maintenance minimum.
     pub maintain_work: usize,
     /// Setting `caller_maintains` commits the caller to invoking [`Storage::maintain`](crate::storage::Storage::maintain), or the certification and slot service calls that return retired slots, throughout the tenure. The owner checks the flag only at start and requires it when `put.puts > 0` and `maintain_work == 0`.
@@ -183,6 +185,7 @@ mod verification {
             peer_requests,
             get_reserve,
             peer_get_reserve,
+            peer_put_reserve: 0,
             maintain_work: 0,
             caller_maintains: false,
             put: PutConfig {
@@ -279,7 +282,7 @@ pub enum OwnerError {
         low_units: u64,
         floor: Result<u64, crate::storage::ConfigError>,
     },
-    /// `get_reserve` is zero or above `request_slots`, `peer_get_reserve` is zero or above `peer_requests`, `put.puts` exceeds `request_slots - get_reserve`, or `put.peer_puts` exceeds `peer_requests - peer_get_reserve`.
+    /// `get_reserve` is zero or above `request_slots`, `peer_get_reserve` is zero or above `peer_requests`, `put.puts` exceeds `request_slots - get_reserve`, or `put.peer_puts` or `peer_put_reserve` exceeds `peer_requests - peer_get_reserve`.
     GetReserve,
     /// Joins are on and a follower cap or the wake allowance is zero.
     Followers,
@@ -625,8 +628,6 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     bound: Box<[Option<Bound>]>,
     /// The GETs parked behind fills in progress, by request slot.
     parked: Parked<'s, P>,
-    /// How many entries of `bound` hold a bound read; a scan of it stops once it has visited this many.
-    reads: u32,
     /// Each read operation slot's request slot.
     by_op: Box<[Option<u16>]>,
     events: Vec<ReadEvent<'a>>,
@@ -654,10 +655,14 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// Whether the last turn's PUT core admitted a placement as a run waiter under the cap.
     #[cfg(test)]
     run_wait_woke: bool,
+    /// `pass_visits` counts read visits over the owner's lifetime: `.0` for the ended pass and `.1` for the grant pass.
+    #[cfg(test)]
+    pass_visits: (u64, u64),
     /// The read-response pool's count of last-reference returns at the last reap.
     reaped_at: u64,
     /// Records events since the last grant pass that can create command demand for a read: a read's initial demand, an ACK, a chunk's delivery, a reap, or a refused or merged grant.
     regrant: bool,
+    wanting: Box<[u64]>,
     /// Set for the length of a turn, so a turn that unwound leaves it set.
     armed: bool,
     /// Whether the last turn ended behind a recovery of its transport's device ([`Datagrams::recovered`]), ahead of its stages. Each turn writes it once, behind its reclaim: set where that turn ends so, clear in every other turn. A turn ends so only where it reads the flag clear, so no two turns in a row do.
@@ -1566,9 +1571,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 );
             }
         }
-        if !config.reserves_fit() {
+        let get_places = (share.checked_sub(config.peer_put_reserve))
+            .filter(|places| *places >= config.peer_get_reserve);
+        let (true, Some(get_places)) = (config.reserves_fit(), get_places) else {
             return refuse(OwnerError::GetReserve, bundle, transport);
-        }
+        };
         if !config.follow.fits() {
             return refuse(OwnerError::Followers, bundle, transport);
         }
@@ -1710,7 +1717,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 &requests,
                 config.batch,
                 0,
-                (shape.read_windows, shape.read_ahead, read_backed),
+                (
+                    shape.read_windows,
+                    shape.read_ahead,
+                    read_backed,
+                    get_places,
+                ),
                 &mut staged,
             )?;
             let limits = PutLimits {
@@ -1772,7 +1784,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             exhausted: Vec::with_capacity(usize::from(peers)),
             bound: vec![None; slots as usize].into_boxed_slice(),
             parked: Parked::new(config.follow, slots, peers),
-            reads: 0,
             by_op: vec![None; shape.read_ops as usize].into_boxed_slice(),
             events: Vec::with_capacity(events(&shape)),
             peers,
@@ -1789,8 +1800,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             turn_stages: (0, 0),
             #[cfg(test)]
             run_wait_woke: false,
+            #[cfg(test)]
+            pass_visits: (0, 0),
             reaped_at,
             regrant: true,
+            wanting: vec![0; (slots as usize).div_ceil(64)].into_boxed_slice(),
             armed: false,
             ended_behind_recovery: false,
             poisoned: false,
@@ -1840,6 +1854,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             )?)?
             .checked_add(peer_count.div_ceil(64).checked_mul(size_of::<u64>())?)?
             .checked_add((slots as usize).checked_mul(size_of::<Option<Bound>>())?)?
+            .checked_add(
+                (slots as usize)
+                    .div_ceil(64)
+                    .checked_mul(size_of::<u64>())?,
+            )?
             .checked_add((shape.read_ops as usize).checked_mul(size_of::<Option<u16>>())?)?
             .checked_add(events(shape).checked_mul(size_of::<ReadEvent<'a>>())?)?
             .checked_add(Parked::<'s, P>::bytes(config.follow, slots, peers))?
@@ -2090,6 +2109,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.turn_stages
     }
 
+    /// `pass_visits()` returns lifetime read-visit counts: `.0` for the ended pass and `.1` for the grant pass.
+    #[cfg(test)]
+    pub(crate) fn pass_visits(&self) -> (u64, u64) {
+        self.pass_visits
+    }
+
     /// Whether the last turn's PUT core admitted a placement as a run waiter under the cap.
     #[cfg(test)]
     pub(crate) fn run_wait_woke(&self) -> bool {
@@ -2337,6 +2362,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let holds_ended = self.volume.response_holds_ended();
         if holds_ended != self.reaped_at {
             self.reaped_at = holds_ended;
+            // A reap drops chunks only from the holding requests, and a dropped chunk frees a buffer for the read's next command, so the grant pass visits those requests' reads.
+            for (wanting, holding) in self.wanting.iter_mut().zip(self.serve.holding_slots()) {
+                *wanting |= *holding;
+            }
             self.serve.reap(&mut self.requests);
             self.regrant = true;
         }
@@ -3634,6 +3663,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             self.serve
                                 .ack(&mut self.requests, *session, &header, now_us);
                         self.regrant = true;
+                        // An accepted ACK drops the chunks its receipt passed, and a dropped chunk frees a buffer for the read's next command, so the grant pass visits the ACK's request.
+                        let wire = RequestId::from_wire(header.request);
+                        if let Route::Same {
+                            active: Some(id), ..
+                        } = self.requests.lookup(session.peer, wire, Operation::Get)
+                        {
+                            set_slot(&mut self.wanting, id.slot());
+                        }
                         if let Some(id) = repeated {
                             self.answer_read(id, now_us);
                         }
@@ -3757,6 +3794,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         debug_assert!(matches!(header.kind, Kind::WhoHolds | Kind::Probe));
         let peer = question.peer();
         if self.ownership[usize::from(peer.0)].is_some() {
+            return Err(DropReason::Declined);
+        }
+        #[cfg(test)]
+        if super::driver_tests::planted(super::driver_tests::Plant::HolderInTheRing)
+            && self.serve.replies_full(peer)
+        {
             return Err(DropReason::Declined);
         }
         let query =
@@ -3942,10 +3985,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// Binds the read `op` the volume started to request `id`.
     fn bind(&mut self, id: RequestId, op: ReadOp) {
         self.serve.read_started(&mut self.requests, id);
-        self.regrant |= self.serve.wants_grant(&self.requests, id);
-        let at = &mut self.bound[usize::from(id.slot())];
-        self.reads += u32::from(at.is_none());
-        *at = Some(Bound {
+        if self.serve.wants_grant(&self.requests, id) {
+            set_slot(&mut self.wanting, id.slot());
+            self.regrant = true;
+        }
+        self.bound[usize::from(id.slot())] = Some(Bound {
             request: id,
             op,
             done: false,
@@ -3970,6 +4014,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// The pass of a turn that has work, as [`wake`](Self::wake) states, after the PUT core's `departed` fills, if any; kept out of line so the turns without work stay short.
     #[inline(never)]
     fn wake_pass(&mut self, now_us: u64, departed: Option<Departed>) {
+        let mut left = false;
         if let Some(departed) = departed {
             for fill in departed.fills.into_iter().flatten() {
                 self.parked.departed(fill);
@@ -4014,6 +4059,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
                 follower.detach();
                 self.parked.detached(id);
+                left = true;
                 continue;
             };
             let checked = match self.read_admission() {
@@ -4065,6 +4111,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     ) {
                         Ok(op) => {
                             self.parked.woke(id);
+                            left = true;
                             self.serve.restart_progress(&mut self.requests, id, now_us);
                             self.bind(id, op);
                             continue;
@@ -4092,8 +4139,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
             };
             self.parked.ended(id, status);
+            left = true;
             self.serve
                 .read_refused(&mut self.requests, id, status, now_us);
+        }
+        if left {
+            self.maintain_rest_until_us = None;
         }
     }
 
@@ -4104,7 +4155,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             serve,
             volume,
             bound,
-            reads,
             by_op,
             parked,
             ..
@@ -4134,7 +4184,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         *slot = None;
                     }
                     *at = None;
-                    *reads -= 1;
                     true
                 }
                 _ => true,
@@ -4143,14 +4192,25 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Cancels the read of every request that ended while its read runs.
-    /// The GET scheduler marks each logical end; this pass consumes that mark before scanning running reads.
+    /// The GET scheduler marks each logical end; this pass consumes that mark before visiting the reads bound at the ended slots.
     fn cancel_ended(&mut self) {
         if !self.serve.take_ends() {
             return;
         }
+        let ended = self.serve.ended_slots();
         // An ended request's parked follower detaches at its next visit.
-        self.parked.owe_ended(self.serve.ended_slots());
-        for read in self.bound.iter_mut().flatten().take(self.reads as usize) {
+        self.parked.owe_ended(ended);
+        // `ended_slots()` and `bound` share the request table's slot numbering, so each set bit identifies the `bound` entry to check.
+        let mut from = 0;
+        while let Some(slot) = next_set(ended, from) {
+            from = slot + 1;
+            let Some(read) = self.bound[slot as usize].as_mut() else {
+                continue;
+            };
+            #[cfg(test)]
+            {
+                self.pass_visits.0 += 1;
+            }
             if !read.done && !read.cancelled && self.requests.get_is_ended(read.request) {
                 read.cancelled = true;
                 // A read already decided or a closed volume refuses; its Done or the close ends it.
@@ -4168,22 +4228,41 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let Self {
             bound,
-            reads,
+            wanting,
             requests,
             serve,
             volume,
             regrant,
             ..
         } = self;
-        for read in bound.iter_mut().flatten().take(*reads as usize) {
-            while !read.done && !read.exhausted && serve.wants_grant(requests, read.request) {
-                match volume.grant_read(read.op) {
-                    Ok(Grant::Added) => requests.get_granted(read.request),
-                    Ok(Grant::Exhausted) => read.exhausted = true,
-                    Ok(Grant::Merged) | Err(_) => {
-                        *regrant = true;
-                        break;
+        for (at, word) in wanting.iter_mut().enumerate() {
+            let mut bits = *word;
+            while bits != 0 {
+                let bit = bits.isolate_lowest_one();
+                bits ^= bit;
+                let slot = at * 64 + bit.trailing_zeros() as usize;
+                let mut open = false;
+                if let Some(read) = bound[slot].as_mut() {
+                    #[cfg(test)]
+                    {
+                        self.pass_visits.1 += 1;
                     }
+                    while !read.done && !read.exhausted && serve.wants_grant(requests, read.request)
+                    {
+                        match volume.grant_read(read.op) {
+                            Ok(Grant::Added) => requests.get_granted(read.request),
+                            Ok(Grant::Exhausted) => read.exhausted = true,
+                            Ok(Grant::Merged) | Err(_) => {
+                                open = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if open {
+                    *regrant = true;
+                } else {
+                    *word ^= bit;
                 }
             }
         }
@@ -4202,6 +4281,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             report,
             admission,
             regrant,
+            wanting,
             ring,
             sessions,
             config,
@@ -4248,6 +4328,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                                 .map(|digest| digest as &mut FragmentDigest<'_>),
                         );
                         *regrant = true;
+                        set_slot(wanting, id.slot());
                     }
                     _ => report.discarded += 1,
                 },
@@ -4840,34 +4921,52 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.certified()
     }
 
-    /// Stages the write of unit `unit` of `staged` into its reserved slot, as
-    /// [`Volume::stage_unit_write`](crate::storage::Volume), for a later poll's tick to submit.
-    ///
-    /// # Errors
-    ///
-    /// `Unadmitted` after a turn unwound or the owner closed; otherwise as the volume's method.
+    pub(crate) fn pass_run(&self) -> u32 {
+        self.volume.pass_run()
+    }
+
+    pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
+        self.volume.unit_share_holds(units)
+    }
+
+    pub(crate) fn stage_unit_run(
+        &mut self,
+        possible: &PossiblyNamed,
+        staged: &mut StagedCheckpoint,
+        (unit, count): (u32, u32),
+    ) -> Result<(), UnitRefused> {
+        self.unit_open()?;
+        self.volume.stage_unit_run(possible, staged, (unit, count))
+    }
+
+    pub(crate) fn stage_unit_read_run(
+        &mut self,
+        possible: &PossiblyNamed,
+        (slot, unit): (u32, u32),
+        count: u32,
+    ) -> Result<(), UnitRefused> {
+        self.unit_open()?;
+        self.volume
+            .stage_unit_read_run(possible, (slot, unit), count)
+    }
+
+    #[cfg(test)]
     pub(crate) fn stage_unit_write(
         &mut self,
         possible: &PossiblyNamed,
         staged: &mut StagedCheckpoint,
         unit: u32,
     ) -> Result<(), UnitRefused> {
-        self.unit_open()?;
-        self.volume.stage_unit_write(possible, staged, unit)
+        self.stage_unit_run(possible, staged, (unit, 1))
     }
 
-    /// Stages the read-back of unit `unit` of slot `slot`, as the volume's `stage_unit_read`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Owner::stage_unit_write`].
+    #[cfg(test)]
     pub(crate) fn stage_unit_read(
         &mut self,
         possible: &PossiblyNamed,
         (slot, unit): (u32, u32),
     ) -> Result<(), UnitRefused> {
-        self.unit_open()?;
-        self.volume.stage_unit_read(possible, (slot, unit))
+        self.stage_unit_read_run(possible, (slot, unit), 1)
     }
 
     /// The last unit command's result once it ended, with a read-back of `staged`'s slot recorded in `staged`.
@@ -6132,6 +6231,11 @@ type AdmittedData = (Admitted, Header);
 /// A handler's or the PUT core's acceptance, or [`DropReason::Declined`].
 fn declined(accepted: bool) -> Result<(), DropReason> {
     accepted.then_some(()).ok_or(DropReason::Declined)
+}
+
+#[inline]
+fn set_slot(words: &mut [u64], slot: u16) {
+    words[usize::from(slot) / 64] |= 1 << (slot % 64);
 }
 
 /// The live request bound to read `op`.

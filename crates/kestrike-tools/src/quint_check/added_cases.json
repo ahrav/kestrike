@@ -52,7 +52,8 @@
 {"family": "loss", "name": "loss-unfenced-safety-exited", "after": "loss-unfenced-safety-sealed"},
 {"family": "loss", "name": "loss-unfenced-safety-dueling", "after": "loss-unfenced-safety-exited"},
 {"family": "loss", "name": "loss-unfenced-safety-spared", "after": "loss-unfenced-safety-dueling"},
-{"family": "loss", "name": "loss-unfenced-safety-lossy", "after": "loss-unfenced-safety-spared"},
+{"family": "loss", "name": "loss-unfenced-safety-holding", "after": "loss-unfenced-safety-spared"},
+{"family": "loss", "name": "loss-unfenced-safety-lossy", "after": "loss-unfenced-safety-holding"},
 {"family": "loss", "name": "loss-unfenced-reach-witnessNewShardWaits", "after": "loss-unfenced-safety-lossy"},
 {"family": "loss", "name": "loss-unfenced-reach-witnessLivingRetained", "after": "loss-unfenced-reach-witnessNewShardWaits"},
 {"family": "loss", "name": "loss-unfenced-reach-witnessSealed", "after": "loss-unfenced-reach-witnessLivingRetained"},
@@ -69,7 +70,9 @@
 {"family": "loss", "name": "loss-unfenced-reach-witnessSuccessorServes", "after": "loss-unfenced-reach-witnessReturnBehindDetach"},
 {"family": "loss", "name": "loss-unfenced-reach-witnessSealedRespared", "after": "loss-unfenced-reach-witnessSuccessorServes"},
 {"family": "loss", "name": "loss-unfenced-reach-witnessOwnerReturnsUnderMove", "after": "loss-unfenced-reach-witnessSealedRespared"},
-{"family": "loss", "name": "loss-unfenced-run-whole", "after": "loss-unfenced-reach-witnessOwnerReturnsUnderMove"},
+{"family": "loss", "name": "loss-unfenced-reach-witnessHoldStopsSeal", "after": "loss-unfenced-reach-witnessOwnerReturnsUnderMove"},
+{"family": "loss", "name": "loss-unfenced-reach-witnessSealStopsHold", "after": "loss-unfenced-reach-witnessHoldStopsSeal"},
+{"family": "loss", "name": "loss-unfenced-run-whole", "after": "loss-unfenced-reach-witnessSealStopsHold"},
 {"family": "loss", "name": "loss-unfenced-run-whole-reached", "after": "loss-unfenced-run-whole"},
 {"family": "loss", "name": "loss-unfenced-run-refused-flip-retried", "after": "loss-unfenced-run-whole-reached"},
 {"family": "loss", "name": "loss-unfenced-run-refused-flip-retried-reached", "after": "loss-unfenced-run-refused-flip-retried"},
@@ -84,7 +87,10 @@
 {"family": "loss", "name": "loss-unfenced-mutant-step-detaches-unsealed-beside-lost-volume", "after": "loss-unfenced-mutant-flip-ignores-version"},
 {"family": "loss", "name": "loss-unfenced-mutant-withdrawal-keeps-page-version", "after": "loss-unfenced-mutant-step-detaches-unsealed-beside-lost-volume"},
 {"family": "loss", "name": "loss-unfenced-mutant-seal-ignores-move", "after": "loss-unfenced-mutant-withdrawal-keeps-page-version"},
-{"family": "loss", "name": "loss-unfenced-mutant-step-skips-seal-replaces-fenced", "after": "loss-unfenced-mutant-seal-ignores-move"},
+{"family": "loss", "name": "loss-unfenced-mutant-seal-ignores-withdrawn-spare", "after": "loss-unfenced-mutant-seal-ignores-move"},
+{"family": "loss", "name": "loss-unfenced-mutant-seal-writes-no-receipt-back", "after": "loss-unfenced-mutant-seal-ignores-withdrawn-spare"},
+{"family": "loss", "name": "loss-unfenced-mutant-hold-writes-no-page-back", "after": "loss-unfenced-mutant-seal-writes-no-receipt-back"},
+{"family": "loss", "name": "loss-unfenced-mutant-step-skips-seal-replaces-fenced", "after": "loss-unfenced-mutant-hold-writes-no-page-back"},
 {"family": "loss", "name": "loss-succession-typecheck", "after": "loss-unfenced-mutant-step-skips-seal-replaces-fenced"},
 {"family": "loss", "name": "loss-succession-safety-generations", "after": "loss-succession-typecheck"},
 {"family": "loss", "name": "loss-succession-safety-flights", "after": "loss-succession-safety-generations"},
@@ -209,6 +215,8 @@
 {"family": "detect", "name": "detect-mutant-suspecting-observer-nominates", "after": "detect-reach-witnessBrakedByOwnDeclaration"},
 {"family": "detect", "name": "detect-mutant-untrusted-clock-nominates", "after": "detect-mutant-suspecting-observer-nominates"},
 {"family": "detect", "name": "detect-mutant-one-vote-nominates", "after": "detect-mutant-untrusted-clock-nominates"},
-{"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"}
+{"family": "detect", "name": "detect-mutant-brake-ignores-the-observer", "after": "detect-mutant-one-vote-nominates"},
+{"family": "coverage", "name": "coverage-replay", "after": "coverage-mutant-repeat-before-fenced"},
+{"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-timeout-frees-slot"}
 ]
 }

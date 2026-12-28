@@ -112,7 +112,15 @@
 //! `<dir>` it names: it removes no record, reads no count and calls no
 //! stage. No word lifts the mark: the host is rebooted. A mark that holds
 //! no boot's ID refuses the same way, and so does any mark on a host
-//! whose boot ID does not read. A start removes the mark of another boot,
+//! whose boot ID does not read. An entry that a removal of the mark left
+//! at `cell-unstopped.<pid>.aside` is judged as the mark is: it refuses
+//! the same way unless it holds another boot's ID, and a start leaves
+//! such an entry where it stands. A start whose listing of `<bind dir>`
+//! for such an entry fails in this read is refused with exit 1 as well,
+//! by a line that names no reboot, and removes no record; where the
+//! listing fails as the start reads the mark again ahead of its lay, the
+//! start is refused behind that removal and its first count. A start
+//! removes the mark of another boot,
 //! lays its own ahead of its arena's stage, on every host, whatever
 //! `--no-iommu` reads, and lifts it only behind a release that ran to its
 //! end with its network function out of reach. A start that cannot lay
@@ -172,7 +180,7 @@
 //! requests, or `--slots` of them where that is more, of 48 bytes of
 //! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
-//! `--reserve` and under 64; and its fetch boxes are four for each slot,
+//! `--reserve` and under 64; the client sets its fetch box count to `min(16 × slots, UINT32_MAX)`,
 //! which the receive pool's buffers beyond the reserve must hold.
 //!
 //! ```text
@@ -251,7 +259,8 @@
 //! publication and the wait for the stop, or the release, lie at most two
 //! seconds for the line and then at most two for the notify, four seconds
 //! in all. Between its first stage and the `end` record's publication a
-//! start writes no line on the error stream. Behind that publication it
+//! start writes no line on the error stream, a start asked to contain
+//! apart, which writes the native log named below ahead of its park. Behind that publication it
 //! writes its reasons on the error stream and then its `END` line and
 //! waits at most two seconds for the two streams to take them: a reader
 //! that takes none holds the process, and the locks it keeps to its exit,
@@ -264,8 +273,12 @@
 //! the environment's initialization, which holds each device driver's
 //! probe report, is among the lines held back: the start keeps it while
 //! the dataplane is up and writes it on the error stream behind the `end`
-//! record, ahead of its reasons and inside the same two seconds, so a
-//! start that is killed or that parks writes none of it. These bounds cover the
+//! record, ahead of its reasons and inside the same two seconds. A start
+//! asked to contain, which publishes no `end` record, writes it ahead of
+//! its park, inside two seconds of its own. A start that is killed ahead
+//! of either write writes none of it, and one killed inside a write
+//! leaves the lines the stream had taken by then; a start that parks
+//! behind its attempt at its `end` record writes none of it. These bounds cover the
 //! program's own lines, not what the native libraries write to the same
 //! streams themselves while the dataplane comes up and while it is released, and
 //! they do not bound the stop as a
@@ -538,11 +551,18 @@
 //! The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
 //!
 //! Asked to contain, by the port behind a stop the device does not prove or
-//! by a watchdog whose deadline passed, the program parks with its memory
-//! held, publishes no `end` record and writes none of the native log of
-//! the environment's initialization, which it holds back for the lines
-//! behind that record: the drivers' probe report of a contained start
-//! reaches no journal. Under the unit the service manager's stop timeout
+//! by a watchdog whose deadline passed, the program writes the native log
+//! of the environment's initialization, which it held back, on the error
+//! stream, and then parks with its memory held and publishes no `end`
+//! record. The log goes out line by line on a helper thread that the
+//! asking thread waits on for at most two seconds, so the drivers' probe
+//! report of a contained start reaches the unit's journal as a best
+//! effort: a log the error stream did not take in that time, or refused,
+//! is cut or lost, and the park follows either way. The program makes
+//! that helper ahead of the bring-up, so a request to contain starts no
+//! thread and allocates nothing on its way to the park. The helper begins no
+//! line past those two seconds; the one line the stream was taking then
+//! can go out behind the park's line or inside it. Under the unit the service manager's stop timeout
 //! can end that park with no further act, and neither that timeout's
 //! settings nor the process's exit shows a contained device; a
 //! `start-fail`, which runs under no unit, parks until it is killed.
@@ -563,7 +583,10 @@
 //! still reach memory the process
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
-//! killed. The start
+//! killed. A start refused at its registration or its port's attach is
+//! asked for that stop inside its release, ahead of everything the
+//! release gives back: where its stop is not shown the release is held
+//! there, and `held` reads `PortStop`. The start
 //! prints no `END` line and none of the lines behind the record. As it
 //! parks it makes at most one attempt at two lines on the error stream, its
 //! reason below and the line on what ends the custody,
@@ -625,7 +648,7 @@
 //! a write of a line or of a record that meets the process's file size
 //! limit fails as a write, and the start ends by its exit status. The
 //! threads that write the lines of a start behind its guard, its `READY`
-//! line and its last lines, block SIGXFSZ, SIGPIPE and SIGTTOU on
+//! line, its last lines and the native log of a start asked to contain, block SIGXFSZ, SIGPIPE and SIGTTOU on
 //! themselves ahead of what they write: such a line to a pipe whose
 //! reader closed fails as a write, and such a line of a start that runs
 //! as a background job goes to its terminal under the terminal's

@@ -876,6 +876,7 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
     let early = planted.release_attach(
         &gate,
         &cell.shard(1),
+        cell.shard(1).standby,
         &witness,
         &one,
         timing,
@@ -899,6 +900,7 @@ fn a_release_needs_two_settled_clean_listings_and_a_new_loop_starts_the_clock_ag
         .release_attach(
             &gate,
             &cell.shard(1),
+            cell.shard(1).standby,
             &witness,
             &two,
             timing,
@@ -4391,6 +4393,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     let planned = plan(&observation, &context);
     let end = |number: u32, host: Host| Step::End {
@@ -5429,6 +5432,7 @@ fn release_through_others(cell: &mut Cell, host: Host) {
         .release_attach(
             &gate,
             &cell.shard(1),
+            cell.shard(1).standby,
             &witness,
             &two,
             timing,
@@ -6373,6 +6377,7 @@ pub(super) fn release_named(cell: &mut Cell, number: u32, standby: Host) {
         .release_attach(
             &gate,
             &cell.shard(number),
+            cell.shard(number).standby,
             &witness,
             &two,
             timing,
@@ -7106,6 +7111,7 @@ fn a_named_standby_without_a_census_entry_is_reserved_after_a_refusal_that_outla
         .release_attach(
             &gate,
             &cell.shard(1),
+            cell.shard(1).standby,
             &witness,
             &two,
             timing,
@@ -7658,6 +7664,7 @@ fn a_named_standby_whose_last_attach_request_aged_takes_its_entry_back_after_an_
         .release_attach(
             &gate,
             &cell.shard(1),
+            cell.shard(1).standby,
             &witness,
             &two,
             timing,
@@ -7864,6 +7871,7 @@ fn write_run(seed: u64, draws: u64, caps: Caps, seen: &mut Writes) {
                         .release_attach(
                             &gate,
                             &cell.shard(1),
+                            cell.shard(1).standby,
                             &witness,
                             &two,
                             timing,

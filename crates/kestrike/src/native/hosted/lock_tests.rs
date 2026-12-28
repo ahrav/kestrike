@@ -1775,7 +1775,7 @@ fn a_turn_behind_a_stop_alone_answers_closed() {
     assert!(work.is_empty(), "a stopped table hands out no work");
 }
 
-/// AN EMPTY TURN TAKES NO LOCK behind a section that took the table's last work away: the section writes the word false, so the turn behind it reads its time with no lock. Three such sections stand here, each over a table whose one piece of work it removes: a take and a wait that end a queued request at its deadline, the clock held at that deadline, and a publication that retires a request whose cancel no turn took. A section that left the word as it stood sends the next turn into its own section, where the probe finds the lock held.
+/// AN EMPTY TURN TAKES NO LOCK behind a section that took the table's last work away: the section writes the word false, so the turn behind it reads its time with no lock. Four such sections stand here, each over a table whose one piece of work it removes: a take and a wait that end a queued request at its deadline, the clock held at that deadline, a publication that retires a request whose cancel no turn took, and a discharge that drops such a cancel. A section that left the word as it stood sends the next turn into its own section, where the probe finds the lock held.
 #[test]
 fn a_turn_behind_a_section_that_took_the_last_work_away_takes_no_lock() {
     let probe = Arc::new(Probe::default());
@@ -1832,9 +1832,18 @@ fn a_turn_behind_a_section_that_took_the_last_work_away_takes_no_lock() {
     ];
     assert_eq!(lock.publish(&mut reports), 0, "the table took both reports");
     turn_behind("a publication that retired a request whose cancel no turn took");
+    let (ticket, _) = queued();
+    let (_, closed) = lock.drain(&mut work);
+    assert!(
+        !closed && matches!(work.pop(), Some(Work::Start { .. })),
+        "the request starts"
+    );
+    assert!(lock.cancel(ticket), "the driven request is cancelled");
+    lock.discharge();
+    turn_behind("a discharge that dropped the cancel no turn took");
 
     let probers: Vec<_> = probe.probers.lock().unwrap().drain(..).collect();
-    assert_eq!(probers.len(), 3, "each of the three turns was probed once");
+    assert_eq!(probers.len(), 4, "each of the four turns was probed once");
     for prober in probers {
         prober.join().unwrap();
     }

@@ -292,6 +292,8 @@ mod write_guard_tests;
 #[cfg(test)]
 mod write_join_tests;
 #[cfg(test)]
+mod write_order_tests;
+#[cfg(test)]
 mod write_room_metadata_tests;
 #[cfg(test)]
 mod write_room_read_share_tests;

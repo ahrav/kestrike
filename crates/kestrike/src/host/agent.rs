@@ -20,7 +20,8 @@
 //!   silence rules judge it by its phase and its receipt times. When a status that names another shard replaces a
 //!   role's row, the agent measures that role's wait for its next status from the replaced row's silence anchor.
 //!   A process holds while its status shows the phase `Held`, or carries the exit label `Held` in a phase other
-//!   than `Serving`. For refused-start and rerun exit labels, the `Held` phase determines the hold.
+//!   than `Serving`. A withdrawal label `suspend` in the status's entry overrides both conditions, and the next
+//!   start's `Starting` status, which carries the exit label `Held`, turns the bit. For refused-start and rerun exit labels, the `Held` phase determines the hold.
 //!   A `Parked` or `Closing` row is exempt from silence while its receipt is at most [`STALE_US`] old. A receipt is
 //!   the turn that handed the agent a status its process published since the previous turn. During `Parked` status
 //!   publication and during `Closing`, the process publishes once per status period. At the end of a view period,
@@ -75,20 +76,28 @@
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
 //!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
 //!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
-//!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of
-//!   the volume that passes INCARNATION-ORDER and the replay checks
-//!   (STARTING-ORDER in [`super`]); on a sync that lists no record of the shard, or lists one at or past the
+//!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of the
+//!   volume that passes INCARNATION-ORDER and the replay checks, with one exception: a `Starting` status with no
+//!   entry that carries the exit label `held` and a later incarnation than the latch's keeps the latch
+//!   (STARTING-ORDER in [`super`]). [`Agent::expire`] clears a latch kept this way once the first such status the
+//!   agent took since the latch was set is more than the restart grace old. The count starts once: a later
+//!   `Starting` status labelled `held` leaves it running, and a final held status that replaces the latch ends it.
+//!   The latch also clears on a sync that lists no record of the shard, or lists one at or past the
 //!   status's target unless it names this host owner of the volume at the target or one attempt above it; and with
-//!   the agent, which keeps it in memory only. The agent judges a final status against its last sync alone, and a
+//!   the agent, which keeps it in memory only. A `Starting` status with no entry is its incarnation's first, so one
+//!   that arrives behind a final held status of the same incarnation is that first status delivered again: the
+//!   agent drops it, whether a latch of the final status stands or a sync cleared it. The agent judges a final status against its last sync alone, and a
 //!   turn applies its sync ahead of its statuses (SYNC-BEFORE-STATUS), so the last sync of a status that arrives in
 //!   a turn with an accepted sync is that turn's: a final status handed over with the first sync that lists its
 //!   record latches in that turn. A final status that arrives while the last sync is such a sync sets no latch, so
 //!   that sync and the final status leave no latch in either order. A final status that arrives after a lagging sync of a record older than its target latches, also where
-//!   an earlier sync listed the record past the target, and that latch clears on the events above. The agent keeps
-//!   a latched volume's status for as long as the latch stands.
+//!   an earlier sync listed the record past the target, and that latch clears on the events above. A sync keeps
+//!   the row that holds a latched status for as long as the latch stands, and every other row of a latched volume
+//!   stays while a record lists its role or its receipt is at most the restart grace old.
 //!   A final status of the volume's newest incarnation latches, or of a later one whose `Starting` status the cell
 //!   lost before a take. The status carries no tenure, so it gives no heartbeat entry and no progress credit, and
-//!   HOST-HEALTH reads its process held.
+//!   HOST-HEALTH reads its process held where the final status takes the volume's row; behind the final status of
+//!   a refusal that the second slot holds, HOST-HEALTH reads the `Starting` row.
 //!   One final status takes no status row: that of a bring-up held on a warm load that ended `collided` or
 //!   `metadata-failed` ([`VolumeEntry::held_unrefused_load`]). It counts in INCARNATION-ORDER and latches by the
 //!   rule above, which replaces or clears its volume's latch. It replaces no status row and ends no unreported
@@ -138,10 +147,12 @@ use crate::failover::records::{self, Host, ShardRecord, VolumeId};
 use crate::failover::report::{
     BuildIdentity, ClockTrust, Detector, Ended, EndedExit, Gauge, Headroom, Health, HeldShape,
     HostState, MAX_ENTRIES, Members, Phase, RecordedRole, RecoveryOutcome, SealError, VolumeEntry,
-    Writer, ended, held_tenure, pending, producer_missing, withdrew,
+    Withdrawal, Writer, ended, held_tenure, pending, producer_missing, withdrew,
 };
 use crate::failover::retire::Target;
-use crate::failover::zone_loop::directory::{Directory, HostEntry, HostProjection, Projection};
+use crate::failover::zone_loop::directory::{
+    Directory, DirectoryState, HostEntry, HostProjection, Projection,
+};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState};
 
 /// The restart grace, 60 s.
@@ -155,6 +166,7 @@ const _: () =
     assert!(crate::failover::zone_loop::config::STANDBY_WAIT_US == RESTART_GRACE_US + STALE_US);
 const _: () = assert!(super::duties::VIEW_US <= STALE_US);
 const _: () = assert!(crate::failover::zone_loop::config::OWNER_REPORT_US == RESTART_GRACE_US);
+const _: () = assert!(crate::failover::zone_loop::config::REPORT_PERIOD_FLOOR_US == STALE_US);
 const _: () = assert!(2 * crate::storage::page_coverage::FENCE_SPAN_US <= RESTART_GRACE_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
@@ -288,6 +300,7 @@ struct Received {
     /// The row retains the volume's latest qualifying Report metadata. A status qualifies when its phase differs
     /// from `Phase::Standby` and it supplies both an activated tenure and `report_age_us`.
     reported: Option<Reported>,
+    held: bool,
 }
 
 /// An owner status's activated tenure and Report age, and the timestamp of the agent's turn before the status
@@ -312,6 +325,8 @@ struct Newest {
     incarnation: Incarnation,
     shard: Shard,
     accounted: bool,
+    /// `ended` stays true for `incarnation` once the agent takes a status of it that [`Agent::final_held`] accepts.
+    ended: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -328,14 +343,37 @@ struct Kept {
     sent_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// `Left` retains an ended process's exit or final status for a later report.
+#[derive(Debug, Clone)]
 struct Left {
     volume: VolumeId,
     shard: Shard,
     incarnation: Incarnation,
-    exit: EndedExit,
-    /// A sealed report carried the exit in an entry of a later incarnation.
+    kept: Stays,
+    /// `sealed` is true once a sealed report carried the exit or the final status's entry.
     sealed: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Stays {
+    Exit(EndedExit),
+    Final(Box<Status>, u64),
+}
+
+impl Left {
+    fn exit(&self) -> Option<EndedExit> {
+        match &self.kept {
+            Stays::Exit(exit) => Some(*exit),
+            Stays::Final(..) => None,
+        }
+    }
+
+    fn last(&self) -> Option<&Status> {
+        match &self.kept {
+            Stays::Exit(_) => None,
+            Stays::Final(status, _) => Some(status.as_ref()),
+        }
+    }
 }
 
 /// The counts of the last status of a volume's incarnation that added to the progress totals, and the tenure that
@@ -364,6 +402,7 @@ struct Acked {
     boot: [u8; 16],
     highest_stamp: u64,
     sequence: u64,
+    at: u64,
 }
 
 struct Prepared {
@@ -416,6 +455,7 @@ pub struct Agent {
     watch: Watch,
     keys: Prepared,
     version: Option<u64>,
+    listed: bool,
     statuses: Vec<Received>,
     /// The restart grace defaults to [`RESTART_GRACE_US`].
     grace_us: u64,
@@ -439,6 +479,8 @@ pub struct Agent {
     roster: Vec<Host>,
     /// The other hosts of the last sync's placement, in host order.
     placed: Vec<Host>,
+    zone: Vec<(Host, Partition)>,
+    retired: Vec<Host>,
     /// `acked` stores one entry per host in `placed` with a verified heartbeat, in host order.
     acked: Vec<Acked>,
     sequence: u64,
@@ -465,7 +507,7 @@ pub struct Agent {
     serving: Vec<Peered>,
     /// Each suspect's last sent request paired with its request count. The count rotates prober selection for that
     /// suspect. A sync retains entries for hosts named in its records.
-    asked: BTreeMap<Host, (ProbeRequest, u64)>,
+    asked: BTreeMap<Host, Asked>,
     /// The sent requests with the prober each went to, and whether an accepted sync has since moved or removed
     /// that prober.
     outstanding: Vec<(ProbeRequest, Host, bool)>,
@@ -479,6 +521,9 @@ pub struct Agent {
     /// volume. The latch of a hold on a `collided` or `metadata-failed` load stands with no row of its own in
     /// `statuses`.
     latched: Vec<Status>,
+    /// The time the agent took the first `Starting` status labelled `held` that kept a volume's latch since that
+    /// latch was set, one entry a volume, each for a volume in `latched`. [`Agent::expire`] ends the latch once
+    /// that time is more than the restart grace old.
     carried: Vec<(VolumeId, u64)>,
     /// For each volume, the greatest incarnation of a status the agent took, kept while the agent runs
     /// (INCARNATION-ORDER).
@@ -492,6 +537,12 @@ pub struct Agent {
 
 /// One synced record as [`Agent::stands`] reads it.
 type Listed = (Shard, ShardGeneration, u32, Option<VolumeId>);
+
+struct Asked {
+    last: ProbeRequest,
+    count: u64,
+    sent: Vec<(Host, Reading)>,
+}
 
 /// Reasons [`Agent::new`] refuses construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -547,6 +598,7 @@ impl Agent {
                 peers: Vec::new(),
             },
             version: None,
+            listed: false,
             statuses: Vec::new(),
             grace_us: RESTART_GRACE_US,
             stale_us: STALE_US,
@@ -558,6 +610,8 @@ impl Agent {
             owned: None,
             roster: Vec::new(),
             placed: Vec::new(),
+            zone: Vec::new(),
+            retired: Vec::new(),
             acked: Vec::new(),
             sequence: 0,
             beat_at: 0,
@@ -697,8 +751,24 @@ impl Agent {
             class: PROBER_CLASS,
             reading,
         };
-        if let Err(refusal) = self.watch.probe(reply, now) {
-            out.refused.push(refusal);
+        match self.watch.probe(reply, now) {
+            Ok(()) => {
+                let asked = self.asked.get_mut(&request.suspect);
+                let last = asked.filter(|asked| asked.last == request);
+                let sent =
+                    last.and_then(|asked| asked.sent.iter_mut().find(|sent| sent.0 == prober));
+                if let Some(sent) = sent {
+                    sent.1 = match reading {
+                        Reading::Dead(failure)
+                            if !self.watch.confirms(request.suspect, failure) =>
+                        {
+                            Reading::Unknown
+                        }
+                        reading => reading,
+                    };
+                }
+            }
+            Err(refusal) => out.refused.push(refusal),
         }
         None
     }
@@ -730,55 +800,98 @@ impl Agent {
         out.probes.push((requester, bytes));
     }
 
-    /// The hosts `request` goes to under PROBE-OUTSIDE-PARTITION: each candidate ranks by its place among its
-    /// partition's candidates, then by its partition's place in the order of first appearance, and the first
-    /// [`MAX_PROBERS`] candidates in that ranking receive the request. `turn` is the number of requests sent about
-    /// the suspect so far plus this host's number. The partition window moves by [`MAX_PROBERS`] each request, and
-    /// once it has covered every partition the host place within each partition moves by one. A count per suspect
-    /// makes the successive requests about one suspect cover every partition while the detector probes several
-    /// suspects in one window.
-    fn probers(&self, request: &ProbeRequest, turn: u64) -> Vec<Host> {
+    /// PROBE-OUTSIDE-PARTITION selects at most [`MAX_PROBERS`] recipients for `request`. `sent` holds the
+    /// recipients of the last request about the suspect, in that request's order, each with the reading the
+    /// detector took from it, a DEAD reading only where it confirms the observer's suspicion. The first DEAD
+    /// answerers of distinct partitions, at most [`Watch::quorum`] and at most `MAX_PROBERS - 1`, keep a place
+    /// and lead this request's order. The remaining places, one or more, rotate over groups of the other
+    /// candidates: one group per partition, and a second one for a partition's hosts that the directory lists
+    /// retired, behind every group of other hosts. Each candidate ranks by its place in its group, then by its
+    /// group's place in that order. `count` is the number of requests sent about the suspect so far. The group
+    /// window starts at the first group and moves by the count of remaining places each request. The host place
+    /// within each group starts at this host's number and moves by one once the window has covered every group.
+    fn probers(&self, request: &ProbeRequest, count: u64, sent: &[(Host, Reading)]) -> Vec<Host> {
         let candidates: Vec<(Host, Partition)> = (self.watch.placement().iter())
             .filter(|&&(host, partition)| {
                 host != self.own && host != request.suspect && partition != request.partition
             })
             .copied()
             .collect();
-        let mut partitions: BTreeMap<u32, (usize, usize)> = BTreeMap::new();
-        for &(_, partition) in &candidates {
-            let order = partitions.len();
-            partitions.entry(partition.0).or_insert((order, 0)).1 += 1;
+        let placed = |answerer: Host| {
+            candidates
+                .iter()
+                .copied()
+                .find(|(host, _)| *host == answerer)
+        };
+        let heard = sent.iter().find(|(_, reading)| *reading == Reading::Alive);
+        let heard = heard.and_then(|&(answerer, _)| placed(answerer));
+        let mut kept: Vec<(Host, Partition)> = heard.into_iter().collect();
+        let alive = kept.len();
+        for &(answerer, reading) in sent {
+            if let (Reading::Dead(_), Some((host, partition))) = (reading, placed(answerer))
+                && kept.len() - alive < self.watch.quorum()
+                && kept.len() < MAX_PROBERS - 1
+                && kept[alive..].iter().all(|&(_, held)| held != partition)
+            {
+                kept.push((host, partition));
+            }
         }
-        let sweep = partitions.len().div_ceil(MAX_PROBERS).max(1) as u64;
-        let window = (turn % sweep) as usize * MAX_PROBERS;
-        let lead = turn / sweep;
+        let free = MAX_PROBERS.saturating_sub(kept.len());
+        let recent = |host: Host| {
+            let acked = self.acked.binary_search_by_key(&host, |acked| acked.host);
+            acked.is_ok_and(|at| {
+                self.turned_at.saturating_sub(self.acked[at].at) <= self.watch.reach()
+            })
+        };
+        let unit = |&(host, partition): &(Host, Partition)| {
+            let retired = self.retired.binary_search(&host).is_ok();
+            (2 * u8::from(retired) + u8::from(!recent(host)), partition.0)
+        };
+        let mut units: BTreeMap<(u8, u32), (usize, usize)> = BTreeMap::new();
+        for class in 0..4 {
+            let listed = candidates.iter().map(unit);
+            for unit in listed.filter(|unit| unit.0 == class) {
+                let order = units.len();
+                units.entry(unit).or_insert((order, 0)).1 += 1;
+            }
+        }
+        let sweep = units.len().div_ceil(free.max(1)).max(1) as u64;
+        let window = (count % sweep) as usize * free;
+        let lead = (count / sweep).wrapping_add(self.own.get());
         let rotated =
             |at: usize, by: u64, len: usize| (at + len - (by % len as u64) as usize) % len;
         let mut seen = BTreeMap::new();
         let mut ranked: Vec<(usize, usize, Host)> = (candidates.iter())
-            .map(|&(host, partition)| {
-                let (order, size) = partitions[&partition.0];
-                let at = seen.entry(partition.0).or_insert(0);
+            .map(|candidate| {
+                let (order, size) = units[&unit(candidate)];
+                let at = seen.entry(unit(candidate)).or_insert(0);
                 let rank = rotated(*at, lead, size);
                 *at += 1;
-                (rank, rotated(order, window as u64, partitions.len()), host)
+                (
+                    rank,
+                    rotated(order, window as u64, units.len()),
+                    candidate.0,
+                )
             })
+            .filter(|&(_, _, host)| kept.iter().all(|&(held, _)| held != host))
             .collect();
         ranked.sort_unstable();
-        ranked.truncate(MAX_PROBERS);
-        ranked.into_iter().map(|(_, _, host)| host).collect()
+        ranked.truncate(free);
+        let kept = kept.into_iter().map(|(host, _)| host);
+        kept.chain(ranked.into_iter().map(|(_, _, host)| host))
+            .collect()
     }
 
     fn request(&mut self, probes: &mut Vec<(Host, [u8; probe::LEN])>) {
         let current: Vec<ProbeRequest> = self.watch.probes().collect();
         for request in current {
-            let sent = self.asked.get(&request.suspect).copied();
-            if sent.is_some_and(|(last, _)| last == request) {
-                continue;
-            }
-            let count = sent.map_or(0, |(_, count)| count);
-            let turn = count.wrapping_add(self.own.get());
-            for prober in self.probers(&request, turn) {
+            let (count, sent) = match self.asked.get(&request.suspect) {
+                Some(asked) if asked.last == request => continue,
+                Some(asked) => (asked.count, &asked.sent[..]),
+                None => (0, &[][..]),
+            };
+            let probers = self.probers(&request, count, sent);
+            for &prober in &probers {
                 let message = Message::Request(request);
                 probes.push((
                     prober,
@@ -786,7 +899,14 @@ impl Agent {
                 ));
                 self.outstanding.push((request, prober, false));
             }
-            (self.asked).insert(request.suspect, (request, count.wrapping_add(1)));
+            let asked = Asked {
+                last: request,
+                count: count.wrapping_add(1),
+                sent: (probers.into_iter())
+                    .map(|prober| (prober, Reading::Unknown))
+                    .collect(),
+            };
+            (self.asked).insert(request.suspect, asked);
         }
     }
 
@@ -824,12 +944,13 @@ impl Agent {
                         (age.filter(|_| kept)).and_then(|(age, waited)| age.checked_add(waited));
                 }
                 let entry = Self::stamped(status, own);
-                let left = (self.left.iter()).find(|left| {
-                    (left.volume, left.shard) == (status.volume, status.shard)
-                        && left.incarnation < status.incarnation
+                let left = (self.left.iter()).find_map(|left| {
+                    let later = (left.volume, left.shard) == (status.volume, status.shard)
+                        && left.incarnation < status.incarnation;
+                    left.exit().filter(|_| later)
                 });
-                let carrying = left.map(|left| VolumeEntry {
-                    ended_exit: Some(left.exit),
+                let carrying = left.map(|exit| VolumeEntry {
+                    ended_exit: Some(exit),
                     ..entry
                 });
                 carrying
@@ -882,8 +1003,16 @@ impl Agent {
                     .filter(|status| self.began_short(status))
                     .filter(unlatched)
             };
-            let entries = (pass(true).chain(begun()).chain(pass(false)))
+            let finals = |first: bool| {
+                (self.left.iter().filter_map(Left::last)).filter(move |last| listed(last) == first)
+            };
+            let unkept = |status: &&Status| {
+                !(finals(true).chain(finals(false))).any(|last| last.volume == status.volume)
+            };
+            let rows = (pass(true).chain(begun()).chain(pass(false)))
                 .chain(placeless(true, false).chain(placeless(false, false)))
+                .filter(unkept);
+            let entries = (finals(true).chain(rows).chain(finals(false)))
                 .filter_map(seals)
                 .take(MAX_ENTRIES)
                 .collect();
@@ -953,10 +1082,15 @@ impl Agent {
             Ok(report) => {
                 for left in self.left.iter_mut().filter(|left| !left.sealed) {
                     let carries = |entry: &VolumeEntry| {
-                        entry.volume == left.volume && entry.ended_exit == Some(left.exit)
+                        entry.volume == left.volume
+                            && match &left.kept {
+                                Stays::Exit(exit) => entry.ended_exit == Some(*exit),
+                                Stays::Final(..) => true,
+                            }
                     };
                     left.sealed = entries.iter().any(carries);
                 }
+                (self.left).retain(|left| !(left.sealed && left.last().is_some()));
                 out.report = Some(report);
             }
             Err(refusal) => out.seal_refused = Some(refusal),
@@ -1018,9 +1152,10 @@ impl Agent {
         own.then_some(entry)
     }
 
-    /// Whether `status` is a final status that [`hand_over`](super::recover::hand_over) gives the agent for a
-    /// restart held after a bump whose reply is unknown or for a bring-up held on a refused warm load: phase `Held`
-    /// with no tenure, the exit label `held` and an entry with a tenure that [`Agent::own_entry`] accepts.
+    /// Whether `status` is the final status of an incarnation that ended held, as
+    /// [`hand_over`](super::recover::hand_over) gives it to the agent: phase `Held` with no tenure, the exit label
+    /// `held` and an entry with a tenure that [`Agent::own_entry`] accepts, which is an entry of a held shape
+    /// ([`VolumeEntry::held_shape`]).
     fn final_held(status: &Status) -> bool {
         status.phase == Phase::Held
             && status.tenure.is_none()
@@ -1082,6 +1217,10 @@ impl Agent {
 
     fn expire(&mut self, now: u64) {
         let grace = self.grace();
+        (self.left).retain(|left| match &left.kept {
+            Stays::Exit(_) => true,
+            Stays::Final(_, taken) => now.saturating_sub(*taken) <= grace,
+        });
         let expired: Vec<VolumeId> = (self.carried.iter())
             .filter(|&&(_, at)| now.saturating_sub(at) > grace)
             .map(|&(volume, _)| volume)
@@ -1113,7 +1252,10 @@ impl Agent {
     }
 
     fn passed(left: &Left, &(shard, generation, attempts, owned): &Listed) -> bool {
-        let (exited, epoch) = left.exit.tenure;
+        let Some(exit) = left.exit() else {
+            return false;
+        };
+        let (exited, epoch) = exit.tenure;
         let next = (epoch.get() / 2).saturating_add(1);
         shard == left.shard && owned.is_some() && (generation, attempts) > (exited, next)
     }
@@ -1128,7 +1270,10 @@ impl Agent {
             let latched = (self.latched.iter()).find(|held| held.volume == status.volume);
             let replayed = status.phase == Phase::Starting
                 && status.entry.is_none()
-                && latched.is_some_and(|held| held.incarnation == status.incarnation);
+                && newest.is_some_and(|at| {
+                    let kept = &self.newest[at];
+                    kept.ended && kept.incarnation == status.incarnation
+                });
             if older || replayed {
                 continue;
             }
@@ -1151,10 +1296,12 @@ impl Agent {
                 continue;
             }
             let first = newest.is_none_or(|at| status.incarnation > self.newest[at].incarnation);
+            let ended = Self::final_held(status);
             let run = match newest {
                 Some(at) => {
                     let kept = &mut self.newest[at];
                     kept.accounted &= !first;
+                    kept.ended = ended || (kept.ended && !first);
                     (kept.incarnation, kept.shard) = (status.incarnation, status.shard);
                     at
                 }
@@ -1164,6 +1311,7 @@ impl Agent {
                         incarnation: status.incarnation,
                         shard: status.shard,
                         accounted: false,
+                        ended,
                     });
                     self.newest.len() - 1
                 }
@@ -1262,12 +1410,20 @@ impl Agent {
                         .unwrap_or(now)
                 }
             };
+            let stood = row
+                .map(|at| &self.statuses[at])
+                .is_some_and(|kept| kept.status.shard == status.shard && kept.held);
+            let held = match Self::suspended(&taken) {
+                true => stood,
+                false => Self::holds(&taken),
+            };
             let received = Received {
                 status: taken,
                 at: now,
                 since,
                 published_after: self.turned_at,
                 reported: own.or(last),
+                held,
             };
             match row {
                 Some(at) => {
@@ -1281,23 +1437,59 @@ impl Agent {
                 None => self.statuses.push(received),
             }
             (self.unreported).retain(|&(shard, volume, _)| (shard, volume) != role);
-            self.leave(status);
+            self.leave(status, now);
         }
     }
 
-    fn leave(&mut self, status: &Status) {
+    fn suspended(status: &Status) -> bool {
+        (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend))
+    }
+
+    fn held_short(status: &Status) -> bool {
+        let ended = matches!(
+            status.phase,
+            Phase::Recovering | Phase::Withdrawn | Phase::Closing
+        );
+        status.tenure.is_none()
+            && status.ended == Some(Ended::Held)
+            && ended
+            && Self::own_entry(status).is_some_and(|entry| entry.tenure.is_none())
+    }
+
+    fn leave(&mut self, status: &Status, now: u64) {
         let own = Self::own_entry(status);
+        let last = |left: &Left| left.volume == status.volume && left.last().is_some();
+        if Self::held_short(status) {
+            (self.left).retain(|left| !last(left));
+            if own.is_some_and(|entry| Self::stamped(status, entry).encode().is_ok()) {
+                self.left.push(Left {
+                    volume: status.volume,
+                    shard: status.shard,
+                    incarnation: status.incarnation,
+                    kept: Stays::Final(Box::new(*status), now),
+                    sealed: false,
+                });
+            }
+        } else if status.tenure.is_some() {
+            (self.left).retain(|left| !last(left));
+        }
         let Some((entry, exit)) = own.and_then(|entry| Some((entry, entry.exit?))) else {
             return;
         };
-        let at = (self.left.iter()).position(|kept| kept.volume == status.volume);
-        let kept = at.map(|at| self.left[at]).filter(|kept| {
-            kept.shard == status.shard
-                && kept.incarnation == status.incarnation
-                && Some(kept.exit.tenure) == entry.tenure
-                && kept.exit.exit.operation == exit.operation
-        });
-        if kept.is_some_and(|kept| ended(&kept.exit.exit) || pending(exit.status)) {
+        let at = (self.left.iter())
+            .position(|kept| kept.volume == status.volume && kept.exit().is_some());
+        let kept = at
+            .and_then(|at| {
+                let kept = &self.left[at];
+                Some((kept.shard, kept.incarnation, kept.exit()?))
+            })
+            .filter(|&(shard, incarnation, left)| {
+                shard == status.shard
+                    && incarnation == status.incarnation
+                    && Some(left.tenure) == entry.tenure
+                    && left.exit.operation == exit.operation
+            });
+        if kept.is_some_and(|(.., left)| ended(&left.exit) || pending(exit.status)) {
             return;
         }
         let left = (entry.tenure)
@@ -1306,11 +1498,11 @@ impl Agent {
                 volume: status.volume,
                 shard: status.shard,
                 incarnation: status.incarnation,
-                exit: EndedExit {
+                kept: Stays::Exit(EndedExit {
                     exit,
                     tenure,
                     withdrawal: entry.withdrawal,
-                },
+                }),
                 sealed: false,
             });
         let view = self.synced.as_deref().unwrap_or_default();
@@ -1375,11 +1567,7 @@ impl Agent {
         }
     }
 
-    fn judge(
-        &self,
-        directory: &Directory<HostProjection>,
-        placement: &[(Host, Partition)],
-    ) -> Result<Judged, WatchRefusal> {
+    fn judge(&self, directory: &Directory<HostProjection>) -> Result<Judged, WatchRefusal> {
         let (own, held) = (&self.keys.own, self.version);
         if held.is_some_and(|held| directory.version() < held) {
             return Err(WatchRefusal::Version);
@@ -1397,8 +1585,9 @@ impl Agent {
                 let peer = peers.next().filter(|peer| peer.host == host);
                 peer.is_some_and(|peer| peer.beats_under(&beat) && peer.probes_under(&probe))
             });
-            let same = repeats && peers.next().is_none();
-            return match same && placement == self.watch.placement() {
+            let same = repeats && peers.next().is_none() && keys(own.host).is_some() == self.listed;
+            let zone = directory.zone_hosts().map(Self::listed);
+            return match same && zone.eq(self.zone.iter().copied()) {
                 true => Ok(Judged::Repeats),
                 false => Err(WatchRefusal::Divergent),
             };
@@ -1422,6 +1611,9 @@ impl Agent {
 
     fn take(&mut self, directory: &Directory<HostProjection>, beats: &[Host]) {
         self.version = Some(directory.version());
+        self.listed = directory.keys().heartbeat(self.own).is_some();
+        self.zone.clear();
+        (self.zone).extend(directory.zone_hosts().map(Self::listed));
         self.keys.peers.clear();
         let taken = others(directory.keys(), self.own).map(|(host, beat, probe)| PeerKeys {
             host,
@@ -1430,13 +1622,22 @@ impl Agent {
             keyed: probe.keyed(),
         });
         self.keys.peers.extend(taken);
-        (self.acked).retain(|acked| !beats.contains(&acked.host));
+        (self.acked).retain(|acked| beats.binary_search(&acked.host).is_err());
+    }
+
+    fn listed(entry: &HostEntry) -> (Host, Partition) {
+        (entry.host, entry.placement.partition)
     }
 
     fn sync(&mut self, sync: Synced<'_>, now: u64) -> Result<(), WatchRefusal> {
-        let placed = |entry: &HostEntry| (entry.host, entry.placement.partition);
-        let placement: Vec<(Host, Partition)> = sync.directory.zone_hosts().map(placed).collect();
-        let judged = self.judge(sync.directory, &placement)?;
+        let named = sync.records.iter().flat_map(|r| [Some(r.owner), r.standby]);
+        let mut named: Vec<Host> = named.flatten().collect();
+        named.sort_unstable();
+        let placement: Vec<(Host, Partition)> = (sync.directory.zone_hosts())
+            .filter(|entry| entry.placed(named.binary_search(&entry.host).is_ok()))
+            .map(Self::listed)
+            .collect();
+        let judged = self.judge(sync.directory)?;
         let (beats, probes): (&[Host], &[Host]) = match &judged {
             Judged::Repeats => (&[], &[]),
             Judged::Takes { beats, probes } => (beats, probes),
@@ -1447,7 +1648,11 @@ impl Agent {
             false => self.watch.placement().to_vec(),
         };
         (self.watch).sync_rekeyed(sync.records, &placement, (beats, probes), now)?;
-        (self.outstanding).retain(|(_, prober, _)| !probes.contains(prober));
+        let retired = |entry: &&HostEntry| entry.state == DirectoryState::Retired;
+        self.retired.clear();
+        let retired = sync.directory.zone_hosts().filter(retired);
+        self.retired.extend(retired.map(|entry| entry.host));
+        (self.outstanding).retain(|(_, prober, _)| probes.binary_search(prober).is_err());
         if matches!(judged, Judged::Takes { .. }) {
             self.take(sync.directory, beats);
         }
@@ -1596,6 +1801,7 @@ impl Agent {
             boot,
             highest_stamp,
             sequence,
+            at: now,
         };
         let (acked, outside) = match self.watch.admit(bytes, key, now) {
             Ok(h) => (kept(h.host, h.boot, h.booted_at_us, h.sequence), None),
@@ -1616,6 +1822,7 @@ impl Agent {
                 if kept.boot == acked.boot {
                     let raised = acked.sequence > kept.sequence;
                     kept.sequence = kept.sequence.max(acked.sequence);
+                    kept.at = if raised { now } else { kept.at };
                     raised
                 } else if admitted_by_table || later_boot || acks_recent_heartbeat {
                     *kept = Acked {
@@ -1649,7 +1856,8 @@ impl Agent {
     }
 
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows the phase `Held`, or
-    /// carries the exit label `Held` in a phase other than `Serving`. A process is silent when its row's silence,
+    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in its entry
+    /// overrides both. A process is silent when its row's silence,
     /// counted from `Received::since`, exceeds the agent's restart grace, [`RESTART_GRACE_US`] unless a test set
     /// another. A `Parked` or `Closing` row is exempt from silence while its own receipt is at most [`STALE_US`]
     /// old.
@@ -1668,7 +1876,7 @@ impl Agent {
         });
         let quiet = |kept: &Received| {
             let status = &kept.status;
-            let held = Self::holds(status);
+            let held = kept.held;
             let pauses = matches!(status.phase, Phase::Parked | Phase::Closing);
             let aside = pauses && kept.fresh_at(now, self.stale_us);
             #[cfg(test)]
@@ -1691,14 +1899,18 @@ impl Agent {
     }
 
     fn holds(status: &Status) -> bool {
-        status.phase == Phase::Held
-            || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving)
+        let suspended =
+            (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend));
+        let held = status.phase == Phase::Held
+            || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
+        held && !suspended
     }
 
-    /// Sets the restart grace. Three reads compare it with timestamps the agent already holds. `sync` keeps a status
+    /// Sets the restart grace. `sync` keeps a status
     /// whose role the records no longer list, and whose volume holds no latch that keeps it, while its receipt is at
     /// most the grace
-    /// old. [`Agent::healthy`] classifies a process as silent when its row's silence, counted from
+    /// old. [`Agent::expire`] ends a latch once the first `Starting` status labelled `held` that kept it is more than
+    /// the grace old. [`Agent::healthy`] classifies a process as silent when its row's silence, counted from
     /// [`Received::since`], exceeds the grace, with a `Parked` or `Closing` row exempt while its own receipt is
     /// fresh, and counts a standby-named role with no status once the first sync in the
     /// role's current run of consecutive mentions is that old. A smaller grace therefore counts a status or a run

@@ -123,7 +123,7 @@ pub(super) fn over_watched_mock_port(
     };
     let parts = Parts {
         view,
-        releases,
+        releases: std::slice::from_ref(releases),
         arena,
     };
     let (mut budget, mut turns, mut closed) = (charged.budget, 0, false);

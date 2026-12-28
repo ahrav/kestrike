@@ -85,7 +85,7 @@ struct Turns {
     /// The data leases of the receive view as the last finished turn left them: the received fragments the engine still held.
     #[cfg(test)]
     leases_held: u32,
-    /// The driver's row of the runtime's one endpoint as the last finished turn of the serving loop left it: whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and the client's session, whose count of activating READYs moves only where the client took one. Absent until a turn of the serving loop has finished: a turn of the planted start's wait writes none.
+    /// The driver's row of the runtime's first endpoint as the last finished turn of the serving loop left it: whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and the client's session, whose count of activating READYs moves only where the client took one. Absent until a turn of the serving loop has finished: a turn of the planted start's wait writes none.
     #[cfg(test)]
     peer: Option<driver::PeerRow>,
     /// What the polling side's body left behind its return, once it returned.
@@ -235,14 +235,14 @@ impl Shell {
         turns.leases_held
     }
 
-    /// Notes the driver's row of the runtime's one endpoint as a polling turn left it.
+    /// Notes the driver's row of the runtime's first endpoint as a polling turn left it.
     #[cfg(test)]
     pub(crate) fn peered(&self, row: Option<driver::PeerRow>) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.peer = row;
     }
 
-    /// The driver's row of the runtime's one endpoint as the last finished turn of the serving loop left it, or `None` while no turn of that loop has finished.
+    /// The driver's row of the runtime's first endpoint as the last finished turn of the serving loop left it, or `None` while no turn of that loop has finished.
     #[cfg(test)]
     pub(crate) fn peer(&self) -> Option<driver::PeerRow> {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
@@ -286,11 +286,11 @@ pub enum Taken {
 /// One owned snapshot of the runtime's counters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counters {
-    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished. A turn records them ahead of the terminals it publishes for the driver, so a caller that holds a completion the driver decided reads counters that hold that turn. A terminal the table wrote itself, at a deadline or at the stop, stands behind no such record: its completion can be in hand while the counters are absent or hold an earlier turn.
+    /// The engine's fetch counters over the client's life, as the last finished turn left them; absent until a turn has finished. A turn records them ahead of the terminals it publishes for the driver, so a caller that holds a completion the driver decided reads counters that hold that turn. A terminal the table wrote itself, at a deadline or at the stop, stands behind no such record: its completion can be in hand while the counters are absent or hold an earlier turn. The classes are the engine's decisions and count no completion: a get the engine completed and the driver then ended `Failed`, for fragments whose manifest names allocation zero, counts as complete.
     pub fetch: Option<FetchReport>,
     /// The gets the engine refused at admission, by cause, as the last finished turn left them; absent until a turn has finished. Each field counts a get once, at its first admission offer that the engine refuses for that cause: later refusals of that get for that cause add nothing, one get can count in more than one field, and a turn that does not offer a get does not refuse it. So each field is the number of gets the engine refused at least once for its cause, at most the gets callers submitted. No field tells how many gets waited or how long one waited, and none counts callers, `Busy` calls that got no ticket, lost packets or the peer's refusals. The request driver keeps the four counts, and the engine's own counts of refused offers reach no field.
     pub refusals: Option<AdmissionRefusals>,
-    /// Entries that are not free at this call: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. A count, at the width the contract gives every count.
+    /// Entries that hold something at this call, each once: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. An entry outside the count is not thereby free: one that retired at its last generation, and one a proven stop discharged with its buffer gone, take no further request. A count, at the width the contract gives every count.
     pub entries_in_use: u64,
     /// Calls refused `Busy`.
     pub busy: u64,
@@ -360,7 +360,7 @@ impl Handle {
         self.shell.leases_held()
     }
 
-    /// The driver's row of the runtime's one endpoint as the last finished turn of the polling thread's serving loop left it, which stays readable behind the runtime's stop: `None` while no turn of that loop has finished. A case reads here the session that the client's last activating READY left, and the count of its activating READYs. A READY frame that its transport handed in activated no session while neither shows it: a READY the client dropped changes neither, and no more does a repeat of the active session's READY, which the client accepts.
+    /// The driver's row of the runtime's first endpoint as the last finished turn of the polling thread's serving loop left it, which stays readable behind the runtime's stop: `None` while no turn of that loop has finished. A case reads here the session that the client's last activating READY left, and the count of its activating READYs. A READY frame that its transport handed in activated no session while neither shows it: a READY the client dropped changes neither, and no more does a repeat of the active session's READY, which the client accepts.
     #[cfg(test)]
     pub(crate) fn peer(&self) -> Option<driver::PeerRow> {
         self.shell.peer()
@@ -442,7 +442,7 @@ impl Handle {
 
     /// Blocks until `ticket`'s request has its terminal or reaches its deadline, then answers as [`take`](Self::take) does; it never answers `Pending`. So a put the polling thread has taken reads `Expired` here where this call writes its terminal at the deadline, whether or not a frame of it was offered, and the request driver's ending where the polling thread's turn ended it first; the table writes `NotStarted` only where the put still waited in its entry. A service treats each expired put as possibly published.
     ///
-    /// The wait does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep; otherwise the caller's thread sleeps on its entry's condition and is woken at the completion, so a completion it slept for costs one wake of the caller's thread. A wait can also be woken by a signal that an earlier request of its entry left behind, and by more than one; each time it reads its own request again, and it sleeps again only while that request is pending ahead of its deadline. A caller held to the product's latency polls [`take`](Self::take).
+    /// The wait does not spin ahead of its sleep. A ticket whose completion is already published returns at once, with no sleep; otherwise the caller's thread sleeps on its entry's condition and is woken at the completion. The polling thread makes that wake, at the end of the turn that published the completion, and every other request of the runtime waits for that wake. A wait can also be woken by a signal that an earlier request of its entry left behind, and by more than one; each time it reads its own request again, and it sleeps again only while that request is pending ahead of its deadline. A caller that polls [`take`](Self::take) spares itself its own wake and not another caller's. A service held to the product's latency has every caller of the runtime poll `take`, through every handle of it, a clone among them: the handles share the runtime's one polling thread. A caller that must sleep polls `take` up to a bound of its own and then calls `wait`.
     pub fn wait(&self, ticket: Ticket) -> Taken {
         self.taken(self.shell.lock.wait(ticket))
     }
@@ -632,7 +632,7 @@ impl Completion {
         self.done().terminal().outcome
     }
 
-    /// The wire status, as the driver's terminal carries it: the engine's retained reason, which can be local, as on a failed get with no endpoint; a failed put's is the owner's. Only a get that ends `Pressure` or `Failed` and a put that ends `Failed` carry one. Absent, the driver observed no status: it does not say that the owner gave none, and it is never the number 0.
+    /// The wire status, as the driver's terminal carries it: the engine's retained reason, which can be local, as on a failed get with no endpoint; a failed put's is the owner's; and the driver's own integrity status on a get the engine completed whose fragments came under a manifest that names allocation zero. Only a get that ends `Pressure` or `Failed` and a put that ends `Failed` carry one. Absent, the driver observed no status: it does not say that the owner gave none, and it is never the number 0.
     pub fn status(&self) -> Option<u16> {
         (self.done().terminal().status).map(|status| status as u16)
     }

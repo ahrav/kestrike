@@ -1924,6 +1924,58 @@ fn the_rows_call_writes_the_count_and_the_row_or_the_count_alone() {
     assert_eq!((count, rows[0]), (1, calls::row(&row)), "behind the stop");
 }
 
+/// A caller that names two endpoints in one slot starts, and its rows show both. The record states a slot of an owner and its standby as a C caller writes it: two peers, two clients and one slot whose list holds both endpoints. Through the boundary the hosted client's start takes it over the bring-up's scripted stages and writes its runtime's token, and the rows' call then writes the count of two and a row for each endpoint, each under slot 0, not admitted and with no active session, since no owner answers there, with the place behind them as it stood. A boundary that reads one endpoint of the slot's list, or a start that refuses the record, fails here. No C program reads these rows: the case holds the calls the header's functions wrap.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_record_of_two_endpoints_in_one_slot_starts_and_the_rows_call_writes_a_row_for_each() {
+    let mut pair = config();
+    config_tests::paired_at_one_address(&mut pair);
+    let scene = Scripted::new();
+    let start = |config| scene.start(config, None);
+    let mut result = sentinel::<StartResult>();
+    assert_eq!(start_over(&stated(&pair).record, &mut result, start), OK);
+    let handle = handle_of(result.runtime);
+    assert_eq!(
+        reported(handle),
+        2,
+        "a row for each endpoint the slot lists"
+    );
+    let stood = sentinel::<abi::PeerRow>();
+    let mut rows = [stood; 3];
+    let mut count = u32::MAX;
+    assert_eq!(peers(handle, ROW, rows.as_mut_ptr(), 3, &mut count), OK);
+    assert_eq!((count, rows[2]), (2, stood));
+    for row in &rows[..2] {
+        let read = (row.slot, row.admitted, row.fault_present);
+        assert_eq!(read, (0, abi::admitted(false), ABSENT), "{row:?}");
+        assert_eq!(
+            (row.activations, row.active_present),
+            (0, ABSENT),
+            "{row:?}"
+        );
+    }
+    assert_eq!(stop(result.runtime, &mut sentinel::<StopReport>()), OK);
+}
+
+/// A later client's refusal crosses the boundary under the number of its kind's field, which the header writes: 112, a client's `batch`, for a standby's batch of no datagram, the number the same batch of the first client has. The record has no member for a client's index. A numbering that answers a later client's refusal with 110, the number of the client list, fails here.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_later_client_s_refusal_has_the_number_of_its_kind_s_field() {
+    let number = |client: usize| {
+        let mut pair = config();
+        config_tests::paired(&mut pair);
+        pair.clients[client].batch = 0;
+        refusal_number(pair)
+    };
+    assert_eq!([number(0), number(1)], [112, 112]);
+}
+
 /// Each refused argument of the rows' call returns `KESTRIKE_REFUSED` and leaves the rows and the count as they stood: another size of a row and zero, a count that is null or off its alignment, an array that is null beside a capacity or off a row's alignment, and a token that names no handle. A misplaced array is refused over a runtime that holds no row as well, where no write would follow it. The same call with every argument whole then writes the count and the row.
 ///
 /// The case rejects a call that writes the count ahead of its checks, one that reads the array at a size it was not built for, one that takes a misplaced pointer as it is, and one that judges the array only where it holds a row to write.
