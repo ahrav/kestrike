@@ -1791,8 +1791,8 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
 type Named = Option<(ShardGeneration, ActivatedEpoch)>;
 type Carried = Option<(Named, Option<u8>)>;
 
-/// `Heard` pairs tenure-end observations with sealed reports to check which failed-write counts reach
-/// `write-failed`.
+/// `Heard` pairs tenure-end observations with sealed reports to check which failed-command counts reach their
+/// alarm row.
 struct Heard {
     ends: Vec<(u64, Named)>,
     reports: Vec<(u64, Carried)>,
@@ -1802,6 +1802,10 @@ struct Heard {
 /// A turn gives the agent the newest status due, since a status cell holds one status. The loop runs one tenure
 /// more than it returns ends for, so a start follows each returned end.
 fn heard(tenures: usize, life_us: u64, period_us: u64) -> Heard {
+    heard_of(tenures, life_us, period_us, false)
+}
+
+fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool) -> Heard {
     use crate::failover::detect::tests::clock;
     use crate::failover::report::Reader;
     use crate::failover::report::alarm_tests::controls::Step;
@@ -1868,6 +1872,11 @@ fn heard(tenures: usize, life_us: u64, period_us: u64) -> Heard {
         now = at_us;
     }
     let (stop, _) = ends.pop().expect("the tenure behind the last end");
+    for (_, status) in feed.iter_mut().filter(|_| reads) {
+        if let Some(entry) = &mut status.entry {
+            std::mem::swap(&mut entry.read_errors, &mut entry.write_errors);
+        }
+    }
     let volume = feed[0].1.volume;
     let mut agent = agent_reporting_each(period_us);
     let mut reader = Reader::default();
@@ -1892,14 +1901,22 @@ fn heard(tenures: usize, life_us: u64, period_us: u64) -> Heard {
         };
         let report = reader.accept(&sealed, reader_key).expect("a sealed report");
         let entry = report.entries.iter().find(|entry| entry.volume == volume);
-        reports.push((now, entry.map(|entry| (entry.tenure, entry.write_errors))));
+        let count = |entry: &VolumeEntry| match reads {
+            true => entry.read_errors,
+            false => entry.write_errors,
+        };
+        reports.push((now, entry.map(|entry| (entry.tenure, count(entry)))));
         steps.push(Step::Report {
             host: OWN,
             state: Box::new(report.host),
             entries: report.entries,
         });
     }
-    let (fired, _) = firing_times(&row(&catalog(), "write-failed"), &steps);
+    let id = match reads {
+        true => "read-failed",
+        false => "write-failed",
+    };
+    let (fired, _) = firing_times(&row(&catalog(), id), &steps);
     Heard {
         ends,
         reports,
@@ -1941,6 +1958,17 @@ fn each_report_behind_a_loop_of_tenures_that_end_on_failed_writes_carries_an_end
 fn each_tenure_of_165_s_that_ends_on_failed_writes_fires_write_failed_once_at_a_report_each_30_s() {
     const S: u64 = 1_000_000;
     let heard = heard(12, 165 * S, 30 * S);
+    assert_eq!(once_a_tenure(&heard), Ok(12));
+}
+
+#[test]
+fn each_tenure_of_165_s_whose_last_status_counts_failed_reads_fires_read_failed_once() {
+    const S: u64 = 1_000_000;
+    let heard = heard_of(12, 165 * S, 30 * S, true);
+    assert_eq!(once_a_tenure(&heard), Ok(12));
+}
+
+fn once_a_tenure(heard: &Heard) -> Result<usize, String> {
     for (end, tenure) in &heard.ends {
         let counted = |(_, entry): &&(u64, Carried)| *entry == Some((*tenure, Some(3)));
         let carrying: Vec<u64> = (heard.reports.iter())
@@ -1950,13 +1978,16 @@ fn each_tenure_of_165_s_that_ends_on_failed_writes_fires_write_failed_once_at_a_
         let next = (heard.reports.iter())
             .find(|(at, _)| at >= end)
             .map(|(at, _)| *at);
-        assert_eq!(
-            carrying,
-            Vec::from_iter(next),
-            "the tenure {tenure:?} ended at {end} us"
-        );
+        if carrying != Vec::from_iter(next) {
+            return Err(format!(
+                "the tenure {tenure:?} ended at {end} us, and the reports of {carrying:?} us carry its count"
+            ));
+        }
     }
-    assert_eq!(heard.fired, heard.ends.len());
+    match heard.fired == heard.ends.len() {
+        true => Ok(heard.fired),
+        false => Err(format!("the row fired {} times", heard.fired)),
+    }
 }
 
 /// The `refused-alone` plant retains a tenure's last status only for refused capture starts.
@@ -1976,4 +2007,7 @@ fn the_control_that_keeps_a_last_status_for_refused_capture_starts_alone_seals_f
     let long = planted("refused-alone", || heard(12, 165 * S, 30 * S));
     let carrying = long.reports.iter().filter(counted).count();
     assert_eq!((carrying, long.fired), (0, 0), "{:?}", long.reports);
+    let reads = planted("refused-alone", || heard_of(12, 165 * S, 30 * S, true));
+    let carrying = reads.reports.iter().filter(counted).count();
+    assert_eq!((carrying, reads.fired), (0, 0), "{:?}", reads.reports);
 }
