@@ -2077,7 +2077,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if slot != first {
             let session = *session;
             self.open(session);
-            self.storage.pool().replaced();
+            let pool = self.storage.pool();
+            pool.replaced();
+            if let Ok(access) = pool.try_lock_quiet() {
+                pool.list_places();
+                access.release();
+            }
             let _ = self.storage.readiness.apply(Event::LoadComplete);
             return;
         }
