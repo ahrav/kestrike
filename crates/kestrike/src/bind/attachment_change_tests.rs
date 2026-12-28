@@ -922,3 +922,58 @@ fn a_release_finds_the_network_device_of_an_eni_on_vfio_pci_behind_its_bind_to_e
         outcome.writes
     );
 }
+
+/// The action models PCI address reuse: a different function occupies [`ENI_BDF`] while the driver name
+/// remains `ena`.
+fn another_function_takes_the_eni_s_address(world: &World) -> impl FnOnce() + 'static {
+    let (root, host) = (world.fixture.root.clone(), world.fixture.host.clone());
+    move || {
+        let address = host.pci(ENI_BDF);
+        fs::rename(&address, root.join("left")).unwrap();
+        fs::create_dir(&address).unwrap();
+        fs::write(address.join("vendor"), "0x1d0f\n").unwrap();
+        fs::write(address.join("device"), "0xec20\n").unwrap();
+        fs::write(address.join("driver_override"), "(null)\n").unwrap();
+        symlink(host.sys.join("bus/pci/drivers/ena"), address.join("driver")).unwrap();
+    }
+}
+
+#[test]
+fn a_release_writes_no_override_to_a_function_exchanged_at_the_recorded_eni_s_address_behind_its_checks()
+ {
+    let world = World::with_eni();
+    world.interface_on_ena(ENI_MAC);
+    let binder = world.tool(Owner::A);
+    let exchange = Box::new(another_function_takes_the_eni_s_address(&world));
+    (binder.kernel.during_run).replace(Some(("ip -V".into(), exchange)));
+    let before = world.bytes(Owner::A);
+    let outcome = world.run(&binder, Op::Release(Owner::A), true);
+    assert!(
+        !outcome.writes.iter().any(on_eni),
+        "the writes at the ENI's address: {outcome:?}"
+    );
+    assert_eq!(outcome.answer, "Changed", "{outcome:?}");
+    assert!(world.bytes(Owner::A) == before, "the record's bytes");
+}
+
+#[test]
+fn a_release_writes_nothing_where_a_function_takes_the_recorded_eni_s_address_behind_its_driver_read()
+ {
+    let world = World::with_eni();
+    world.interface_on_ena(OTHER_MAC);
+    let binder = world.tool(Owner::A);
+    let exchange = another_function_takes_the_eni_s_address(&world);
+    let mac = (world.fixture.host.sys).join(format!("class/net/{ENI_NETDEV}/address"));
+    binder.kernel.on_settle.borrow_mut().push(Box::new(move || {
+        exchange();
+        fs::write(mac, format!("{ENI_MAC}\n")).unwrap();
+    }));
+    let before = world.bytes(Owner::A);
+    let outcome = world.run(&binder, Op::Release(Owner::A), true);
+    assert!(outcome.refused("Changed"), "{outcome:?}");
+    assert!(world.bytes(Owner::A) == before, "the record's bytes");
+    assert!(
+        binder.kernel.on_settle.borrow().is_empty(),
+        "premise: the exchange ran at the release's first settle"
+    );
+}

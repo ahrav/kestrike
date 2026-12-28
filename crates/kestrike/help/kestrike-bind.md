@@ -1352,7 +1352,10 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   At a release, the device sits on a driver that a release does not
   unbind, its driver could not be read, or another hand bound it again
   behind the release's unbind, to `vfio-pci` or to any driver but its
-  recorded one.
+  recorded one; or a recorded device's address names another function
+  than the one the release opened ahead of its checks of that device,
+  behind those checks or ahead of a driver write, and the release makes
+  no further driver write for that device.
 - `Posture` and `Group`: stated above.
 - `Host`: the host's instance ID or boot ID could not be read.
 - `Mappings(<code>)`. `Io(<error>)`: the record, or another owner's state
