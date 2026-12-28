@@ -78,7 +78,7 @@ use crate::storage::{
 use super::client_namespace::{ClientRequest, ClientRequests, IdentityPressure, Left};
 use super::datagram::PeerId;
 use super::fetch::{FetchCoreError, Releases};
-use super::frame::{Header, Kind, Status};
+use super::frame::{Header, Kind, Status, put_offset, put_pad};
 use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::namespace::Operation;
 use super::requests::RequestId;
@@ -153,21 +153,19 @@ impl Shape {
         u64::from(self.metadata_len) + u64::from(self.body_len)
     }
 
-    fn count(self) -> u32 {
-        FragmentGeometry::fragments(self.total()) as u32
+    fn count(self, first: u32) -> u32 {
+        FragmentGeometry::cut_fragments(first, self.total()) as u32
     }
 
-    fn len(self, index: u32) -> usize {
-        let start = u64::from(index) * u64::from(FRAGMENT_LEN);
-        (self.total() - start).min(u64::from(FRAGMENT_LEN)) as usize
+    fn range(self, first: u32, index: u32) -> std::ops::Range<u64> {
+        FragmentGeometry::cut_fragment(first, index, self.total())
     }
 
-    /// Canonical manifests derive `total` and `count` from `metadata_len` and `body_len`, so matching lengths imply matching manifests.
+    /// Canonical frames derive `total` from `metadata_len` and `body_len`, so matching lengths imply matching totals.
     fn matches(self, header: &Header) -> bool {
         debug_assert!(
-            header.total == u64::from(header.metadata_len) + u64::from(header.body_len)
-                && u64::from(header.count) == FragmentGeometry::fragments(header.total),
-            "a canonical manifest's total and count follow from its lengths"
+            header.total == u64::from(header.metadata_len) + u64::from(header.body_len),
+            "a canonical frame's total follows from its lengths"
         );
         header.metadata_len == self.metadata_len && header.body_len == self.body_len
     }
@@ -183,6 +181,8 @@ pub struct Upload {
     phase: Phase,
     serial: u64,
     shape: Option<Shape>,
+    /// The first fragment's length. A PUT READY accepted in `Phase::Prepared` sets `cut` to [`FRAGMENT_LEN`] minus `header.offset`.
+    cut: u32,
     base: u32,
     /// The count of fragments, from fragment 0 upward and without a gap, that count as sent: a send took each one's DATA frame, and that send or an earlier one stands. A PUT ACK is taken only at or below it and a canonical READY carries receipt index 0, so the receipt base stays at or below it. The count stands on the upload, since the slots below the receipt base free and hold other fragments, and it falls only where a first send is reported unsent.
     sent_prefix: u32,
@@ -227,7 +227,16 @@ impl Upload {
     }
 
     fn fits(&self, header: &Header) -> bool {
-        self.shape.is_some_and(|shape| shape.matches(header))
+        let Some(shape) = self.shape else {
+            return false;
+        };
+        let named = FRAGMENT_LEN - header.offset.min(u64::from(FRAGMENT_LEN)) as u32;
+        shape.matches(header)
+            && match header.kind {
+                Kind::PutReady => self.phase == Phase::Prepared || named == self.cut,
+                Kind::PutAck => header.count == shape.count(self.cut),
+                _ => true,
+            }
     }
 
     fn undecided(&self) -> bool {
@@ -266,7 +275,10 @@ impl Upload {
 
     fn receipt(&mut self, index: u32, now_us: u64, retry_us: u64) {
         self.base = self.base.max(index);
-        if self.shape.is_some_and(|shape| self.base >= shape.count()) {
+        if self
+            .shape
+            .is_some_and(|shape| self.base >= shape.count(self.cut))
+        {
             self.phase = Phase::Received;
             self.sends = 0;
             self.retry_us = now_us.saturating_add(retry_us);
@@ -325,7 +337,7 @@ impl Upload {
                 total: shape.total(),
                 metadata_len: shape.metadata_len,
                 body_len: shape.body_len,
-                count: shape.count(),
+                count: FragmentGeometry::fragments(shape.total()) as u32,
                 remaining_ms: shape.ttl_ms,
                 ..header(Kind::PutPrepare, self.wire, self.key)
             },
@@ -347,6 +359,8 @@ enum Sent {
 /// [`writable`](Self::writable) returns the bytes only while the slot holds no fragment and the buffer has no device reference. A device reference keeps the slot held until the reference ends, so the bytes a device reads stay fixed.
 pub struct SourceSlot<'a> {
     buffer: Buffer<'a>,
+    /// The zero bytes at the buffer's start that the held fragment's frame carries as its pad.
+    pad: u16,
     len: usize,
     holder: Option<(RequestId, u32)>,
     /// Neighbors in the holder's chain; `next` alone links a free slot into the free list.
@@ -366,6 +380,7 @@ impl<'a> SourceSlot<'a> {
     pub(super) fn new(buffer: Buffer<'a>) -> Self {
         Self {
             buffer,
+            pad: 0,
             len: 0,
             holder: None,
             prev: None,
@@ -398,13 +413,15 @@ impl<'a> SourceSlot<'a> {
         self.buffer.device_held()
     }
 
+    /// The held fragment as its frame carries it behind the header tag: the pad, then the fragment's bytes.
     pub fn piece(&self) -> Option<SourceRange<'_, 'a>> {
         self.holder?;
-        self.buffer.source(0..self.len)
+        self.buffer.source(0..usize::from(self.pad) + self.len)
     }
 
+    /// The held fragment's bytes, which its frame's body crc and tag cover.
     pub(super) fn bytes(&self) -> &[u8] {
-        &self.buffer.bytes()[..self.len]
+        &self.buffer.bytes()[usize::from(self.pad)..][..self.len]
     }
 }
 
@@ -605,6 +622,7 @@ impl<'a> UploadCore<'a> {
                 phase: Phase::Begin,
                 serial: 0,
                 shape: None,
+                cut: FRAGMENT_LEN,
                 base: 0,
                 sent_prefix: 0,
                 grant: 0,
@@ -701,7 +719,7 @@ impl<'a> UploadCore<'a> {
             .filter(|upload| upload.takes_data())
             .ok_or(SupplyRefused::NotReady)?;
         let shape = upload.shape.ok_or(SupplyRefused::NotReady)?;
-        if index < upload.base || index >= shape.count() {
+        if index < upload.base || index >= shape.count(upload.cut) {
             return Err(SupplyRefused::Index);
         }
         let mut after = upload.last;
@@ -713,9 +731,11 @@ impl<'a> UploadCore<'a> {
             above += 1;
             after = slots[at as usize].prev;
         }
-        if bytes.len() != shape.len(index) {
+        let range = shape.range(upload.cut, index);
+        if bytes.len() as u64 != range.end - range.start {
             return Err(SupplyRefused::Length);
         }
+        let pad = put_pad(put_offset(range.start, upload.cut), shape.count(upload.cut));
         let at = free.ok_or(SupplyRefused::Slots)?;
         // The last free slot goes only to the fragment the receipt base waits for, so whenever every slot is full the upload that took the last one holds its base fragment.
         if slots[at as usize].next.is_none() {
@@ -737,10 +757,10 @@ impl<'a> UploadCore<'a> {
                 }
             }
         }
-        self.fill(upload, id, index, bytes, at, after)
+        self.fill(upload, id, index, (pad, bytes), at, after)
     }
 
-    /// Copies `bytes` into free slot `at` with their crc32c and links the slot into `upload`'s chain after `after`, once `supply`'s checks admitted fragment `index`.
+    /// Writes `pad` zero bytes and then `bytes` into free slot `at`, keeps the crc32c of `bytes` and links the slot into `upload`'s chain after `after`, once `supply`'s checks admitted fragment `index`.
     ///
     /// # Errors
     ///
@@ -751,7 +771,7 @@ impl<'a> UploadCore<'a> {
         upload: &mut Upload,
         id: RequestId,
         index: u32,
-        bytes: &[u8],
+        (pad, bytes): (usize, &[u8]),
         at: u32,
         after: Option<u32>,
     ) -> Result<usize, SupplyRefused> {
@@ -760,12 +780,16 @@ impl<'a> UploadCore<'a> {
         } = self;
         let slot = &mut slots[at as usize];
         let target = slot.writable().ok_or(SupplyRefused::Slots)?;
+        let (zeros, target) = target.split_at_mut(pad);
+        zeros.fill(0);
         let mut running = crc.start();
         running.update_and_copy(bytes, &mut target[..bytes.len()]);
         let sum = running.finish();
         *free = slot.next;
         let before = after.map_or(upload.first, |after| slots[after as usize].next);
         let slot = &mut slots[at as usize];
+        // A pad is below `FRAGMENT_LEN`.
+        slot.pad = pad as u16;
         slot.len = bytes.len();
         slot.holder = Some((id, index));
         upload.held += 1;
@@ -870,6 +894,12 @@ impl<'a> UploadCore<'a> {
     pub fn outcome(&self, requests: &ClientRequests<'_>, id: RequestId) -> Option<UploadOutcome> {
         self.check_pair(requests);
         requests.upload(id)?.outcome
+    }
+
+    /// The first fragment's length of upload `id` while [`supply`](Self::supply) takes its fragments; `None` otherwise.
+    pub fn first(&self, requests: &ClientRequests<'_>, id: RequestId) -> Option<u32> {
+        let upload = requests.upload(id)?;
+        upload.takes_data().then_some(upload.cut)
     }
 
     /// Upload `id`'s fill serial, cumulative receipt base and grant, for a
@@ -1029,9 +1059,9 @@ impl<'a> UploadCore<'a> {
             total: shape.total(),
             metadata_len: shape.metadata_len,
             body_len: shape.body_len,
-            count: shape.count(),
+            count: shape.count(upload.cut),
             index,
-            offset: u64::from(index) * u64::from(FRAGMENT_LEN),
+            offset: put_offset(shape.range(upload.cut, index).start, upload.cut),
             datagram_len: source.len as u32,
             ..header(Kind::PutData, upload.wire, upload.key)
         };
@@ -1133,6 +1163,7 @@ impl<'a> UploadCore<'a> {
             }
             (Kind::PutReady, Phase::Prepared) if upload.fits(header) => {
                 upload.phase = Phase::Ready;
+                upload.cut = FRAGMENT_LEN - header.offset as u32;
                 upload.sends = 0;
                 upload.grant = header.grant;
                 upload.due = upload.cancelled;
@@ -1192,7 +1223,7 @@ impl<'a> UploadCore<'a> {
             {
                 // Fragments leave from `Ready` on, so in `Prepared` the owner can have published only an upload of no fragment.
                 if upload.phase == Phase::Prepared
-                    && upload.shape.is_some_and(|shape| shape.count() != 0)
+                    && upload.shape.is_some_and(|shape| shape.total() != 0)
                 {
                     return false;
                 }

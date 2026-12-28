@@ -413,7 +413,7 @@ fn maintaining<'s, 'a, 'm>(
         epoch: 1,
         put: &[],
     };
-    let (_, end, _) = network(4, 8384, 1, [Faults::default(); 2]);
+    let (_, end, _) = network(4, 8400, 1, [Faults::default(); 2]);
     let config = OwnerConfig {
         maintain_work: 1 << 16,
         ..OWNER

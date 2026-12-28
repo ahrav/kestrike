@@ -27,7 +27,7 @@
 //! lists no status from 31 on, counts its disagreements, keeps the first eight for the message, and asserts
 //! after the last frame that the count is zero.
 
-use super::datagram::HEADER_LEN;
+use super::datagram::{HEADER_LEN, HEADER_TAG_LEN};
 use super::frame::tests::vectors;
 use super::frame::{Field, FrameError, Header, Kind, canonical, checked, encode, parse};
 use super::frame_tests::{crc, reseal};
@@ -78,6 +78,15 @@ fn bases() -> Vec<(Kind, Header, Vec<u8>)> {
         "premise every-kind: the vectors hold a canonical frame of each of the 27 kinds"
     );
     bases
+}
+
+fn body_of(kind: Kind, base: &[u8]) -> &[u8] {
+    let lead = if kind == Kind::PutData {
+        HEADER_TAG_LEN
+    } else {
+        0
+    };
+    &base[HEADER_LEN + lead..]
 }
 
 /// `base` with its status bytes set to `status` and its header crc recomputed.
@@ -135,7 +144,7 @@ fn the_encoder_takes_exactly_the_listed_statuses_of_every_kind() {
     let mut wrong = Vec::new();
     let mut tried = 0;
     for (kind, header, base) in bases() {
-        let body = &base[HEADER_LEN..];
+        let body = body_of(kind, &base);
         for status in statuses() {
             tried += 1;
             let mut out = UNWRITTEN;
@@ -178,7 +187,7 @@ fn every_number_past_the_listed_statuses_is_refused_for_every_kind() {
     let mut wrong = Vec::new();
     let (mut tried, mut failures) = (0u32, 0u32);
     for (kind, header, base) in bases() {
-        let body = &base[HEADER_LEN..];
+        let body = body_of(kind, &base);
         // One buffer holds the kind's frame through the sweep.
         let mut bytes = base.clone();
         for status in 31..=u16::MAX {

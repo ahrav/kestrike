@@ -2340,7 +2340,7 @@ fn an_upload_that_ends_unknown_reads_error() {
 fn settle_hands_each_end_under_the_id_its_start_took_and_once() {
     let memory = ops::Memory::new().unwrap();
     let pool = memory.pool().unwrap();
-    let (near, _far, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let (near, _far, net) = crate::net::link::network(64, 8400, 21, [Faults::default(); 2]);
     let shard = crate::net::ownership::Shard::new(1).unwrap();
     let classes = shape().classes;
     let ends = (near, net);
@@ -2371,7 +2371,7 @@ fn settle_hands_each_end_under_the_id_its_start_took_and_once() {
 fn an_invalidation_of_a_class_past_the_wire_s_lengths_is_sent() {
     let memory = ops::Memory::new().unwrap();
     let pool = memory.pool().unwrap();
-    let (near, _far, net) = crate::net::link::network(64, 8384, 21, [Faults::default(); 2]);
+    let (near, _far, net) = crate::net::link::network(64, 8400, 21, [Faults::default(); 2]);
     let shard = crate::net::ownership::Shard::new(1).unwrap();
     let wide = super::super::cell::ops::Class {
         metadata: 64,

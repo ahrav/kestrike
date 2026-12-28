@@ -50,7 +50,9 @@ pub fn judge_with(
     bytes: &[u8],
     truncated: bool,
 ) -> Verdict {
-    let body = bytes.get(BODY_START..).unwrap_or_default();
+    let body = bytes
+        .get(frame_reference::body_start(bytes)..)
+        .unwrap_or_default();
     classify(
         parse(crc, bytes, truncated),
         reference(bytes, truncated).map(|fields| (fields, body)),

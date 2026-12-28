@@ -726,7 +726,7 @@ mod authority_tests {
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 71, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, 71, [Faults::default(); 2]);
         let (mut owner, control) = start(
             &storage,
             &buffers,
@@ -793,7 +793,7 @@ mod authority_tests {
         let storage = storage(8);
         let buffers = arena(8);
         let receive = pool();
-        let (_client, end, _net) = network(64, 8384, 13, [Faults::default(); 2]);
+        let (_client, end, _net) = network(64, 8400, 13, [Faults::default(); 2]);
         let (mut owner, _control) = start(&storage, &buffers, &receive, &[], vec![end]);
         let token = owner.volume.serving_token().expect("a serving owner");
         let own = Pair {
@@ -866,7 +866,7 @@ mod authority_tests {
             let storage = storage(8);
             let buffers = arena(8);
             let receive = pool();
-            let (_client, end, _net) = network(64, 8384, 13, [Faults::default(); 2]);
+            let (_client, end, _net) = network(64, 8400, 13, [Faults::default(); 2]);
             let (mut owner, _control) = start(&storage, &buffers, &receive, &[], vec![end]);
             let reply = Bootstrap {
                 tenure: None,
@@ -1126,7 +1126,7 @@ mod authority_tests {
                 let storage = storage(8);
                 let buffers = arena(8);
                 let receive = pool();
-                let (_client, end, _net) = network(64, 8384, 13, [Faults::default(); 2]);
+                let (_client, end, _net) = network(64, 8400, 13, [Faults::default(); 2]);
                 let (mut owner, _control) = start(&storage, &buffers, &receive, &[], vec![end]);
                 let reply = Bootstrap {
                     tenure: None,
@@ -1188,7 +1188,7 @@ mod authority_tests {
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 71, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, 71, [Faults::default(); 2]);
         let (mut owner, control) = start(
             &storage,
             &buffers,
@@ -1296,7 +1296,7 @@ mod authority_tests {
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 17, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, 17, [Faults::default(); 2]);
         let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
         let mut client = client(0, &client_pool, &releases, client_end);
         let turn = open(&mut client, &mut owner, &control, &[net], 0);

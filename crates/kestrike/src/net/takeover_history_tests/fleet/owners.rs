@@ -873,7 +873,7 @@ impl Fleet<'_> {
             "a fleet's owner rises under inline recovery"
         );
         let gate = HostGate::qualified();
-        let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
         let clock = match self.clock_clear == Some(at) && tenure.warm().is_some() {
             true => crate::storage::portable::scripted::ScriptedClock::untrusted(),
             false => {

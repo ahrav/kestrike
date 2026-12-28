@@ -737,7 +737,7 @@ fn a_multi_frame_get_delivers_one_version_under_faults() {
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
+        let (client_end, owner_end, net) = network(64, 8400, seed, [faults; 2]);
         let (mut owner, control) = start(
             &storage,
             &buffers,
@@ -789,7 +789,7 @@ fn adjacent_acks_authenticate_in_pairs_and_deliver_every_byte() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -853,7 +853,7 @@ fn a_window_of_one_command_still_reads_ahead_and_delivers_every_byte() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 14, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 14, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -948,7 +948,7 @@ fn a_get_on_a_volume_that_reads_ahead_submits_a_command_ahead_and_delivers_every
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
+        let (client_end, owner_end, net) = network(64, 8400, seed, [faults; 2]);
         let (mut owner, control) = start(
             &storage,
             &buffers,
@@ -1011,7 +1011,7 @@ fn a_read_whose_last_command_is_outstanding_leaves_no_grant_pass_pending() {
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, seed, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, seed, [Faults::default(); 2]);
         let (mut owner, control) = start(
             &storage,
             &buffers,
@@ -1092,7 +1092,7 @@ fn a_get_whose_first_command_waits_still_reads_ahead_and_completes() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 13, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 13, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -1202,7 +1202,7 @@ fn a_withheld_return_stops_the_read_at_two_buffers_until_the_device_returns() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
     net.borrow_mut().set_tx_release(TxRelease::Withheld);
     let (mut owner, control) = start(
         &storage,
@@ -1444,7 +1444,7 @@ fn transfer_twice(
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, seed, [faults; 2]);
+    let (client_end, owner_end, net) = network(64, 8400, seed, [faults; 2]);
     // The premature return takes the gate of `drive_gated`, and so does the at-delivery schedule it is compared with, so that the pair differs in the mode alone. Under a delayed schedule the link holds every reference, and the client polls every turn.
     let gated = !matches!(release, Some(super::link::TxRelease::Delayed(_)));
     match release {
@@ -1638,7 +1638,7 @@ fn read_error_run(release: super::link::TxRelease) -> ReadErrorRun {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 52, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 52, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -1880,7 +1880,7 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 61, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 61, [Faults::default(); 2]);
     let (mut owner, control) = start_over(
         paced,
         &storage,
@@ -2208,7 +2208,7 @@ fn a_closed_owner_drains_once_the_device_returns_its_references() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 53, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 53, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -2261,7 +2261,7 @@ fn each_turn_takes_device_returns_before_it_receives() {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_client_end, owner_end, _net) = network(64, 8384, 1, [Faults::default(); 2]);
+    let (_client_end, owner_end, _net) = network(64, 8400, 1, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     for turn in 0..5 {
         round(&mut [
@@ -2295,7 +2295,7 @@ fn an_unreported_allowance_count_is_read_once_per_control_interval() {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_client_end, owner_end, _net) = network(64, 8384, 1, [Faults::default(); 2]);
+    let (_client_end, owner_end, _net) = network(64, 8400, 1, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     for turn in 0..1_000 {
         round(&mut [
@@ -2333,7 +2333,7 @@ fn drain_with_last(last: usize) {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 51, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 51, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -2425,9 +2425,9 @@ fn a_burst_of_unparseable_gets_prepares_no_lookup() {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_client_end, owner_end, peer_net) = network(64, 8384, 3, [Faults::default(); 2]);
+    let (_client_end, owner_end, peer_net) = network(64, 8400, 3, [Faults::default(); 2]);
     let (_stranger_end, stranger_owner_end, stranger_net) =
-        network(64, 8384, 4, [Faults::default(); 2]);
+        network(64, 8400, 4, [Faults::default(); 2]);
     let (mut owner, control) = start_over(
         OWNER,
         &storage,
@@ -2504,7 +2504,7 @@ fn a_turns_frames_reach_the_transport_as_one_batch() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 1, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 1, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -2638,8 +2638,8 @@ fn slow_peer_delays_no_other_peer(
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
     ];
-    let (slow_end, owner_slow, slow_net) = network(64, 8384, 9, [Faults::default(), toward_owner]);
-    let (fast_end, owner_fast, fast_net) = network(64, 8384, 5, [Faults::default(); 2]);
+    let (slow_end, owner_slow, slow_net) = network(64, 8400, 9, [Faults::default(), toward_owner]);
+    let (fast_end, owner_fast, fast_net) = network(64, 8400, 5, [Faults::default(); 2]);
     let (mut owner, control) = start(
         storage,
         buffers,
@@ -2753,8 +2753,8 @@ fn a_send_error_toward_one_peer_loses_only_that_peers_frame() {
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
     ];
-    let (lost_end, owner_lost, lost_net) = network(64, 8384, 6, [Faults::default(); 2]);
-    let (kept_end, owner_kept, kept_net) = network(64, 8384, 7, [Faults::default(); 2]);
+    let (lost_end, owner_lost, lost_net) = network(64, 8400, 6, [Faults::default(); 2]);
+    let (kept_end, owner_kept, kept_net) = network(64, 8400, 7, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -2852,7 +2852,7 @@ fn a_spent_send_sequence_retires_the_peers_requests_with_its_session() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 21, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -2937,7 +2937,7 @@ fn a_complete_poll_releases_the_wire_slot_after_the_last_device_return() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 26, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 26, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -3033,7 +3033,7 @@ fn a_sent_timeout_keeps_custody_until_the_late_terminal() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 6, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 6, [Faults::default(); 2]);
     let (mut owner, control) = start_over(
         OwnerConfig {
             serve: ServeConfig {
@@ -3165,7 +3165,7 @@ fn a_read_before_invalidation_finishes_and_the_next_get_looks_up_afresh() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 7, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 7, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -3229,7 +3229,7 @@ fn an_empty_object_completes_and_a_corrupt_header_succeeds_never() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 8, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 8, [Faults::default(); 2]);
     let object = payload(5_000, 8);
     let (mut owner, control) = start(
         &storage,
@@ -3368,7 +3368,7 @@ fn key_reads(read: KeyRead, gets: usize) -> (Vec<KeyGet>, Vec<u8>) {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 12, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 12, [Faults::default(); 2]);
     let mut device = Device::new(&storage, &buffers);
     let (owner_key, stranger) = (key(0x11), key(0x12));
     let (asked, object) = match read {
@@ -3531,7 +3531,7 @@ fn a_lost_volume_closes_admission() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 13, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 13, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -3593,7 +3593,7 @@ fn same_key_rights_bound_concurrent_reads() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 9, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 9, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -3663,7 +3663,7 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     let cache = one.issue_cache().unwrap();
     let registration = cache.register().unwrap();
     let mut budget = EngineBudget::new(1 << 26);
-    let (_, end, _) = network(4, 8384, 1, [Faults::default(); 2]);
+    let (_, end, _) = network(4, 8400, 1, [Faults::default(); 2]);
     let refused = Owner::start(
         OWNER,
         Bundle {
@@ -3688,7 +3688,7 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     let Device { volume, .. } = Device::new(&storage, &buffers);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
-    let (_, end, _) = network(4, 8384, 1, [Faults::default(); 2]);
+    let (_, end, _) = network(4, 8400, 1, [Faults::default(); 2]);
     let wide = OwnerConfig {
         request_slots: 7,
         peer_requests: 7,
@@ -3730,7 +3730,7 @@ fn incoherent_bundles_and_spans_are_refused_with_the_bundle_returned() {
     let Device { volume, .. } = Device::new(&storage, &buffers);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
-    let (_, end, _) = network(4, 8384, 1, [Faults::default(); 2]);
+    let (_, end, _) = network(4, 8400, 1, [Faults::default(); 2]);
     let mut budget = EngineBudget::new(1 << 26);
     let refused = Owner::start(
         OWNER,
@@ -3971,7 +3971,7 @@ fn close_stops_sends_and_cancels_running_reads() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 10, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 10, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -4098,7 +4098,7 @@ fn hit_turns(cut: Option<usize>) -> (Vec<HitTurn>, bool) {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 11, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 11, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -4208,7 +4208,7 @@ fn a_hit_whose_wire_slot_the_next_get_takes_counts_as_answered() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 11, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 11, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -4316,7 +4316,7 @@ fn hit_path_allocates_nothing(rules: super::rules::Chain, gets: usize) {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 11, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 11, [Faults::default(); 2]);
     let composed = !rules.is_empty();
     let mut rules = Some(rules);
     let mut device = Device::new(&storage, &buffers);
@@ -4484,8 +4484,8 @@ fn a_hello_flood_delays_no_other_peer() {
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
     ];
-    let (flood_end, owner_flood, flood_net) = network(256, 8384, 14, [Faults::default(); 2]);
-    let (fast_end, owner_fast, fast_net) = network(64, 8384, 15, [Faults::default(); 2]);
+    let (flood_end, owner_flood, flood_net) = network(256, 8400, 14, [Faults::default(); 2]);
+    let (fast_end, owner_fast, fast_net) = network(64, 8400, 15, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -4585,8 +4585,8 @@ fn every_startup_refusal_leaves_the_budget_unchanged() {
         volume,
     };
     let ends = || {
-        let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
-        let (_, b, _) = network(4, 8384, 2, [Faults::default(); 2]);
+        let (_, a, _) = network(4, 8400, 1, [Faults::default(); 2]);
+        let (_, b, _) = network(4, 8400, 2, [Faults::default(); 2]);
         Mux::new(vec![a, b])
     };
     let mut held = Some(held);
@@ -4939,7 +4939,7 @@ fn an_owner_over_an_empty_fill_table_starts_at_the_least_miss_and_answers_missin
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 13, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 13, [Faults::default(); 2]);
     let transport = Mux::new(vec![owner_end]);
     let (mut owner, control) = start_over(config, &storage, &buffers, &receive, &[], transport);
     let mut client = client(0, &client_pool, &releases, client_end);
@@ -4991,8 +4991,8 @@ fn a_volume_handed_over_with_a_read_waiting_for_its_grant_is_refused_with_every_
         registration,
         volume,
     };
-    let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
-    let (_, b, _) = network(4, 8384, 2, [Faults::default(); 2]);
+    let (_, a, _) = network(4, 8400, 1, [Faults::default(); 2]);
+    let (_, b, _) = network(4, 8400, 2, [Faults::default(); 2]);
     let mut budget = EngineBudget::new(1 << 26);
     let ends = Mux::new(vec![a, b]);
     let refused = Owner::start(OWNER, bundle, keys, ends, &receive, &mut budget)
@@ -5025,8 +5025,8 @@ fn a_retired_receive_buffer_leaves_the_batch_reserve_unchanged() {
         put: &PRINCIPALS[1..],
     };
     let ends = || {
-        let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
-        let (_, b, _) = network(4, 8384, 2, [Faults::default(); 2]);
+        let (_, a, _) = network(4, 8400, 1, [Faults::default(); 2]);
+        let (_, b, _) = network(4, 8400, 2, [Faults::default(); 2]);
         Mux::new(vec![a, b])
     };
     let control = OWNER.batch + ends().rx_ring() - 1;
@@ -5081,8 +5081,8 @@ fn storage_and_bundle_charge(charge: usize) -> OwnerError {
     let Device { volume, .. } = Device::new(&storage, &buffers);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
-    let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
-    let (_, b, _) = network(4, 8384, 2, [Faults::default(); 2]);
+    let (_, a, _) = network(4, 8400, 1, [Faults::default(); 2]);
+    let (_, b, _) = network(4, 8400, 2, [Faults::default(); 2]);
     let mut budget = EngineBudget::new(charge - 1);
     let refused = Owner::start(
         OWNER,
@@ -5111,7 +5111,7 @@ fn a_chunk_mismatch_after_exposure_ends_incomplete() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 19, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 19, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -5208,7 +5208,7 @@ fn a_closed_owner_refuses_a_local_fill_publication() {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_client_end, owner_end, net) = network(64, 8384, 25, [Faults::default(); 2]);
+    let (_client_end, owner_end, net) = network(64, 8400, 25, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     let nets = [net];
     let mut fill = reserve(&storage, &key(2), 0, filled.len()).expect("a fill");
@@ -5256,7 +5256,7 @@ fn a_volume_lost_to_a_local_fill_write_refuses_a_later_get_of_an_absent_key() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 13, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 13, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -5333,8 +5333,8 @@ fn a_local_fill_publishes_during_another_transfer() {
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
     ];
-    let (reader_end, owner_reader, reader_net) = network(64, 8384, 20, [Faults::default(); 2]);
-    let (getter_end, owner_getter, getter_net) = network(64, 8384, 21, [Faults::default(); 2]);
+    let (reader_end, owner_reader, reader_net) = network(64, 8400, 20, [Faults::default(); 2]);
+    let (getter_end, owner_getter, getter_net) = network(64, 8400, 21, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -5415,7 +5415,7 @@ fn a_closed_owner_refuses_a_ram_only_invalidation() {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_client_end, owner_end, _net) = network(64, 8384, 24, [Faults::default(); 2]);
+    let (_client_end, owner_end, _net) = network(64, 8400, 24, [Faults::default(); 2]);
     let (mut owner, _control) = start(
         &storage,
         &buffers,
@@ -5447,7 +5447,7 @@ fn an_invalidated_and_republished_key_serves_each_version_whole() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 22, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 22, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -5571,7 +5571,7 @@ fn shutdown_from_every_state_releases_only_after_the_drain() {
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 24, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, 24, [Faults::default(); 2]);
         let (mut owner, control) = start(
             &storage,
             &buffers,
@@ -5705,7 +5705,7 @@ fn shutdown_with_a_held_get(
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, seed, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, seed, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -5743,7 +5743,7 @@ fn shutdown_without_a_request(mode: QuiesceMode) -> ShutdownSeen {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let (_client_end, owner_end, net) = network(64, 8400, 43, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     let nets = [net];
     let mut fill = reserve(&storage, &key(2), 0, filled.len()).expect("a fill");
@@ -5982,8 +5982,8 @@ fn a_warm_rekey_serves_resident_hits_afterwards() {
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
     ];
-    let (old_end, owner_old, old_net) = network(64, 8384, 26, [Faults::default(); 2]);
-    let (new_end, owner_new, new_net) = network(64, 8384, 27, [Faults::default(); 2]);
+    let (old_end, owner_old, old_net) = network(64, 8400, 26, [Faults::default(); 2]);
+    let (new_end, owner_new, new_net) = network(64, 8400, 27, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -6256,7 +6256,7 @@ fn unwound_turn(plant: bool, close_held: bool) -> Unwound {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 28, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 28, [Faults::default(); 2]);
     let mut device = Device::new(&storage, &buffers);
     publish(&storage, &mut device, &key(1), 0, &first);
     publish(&storage, &mut device, &key(2), 0, &second);
@@ -6587,7 +6587,7 @@ fn a_cold_restart_changes_the_session_and_starts_cold() {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
     let second_storage = storage(8);
     let second_buffers = arena(8);
-    let (client_end, owner_end, net) = network(64, 8384, 29, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 29, [Faults::default(); 2]);
     let mut client = client(0, &client_pool, &releases, client_end);
     let nets = [net];
     let (nonce, turn, owner_end) = {
@@ -6710,7 +6710,7 @@ fn the_turn_runs_funded_maintenance_and_rests_when_the_storage_is_done() {
             epoch: 1,
             put: &[],
         };
-        let (_, end, _) = network(4, 8384, 1, [Faults::default(); 2]);
+        let (_, end, _) = network(4, 8400, 1, [Faults::default(); 2]);
         let config = OwnerConfig {
             maintain_work: if funded {
                 storage.maintain_minimum()
@@ -6842,7 +6842,7 @@ fn a_read_reusing_a_freed_operation_slot_keeps_its_binding() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 30, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 30, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -6897,8 +6897,8 @@ fn a_bootstrap_reply_leaves_in_the_poll_that_receives_its_hello() {
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
     ];
-    let (first_end, owner_first, first_net) = network(64, 8384, 21, [Faults::default(); 2]);
-    let (second_end, owner_second, second_net) = network(64, 8384, 22, [Faults::default(); 2]);
+    let (first_end, owner_first, first_net) = network(64, 8400, 21, [Faults::default(); 2]);
+    let (second_end, owner_second, second_net) = network(64, 8400, 22, [Faults::default(); 2]);
     let (mut owner, _control) = start(
         &storage,
         &buffers,
@@ -6942,7 +6942,7 @@ fn a_transport_that_takes_part_of_a_turn_loses_no_frame() {
     // A link holding one datagram, so a turn's sends past the first are left with the owner.
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(1, 8384, 23, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(1, 8400, 23, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -6998,7 +6998,7 @@ fn a_failed_transport_call_counts_its_frames_failed_and_retries_recover() {
     ];
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 28, faults);
+    let (client_end, owner_end, net) = network(64, 8400, 28, faults);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -7063,7 +7063,7 @@ fn a_read_past_a_released_request_slot_keeps_its_grants() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 23, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 23, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -7147,7 +7147,7 @@ fn a_same_boot_session_replacement_ends_the_replaced_requests() {
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
         let (mut owner, control) = start(
             &storage,
             &buffers,
@@ -7235,8 +7235,8 @@ fn a_peer_whose_sends_fail_loses_no_other_peers_frames() {
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
         Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap(),
     ];
-    let (dead_end, owner_dead, dead_net) = network(64, 8384, 32, [Faults::default(); 2]);
-    let (live_end, owner_live, live_net) = network(64, 8384, 33, [Faults::default(); 2]);
+    let (dead_end, owner_dead, dead_net) = network(64, 8400, 32, [Faults::default(); 2]);
+    let (live_end, owner_live, live_net) = network(64, 8400, 33, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -7352,7 +7352,7 @@ fn a_leaked_lease_blocks_finalization_after_shutdown() {
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 32, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, 32, [Faults::default(); 2]);
         let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
         let mut client = client(0, &client_pool, &releases, client_end);
         let nets = [net];
@@ -7430,7 +7430,7 @@ pub(super) fn a_retirement_discards_the_waiting_reply(
     };
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 29, [blocked, Faults::default()]);
+    let (client_end, owner_end, net) = network(64, 8400, 29, [blocked, Faults::default()]);
     let (mut owner, _control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     let mut client = client(0, &client_pool, &releases, client_end);
     client.session(0);
@@ -7506,7 +7506,7 @@ fn service_disk_reaches_the_attached_driver() {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_client_end, owner_end, _net) = network(64, 8384, 13, [Faults::default(); 2]);
+    let (_client_end, owner_end, _net) = network(64, 8400, 13, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     owner.poll(0);
     let calls = control.driver_calls();
@@ -7528,7 +7528,7 @@ fn the_shutdown_hands_back_the_attached_driver() {
         let receive = pool();
         let client_pool = pool();
         let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-        let (client_end, owner_end, net) = network(64, 8384, 28, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, 28, [Faults::default(); 2]);
         let (mut owner, control) = start(
             &storage,
             &buffers,
@@ -7581,7 +7581,7 @@ fn a_local_fill_submits_only_what_the_callers_budget_funds() {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_client_end, owner_end, _net) = network(64, 8384, 33, [Faults::default(); 2]);
+    let (_client_end, owner_end, _net) = network(64, 8400, 33, [Faults::default(); 2]);
     let (mut owner, _control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     let mut fill = reserve(&storage, &key(5), 0, filled.len()).expect("a fill");
     let mut none = crate::storage::WorkBudget::new(0);
@@ -7637,7 +7637,7 @@ fn edge_gets(seed: u64, metadata: usize, object: &[u8], gets: &[((usize, usize),
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, seed, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, seed, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -7727,7 +7727,7 @@ fn served_data_body_crcs_are_payload_only() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 37, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 37, [Faults::default(); 2]);
     let object = payload(metadata + body, 41);
     let (mut owner, control) = start(
         &storage,
@@ -7790,7 +7790,7 @@ fn a_get_over_two_read_buffers_sends_each_fragment_in_one_buffer_with_its_digest
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 43, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 43, [Faults::default(); 2]);
     let object = payload(metadata + body, 44);
     let (mut owner, control) = start(
         &storage,
@@ -7912,7 +7912,7 @@ fn window_caps_start_at_n_minus_one_and_n_and_refuse_n_plus_one() {
             },
             ..OWNER
         };
-        let ends = Mux::new(vec![network(4, 8384, 33, [Faults::default(); 2]).1]);
+        let ends = Mux::new(vec![network(4, 8400, 33, [Faults::default(); 2]).1]);
         let started = Owner::start(
             config,
             bundle,
@@ -7961,8 +7961,8 @@ fn charged_over(
     let Device { volume, .. } = Device::new(storage, buffers);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
-    let (_, a, _) = network(4, 8384, 1, [Faults::default(); 2]);
-    let (_, b, _) = network(4, 8384, 2, [Faults::default(); 2]);
+    let (_, a, _) = network(4, 8400, 1, [Faults::default(); 2]);
+    let (_, b, _) = network(4, 8400, 2, [Faults::default(); 2]);
     let mut engine = EngineBudget::new(budget);
     let bundle = Bundle {
         cache,
@@ -8174,7 +8174,7 @@ fn the_report_keeps_poll_gaps_and_the_retained_census() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 7, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 7, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -8305,7 +8305,7 @@ fn the_first_gap_keeps_its_turn_sources_at_zero_length() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 7, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 7, [Faults::default(); 2]);
     let (mut owner, _control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
     let mut client = client(0, &client_pool, &releases, client_end);
     client.session(0);
@@ -8342,7 +8342,7 @@ fn a_gap_after_an_unwound_turn_keeps_what_that_turn_received() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 29, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 29, [Faults::default(); 2]);
     let Device { volume, control } = Device::new(&storage, &buffers);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
@@ -8445,7 +8445,7 @@ fn the_owner_opens_fills_only_at_its_caller_s_begin_replay() {
     }
     drop(out);
     assert_eq!(volume.readiness(), Readiness::Loaded);
-    let (_client_end, owner_end, _net) = network(64, 8384, 22, [Faults::default(); 2]);
+    let (_client_end, owner_end, _net) = network(64, 8400, 22, [Faults::default(); 2]);
     let cache = storage.issue_cache().unwrap();
     let registration = cache.register().unwrap();
     let mut owner = Owner::start(
@@ -8495,7 +8495,7 @@ fn the_owner_s_coverage_wrappers_forward_to_the_storage() {
     let storage = storage(8);
     let buffers = arena(8);
     let receive = pool();
-    let (_client_end, owner_end, _net) = network(64, 8384, 22, [Faults::default(); 2]);
+    let (_client_end, owner_end, _net) = network(64, 8400, 22, [Faults::default(); 2]);
     let body = payload(4096, 5);
     let (mut owner, _control) = start(
         &storage,
@@ -8529,7 +8529,7 @@ fn withdrawn_close_effects_keep_custody_with(disk_held: bool) {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 53, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 53, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -8675,7 +8675,7 @@ fn a_withheld_get_answers_missing_and_an_admitted_read_completes() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 61, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 61, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -8760,7 +8760,7 @@ fn an_owner_given_one_peer_read_answers_missing_until_it_is_ten_seconds_old_and_
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 63, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 63, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -8826,7 +8826,7 @@ fn held_get_answers(withhold: bool) -> (bool, (u64, u64)) {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 62, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 62, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -8905,7 +8905,7 @@ fn held_reads_fill_the_peer_share(end: FirstEnd) {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 27, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 27, [Faults::default(); 2]);
     let (mut owner, control) = start_over(
         OwnerConfig {
             serve: ServeConfig {
@@ -9024,7 +9024,7 @@ fn a_complete_frees_the_wire_binding_while_the_nic_keeps_custody() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 28, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 28, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -9153,7 +9153,7 @@ fn reuse_one_wire_slot(release: super::link::TxRelease) -> ReusedGets {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -9336,7 +9336,7 @@ fn an_ended_request_stays_in_the_peers_census_until_the_link_returns_its_chunk()
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 47, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 47, [Faults::default(); 2]);
     net.borrow_mut().set_tx_release(TxRelease::Withheld);
     let (mut owner, control) = start(
         &storage,
@@ -9433,7 +9433,7 @@ fn a_silent_cancel_frees_its_wire_binding_and_keeps_custody_until_the_read_drain
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 29, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 29, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -9528,7 +9528,7 @@ fn two_requests_ended_in_one_turn_each_have_their_running_read_cancelled() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -9595,7 +9595,7 @@ fn a_pass_visits_the_reads_at_the_slots_its_events_name() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 31, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 31, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -9776,7 +9776,7 @@ fn reuse_the_wire_slot_after(first_end: FirstEnd) -> Reused {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 37, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 37, [Faults::default(); 2]);
     let (mut owner, control) = start_over(
         OwnerConfig {
             serve: ServeConfig {
@@ -10279,8 +10279,8 @@ fn a_later_links_call_error_keeps_the_earlier_links_datagrams() {
         error: 100,
         ..Faults::default()
     };
-    let (_, first_owner, first) = network(64, 8384, 71, [Faults::default(); 2]);
-    let (_, second_owner, second) = network(64, 8384, 72, [Faults::default(), failing]);
+    let (_, first_owner, first) = network(64, 8400, 71, [Faults::default(); 2]);
+    let (_, second_owner, second) = network(64, 8400, 72, [Faults::default(), failing]);
     let (mut owner, control) = start(
         &storage,
         &buffers,
@@ -10323,8 +10323,8 @@ fn an_armed_swallow_stays_with_its_multiplexer() {
     let (storage, other_storage) = (storage(8), storage(8));
     let (buffers, other_buffers) = (arena(8), arena(8));
     let (receive, other_receive) = (pool(), pool());
-    let (_, end, net) = network(64, 8384, 71, [Faults::default(); 2]);
-    let (_, other_end, other_net) = network(64, 8384, 72, [Faults::default(); 2]);
+    let (_, end, net) = network(64, 8400, 71, [Faults::default(); 2]);
+    let (_, other_end, other_net) = network(64, 8400, 72, [Faults::default(); 2]);
     let (mut owner, _control) = start(&storage, &buffers, &receive, &[], vec![end]);
     let (mut other, _other_control) = start(
         &other_storage,
@@ -10371,7 +10371,7 @@ fn a_turn_that_starts_with_more_open_runs_than_its_write_allowance_submits_one_a
         let storage = crate::storage::owner_fixture::storage_joining(2 * unit);
         let buffers = arena(8);
         let receive = pool();
-        let (_client_end, owner_end, _net) = network(64, 8384, 33, [Faults::default(); 2]);
+        let (_client_end, owner_end, _net) = network(64, 8400, 33, [Faults::default(); 2]);
         let config = OwnerConfig {
             put: PutConfig {
                 commands: 1,
@@ -10476,7 +10476,7 @@ fn three_hits_one_behind_another(release: super::link::TxRelease, behind: Behind
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 33, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 33, [Faults::default(); 2]);
     net.borrow_mut().set_tx_release(release);
     let (mut owner, control) = start(
         &storage,
@@ -10648,7 +10648,7 @@ fn a_get_inside_the_trip_of_the_owner_s_resent_fragments_waits_and_completes() {
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 34, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 34, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,

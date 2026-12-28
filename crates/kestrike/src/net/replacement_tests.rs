@@ -38,7 +38,7 @@ fn a_successor_is_served_while_the_replaced_requests_fragment_read_and_reference
     let receive = pool();
     let client_pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 41, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 41, [Faults::default(); 2]);
     let (mut owner, control) = start(
         &storage,
         &buffers,

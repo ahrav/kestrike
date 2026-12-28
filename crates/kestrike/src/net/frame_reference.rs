@@ -10,7 +10,7 @@
 //! 6. The kind, the byte at 10, is 1 to 5, 7, 8 or 10 to 29: version 5 lists no kind 6 and no kind 9 (sixth invariant's kind ranges).
 //! 7. The flags, the byte at 11, are 0 (layout paragraph).
 //! 8. The reserved `u16` fields at 14 and 122 are 0 (layout paragraph).
-//! 9. The datagram body length, the `u32` at 112, equals the byte count from offset 192 on (first invariant and layout paragraph).
+//! 9. The datagram body length, the `u32` at 112, equals the byte count from offset 192 on, or for kind 16 from offset 208 plus the pad on (first invariant and layout paragraph). A kind 16 frame carries a pad when the low 48 bits of the `u64` at 104 are zero, the count, the `u32` at 100, is 2 or more and the high 16 bits of the `u64` at 104 are below 8192: the pad is as long as those 16 bits say.
 //! 10. A DATA frame, kind 7, and an ACK, kind 8, have a shape [`hit`] reads.
 //! 11. The header crc, the `u32` at 160, equals the crc32c of `[0, 176)` with `[160, 164)` read as zero (first invariant).
 //!
@@ -30,6 +30,16 @@ pub const BODY_START: usize = 192;
 
 /// The length of each fragment ahead of an object's last, which holds the remainder.
 const FRAGMENT: u64 = 8192;
+
+/// For kind 16, the body length counts bytes from offset 208 plus the frame's pad onward. For every other kind, and for a datagram shorter than a header, it counts bytes from [`BODY_START`] onward.
+pub fn body_start(bytes: &[u8]) -> usize {
+    if bytes.len() < BODY_START || bytes[10] != 16 {
+        return BODY_START;
+    }
+    let (short, start) = (be(bytes, 104, 2), be(bytes, 106, 6));
+    let padded = start == 0 && be(bytes, 100, 4) >= 2 && short < FRAGMENT;
+    BODY_START + 16 + if padded { short as usize } else { 0 }
+}
 
 /// The fields [`decode`] returns for a datagram that passes its checks: the kind byte, the variable header fields and the stored body crc. The body stays in the caller's slice. Multibyte integers are read big-endian, and `body_crc` is the stored value at offset 164, returned unchecked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +136,9 @@ pub fn decode(bytes: &[u8], truncated: bool) -> Result<Fields, Refusal> {
     if be(bytes, 14, 2) != 0 || be(bytes, 122, 2) != 0 {
         return Err(Refusal::Reserved);
     }
-    if be(bytes, 112, 4) != (bytes.len() - BODY_START) as u64 {
+    if be(bytes, 112, 4) + (body_start(bytes) - BODY_START) as u64
+        != (bytes.len() - BODY_START) as u64
+    {
         return Err(Refusal::DatagramLen);
     }
     let fields = Fields {

@@ -243,6 +243,10 @@ fn batch<'s>(
 fn sealed(mut head: [u8; HEADER_LEN], body: &[u8], tag: [u8; 16]) -> Vec<u8> {
     seal(&mut head, tag);
     let mut bytes = head.to_vec();
+    if head[10] == Kind::PutData as u8 {
+        let input = super::tag_reference::header_tag_input(ENDPOINT, 1, &head);
+        bytes.extend_from_slice(&hmac(&KEY, &input)[..16]);
+    }
     bytes.extend_from_slice(body);
     bytes
 }

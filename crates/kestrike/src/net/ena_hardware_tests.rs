@@ -2443,7 +2443,7 @@ fn the_client_rounds_complete_against_an_in_memory_owner() {
     let receive = owner_pool();
     let client_pool = owner_pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 1, [Faults::default(); 2]);
+    let (client_end, owner_end, net) = network(64, 8400, 1, [Faults::default(); 2]);
     let objects: Vec<Vec<u8>> = (0..BODIES.len()).map(object).collect();
     let published: Vec<([u8; 32], usize, &[u8])> = objects
         .iter()

@@ -75,7 +75,7 @@ struct Scene<'m> {
 
 impl<'m> Scene<'m> {
     fn active(pool: &'m PacketPool<'m>, releases: &'m Releases, seed: u64) -> Self {
-        let (client_end, owner_end, net) = network(64, 8384, seed, [Faults::default(); 2]);
+        let (client_end, owner_end, net) = network(64, 8400, seed, [Faults::default(); 2]);
         let labels = Rc::new(RefCell::new(Vec::new()));
         let end = Relabelled {
             end: client_end,

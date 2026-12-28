@@ -1,11 +1,11 @@
-//! Principal keys, frame tags and boot entropy: every frame is authenticated by its principal's key before any session or request state reads it.
+//! Principal keys, frame tags and boot entropy. Session and request processing require whole-frame authentication for frame kinds other than PUT DATA. For PUT DATA, the owner verifies the header tag before processing the header and the frame tag before acknowledging, serving, or publishing the body.
 //!
 //! Invariants owned by this module:
 //!
 //! - A [`KeyRing`] holds exactly one distinct 32-byte key per configured peer, in arrays allocated and charged once at initialization and rewritten in place by a re-key; loading refuses a missing, malformed, unknown or duplicated principal and two principals sharing one key, and changes nothing on refusal.
 //! - A tag is HMAC-SHA256 (RFC 2104 with FIPS 180-4 SHA-256) over a frame's MAC input, keyed by the peer's key, truncated to its leftmost 16 bytes; verification compares those bytes in constant time.
 //! - A GET DATA frame's tag covers its body through a 16-byte digest that takes the covered body's place in the MAC input. The digest is POLYVAL (RFC 8452) of the body, its two slices read as one stream zero-padded to whole 16-byte blocks, under the session's data key. The data key is the tag, under the peer's key and in the owner-to-client direction, of one 176-byte block taken as a header with an empty covered body: a fixed label, the session's owner and client boot nonces and zero bytes. The label holds `DA` at the version field, so the block is no accepted frame's header. The header carries the object's total length and the fragment's offset, which fix the body length of an accepted frame and so separate bodies that differ only in trailing zeros, and the send sequence; they enter the HMAC beside the digest, so the tag is HMAC applied to a universal hash of the body, and the digest stays inside the tag computation. Each peer key keeps the data key of the last session for which it tagged a DATA frame or authenticated a received one, and derives a new key when a frame names another owner endpoint or session. A received frame's derived key replaces the kept one only after its tag verifies, and a re-key empties the kept key. A received DATA frame whose tag fails costs one POLYVAL pass over its body, plus one derivation when it names an owner endpoint or session other than the kept key's, and leaves the kept key in place. Through [`KeyRing::authenticate_with_crc`] and [`KeyRing::authenticate_pair`], that pass also folds the body's crc32c where [`DataHash::digest_with_crc`] returns one, and only an [`Authenticated`] frame keeps the checksum. The data key and the digest stay in the peer key's memory and the tag computation; diagnostics and wire bytes carry the tag alone.
-//! - [`Authenticated`] is the only way to read a received frame's header for session and request processing, and only the ring's authenticate methods build one, after the tag verified under the frame's principal and the ring's key epoch. [`KeyRing::authenticate_tagged`] verifies a tag the caller computed over the frame's bytes under the peer's key with [`KeyRing::tag`] or [`KeyRing::tag_pair`], and is callable only within `net`.
+//! - Session and request processing require an [`Authenticated`] frame. For PUT DATA, [`Sessions::admit_header`](super::Sessions::admit_header) accepts a [`HeaderAuthenticated`] header after header-tag verification; [`Sessions::admit`](super::Sessions::admit) still requires whole-frame authentication. Only the ring's authenticate methods build either value. [`KeyRing::authenticate_tagged`] verifies a tag the caller computed over the frame's bytes under the peer's key with [`KeyRing::tag`] or [`KeyRing::tag_pair`], and is callable only within `net`.
 //!
 //!   ```compile_fail,E0624
 //!   # use kestrike::net::*;
@@ -13,6 +13,14 @@
 //!   let forged = ring.authenticate_tagged(frame, peer, frame.header().tag);
 //!   # }
 //!   ```
+//!
+//!   ```compile_fail,E0308
+//!   # use kestrike::net::*;
+//!   # fn f(sessions: &mut Sessions, opened: &HeaderAuthenticated<'_, '_>) {
+//!   let admitted = sessions.admit(opened);
+//!   # }
+//!   ```
+//! - A PUT DATA frame's header tag uses the leftmost 16 bytes of HMAC-SHA256 under the peer's key. [`HeaderTagInput::blocks`] supplies the 116-byte input: the domain block followed by header bytes `[8, 72)`, `[88, 96)`, `[104, 112)`, `[164, 168)`, and `[176, 192)`, in that order. The header-tag domain block uses [`HEADER_TAG_LABEL`](super::HEADER_TAG_LABEL) in byte 13; [`MacInput::domain`] uses zero there.
 //! - Diagnostics from this module carry no key or tag bytes: `Debug` of a ring prints its principals and epoch, `Debug` of an [`Authenticated`] prints peer, kind, principal, session epoch and sequence, and refusals name principals, epochs and lengths.
 //! - Tagging and verification allocate nothing: each peer keeps the SHA-256 states of its key's two pad blocks and memoizes, for each of GET, DATA and ACK, for each PUT kind from BEGIN through RESULT, and in one slot shared by the other kinds, the state after the first block of the last frame it tagged or checked, so a frame whose first block is memoized and whose MAC input is 180 bytes costs three chained compressions: the header's second block, the last inner block and the outer block. Every other frame whose first block is memoized costs three chained compressions plus one per block of covered body, plus one padding block when the body is empty, ends on a block boundary, or leaves fewer than nine bytes free in its last block. The covered body is hashed in place from at most two borrowed slices, a block that straddles them and the final partial block assembled in a stack buffer, and the final one or two blocks carry the FIPS 180-4 padding. A 180-byte MAC input ends its inner hash on one block assembled on the stack from the constant [`PAD_SUFFIX`]: the 52 bytes behind the header's second block, then the padding. On little-endian aarch64 with `sha2` and `sha3`, a 180-byte input tagged or authenticated alone, a session's data key among them, runs from its second block through its outer block in one kernel pass. Verification hints the frame's body, which the body crc check reads right after the tag, [`HINTS`] lines at a time. Verified alone, a frame with body bytes to hint gets up to two batches before the header's middle blocks, then one before each run of up to 16 whole body blocks while lines remain. Verified in a pair or a group, a frame gets every line before its tag computation starts. A DATA frame gets none, since its digest read its body before the tag. A re-key empties every slot. The memo is interior-mutable, so a ring is not `Sync`.
 //! - [`KeyRing::authenticate_group`] verifies frames whose tags cover their bodies through the group path, and [`KeyRing::tag_pair`] and [`KeyRing::authenticate_pair`] compute two frames' tags through it with two chains: after each chain's first block, up to four frames' chains compress every later block together. When every MAC input is 180 bytes, as for frames with no covered body and DATA digests, the header's second block takes one pass and each chain's last inner block takes one pass; otherwise the header blocks every chain has take one pass, and each chain's remaining header block and the whole blocks at the start of its body take one pass per run the live chains share, and every later block, from the straddling block through the padding, takes one pass per block, each pass holding the chains with blocks left. The outer blocks take one pass. On aarch64 with `sha2`, a group of two to four frames whose MAC inputs are all 180 bytes, the shape of GET, ACK, CANCEL and DATA frames, runs as one kernel pass from each chain's second block through its outer block. Each chain compresses its own blocks in order from its own state, so each tag is the same function of its frame as alone, and the processor's pipeline overlaps the chains' compressions.
@@ -34,8 +42,8 @@ use super::datagram::HEADER_LEN;
 use super::datagram::PeerId;
 use super::frame::{
     AUTHENTICATED_LEN, BODY_CRC_AT, DATA_DIGEST_LEN, DATAGRAM_AT, Direction, Frame, FrameError,
-    Header, KEY_AT, KIND_AT, Kind, MacInput, Suffix, array, data_mac_input, data_session,
-    digest_direction, mac_input_for,
+    HEADER_TAG_INPUT_LEN, Header, HeaderTagInput, KEY_AT, KIND_AT, Kind, MacInput, Suffix, array,
+    data_mac_input, data_session, digest_direction, mac_input_for,
 };
 use super::linear_probe::{probe, spread, table_len};
 #[cfg(target_arch = "aarch64")]
@@ -71,6 +79,12 @@ const SUFFIX_LEN: usize = 52;
 /// FIPS 180-4 padding follows the 52 suffix bytes in the final inner hash block of a 180-byte MAC input.
 const PAD_SUFFIX: [u8; BLOCK_LEN] = padded(SUFFIX_LEN, 2 * BLOCK_LEN + SUFFIX_LEN);
 const _: () = assert!(2 * BLOCK_LEN + SUFFIX_LEN == 180 && SUFFIX_LEN < BLOCK_LEN - 8);
+
+const HEADER_SUFFIX_LEN: usize = HEADER_TAG_INPUT_LEN - BLOCK_LEN;
+
+/// FIPS 180-4 padding follows the [`HEADER_SUFFIX_LEN`] bytes in the final inner hash block of a header tag's MAC input.
+const PAD_HEADER_SUFFIX: [u8; BLOCK_LEN] = padded(HEADER_SUFFIX_LEN, HEADER_TAG_INPUT_LEN);
+const _: () = assert!(HEADER_SUFFIX_LEN < BLOCK_LEN - 8);
 
 /// When the inner hash covers the whole header, the key's pad block, the domain block and the header together fill whole blocks, so the covered body starts on a block boundary.
 const PREFIX_LEN: usize = BLOCK_LEN + DOMAIN_LEN + AUTHENTICATED_LEN;
@@ -139,6 +153,8 @@ struct PeerKey {
     keyed: Keyed,
     /// Empty until a frame of the slot's kinds is tagged or checked, and emptied by a re-key.
     first: [Cell<Option<Midstate>>; MIDSTATES],
+    /// Re-keying clears the cached header midstate.
+    header_first: Cell<Option<Midstate>>,
     /// The data key of the last session for which this key tagged or authenticated a DATA frame, as a keyed POLYVAL hash with the owner endpoint and boot nonces that name it; emptied by a re-key.
     ///
     /// A digest borrows the kept key in place, and its borrow ends before [`install`](PeerKey::install) takes the cell's one runtime mutable borrow, so no borrow panics; a re-key empties the cell through `&mut self`.
@@ -171,6 +187,7 @@ impl PeerKey {
         Self {
             keyed,
             first: std::array::from_fn(|_| Cell::new(None)),
+            header_first: Cell::new(None),
             data: RefCell::new(None),
         }
     }
@@ -182,6 +199,7 @@ impl PeerKey {
         for slot in &mut self.first {
             *slot.get_mut() = None;
         }
+        *self.header_first.get_mut() = None;
         *self.data.get_mut() = None;
     }
 
@@ -366,6 +384,36 @@ pub struct Authenticated<'f, 'b> {
 }
 
 const _: () = assert!(size_of::<Authenticated<'_, '_>>() == 2 * size_of::<usize>());
+
+/// For a received PUT DATA frame from `peer`, `HeaderAuthenticated` establishes header authenticity only. Trusting the body requires frame-tag verification.
+#[derive(Clone, Copy)]
+pub struct HeaderAuthenticated<'f, 'b> {
+    frame: &'f Frame<'b>,
+    peer: PeerId,
+}
+
+impl std::fmt::Debug for HeaderAuthenticated<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let header = self.frame.header();
+        f.debug_struct("HeaderAuthenticated")
+            .field("peer", &self.peer)
+            .field("principal", &header.principal)
+            .field("epoch", &header.epoch)
+            .field("sequence", &header.sequence)
+            .finish()
+    }
+}
+
+impl HeaderAuthenticated<'_, '_> {
+    #[inline(always)]
+    pub fn header(&self) -> Header {
+        self.frame.header()
+    }
+
+    pub fn peer(&self) -> PeerId {
+        self.peer
+    }
+}
 
 impl std::fmt::Debug for Authenticated<'_, '_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -827,7 +875,8 @@ impl KeyRing {
         let mut digest = self.frame_digest(frame, peer, endpoint, direction);
         let input = input_of(frame, &digest.bytes, endpoint, direction);
         let tag = truncated(&self.keyed[usize::from(peer.0)], &input, ahead_of(frame));
-        self.kept(verified(tag, frame, peer, (None, false)), peer, &mut digest)
+        let verdict = self.kept(verified(tag, frame, peer, (None, false)), peer, &mut digest);
+        self.with_header(verdict, endpoint, direction)
     }
 
     /// This method performs the same checks as [`authenticate`](Self::authenticate) and retains the body crc32c when [`frame_digest_with_crc`](Self::frame_digest_with_crc) returns one. With `Some(to)`, the digest pass may copy a DATA body to `to` before tag verification, so `to` may contain the body even on `Tag`. On success, [`Authenticated::copied`] reports whether the pass copied the body.
@@ -849,11 +898,143 @@ impl KeyRing {
             self.frame_digest_with_crc(frame, peer, endpoint, direction, to);
         let input = input_of(frame, &digest.bytes, endpoint, direction);
         let tag = truncated(&self.keyed[usize::from(peer.0)], &input, ahead_of(frame));
-        self.kept(
+        let verdict = self.kept(
             verified(tag, frame, peer, (body_crc, copied)),
             peer,
             &mut digest,
-        )
+        );
+        self.with_header(verdict, endpoint, direction)
+    }
+
+    /// `with_header` preserves an incoming error. For an authenticated frame that carries a header tag, a tag mismatch yields `AuthError::Tag`.
+    #[inline(always)]
+    fn with_header<'f, 'b>(
+        &self,
+        verdict: Result<Authenticated<'f, 'b>, AuthError>,
+        endpoint: u32,
+        direction: Direction,
+    ) -> Result<Authenticated<'f, 'b>, AuthError> {
+        let frame = verdict?;
+        let Some(carried) = frame.frame.header_tag() else {
+            return Ok(frame);
+        };
+        let input = HeaderTagInput {
+            endpoint,
+            direction,
+            header: frame.frame.encoded(),
+        };
+        let tag = header_tag_of(&self.keyed[usize::from(frame.peer.0)], &input);
+        if tags_equal(tag, carried) {
+            Ok(frame)
+        } else {
+            Err(AuthError::Tag)
+        }
+    }
+
+    /// The header tag of `input` under `peer`'s key; `None` for a peer outside the ring.
+    #[inline]
+    pub fn header_tag(&self, peer: PeerId, input: &HeaderTagInput<'_>) -> Option<[u8; TAG_LEN]> {
+        Some(header_tag_of(self.keyed.get(usize::from(peer.0))?, input))
+    }
+
+    /// The caller supplies a sealed header in `encoded`. For PUT DATA, `peer`'s key authenticates that header for `endpoint` and `direction`; the tag and the zero bytes of the frame's pad sit between `encoded` and `body`.
+    #[cfg(test)]
+    pub(crate) fn datagram(
+        &self,
+        peer: PeerId,
+        (endpoint, direction): (u32, Direction),
+        encoded: &[u8; HEADER_LEN],
+        body: &[u8],
+    ) -> Vec<u8> {
+        let mut datagram = encoded.to_vec();
+        if encoded[KIND_AT] == Kind::PutData as u8 {
+            let input = HeaderTagInput {
+                endpoint,
+                direction,
+                header: encoded,
+            };
+            let tag = self.header_tag(peer, &input).expect("a peer of the ring");
+            datagram.extend_from_slice(&tag);
+            datagram.resize(super::frame::put_body_at(encoded), 0);
+        }
+        datagram.extend_from_slice(body);
+        datagram
+    }
+
+    /// `tags[i]` receives the header tag of `headers[i]`, an encoded PUT DATA header that holds its frame tag, for owner `endpoint` under `peer`'s key, travelling client to owner. Returns `None`, with `tags` unchanged, for a peer outside the ring or slices of different lengths.
+    pub fn header_tags(
+        &self,
+        peer: PeerId,
+        endpoint: u32,
+        headers: &[[u8; HEADER_LEN]],
+        tags: &mut [[u8; TAG_LEN]],
+    ) -> Option<()> {
+        let key = self.keyed.get(usize::from(peer.0))?;
+        if headers.len() != tags.len() {
+            return None;
+        }
+        let input = |header| HeaderTagInput {
+            endpoint,
+            direction: Direction::ClientToOwner,
+            header,
+        };
+        let (quads, rest) = headers.as_chunks::<LANES>();
+        let (quad_tags, rest_tags) = tags.as_chunks_mut::<LANES>();
+        for (quad, out) in quads.iter().zip(quad_tags) {
+            let inputs = quad.each_ref().map(input);
+            *out = header_tags_of(self.lanes, [key; LANES], inputs.each_ref());
+        }
+        match (rest, rest_tags) {
+            ([a, b, c], [x, y, z]) => {
+                let inputs = [a, b, c].map(input);
+                [*x, *y, *z] = header_tags_of(self.lanes, [key; 3], inputs.each_ref());
+            }
+            ([a, b], [x, y]) => {
+                let inputs = [a, b].map(input);
+                [*x, *y] = header_tags_of(self.lanes, [key; 2], inputs.each_ref());
+            }
+            ([a], [x]) => *x = header_tag_of(key, &input(a)),
+            _ => {}
+        }
+        Some(())
+    }
+
+    /// For each PUT DATA frame in `frames`, the principal must match the peer's principal and the key epoch must match the ring's epoch. The carried header tag must match the tag computed with the peer's key over `endpoint`, `direction`, and the encoded header.
+    pub fn authenticate_headers<'f, 'b, const N: usize>(
+        &self,
+        frames: [(&'f Frame<'b>, PeerId); N],
+        endpoint: u32,
+        direction: Direction,
+    ) -> [Result<HeaderAuthenticated<'f, 'b>, AuthError>; N] {
+        let admitted = frames.map(|(frame, peer)| {
+            self.admit(frame, peer)?;
+            frame.header_tag().ok_or(AuthError::Tag)
+        });
+        let input = |at: usize| HeaderTagInput {
+            endpoint,
+            direction,
+            header: frames[at].0.encoded(),
+        };
+        let key = |at: usize| &self.keyed[usize::from(frames[at].1.0)];
+        let tags: [Option<[u8; TAG_LEN]>; N] = if N > 1 && admitted.iter().all(Result::is_ok) {
+            let inputs: [HeaderTagInput<'_>; N] = std::array::from_fn(input);
+            let keys: [&PeerKey; N] = std::array::from_fn(key);
+            header_tags_of(self.lanes, keys, inputs.each_ref()).map(Some)
+        } else {
+            std::array::from_fn(|at| {
+                admitted[at]
+                    .is_ok()
+                    .then(|| header_tag_of(key(at), &input(at)))
+            })
+        };
+        std::array::from_fn(|at| {
+            let carried = admitted[at]?;
+            let (frame, peer) = frames[at];
+            match tags[at] {
+                Some(tag) if tags_equal(tag, carried) => Ok(HeaderAuthenticated { frame, peer }),
+                _ => Err(AuthError::Tag),
+            }
+        })
     }
 
     /// [`authenticate`](Self::authenticate) given `tag`, which the caller computed over `frame`'s bytes under `peer`'s key with [`tag`](Self::tag) or [`tag_pair`](Self::tag_pair).
@@ -869,6 +1050,9 @@ impl KeyRing {
         tag: [u8; TAG_LEN],
     ) -> Result<Authenticated<'f, 'b>, AuthError> {
         self.admit(frame, peer)?;
+        if frame.header_tag().is_some() {
+            return Err(AuthError::Tag);
+        }
         verified(tag, frame, peer, (None, false))
     }
 
@@ -925,11 +1109,12 @@ impl KeyRing {
         let tags = laned(self.lanes, keys, inputs.each_ref());
         std::array::from_fn(|at| {
             let (frame, peer) = frames[at];
-            self.kept(
+            let verdict = self.kept(
                 verified(tags[at], frame, peer, (crcs[at], false)),
                 peer,
                 &mut digests[at],
-            )
+            );
+            self.with_header(verdict, endpoint, direction)
         })
     }
 
@@ -994,15 +1179,23 @@ impl KeyRing {
             [&inputs.0, &inputs.1],
         );
         (
-            self.kept(
-                verified(tags[0], first.0, first.1, (first_crc, first_copied)),
-                first.1,
-                &mut digests.0,
+            self.with_header(
+                self.kept(
+                    verified(tags[0], first.0, first.1, (first_crc, first_copied)),
+                    first.1,
+                    &mut digests.0,
+                ),
+                endpoint,
+                direction,
             ),
-            self.kept(
-                verified(tags[1], second.0, second.1, (second_crc, second_copied)),
-                second.1,
-                &mut digests.1,
+            self.with_header(
+                self.kept(
+                    verified(tags[1], second.0, second.1, (second_crc, second_copied)),
+                    second.1,
+                    &mut digests.1,
+                ),
+                endpoint,
+                direction,
             ),
         )
     }
@@ -1317,6 +1510,65 @@ fn laned<'b, const N: usize>(
     let mut outer = keys.map(|key| key.keyed.outer);
     lanes.each(&mut outer, &blocks.each_ref().map(std::slice::from_ref));
     std::array::from_fn(|at| tag_of(&outer[at]))
+}
+
+fn header_tag_of(key: &PeerKey, input: &HeaderTagInput<'_>) -> [u8; TAG_LEN] {
+    let (first, suffix) = input.blocks();
+    let mut inner = header_first_state(key, &first);
+    ended(key, &mut inner, &[], &header_last(&suffix))
+}
+
+/// Each result at index `at` equals `header_tag_of(keys[at], inputs[at])`.
+#[inline]
+fn header_tags_of<const N: usize>(
+    lanes: Lanes,
+    keys: [&PeerKey; N],
+    inputs: [&HeaderTagInput<'_>; N],
+) -> [[u8; TAG_LEN]; N] {
+    let mut states: [State; N] = [[0; 8]; N];
+    let mut lasts: [Block; N] = [[0; BLOCK_LEN]; N];
+    for at in 0..N {
+        let (first, suffix) = inputs[at].blocks();
+        states[at] = header_first_state(keys[at], &first);
+        lasts[at] = header_last(&suffix);
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        let tail = Tail {
+            middle: [&[][..]; N],
+            last: lasts.each_ref(),
+            outer: keys.map(|key| &key.keyed.outer),
+            pad: PAD_DIGEST.last_chunk().expect("a block's second half"),
+        };
+        if lanes.tail(&mut states, &tail) {
+            return states.map(|outer| tag_of(&outer));
+        }
+    }
+    lanes.each(&mut states, &lasts.each_ref().map(std::slice::from_ref));
+    let blocks: [Block; N] = std::array::from_fn(|at| outer_block(&states[at]));
+    let mut outer = keys.map(|key| key.keyed.outer);
+    lanes.each(&mut outer, &blocks.each_ref().map(std::slice::from_ref));
+    std::array::from_fn(|at| tag_of(&outer[at]))
+}
+
+/// `header_last` builds the final inner hash block from `suffix`.
+#[inline(always)]
+fn header_last(suffix: &[u8; HEADER_SUFFIX_LEN]) -> Block {
+    let mut block = PAD_HEADER_SUFFIX;
+    block[..HEADER_SUFFIX_LEN].copy_from_slice(suffix);
+    block
+}
+
+#[inline(always)]
+fn header_first_state(key: &PeerKey, first: &Block) -> State {
+    if let Some(memo) = key.header_first.get().filter(|memo| memo.block == *first) {
+        return memo.state;
+    }
+    #[cfg(test)]
+    FRESH_FIRST_BLOCKS.with(|count| count.set(count.get() + 1));
+    let fresh = Midstate::of(&key.keyed, *first);
+    key.header_first.set(Some(fresh));
+    fresh.state
 }
 
 /// Finishes each chain's inner hash. Chain `at` consumes `runs[at]`, its remaining in-place header blocks, then the whole blocks at the start of its covered body, then the blocks `Body::next_block` yields.
