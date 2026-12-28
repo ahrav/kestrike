@@ -803,7 +803,7 @@ const WRITERS: [Writer; 28] = [
     Writer {
         tool: "suffix_fixtures",
         style: Style::Record,
-        count: 30,
+        count: 33,
         recipes: &[
             "tombLost",
             "replaceOther",
@@ -831,6 +831,9 @@ const WRITERS: [Writer; 28] = [
             "coldThenWarm",
             "coldAgain",
             "fallBackUnnames",
+            "stopBetweenWrites",
+            "splitAtClosedEnd",
+            "damageBelowClosedEnd",
             "handoffCutExact",
             "handoffCutDamageReported",
             "handoffLostDuringDrain",

@@ -484,6 +484,7 @@ const MODELS: [(&str, &[&str]); 50] = [
     (
         "suffix.qnt",
         &[
+            "ClosedEndExact",
             "ClosedReleaseUnclaimed",
             "ColdOpenIsEmpty",
             "DroppedNeverReturns",
