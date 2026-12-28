@@ -778,8 +778,8 @@ fn a_start_with_no_rate_holds_the_ebs_shape_of_16_commands_and_one_with_both_rat
             "{entry:?}"
         );
     }
-    // 16,000 operations and 4,194,304,000 bytes a second end 800 commands of 262,144 bytes in half the Report
-    // deadline of 100 ms, so the queue of 192 bounds the table. 189 slots stand beside the metadata command and
+    // 16,000 operations and 4,194,304,000 bytes a second end 720 commands of 262,144 bytes in the 45 ms that
+    // half the Report deadline of 100 ms leaves the table, so the queue of 192 bounds the table. 189 slots stand beside the metadata command and
     // the two reservation commands; the 256 read buffers back 128 gets, the writes keep 61, and a put takes
     // one of the 96 write buffers up to 32.
     let rated = Config {

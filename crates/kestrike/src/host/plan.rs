@@ -923,7 +923,8 @@ impl Plan {
     ///
     /// - The two keys of the volume's rate and the Report deadline's key for a stated rate the attach shape's
     ///   rule refuses, in the plan's words with both numbers: a rate that ends fewer commands in half the
-    ///   Report deadline than the kind's table holds, and grants that leave a member under the kind's shape.
+    ///   Report deadline less a Report's own service than the kind's table holds, and grants that leave a
+    ///   member under the kind's shape.
     /// - The plan names the largest object's key when the combined size of the object and its metadata exceeds
     ///   one extent's payload.
     /// - The entry cap's two keys for an entry cap, a slot or a prefix that passes its type and for an entry cap
