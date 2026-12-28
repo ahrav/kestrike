@@ -425,8 +425,10 @@ pub const ENA_PROBE_MARK: &str = env!("SPDK_SYS_ENA_PROBE_MARK");
 /// build refuses no install for it. The driver's probe of an allowed device
 /// runs inside the environment's initialization, ahead of every read of this
 /// constant by a port: over a driver without the mark, a probe that fails
-/// may free memory whose address the device still holds. A caller that
-/// starts over such a driver says so and goes on.
+/// may free memory whose address the device still holds. A start that
+/// attaches its port over such a driver says so in one line and is not
+/// refused; a start that attaches no port, one whose probe failed among
+/// them, notes nothing.
 pub const ENA_PROBE_MARKED: bool = !env!("SPDK_SYS_ENA_PROBE_MARKED").is_empty();
 
 #[cfg(test)]

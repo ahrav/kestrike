@@ -18,16 +18,19 @@
 //! cases and reads as neither passed nor run.
 //!
 //! The program runs once a row and ends itself by an alarm of 60 s, so its
-//! thread outlives no case. A wait the driver waits out on these paths is the
-//! 200 ms of a register read whose answer does not come, or the 100 ms the
-//! stand-in states for a reset or an admin command it leaves without an
-//! answer. A probe meets a handful of those waits and ends within about a
-//! second, a sixtieth of the alarm. Where its device answers, the stand-in
-//! states the largest timeouts its capabilities hold, 3.1 s for a reset and
-//! 1.5 s for an admin command: the driver waits neither out, and an answer
+//! thread outlives no case. The stand-in states one value of each timeout
+//! for a run. A run whose device answers a reset states the largest value
+//! its capabilities hold for a reset, 3.1 s, and a run whose device
+//! completes an admin command the largest for a command, 1.5 s: an answer
 //! that comes late, where the device's thread lost a turn on a loaded host,
-//! still comes inside them. The driver's wait for a register read's answer
-//! is its own 200 ms, which no capability states.
+//! still comes inside them. Where such a run leaves a later reset or
+//! command without an answer, the driver waits that timeout out, once for
+//! each such wait: 3.1 s in a run whose device takes one of the two resets,
+//! 1.5 s for the debug area's command. A run whose device completes no
+//! command states 100 ms for a command, which the driver waits out. The
+//! driver's wait for a register read's answer is its own 200 ms, which no
+//! capability states. A probe meets a handful of those waits and ends
+//! within about five seconds, a twelfth of the alarm.
 
 use std::fs;
 use std::path::Path;

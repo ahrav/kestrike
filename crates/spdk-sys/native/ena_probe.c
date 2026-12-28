@@ -72,15 +72,18 @@ enum {
 	DEV_STS_READY = 0x1,
 	DEV_STS_RESET_IN_PROGRESS = 0x8,
 	/*
-	 * The two timeouts the capabilities state, in units of 100 ms. A run
-	 * whose device leaves a reset or an admin command without an answer
-	 * has the driver wait that timeout out, so it states one unit. A run
-	 * whose device answers states the largest value the timeout's field
-	 * holds, 3.1 s for a reset and 1.5 s for a command. The driver waits
-	 * none of it out, and an answer that comes late, where the device's
-	 * thread lost a turn on a loaded host, still comes inside it. The
-	 * driver's wait for a register read's answer is its own 200 ms,
-	 * which no capability states.
+	 * The two timeouts the capabilities state, in units of 100 ms, one
+	 * value of each for a run. A run whose device answers a reset states
+	 * the largest value the reset timeout's field holds, 3.1 s, and a run
+	 * whose device completes an admin command the largest of the admin
+	 * timeout's, 1.5 s: an answer that comes late, where the device's
+	 * thread lost a turn on a loaded host, still comes inside it. Where
+	 * such a run leaves a later reset or command without an answer, the
+	 * driver waits that long timeout out, once for each such wait. A run
+	 * whose device answers no reset, or completes no command, states one
+	 * unit for that timeout, which the driver waits out. The driver's
+	 * wait for a register read's answer is its own 200 ms, which no
+	 * capability states.
 	 */
 	TIMEOUT_WAITED_OUT = 1,
 	RESET_TIMEOUT_ANSWERED = 31,
@@ -539,11 +542,11 @@ int main(int argc, char **argv)
 	 * The alarm bounds the program's life: it ends the process, and its
 	 * thread with it, whatever else holds. A wait the driver waits out on
 	 * these paths is 200 ms, for a register read whose answer does not
-	 * come, or the 100 ms the capabilities state for a reset or an admin
-	 * command the device leaves without an answer. A probe meets a
-	 * handful of those waits and ends within about a second, a sixtieth
-	 * of the alarm. Where the device answers, the capabilities state
-	 * 3.1 s and 1.5 s, and the driver waits neither out.
+	 * come, or the timeout the capabilities state for a reset or an admin
+	 * command the device leaves without an answer: 3.1 s or 1.5 s in a
+	 * run whose device answered an earlier one, and 100 ms in a run whose
+	 * device answers none of that kind. A probe meets a handful of those
+	 * waits and ends within about five seconds, a twelfth of the alarm.
 	 *
 	 * A disposition that ignores the alarm's signal and a mask that
 	 * blocks it both pass from the process that started this one, so the
@@ -584,15 +587,15 @@ int main(int argc, char **argv)
 	store(&device, REG_VERSION, 2u << 8);
 	store(&device, REG_CONTROLLER_VERSION, controller);
 	/*
-	 * The device gives a reset no answer where it takes fewer than the
-	 * two a probe writes, and an admin command none where it completes
-	 * none or stops at the debug area's.
+	 * A run states one value of each timeout. The device answers a reset
+	 * where it takes one, and an admin command where it completes one,
+	 * and such a run states the long timeout, which the driver waits out
+	 * where the device leaves a later reset or command without an answer.
+	 * The short value is for a run whose device is to take no reset, and
+	 * for one whose device completes no command.
 	 */
-	reset_timeout = device.takes < 2 ? TIMEOUT_WAITED_OUT : RESET_TIMEOUT_ANSWERED;
-	admin_timeout = ADMIN_TIMEOUT_ANSWERED;
-	if (device.admin == ADMIN_SILENT || device.admin == ADMIN_NO_DEBUG_AREA_ANSWER) {
-		admin_timeout = TIMEOUT_WAITED_OUT;
-	}
+	reset_timeout = device.takes == 0 ? TIMEOUT_WAITED_OUT : RESET_TIMEOUT_ANSWERED;
+	admin_timeout = device.admin == ADMIN_SILENT ? TIMEOUT_WAITED_OUT : ADMIN_TIMEOUT_ANSWERED;
 	store(&device, REG_CAPS, capabilities(reset_timeout, admin_timeout));
 	store(&device, REG_DEV_STS, DEV_STS_READY);
 
