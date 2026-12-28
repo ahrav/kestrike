@@ -147,22 +147,23 @@ fn differs(before: u64, (first, second): (Option<Form>, Option<Form>)) -> String
 
 /// A tenure over the longer shape could place an object in the extents that another start's disk writes, so each
 /// start takes the form of a start ahead of it that entered a tenure: with an accepted open, with a refused one,
-/// with none, and where the open and the tenure record are lost and the ready record stands. A rule that found the
-/// earlier start by its accepted open would admit every form in the last three. A start that left its form's record
-/// alone entered no tenure and binds no later start.
+/// with none, and where the open and the tenure record are lost and one other record of its owner stands. A rule that
+/// found the earlier start by its accepted open would admit every form in all but the first of these. A start that
+/// left its form's record alone entered no tenure and binds no later start.
 #[test]
 fn a_start_takes_the_form_of_each_start_that_entered_a_tenure_whatever_became_of_its_open() {
+    let lost = ["ready", "instant", "successor", "returned", "gated"];
     for first in FORMS {
-        for open in ["accepted", "refused", "none", "lost"] {
+        for left in ["accepted", "refused", "none"].into_iter().chain(lost) {
             let setup = owner_setup();
             let base = based(&setup.state);
             enters(&base, 1, first);
-            match open {
+            match left {
                 "accepted" => lays(&base, "open", 1, &accepted(&base)),
                 "refused" => lays(&base, "open", 1, &open_record(&base, 1, &refusal("host"))),
                 "none" => {}
-                _ => {
-                    lays(&base, "ready", 1, "");
+                kind => {
+                    lays(&base, kind, 1, "");
                     gone(&base, "tenure", 1);
                 }
             }
@@ -171,7 +172,7 @@ fn a_start_takes_the_form_of_each_start_that_entered_a_tenure_whatever_became_of
                     true => Ok(()),
                     false => Err(differs(1, (first, second))),
                 };
-                assert_eq!(admitted(&base, 2, second), expected, "{open}");
+                assert_eq!(admitted(&base, 2, second), expected, "{left}");
             }
         }
         let setup = owner_setup();

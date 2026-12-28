@@ -2426,8 +2426,9 @@ fn stop_refuses_a_gated_record_above_the_last_start_ahead_of_that_start_s_clean_
 /// An owner writes a ready record, and a gated owner's recording disk each of its four, behind the start's accepted
 /// open. One that stands with no open record of its start, at the last start or below it, is what a lost open left:
 /// stop refuses it by name, where the history reads otherwise as one that never opened. Beside its open record it
-/// changes no answer. A loop over the ready records alone answers 0 for each of the other four. The endings record
-/// is held to no open record.
+/// changes no answer. A loop over the ready records alone answers 0 for each of the other four. The gated owner's other
+/// five are held to no open record: it writes its gated and successor records ahead of the open record, and can write
+/// its instant record there. A loop that took one of the five would refuse the stop of such a start.
 #[test]
 fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
     for kind in ["ready", "pending", "fence", "overwrite", "readback"] {
@@ -2446,8 +2447,10 @@ fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
             }
             let stop = || stop_exit(dir, &base, false);
             assert_eq!(stop(), Ok(0), "no start opened");
-            publish(&scratch.anchored(), "endings", ordinal, "");
-            assert_eq!(stop(), Ok(0), "an endings record");
+            for free in ["endings", "instant", "successor", "returned", "gated"] {
+                publish(&scratch.anchored(), free, ordinal, "");
+                assert_eq!(stop(), Ok(0), "{free}: no open record");
+            }
             publish(&scratch.anchored(), kind, ordinal, "");
             let why = format!("cell-{kind}.{ordinal} stands with no open record of its start");
             assert_eq!(stop(), Err(why));
