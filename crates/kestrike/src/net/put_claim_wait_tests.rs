@@ -570,3 +570,80 @@ fn a_waiting_claim_that_meets_the_clean_reserve_waits_on_and_its_span_s_end_coun
         drop(pins);
     });
 }
+
+/// Units of the later fill: one free hole of the fragmented volume holds them, so its claim takes a part of the run
+/// the first waiter needs.
+const LATER: u32 = 30;
+
+#[test]
+fn a_waiter_that_has_waited_half_its_span_keeps_a_later_waiter_from_the_parts_of_its_run() {
+    const SPAN_US: u64 = 4_000;
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    for held in [false, true] {
+        run_wait_scene(fragmentable_storage(), config, |mut scene| {
+            let mut pins = pin_holes(scene.storage, 8);
+            settle(&mut scene);
+            let at = request(1, 1);
+            let first = scene.begin(1, at, 10);
+            let later = scene.begin(0, at, 11);
+            let began = scene.turn * 100;
+            let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(first, UNITS));
+            scene.inject(1, &header);
+            scene.polls(2);
+            assert_eq!(
+                (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
+                (vec![], 1),
+                "premise: the first fill waits for a run of {UNITS} units"
+            );
+            while held && scene.turn * 100 < began + SPAN_US / 2 + 200 {
+                scene.polls(1);
+            }
+            let before = scene.owner.put_report();
+            let header = scene.frame(0, Kind::PutPrepare, at, 11, one_extent(later, LATER));
+            scene.inject(0, &header);
+            scene.polls(4);
+            let report = scene.owner.put_report();
+            if !held {
+                assert_eq!(
+                    (answers(&mut scene, 0), report.run_waiters),
+                    (vec![(Kind::PutReady, None)], 1),
+                    "in the first half of the first waiter's span a later fill of {LATER} units claims one \
+                     free hole from the pass behind its PREPARE: {report:?}"
+                );
+                drop(pins);
+                return;
+            }
+            assert_eq!(
+                (
+                    answers(&mut scene, 0),
+                    answers(&mut scene, 1),
+                    report.run_waiters,
+                    scene.live()
+                ),
+                (vec![], vec![], 2, 2),
+                "the first waiter has waited half its span, so the later fill claims nothing and waits \
+                 behind it, though a free hole holds its {LATER} units; the wrong form lets each later \
+                 waiter take the parts of the first waiter's run as they come free: {report:?}"
+            );
+            assert_eq!(refusals(&report), refusals(&before), "{report:?}");
+            pins.remove(0).cancel().unwrap();
+            scene.polls(4);
+            assert_eq!(
+                (answers(&mut scene, 1), answers(&mut scene, 0)),
+                (vec![(Kind::PutReady, None)], vec![(Kind::PutReady, None)]),
+                "two holes join into the first waiter's run and it claims it; the later fill is then the \
+                 first waiter of the pass and claims its hole"
+            );
+            let report = scene.owner.put_report();
+            assert_eq!((report.run_waiters, scene.live()), (0, 2), "{report:?}");
+            assert_eq!(refusals(&report), refusals(&before), "{report:?}");
+            drop(pins);
+        });
+    }
+}

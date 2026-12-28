@@ -197,6 +197,8 @@ pub struct Put<'s, 'a, P: Platform> {
     /// The core's turn number at the PREPARE. A PUT whose PREPARE placement starts a run wait retries the placement
     /// from the next turn on.
     prepared_turn: u64,
+    /// When the PUT last began to wait for a free run; zero before.
+    wait_began_us: u64,
     expires_s: u32,
     lane: u16,
     base: u32,
@@ -1307,6 +1309,7 @@ impl<'m> PutCore<'m> {
             begun_us: now_us,
             ready_us: 0,
             prepared_turn: 0,
+            wait_began_us: 0,
             expires_s: 0,
             lane,
             base: 0,
@@ -1574,6 +1577,9 @@ impl<'m> PutCore<'m> {
             self.report.run_waiters += 1;
             self.report.run_waits += 1;
             self.run_waiter = true;
+            if let Some(put) = requests.put_mut(table) {
+                put.wait_began_us = now_us;
+            }
             let until = now_us.saturating_add(self.config.run_wait_us);
             self.deadlines.lower(table.slot(), until);
             return;
@@ -1935,6 +1941,9 @@ impl<'m> PutCore<'m> {
         }
         // Whether the serving token admits fills at the owner's latest deadline sample, read once for the pass when a fully submitted upload asks.
         let mut admitted = None;
+        // Whether the pass's first run waiter, in rank order, has waited at least `run_wait_us / 2` microseconds. While it has, the pass skips the claims and placements of every later run waiter. `None` until the pass visits a run waiter.
+        let mut first_holds = None;
+        let half_us = self.config.run_wait_us / 2;
         let ranked = self.next_rank;
         let held = (ranked as usize).div_ceil(u64::BITS as usize);
         let mut from = 0;
@@ -1947,16 +1956,40 @@ impl<'m> PutCore<'m> {
                 self.waiting(slot as u16),
                 "rank {rank} names a waiting slot"
             );
-            if self.is_marked(slot) && storage.proves_no_run(self.wait_floor) {
+            if self.is_marked(slot)
+                && (first_holds == Some(true) || storage.proves_no_run(self.wait_floor))
+            {
                 #[cfg(test)]
-                PROVEN_RUN_WAITS.with(|total| total.set(total.get() + 1));
+                if first_holds != Some(true) {
+                    PROVEN_RUN_WAITS.with(|total| total.set(total.get() + 1));
+                }
                 self.report.run_waits += 1;
+                if first_holds.is_none() {
+                    let began = requests.live_put(slot).map(|(_, put)| put.wait_began_us);
+                    first_holds = began.map(|began| now_us.saturating_sub(began) >= half_us);
+                }
                 continue;
             }
             let Some((table, put)) = requests.live_put(slot) else {
                 continue;
             };
             self.observe(put, volume);
+            if put
+                .stage
+                .as_ref()
+                .is_some_and(|stage| stage.run_wait().is_some())
+            {
+                match first_holds {
+                    Some(true) => {
+                        self.report.run_waits += 1;
+                        continue;
+                    }
+                    Some(false) => {}
+                    None => {
+                        first_holds = Some(now_us.saturating_sub(put.wait_began_us) >= half_us);
+                    }
+                }
+            }
             match &put.stage {
                 Some(Stage::Placing(_)) => self.place(requests, serve, volume, table, now_us),
                 Some(Stage::Claiming(..)) => self.claim(requests, serve, volume, table, now_us),
