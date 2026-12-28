@@ -3,6 +3,7 @@
 //! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, each a unit multiple at the unit offset the fill names in the extent it writes now.
 //! Every fill's writes share `depth - read_commands - metadata_commands - report_commands` table slots, the write share, and each metadata slot that no staged or outstanding metadata command claims. A command is charged before its driver call and uncharged by a definite refusal, its terminal, or the proven stop after a call that unwound.
 //! WRITE-ROOM: A write may submit while `write_held` is below the write limit. The limit includes the write share and unclaimed metadata slots. Each metadata cell claims its slot from staging until its command ends. When `read_share` is `ReadShare::Lent`, as on the `ebs` kind, all reads are idle, and all metadata cells are unclaimed, the limit gains `read_free.saturating_sub(1)` slots, reserving one read slot for an arriving read. Admitting a read or staging metadata ends lending for later writes; submitted writes keep their slots until their terminals. A staged metadata command may submit when `write_held` plus the outstanding metadata count is below the combined write and metadata shares. [`Volume::share_full`] counts read slots held by writes against the read share.
+//! OPEN-WRITES-BOUND: `write_held` counts every write command that stands open, in the write share, in an unclaimed metadata slot or in a lent read slot. The write limit is at most the volume's bound on that count, which an attach leaves unset and `Volume::bound_open_writes` sets, so the lending gives a volume at most as many open writes as its bound.
 //! WARM-DEPTH in the `metadata` module governs a warm bootstrap's slot and suffix reads.
 //! READ-ORDER: On a device of the kind `hdd` (`one_queue`), the first payload write held back by a GET's read command in the read share starts a round. After its room check, [`Volume::write_at`] returns `TableFull` for a held segment; a flush keeps a held run sealed and first in line. A read share that holds no GET's read command, or a missing clock sample, ends the round and permits the write. Once [`ORDER_READS`] read commands of GETs have ended in the round, the next accepted payload write ends it. At [`ORDER_WAIT_NS`] elapsed, READ-ORDER permits payload writes for the rest of the round. Metadata commands submit through `metadata_step` regardless of round state. A record with an empty payload submits its one segment through [`Volume::write_empty_record`], which asks the round nothing: its PUT sends READY behind that write. A following read's send ends an open round and yields the idle device to the held write.
 //! `completed_units` advances at a `Written` terminal whose token remains admitted; authority refusal and failed, quiesced or abandoned commands fail the set, and a failed set never becomes ready.
@@ -374,7 +375,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_commands
     }
 
-    /// The write limit includes the write share and unclaimed metadata slots. When `read_share` is `ReadShare::Lent`, no read is live and no metadata cell is claimed, the limit gains `read_free.saturating_sub(1)` slots. `write_room` returns the limit less `write_held`, zero when `write_held` meets or exceeds it.
+    /// The write limit includes the write share and unclaimed metadata slots. When `read_share` is `ReadShare::Lent`, no read is live and no metadata cell is claimed, the limit gains `read_free.saturating_sub(1)` slots. The limit is at most the volume's bound on open writes (OPEN-WRITES-BOUND). `write_room` returns the limit less `write_held`, zero when `write_held` meets or exceeds it.
     /// A metadata cell claims its slot from staging through its command's end. Staging metadata or admitting a read ends the read-slot lending for later writes; submitted writes keep their slots until their terminals, so the room reads zero while the writes already held exceed the lowered limit. [`write_at`](Self::write_at) runs its own authority check at any room, and at zero room refuses a segment sent as its own command `TableFull` ahead of its range check.
     pub(crate) fn write_room(&self) -> u32 {
         let claimed = self.metadata.commands.iter().flatten().count() as u32;
@@ -384,7 +385,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             0
         };
-        (self.write_commands + unclaimed + lent).saturating_sub(self.write_held)
+        (self.write_commands + unclaimed + lent)
+            .min(self.open_writes)
+            .saturating_sub(self.write_held)
     }
 
     /// Read slots the writes hold: the writes above the write and metadata shares.

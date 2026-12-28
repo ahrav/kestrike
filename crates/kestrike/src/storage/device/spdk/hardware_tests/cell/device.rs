@@ -10,7 +10,7 @@ use super::super::super::connect::attach_or_hold;
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 use super::super::super::native::Native;
-use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
+use super::super::{CONFIG, PATIENCE, Unreachable, address};
 use super::binding::{
     Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir, quiet,
 };
@@ -34,8 +34,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_cycle::Captured;
 use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
 use crate::storage::{
-    BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
-    ServingAuthority, Storage, Volume,
+    AttachFacts, AttachShape, BufferArena, Disk, EngineBudget, PoolKind, QueueGrant, QuiesceStatus,
+    ReadEvent, ReservationLimits, ServingAuthority, Storage, TickConfig, Volume,
 };
 
 const HUGEPAGES: &str = "/dev/hugepages";
@@ -187,6 +187,42 @@ pub(crate) fn requested(depth: u16) -> SpdkConfig {
     }
 }
 
+pub(crate) fn asked(depth: u16, lock: &OwnerLock) -> SpdkConfig {
+    let entry = (lock.0.mappings().ok()).and_then(|mappings| mappings.nvme);
+    let pairs = entry.map(|entry| AttachShape::queue_pairs(entry.kind));
+    SpdkConfig {
+        queue_pairs: pairs.unwrap_or(CONFIG.queue_pairs),
+        ..requested(depth)
+    }
+}
+
+pub(crate) const QUEUE_SHORT: &str = "queue-pairs";
+
+pub(crate) fn granted(facts: Option<&AttachFacts>) -> Option<(u32, QueueGrant)> {
+    let facts = facts?;
+    Some((
+        AttachShape::queue_pairs(facts.kind),
+        facts.identify.queue()?,
+    ))
+}
+
+pub(crate) fn queued(
+    mut io: serde_json::Value,
+    granted: Option<(u32, QueueGrant)>,
+) -> (serde_json::Value, bool) {
+    let Some((requested, queue)) = granted else {
+        io["queue"] = serde_json::Value::Null;
+        return (io, true);
+    };
+    io["queue"] = serde_json::json!({
+        "pairs_requested": requested,
+        "pairs": queue.pairs,
+        "entries": queue.entries,
+        "commands": queue.commands,
+    });
+    (io, queue.pairs < requested)
+}
+
 pub(crate) fn io_shape(
     storage: &Storage<TestPlatform>,
     arena: &BufferArena<TestPlatform>,
@@ -203,6 +239,13 @@ pub(crate) fn io_shape(
         "reservation_commands": reservation_commands,
         "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
     })
+}
+
+/// `polled` states in `io` the commands that one storage poll of the attach submits and takes.
+pub(crate) fn polled(mut io: serde_json::Value, tick: TickConfig) -> serde_json::Value {
+    io["submit_burst"] = serde_json::json!(tick.submit_burst);
+    io["terminal_burst"] = serde_json::json!(tick.terminal_burst);
+    io
 }
 
 pub(crate) fn noted(step: &str, detail: &dyn std::fmt::Debug) {
@@ -615,6 +658,8 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) tick: TickConfig,
+    pub(crate) bounded: bool,
     pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
@@ -665,6 +710,8 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            tick: self.tick,
+            bounded: self.bounded,
             budget: self.budget,
             unstopped: false,
             io: None,
@@ -743,6 +790,8 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) tick: TickConfig,
+    pub(crate) bounded: bool,
     pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
@@ -866,19 +915,13 @@ impl<'a, 'l> Spdk<'a, 'l> {
             allow_no_iommu: no_iommu_allowed(),
         };
         let limits = self.limits.map_or_else(limits, Ok)?;
+        let config = asked(self.depth, self.lock);
         let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)
             .map_err(|_| Refused::new("registration"))?;
         let attached = attach_or_hold(&mut registration, |registration| {
-            bind(
-                &self.host,
-                self.lock,
-                registration,
-                requested(self.depth),
-                pair,
-                limits,
-            )
+            bind(&self.host, self.lock, registration, config, pair, limits)
         });
         let mut disk = match attached {
             Ok(disk) => disk,
@@ -986,7 +1029,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
     fn planner(&self) -> Planner {
         Planner {
             table_depth: self.depth,
-            tick: TICK,
+            tick: self.tick,
             budget: self.budget,
         }
     }
@@ -1030,7 +1073,13 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));
+        let io = polled(io_shape(storage, self.arena, table_depth, reserved), tick);
+        let (io, short) = queued(io, granted(disk.attach_facts()));
+        self.io = Some(io);
+        if short {
+            let _ = self.stop_driver(disk);
+            return Err(Refused::new(QUEUE_SHORT));
+        }
         let mut budget = EngineBudget::new(budget);
         match Volume::attach(
             storage,
@@ -1042,7 +1091,12 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
             tick,
             &mut budget,
         ) {
-            Ok(volume) => Ok(volume),
+            Ok(mut volume) => {
+                if self.bounded {
+                    super::binding::bounded(&mut volume);
+                }
+                Ok(volume)
+            }
             Err((error, disk)) => {
                 let _ = self.stop_driver(disk);
                 Err(Refused::new(variant(&error)))
