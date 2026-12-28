@@ -2781,7 +2781,12 @@ out. Left to a person, since the count then reaches the threshold and each
 survivor that watches the suspects suspects itself: any three hosts that
 qualify as suspects and stand in two partitions or more, and a lost
 partition of three hosts or more beside any other placed host that the
-observer does not hear, a spare host that is down among them. Past
+observer does not hear, a spare host that is down among them. Message
+loss costs this recovery time, since an observer that misses a placed host
+for `D` windows suspects itself for the dwell: with 30 percent of all
+messages lost, a lost partition of twelve of forty-eight hosts had every
+owner named within 200 windows in 26 of 100 runs, and with 10 percent
+within 40 windows in each run. Past
 that loss the zone host hold
 applies as in any zone: while more hosts read lost or unknown than the
 largest partition holds, and more than `host_hold` of the active hosts, the
