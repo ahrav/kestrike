@@ -288,6 +288,24 @@ const RECEIVE: (u32, u32) = (1024, 600);
 const SLOTS: u64 = 4;
 /// The capture policy's time ceiling, in nanoseconds of the turn clock.
 const CAPTURE_CEILING_NS: u64 = 60_000_000_000;
+/// The longest a paced tenure holds a delta block for its turn, in nanoseconds (`SuffixLog::paces`).
+const SEAL_HOLD_NS: u64 = 20_000_000;
+
+/// The pace of a shared tenure's seals by age, in nanoseconds a block, and 0 for a tenure of single reach, whose
+/// journal turns, so its blocks end no tenure. A tenure spends its checkpoint slots a capture ceiling apart and
+/// rolls at the start that finds none, at the latest one ceiling more than [`SLOTS`] behind a warm open. The pace
+/// divides that time by the region's blocks less four margins, so a tenure that seals at the pace reaches its
+/// slots' end with blocks left. The pace is [`SEAL_HOLD_NS`] at the most, and under that cap the blocks of a
+/// smaller region can still end its tenure first.
+fn seal_pace_ns(reach: Reach, region: u64, margin: u64) -> u64 {
+    match reach {
+        Reach::Shared => {
+            let blocks = region.saturating_sub(4 * margin).max(1);
+            ((SLOTS + 1) * CAPTURE_CEILING_NS / blocks).min(SEAL_HOLD_NS)
+        }
+        Reach::Instance | Reach::Attached => 0,
+    }
+}
 /// The interval between the unit writes of a capture pass, in nanoseconds.
 const CAPTURE_UNIT_NS: u64 = 100_000;
 /// The cap of a roll at the tenure's bound, in microseconds of the turn clock. A roll that has not withdrawn the
@@ -877,6 +895,8 @@ pub struct Plan {
     headroom: usize,
     budgets: u64,
     suffix: SuffixBounds,
+    /// The pace of the tenure's seals by age ([`seal_pace_ns`]).
+    seal_pace_ns: u64,
     /// The slots one walk turn of a capture pass visits.
     walk_slots: u32,
 }
@@ -1118,6 +1138,7 @@ impl Plan {
             headroom,
             budgets,
             suffix,
+            seal_pace_ns: seal_pace_ns(reach, region, suffix.margin),
             walk_slots,
         };
         let arena = (planned.arena().validate())
@@ -1285,22 +1306,28 @@ impl Plan {
         }
     }
 
-    /// The plan's storage, initialized on `platform` with its index.
+    /// The plan's storage, initialized on `platform` with its index, its suffix log paced at the plan's pace
+    /// ([`seal_pace_ns`]).
     ///
     /// # Errors
     ///
-    /// The words of the initialization's failure, with the mappings a rollback retained.
+    /// The words of the initialization's failure, with the mappings a rollback retained; or the capture error of
+    /// a log that the new storage could not reach.
     pub fn storage<P: Platform>(&self, platform: P) -> Result<Storage<P>, String> {
         let index = self.index.clone();
         let initialized = Storage::initialize_indexed(&self.storage, index, &PLACEMENT, platform);
-        initialized.map_err(|failure| match failure.cleanup {
+        let storage = initialized.map_err(|failure| match failure.cleanup {
             Cleanup::Complete => format!("storage: {:?}", failure.error),
             Cleanup::Incomplete(retained) => format!(
                 "storage: {:?}; the rollback retained {:?}",
                 failure.error,
                 retained.iter().collect::<Vec<_>>()
             ),
-        })
+        })?;
+        // The storage's log has taken no record, so it takes the plan's pace.
+        let paced = storage.with_suffix(|log| log.paces(self.seal_pace_ns));
+        paced.map_err(|error| format!("storage: the suffix log's pace: {error:?}"))?;
+        Ok(storage)
     }
 
     /// The dataplane's configuration: the plan's pools on 2 MiB pages of the node the storage's volume is placed

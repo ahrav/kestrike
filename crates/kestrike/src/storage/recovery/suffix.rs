@@ -193,6 +193,10 @@ pub struct SuffixLog {
     spans: Vec<u64>,
     /// When the open block's first record was appended.
     opened: Option<u64>,
+    /// The pace of the seals by age, in nanoseconds a block, which [`paces`](Self::paces) sets; 0 paces none.
+    pace_ns: u64,
+    /// When the log took its first record, the reading the pace counts the tenure's blocks from.
+    paced: Option<u64>,
     sealed: VecDeque<Sealed>,
     outstanding: Option<u64>,
     durable: u64,
@@ -294,6 +298,31 @@ impl SuffixLog {
             && self.packer.empty();
         if unused && write != self.packer.write() {
             self.packer = Packer::under(write);
+        }
+    }
+
+    /// Sets the pace of the seals by age of a log that never opened, in nanoseconds a block; a log that opened keeps
+    /// its pace. Under a pace, [`flush_due`](Self::flush_due) seals a block the tenure has earned at the flush
+    /// interval, as an unpaced log does: the tenure earns its first block with its first record and one more each
+    /// `block_ns` behind it. A block ahead of that waits for its turn, and no longer than `block_ns` behind its own
+    /// first record, so the records that arrive meanwhile share it. A pace of 0 holds no block, and a log that
+    /// [turns](Self::turns) holds none: its blocks do not end its tenure.
+    pub fn paces(&mut self, block_ns: u64) {
+        if self.session == 0 {
+            self.pace_ns = block_ns;
+        }
+    }
+
+    /// The earliest reading at which the pace lets the open block, whose first record came at `opened`, seal by
+    /// age; 0 where no pace holds it.
+    fn turn(&self, opened: u64) -> u64 {
+        match self.paced {
+            Some(since) if self.pace_ns > 0 && self.ring != Ring::Turns => {
+                let sealed = self.head.saturating_sub(self.start);
+                let turn = since.saturating_add(sealed.saturating_mul(self.pace_ns));
+                turn.min(opened.saturating_add(self.pace_ns))
+            }
+            _ => 0,
         }
     }
 
@@ -482,8 +511,10 @@ impl SuffixLog {
         if self.pending() {
             return Some(0);
         }
-        self.opened
-            .map(|opened| opened.saturating_add(self.flush_ns()))
+        self.opened.map(|opened| {
+            let flush = opened.saturating_add(self.flush_ns());
+            flush.max(self.turn(opened))
+        })
     }
 
     /// A checkpoint is due when advancing the floor could relieve either bound. The capacity bound applies when the
@@ -670,6 +701,7 @@ impl SuffixLog {
             return Err(SuffixRefusal::Stalled);
         }
         self.opened.get_or_insert(now);
+        self.paced.get_or_insert(now);
         self.packer
             .push(self.seq, (kind, len), |out| change.write(out));
         self.seq += 1;
@@ -707,12 +739,13 @@ impl SuffixLog {
         self.collect(self.opened.unwrap_or_default());
     }
 
-    /// Seals the open block when its oldest record has waited the flush interval and no sealed block awaits
-    /// durability.
+    /// Seals the open block when its oldest record has waited the flush interval, the log's pace lets the block
+    /// seal and no sealed block awaits durability.
     pub fn flush_due(&mut self, now: u64) {
         if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
             && self.sealed.is_empty()
             && now.saturating_sub(opened) >= limits.flush_ns
+            && now >= self.turn(opened)
         {
             self.seal();
         }

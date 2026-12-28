@@ -43,6 +43,33 @@ fn a_plan_seals_a_suffix_block_at_250_microseconds_on_nvme_and_at_one_nanosecond
 }
 
 #[test]
+fn a_plan_of_shared_reach_paces_its_seals_over_five_capture_ceilings_and_one_of_single_reach_paces_none()
+ {
+    let wide = Config {
+        keys_max: 4_096,
+        ..configured()
+    };
+    let region = |plan: &super::Plan| crate::failover::records::delta_blocks(&plan.layout());
+    // 300 s over the 16,387 blocks less four margins of 32: 300,000,000,000 / 16,259, rounded down.
+    let shared = planned(&wide).expect("the configuration plans");
+    assert_eq!((region(&shared), shared.seal_pace_ns), (16_387, 18_451_319));
+    // 300 s over the 4,099 blocks less 128 is 75.5 ms a block, which the longest hold of 20 ms cuts.
+    let lab = planned(&configured()).expect("the configuration plans");
+    assert_eq!((region(&lab), lab.seal_pace_ns), (4_099, 20_000_000));
+    // The identity table gives an EBS volume shared reach, and instance storage and a rotating disk the reach of
+    // one host.
+    let paces = [
+        (DeviceKind::Ebs, 18_451_319),
+        (DeviceKind::Nvme, 0),
+        (DeviceKind::Hdd, 0),
+    ];
+    for (kind, pace_ns) in paces {
+        let plan = planned_on(&wide, kind).expect("the configuration plans");
+        assert_eq!(plan.seal_pace_ns, pace_ns, "{kind:?}");
+    }
+}
+
+#[test]
 fn an_nvme_plan_holds_256_uncertified_blocks_a_step_of_256_and_a_margin_of_128_over_a_region_of_1024_blocks_or_more()
  {
     let sized = |keys_max| {
@@ -151,6 +178,76 @@ fn changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_and_by_tw
 
 const PACE_ROUNDS: u64 = 1_800;
 const A_ROUND: u64 = 18;
+
+const SPREAD: u64 = 1_000;
+const SPREAD_ROUNDS: u64 = 20;
+
+/// Counts the journal blocks that the second half of [`SPREAD`] REMOVEs take on the plan's owner of a shared
+/// volume, one REMOVE each [`SPREAD_ROUNDS`] rounds of 100 microseconds from a journal at rest, and returns the
+/// plan's pace beside them.
+fn blocks_of_the_second_half_of_a_spread_load() -> (u64, u64) {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the lab configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let (mut rounds, mut open) = (0_u64, false);
+    let (mut began, mut taken) = (None::<u64>, 0_u64);
+    let (mut half, mut blocks) = (None::<u64>, None::<u64>);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if !open {
+            open = rounds % 50 == 0 && opened(&volume);
+            if !open && rounds == CEILING_ROUNDS + 1_000 {
+                round.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        let log = round
+            .storage
+            .with_suffix(|log| (log.idle(), log.head(), log.durable()));
+        let (idle, head, durable) = log.expect("the capture mutex is free ahead of the poll");
+        let at_rest = idle && head == durable;
+        let began = match began {
+            Some(began) => began,
+            None if at_rest => *began.insert(rounds),
+            None => return,
+        };
+        if taken < SPREAD {
+            if (rounds - began).is_multiple_of(SPREAD_ROUNDS) {
+                if taken == SPREAD / 2 {
+                    half = Some(head);
+                }
+                let appended = round.storage.probe_append(round.now * 1_000);
+                assert!(matches!(appended, Some(Ok(_))), "{taken}: {appended:?}");
+                taken += 1;
+            }
+        } else if at_rest {
+            blocks = half.map(|half| head - half);
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let serving = (1, Some(LAB));
+    let (exit, _) = tenure_under(&plan, config.volume_bytes, fresh, serving, script);
+    assert_eq!(exit, Exit::Stopped);
+    let blocks = blocks.expect("the journal came to rest behind the changes");
+    (blocks, plan.seal_pace_ns)
+}
+
+#[test]
+fn the_plan_s_owner_of_a_shared_volume_seals_a_block_each_twenty_milliseconds_under_changes_two_milliseconds_apart()
+ {
+    let (blocks, pace_ns) = blocks_of_the_second_half_of_a_spread_load();
+    assert_eq!(pace_ns, 20_000_000);
+    assert!(
+        (49..=51).contains(&blocks),
+        "{blocks} blocks: the second 500 changes arrive over one second, behind the blocks the tenure earned \
+         ahead of the load, so they take a block each 20 ms, ten to a block; a block each takes 500, and a \
+         block sealed when full takes 9"
+    );
+}
 
 fn paced_under_a_store_of_five_milliseconds(bounds: SuffixBounds) -> (u64, u64) {
     let config = Config {

@@ -1039,6 +1039,101 @@ fn the_flush_interval_seals_the_open_block_only_once_every_sealed_block_is_durab
     assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(1));
 }
 
+/// A log over 64 blocks whose flush interval is 10 ns, paced at `block_ns` a block ahead of its open.
+fn paced(block_ns: u64) -> SuffixLog {
+    let limits = SuffixLimits {
+        flush_ns: 10,
+        ..LIMITS
+    };
+    let mut log = SuffixLog::default();
+    log.paces(block_ns);
+    let suffix = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 64,
+    };
+    let identity = (Crc32c::detect(), shard());
+    assert!(log.open(identity, (limits, &layout(64)), suffix, 0));
+    log
+}
+
+/// Writes the one sealed block of `log` and returns its LSN.
+fn write_sealed(log: &mut SuffixLog) -> u64 {
+    let (lsn, _) = take(log).expect("a sealed block");
+    log.written(lsn);
+    lsn
+}
+
+#[test]
+fn a_paced_log_seals_an_earned_block_at_the_flush_interval_and_holds_the_next_for_its_turn() {
+    let mut log = paced(1_000);
+    // The first record, at 100, earns block 0: it seals at the flush interval, 110.
+    log.append(100, &insert(0, 0)).unwrap();
+    assert_eq!(log.due(), Some(110));
+    log.flush_due(109);
+    assert_eq!(
+        log.head(),
+        0,
+        "block 0 is one nanosecond short of the flush interval"
+    );
+    log.flush_due(110);
+    assert_eq!((log.head(), write_sealed(&mut log)), (1, 0));
+    // Block 1 is earned one pace behind the first record, at 1,100. Its first record came at 120, so the flush
+    // interval alone would seal it at 130, and the record of 600 shares it.
+    log.append(120, &insert(1, 8)).unwrap();
+    assert_eq!(log.due(), Some(1_100));
+    log.flush_due(130);
+    log.append(600, &insert(2, 16)).unwrap();
+    log.flush_due(1_099);
+    assert_eq!(log.head(), 1, "block 1 waits for its turn");
+    log.flush_due(1_100);
+    assert_eq!((log.head(), write_sealed(&mut log)), (2, 1));
+    // Block 2 was earned at 2,100, so behind a rest it seals at the flush interval again.
+    log.append(5_000, &insert(3, 24)).unwrap();
+    assert_eq!(log.due(), Some(5_010));
+    log.flush_due(5_010);
+    assert_eq!((log.head(), write_sealed(&mut log)), (3, 2));
+}
+
+#[test]
+fn a_paced_log_holds_a_block_no_longer_than_its_pace_behind_the_block_s_first_record() {
+    let mut log = paced(1_000);
+    // Six cuts seal six blocks inside 50 ns, so block 6 is earned at 6,000.
+    for at in 0..6 {
+        log.append(at * 10, &insert(at as usize, 8 * at)).unwrap();
+        log.seal_cut();
+        assert_eq!(write_sealed(&mut log), at);
+    }
+    log.append(2_000, &insert(6, 48)).unwrap();
+    assert_eq!(log.due(), Some(3_000));
+    log.flush_due(2_999);
+    assert_eq!(
+        log.head(),
+        6,
+        "block 6 has waited one nanosecond less than the pace"
+    );
+    log.flush_due(3_000);
+    assert_eq!((log.head(), write_sealed(&mut log)), (7, 6));
+}
+
+#[test]
+fn a_pace_of_zero_a_pace_set_behind_the_open_and_a_log_that_turns_hold_no_block() {
+    let unpaced = paced(0);
+    let mut late = paced(0);
+    late.paces(1_000);
+    let mut turning = paced(1_000);
+    turning.turns();
+    for (name, mut log) in [("unpaced", unpaced), ("late", late), ("turning", turning)] {
+        for at in 0..3 {
+            log.append(at * 20, &insert(at as usize, 8 * at)).unwrap();
+            assert_eq!(log.due(), Some(at * 20 + 10), "{name}: block {at}");
+            log.flush_due(at * 20 + 10);
+            assert_eq!(write_sealed(&mut log), at, "{name}");
+        }
+    }
+}
+
 #[test]
 fn a_record_that_does_not_fit_and_a_cut_each_seal_the_open_block_behind_a_sealed_block() {
     let mut log = open(0, 10, 10);
