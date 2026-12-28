@@ -240,24 +240,18 @@
  ],
  "sizes": {
   "object_bytes": [
-   8192,
-   15743,
-   241011,
-   8076
+   1000,
+   4096
   ],
   "metadata_bytes": [
    48,
-   48,
-   48,
-   0
+   48
   ],
   "weights": [
    1,
-   1,
-   1,
    1
   ],
-  "large_object_bytes": 241011,
+  "large_object_bytes": 4096,
   "volume_gib": 64,
   "population_objects": 410000,
   "keys": "uniform"
