@@ -2850,7 +2850,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"row": "Revision"}],
-   "equals": "98"},
+   "equals": "99"},
   {"case": "the_committed_bind_runbook_tells_a_release_that_skipped_a_left_controller_from_one_that_restored",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"step": "3", "field": "Rollback or roll-forward"}],
