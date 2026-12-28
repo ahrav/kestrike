@@ -85,6 +85,13 @@ pub(crate) trait Call {
     fn refused_as(&self) -> Option<&str> {
         None
     }
+
+    /// `called` is `call` with the caller's hook `sent`, which it runs at most once. Over the cell's connection a run says that the whole request was written and that the wait for its reply begins, and a call that returns with no run wrote no whole request, so the owner takes no act of it. The provided body runs `sent` ahead of `call`: there a run says that the call began, so a `Call` that wraps another keeps the connection's meaning only where its own body hands `sent` to `called` of the one it wraps.
+    #[cfg(test)]
+    fn called(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
+        sent();
+        self.call(request)
+    }
 }
 
 fn unhex(text: &str) -> Option<Vec<u8>> {
@@ -876,5 +883,13 @@ impl<C: FnMut() -> Option<u64>> Call for Remote<C> {
     #[cfg(test)]
     fn refused_as(&self) -> Option<&str> {
         self.refused_as.as_deref()
+    }
+
+    #[cfg(test)]
+    fn called(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
+        self.refused_as = None;
+        let id = self.send(request)?;
+        sent();
+        self.reply(id)
     }
 }

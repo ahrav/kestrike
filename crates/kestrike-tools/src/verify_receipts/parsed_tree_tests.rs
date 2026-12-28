@@ -1005,6 +1005,10 @@ const REFUSED: &[(&str, &str)] = &[
         "the build script of kestrike sets it for a build under thread sanitizer",
     ),
     (
+        "spdk_sys_ena_probe_marked",
+        "the build script of spdk-sys sets it where the linked ENA driver defines the probe's mark",
+    ),
+    (
         "target_feature",
         "the compiler sets it from the target and its flags, which the lane's build leaves unread",
     ),

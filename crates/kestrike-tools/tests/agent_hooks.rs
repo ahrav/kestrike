@@ -1759,6 +1759,10 @@ if [ "$pipe" = 141 ]; then pipe=default; else pipe=ignored; fi
 printf '%s|%s|%s|%s' "${refs-absent}" "${LC_ALL-absent}" "${TMOUT-absent}" "$pipe" > "$record"
 "#;
 
+/// `MOVER` stands in for the launcher: `ACT` is the change a case makes while the checks run.
+const MOVER: &str =
+    "#!/bin/sh\ncat > /dev/null\nif [ \"$1\" = pre-push-checks ]; then eval \"$ACT\"; fi\n";
+
 /// The global hook's stand-in that writes its standard input to `guard.input` beside itself and exits
 /// with the value of `GUARD_EXIT`, or 37.
 const KEEPER: &str =
@@ -2744,5 +2748,96 @@ fn pre_push_ends_with_the_tool_s_refusal_of_a_scratch_directory_others_can_write
         );
         assert!(aged(&scratch), "{mode:o}: an entry was made under TMPDIR");
         assert_eq!(names(&scratch), Vec::<String>::new(), "{mode:o}");
+    }
+}
+
+#[test]
+fn a_source_that_names_another_object_at_the_hook_s_end_fails_the_push() {
+    let repo = Repo::new("pre-push-moved");
+    let id = |name: &str| {
+        let done = run(repo.command("git").args(["rev-parse", name]));
+        assert_eq!(done.code, Some(0), "{name}: {done}");
+        done.stdout.trim_end().to_owned()
+    };
+    for name in ["first commit", "second commit"] {
+        let mut git = repo.authored();
+        let commit = crate::git_support::unmaintained(&mut git);
+        let done = run(commit.args(["commit", "-q", "--allow-empty", "--no-verify", "-m", name]));
+        assert_eq!(done.code, Some(0), "{name}: {done}");
+    }
+    let (first, second) = (id("HEAD~1"), id("HEAD"));
+    let zero = "0".repeat(40);
+    let line = |source: &str, object: &str| format!("{source} {object} refs/heads/x {zero}\n");
+    let tag = run(repo.authored().args(["tag", "-a", "-m", "t", "v1", &first]));
+    assert_eq!(tag.code, Some(0), "{tag}");
+    let named = line("refs/heads/x", &first);
+    let tagged = line("refs/tags/v1", &id("v1"));
+    let moves = format!("git update-ref refs/heads/x {second}");
+    let moved = format!(
+        "pre-push: refs/heads/x named {first} as the hook began and names {second} at its end; push again\n"
+    );
+    let rows = [
+        ("nothing moves", named.clone(), "", "", String::new()),
+        (
+            "a branch moves",
+            named.clone(),
+            moves.as_str(),
+            "",
+            moved.clone(),
+        ),
+        (
+            "the second line's branch moves",
+            format!("{tagged}{named}"),
+            &moves,
+            "",
+            moved.clone(),
+        ),
+        (
+            "the user-wide hook moves the branch",
+            named.clone(),
+            "",
+            &moves,
+            moved,
+        ),
+        (
+            "the push names a commit's id",
+            line(&first, &first),
+            &moves,
+            "",
+            String::new(),
+        ),
+        (
+            "the line deletes",
+            DELETION.to_owned(),
+            &moves,
+            "",
+            String::new(),
+        ),
+        (
+            "a search with a space finds its commit",
+            line(":/first commit", &first),
+            "",
+            "",
+            String::new(),
+        ),
+    ];
+    let hooks = repo.install_guard("#!/bin/sh\ncat > /dev/null\neval \"$GUARD_ACT\"\n");
+    for (row, input, act, guard_act, stderr) in rows {
+        for global in ["", hooks.to_str().expect("the path is UTF-8")] {
+            if global.is_empty() && !guard_act.is_empty() {
+                continue;
+            }
+            repo.git(&["config", "--global", "core.hooksPath", global]);
+            repo.git(&["update-ref", "refs/heads/x", &first]);
+            let mut command = repo.hook_with(&hook_text(), MOVER);
+            command.env("ACT", act).env("GUARD_ACT", guard_act);
+            let done = fed(&mut command, &input);
+            assert_eq!(done.stderr, stderr, "{row}: {done}");
+            assert_eq!(
+                done.code,
+                Some(i32::from(!stderr.is_empty())),
+                "{row}: {done}"
+            );
+        }
     }
 }

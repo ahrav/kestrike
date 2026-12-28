@@ -138,6 +138,11 @@ pub(crate) fn ports_in_range(port: u16, ports: u16) -> bool {
     ports > 0 && port.checked_add(ports - 1).is_some()
 }
 
+/// The bytes the boxed station table of `peers` peers holds: what the wire's stage of the bring-up charges for the table, behind the wire's own state. A count whose bytes pass `usize` reads `usize::MAX`, as the request driver's size function does for its own records, so no caller takes a wrapped product for a table that fits.
+pub(crate) fn stations_charge(peers: usize) -> usize {
+    peers.saturating_mul(size_of::<Station>())
+}
+
 /// Whether two of `peers`, each an address and the first of its `ports` consecutive UDP ports, share an address with overlapping port ranges, so that a frame could name either. [`Wire::new`] refuses such a pair as [`WireError::Overlap`], and this is the comparison of two slots of its source table, so a caller that refuses a configuration ahead of the wire's stage asks this same question and copies no comparison. The peers share one count of ports, so where two of them overlap, two that stand next to each other in the order of their addresses and first ports overlap as well: the check sorts a copy of the list and compares neighbours.
 pub(crate) fn overlapping(peers: &[(std::net::Ipv4Addr, u16)], ports: u16) -> bool {
     let source = |&(ip, port): &(std::net::Ipv4Addr, u16)| Source {
