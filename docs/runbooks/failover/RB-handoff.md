@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 102 |
+| Revision | 103 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -466,7 +466,8 @@
   holder, and where a boot has ended that registration
   ([the row REGISTRATION-END](../../storage-assumptions.md#the-assumptions)) the target's restart finds nobody
   holding, refuses `unheld` and parks (`hold-no-holder`,
-  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding)).
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding)). This end is the one shard's: a host that still
+  owns another shard of shared reach keeps running.
 - **Expected invariant:** `resumed-*` leaves the owner serving at its tenure. `withdrawn` means the owner's authority
   withdrew while the request was received or draining. Only a withdrawal for the plan (`entries.withdrawal`
   `planned`) submits the transfer write, in the same turn. Even after a transfer write of unknown outcome,
@@ -910,8 +911,11 @@
   `unavailable`. Where the hold's entry reaches a report the readings below this list apply. A gate that took its predecessor's record holds its readings, against the action too. A gate rebuilt from the controller's log alone holds neither kept reading for an action it restores (`Gate::rebuild` in `failover/rollout/gate.rs`): it releases the action only where it reads condition 2 and condition 6 itself.
   [RB-wave](RB-wave.md) step 7 governs `Abandon`; target ownership and a matching `exited` do not prove
   the transfer write committed. While the former owner's host is live,
-  none of the proofs of RB-wave step 7 holds for this action and the target proof of that `Abandon` reads
-  `TBD - BLOCKS EXECUTION`: escalate to `{escalation_owner}`.
+  proof 3 of RB-wave step 7 is the one that can hold for this action, with no stop of that host: a shard-record read
+  names another host owner at a tenure later than the action's, and that owner's entry in a fresh report reads
+  `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure. Where it does not
+  hold, none of that step's proofs holds: escalate to `{escalation_owner}`. The action's id in the target proof of
+  that `Abandon` reads `TBD - BLOCKS EXECUTION`.
 
   Which write committed is recorded apart from the other three records of this step (Evidence). Where no
   evidence of the transfer write's own outcome stands, this step's record reads "write not attributable". A
@@ -1132,9 +1136,9 @@
   new standby (its row `Protected`) and for the release of the moved
   shard's action, which needs every condition of step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild.
   While the host drains, do not stop, start or reboot its instance: each shard it still owns is handed off from the
-  registration it holds, as step 3 states, so the instance keeps running until each shard handed off from it reads
-  as step 3's rule asks: its record names another host owner that reads `completed` and `serving` at the record's
-  tenure.
+  registration it holds, as step 3 states, so the instance keeps running until no shard record names the host owner
+  and each shard handed off from it reads as step 3's rule asks: its record names another host owner that reads
+  `completed` and `serving` at the record's tenure.
 - **Expected invariant:** a draining host keeps the roles it holds, and a survey that reads it `draining` starts no
   standby enrollment on it: `Zone::choose` in `failover/zone_loop/plan.rs` takes an `active` host, or a `draining`
   one only to keep the standby role its record names (`DirectoryState::Draining`). Once the production gate opens,
