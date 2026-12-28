@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 79 |
+| Revision | 80 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2026,7 +2026,9 @@ for the escalation that the items below name by the source that took the time: a
 `tick_us` of its survey's time, so while each tick's survey takes `tick_us` or longer every step is discarded, and
 the zone takes no lost owner's shard over, replaces no standby and writes no end
 ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). The run reads as `overran` true on
-consecutive documents of one run and as the overrun line of each of those ticks. No row of the alarm catalog reads
+consecutive documents of one run and as the overrun line of each of those ticks. `overran` and the line's `<d>` hold
+the tick's whole time, the seal included. The survey took `tick_us` or longer on a tick whose line's `<i>`, `<v>`,
+`<s>` and `<w>` come to its `<t>` or more. No row of the alarm catalog reads
 either: the sealed status holds no such field, and `status-late` fires only where two accepted statuses stand more
 than its window apart, so a run of ticks between `tick_us` and that window raises no row. What fires later is what
 the missing steps leave behind them, `enrolling-past-stuck-bound` and `shard-unserved` among them: in the loop's
