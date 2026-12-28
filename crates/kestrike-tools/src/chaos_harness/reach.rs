@@ -203,7 +203,7 @@ fn unnamed(text: &str) -> String {
             continue;
         };
         let session = &session[..session.find(|c| !named(c)).unwrap_or(session.len())];
-        if !session.is_empty() && !hosted(session) && !rest[1..].starts_with(ASSUMED) {
+        if !session.is_empty() && !hosted(session) {
             out.push('/');
             out.push_str(SESSION);
             rest = &rest[1 + session.len()..];

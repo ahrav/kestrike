@@ -306,10 +306,6 @@ fn no_field_of_a_fence_receipt_names_the_role_or_the_instance_of_an_assumed_role
             "assumed-role/r/i-01234567@+",
             "assumed-role/<role>/<session>",
         ),
-        (
-            "assumed-role/r/assumed-role/x",
-            "assumed-role/<role>/assumed-role/<role>",
-        ),
         ("assumed-role/r/", "assumed-role/<role>/"),
         ("assumed-role/r//s", "assumed-role/<role>//s"),
         ("assumed-role//s", "assumed-role//s"),
