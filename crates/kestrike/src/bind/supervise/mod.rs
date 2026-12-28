@@ -14,7 +14,7 @@
 //!   and the one table of the exit labels' words ([`LABELS`]).
 //! - `reader` reads from the record's bytes the newest start with its phase and its kept lines, and the
 //!   newest end ([`read`], [`newest`]), and each child of the record in its order ([`runs`], [`recorded`]).
-//! - `exercise` is what the lab exercise's words do beside a running supervisor, in another process: the
+//! - `exercise` is what a lab exercise's commands do beside a running supervisor, in another process: the
 //!   kill of the supervised child through a descriptor held to its recorded identity ([`kill`]), the note
 //!   of it ([`killed`]) and the run of a bind command ([`ran`]).
 //!

@@ -1,7 +1,6 @@
-//! What the exercise's words do in a supervised volume's state directory, beside its supervisor and in
-//! another process than it: the kill of the supervised child with the note of it, which the word `kill`
-//! makes and the word `supervised-restart` reads, and the run of a bind command ahead of a unit's start.
-//! The owner binary's words are thin callers of these three.
+//! What the commands of a lab exercise do in a supervised volume's state directory, beside its supervisor
+//! and in another process than it: the kill of the supervised child, the note of that kill, which a later
+//! command reads, and the run of a bind command ahead of a unit's start.
 //!
 //! Invariants owned by this module:
 //!
@@ -103,7 +102,7 @@ impl Killed {
 }
 
 impl fmt::Display for Killed {
-    /// The kill file's one line without its line feed, which the word `kill` prints as well.
+    /// The kill file's one line without its line feed, which a caller prints as the kill's report.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (volume, incarnation, pid) = (self.volume.as_str(), self.incarnation.get(), self.pid);
         let (start_us, before_us, after_us) = (self.start_us, self.before_us, self.after_us);
@@ -240,14 +239,13 @@ pub fn killed(state: &Path) -> io::Result<Option<Killed>> {
 
 /// Runs `program` with `words` to its end and returns its exit status and the first line of its standard
 /// output, without its line feed and cut at [`READ_BYTES`]: the bind command of a unit's start, whose one
-/// line an operator reads beside its status. The caller gives the program by an absolute path, as the word
-/// `start` holds its bind program to, so no search path is read for it; a bare name would be searched for,
-/// and this function judges no path. The program takes the caller's environment, working directory and
-/// standard error, and the null device as its standard input: the bind runbook runs the bind from its
-/// operator's shell, and the caller stands in that shell's place. The rest of its standard output is read
-/// and dropped, so the program never waits on its reader. The call has no bound in time and signals
-/// nothing: a bind that waits is left as it is, as its runbook states, and the caller's own deadline
-/// bounds the call.
+/// line an operator reads beside its status. The caller gives the program by an absolute path, so no
+/// search path is read for it; a bare name would be searched for, and this function judges no path. The
+/// program takes the caller's environment, working directory and standard error, and the null device as
+/// its standard input: the bind runbook runs the bind from its operator's shell, and the caller stands in
+/// that shell's place. The rest of its standard output is read and dropped, so the program never waits on
+/// its reader. The call has no bound in time and signals nothing: a bind that waits is left as it is, as
+/// its runbook states, and the caller's own deadline bounds the call.
 ///
 /// # Errors
 ///

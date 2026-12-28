@@ -95,7 +95,7 @@ const LEFT: &[Row] = &[
         "bind/supervise/exercise.rs",
         ".spawn()",
         1,
-        "production code: `ran` starts the bind command that the lab exercise's word `start` is \
+        "production code: `ran` starts the bind command that a lab exercise's start is \
          given, and no case of the cell. The scan reads no caller of it; the one case of \
          `supervise/tests.rs` that runs a command through it runs in a one-case child",
     ),
