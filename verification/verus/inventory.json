@@ -64,7 +64,7 @@
     "crates/kestrike/src/storage/coverage/step.rs": "109e128e1595098041fadba8a086ff271f63604a0cf4d13592b7267bbded42d5",
     "crates/kestrike/src/storage/coverage/epochs.rs": "da316e314f580612ddc0f5355c6e63ccffccdf18fb3b4bee7fcf23663419e911",
     "crates/kestrike/src/storage/volume/clock.rs": "159911209b66d94f5e127982a8c596db42f1fc11e9c1924919ac3f93c20c12df",
-    "crates/kestrike/src/storage/volume/following.rs": "5028120a0a7113fd0536a2ebeb2fa04966b9fd275588cff39a53ac56ae10f941"
+    "crates/kestrike/src/storage/volume/following.rs": "f072ce7e8e55f492174a254256b69b57365eeb20e288e003ec1b7dc8b0cf2e60"
   },
   "rows": [
     {"item": "window::contains: exact half-open interval membership", "source": "crates/kestrike/src/failover/window.rs", "class": "verified"},
