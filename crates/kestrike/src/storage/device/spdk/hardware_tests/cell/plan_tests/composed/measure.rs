@@ -7,15 +7,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
+use super::cell::clocked::{Clocks, Provider};
 use super::cell::commands::{Var, crosses, own_euid, within};
 use super::cell::device::{Bound, Spdk};
 use super::cell::inputs::{Inputs, Reader};
 use super::cell::measure::{
     Admitted, Claim, Concluded, Device, MARK_PAUSE, SEALED_FIVE, SEALED_WHOLE, Standing, Tenures,
-    Untenured, admitted_alone, approved, begun, bind, clock_us, collides, concluded, device_of,
-    finished_held, free_pages_of, generator, generator_timed, guarded, hugepaged, inside,
-    kind_gate, load_of, mark_written, parted, pooled, published_pinned, queued, regular, release,
-    runnable, sealing_inputs, settled, shed, short_held, stopped_in, tenures, timely, unwound,
+    Untenured, admitted_alone, approved, begun, bind, clock_held, clock_us, collides, concluded,
+    device_of, finished_held, free_pages_of, generator, generator_timed, guarded, hugepaged,
+    inside, kind_gate, load_of, mark_written, parted, pooled, published_pinned, queued, regular,
+    release, runnable, sealing_inputs, settled, shaped, shed, short_held, stopped_in, tenures,
+    timely, unwound,
 };
 use super::cell::ops::{Compare, Pool, RUN_BYTES};
 use super::cell::owner::{Cpus, Cut, RETIRING, cpus, startable};
@@ -24,7 +26,7 @@ use super::cell::record::{
     Attached, Binding, LOAD_SOURCE, Provenance, RECORD, SAMPLES, busy_relayed, cell_ended,
 };
 use super::cell::said::{entered, said};
-use super::cell::shape::{Arena, Record, VARIABLE};
+use super::cell::shape::{Arena, Record};
 use super::cell::state;
 use super::cell::tools::{
     Clock, MEASURES, MEASURES_BYTES, Pinned, Printed, TAPE, Tools, Unpinned, built,
@@ -40,9 +42,11 @@ pub(super) const USAGE: &str = "\
 composed measure: a workload file that ends with a composition member, against a bound device of the file's
 kind in five phases, or in three, each with or without a phase of fills.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
-volume. It reads the variables of the cell's measure command as that command's usage text states them, less
-KESTRIKE_CELL_CLOCK, which it ignores: it attaches the cases' clock and keeps the harness's bounds where
-KESTRIKE_CELL_SHAPE is unset. It refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds
+volume. It reads the variables of the cell's measure command as that command's usage text states them,
+KESTRIKE_CELL_SHAPE and KESTRIKE_CELL_CLOCK among them: with no shape named each tenure attaches with the shape
+that the product selects for the file's kind, and with no clock word it attaches the shipped provider. RECORD
+states shape_selected, shape_run, shape_product, clock, clock_cause and concurrency as that command's RECORD
+does. It refuses a set KESTRIKE_CELL_STEP. The file's kind picks the binder: ebs binds
 an EBS volume as the cell's measure command does, and nvme and hdd bind a local NVMe disk, an st1 volume or a
 directly attached HDD through the entry binding::kinds, which reads KESTRIKE_CELL_VOLUME, KESTRIKE_CELL_SERIAL
 and KESTRIKE_CELL_KIND as that entry's note states them. The case selects that entry's label at open for the
@@ -185,6 +189,7 @@ pub(super) struct Checked {
     pub(super) compare: Compare,
     pub(super) end: End,
     pub(super) fills: Fills,
+    pub(super) clock: Provider,
     executable_sha256: String,
     tools: Result<Tools, String>,
     shape: Option<serde_json::Value>,
@@ -227,6 +232,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         return Err("KESTRIKE_CELL_STEP: the composed measure takes no step gate".to_owned());
     }
     let (compare, end, fills) = (Compare::named(var)?, End::named(var)?, Fills::named(var)?);
+    let clock = Provider::named(var)?;
     if inputs.class != "characterization" {
         if compare == Compare::Edges {
             return Err(Reader::refused(
@@ -286,11 +292,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         return Err("KESTRIKE_CELL_BYTES".to_owned());
     }
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
-    let recorded = |path: &Path| {
-        let bytes = regular(path).map_err(|_| VARIABLE)?;
-        Record::parse(&bytes)
-    };
-    plan.shape.record = (inputs.shape.as_deref()).map(recorded).transpose()?;
+    plan.shape.record = shaped(inputs.shape.as_deref(), &composed.workload.kind)?;
     composed.spared(fills, plan.shape.concurrency)?;
     composed.held(&plan)?;
     composed.planned(&plan)?;
@@ -321,6 +323,7 @@ pub(super) fn checked(var: Var<'_>) -> Result<Checked, String> {
         compare,
         end,
         fills,
+        clock,
         executable_sha256,
         tools,
         shape,
@@ -610,6 +613,7 @@ fn measured(var: Var<'_>) -> i32 {
         compare,
         end,
         fills,
+        clock,
         executable_sha256,
         tools,
         shape,
@@ -627,6 +631,7 @@ fn measured(var: Var<'_>) -> i32 {
         return usage("measure runs as root in the host's PID namespace");
     }
     let concurrency = plan.shape.concurrency;
+    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
     let kind_word = composed.workload.kind.as_str();
     let kind = |binder| binding::by_kind(var, kind_word, binder);
     let binder = match kind_gate(var, host, &inputs.state, kind_word, &kind) {
@@ -690,7 +695,6 @@ fn measured(var: Var<'_>) -> i32 {
     let mut third: Option<String> = None;
     let mut stated = (None, Vec::new());
     let mut pool_bytes = None;
-    let mut compared = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
         released: unwound(&device, standing, &*binder, limit_us),
@@ -746,6 +750,7 @@ fn measured(var: Var<'_>) -> i32 {
                         fills,
                         end,
                         pool: pool.as_ref(),
+                        clocks: Some(&clocks),
                     };
                     let ran = run::five_phases(bench, &inputs.state, &given, clock_us);
                     let (buffer, seed) = (plan.shape.values().buffer_bytes, tape.header().seed);
@@ -763,7 +768,6 @@ fn measured(var: Var<'_>) -> i32 {
                 let (ran, stopped) = tenures(&of, &mut provenance.io, &mut custody, run, last)?;
                 third = ran.composed;
                 stated = (ran.settings, ran.commands);
-                compared = ran.compared;
                 Ok((ran.cell, stopped))
             });
             concluded(ran, || {
@@ -794,6 +798,7 @@ fn measured(var: Var<'_>) -> i32 {
     let mut after = clock_us;
     let judge = || {
         let judge = || {
+            clock_held(&inputs.class, clocks.word(), clocks.cause().as_deref())?;
             if end == End::Saturation {
                 return short_held(mismatched);
             }
@@ -812,10 +817,13 @@ fn measured(var: Var<'_>) -> i32 {
     let attached = Attached {
         compare: compare.word(),
         end,
+        clock: clocks.word(),
+        clock_cause: clocks.cause(),
+        shape_selected: clocks.selected(),
+        compared: clocks.compared(),
+        notes: clocks.notes(),
         pool_bytes,
-        compared,
         concurrency: Some(concurrency),
-        ..Attached::scripted()
     };
     let mut ended = cell_ended(
         (&inputs, kind_word),

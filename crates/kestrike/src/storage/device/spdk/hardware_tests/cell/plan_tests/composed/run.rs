@@ -2,6 +2,8 @@ use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
+use super::cell::binding::label;
+use super::cell::clocked::{Clocked, Clocks};
 use super::cell::ops::{
     Compared, Drained, Local, Op, Outcome, Pool, STAGED_LIMIT, Written, overstaged,
 };
@@ -32,6 +34,7 @@ pub(super) struct Given<'g> {
     pub(super) fills: Fills,
     pub(super) end: End,
     pub(super) pool: Option<&'g Pool>,
+    pub(super) clocks: Option<&'g Clocks>,
 }
 
 pub(super) struct Ran {
@@ -39,7 +42,6 @@ pub(super) struct Ran {
     pub(super) composed: Option<String>,
     pub(super) settings: Option<serde_json::Value>,
     pub(super) commands: Vec<(&'static str, [u64; 2])>,
-    pub(super) compared: Option<(serde_json::Value, serde_json::Value)>,
 }
 
 pub(super) trait Bench<'a> {
@@ -96,7 +98,7 @@ pub(super) struct Runner<'r, C> {
     fresh: u64,
     settings: Option<serde_json::Value>,
     commands: Vec<(&'static str, [u64; 2])>,
-    compared: Option<(serde_json::Value, serde_json::Value)>,
+    clocks: Option<&'r Clocks>,
 }
 
 #[derive(Clone, Copy)]
@@ -295,6 +297,12 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let cut = record.cut.clone();
         let unproven = record.unproven;
         let stopped = (record.stop.as_deref()).map_or(Ok(()), |stop| Err(Cut::new(stop)));
+        if let Some(clocks) = self.clocks {
+            let records = tenure
+                .as_ref()
+                .map(|_| rig.records().map(|records| &*records));
+            clocks.noted(records.map(label));
+        }
         self.peaks.push(warm_reads_peak(&record, tenure.as_ref()));
         self.opens.push(record);
         match (tenure, command) {
@@ -451,6 +459,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         if span.fresh.is_none() {
             self.drained.push((span.phase, drained));
             self.written.push((span.phase, written));
+        }
+        if let Some(clocks) = self.clocks {
+            clocks.read(tenure.volume(), ran.is_ok());
         }
         let samples = &mut self.samples;
         let mut elapsed_us = None;
@@ -686,6 +697,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         }
     }
 
+    fn readers(&self, opens: usize) -> Result<(), Cut> {
+        self.clocks.map_or(Ok(()), |clocks| clocks.draw(opens))
+    }
+
     pub(super) fn stretch<'a, R: Budgeted<'a> + Opening>(
         &mut self,
         rig: &mut R,
@@ -697,11 +712,11 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
                 let within = self
                     .within
                     .ok_or_else(|| Cut::new("composition: unfitted"))?;
-                let mut composed = Composed::over(rig, &plan.shape, within);
-                composed.compared = self.compared.take();
-                let ended = self.over(&mut composed, stretch);
-                self.compared = composed.compared;
-                ended
+                let mut composed = Composed::over(rig, &plan.shape, within).clocked(self.clocks);
+                match self.clocks {
+                    Some(clocks) => self.over(&mut Clocked::over(&mut composed, clocks), stretch),
+                    None => self.over(&mut composed, stretch),
+                }
             }
             None => self.over(rig, stretch),
         }
@@ -720,12 +735,17 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     };
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
+    run.readers(match run.end {
+        End::Refill => SERVE_OPENS,
+        End::Saturation => 1,
+    })?;
     bench.over(run, Stretch::Serve)?;
     if run.end == End::Saturation {
         return Ok(());
     }
     bench.over(run, Stretch::Zero)?;
     bench.draw(REFILL_OPENS)?;
+    run.readers(REFILL_OPENS)?;
     bench.over(run, Stretch::Refill)
 }
 
@@ -742,6 +762,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         fills,
         end,
         pool,
+        clocks,
     } = *given;
     let slots = NonZeroUsize::new(plan.shape.concurrency as usize);
     let mut runner = Runner {
@@ -766,7 +787,7 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         fresh: plan.shape.keys,
         settings: None,
         commands: Vec::new(),
-        compared: None,
+        clocks,
     };
     let cut = match slots {
         None => Some(Cut::new("concurrency")),
@@ -789,6 +810,5 @@ pub(super) fn five_phases<'a, B: Bench<'a>>(
         composed: runner.lines.map(Lines::into_text),
         settings: runner.settings,
         commands: runner.commands,
-        compared: runner.compared,
     }
 }

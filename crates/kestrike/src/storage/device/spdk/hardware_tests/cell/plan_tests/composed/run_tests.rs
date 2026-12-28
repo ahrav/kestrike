@@ -2,10 +2,11 @@ use std::cell::Cell;
 
 use serde_json::Value;
 
+use super::cell::clocked::Clocks;
 use super::cell::ops::SHARDS;
 use super::cell::owner::{Cut, ENGINE_BUDGET, Opened, Shape};
 use super::cell::owner_tests::Scratch;
-use super::cell::phases::{self, End, PHASES, Plan};
+use super::cell::phases::{self, End, PHASES, Plan, REFILL_OPENS, SERVE_OPENS};
 use super::cell::phases_tests::{FIRST_US, WARM_TAPE, planned};
 use super::cell::sim::Sim;
 use super::cell::tape::Tape;
@@ -31,6 +32,7 @@ fn plain_run(plan: &Plan) -> (Ran, u64) {
         fills: Fills::default(),
         end: End::Refill,
         pool: None,
+        clocks: None,
     };
     let ran = five_phases(&mut rig, scratch.path(), &given, || {
         now.set(now.get() + STEP_US);
@@ -181,6 +183,7 @@ fn full_asked(
         fills,
         end,
         pool: None,
+        clocks: None,
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;
@@ -718,6 +721,10 @@ const GOLDEN_SAMPLES: &str = include_str!("fixtures/samples.jsonl");
 const GOLDEN_COMPOSED: &str = include_str!("fixtures/composed.jsonl");
 
 pub(super) fn fixture_run() -> Ran {
+    fixture_run_under(None)
+}
+
+fn fixture_run_under(clocks: Option<&Clocks>) -> Ran {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
     let tape = Taped::read(TAPE, Some(composed.workload.tape_rows())).unwrap();
@@ -733,6 +740,7 @@ pub(super) fn fixture_run() -> Ran {
         fills: Fills::default(),
         end: End::Refill,
         pool: None,
+        clocks,
     };
     five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;
@@ -770,6 +778,7 @@ fn filled_run(end: End) -> Ran {
         fills,
         end,
         pool: None,
+        clocks: None,
     };
     five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;
@@ -813,8 +822,6 @@ fn a_run_that_ends_behind_its_fills_writes_the_filled_files_and_the_run_of_five_
         ("fills-reads", [0, 3371]),
     ];
     assert_eq!(short.commands, commands);
-    let (shape_run, shape_product) = short.compared.clone().expect("the attach's two shapes");
-    assert!(shape_run.is_object() && shape_product.is_object());
     for phase in named {
         assert!(count(&phased(&short, phase)["evicted"]) > 0, "{phase}");
     }
@@ -850,6 +857,51 @@ fn the_fixture_s_run_writes_the_samples_and_the_composed_text_of_the_golden_file
 }
 
 #[test]
+fn the_word_scripted_gives_the_golden_files_and_a_provider_s_clock_reaches_each_attach_of_the_run()
+{
+    use crate::storage::PhysicalClock;
+    use crate::storage::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+    let scripted = Clocks::scripted();
+    let ran = fixture_run_under(Some(&scripted));
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!((scripted.word(), scripted.cause()), ("scripted", None));
+    assert!(scripted.notes().iter().all(|note| note.wait_us.is_none()));
+    if include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
+        assert_eq!(ran.composed.as_deref(), Some(GOLDEN_COMPOSED));
+        assert_eq!(ran.cell.samples.text(), GOLDEN_SAMPLES);
+    }
+
+    let opened = std::rc::Rc::new(Cell::new(0usize));
+    let open = {
+        let opened = opened.clone();
+        move |_: &dyn Fn() -> bool| {
+            opened.set(opened.get() + 1);
+            let (clock, script) = ScriptedClock::with_script();
+            script.trusted(TEST_EARLIEST, TEST_EARLIEST + 2_000_000);
+            Ok(clock as Box<dyn PhysicalClock>)
+        }
+    };
+    let tick = Cell::new(5_000_000_000u64);
+    let ticks = move || {
+        tick.set(tick.get() + 1_000);
+        Some(tick.get())
+    };
+    let provided = Clocks::over(Box::new(open), Box::new(ticks));
+    let ran = fixture_run_under(Some(&provided));
+    assert_eq!(ran.cell.cut, None);
+    assert_eq!((provided.word(), provided.cause()), ("segment", None));
+    let notes = provided.notes();
+    assert_eq!((ran.cell.opens.len(), notes.len()), (3, 3));
+    assert!(notes.iter().all(|note| note.wait_us.is_some()), "{notes:?}");
+    assert_eq!(
+        opened.get(),
+        2 * (SERVE_OPENS + REFILL_OPENS),
+        "two readers an open"
+    );
+    assert_eq!(phase_names(&ran), PHASES);
+}
+
+#[test]
 fn a_run_s_attaches_are_charged_against_the_budget_less_the_invalidation_history() {
     use super::input_tests::{TAPE, WORKLOAD};
     let composed = Composed::parse(WORKLOAD.as_bytes()).unwrap();
@@ -866,6 +918,7 @@ fn a_run_s_attaches_are_charged_against_the_budget_less_the_invalidation_history
         fills: Fills::default(),
         end: End::Refill,
         pool: None,
+        clocks: None,
     };
     super::rig::attached_under();
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
@@ -946,6 +999,7 @@ fn a_run_cuts_at_its_tape_where_a_row_s_word_has_a_share_of_zero_or_no_member_st
             fills: Fills::default(),
             end: End::Refill,
             pool: None,
+            clocks: None,
         };
         let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
             now += STEP_US;
@@ -1174,6 +1228,7 @@ fn a_run_whose_clock_fails_at_a_reading_of_steady_is_cut_clock_and_ends_its_text
         fills: Fills::default(),
         end: End::Refill,
         pool: None,
+        clocks: None,
     };
     for later in 0..48u64 {
         let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
@@ -1217,6 +1272,7 @@ fn a_run_with_a_member_that_its_limit_cuts_in_steady_ends_its_text_with_an_open_
         fills: Fills::default(),
         end: End::Refill,
         pool: None,
+        clocks: None,
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;
@@ -1258,6 +1314,7 @@ fn a_run_whose_invalidation_history_exceeds_its_budget_is_cut_ahead_of_its_first
         fills: Fills::default(),
         end: End::Refill,
         pool: None,
+        clocks: None,
     };
     let ran = five_phases(&mut rig, Scratch::new().path(), &given, || {
         now += STEP_US;

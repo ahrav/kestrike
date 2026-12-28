@@ -199,7 +199,13 @@ fn over(
     late: Option<(usize, Option<u64>)>,
     closed: Closed,
 ) -> Looped {
-    let storage = substitute(&shape(), false, (member(ENGINE_BUDGET).retired_units, 0)).unwrap();
+    let storage = substitute(
+        &shape(),
+        false,
+        (member(ENGINE_BUDGET).retired_units, 0),
+        None,
+    )
+    .unwrap();
     let log = Rc::new(RefCell::new(Vec::new()));
     let now = Cell::new(0u64);
     let tick = || {

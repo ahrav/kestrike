@@ -229,6 +229,60 @@ fn the_record_s_member_full_states_the_drive_the_boot_the_span_the_settings_and_
 }
 
 #[test]
+fn with_no_shape_named_the_input_check_takes_the_product_s_shape_of_the_file_s_kind_and_the_clock_word_of_the_measure_command()
+ {
+    use super::cell::clocked::Provider;
+    use super::cell::shape::Record;
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let kind = "\"kind\": \"made-composed\"";
+    assert_eq!(WORKLOAD.matches(kind).count(), 1);
+    let check = |word: &str, changes: &[(&str, &str)]| {
+        let workload = scratch.path().join(format!("{word}.json"));
+        let text = WORKLOAD.replace(kind, &format!("\"kind\": \"{word}\""));
+        std::fs::write(&workload, text).unwrap();
+        let mut changed = given(&whole, &[("WORKLOAD", workload.to_str().unwrap())]);
+        changed.extend(given(&HashMap::new(), changes));
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into)))
+    };
+    let values = |record: Option<Record>| record.map(|record| record.values());
+    for word in ["ebs", "nvme", "hdd"] {
+        let read = check(word, &[]).unwrap_or_else(|why| panic!("{word}: {why}"));
+        let product = Record::selected(word).unwrap();
+        assert!(product.is_some(), "{word}");
+        assert_eq!(values(read.plan.shape.record), values(product), "{word}");
+        assert_eq!(read.clock, Provider::Segment, "{word}: the unset word");
+    }
+    let unkinded = check("made-composed", &[]).unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(
+        values(unkinded.plan.shape.record),
+        None,
+        "a kind outside the product's"
+    );
+
+    let named = scratch.path().join("shape.json");
+    let record = r#"{"read_ops":2,"read_commands":1,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    std::fs::write(&named, record).unwrap();
+    let read = check("nvme", &[("SHAPE", named.to_str().unwrap())]).unwrap();
+    let stated = Record::parse(record.as_bytes()).unwrap();
+    assert_eq!(
+        values(read.plan.shape.record),
+        Some(stated.values()),
+        "a named shape stays"
+    );
+
+    let scripted = check("nvme", &[("CLOCK", "scripted")]).unwrap();
+    assert_eq!(scripted.clock, Provider::Scripted);
+    let refused = check("nvme", &[("CLOCK", "monotonic")])
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_CLOCK: monotonic: segment or scripted"
+    );
+}
+
+#[test]
 fn the_input_check_refuses_an_input_that_crosses_a_link_at_the_composed_file_s_name() {
     let scratch = Scratch::new();
     let whole = composed_inputs(&scratch);
