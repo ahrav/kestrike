@@ -1103,7 +1103,7 @@ impl<'s> PortBoard<'s> {
         if !self.ended.get() && (!valid || self.asked.get().is_some()) {
             self.write(valid, link, recoveries, read);
         } else if self.handed.get() != Some((recoveries, link)) {
-            // A control's planted defect: the look hands the recoveries on with the seven alone.
+            // A control's planted defect: the look hands the recoveries and the link on with the seven alone.
             #[cfg(test)]
             if planted(Plant::TwoWithTheSevenAlone) {
                 return;
@@ -1455,7 +1455,7 @@ pub(crate) enum Plant {
     DriverKept,
     /// The polling side reports each endpoint's row with no active session.
     RowsIdle,
-    /// The look at the port hands its recoveries to the shell only where it writes the port's seven members.
+    /// The look at the port hands its recoveries and its link to the shell only where it writes the port's seven members.
     TwoWithTheSevenAlone,
 }
 

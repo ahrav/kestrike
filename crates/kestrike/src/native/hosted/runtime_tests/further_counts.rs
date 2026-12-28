@@ -2,7 +2,7 @@
 //!
 //! Each of the two decision cases compares the whole snapshots of two runs that differ in one cause: a link that fails the client's calls beside an owner that stays silent, and a port that recovers beside one that stands. A service tells the two causes of a pair apart only where their snapshots differ. Each other case holds the sentences of the contract on the four that its comment names: one sentence, or the sentences that one run shows, in sequence where the case names its turns.
 //!
-//! The cases over the mock port run the runtime's body on the case's own thread, so each names the turn whose look wrote what it reads. The cases over the simulated link and over the transport that no datagram crosses start a polling thread, and the ones that name a turn hold that thread at the gate and step it. The case of the stop starts a polling thread whose body writes the port's two through the shell itself.
+//! The cases over the mock port run the runtime's body on the case's own thread, so each names the turn whose look wrote what it reads. The cases over the simulated link and over the transport that no datagram crosses start a polling thread, and the ones that name a turn hold that thread at the gate and step it. The case of the stop starts a polling thread whose body writes the port's two and its link through the shell itself.
 
 use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
@@ -273,7 +273,7 @@ fn a_send_taken_short_or_not_at_all_and_an_invalidate_failed_at_its_offer_fail_n
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// A look writes the port's two with the seven where it writes the seven, and alone where it finds the two changed; a look that writes no seven and finds the two as they were writes nothing. Over the mock port, turn by turn, with one read of the port in the whole run. The case scripts the runtime's clock at one instant, so each pickup of the run reads that instant and a note left behind the read falls inside the interval between two reads at any pace of the run:
+/// A look writes the port's two and its link with the seven where it writes the seven, and without them where it finds the two or the link changed; a look that writes no seven and finds the two and the link as it last wrote them writes nothing. Over the mock port, turn by turn, with one read of the port in the whole run. The case scripts the runtime's clock at one instant, so each pickup of the run reads that instant and a note left behind the read falls inside the interval between two reads at any pace of the run:
 ///
 /// - Ahead of the first turn all four read absent and the link reads up: no look has written. That call leaves a note.
 /// - The first turn's look reads the port for the note and writes the seven and the two in one write: the six counts as the mock port gives them with the scripted instant, no recovery begun and none that left the link up. The second turn's look writes nothing: the note the first step left asks no read inside the interval between two reads.
