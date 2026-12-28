@@ -23,7 +23,7 @@ use super::block::{Block, Tag};
 use super::commands::{overwrite, pending, readback, waited};
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
-    FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, own, passed, picked, roomy,
+    FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, own, passed, picked, roomy, turn,
     turned, unit,
 };
 use super::form::Form;
@@ -123,7 +123,7 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
     }
     picked(&mut disk, 8);
     assert_eq!(record("overwrite"), None, "a pick publishes no record");
-    disk.desk.borrow_mut().turned();
+    turn(&disk.desk);
     let sequence = |at: usize| first + at as u64;
     let of = |ask: u64| json!({"form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "session": SESSION, "ask": ask});
     let differs = |offset: u64, tag: Option<&str>, sequence: Option<u64>| json!({"offset": offset, "tag": tag, "session": tag.map(|_| SESSION), "sequence": sequence});

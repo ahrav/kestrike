@@ -1,20 +1,18 @@
 //! The recording disk's desk: the ask that the owner's last look found, and the records of the disk that wait for
 //! their publication. The disk runs inside the cache's pick of completions, which may not block, so there it reads and
-//! writes the desk alone. The owner's turn does what reaches the state directory, on the thread that also picks: at most
-//! once in [`ASK_PERIOD_US`] it reads the ask and the open record, and it publishes each record that waits, with its
-//! syncs. The next pick waits for that turn, so a slow state directory delays it, and the owner's next Report.
+//! writes the desk alone. The owner's turn runs on the thread that also picks, and it too reads and writes memory alone:
+//! it hands the tenure's [`Worker`] a look, at most one in [`ASK_PERIOD_US`], and each record that waits, and takes the
+//! answer at a later turn. The desk holds no path of the state directory, so neither can reach it.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use super::super::super::cell::commands::told;
-use super::super::super::cell::exercise::{opening, record_name};
 use super::super::super::cell::inputs::Base;
-use super::super::super::cell::owner::Opened;
-use super::super::super::cell::state;
-use super::super::instants::{ASK_PERIOD_US, line, recorded};
-use super::records::{ASK, Act, Answer, Ask};
+use super::super::instants::{ASK_PERIOD_US, line};
+use super::records::{Act, Answer, Ask};
+use super::worker::{Done, Exchange, Piece, Worker};
 
 /// How long the disk waits for the terminals of its own writes when the tenure hands its driver back.
 pub(crate) const PATIENCE_US: u64 = 1_000_000;
@@ -38,13 +36,16 @@ thread_local! {
     pub(super) static TURNS: RefCell<Option<Shared>> = const { RefCell::new(None) };
 }
 
-/// `Turning` removes its thread's desk at its drop, on return and on unwind.
+/// `Turning` removes its thread's desk at its drop and closes the desk's exchange, on return and on unwind, so the
+/// worker ends behind the piece it has.
 #[must_use = "the thread's desk is removed when this guard drops"]
 pub(super) struct Turning(std::marker::PhantomData<*const ()>);
 
 impl Drop for Turning {
     fn drop(&mut self) {
-        TURNS.take();
+        if let Some(desk) = TURNS.take() {
+            desk.borrow_mut().exchange.close();
+        }
     }
 }
 
@@ -70,99 +71,118 @@ pub(crate) fn turned() {
 }
 
 /// `asked` is what the last look found, until the disk's next pick takes it or leaves it for a later look, and
-/// `answered` is the number of the last ask the disk took. `refused` is set once an ask that the disk does not take was
-/// told. `waits` holds at most one record of a kind. `unconfirmed` is set once a record's publication failed: nothing
-/// is published behind that, since the entry at the record's name can then be another writer's.
+/// `answered` is the number of the last ask the disk took. `looked_us` is the reading at which the last look was handed
+/// over. `refused` is set once an ask that the disk does not take was told. `waits` holds at most one record of a kind.
+/// `unconfirmed` is set once a record's publication failed. `unwound` holds what a pick of the driver said that unwound
+/// at the hand-back.
 pub(super) struct Desk {
-    pub(super) armed: Armed,
+    pub(super) clock: fn() -> Option<u64>,
+    pub(super) patience_us: u64,
+    exchange: Exchange,
     pub(super) asked: Option<Ask>,
     pub(super) answered: u64,
     looked_us: u64,
     refused: bool,
     waits: Vec<(Act, String)>,
     pub(super) unconfirmed: bool,
+    pub(super) unwound: Option<String>,
 }
 
-impl From<Armed> for Shared {
-    fn from(armed: Armed) -> Self {
-        Self::new(RefCell::new(Desk {
-            armed,
-            asked: None,
-            answered: 0,
-            looked_us: 0,
-            refused: false,
-            waits: Vec::new(),
-            unconfirmed: false,
-        }))
-    }
+/// `laid` lays the desk of a tenure that `armed` arms, with the worker that serves it once a thread runs it.
+pub(super) fn laid(armed: Armed) -> (Shared, Worker) {
+    let (exchange, worker) = Worker::new(armed.dir, armed.base, armed.ordinal);
+    let desk = Desk {
+        clock: armed.clock,
+        patience_us: armed.patience_us,
+        exchange,
+        asked: None,
+        answered: 0,
+        looked_us: 0,
+        refused: false,
+        waits: Vec::new(),
+        unconfirmed: false,
+        unwound: None,
+    };
+    (Rc::new(RefCell::new(desk)), worker)
 }
 
 impl Desk {
-    /// `turned` is the disk's part of the owner's turn: a look for an ask, and behind it the publication of what
-    /// waits.
+    /// `turned` is the disk's part of the owner's turn. It takes the answer that the worker has ready and hands over one
+    /// piece, and it never waits: while the worker has a piece, what is due keeps its place. A record goes ahead of a
+    /// look, so a directory so slow that a look is always due holds back no record.
     pub(super) fn turned(&mut self) {
-        if let Some(now) = (self.armed.clock)() {
+        if let Some(done) = self.exchange.taken() {
+            self.done(done);
+        }
+        if self.exchange.free() {
+            self.record();
+        }
+        if self.exchange.free()
+            && let Some(now) = (self.clock)()
+        {
             self.look(now);
         }
-        self.publish();
     }
 
-    /// `look` reads the directory for an ask at most once in [`ASK_PERIOD_US`]. An ask stands for a later look where the
-    /// start's open record does not stand yet, where the disk finds no free buffer for it, and where the disk does not
-    /// take it now. The disk takes no ask for the stream once that has ceased, at this look or a later one. An ask of
-    /// another session than the accepted open's is told once and taken by no look.
+    /// `settled` hands over each record that waits and takes the answer to each piece. The hand-back of the driver calls
+    /// it, behind which no turn comes and no pick serves, so there the owner may wait. The count of the pieces bounds that
+    /// wait, and no clock does.
+    pub(super) fn settled(&mut self) {
+        loop {
+            if let Some(done) = self.exchange.awaited() {
+                self.done(done);
+            }
+            if self.waits.is_empty() {
+                return;
+            }
+            self.record();
+        }
+    }
+
+    /// `look` hands over a look for an ask, at most one in [`ASK_PERIOD_US`], and none while an ask stands on the desk:
+    /// so `answered` stays as it is until the look's answer is taken, and no look finds an ask that the disk took
+    /// meanwhile. An ask stands for a later look where the start's open record does not stand yet, where the disk finds
+    /// no free buffer for it, and where the disk does not take it now. The disk takes no ask for the stream once that has
+    /// ceased, at this look or a later one. An ask of another session than the accepted open's is told once and taken by
+    /// no look.
     fn look(&mut self, now: u64) {
-        if now.saturating_sub(self.looked_us) < ASK_PERIOD_US {
+        if self.asked.is_some() || now.saturating_sub(self.looked_us) < ASK_PERIOD_US {
             return;
         }
         self.looked_us = now;
-        self.asked = self.due().unwrap_or_else(|why| {
-            if !std::mem::replace(&mut self.refused, true) {
-                told(format_args!("{why}"));
+        let answered = self.answered;
+        self.exchange.hand(Piece::Look { answered });
+    }
+
+    fn done(&mut self, done: Done) {
+        match done {
+            Done::Look(Ok(ask)) => self.asked = ask,
+            Done::Look(Err(why)) => {
+                if !std::mem::replace(&mut self.refused, true) {
+                    told(format_args!("{why}"));
+                }
             }
-            None
-        });
-    }
-
-    /// `due` is an ask that the disk has not taken, of the session that the start's accepted open record states.
-    fn due(&self) -> Result<Option<Ask>, String> {
-        let Armed {
-            dir, base, ordinal, ..
-        } = &self.armed;
-        let ask = recorded::<Ask>(dir, ASK, *ordinal, base)?;
-        let Some(ask) = ask.filter(|ask| ask.of.ask > self.answered) else {
-            return Ok(None);
-        };
-        let Some((open, _)) = opening(dir, *ordinal, base)? else {
-            return Ok(None);
-        };
-        if open.open == Opened::Refused || open.session != Some(ask.of.session) {
-            let name = record_name(ASK, *ordinal);
-            return Err(format!(
-                "{name} is of another session than the start's accepted open"
-            ));
+            Done::Record(Ok(())) => {}
+            Done::Record(Err(why)) => {
+                told(format_args!("{why}"));
+                self.unconfirmed = true;
+            }
         }
-        Ok(Some(ask))
     }
 
-    /// `put` leaves `record` for the next publication, in the place of one of its kind that waits.
+    /// `put` leaves `record` for the next publication, in the place of one of its kind that waits. So the record of a
+    /// stream's end takes the place of one that states the stream as running, or comes behind it where the worker has
+    /// that one.
     pub(super) fn put<T: Answer>(&mut self, record: &T) {
         self.waits.retain(|(waiting, _)| *waiting != T::ACT);
         self.waits.push((T::ACT, line(record)));
     }
 
-    /// `publish` writes each record that waits, in the order the disk left them. The owner's turn calls it, and the
-    /// hand-back of the driver, behind which no turn comes.
-    pub(super) fn publish(&mut self) {
-        for (act, record) in std::mem::take(&mut self.waits) {
-            if self.unconfirmed {
-                return;
-            }
-            let name = record_name(act.kind(), self.armed.ordinal);
-            if let Err(error) = state::publish(&self.armed.dir, &name, record.as_bytes()) {
-                told(format_args!("{name}: {:?}", error.kind()));
-                self.unconfirmed = true;
-            }
+    /// `record` hands over the record that waits longest, if any.
+    fn record(&mut self) {
+        if !self.waits.is_empty() {
+            let (act, line) = self.waits.remove(0);
+            self.exchange.hand(Piece::Record { act, line });
         }
     }
 }
