@@ -86,13 +86,14 @@ pub(super) fn handover<'w>(
     }
 }
 
-/// The first argument of [`recover`](crate::host::recover()) and of [`bring_up`](crate::host::bring_up()).
-pub(super) type Gated<'g> = &'g HostGate;
+/// The shape of the first argument of [`recover`](crate::host::recover()) and of [`bring_up`](crate::host::bring_up())
+/// for the gate type `G` that its user names: a borrow of the gate alone.
+pub(super) type Gated<'g, G> = &'g G;
 
 /// The gate alone, which is all that these calls take. The measured tree's form hands beside it the constant reading of
 /// the initial time namespace, so the tenure holds its process to no time namespace on either tree: a caller that runs
 /// on a host and needs the product's check makes it itself, as that tree's gated owner's command does.
-pub(super) fn gated(gate: &HostGate) -> Gated<'_> {
+pub(super) fn gated(gate: &HostGate) -> Gated<'_, HostGate> {
     gate
 }
 

@@ -59,13 +59,14 @@ pub(super) fn handover<'w>(
     }
 }
 
-/// The first argument of [`recover`](crate::host::recover()) and of [`bring_up`](crate::host::bring_up()).
-pub(super) type Gated<'g> = (&'g HostGate, &'g Source<'g>);
+/// The shape of the first argument of [`recover`](crate::host::recover()) and of [`bring_up`](crate::host::bring_up())
+/// for the gate type `G` that its user names: a borrow of the gate beside one of a time namespace's source.
+pub(super) type Gated<'g, G> = (&'g G, &'g Source<'g>);
 
 /// The gate beside the constant reading of the initial time namespace, as the host's cases hand it, so the tenure holds
 /// its process to no time namespace on either tree: a caller that runs on a host and needs the product's check makes it
 /// itself, as the gated owner's command does with [`Source::host`].
-pub(super) fn gated(gate: &HostGate) -> Gated<'_> {
+pub(super) fn gated(gate: &HostGate) -> Gated<'_, HostGate> {
     (gate, &Source::INITIAL)
 }
 
