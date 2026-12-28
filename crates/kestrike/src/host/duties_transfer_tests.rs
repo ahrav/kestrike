@@ -337,6 +337,55 @@ fn a_requested_transfer_hands_the_shard_to_its_standby_which_serves_every_acknow
     );
 }
 
+#[test]
+fn a_tenure_with_a_failed_metadata_write_rolls_at_a_transfer_request_and_the_next_hands_the_shard_over()
+ {
+    use super::roll_tests::{Trigger, reset, started_kind};
+    use super::step_tests::{Choices, Reached, run_cycle_as, warm_objects};
+    use crate::failover::planned::ExitKind;
+    use crate::host::recover_tests::Identity;
+    let c = crate::failover::takeover::tests::c_host();
+    let mut volume = warm();
+    let before = record_of(&volume.0);
+    let own = before.owner;
+    let registry = own_alone();
+    let mut held = warm_objects();
+    let (mut choices, mut reached) = (Choices::of(7), Reached::default());
+    let tenures = [
+        (
+            (Identity::owner(), Some(Trigger::StrayedTransfer)),
+            Some(ExitKind::Roll { publish: true }),
+            (own, Some(c), before.attempts + 1),
+        ),
+        (
+            (Identity::owner(), Some(Trigger::Transfer)),
+            Some(ExitKind::Transfer { target: c }),
+            (c, None, before.attempts + 3),
+        ),
+        (
+            (Identity::standby(), None),
+            None,
+            (c, None, before.attempts + 4),
+        ),
+    ];
+    for ((identity, trigger), started, left) in tenures {
+        reset();
+        let world = (identity, registry.clone());
+        let kept = (&mut held, &mut choices, &mut reached);
+        let cycled =
+            crate::host::serve::tests::inline(|| run_cycle_as(world, volume, kept, trigger));
+        let (next, _, _) = cycled.unwrap_or_else(|failure| panic!("{trigger:?}: {failure}"));
+        let record = record_of(&next.0);
+        assert_eq!(started_kind(), started, "{trigger:?}");
+        assert_eq!(
+            (record.owner, record.standby, record.attempts),
+            left,
+            "{trigger:?}"
+        );
+        volume = next;
+    }
+}
+
 /// How the store answers the transfer write, the first write that names the standby owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Answer {

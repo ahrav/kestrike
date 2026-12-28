@@ -201,6 +201,8 @@ pub(crate) enum Trigger {
     Abrupt,
     /// An authenticated request to transfer the shard to the standby the tenure's record names.
     Transfer,
+    /// [`Trigger::Transfer`]'s request to a tenure with one failed metadata write. The tenure ends in its own roll.
+    StrayedTransfer,
     /// An authenticated request for a same-host restart.
     Requested,
     /// An authenticated request for a same-host restart, delivered to duties that hold no bound roll once the
@@ -218,6 +220,7 @@ impl Trigger {
             | Self::Closed
             | Self::Abrupt
             | Self::Transfer
+            | Self::StrayedTransfer
             | Self::Requested
             | Self::RequestedClosed => NEVER,
         }
@@ -226,15 +229,15 @@ impl Trigger {
     pub(super) fn plant(self, duties: &mut CaptureDuties<'_>) -> bool {
         match self {
             Self::Handoff | Self::Slot | Self::Closed | Self::Abrupt => true,
-            Self::Transfer | Self::Requested | Self::RequestedClosed => {
+            Self::Transfer | Self::StrayedTransfer | Self::Requested | Self::RequestedClosed => {
                 let Some(record) = duties.read.as_ref().map(|read| *read.value()) else {
                     return false;
                 };
                 let kind = match (self, record.standby) {
-                    (Self::Transfer, Some(target)) => {
+                    (Self::Transfer | Self::StrayedTransfer, Some(target)) => {
                         crate::failover::planned::Kind::Transfer { target }
                     }
-                    (Self::Transfer, None) => return false,
+                    (Self::Transfer | Self::StrayedTransfer, None) => return false,
                     _ => crate::failover::planned::Kind::Restart,
                 };
                 let bytes = super::transfer_tests::sealed(&record, kind, 1);

@@ -2167,10 +2167,15 @@ pub(super) fn run_cycle_as(
     use super::roll_tests::Trigger;
     let requested = matches!(
         roll,
-        Some(Trigger::Transfer | Trigger::Requested | Trigger::RequestedClosed)
+        Some(
+            Trigger::Transfer
+                | Trigger::StrayedTransfer
+                | Trigger::Requested
+                | Trigger::RequestedClosed
+        )
     );
     crate::host::serve::loop_tests::staged_restart_as(identity, (volume, registry), |mut stage| {
-        if roll.is_some() {
+        if roll.is_some_and(|roll| roll != Trigger::Transfer) {
             stage.rounds.write_once(&layout());
         }
         let policy = roll.map_or(1_000_000, Trigger::period);
