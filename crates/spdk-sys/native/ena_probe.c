@@ -73,17 +73,17 @@ enum {
 	DEV_STS_RESET_IN_PROGRESS = 0x8,
 	/*
 	 * The two timeouts the capabilities state, in units of 100 ms, one
-	 * value of each for a run. A run whose device answers a reset states
-	 * the largest value the reset timeout's field holds, 3.1 s, and a run
-	 * whose device completes an admin command the largest of the admin
-	 * timeout's, 1.5 s: an answer that comes late, where the device's
-	 * thread lost a turn on a loaded host, still comes inside it. Where
-	 * such a run leaves a later reset or command without an answer, the
+	 * value of each for a run. Every run states the largest value the
+	 * reset timeout's field holds, 3.1 s, and a run whose device
+	 * completes an admin command the largest of the admin timeout's,
+	 * 1.5 s: an answer that comes late, where the device's thread lost a
+	 * turn on a loaded host, still comes inside it. Where a run leaves a
+	 * reset, or a command behind one it completed, without an answer, the
 	 * driver waits that long timeout out, once for each such wait. A run
-	 * whose device answers no reset, or completes no command, states one
-	 * unit for that timeout, which the driver waits out. The driver's
-	 * wait for a register read's answer is its own 200 ms, which no
-	 * capability states.
+	 * whose device completes no command states one unit for the admin
+	 * timeout, which the driver waits out. The driver's wait for a
+	 * register read's answer is its own 200 ms, which no capability
+	 * states.
 	 */
 	TIMEOUT_WAITED_OUT = 1,
 	RESET_TIMEOUT_ANSWERED = 31,
@@ -509,7 +509,7 @@ int main(int argc, char **argv)
 	static struct device device;
 	struct rte_pci_driver *driver;
 	unsigned freed, holding;
-	unsigned reset_timeout, admin_timeout;
+	unsigned admin_timeout;
 	uint32_t controller = CONTROLLER_VERSION;
 	sigset_t alarms;
 	cpu_set_t cpus;
@@ -543,10 +543,11 @@ int main(int argc, char **argv)
 	 * thread with it, whatever else holds. A wait the driver waits out on
 	 * these paths is 200 ms, for a register read whose answer does not
 	 * come, or the timeout the capabilities state for a reset or an admin
-	 * command the device leaves without an answer: 3.1 s or 1.5 s in a
-	 * run whose device answered an earlier one, and 100 ms in a run whose
-	 * device answers none of that kind. A probe meets a handful of those
-	 * waits and ends within about five seconds, a twelfth of the alarm.
+	 * command the device leaves without an answer: 3.1 s for a reset, and
+	 * for a command 1.5 s in a run whose device completed an earlier one
+	 * and 100 ms in a run whose device completes none. A probe meets a
+	 * handful of those waits and ends within about five seconds, a
+	 * twelfth of the alarm.
 	 *
 	 * A disposition that ignores the alarm's signal and a mask that
 	 * blocks it both pass from the process that started this one, so the
@@ -587,16 +588,15 @@ int main(int argc, char **argv)
 	store(&device, REG_VERSION, 2u << 8);
 	store(&device, REG_CONTROLLER_VERSION, controller);
 	/*
-	 * A run states one value of each timeout. The device answers a reset
-	 * where it takes one, and an admin command where it completes one,
-	 * and such a run states the long timeout, which the driver waits out
-	 * where the device leaves a later reset or command without an answer.
-	 * The short value is for a run whose device is to take no reset, and
-	 * for one whose device completes no command.
+	 * A run states one value of each timeout. Every run states the long
+	 * reset timeout, which the driver waits out where the device leaves a
+	 * reset without an answer. A run whose device completes an admin
+	 * command states the long admin timeout, which the driver waits out
+	 * where the device leaves a later command without an answer. The
+	 * short value is for a run whose device completes no command.
 	 */
-	reset_timeout = device.takes == 0 ? TIMEOUT_WAITED_OUT : RESET_TIMEOUT_ANSWERED;
 	admin_timeout = device.admin == ADMIN_SILENT ? TIMEOUT_WAITED_OUT : ADMIN_TIMEOUT_ANSWERED;
-	store(&device, REG_CAPS, capabilities(reset_timeout, admin_timeout));
+	store(&device, REG_CAPS, capabilities(RESET_TIMEOUT_ANSWERED, admin_timeout));
 	store(&device, REG_DEV_STS, DEV_STS_READY);
 
 	snprintf(pci.name, sizeof(pci.name), "0000:00:05.0");
