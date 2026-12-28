@@ -102,6 +102,7 @@ mod verification {
     fn the_report_window_closes_and_renews_by_its_rule_over_four_events() {
         let (token, delta, deadline, state, mut closes, mut reference, mut machine) = reporting();
         let mut reopened = false;
+        let fills = machine.fills;
         for _ in 0..4 {
             let sent = Sent::any();
             let before = reference;
@@ -122,6 +123,7 @@ mod verification {
                 "each event's outcome equals the reference's"
             );
             assert!(machine.state() == state, "the state stays");
+            assert!(machine.fills == fills, "the fill latch stays");
             assert!(
                 machine.window_start() == reference.start,
                 "the window start equals the reference's"

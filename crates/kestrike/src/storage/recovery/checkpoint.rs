@@ -3901,7 +3901,10 @@ mod verification {
             charged == touched && per == 1,
             "a slot in one-unit windows is charged one window a unit"
         );
-        kani::cover!(charged > touched, "a slot with split reads is charged more");
+        kani::cover!(
+            charged > touched && per == 1,
+            "a slot with split reads is charged more"
+        );
     }
 
     #[kani::proof]

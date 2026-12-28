@@ -267,4 +267,6 @@ impl ActivationStep {
 }
 
 #[cfg(kani)]
+mod header_kani;
+#[cfg(kani)]
 mod tail_kani;

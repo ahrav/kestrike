@@ -25,6 +25,7 @@ mod verification {
         kani::cover!(at == RECORD_LEN - 1, "a nonzero last byte");
         let dirty = dirty(&record);
         assert!(dirty <= at, "the fold leaves out no nonzero tail byte");
+        assert!(dirty >= TAIL_AT, "the fold starts behind the header");
         assert!(
             dirty == TAIL_AT || dirty.is_multiple_of(CHUNK),
             "the fold starts at the tail or at a chunk"
