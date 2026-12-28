@@ -722,6 +722,114 @@ pub(crate) fn tenure_replacing(
 /// holds a one-unit reservation of that object, which it never publishes, while it publishes the replacement: the
 /// reservation takes the lowest free unit and the replacement's payload the unit above it, and no record names the
 /// reservation, so its unit is free at every later load.
+/// What tenure A's device holds of a lent fill's two commands at the loss of its host.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lent {
+    /// The header's segment alone.
+    Page,
+    /// The later segment alone.
+    Payload,
+    /// Both, with every piece owed.
+    Owed,
+    /// Both, and the fill is refuted.
+    Refuted,
+}
+
+thread_local! {
+    /// Where a case sets it, tenure A ends behind [`lent_at_loss`].
+    static LENT_AT_LOSS: std::cell::Cell<Option<Lent>> = const { std::cell::Cell::new(None) };
+}
+
+/// The key number of the lent fill that [`lent_at_loss`] leaves.
+const LENT: u8 = 0xC7;
+/// The payload bytes of that fill: two commands of the fixture's write length, in three pieces.
+const LENT_LEN: usize = BUFFER as usize + 6000;
+
+/// On a volume that sends ahead, a lent fill of [`LENT_LEN`] bytes under key [`LENT`] sends two commands with its
+/// last piece, the later segment's and then the header's, with every piece owed. The device lands what `lent`
+/// names, the fill's publication is refused `Incomplete`, and the device takes no later command.
+fn lent_at_loss<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+    lent: Lent,
+) {
+    use super::super::super::owner_fixture::write_tokens;
+    use super::super::super::publication_tests::DEADLINE;
+    use super::super::super::volume_fixture::{ample_io, step};
+    dev.volume.lend_ahead(true);
+    let body: Vec<u8> = (0..LENT_LEN).map(|at| (at % 251) as u8).collect();
+    let reserved = super::super::super::writable_tests::reserve_at(
+        storage,
+        &key(LENT),
+        CacheVersion(0),
+        0,
+        LENT_LEN,
+    );
+    let mut fill = reserved.expect("a reservation");
+    let first = fill.lends(&dev.volume).expect("the fill lends");
+    let crc = Crc32c::detect();
+    let before = write_tokens(&dev.control).len();
+    let (mut packets, mut at) = (Vec::new(), 0);
+    while at < LENT_LEN {
+        let end = (at + if at == 0 { first } else { 8192 }).min(LENT_LEN);
+        let fragment = &body[at..end];
+        let mut packet = buffers
+            .acquire(super::super::super::device::PoolKind::ReadResponse)
+            .expect("a packet");
+        packet.bytes_mut()[IO_UNIT..IO_UNIT + fragment.len()].copy_from_slice(fragment);
+        let piece = packet.source(IO_UNIT..IO_UNIT + fragment.len()).unwrap();
+        let taken = fill.lend(
+            &mut dev.volume,
+            piece.hold().unwrap(),
+            crc.checksum(fragment),
+            &mut ample_io(),
+        );
+        assert!(taken.is_ok(), "{lent:?}: the fill takes the piece at {at}");
+        packets.push(packet);
+        at = end;
+    }
+    let ours = write_tokens(&dev.control)[before..].to_vec();
+    let [payload_command, page_command] = ours[..] else {
+        panic!("{lent:?}: premise: the last piece sends two commands: {ours:?}");
+    };
+    let out_at_loss = match lent {
+        Lent::Page => {
+            dev.control.hold(payload_command);
+            1
+        }
+        Lent::Payload => {
+            dev.control.hold(page_command);
+            1
+        }
+        Lent::Owed | Lent::Refuted => 0,
+    };
+    let mut out = Vec::with_capacity(16);
+    for _ in 0..64 {
+        if dev.control.outstanding() == out_at_loss {
+            break;
+        }
+        step(&mut dev.volume, &dev.control, &mut out);
+        out.clear();
+    }
+    assert_eq!(dev.control.outstanding(), out_at_loss, "{lent:?}");
+    if lent == Lent::Refuted {
+        fill.refuted();
+    }
+    assert!(
+        !fill.is_ready(&dev.volume),
+        "{lent:?}: the fill is not ready"
+    );
+    let published = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut budget());
+    assert_eq!(
+        published.map(|_| ()),
+        Err(super::super::super::FillPublishError::Incomplete),
+        "{lent:?}: the publication is refused"
+    );
+    let _cut = dev.control.cut(u64::from(LENT));
+    std::mem::forget(packets);
+}
+
 fn tenure_on(
     store: Media,
     shard: crate::net::ownership::Shard,
@@ -734,7 +842,10 @@ fn tenure_on(
     TenureA,
     Option<super::super::super::recovery::delta::Record>,
 ) {
-    let storage = storage(1);
+    let storage = match LENT_AT_LOSS.get() {
+        Some(_) => storage_bodied(65, LENT_LEN),
+        None => storage(1),
+    };
     let buffers = super::super::super::volume_fixture::arena_with(4, 9);
     let wrote = session.get();
     let authority = crate::storage::ServingAuthority::fixture_under(session).laid_out(layout());
@@ -854,6 +965,10 @@ fn tenure_on(
             new,
         }
     });
+    let lent = LENT_AT_LOSS.get();
+    if let Some(lent) = lent {
+        lent_at_loss(&storage, &mut dev, &buffers, lent);
+    }
     let a = TenureA {
         media: store,
         entries,
@@ -862,6 +977,11 @@ fn tenure_on(
         attempts: dev.control.attempts(),
         absent: dev.volume.report().clock.absent.total(),
     };
+    if lent.is_some() {
+        std::mem::forget(dev);
+        std::mem::forget(buffers);
+        std::mem::forget(storage);
+    }
     (a, record)
 }
 
@@ -2014,6 +2134,47 @@ fn warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_pred
         if !control_arm {
             assert!(!served.is_empty(), "{arm}: the retained set is not empty");
         }
+    }
+}
+
+/// Tenure A's host is lost behind a lent fill whose header's command left with its last payload command: with the
+/// header's segment alone on the volume, with the later segment alone, and with both, the pieces owed or the fill
+/// refuted. The standby's warm takeover writes nothing, serves every object of A's checkpoint and finds no object
+/// under the fill's key. The wrong form names the record to the takeover by its landed header.
+#[test]
+fn a_takeover_behind_a_lent_fill_whose_header_left_with_its_last_payload_command_finds_no_object_under_its_key()
+ {
+    for lent in [Lent::Page, Lent::Payload, Lent::Owed, Lent::Refuted] {
+        LENT_AT_LOSS.set(Some(lent));
+        let (store, entries, named, _) = tenure_a(3);
+        LENT_AT_LOSS.set(None);
+        let records = shard_store(named, false);
+        let mut card = Card::new(c_pair(), &a_holds_c_registered());
+        let taken = takeover(
+            &records,
+            &store,
+            (c_host(), &mut card, &stored_c()),
+            |storage, volume, control| {
+                load(volume, control);
+                let outcome = volume.metadata_outcome();
+                let writes = submitted(control, Operation::Write).len();
+                live(storage, volume);
+                let served = hits(storage, volume, control, &entries).len();
+                let mut reader = storage.register().unwrap();
+                let found = lookup(&mut reader, &key(LENT), 4).map(|_| ());
+                (outcome, writes, served, found)
+            },
+        );
+        assert_eq!(
+            taken,
+            (
+                MetadataOutcome::Open,
+                0,
+                entries.len(),
+                Err(LookupError::Missing)
+            ),
+            "{lent:?}: the load's outcome and writes, the objects served, and the fill's key"
+        );
     }
 }
 
