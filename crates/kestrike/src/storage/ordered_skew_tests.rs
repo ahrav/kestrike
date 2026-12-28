@@ -511,7 +511,8 @@ fn run(shape: Shape, rule: Rule, seed: u64) -> String {
     }
     let totals = &load.totals;
     let stretches = stretches(&totals.placed);
-    let whole = &stretches[..stretches.len().saturating_sub(1)];
+    // The start and the end of the counting each cut one stretch, so neither counts as a whole one.
+    let whole = (stretches.get(1..stretches.len().saturating_sub(1))).unwrap_or(&[]);
     let short = whole.iter().filter(|&&stretch| stretch < 8).count();
     let commands: u64 = stretches.iter().map(|units| units.div_ceil(256)).sum();
     let written = totals.fill_units + totals.copy_units;
