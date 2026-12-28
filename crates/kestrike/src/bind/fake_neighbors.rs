@@ -2,15 +2,16 @@
 //! entry and the text `ip` prints for it, the JSON of a `neigh show` under
 //! `ip -4 -json -N`.
 //!
-//! The JSON follows the member order of iproute2's writer from 6.1.0 to
+//! The JSON follows the member order of iproute2's writer from 6.2.0 to
 //! 6.10.0: the address, the device, the hardware address, the flags, the
 //! states and the protocol. A listing asked by a device prints no `dev`,
 //! and one asked by none prints it for each entry that has a device. A
 //! build of each of
-//! those two tags printed, for a host with no proxy entry and a device
+//! the tags of 6.1.0 and 6.10.0 printed, for a host with no proxy entry and a device
 //! with one
 //! reachable entry, the listings of [`LISTED`], with the fixture's
-//! addresses in the place of the host's.
+//! addresses in the place of the host's, and a build of 6.2.0 prints them
+//! byte for byte as the build of 6.1.0 does.
 
 use std::fmt::Write as _;
 
