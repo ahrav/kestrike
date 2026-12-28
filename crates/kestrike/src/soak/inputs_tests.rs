@@ -414,7 +414,7 @@ fn the_help_text_states_the_span_of_the_shipped_run_and_each_witness_of_the_life
         "A run's storage spans the first {mebibytes} MiB of the volume and holds at most {} records of up to {},000 \
          bytes there at a time: a pass shows nothing of a byte that no record and no metadata of the run took, \
          inside that span or behind it, and of its speed only that each fill the run published took at most \
-         {seconds} seconds and that each read had ended by the first poll behind its {seconds} seconds.",
+         {seconds} seconds and that each read had its verdict by the end of the deadline collection behind its {seconds} seconds.",
         SMOKE.keys,
         body / 1000,
     );

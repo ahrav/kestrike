@@ -2188,7 +2188,9 @@ unsafe impl Disk for SimDisk {
 /// The end of a wrapping driver's registrations. The driver that calls [`SimDisk::hold_outer`] keeps this guard
 /// beside its own queue, so the guard drops where the driver drops or gives its device up. Its drop ends every
 /// registration the device holds: no command of that queue can run any longer, so an injection that names one
-/// of their tokens reports no command that can still write its memory.
+/// of their tokens reports no command that can still write its memory. One drop ends none: a drop while the
+/// device stands borrowed, as inside an unwind that began under a borrow of it, leaves the registrations as they
+/// stand, and the device goes on refusing an injection for each of their tokens as `Pending`.
 #[derive(Debug)]
 pub(crate) struct Outer(Rc<RefCell<Core>>);
 
