@@ -99,7 +99,11 @@
 //! - `KESTRIKE_OWNER_CONFIG` is the owner's configuration, the file its supervisor's unit reads.
 //! - `KESTRIKE_OWNER_BIND` is the bind command: its program by an absolute path and its words, one space
 //!   between two.
-//! - `KESTRIKE_OWNER_STATE` is the owner's state directory, where the bind writes its mappings file.
+//! - `KESTRIKE_OWNER_STATE` is the owner's state directory, where the bind writes its mappings file. Each
+//!   case requires that file absent ahead of its `start` and present behind it, so a directory that the
+//!   bind never wrote gives no witness of a release. A bind command whose words send its records to
+//!   another directory is not these cases'. No plain case holds the two readings: they are of the bound
+//!   host alone.
 //! - `KESTRIKE_OWNER_DEFAULT_BINARY`, for the first case alone, is a default build of the owner program.
 //! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset.
 //!
@@ -1656,8 +1660,11 @@ fn supervised(refusing: Option<&str>, kill: bool) {
     let seconds = std::env::var("KESTRIKE_SERVE_SECONDS").map_or(600, |text| text.parse().unwrap());
     let serve = Duration::from_secs(seconds);
     let bind: Vec<&str> = bind.split(' ').collect();
-    let mappings = std::path::Path::new(&state).join("mappings");
+    let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
     let absent = || matches!(mappings.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    // The stated directory is the bind's own where its mappings file is absent ahead of `start` and
+    // stands behind it; the file's absence behind the release is then a change that the case saw.
+    assert!(absent(), "a mappings file stands ahead of `start`");
     if let Some(refusing) = refusing {
         let refusing = word(refusing);
         let (status, out) = ran(&refusing, &["start", "--config", &config, "--", bind[0]]);
@@ -1672,6 +1679,10 @@ fn supervised(refusing: Option<&str>, kill: bool) {
     let start = [&["start", "--config", &config, "--"][..], &bind[..]].concat();
     let (status, out) = ran(&binary, &start);
     assert_eq!(status, Some(0), "start: {out}");
+    assert!(
+        mappings.symlink_metadata().is_ok(),
+        "the bind wrote no mappings file in the stated directory"
+    );
     eprintln!(
         "observe: {}",
         bound(&out).expect("start printed the bind's status 0")
