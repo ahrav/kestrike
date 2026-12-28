@@ -256,7 +256,7 @@ fn mark_refuses_a_fill_under_way_a_held_lifecycle_lock_and_each_word_outside_its
     let filling = Book::open(former.dir(), &former.exercise.header()).unwrap();
     refused(&words(&[]), "a fill that holds the ledger");
     drop(filling);
-    let held = lifecycle(former.dir()).unwrap();
+    let held = super::super::io2::tenure_tests::lifecycle_once_free(former.dir()).unwrap();
     refused(&words(&[]), "a command that holds the lifecycle lock");
     drop(held);
     let swapped = words(&[(FORMER, B), (SUCCESSOR, A)]);
@@ -1388,7 +1388,7 @@ fn refused_takes_the_code_volume_in_use_and_the_attached_volume_alone_and_refuse
     let filling = Book::open(former.dir(), &former.exercise.header()).unwrap();
     refused(&refusal_words(&[]), "a fill that holds the ledger");
     drop(filling);
-    let locked = lifecycle(former.dir()).unwrap();
+    let locked = super::super::io2::tenure_tests::lifecycle_once_free(former.dir()).unwrap();
     refused(
         &refusal_words(&[]),
         "a command that holds the lifecycle lock",
