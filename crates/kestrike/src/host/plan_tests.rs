@@ -6632,7 +6632,7 @@ fn a_warm_attach_past_the_default_s_keys_fits_the_plan_s_allowance_beside_the_st
         let device = || {
             let (queue_depth, max_transfer, facts) = match kind {
                 None => (16, 262_144, facts_for(bytes, 262_144)),
-                Some(_) => (24, 131_072, nvme_facts(bytes)),
+                Some(_) => (96, 131_072, nvme_facts(bytes)),
             };
             let sim = SimConfig {
                 seed: 7,
