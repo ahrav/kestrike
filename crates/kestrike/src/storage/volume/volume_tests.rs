@@ -1131,12 +1131,14 @@ fn an_arrived_read_command_hints_its_first_two_lines_and_a_failed_one_hints_noth
 ///
 /// Under a budget of 1 MiB the arrival tick folds all 10,420 bytes, and its budget reaches the arrived bytes' end: it requests no line.
 /// Under a budget of 5,120 bytes the first call folds the header and 5,000 bytes of chunk 0, and ahead of them requests the cap of 64 lines of bytes 5,120 to 10,240. The second folds chunk 0's last 3,072 bytes and 2,048 of chunk 1 and requests the 8 lines of bytes 10,240 to 10,752. The third folds the last 180 bytes, and its budget reaches the end: no line.
-///
 /// A verify with no cap would request 88 lines, one that requested past the arrived bytes 192, one that requested the bytes of its own budget 136, and one that requested at each fold of a call 144.
+///
+/// Two such commands that arrive for one tick share its budget of 17,408 bytes. The first is folded whole and leaves the second 6,988 bytes, so the second's call requests the 59 lines of its bytes 6,988 to 10,752, and the next tick folds its last 3,432 bytes with no request.
+/// A verify that measured from the tick's whole budget in place of what the call has left would request no line for the second command.
 #[test]
 fn a_verify_call_requests_the_lines_of_the_next_budget_of_arrived_bytes_and_none_at_their_end() {
     let ahead = || super::super::prefetch::AHEAD_HINTS.with(std::cell::Cell::get);
-    let folds = |validate_bytes: usize| {
+    let folds = |validate_bytes: usize, reads: u64| {
         let storage = storage(2);
         let arena = arena();
         let tick = TickConfig {
@@ -1144,36 +1146,51 @@ fn a_verify_call_requests_the_lines_of_the_next_budget_of_arrived_bytes_and_none
             ..TICK
         };
         let (mut volume, control) = attach(&storage, &arena, tick);
-        let record = record(0, 100, 10_200, SESSION, 5);
-        place(&storage, &control, &record);
-        let op = volume.read_raw(&record.read, u64::MAX).expect("admitted");
+        let records: Vec<Record> = (0..reads)
+            .map(|read| record(8 * read, 100, 10_200, SESSION, 5 + read))
+            .collect();
+        let ops: Vec<ReadOp> = (records.iter())
+            .map(|record| {
+                place(&storage, &control, record);
+                volume.read_raw(&record.read, u64::MAX).expect("admitted")
+            })
+            .collect();
         let before = ahead();
         let mut out = Vec::with_capacity(8);
-        let (mut folded, mut exposed, mut status) = (Vec::new(), Vec::new(), None);
+        let mut folded = Vec::new();
+        let mut exposed = vec![Vec::new(); ops.len()];
+        let mut complete = 0;
         for _ in 0..64 {
             folded.push(turn(&mut volume, &control, 8, &mut out).validated_bytes);
             for event in out.drain(..) {
                 match event {
-                    ReadEvent::Chunk { op: of, chunk, .. } => {
-                        assert_eq!(of, op);
-                        exposed.extend_from_slice(chunk.bytes());
+                    ReadEvent::Chunk { op, chunk, .. } => {
+                        let read =
+                            (ops.iter().position(|&of| of == op)).expect("a read of the case");
+                        exposed[read].extend_from_slice(chunk.bytes());
                         // The last chunk's grant finds the operation ended.
                         let _ = volume.grant_read(op);
                     }
-                    ReadEvent::Done { status: ended, .. } => status = Some(ended),
+                    ReadEvent::Done { status, .. } => {
+                        assert_eq!(status, ReadStatus::Complete);
+                        complete += 1;
+                    }
                 }
             }
-            if status.is_some() {
+            if complete == ops.len() {
                 break;
             }
         }
-        assert_eq!(status, Some(ReadStatus::Complete));
-        assert_eq!(exposed, record.payload);
+        assert_eq!(complete, ops.len());
+        for (record, exposed) in records.iter().zip(&exposed) {
+            assert_eq!(exposed, &record.payload);
+        }
         folded.retain(|&bytes| bytes > 0);
         (folded, ahead() - before)
     };
-    assert_eq!(folds(1 << 20), (vec![10_420], 0));
-    assert_eq!(folds(5120), (vec![5120, 5120, 180], 64 + 8));
+    assert_eq!(folds(1 << 20, 1), (vec![10_420], 0));
+    assert_eq!(folds(5120, 1), (vec![5120, 5120, 180], 64 + 8));
+    assert_eq!(folds(17_408, 2), (vec![17_408, 3432], 59));
 }
 
 #[test]
