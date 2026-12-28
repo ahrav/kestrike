@@ -4,7 +4,7 @@ use super::bound::{Recorded, SPDK, recorded, store_prepared, tenure};
 use super::bound_tests::store_files;
 use super::monitor_tests::{SimSoak, fixture};
 use super::store::tests::shard_record;
-use super::{SMOKE, Soak, SoakConfig, SoakFailure};
+use super::{Closed, SMOKE, Soak, SoakConfig, SoakFailure};
 use crate::bind::DeviceKind;
 use crate::bind::authority_tests::{Placement, Setup};
 use crate::failover::records::{Label, LabelState, Reach, ShardRecord};
@@ -15,7 +15,7 @@ use crate::storage::device::sim::{Media, media, sim_attached};
 use crate::storage::device::{
     AttachFacts, DeviceAcceptance, Live, Scripted, recorded_attach, scripted_attached,
 };
-use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
+use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits};
 use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, Unit, config_for, facts};
 use crate::storage::{EngineBudget, FormatId, MetadataOutcome, Operation, SpdkDisk, Volume};
 
@@ -66,6 +66,7 @@ struct Run {
     record: ShardRecord,
     store_kept: bool,
     session: u64,
+    drained_close: bool,
 }
 
 impl Run {
@@ -75,7 +76,7 @@ impl Run {
     }
 
     fn drained(&self) -> bool {
-        self.line.contains("\"lifecycle\": \"drained\"")
+        self.drained_close && self.line.contains("\"lifecycle\": \"drained\"")
     }
 }
 
@@ -137,6 +138,12 @@ fn attached_over<R>(
         record.kind() == DeviceKind::Hdd && record.accepted(),
         "{record}"
     );
+    let pair = attached.own();
+    assert_eq!(
+        pair,
+        crate::failover::assignment_tests::record().pair(),
+        "the attached driver holds the pair of the host's local record"
+    );
     drop(stop(attached, registration, CONFIG.patience).expect("the proven stop"));
     assert!(!scripted_attached(&nvme.bdf));
     let super::store::Opened {
@@ -148,7 +155,7 @@ fn attached_over<R>(
     let bumped = store_files(&setup.state).expect("the soak store behind the bump");
     let (storage, arena) = fixture();
     let (disk, control) = sim_attached(config_for(7), Rc::clone(device), st1_facts());
-    control.state_single_reach(own(), reach);
+    control.state_single_reach(pair, reach);
     let clock = OwnerClock {
         strategy: Strategy::Honest {
             offset_us: 0,
@@ -162,7 +169,7 @@ fn attached_over<R>(
     let authority = tenure(
         bounds_with(limits(), WINDOW, 0),
         session,
-        own(),
+        pair,
         Box::new(clock),
         Some(&records),
     );
@@ -210,6 +217,7 @@ fn closed(scene: Scene<'_, '_, '_, '_>, setup: &Setup, opening: Opening) -> Run 
         record: shard_record(&setup.state),
         store_kept: store_files(&setup.state) == Some(opening.bumped),
         session: opening.session,
+        drained_close: matches!(ended.closed, Closed::Drained(_)),
     }
 }
 
@@ -256,22 +264,35 @@ fn opened_cold(setup: &mut Setup, device: &Media, fresh: &Run) -> Run {
     cold
 }
 
-fn refused_with_nothing_written(setup: &mut Setup, device: &Media, case: &str) -> Run {
+fn observed(setup: &mut Setup, device: &Media) -> (Run, bool) {
     let before = device.borrow().clone();
     let run = run_over(setup, device);
+    let unchanged = *device.borrow() == before;
+    (run, unchanged)
+}
+
+fn assert_refused(run: &Run, unchanged: bool, label: Option<Label>, case: &str) {
     assert_eq!(run.failure, REFUSED, "{case}: {run:?}");
     assert!(run.code("MetadataOutcome::OtherDevice"), "{case}: {run:?}");
+    assert!(run.drained(), "{case}: a drained close: {run:?}");
     assert_eq!(run.writes, 0, "{case}: no device write: {run:?}");
-    assert!(
-        *device.borrow() == before,
-        "{case}: the device keeps every byte"
-    );
+    assert!(unchanged, "{case}: the device keeps every byte");
     assert!(
         run.store_kept,
         "{case}: behind the bump the store keeps every byte: {run:?}"
     );
-    assert_eq!(run.record.label, None, "{case}: the store holds no label");
+    assert_eq!(run.record.label, label, "{case}: the store's label");
     assert!(!run.served && run.published == 0, "{case}: {run:?}");
+}
+
+fn refused_with_nothing_written(
+    setup: &mut Setup,
+    device: &Media,
+    label: Option<Label>,
+    case: &str,
+) -> Run {
+    let (run, unchanged) = observed(setup, device);
+    assert_refused(&run, unchanged, label, case);
     run
 }
 
@@ -306,7 +327,7 @@ fn a_second_host_s_soak_over_an_st1_volume_that_a_first_host_s_soak_formatted_en
         let mut sessions = Vec::new();
         for at in 0..first_runs + 2 {
             let case = format!("{first_runs} runs of the first host, run {at} of the second");
-            let run = refused_with_nothing_written(&mut second, &device, &case);
+            let run = refused_with_nothing_written(&mut second, &device, None, &case);
             assert_eq!(run.record.attempts, at + 1, "{case}: {run:?}");
             sessions.push(run.session.cmp(&last));
         }
@@ -340,7 +361,7 @@ fn a_second_host_s_soak_over_an_st1_volume_that_a_first_host_s_soak_still_holds_
         );
         for at in 0..3 {
             let case = format!("the first host's soak open, run {at} of the second");
-            let run = refused_with_nothing_written(&mut second, &device, &case);
+            let run = refused_with_nothing_written(&mut second, &device, None, &case);
             assert_eq!(run.record.attempts, at + 1, "{case}: {run:?}");
         }
         scene.until(|_| false);
@@ -351,28 +372,100 @@ fn a_second_host_s_soak_over_an_st1_volume_that_a_first_host_s_soak_still_holds_
     assert_eq!(held.record.label, committed(&held), "{held:?}");
 }
 
-fn the_second_host_s_run_at_a_session_above_the_first_host_s(functions: [u8; 2]) {
+fn pending(setup: &Setup) -> Label {
+    match shard_record(&setup.state).label {
+        Some(label) if label.state == LabelState::Pending => label,
+        other => panic!("premise: the first host's shard record holds a pending label: {other:?}"),
+    }
+}
+
+#[test]
+fn a_second_host_s_soak_formats_an_st1_volume_on_which_a_first_host_s_pending_format_landed_no_root_and_the_first_host_then_ends_other_device()
+ {
+    let _unit = Unit::hold(ST1_UNIT);
+    let (mut first, mut second) = (host("0000:5f:05.0"), host("0000:5f:05.1"));
+    let device = media(MEDIA);
+    let blank = device.borrow().clone();
+    let state = first.state.clone();
+    attached_over(&mut first, &device, |mut scene, _, _| {
+        scene.until(|_| shard_record(&state).label.is_some());
+    });
+    let label = pending(&first);
+    assert!(
+        *device.borrow() == blank,
+        "premise: no byte of the first host's format landed"
+    );
+    let other = formatted(&mut second, &device);
+    assert_ne!(other.format, Some(label.id), "{other:?}");
+    let case = "the first host behind the second host's format";
+    refused_with_nothing_written(&mut first, &device, Some(label), case);
+}
+
+#[test]
+fn a_second_host_s_soak_over_an_st1_volume_that_holds_one_root_of_a_first_host_s_format_beside_an_unwritten_slot_ends_other_device_with_nothing_written()
+ {
+    let _unit = Unit::hold(ST1_UNIT);
+    let (mut first, mut second) = (host("0000:5f:06.0"), host("0000:5f:06.1"));
+    let device = media(MEDIA);
+    let blank = device.borrow().clone();
+    let unit = ST1_UNIT as usize;
+    let slots = |media: &[u8]| [media[..unit].to_vec(), media[unit..2 * unit].to_vec()];
+    let unwritten = slots(&blank);
+    attached_over(&mut first, &device, |mut scene, _, _| {
+        scene.until(|_| {
+            let landed = slots(&device.borrow());
+            landed[0] != unwritten[0] && landed[1] != unwritten[1]
+        });
+    });
+    let label = shard_record(&first.state).label;
+    assert!(
+        label.is_some(),
+        "premise: the first host's store holds a label"
+    );
+    device.borrow_mut()[unit..2 * unit].copy_from_slice(&unwritten[1]);
+    let landed = slots(&device.borrow());
+    assert!(
+        landed[0] != unwritten[0] && landed[1] == unwritten[1],
+        "premise: slot A holds the first host's root and slot B the bytes of the unwritten volume"
+    );
+    let case = "one root of the first host's format";
+    refused_with_nothing_written(&mut second, &device, None, case);
+    let finished = run_over(&mut first, &device);
+    assert_eq!(finished.failure, None, "{finished:?}");
+    assert!(finished.served && finished.drained(), "{finished:?}");
+    assert_eq!(finished.record.label, label, "{finished:?}");
+}
+
+fn the_second_host_s_run_at_a_session_above_the_first_host_s(functions: [u8; 2], plant: bool) {
     let _unit = Unit::hold(ST1_UNIT);
     let [mut first, mut second] = functions.map(|function| host(&format!("0000:5f:04.{function}")));
     let device = media(MEDIA);
     let fresh = formatted(&mut first, &device);
-    let level = run_over(&mut second, &device);
+    let case = "at the first host's session";
+    let level = refused_with_nothing_written(&mut second, &device, None, case);
     assert_eq!(level.session, fresh.session, "{level:?}");
-    let above =
-        refused_with_nothing_written(&mut second, &device, "above the first host's session");
+    let planted = plant.then(crate::storage::RootPlant::plant);
+    let (above, unchanged) = observed(&mut second, &device);
+    drop(planted);
     assert!(above.session > fresh.session, "{above:?}");
+    assert!(
+        !(above.failure.is_none() && above.served),
+        "the second host's run above the first host's session served on the first host's volume: {above:?}"
+    );
+    assert_refused(&above, unchanged, None, "above the first host's session");
 }
 
 #[test]
 fn a_second_host_s_run_at_a_session_above_the_first_host_s_ends_other_device_with_nothing_written()
 {
-    the_second_host_s_run_at_a_session_above_the_first_host_s([0, 1]);
+    the_second_host_s_run_at_a_session_above_the_first_host_s([0, 1], false);
 }
 
 #[test]
-#[should_panic(expected = "left: None")]
+#[should_panic(
+    expected = "the second host's run above the first host's session served on the first host's volume"
+)]
 fn negative_control_a_root_decision_that_ignores_the_label_runs_the_second_host_s_soak_on_the_first_host_s_volume()
  {
-    let _plant = crate::storage::RootPlant::plant();
-    the_second_host_s_run_at_a_session_above_the_first_host_s([2, 3]);
+    the_second_host_s_run_at_a_session_above_the_first_host_s([2, 3], true);
 }

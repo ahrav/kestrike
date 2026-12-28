@@ -1363,8 +1363,12 @@ fn the_soak_s_attach_connects_each_nvme_and_st1_row_that_attach_refuses_and_refu
                     && record.accepted()
                     && record.verdicts() == case.verdicts;
                 let connected = order == [&connect[..], &ATTACHED_UNIDENTIFIED].concat();
+                let unidentified = SCRIPT.with_borrow(|script| {
+                    let extended = script.connected.as_ref().map(|(extended, _)| *extended);
+                    (script.connected_host_id, extended) == (Some([0; 8]), Some([0; 16]))
+                });
                 stop(disk, registration);
-                (judged && connected, None)
+                (judged && connected && unidentified, None)
             }
             Err(refusal) if !connects => (refusal == unattached && order.is_empty(), Some(refusal)),
             other => (false, other.err()),

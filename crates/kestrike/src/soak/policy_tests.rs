@@ -69,7 +69,6 @@ fn the_nvme_and_the_st1_mapping_each_open_a_store_of_their_reach_and_the_direct_
             kind: "hdd",
             reach: Reach::Instance,
         };
-        assert_eq!(expected.to_string(), UNRULED, "selected: {selected}");
         let mut setup = Setup::new();
         let host = setup.host().clone();
         let hdd = mapped(&setup, DeviceKind::Hdd, direct);

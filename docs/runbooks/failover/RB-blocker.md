@@ -2298,10 +2298,10 @@ While the remedy is open, the operator does not:
   so a rollback to such a build ends at that step (the rule "Honor a format refusal" of
   [the rules every runbook follows](README.md#rules-every-runbook-follows)). This build's format set declares reads and writes of the root versions `0x8004` and `0x8005` in every build (the read and write ranges of
   `Family::RecoveryBlock` in `failover/rollout/formats.rs`): its sealed encoder writes `0x8005` on an area admitted
-  as sealed blocks, and outside the crate's test build and its `measure` build no attach of an `nvme` or `hdd` device reaches a root read.
+  as sealed blocks, and outside the crate's test build and its `measure` build no host sequence's attach of an `nvme` or `hdd` device reaches a root read.
   A mapped single-reach kind that no serving sequence of this build takes refuses where the build of the single-reach fencer reaches its check of that kind (`SingleReachCheck::Unsupplied`), the driver's single-reach attaches that reach their check of the mapped kind refuse it there as `AdmissionError::Binding`, ahead of the device lock, every other attach of the driver under an authority refuses it as `AdmissionError::Unattached`, ahead of its connect, and an attach under no authority that reaches the device acceptance record with a kind the table does not accept ends there with `SpdkAttachError::Unsupplied`, ahead of the allocation of the I/O queue pair. So no
-  production attach of this build reaches that encoder, or the decoder of
-  sealed roots its read range declares. [RB-rollback](RB-rollback.md) states what its step 1 compares for this
+  host sequence of this build reaches that encoder, or the decoder of
+  sealed roots its read range declares. `kestrike-soak`, which is no host sequence, reaches a root read on an instance's NVMe disk and on an `st1` volume in every build, and that encoder on a device whose atomic unit lies below 4,096 bytes. [RB-rollback](RB-rollback.md) states what its step 1 compares for this
   family and where it ends a rollback (What the code does, and steps 1 and 2). For the `recovery block` family
   alone, the comparison passes a rollback to this build from a build that reads `0x8004` to `0x8005` and writes
   within that range, and refuses one from a build that declares writes of `0x8005` to a build whose declared read

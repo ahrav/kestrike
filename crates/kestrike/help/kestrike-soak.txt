@@ -158,12 +158,21 @@ and the soak store's open. The mappings check passes a recorded kind the
 driver attaches on a device that several hosts can reach (kind `ebs`) and,
 of the devices that one host reaches, two: an instance's NVMe disk (kind
 `nvme` at `1d0f:cd01`) and an `st1` volume (kind `hdd` at `1d0f:8061`).
+The check reads the recorded kind and PCI pair and not the provider's
+volume type, which the operator reads ahead of the bind: a volume of
+another type that was bound as kind `hdd` on that pair passes it too.
 It refuses kind `hdd` on a directly attached disk (`1d0f:cd02`) by its
 reach, in words that say the kind is not ruled supported there. On an
 instance's NVMe disk and on an `st1` volume the attach reads `host.key`,
-`assignment` and `authority` in the state directory, as on every kind; no
-shipped program writes `authority` for these two kinds, and a run without
-it ends `kestrike-soak: attach: SpdkAttachError::Authority error=Record`
+`assignment` and `authority` in the state directory, as on every kind. For
+kind `hdd` on `1d0f:8061`, as for kind `ebs`, the signed assignment must
+state that the volume is kept at its instance's end
+(`delete_on_termination` false): one that states true or nothing is
+refused `DeleteOnTermination` ahead of the read of `authority`, and the
+attach reads that field alone and not the provider's setting. No
+shipped program writes `authority` for these two kinds, and a run whose
+other checks pass and whose `authority` is absent ends
+`kestrike-soak: attach: SpdkAttachError::Authority error=Record`
 ahead of the connect and of the bump, so it consumes no attempt. Each run that
 bumps the shard record in the state
 directory's `soak-store` consumes one attempt, even when it fails later; a
@@ -246,13 +255,21 @@ run keeps the volume.
 The soak store of an `st1` volume and of an instance's NVMe disk keeps
 that label in its shard record. An `st1` volume can be detached and
 attached to another host, and its soak store stays in the first host's
-state directory. A run on the second host under a store of its own bumps
-that store, reads the volume's root slots and fails
-`Metadata { outcome: OtherDevice }` at exit status 1, at every run and
-whatever its session count, with no byte written to the volume and no
-label written to its store: a valid root stands under a store that holds
-no label, or carries another format ID than the store's label. Run the
-soak on the host whose store formatted the volume.
+state directory. Where a valid root of the first host's store stands on
+the volume, a run on the second host under a store of its own that
+passes its attach bumps that store, reads the volume's root slots and
+fails `Metadata { outcome: OtherDevice }`, whatever its session count,
+with no byte written to the volume and no label written to its store: a
+valid root stands under a store that holds no label, or carries another
+format ID than the store's label. An attach refusal and a refusal of the
+root validation keep their own outcomes. The failure's remedy line asks
+to keep the receipt and the volume as they stand and to start no run
+until someone has read them; the store that opens the volume is the
+first host's. A run under a second store is no probe of a volume: a
+volume on which no root has landed, as one whose first format another
+host's store has recorded and not yet written, is formatted by the
+first store that runs over it, and the other store's next run then
+fails `OtherDevice` with no byte written.
 
 The mappings file is a regular file that root or the running user owns and
 no other user can write. The run refuses any other file at exit status 2,
