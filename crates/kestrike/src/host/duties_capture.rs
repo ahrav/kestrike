@@ -152,7 +152,7 @@ pub(super) struct Capture {
     pub(super) lets: u64,
     turns: u64,
     turn_us: u64,
-    cut_from: Option<Option<u64>>,
+    capacity_from: Option<Option<u64>>,
     ended: u64,
     /// The thread that ran the last encode.
     #[cfg(test)]
@@ -412,7 +412,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             lets: 0,
             turns: 0,
             turn_us: 0,
-            cut_from: None,
+            capacity_from: None,
             ended: 0,
             #[cfg(test)]
             encoded_on: None,
@@ -637,7 +637,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 capture.start_at = 0;
                 capture.looked = None;
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
-                (capture.spanned, capture.cut_from) = (capture.paced.take(), None);
+                (capture.spanned, capture.capacity_from) = (capture.paced.take(), None);
                 capture.turns = 0;
                 let cut = std::mem::take(&mut capture.spare);
                 self.roll_pass(started.counter);
@@ -709,8 +709,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             capture.rates = [(head.saturating_sub(since_head), span_us); 2];
         }
         let (mut from_us, from_head) = *capture.paced.get_or_insert((now, head));
-        let seen = capture.cut_from.replace(cut).unwrap_or(cut);
-        if cut > seen {
+        let capacity = log.room.map(|(left, _)| head.saturating_add(left));
+        let seen = capture.capacity_from.replace(capacity).unwrap_or(capacity);
+        if capacity > seen {
             let waited = now.saturating_sub(capture.ended);
             capture.measured = (capture.measured)
                 .map(|(run_us, beside_us)| (run_us, beside_us.saturating_add(waited)));
