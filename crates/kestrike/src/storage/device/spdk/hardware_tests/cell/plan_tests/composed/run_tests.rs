@@ -744,6 +744,93 @@ pub(super) fn fixture_run() -> Ran {
     })
 }
 
+const FILLED_WORKLOAD: &str = include_str!("fixtures/filled/workload.json");
+const FILLED_BYTES: u64 = 16 << 20;
+
+const FILLED_TAPE: &str = include_str!("fixtures/filled/tape.jsonl");
+
+fn filled_run(end: End) -> Ran {
+    let mut composed = Composed::parse(FILLED_WORKLOAD.as_bytes()).unwrap();
+    let fills = Fills {
+        load: false,
+        reads: true,
+        seconds: 1,
+    };
+    let plan = (composed.workload).plan("made-run-2", FILLED_BYTES, 3_600_000_000);
+    composed.spared(fills, plan.shape.concurrency).unwrap();
+    assert_eq!(
+        (composed.held(&plan), composed.planned(&plan)),
+        (Ok(()), Ok(()))
+    );
+    let tape = Taped::read(FILLED_TAPE, Some(composed.workload.tape_rows())).unwrap();
+    let plan = composed.sized(&plan, &tape).unwrap();
+    let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &plan.shape);
+    let mut now = FIRST_US;
+    let given = Given {
+        plan: &plan,
+        tape: &tape,
+        member: Some(composed.member),
+        fills,
+        end,
+        pool: None,
+    };
+    five_phases(&mut rig, Scratch::new().path(), &given, || {
+        now += STEP_US;
+        Some(now)
+    })
+}
+
+const FILLED_SAMPLES: &str = include_str!("fixtures/filled/samples.jsonl");
+const FILLED_COMPOSED: &str = include_str!("fixtures/filled/composed.jsonl");
+
+#[test]
+fn a_run_that_ends_behind_its_fills_writes_the_filled_files_and_the_run_of_five_phases_begins_with_them()
+ {
+    let short = filled_run(End::Saturation);
+    assert_eq!(short.cell.cut, None);
+    let named = ["load", "steady", "saturation", "fills-reads"];
+    assert_eq!(phase_names(&short), named);
+    let whole = filled_run(End::Refill);
+    assert_eq!(whole.cell.cut, None);
+    let all = [
+        "load",
+        "steady",
+        "saturation",
+        "fills-reads",
+        "restart",
+        "refill",
+    ];
+    assert_eq!(phase_names(&whole), all);
+    if include_str!("../../binding.rs") == include_str!("../../binding_start.rs") {
+        use std::io::Write;
+        let said = "composed: the start tree's storage may end the fixture's rows at other readings, so its filled runs are held to their phases alone\n";
+        std::io::stderr().write_all(said.as_bytes()).unwrap();
+        return;
+    }
+    assert_eq!(short.composed.as_deref(), Some(FILLED_COMPOSED));
+    assert_eq!(short.cell.samples.text(), FILLED_SAMPLES);
+    let commands = [
+        ("load", [0, 964]),
+        ("steady", [997, 643]),
+        ("saturation", [2243, 525]),
+        ("fills-reads", [0, 3371]),
+    ];
+    assert_eq!(short.commands, commands);
+    for phase in named {
+        assert!(count(&phased(&short, phase)["evicted"]) > 0, "{phase}");
+    }
+    let steady = phased(&short, "steady");
+    assert!(count(&steady["held"]) > 0 && count(&steady["ended"]["replace"]["acked"]) > 0);
+
+    let composed = whole.composed.as_deref().unwrap();
+    assert!(composed.starts_with(FILLED_COMPOSED) && composed.len() > FILLED_COMPOSED.len());
+    let samples = whole.cell.samples.text();
+    let restart = samples.find("{\"phase\":\"restart\"").unwrap();
+    assert_eq!(&samples[..restart], FILLED_SAMPLES);
+    assert_eq!(whole.commands[..4], commands);
+}
+
 #[test]
 fn the_fixture_s_run_writes_the_samples_and_the_composed_text_of_the_golden_files() {
     let ran = fixture_run();

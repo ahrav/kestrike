@@ -1045,6 +1045,68 @@ fn the_record_of_five_phases_with_both_phases_of_fills_is_the_line_written_by_ha
     }
 }
 
+fn filled() -> Files {
+    Files {
+        workload: golden("filled/workload.json"),
+        samples: golden("filled/samples.jsonl"),
+        composed: golden("filled/composed.jsonl"),
+    }
+}
+
+fn filled_record(samples: &str, phases: &[&str], commands: &str) -> String {
+    let phases: Vec<String> = phases.iter().map(|phase| format!("\"{phase}\"")).collect();
+    format!(
+        concat!(
+            "{{\"run\":\"made-run-2\",\"seed\":7,\"kind\":\"made-filled\",\"commit\":\"0123abc\",",
+            "\"executable_sha256\":null,",
+            "\"workload_sha256\":\"7798aea9d7a6c73aa2c3d77b35b80d35724bad1b433061815783ec9ef20c5c61\",",
+            "\"samples_sha256\":\"{samples}\",\"shape\":null,\"compare\":\"whole\",\"clock\":\"scripted\",",
+            "\"journal\":\"closed\",\"phases\":[{phases}],\"cut\":null,\"exit\":0,",
+            "\"full\":{{\"drive\":{{\"serial\":\"vol0\",\"namespace\":\"1\"}},\"boot\":\"b\",\"span_bytes\":16777216,",
+            "\"condition\":\"c\",\"marks\":\"m\",\"settings\":{{\"ends\":\"refill\",\"fills\":[\"reads\"],\"fills_s\":1,",
+            "\"spare_slots\":539,\"min_free_slots\":540,\"retired_units\":531,\"reserve_units\":1,\"low_units\":1004,",
+            "\"attach_budget_bytes\":268435456}},\"commands\":{{{commands}}}}}}}\n"
+        ),
+        samples = sha256::hex(samples.as_bytes()),
+        phases = phases.join(","),
+        commands = commands,
+    )
+}
+
+#[test]
+fn the_filled_run_s_files_give_a_record_with_its_phase_of_fills_and_no_judgment() {
+    let files = filled();
+    assert_eq!(
+        files.refusal(),
+        "the composed file holds fewer than five closed phases"
+    );
+    let commands = concat!(
+        "\"load\":{\"reads\":0,\"writes\":964},\"steady\":{\"reads\":997,\"writes\":643},",
+        "\"saturation\":{\"reads\":2243,\"writes\":525},\"fills-reads\":{\"reads\":0,\"writes\":3371}"
+    );
+    let sampled = ["load", "steady", "saturation"];
+    let record = filled_record(&files.samples, &sampled, commands);
+    let line = files.recorded(&record).unwrap();
+    let (head, entries) = phase_entries(&line);
+    assert!(
+        head.starts_with("{\"form\":1,\"kind\":\"made-filled\",\"run\":\"made-run-2\",\"seed\":7,"),
+        "{head}"
+    );
+    let load = "\"load\",\"open\":0,\"evicted\":51,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":964,\"hit_bytes\":0,\"fill_bytes\":14492855,\"elapsed_us\":285750";
+    let steady = "\"steady\",\"open\":0,\"evicted\":109,\"replaces\":39,\"removals\":13,\"refused\":{},\"read_commands\":997,\"write_commands\":643,\"hit_bytes\":15007700,\"fill_bytes\":7539225,\"elapsed_us\":3993750";
+    let saturation = "\"saturation\",\"open\":0,\"evicted\":106,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":2243,\"write_commands\":525,\"hit_bytes\":33889199,\"fill_bytes\":7986592,\"elapsed_us\":1015500";
+    let fills = "\"fills-reads\",\"open\":0,\"evicted\":825,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":3371,\"hit_bytes\":0,\"fill_bytes\":50600235,\"elapsed_us\":1001250";
+    assert_eq!(entries, [load, steady, saturation, fills]);
+    let unevicted = Files {
+        composed: changed(&files.composed, "\"evicted\":825,", "\"evicted\":0,"),
+        ..filled()
+    };
+    assert_eq!(
+        unevicted.recorded(&record),
+        Err(format!("{VOID}phase fills-reads evicted nothing"))
+    );
+}
+
 fn short(files: &Files) -> Files {
     let cut =
         |text: &str, lines: usize| -> String { text.split_inclusive('\n').take(lines).collect() };
