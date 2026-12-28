@@ -1471,8 +1471,9 @@ impl Started {
 /// Why [`Gate::rebuild`] refused the controller's log. The gate stays unrebuilt and admits nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebuildError {
-    /// A row or a canary without its admission report, a transfer with its own host as target, or a tenure above
-    /// [`ATTEMPTS_MAX`] attempts.
+    /// A logged row without its admission report, or with one that no accepted report gives: a boot of sixteen zero
+    /// bytes or a sequence of 0. Also a transfer with its own host as target, and a tenure above [`ATTEMPTS_MAX`]
+    /// attempts.
     Malformed(ExitOperation),
     /// Two rows carry one identity and differ, or the rebuild adds the first retry of a verified or abandoned
     /// parent ([`replaces`]). A rebuild that takes a record also returns `Conflict` for the first log row that
@@ -5830,6 +5831,8 @@ fn seen(observation: &Observation<'_>, host: Host) -> Option<([u8; 16], u64)> {
     Some((report.writer.boot, report.sequence))
 }
 
+/// Whether an accepted report can give `seen`: the report's reader refuses a writer boot of sixteen zero bytes and a
+/// sequence below 1.
 fn reportable((boot, sequence): ([u8; 16], u64)) -> bool {
     boot != [0; 16] && sequence >= 1
 }
