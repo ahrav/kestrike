@@ -167,13 +167,14 @@ use super::lease::retire_anchored;
 use super::os::Platform;
 use super::owner::Storage;
 use super::place_claim::{self, Claimed};
+use super::remove::carried_chain_holds;
 use super::reserve::Restored;
 use super::shards::{Hold, ShardControl, ShardImage};
 use super::word;
 use crate::index::{
     Bucket, BucketView, Busy, CONTROL_MASK, Identity, KeyRoute, OverflowLink, RouteError, Unstable,
-    candidate_lanes, first_free, lane_pairs, occupied, occupied_pairs, read_stable, summary_bits,
-    terminate, would_exhaust,
+    candidate_lanes, first_free, held_pairs, lane_pairs, occupied, occupied_pairs, read_stable,
+    summary_bits, terminate, would_exhaust,
 };
 use crate::storage::AllocationId;
 
@@ -1090,6 +1091,82 @@ pub(super) fn place(
         prev: Some(end.tail),
     };
     Ok((place, Some(popped)))
+}
+
+/// An overflow bucket that holds no pair and is linked behind the bucket a
+/// reservation's walk stopped at. Only a refund leaves one: a removal that
+/// clears a bucket's last held pair unlinks it in the same bracket.
+#[derive(Clone, Copy)]
+pub(super) struct Parked {
+    /// The bucket that links to it and takes over the link it carries.
+    pub(super) prev: usize,
+    /// Its index in the shard's bucket array.
+    pub(super) bucket: usize,
+    /// Its shard-local overflow index, which returns to the stack.
+    pub(super) overflow: usize,
+    /// The link word it carries.
+    pub(super) carried: usize,
+    /// The stack's top, where its index is pushed.
+    pub(super) top: usize,
+}
+
+/// The parked bucket behind `end`'s free pair: the overflow bucket that the
+/// bucket holding the pair links to, when it holds no pair. Reading its
+/// control and link words costs one visit, and each bucket behind it one
+/// more, all inside the `1 + D` visits a chain walk is funded for; a budget
+/// that cannot pay them leaves the bucket linked and answers `None`, so the
+/// reservation's own refusals stay as they are without this read.
+///
+/// # Errors
+///
+/// `Corrupt` on a link out of range or past the `D`th, a control word with
+/// a reserved bit set, a chain behind the bucket that does not end inside
+/// the depth bound or returns to it, or a free stack with no room for it.
+#[inline(always)]
+pub(super) fn parked_behind(
+    shard: &ShardImage,
+    hold: &Hold<'_>,
+    control: &ShardControl,
+    end: &ChainEnd,
+    budget: &mut WorkBudget,
+) -> Result<Option<Parked>, Refusal> {
+    let Some(place) = end.free else {
+        return Ok(None);
+    };
+    let record = hold.buckets.get(place.bucket).ok_or(Refusal::Corrupt)?;
+    let Some(bucket) = follow(shard, hold, record, end.followed)? else {
+        return Ok(None);
+    };
+    if budget.debit(WorkKind::Visit).is_err() {
+        return Ok(None);
+    }
+    let linked = hold.buckets.get(bucket).ok_or(Refusal::Corrupt)?;
+    let word = linked.control();
+    if word & !CONTROL_MASK != 0 {
+        return Err(Refusal::Corrupt);
+    }
+    if held_pairs(word) != 0 {
+        return Ok(None);
+    }
+    let overflow = bucket - shard.geometry.base;
+    let carried = linked.next();
+    let reached = (overflow, end.followed + 1);
+    let holds = match carried_chain_holds(shard, hold, reached, carried, budget) {
+        Ok(holds) => holds,
+        Err(Refusal::BudgetExhausted) => return Ok(None),
+        Err(refusal) => return Err(refusal),
+    };
+    let top = control.free_top.load(Ordering::Relaxed);
+    if !holds || top >= hold.stack.len() {
+        return Err(Refusal::Corrupt);
+    }
+    Ok(Some(Parked {
+        prev: place.bucket,
+        bucket,
+        overflow,
+        carried,
+        top,
+    }))
 }
 
 /// The stores of a commit, `Relaxed` behind the bracket's release fence: the

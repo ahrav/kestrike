@@ -25,9 +25,13 @@
 //! intact tables refunds there, an invalidation that revokes the fill
 //! refunds under its own, and the service pass that releases a departed
 //! record refunds whatever place word remains. A refunded pair in an
-//! overflow bucket can leave that bucket linked and empty; it stays one of
-//! the chain's at most `D` links and stays available as a free pair for the
-//! chain's later inserts.
+//! overflow bucket can leave that bucket linked and empty: parked. A parked
+//! bucket stays one of the chain's at most `D` links, and its pairs stay
+//! free pairs for the chain's inserts, until a reservation's walk stops at
+//! a free pair in the bucket that links to it. That reservation unlinks
+//! the parked bucket and returns it to the shard's free stack inside one
+//! sequence bracket, so a refund holds a bucket off the stack no longer
+//! than its chain goes without such a reservation.
 
 use std::sync::atomic::Ordering;
 
@@ -35,10 +39,12 @@ use super::budget::WorkBudget;
 use super::lease::{CreditError, reserve_shared_credits, return_shared};
 use super::os::Platform;
 use super::owner::Storage;
-use super::publish::{PublishError, Tables, counted, place, walk_to_free};
+use super::publish::{Parked, PublishError, Tables, counted, parked_behind, place, walk_to_free};
 use super::shards::{Hold, ShardControl};
 use super::writable::FillReserveError;
-use crate::index::{BucketView, Busy, CONTROL_MASK, Identity, KeyRoute, PAIRS, would_exhaust};
+use crate::index::{
+    BucketView, Busy, CONTROL_MASK, Identity, KeyRoute, OverflowLink, PAIRS, would_exhaust,
+};
 use crate::storage::AllocationId;
 
 /// The place word's flag: the record holds claims.
@@ -74,7 +80,8 @@ impl Claimed {
 /// the credit attempts and the walk to `budget`. The steps run in order:
 /// the stable sequence, the additional-key room, the credits, the walk
 /// over control and link words to the chain's first free pair or its tail,
-/// then the pending pair and the additional-key claim.
+/// then the pending pair, the unlink of a bucket parked behind the free
+/// pair's bucket, and the additional-key claim.
 ///
 /// # Errors
 ///
@@ -110,13 +117,21 @@ pub(crate) fn claim<P: Platform>(
         if end.free.is_none() && would_exhaust(stable + 2) {
             return Err(PublishError::IndexFull);
         }
+        // A parked bucket's unlink spends one bracket, as a pop's link
+        // does. Where that would leave the publication's commit none, the
+        // bucket stays parked for a later reservation.
+        let parked = if would_exhaust(stable + 2) {
+            None
+        } else {
+            parked_behind(shard, &tables.hold, control, &end, budget)?
+        };
         let (place, popped) = place(shard, &mut tables.hold, control, &end)?;
         if !tables.hold.buckets[place.bucket].reserve_pair(place.pair, route.tag(), id) {
             return Err(PublishError::Corrupt);
         }
-        Ok((place, popped))
+        Ok((place, popped, parked))
     };
-    let (place, popped) = match placed() {
+    let (place, popped, parked) = match placed() {
         Ok(placed) => placed,
         Err(error) => {
             return_fill_credits(storage);
@@ -130,11 +145,33 @@ pub(crate) fn claim<P: Platform>(
         tables.hold.buckets[popped.tail].link(popped.link);
         busy.commit();
     }
+    // The walk found a free pair ahead of a parked bucket, so no pop shares
+    // the call and the unlink's bracket starts from the same stable value.
+    if let Some(parked) = parked {
+        unlink(&mut tables.hold, control, &parked, stable);
+    }
     control.reserved.store(reserved + 1, Ordering::Relaxed);
     Ok(Claimed {
         bucket: place.bucket,
         pair: place.pair,
     })
+}
+
+/// Unlinks `parked` from its chain and returns it to the free stack, under
+/// the shard gate the caller holds, inside one bracket from `stable`, the
+/// sequence value the caller read under that hold. The stores are those of
+/// a removal's recycle, `Relaxed` behind the bracket's fence: the
+/// predecessor takes the link the bucket carries, the bucket forgets its
+/// own, and its index goes back on the stack, so a reader that copied the
+/// chain across the bracket rejects its copy and a later one never follows
+/// a link to a bucket on the stack.
+fn unlink(hold: &mut Hold<'_>, control: &ShardControl, parked: &Parked, stable: u64) {
+    let bracket = Busy::begin(&control.sequence, stable);
+    hold.buckets[parked.prev].link(OverflowLink::from_raw(parked.carried));
+    hold.buckets[parked.bucket].link(OverflowLink::NONE);
+    hold.stack[parked.top] = parked.overflow;
+    control.free_top.store(parked.top + 1, Ordering::Relaxed);
+    bracket.commit();
 }
 
 /// The `Shared` credits a reserved fill holds: the publisher's, which its

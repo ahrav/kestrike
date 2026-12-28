@@ -9,10 +9,12 @@
 //! shard's free stack; a bucket that still holds a pending pair stays
 //! linked. A cancel that frees an overflow bucket's last held pair leaves
 //! the bucket linked and empty, and publications into the chain fill its
-//! free pairs as they fill any linked bucket's. Every other pair, bucket
-//! and chain keeps its contents and position. Removal restores the entry
-//! credit only: `V` falls by one and the object's payload, record and slot
-//! charges stay until the return path discharges them.
+//! free pairs as they fill any linked bucket's, until a reservation whose
+//! walk stops in the bucket ahead of it unlinks it (`place_claim`). Every
+//! other pair, bucket and chain keeps its contents and position. Removal
+//! restores the entry credit only: `V` falls by one and the object's
+//! payload, record and slot charges stay until the return path discharges
+//! them.
 //!
 //! In a terminal shard the stores happen without a sequence bracket, behind
 //! a release fence of their own, and a shard whose next commit would exhaust
@@ -883,7 +885,7 @@ fn clear_member(
 /// is on the free stack.
 /// Each bucket read debits one visit from `budget` first.
 #[inline(always)]
-fn carried_chain_holds(
+pub(super) fn carried_chain_holds(
     shard: &ShardImage,
     hold: &Hold<'_>,
     (overflow, followed): (usize, usize),
