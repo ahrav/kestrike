@@ -10,7 +10,7 @@ use super::super::cell::owner::{Opened, Overlap};
 use super::super::cell::rules::OPENED_FRESH;
 use super::authority::{
     ATTACHMENT, Assigned, INSTANCE, QUIET, Unlaid, VOLUME, ZONE, assigned, based, held_by,
-    held_synced, holder_synced, inputs, inputs_for, laid, locked, prepared, prepared_as,
+    held_synced, holder_synced, inputs, inputs_for, laid, locked, locked_by, prepared, prepared_as,
     prepared_by, reason, record, stated, stated_by, unlocked, zoned,
 };
 use super::commands::local_records;
@@ -19,7 +19,7 @@ use super::owner::Tenured;
 use super::owner_tests::{Doubled, Run, entry as device, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Placement, Setup, owner_records, owner_setup};
 use crate::bind::fixture::{Live, in_own_working_directory};
-use crate::bind::{DeviceKind, FreshRecords, Mappings, identity_reach};
+use crate::bind::{DeviceKind, FreshRecords, Mappings, STAGING_SUFFIX, identity_reach};
 use crate::failover::admission::AdmissionError;
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::LocalRecords;
@@ -548,6 +548,76 @@ fn a_failure_behind_the_write_ends_1_beside_the_record_and_a_later_prepare_ends_
         assert_eq!(locked(&dir, &lay, &mut out), 1, "{unsynced}");
         assert!(out.is_empty(), "{unsynced}");
     }
+}
+
+/// The command writes over no `authority` entry that takes the record's name between its look and its
+/// publish. The step script's observer stands in for a writer that holds no owner lock: at the rename step
+/// that finds the record's staging entry standing, which lies behind the look that read the name free and
+/// ahead of the publish, it writes an entry through `std::fs`. The command then ends 1 and prints nothing,
+/// the entry holds the planted bytes under the planted inode, the write ends at that rename and no staging
+/// entry stands. Each form of the command is a row: the three-word form, and the single-host form, which
+/// lays `host.key` and `assignment` ahead of the record.
+#[test]
+fn an_entry_placed_between_the_look_and_the_publish_stays_byte_for_byte_and_prepare_ends_1() {
+    const PLANTED: &[u8] = b"an entry of another writer";
+    let _live = Live::enter();
+    let words = taken();
+    let signed = Assigned::new("us-east-1a".to_owned(), Reach::Instance).unwrap();
+    let ended = [None, Some((&signed, &KEYS[0]))].map(|signing| {
+        let mut cycle = Cycle::new();
+        handed(&mut cycle, words.each_ref().map(String::as_str));
+        wiped(&mut cycle);
+        let (state, lay) = stated(&cycle.var()).unwrap();
+        let dir = held(&state);
+        let path = state.join("authority");
+        let staging = state.join(format!("authority{STAGING_SUFFIX}"));
+        let planted = std::rc::Rc::new(std::cell::Cell::new(None));
+        let (at, seen) = (path.clone(), planted.clone());
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == RecordStep::Rename && staging.exists() {
+                    std::fs::write(&at, PLANTED).unwrap();
+                    seen.set(Some(entry(&at)));
+                }
+            }),
+        }));
+        let mut out = Vec::new();
+        let status = locked_by(&dir, (&lay, signing), &mut out);
+        let script = SCRIPT.take().expect("the script the case set");
+        let stands =
+            planted.get() == Some(entry(&path)) && std::fs::read(&path).unwrap() == PLANTED;
+        let names = std::fs::read_dir(&state).unwrap();
+        let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        let printed = String::from_utf8(out).unwrap();
+        (
+            status,
+            stands,
+            names,
+            printed,
+            script.reached.last().copied(),
+        )
+    });
+    let names = |names: &[&str]| -> Vec<_> { names.iter().map(std::ffi::OsString::from).collect() };
+    let rename = Some((RecordStep::Rename, None));
+    let single = ["assignment", "authority", "bind.lock", "host.key"];
+    let expected = [
+        (
+            1,
+            true,
+            names(&["authority", "bind.lock"]),
+            String::new(),
+            rename,
+        ),
+        (1, true, names(&single), String::new(), rename),
+    ];
+    assert_eq!(
+        ended, expected,
+        "for each form of the command: its status, whether the planted bytes stand under the planted inode, \
+         the state directory's names, what it printed, and the last step its write reached"
+    );
 }
 
 /// The controls of the tenure's reading: a record laid for another volume, or for another instance, than the
