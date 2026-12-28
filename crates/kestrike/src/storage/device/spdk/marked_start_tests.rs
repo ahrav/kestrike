@@ -13,7 +13,7 @@ use super::super::disk_tests::{Call, calls};
 use super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
 use super::super::quiet::{Certificate, admitted};
 use super::super::withheld::Handed;
-use super::super::withheld_tests::{MARK, Rig, released, rig, stamp_mark};
+use super::super::withheld_tests::{MARK, Rig, record_mark, released, rig, stamp_mark};
 use super::{Ahead, marked_ahead, quiet_boot, under_mark};
 use crate::bind::{DEVICE_LOCKS, DeviceLock, InstanceMark};
 use crate::native::{Unopened, registration_tests};
@@ -275,6 +275,30 @@ fn a_refusal_ahead_of_the_proof_calls_no_controller_and_keeps_the_mark() {
         kept(why, 0),
         "mappings that record a network function beside the volume"
     );
+}
+
+#[test]
+fn a_proof_under_the_mark_of_a_format_5_record_refuses_another_function_and_lifts_for_the_bound_one()
+ {
+    let other = Place::new("0000:c9:10.0");
+    other.killed();
+    record_mark(&other.rig.setup.state, MARK + 1);
+    let recorded = other.rig.setup.lock.mappings().unwrap().marks.nvme;
+    assert_eq!(recorded, Some(InstanceMark::of(MARK + 1)));
+    assert_eq!(
+        refused(&other, Scene::killed(), other.shown(), recorded),
+        (kept("the bound claim: Identity(Instance)", 0), vec![])
+    );
+
+    let bound = Place::new("0000:c9:11.0");
+    bound.killed();
+    record_mark(&bound.rig.setup.state, MARK);
+    let recorded = bound.rig.setup.lock.mappings().unwrap().marks.nvme;
+    let double = Double::over(Scene::killed());
+    let lifted = read(&bound, &double, bound.shown(), recorded);
+    assert_eq!(lifted.marked.as_deref(), Some(LIFTED));
+    assert_eq!(lifted.native_at_lift, Some(0));
+    assert_eq!(bound.standing(), None);
 }
 
 #[test]
