@@ -13,7 +13,6 @@ use super::identify::{
 
 pub(crate) const SERIAL: &str = "vol0123456789abcdef0";
 const EBS_MODEL: &str = "Amazon Elastic Block Store";
-#[cfg(test)]
 pub(crate) const INSTANCE_MODEL: &str = "Amazon EC2 NVMe Instance Storage";
 /// 64 GiB of 512-byte blocks.
 #[cfg(test)]
