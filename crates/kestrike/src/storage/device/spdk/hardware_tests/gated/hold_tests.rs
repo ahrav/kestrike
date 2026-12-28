@@ -4927,11 +4927,12 @@ const FIRST_WRITES: &str = "storage::device::spdk::hardware_tests::gated::hold_t
 
 /// The readers take an entry at the name of a gated owner's gated, instant, successor or returned record, or of its
 /// record of its last status, as an entered tenure of its start, so the tenure record has to stand at the first write
-/// of each. Three owners enter a start through the cell's entry. The first serves with an ask laid ahead of it and
-/// writes the gated, instant and status records. The second restarts behind a takeover over no carried store and writes
-/// its successor record beside the refusal. The third is of a volume that another host took over and writes the returned
-/// record. An entry that published the tenure record behind the owner's tenure would leave each of the five with none at
-/// its first write.
+/// of each. Four owners enter a start through the cell's entry. The first opens cold with an ask laid ahead of it and
+/// writes the gated, instant and status records. The open of the second is refused on a disk of other bytes, and it
+/// writes the status record too. The third restarts behind a takeover over no carried store and writes its successor
+/// record beside the refusal. The fourth is of a volume that another host took over and writes the returned record. An
+/// entry that published the tenure record behind the owner's tenure would leave each of the six with none at its first
+/// write.
 #[test]
 fn a_gated_owner_s_own_records_find_their_start_s_tenure_record_at_their_first_write() {
     use super::super::cell::binding::OwnerLock;
@@ -4954,19 +4955,26 @@ fn a_gated_owner_s_own_records_find_their_start_s_tenure_record_at_their_first_w
         (setup, base)
     };
     crate::exact_child::run(FIRST_WRITES, Duration::from_secs(120), || {
-        let first = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        // The names that each owner wrote, each with whether the tenure record stood at its first write.
+        let first = std::sync::Mutex::new(Vec::<std::collections::BTreeMap<String, bool>>::new());
+        let entering = || first.lock().unwrap().push(Default::default());
         let noting = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             let tenured = dir.join(record_name("tenure", 1)).is_file();
             let mut first = first.lock().unwrap();
-            first.entry(name.to_owned()).or_insert(tenured);
+            let own = first.last_mut().unwrap();
+            own.entry(name.to_owned()).or_insert(tenured);
             drop(first);
             put(dir, name, bytes, form)
         };
         let arena = shape().arena(TestPlatform::heap(4096));
         let taking = Taking::new(None, Rc::new(wall_us));
-        let mut ended = None;
-        for successor in [None, Some(&taking)] {
+        let (mut ended, mut opens) = (None, Vec::new());
+        for (successor, damaged) in [(None, false), (None, true), (Some(&taking), false)] {
             let ((mut setup, base), (mut rig, _)) = (started(), rig(&arena));
+            if damaged {
+                rig.media.borrow_mut().fill(0x5a);
+            }
+            entering();
             let watch = Watch::of(&setup.state, &base, (1, KEYS), None, parked()).unwrap();
             let watching = watching(watch);
             assert_eq!(ask(&setup.state, &base, 1), Ok(1));
@@ -4977,12 +4985,15 @@ fn a_gated_owner_s_own_records_find_their_start_s_tenure_record_at_their_first_w
                     successor,
                     ..Run::of(1)
                 };
-                ended = Some(tenured_by(&mut rig, &mut Doubled::new(), &setup, run));
+                let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+                opens.push(tenured.open);
+                ended = Some(tenured);
                 false
             });
             drop(watching);
         }
         let (mut setup, base) = started();
+        entering();
         let unread = || At {
             boot_us: None,
             wall_us: None,
@@ -5002,10 +5013,17 @@ fn a_gated_owner_s_own_records_find_their_start_s_tenure_record_at_their_first_w
         let mut put =
             |dir: &Path, name: &str, bytes: &[u8], form: Put| noting(dir, name, bytes, form);
         served_by(&base, (1, None), probe, tenure, &mut put);
+        assert_eq!(opens, [Opened::Cold, Opened::Refused, Opened::Refused]);
         let first = first.into_inner().unwrap();
-        let own = ["gated", "instant", "successor", "returned", "status"];
-        let own = own.map(|kind| record_name(kind, 1));
-        let stood = own.each_ref().map(|name| first.get(name));
-        assert_eq!(stood, [Some(&true); 5], "{first:?}");
+        let stood = [
+            (0, "gated"),
+            (0, "instant"),
+            (0, "status"),
+            (1, "status"),
+            (2, "successor"),
+            (3, "returned"),
+        ]
+        .map(|(owner, kind)| first[owner].get(&record_name(kind, 1)).copied());
+        assert_eq!(stood, [Some(true); 6], "{first:?}");
     });
 }

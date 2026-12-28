@@ -319,11 +319,12 @@ pub(super) fn lowest(dir: &Path, base: &Base, listed: &[u64]) -> Result<Option<u
 /// owner that takes a volume over or restarts behind that takeover writes ahead of its open record; the returned
 /// record of an owner whose volume another host took over, behind its tenure's return; the gated record,
 /// which a gated owner first writes ahead of its open record; the status record, a gated owner's record of its
-/// last status, which a thread of that owner writes while it serves, ahead of its open record at the earliest, and
-/// which the owner writes once more at its tenure's end, also where its open was refused; and the hold record,
-/// which the fixture owner alone writes, at the state of a fill that its start's words name, behind an accepted
-/// open. An entry at such a name counts by its presence alone, whatever it holds, and its absence shows nothing.
-/// The cell's admission of an owner reads the same fifteen beside the tenure record.
+/// last status, which a thread of that owner writes inside its tenure from the status that a turn takes ahead of
+/// its look for an accepted open, and which the owner writes once more at its tenure's end, behind a refused open
+/// too, so it shows an entered tenure and no more; and the hold record, which the fixture owner alone writes, at
+/// the state of a fill that its start's words name, behind an accepted open. An entry at such a name counts by its
+/// presence alone, whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the
+/// same fifteen beside the tenure record.
 const OWNED: [&str; 15] = [
     "open",
     "ready",

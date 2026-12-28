@@ -150,12 +150,14 @@ fn differs(before: u64, (first, second): (Option<Form>, Option<Form>)) -> String
 /// with none, and where the open and the tenure record are lost and one other record of its owner stands, empty or
 /// ending in a cut line. A rule that found the earlier start by its accepted open would admit every form in all but
 /// the first of these. The fixture owner's hold record or a gated owner's record of its last status, beside its
-/// start's tenure record and accepted open, changes no answer. A start that left its form's record alone, or the
-/// staging names of those two beside it, entered no tenure and binds no later start.
+/// start's tenure record and accepted open, changes no answer; nor does the latter beside a tenure record and no open
+/// record, as an owner that was killed ahead of its open record leaves the two, or its staging name beside it. A start
+/// that left its form's record alone, or the staging names of the hold and status records beside it, entered no tenure
+/// and binds no later start.
 #[test]
 fn a_start_takes_the_form_of_each_start_that_entered_a_tenure_whatever_became_of_its_open() {
     let (empty, cut) = ("", "{\"form\":1,\"run\":\"made");
-    let kept = ["accepted", "held", "told", "refused", "none"].map(|left| (left, empty));
+    let kept = ["accepted", "held", "told", "killed", "refused", "none"].map(|left| (left, empty));
     let lost = [
         "ready",
         "instant",
@@ -180,7 +182,9 @@ fn a_start_takes_the_form_of_each_start_that_entered_a_tenure_whatever_became_of
                 "told" => {
                     lays(&base, "open", 1, &accepted(&base));
                     lays(&base, "status", 1, entry);
+                    std::fs::write(base.state.join("cell-status.1.tmp"), cut).unwrap();
                 }
+                "killed" => lays(&base, "status", 1, entry),
                 "refused" => lays(&base, "open", 1, &open_record(&base, 1, &refusal("host"))),
                 "none" => {}
                 kind => {

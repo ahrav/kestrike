@@ -2719,7 +2719,9 @@ pub(super) const ENTERED: [&str; 11] = [
 /// start record and no tenure record `clean` refuses the entry by name, as it refuses an entry of each of the
 /// cell's four owned kinds there. Where the entry alone names its start, `clean` visits that start and
 /// refuses the missing start record. With no such entry, and beside its staging name alone, the start is passed and
-/// the clean stop ahead of it is read. That stop counts too where its start holds the entry beside its tenure record.
+/// the clean stop ahead of it is read. That stop counts too where its start holds the entry beside its tenure record,
+/// with its staging name or without it. A start with a tenure record and no open record, as an owner that was killed
+/// ahead of its open record leaves it, ends the search with no clean stop, with the entry beside it or without it.
 #[test]
 fn clean_counts_an_earlier_start_s_owner_records_and_refuses_each_with_no_tenure_record() {
     let (cycle, arena) = (Cycle::new(), arena());
@@ -2760,21 +2762,32 @@ fn clean_counts_an_earlier_start_s_owner_records_and_refuses_each_with_no_tenure
         );
         std::fs::remove_file(entry).unwrap();
         assert_eq!(read(), Ok(true), "the {kind} entry gone");
-        for (name, what) in [
-            (
-                record_name(kind, 2) + ".tmp",
-                "the staging name of the start 2's",
-            ),
-            (record_name(kind, 1), "the start 1's own"),
+        let (own, staging) = (record_name(kind, 1), record_name(kind, 1) + ".tmp");
+        for names in [
+            vec![record_name(kind, 2) + ".tmp"],
+            vec![own.clone()],
+            vec![own, staging],
         ] {
-            std::fs::write(dir.join(&name), cut).unwrap();
-            assert_eq!(read(), Ok(true), "{what} {kind} record");
-            std::fs::remove_file(dir.join(&name)).unwrap();
+            for name in &names {
+                std::fs::write(dir.join(name), cut).unwrap();
+            }
+            assert_eq!(read(), Ok(true), "{names:?}");
+            for name in names {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
         }
     }
     // The record of a takeover's form stands ahead of its start's tenure record and shows no entered tenure.
     std::fs::write(dir.join(record_name("takeover", 2)), empty).unwrap();
     assert_eq!(read(), Ok(true), "the form's record alone");
+    cycle.publish("tenure", 2, &tenure_record(base, 2));
+    assert_eq!(read(), Ok(false), "the start 2 entered its tenure");
+    for kind in ENTERED {
+        let entry = dir.join(record_name(kind, 2));
+        std::fs::write(&entry, cut).unwrap();
+        assert_eq!(read(), Ok(false), "{kind} beside the tenure record");
+        std::fs::remove_file(entry).unwrap();
+    }
 }
 
 /// The search refuses a start that its listing named by an owner's record, also where that record has left its name
