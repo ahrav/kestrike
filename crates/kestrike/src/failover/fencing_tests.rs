@@ -1266,3 +1266,44 @@ fn a_fence_at_a_store_class_with_a_clock_that_answers_no_read_asks_one_page_a_pa
     assert_eq!(run.elapsed_us, FENCE_SPAN_US + 40_000);
     assert_eq!(commits(&store, 128), vec![1; 128]);
 }
+
+#[test]
+fn a_fence_pass_that_left_fewer_than_half_of_its_pages_unread_keeps_the_next_pass_at_its_size() {
+    let record = record_of(256);
+    let store = seeded_with(record);
+    let mut arms = vec![Arm::Pass; 64];
+    arms.extend(vec![Arm::Unavailable; 192]);
+    arms.extend(vec![Arm::Pass; 64 + 40]);
+    arms.extend(vec![Arm::Unavailable; 24]);
+    schedule(&store, &arms);
+    let run = started_wide(&store, &record, 0, (64, 11), false);
+    assert_eq!(run.held(), Ok(all_fenced(run.session, 256)));
+    assert_eq!(run.reads, [64, 64, 64, 64, 64, 64, 64, 24]);
+    assert_eq!(run.writes, [64, 40, 64, 64, 24]);
+    assert_eq!(run.waits, [FENCE_WAIT_US as usize; 2]);
+    assert_eq!(commits(&store, 256), vec![2; 256]);
+}
+
+#[test]
+fn a_fence_whose_store_answers_no_read_and_then_every_read_doubles_its_passes_from_one_page_and_ends_fenced_past_its_span()
+ {
+    for (dark, elapsed_us) in [(5, 830_000), (271, FENCE_SPAN_US + 90_000)] {
+        let record = record_of(128);
+        let store = seeded_with(record);
+        schedule(&store, &vec![Arm::Unavailable; 128 + dark]);
+        let run = started_wide(&store, &record, 0, (64, 12), false);
+        let grown = [1, 2, 4, 8, 16, 32, 64, 1];
+        let mut reads = vec![64, 64];
+        reads.extend(vec![1; dark]);
+        reads.extend(grown);
+        assert_eq!(
+            run.held(),
+            Ok(all_fenced(run.session, 128)),
+            "{dark} passes"
+        );
+        assert_eq!((run.reads, run.writes), (reads, grown.to_vec()));
+        assert_eq!(run.waits, vec![FENCE_WAIT_US as usize; 1 + dark]);
+        assert_eq!(run.elapsed_us, elapsed_us, "{dark} passes");
+        assert_eq!(commits(&store, 128), vec![2; 128], "{dark} passes");
+    }
+}
