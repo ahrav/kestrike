@@ -10,7 +10,9 @@ use super::mempool::{
 };
 use super::mock::{self, COUNT, MockPool};
 use super::registration_tests::ready;
-use crate::net::{FRAME_OVERHEAD, HEADER_LEN, MAX_DATAGRAM, PacketPool, PacketPoolError};
+use crate::net::{
+    FRAME_OVERHEAD, HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM, PacketPool, PacketPoolError,
+};
 use crate::storage::device::{PRIVATE, RECEIVE_PRIVATE, object_overhead};
 use crate::storage::{EngineBudget, PacketLayout, PoolKind};
 
@@ -822,7 +824,7 @@ fn the_pool_s_construction_takes_strides_of_16_to_64_kib_and_refuses_128_at_its_
     }
 }
 
-/// The receive pool's layout through DPDK's own packet-pool and mbuf initialization, the two calls the pool's construction makes, over one 16 KiB buffer whose object lies 64 bytes in. A private area of 3,542 bytes puts the mbuf's buffer 64 + 128 + 3,542 = 3,734 bytes into the stride and the address the card receives at, behind the 128-byte headroom, at 3,862. A frame's body lies behind 42 bytes of Ethernet, IPv4 and UDP headers and the 192-byte frame header, so it starts at byte 4,096, one I/O unit into the buffer. The mbuf states a room of 16,384 - 3,734 = 12,650 bytes, of which the 12,522 behind the headroom hold a frame of the port's MTU, 9,015 bytes, and the longest datagram. [`PacketLayout::of`] gives the same offsets, and a transmit header buffer of 4,096 bytes keeps its data 64 + 128 + 16 + 128 = 336 bytes in. A private area laid 16 bytes long, the transmit pools' length, leaves the body at byte 570 and fails here.
+/// The test checks that DPDK initialization and [`PacketLayout::of`] place the PUT DATA body one I/O unit into the 16 KiB receive buffer. The 3,526-byte private area puts packet data at byte 3,846; the 42-byte network headers, 192-byte frame header, and 16-byte header tag put the body at byte 4,096.
 #[cfg_attr(miri, ignore = "the native initialization is foreign code")]
 #[test]
 fn the_native_initialization_lays_a_received_frame_s_body_one_unit_into_its_buffer() {
@@ -844,7 +846,7 @@ fn the_native_initialization_lays_a_received_frame_s_body_one_unit_into_its_buff
         mbuf_priv_size: RECEIVE_PRIVATE as u16,
         flags: 0,
     };
-    // SAFETY: the pool has no cache, so its private header follows the structure, where `native.private` lies; the object lies 64 bytes into the buffer behind its object header, whose I/O address is the object's, as population writes it; the initialization writes the mbuf and its private area, 3,670 bytes inside the buffer.
+    // SAFETY: the pool has no cache, so its private header follows the structure, where `native.private` lies; the object lies 64 bytes into the buffer behind its object header, whose I/O address is the object's, as population writes it; the initialization writes the mbuf and its private area, 3,654 bytes inside the buffer.
     let mbuf = unsafe {
         spdk_sys::rte_pktmbuf_pool_init(mp, (&raw mut shape).cast());
         let object = buffer.add(64);
@@ -853,9 +855,9 @@ fn the_native_initialization_lays_a_received_frame_s_body_one_unit_into_its_buff
         spdk_sys::rte_pktmbuf_init(mp, std::ptr::null_mut(), object.cast(), 0);
         &*object.cast::<spdk_sys::rte_mbuf>()
     };
-    assert_eq!(native.private.mbuf_priv_size, 3542);
-    assert_eq!(mbuf.priv_size, 3542);
-    assert_eq!(mbuf.buf_addr.addr() - buffer.addr(), 3734);
+    assert_eq!(native.private.mbuf_priv_size, 3526);
+    assert_eq!(mbuf.priv_size, 3526);
+    assert_eq!(mbuf.buf_addr.addr() - buffer.addr(), 3718);
     // SAFETY: the mbuf is initialized.
     let (headroom, room, receives_at) = unsafe {
         (
@@ -864,17 +866,20 @@ fn the_native_initialization_lays_a_received_frame_s_body_one_unit_into_its_buff
             spdk_sys::spdk_sys_rte_mbuf_data_iova_default(mbuf),
         )
     };
-    assert_eq!((headroom, room), (128, 12650));
-    assert_eq!(receives_at - IOVA, 3862, "where the card lays a frame");
-    let body = (receives_at - IOVA) as usize + FRAME_OVERHEAD + HEADER_LEN;
-    assert_eq!(body, 4096, "a body starts one I/O unit into its buffer");
+    assert_eq!((headroom, room), (128, 12666));
+    assert_eq!(receives_at - IOVA, 3846, "where the card lays a frame");
+    let body = (receives_at - IOVA) as usize + FRAME_OVERHEAD + HEADER_LEN + HEADER_TAG_LEN;
+    assert_eq!(
+        body, 4096,
+        "a PUT DATA body starts one I/O unit into its buffer"
+    );
     assert!(super::ena::holds_frame(room), "a frame of the port's MTU");
     assert_eq!(
         PacketLayout::of(STRIDE, RECEIVE_PRIVATE),
         Some(PacketLayout {
             mbuf_offset: 64,
-            data_offset: 3862,
-            data_room: 12522,
+            data_offset: 3846,
+            data_room: 12538,
         })
     );
     assert!(usize::from(room - headroom) >= FRAME_OVERHEAD + MAX_DATAGRAM);
