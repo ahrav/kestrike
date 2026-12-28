@@ -97,6 +97,7 @@ pub(crate) struct Samples {
     pub(crate) distinct: [BTreeSet<Kind>; 5],
     pub(crate) gets: u64,
     pub(crate) hit_us: Vec<u64>,
+    pub(crate) hit_bytes: u64,
     /// `fills` counts the load's fill rows that read `acked`.
     pub(crate) fills: u64,
     /// `span_us` holds each phase's end less its begin, in the order of [`PHASES`].
@@ -132,6 +133,7 @@ pub(crate) fn read(mut reader: impl BufRead) -> Result<Samples, String> {
                 distinct: Default::default(),
                 gets: 0,
                 hit_us: Vec::new(),
+                hit_bytes: 0,
                 fills: 0,
                 span_us: [0; 5],
             });
@@ -167,7 +169,7 @@ pub(crate) fn read(mut reader: impl BufRead) -> Result<Samples, String> {
         if rows > ROW_LIMIT {
             return Err(fault("a phase with more rows than the limit"));
         }
-        let (op, _, _, outcome) = row.kind;
+        let (op, _, bytes, outcome) = row.kind;
         if op == "get" && matches!(PHASES.get(at), Some(&("load" | "refill"))) {
             return Err(fault("a get row in a phase that holds fills alone"));
         }
@@ -178,6 +180,7 @@ pub(crate) fn read(mut reader: impl BufRead) -> Result<Samples, String> {
                 let took = row.end_us.checked_sub(row.start_us);
                 held.hit_us
                     .push(took.ok_or_else(|| fault("a row that ends before it starts"))?);
+                held.hit_bytes = held.hit_bytes.saturating_add(bytes);
             }
         }
         held.distinct[at].insert(row.kind);

@@ -44,6 +44,7 @@ fn a_clean_file_gives_its_header_its_distinct_rows_and_the_saturation_s_hits() {
     );
     assert_eq!(found.gets, 3);
     assert_eq!(found.hit_us, [10, 3, 1]);
+    assert_eq!(found.hit_bytes, 15_743 + 8_192 + 15_743);
     assert_eq!((found.fills, found.span_us), (2, [1, 2, 14, 3, 3]));
     let counts = found.distinct.each_ref().map(|kinds| kinds.len());
     assert_eq!(counts, [2, 3, 2, 1, 2]);

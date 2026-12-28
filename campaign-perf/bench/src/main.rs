@@ -54,7 +54,8 @@ CAMPAIGN_SLOW=<f>, a decimal above 0 and at most 1, it spends f times each of th
 processor time behind the run and adds each spend to its time. It exits with the check's status where
 that is not 0, and 128 where it read no whole run, where the run's cell-record is of another form, exit,
 run, workload, shape, compare, measure executable or samples file, and where that record states a generator.share_ppm of 250000 or more,
-or none, a generator.pattern_us of 0, or fewer generator.compared_bytes than 128 for each hit.";
+or none, a generator.pattern_us of 0, fewer generator.compared_bytes than 128 for each hit, another
+generator.pattern_bytes than 67108864, or another generator.hit_bytes than the saturation's hits hold.";
 
 pub(crate) const UNKNOWN: u8 = 128;
 
@@ -69,6 +70,8 @@ pub(crate) const GENERATOR_PPM: u64 = 250_000;
 
 /// Each saturation hit contributes [`HIT_BYTES`] to the minimum `generator.compared_bytes`.
 pub(crate) const HIT_BYTES: u64 = 128;
+
+pub(crate) const PATTERN_BYTES: u64 = 1 << 26;
 
 const FILE_LIMIT: u64 = 1 << 20;
 
@@ -272,7 +275,10 @@ fn agree(
 }
 
 /// `unbounded` requires the generator's reported `share_ppm` to be below [`GENERATOR_PPM`], its span to match the saturation's `span_us`, and its `pattern_us` to be positive. The per-hit floor `hits * HIT_BYTES` must fit in `u64` and be at most `generator.compared_bytes`.
-fn unbounded(generator: Option<&json::Value>, span_us: u64, hits: u64) -> Result<(), String> {
+fn unbounded(
+    generator: Option<&json::Value>,
+    (span_us, hits, hit_bytes): (u64, u64, u64),
+) -> Result<(), String> {
     let absent = || "the harness's share is unknown: generator".to_owned();
     let names = [
         "compared_bytes",
@@ -289,7 +295,7 @@ fn unbounded(generator: Option<&json::Value>, span_us: u64, hits: u64) -> Result
         let whole = member.whole();
         *count = whole.ok_or_else(|| format!("{}.{name} is no whole number", absent()))?;
     }
-    let [compared, pattern_us, pattern_bytes, span, stated, _] = counts;
+    let [compared, pattern_us, pattern_bytes, span, stated, hit] = counts;
     if span != span_us {
         return Err(format!(
             "the generator's span is {span} microseconds, and the saturation holds {span_us}"
@@ -313,6 +319,18 @@ fn unbounded(generator: Option<&json::Value>, span_us: u64, hits: u64) -> Result
     if share != Some(u128::from(stated)) {
         return Err(format!(
             "generator.share_ppm is {stated}, which its own members do not give"
+        ));
+    }
+    if pattern_bytes != PATTERN_BYTES {
+        return Err(format!(
+            "{}.pattern_bytes is {pattern_bytes}, and the probe's pattern holds {PATTERN_BYTES}",
+            absent()
+        ));
+    }
+    if hit != hit_bytes {
+        return Err(format!(
+            "{}.hit_bytes is {hit}, and the saturation's hits hold {hit_bytes}",
+            absent()
         ));
     }
     match stated < GENERATOR_PPM {
@@ -403,8 +421,11 @@ pub(crate) fn driven(
     let hits = u64::try_from(samples.hit_us.len()).unwrap_or(u64::MAX);
     unbounded(
         record.generator(),
-        samples.span_us[samples::SATURATION],
-        hits,
+        (
+            samples.span_us[samples::SATURATION],
+            hits,
+            samples.hit_bytes,
+        ),
     )
     .map_err(stated)?;
     agree(&said, &samples, &launched).map_err(unknown)?;
