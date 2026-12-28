@@ -401,6 +401,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     load.suffix.dropped = vec![identity; 5];
     load.suffix.unread = vec![0; 6];
     (load.suffix.missed, load.suffix.overlong) = (7, 8);
+    load.suffix.wide = 20;
     load.suffix.first_missed = Some(19);
     (load.slot_superseded, load.slot_withheld) = (9, 10);
     load.suffix.disputed = vec![0; 2];
@@ -444,6 +445,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 suffix_behind: 19,
                 suffix_dropped: 5,
                 suffix_unread: 6,
+                suffix_wide: 20,
                 suffix_missed: 7,
                 disputed_blocks: 2,
                 disputed_units: 17,

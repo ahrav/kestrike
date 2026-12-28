@@ -246,8 +246,6 @@ thread_local! {
 /// Why [`Duties::capturing`] refuses a capture policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureRefusal {
-    /// The lane's storage carries a sequence arena, so a fill may place an object of two or more extents. The
-    /// single-extent warm loader rejects a checkpoint containing a multi-extent entry or a suffix recording its INSERT.
     /// Omitting a multi-extent entry's INSERT from the suffix can cause recovery to restore the key's superseded
     /// version from an earlier checkpoint. A load that omits a live multi-extent entry because this installer restores
     /// one extent makes recovery depend on installer capabilities, so a later installer that restores multi-extent
