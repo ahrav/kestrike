@@ -3,8 +3,10 @@
 //! each is a thin caller: the bind command's run, the kill, the record's read and the reading of whether a
 //! recorded child runs are functions of the kernel crate (`kestrike::bind::supervise`), and the unit is
 //! asked through the bind tree's tool runner.
-//! No word constructs a gate, opens a device or takes the owner lock, and none starts an owner: the unit's
-//! supervisor does.
+//! No word constructs a gate or starts an owner: the unit's supervisor does. The words themselves open no
+//! device and take no owner lock; `start` runs the bind command its caller gives, which acts on what its
+//! own words name, and no word checks that those name the configuration's volume or state directory; the
+//! child that `kill` ends holds its device.
 //!
 //! - `start --config FILE -- BIND-PROGRAM [WORD...]`: it runs the bind command once, prints
 //!   `bind status=N line=...` with the command's status and the first line of its standard output, asks
@@ -27,38 +29,56 @@
 //! - WORDS-RUN-NOTHING-REFUSED: a command line that is none of the four forms, a FILE that is no
 //!   configuration of a unit, a BIND-PROGRAM that is no absolute path and a configuration that is refused
 //!   each end the word at status 2 with nothing run: no bind command, no request of the unit, no signal.
+//!   The clause on a unit is of `start` and `stop`, and it is judged by the file's place and ending and
+//!   the letters of its stem alone: a name that the service manager refuses is refused there, behind the
+//!   bind. `kill` and `supervised-restart` act on the state directory of any configuration that loads,
+//!   so `kill` sends its signal for a file outside the unit's directory too.
 //! - UNIT-BY-ITS-FILE: `start` and `stop` act on the unit `kestrike-owner@<i>.service` whose `ExecStart`
-//!   reads `FILE`: `FILE` is `<i>.conf` in the unit's configuration directory, and `<i>` is its stem.
+//!   reads `FILE`: `FILE` is `<i>.conf` in the unit's configuration directory, and `<i>` is its stem. The
+//!   unit is the one the file names, and the child is the one of the state directory's record, whichever
+//!   unit's supervisor holds that directory.
 //! - BIND-AHEAD-OF-THE-UNIT: the unit is asked for only behind a bind command that ended at status 0. The
 //!   bind command takes this command's environment, working directory and standard error, as the bind
 //!   runbook runs the bind from its operator's shell, and it is the caller's whole command: the word adds
 //!   no word to it and searches no path for it.
 //! - SERVES-MEANS-RUNS: the record holds no mark of a supervisor's start, and a supervisor that ended
-//!   without its child's `end` line, as at its unit's stop timeout or a loss of power, leaves a newest
+//!   without its child's `end` line, at its unit's stop timeout or at a loss of power, leaves a newest
 //!   child that the record shows at the phase `Serving` with no end, whatever the unit reads then: a unit
 //!   reads `active` from its supervisor's exec, ahead of that supervisor's first `start` line. So `start`
 //!   and `supervised-restart` take the record's newest child as one that serves only where the record
-//!   shows no end of it, its last `status` line is of the phase `Serving`, and the process that its
-//!   `start` line names runs (`running` of the kernel crate). A child that served before the word began
-//!   and still runs is one that serves.
+//!   shows no end of it, the last `status` line that was written for it is of the phase `Serving`, and
+//!   the process that its `start` line names runs at the look (`running` of the kernel crate, under the
+//!   bound of that identity: a process of the same ID, start tick and command line, or one of another
+//!   boot, reads as the child). As a limit, the supervisor takes a status as written also where its
+//!   line's write failed and writes no line for that phase again, so the record can lack a child's change
+//!   of phase for good, and the words read the phase of the last line that was written. A child that
+//!   served before the word began and still runs is one that serves.
 //! - WAITS-HAVE-NO-BOUND: `start` and `supervised-restart` give their waits no bound. A child that ends
 //!   short is followed by the supervisor's next one, which can be the one that serves, so neither ends
-//!   short behind a child's end. `start` ends short where the unit reads `inactive` or `failed`;
-//!   `supervised-restart` reads no unit and has no short end of its own behind a kill whose end the
-//!   record shows by signal 9. The caller's deadline bounds both.
+//!   short behind a child's end. `start` ends short where the unit reads `inactive` or `failed`.
+//!   `supervised-restart` reads no unit. Behind a kill it ends short where the record shows the noted
+//!   child's end otherwise than by signal 9, and where it shows no end of that child and a child started
+//!   behind it: a child takes no line behind a later start, so no line of the record could end that wait.
+//!   The caller's deadline bounds both. The one step of the words with a bound of its own is a request of
+//!   the unit, or a look at it, which the tool runner ends behind 30 s: a `start` that ends at status 1
+//!   there can leave the unit's start queued with the service manager.
 //! - REPORTS-OR-NO-ZERO: each word's report is one line on standard output, and a word whose report that
 //!   stream refused does not end at 0.
+//! - RECORD-BY-ITS-END: the words read the supervisor's record through the kernel crate's reader, which
+//!   takes the record's last 16 MiB. A child whose `start` line stands ahead of them is seen by no word.
 //! - A-SENT-SIGNAL-IS-NO-STATUS-1: `kill` ends at status 1 only where it sent no signal. Behind a signal
-//!   that was sent it ends at 0, or at [`UNNOTED`] where the kill file was not written or the report was
-//!   refused: a second `kill` behind either would reach the supervisor's next child.
+//!   that was sent it ends at 0, or at [`UNNOTED`] where the kill file's write was not confirmed or the
+//!   report was refused: a second `kill` behind either would reach the supervisor's next child.
 //! - TIMES-OF-THE-RECORD: every time the words print is a reading of the owner host's boot clock in
 //!   microseconds: the two readings the kill took around its signal, and the times of lines of the
 //!   supervisor's record. The record holds a `status` line for a child's first status and for each
 //!   change of its phase or of its withdrawal label, and none for a status of a period, so
 //!   `last_status_us` is the time of the killed child's last such change and no time of its last status
 //!   period. `successor`, `started_us` and `serving_us` are of the first child behind the killed one that
-//!   reached `Serving`; `first_status_us` is the first `status` line behind the killed child's end,
-//!   whichever child wrote it, which is an earlier child than the successor where one ended short.
+//!   reached `Serving`, whether or not that child still runs; `first_status_us` is the first `status`
+//!   line behind the killed child's end, whichever child wrote it, which is an earlier child than the
+//!   successor where one ended short. The times of a restart's line compare within one boot: the record
+//!   holds no mark of its boot, so a boot between the kill and the report voids the line.
 //!
 //! The statuses stand in one table ([`STATUSES`]), which the usage text prints.
 
@@ -82,7 +102,8 @@ pub(crate) const DONE: u8 = 0;
 pub(crate) const UNBOUND: u8 = 3;
 /// `stop`: the unit reads `failed`, or did not read `inactive` inside the bound of the word's wait.
 pub(crate) const UNSTOPPED: u8 = 4;
-/// `kill`: the signal was sent, and the kill file was not written or standard output refused the note.
+/// `kill`: the signal was sent, and the kill file's write was not confirmed or standard output refused
+/// the note.
 pub(crate) const UNNOTED: u8 = 5;
 
 /// The statuses of the four words, each with the words the usage text prints for it. Status 1 and status 2
@@ -91,7 +112,9 @@ pub(crate) const STATUSES: [(u8, &str); 6] = [
     (DONE, "the word did what its form states"),
     (
         FAILED,
-        "the word ended short behind a configuration it accepted; a kill that ends so sent no signal",
+        "the word ended short behind a configuration it accepted; a kill that ends so sent no signal, and \
+         a start whose report of the bind was refused ends so with the unit not asked for, whatever the \
+         bind's status was",
     ),
     (
         REFUSED,
@@ -107,7 +130,8 @@ pub(crate) const STATUSES: [(u8, &str); 6] = [
     ),
     (
         UNNOTED,
-        "kill: the signal was sent, and the kill file was not written or standard output refused the note",
+        "kill: the signal was sent, and the kill file's write was not confirmed or standard output refused \
+         the note",
     ),
 ];
 
@@ -117,30 +141,49 @@ usage: kestrike-owner start --config FILE -- BIND-PROGRAM [WORD...]
        kestrike-owner kill --config FILE
        kestrike-owner supervised-restart --config FILE
        kestrike-owner stop --config FILE
-start and stop take FILE as /etc/kestrike-owner/<i>.conf and act on the unit kestrike-owner@<i>.service.
+start and stop take FILE as /etc/kestrike-owner/<i>.conf and act on the unit kestrike-owner@<i>.service. \
+They are run in the host's own mount namespace, as the bind is.
 start runs BIND-PROGRAM, an absolute path, with its WORDs, once, with this command's environment, working \
 directory and standard error, as the bind runbook runs the bind from its operator's shell. It prints \
 `bind status=N line=<the program's first output line>`, with `status=signal:N` for a program a signal \
-ended, and asks for the unit only behind status 0. It then prints \
-`start volume=V incarnation=N serving_us=T` once the supervisor's record shows its newest child at the \
-phase Serving and the process that child's start line names runs. A start that ends short, or that its \
+ended and `status=wait:0x<raw>` for a wait status that is neither an exit nor a signal, and asks for the \
+unit only behind status 0. It then prints \
+`start volume=V incarnation=N serving_us=T` once the supervisor's record shows no end of its newest \
+child, the last status line written for that child is of the phase Serving, and the process that \
+child's start line names runs at that look. A child whose start line holds no start tick is never taken \
+as one that serves. A start that ends short, or that its \
 caller ends, can leave the volume bound and the unit started.
 kill prints `kill volume=V incarnation=N pid=P start_us=T before_us=T after_us=T`: the child it sent \
 SIGKILL, the time of that child's start line in the supervisor's record, and the two readings around the \
-signal. One kill runs at a time over a state directory.
+signal. One kill runs at a time over a state directory. A kill removes the kill file of an earlier kill \
+ahead of its signal, so behind a kill that ended at status 5 with its kill file's write not confirmed \
+supervised-restart has no note of that kill and prints its serving form. The child that kill ends \
+held its devices' queues: the volume's controller and the host's card can go on writing into memory \
+that was the process's, and the card can send such memory to the other host. Run kill only on a host \
+that carries no other measured owner, no other job and no process whose memory matters, and take no \
+counted run on that host behind the kill ahead of a boot.
 supervised-restart starts nothing and reads the record as it stands, so a cycle's reset stands ahead of \
 it. Behind a kill it prints `supervised-restart volume=V killed=N successor=M signal_sent_us=A..B \
 end_seen_us=T started_us=T serving_us=T last_status_us=T first_status_us=T`: A and B are the kill's two \
 readings; end_seen_us is the time of the killed child's end line; successor, started_us and serving_us \
-are of the first child behind it that reached the phase Serving; last_status_us is the time of the killed \
+are of the first child behind it that reached the phase Serving, whether or not that child still runs; \
+last_status_us is the time of the killed \
 child's last status line, its last change of phase or of withdrawal label and no time of its last status \
 period, or `none` for a child killed ahead of its first status; first_status_us is the time of the first \
-status line behind the killed child's end, whichever child wrote it. Where no kill file names a child of \
+status line behind the killed child's end, whichever child wrote it. It ends at status 1 where the \
+record shows the killed child's end otherwise than by signal 9, or no end of it and a child started \
+behind it. Where no kill file names a child of \
 the record it prints `supervised-restart volume=V serving=N` once the newest child serves, as start \
-reads it.
+reads it: no end of it in the record, its last written status line of the phase Serving, and its \
+process running at that look.
 stop prints `stop unit=U state=inactive`.
-Every time is a reading of this host's boot clock in microseconds. start and supervised-restart wait \
-with no bound of their own, and their caller's deadline ends them.
+The words read the last 16 MiB of the supervisor's record: a child whose start line stands ahead of \
+them is not seen.
+Every time is a reading of this host's boot clock in microseconds, and the times of a restart's line \
+compare within one boot: a boot between the kill and the report voids the line. start and \
+supervised-restart wait \
+with no bound of their own, and their caller's deadline ends them. The one step with a bound is a \
+request of the unit, 30 s: a start that ends at status 1 there can leave the unit's start queued.
 statuses:";
 
 /// The usage text: the four forms, what each word prints, and each status of [`STATUSES`].
@@ -172,7 +215,8 @@ enum Asked<'w> {
 }
 
 /// The run of a bind command: the program and its words in, and its exit status and the first line of its
-/// standard output back, or the error of a program that did not start.
+/// standard output back. Its error has two causes: a program that did not start, and a program that ran
+/// while the read of its output or the wait for its end failed. Behind the second the bind command ran.
 pub(crate) type Bind<'a> = &'a dyn Fn(&OsStr, &[OsString]) -> io::Result<(ExitStatus, Vec<u8>)>;
 
 /// What a word reads and does beside its files: the unit's configuration directory, the run of
@@ -206,13 +250,21 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     exercise.invoked(words)
 }
 
+/// The line of a request of `unit`, or of a look at it, that the service manager refused.
+fn unasked(unit: &str, error: &io::Error) -> String {
+    format!("the unit {unit}: {error}")
+}
+
 /// The child of `runs` that serves, with the time of its first `Serving` status (SERVES-MEANS-RUNS): the
-/// newest one, where the record shows no end of it, its last `status` line is of the phase `Serving`, and
-/// `running` reads the process that its `start` line names as one that runs.
+/// newest one, where the record shows no end of it, the last `status` line written for it is of the phase
+/// `Serving`, and `running` reads the process that its `start` line names as one that runs at this look.
 fn serving<'r>(runs: &'r [Run], running: &dyn Fn(&Run) -> bool) -> Option<(&'r Run, u64)> {
     let newest = runs.last()?;
     let serves = newest.end.is_none() && newest.phase == Some(Phase::Serving) && running(newest);
-    Some((newest, newest.serving_us.filter(|_| serves)?))
+    if !serves {
+        return None;
+    }
+    Some((newest, newest.serving_us?))
 }
 
 /// What `runs`, the children of a record, show of the restart behind the kill that `note` holds, as the
@@ -222,26 +274,30 @@ fn serving<'r>(runs: &'r [Run], running: &dyn Fn(&Run) -> bool) -> Option<(&'r R
 ///
 /// # Errors
 ///
-/// The line of a killed child whose end the record shows otherwise than by signal 9.
+/// The line of a killed child whose end the record shows otherwise than by signal 9, and of one that the
+/// record shows with no end and a child started behind it.
 fn restart(
     note: Option<&Killed>,
     runs: &[Run],
     running: &dyn Fn(&Run) -> bool,
 ) -> Option<Result<String, String>> {
-    let killed = note.and_then(|note| Some((note, runs.iter().rposition(|run| note.names(run))?)));
-    let Some((note, at)) = killed else {
+    let at = note.and_then(|note| runs.iter().rposition(|run| note.names(run)));
+    let Some((note, at)) = note.zip(at) else {
         let (run, _) = serving(runs, running)?;
         let (volume, serving) = (run.start.volume.as_str(), run.start.incarnation.get());
         return Some(Ok(format!("volume={volume} serving={serving}")));
     };
     let (ended, later) = (&runs[at], &runs[at + 1..]);
-    let end = ended.end.as_ref()?;
     let (volume, killed) = (note.volume.as_str(), note.incarnation.get());
+    let Some(end) = ended.end.as_ref() else {
+        // A child takes no line behind a later start, so its end can come only while it is the last.
+        let unended = format!(
+            "the record shows no end of incarnation {killed} and a child started behind it"
+        );
+        return (!later.is_empty()).then_some(Err(unended));
+    };
     if end.waited != Waited::Signal(SIGKILL) {
-        let waited = match end.waited {
-            Waited::Exit(code) => format!("exit={code}"),
-            Waited::Signal(signal) => format!("signal={signal}"),
-        };
+        let waited = end.waited;
         return Some(Err(format!(
             "the record shows the end of incarnation {killed} as {waited}, and no end by signal 9"
         )));
@@ -367,7 +423,6 @@ impl Exercise<'_> {
     }
 
     fn start(&mut self, config: &Config, unit: &str, program: &OsStr, words: &[OsString]) -> u8 {
-        let unasked = |error: io::Error| format!("the unit {unit}: {error}");
         let (status, line) = match (self.bind)(program, words) {
             Ok(ran) => ran,
             Err(error) => {
@@ -390,7 +445,7 @@ impl Exercise<'_> {
             return self.ended("start", UNBOUND, line);
         }
         if let Err(error) = (self.systemctl)(&["start", unit]) {
-            return self.ended("start", FAILED, unasked(error));
+            return self.ended("start", FAILED, unasked(unit, &error));
         }
         loop {
             let runs = match self.begun(&config.state) {
@@ -414,7 +469,7 @@ impl Exercise<'_> {
                     return self.ended("start", FAILED, line);
                 }
                 Ok(_) => {}
-                Err(error) => return self.ended("start", FAILED, unasked(error)),
+                Err(error) => return self.ended("start", FAILED, unasked(unit, &error)),
             }
             if let Err(error) = (self.pause)(LOOK) {
                 return self.ended("start", FAILED, format_args!("the wait: {error}"));
@@ -434,8 +489,9 @@ impl Exercise<'_> {
             Ok(()) if told == DONE => DONE,
             Ok(()) => UNNOTED,
             Err(error) => {
-                let line =
-                    format_args!("the signal was sent, and the kill file was not written: {error}");
+                let line = format_args!(
+                    "the signal was sent, and the kill file's write was not confirmed: {error}"
+                );
                 self.ended("kill", UNNOTED, line)
             }
         }
@@ -467,15 +523,14 @@ impl Exercise<'_> {
     }
 
     fn stop(&mut self, unit: &str) -> u8 {
-        let unasked = |error: io::Error| format!("the unit {unit}: {error}");
         if let Err(error) = (self.systemctl)(&["stop", "--no-block", unit]) {
-            return self.ended("stop", FAILED, unasked(error));
+            return self.ended("stop", FAILED, unasked(unit, &error));
         }
         let mut state = String::new();
         for _ in 0..STOP_LOOKS {
             state = match self.state(unit) {
                 Ok(state) => state,
-                Err(error) => return self.ended("stop", FAILED, unasked(error)),
+                Err(error) => return self.ended("stop", FAILED, unasked(unit, &error)),
             };
             match state.as_str() {
                 "inactive" => return self.told("stop", format!("stop unit={unit} state=inactive")),

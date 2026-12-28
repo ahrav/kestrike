@@ -374,8 +374,10 @@ fn the_reader_passes_over_each_line_the_record_s_writer_does_not_write() {
 /// The read of a state directory takes its record by the record's name and reads its end alone. The record's
 /// second line is a `line` whose text holds an end, and the bound begins at that text's first word: the cut
 /// line is passed over, so the read under that bound returns the third line's start and no end, where a tail
-/// read that kept its cut first line would return the end the text holds. A state directory with no record is
-/// refused as such, and the read takes no lock: it reads beside a holder of the supervisor's lock.
+/// read that kept its cut first line would return the end the text holds. A bound that begins at the third
+/// line's first byte returns that start too: a tail that left out a line beginning on its first byte would
+/// return no start. A state directory with no record is refused as such, and the read takes no lock: it
+/// reads beside a holder of the supervisor's lock.
 #[test]
 fn the_read_of_a_state_directory_takes_the_record_s_end_and_refuses_a_directory_with_none() {
     let state = crate::scratch::own_dir(&temp_base(), "supervise-reader", 0o700);
@@ -397,6 +399,7 @@ fn the_read_of_a_state_directory_takes_the_record_s_end_and_refuses_a_directory_
     let bound = (lines[2].len() + text.len()) as u64;
     let tail = reading(Some(start(9, 140, 45)), None);
     assert_eq!(within(&state, bound).unwrap(), tail);
+    assert_eq!(within(&state, lines[2].len() as u64).unwrap(), tail);
     drop(record);
     fs::remove_dir_all(&state).unwrap();
 }
@@ -484,7 +487,14 @@ fn an_end_under_a_word_the_table_does_not_hold_is_the_newest_end_with_its_word_k
 /// third child a serving time. The second child's times are those of its first `status` line, of its last
 /// and of its first `Serving` line, its command line keeps its two spaces, and the third child holds no
 /// start tick. A `start` line whose process ID does not read is no child, and the `status` behind it,
-/// which names the child ahead of it, is read for none; a `start` line with no command field, and one
+/// which names the child ahead of it, is read for none; a `start` line whose time does not read, with
+/// one of the three fields every line carries, ends the child ahead of it the same way: the `status` and
+/// the `end` behind it, which name that child, leave it as it was, where a reader that passed such a line
+/// over would give the child a serving time and an end. Two starts of one volume and incarnation are two
+/// children: the `status` and the `end` behind the second are the second's, and the first, which has no
+/// end, stays as it was, where a reader that gave a line to the first child with no end that it names
+/// would end the first. An `end` line that names another incarnation, behind a child with no end, ends
+/// no child. A `start` line whose tick is neither `none` nor a number, one with no command field, and one
 /// that its line feed does not end, are no child either.
 #[test]
 fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_order() {
@@ -552,7 +562,37 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
         "start volume=vol-0a incarnation=9 at_us=1400 pid=x started=4 command=/bin/owner run\n",
         "status volume=vol-0a incarnation=8 at_us=1410 phase=Serving\n",
     );
-    assert_eq!(runs(format!("{third}{unread}").as_bytes()), [running]);
+    let alone = std::slice::from_ref(&running);
+    assert_eq!(runs(format!("{third}{unread}").as_bytes()), alone);
+    let headless = concat!(
+        "start volume=vol-0a incarnation=9 at_us=x pid=44 started=4 command=/bin/owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=1410 phase=Serving\n",
+        "end volume=vol-0a incarnation=8 at_us=1420 exit=0 label=stopped\n",
+    );
+    assert_eq!(runs(format!("{third}{headless}").as_bytes()), alone);
+    let again = concat!(
+        "start volume=vol-0a incarnation=8 at_us=1500 pid=47 started=none command=/bin/owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=1510 phase=Serving\n",
+        "end volume=vol-0a incarnation=8 at_us=1520 exit=0 label=stopped\n",
+    );
+    let second = run(
+        start(8, 1500, 47),
+        None,
+        "/bin/owner run",
+        Phase::Serving,
+        (1510, 1510),
+        Some(1510),
+        Some(end(8, 1520, Waited::Exit(0), Some(Ended::Stopped))),
+    );
+    assert_eq!(
+        runs(format!("{third}{again}").as_bytes()),
+        [running.clone(), second]
+    );
+    let another = "end volume=vol-0a incarnation=9 at_us=1320 exit=0 label=stopped\n";
+    assert_eq!(runs(format!("{third}{another}").as_bytes()), [running]);
+    let ticked =
+        "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=soon command=/bin/owner run\n";
+    assert_eq!(runs(ticked.as_bytes()), []);
     let short = "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=4\n";
     assert_eq!(runs(short.as_bytes()), []);
     assert_eq!(runs(third.lines().next().unwrap().as_bytes()), []);

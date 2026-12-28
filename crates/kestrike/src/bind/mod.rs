@@ -278,10 +278,12 @@
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
 //!   (`supervise`, `descriptor`). The kill of the lab exercise, a function
 //!   of the same module that another process than the supervisor calls,
-//!   sends that child one `SIGKILL` through a descriptor of its own, which
+//!   sends one `SIGKILL` through a descriptor of its own, which
 //!   `kept_threads::descriptor::of_process` opened for the process ID of the
-//!   supervisor's record and which it holds to the start tick and the
-//!   command line that record states (`supervise::exercise`).
+//!   supervisor's record. From that open on the signal cannot move to
+//!   another process; ahead of it the process is taken for that child where
+//!   its start tick and its command line are the ones that record states
+//!   (`supervise::exercise`).
 
 mod aside;
 #[cfg(test)]

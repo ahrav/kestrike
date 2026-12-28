@@ -34,7 +34,8 @@
 //! holds no mark of the instance a bind bound, so that claim is refused for an entry read from the file: no
 //! `run` passes it on any host, and one that reaches it ends behind its gates and ahead of the dataplane's
 //! first acquisition.
-//! The last two words are the module `supervise`. `supervise` is the owner's supervisor, the command of the
+//! The fourth and the fifth word, `supervise` and `status`, are the module `supervise`. `supervise` is the
+//! owner's supervisor, the command of the
 //! unit `kestrike-owner@.service`: a parent process that starts each incarnation of one volume's owner as its
 //! child `run`, takes that child's statuses from a status pipe and publishes them to the volume's status
 //! cell, reads each end through the child's process descriptor and starts the next behind it, after a
@@ -47,8 +48,10 @@
 //! runs. `kill` sends `SIGKILL`
 //! to the record's newest child alone, through a descriptor held to the identity the record states of it.
 //! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a
-//! kill. `stop` asks the unit to stop and ends once it reads inactive. None of the four opens a device,
-//! takes the owner lock or starts an owner.
+//! kill. `stop` asks the unit to stop and ends once it reads inactive. None of the four starts an owner.
+//! The words themselves open no device and take no owner lock; `start` runs the bind command its caller
+//! gives, which acts on what its own words name, and no word checks that those name the configuration's
+//! volume or state directory; the child that `kill` ends holds its device.
 
 use std::io::Write;
 use std::process::ExitCode;
