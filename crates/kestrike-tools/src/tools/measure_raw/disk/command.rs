@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use super::super::NAME;
 use super::super::run::{RELEASE, helped, said};
 use super::asked::{self, Asked, Condition, MIB, Point, Word, processors};
-use super::drive::{Drive, Host};
+use super::drive::{Counts, Drive, Host};
 use super::rung::{Group, Job, Load, Side, groups};
 use crate::hardware_host;
 use crate::measure::input;
@@ -41,7 +41,7 @@ struct Command<'c> {
     asked: &'c Asked,
     drives: Vec<Drive>,
     end: Instant,
-    behind: Cell<Option<Vec<[u64; 3]>>>,
+    behind: Cell<Option<Vec<Counts>>>,
 }
 
 #[derive(Default)]
@@ -70,10 +70,7 @@ impl Command<'_> {
 
     fn fits(&self) -> Result<(), String> {
         let most = self.cpus(0).len() as u64;
-        let (queues, block) = self
-            .asked
-            .point
-            .map_or((1, MIB), |point| (point.queues, point.size));
+        let queues = self.asked.point.map_or(1, |point| point.queues);
         if queues > most {
             return Err(format!(
                 "--cpus gives a drive {most} processors for its {queues} queues"
@@ -87,7 +84,7 @@ impl Command<'_> {
                     drive.bytes
                 ));
             }
-            if span / queues < block.max(MIB) {
+            if span / queues < MIB {
                 return Err(format!(
                     "the span gives one of {queues} queues under 1 MiB of {path:?}"
                 ));
@@ -98,11 +95,11 @@ impl Command<'_> {
                 ));
             }
         }
-        self.sectors().map(drop)
+        self.counts().map(drop)
     }
 
-    fn sectors(&self) -> Result<Vec<[u64; 3]>, String> {
-        self.drives.iter().map(Drive::sectors).collect()
+    fn counts(&self) -> Result<Vec<Counts>, String> {
+        self.drives.iter().map(Drive::counts).collect()
     }
 
     fn left(&self) -> Duration {
@@ -167,14 +164,14 @@ impl Command<'_> {
         arguments.extend(jobs.iter().flat_map(Job::arguments));
         let own_s = jobs.iter().find_map(|job| job.timed);
         let own_s = own_s.map(|(warm, seconds)| Duration::from_secs(warm + seconds));
-        let before = self.sectors()?;
+        let before = self.counts()?;
         if self.behind.take().is_some_and(|behind| behind != before) {
             return foreign("between two runs of fio".to_owned());
         }
         let (reaped, begun) = (own()?, Instant::now());
         let output = self.ended(&arguments, own_s.map(|own| own + SLACK))?;
         let elapsed = (self.host.clock)(begun, own_s.unwrap_or_default());
-        let (spent, after) = (own()?, self.sectors()?);
+        let (spent, after) = (own()?, self.counts()?);
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stderr);
             let first = said.lines().next().unwrap_or_default();
@@ -184,16 +181,17 @@ impl Command<'_> {
             .iter()
             .try_for_each(|drive| drive.unchanged(self.host))?;
         let mut moved = [0_u64; 2];
-        let each = jobs.chunks(jobs.len() / self.drives.len());
-        for ((before, after), jobs) in before.iter().zip(&after).zip(each) {
-            let [read, written, trimmed] =
-                [0, 1, 2].map(|at: usize| after[at].wrapping_sub(before[at]));
-            moved = [
-                moved[0].saturating_add(read),
-                moved[1].saturating_add(written),
+        let mut each = Vec::new();
+        let parted = jobs.chunks(jobs.len() / self.drives.len());
+        for ((before, after), jobs) in before.iter().zip(&after).zip(parted) {
+            let [read, written, trimmed, flushes] = [
+                after.read.wrapping_sub(before.read),
+                after.written.wrapping_sub(before.written),
+                after.trimmed.wrapping_sub(before.trimmed),
+                after.flushes.wrapping_sub(before.flushes),
             ];
             let trims = jobs.iter().filter(|job| job.load == Load::Discard);
-            let asked = trims.map(|job| job.region).sum::<u64>() / SECTOR_BYTES;
+            let asked = trims.map(|job| job.whole() * job.queues).sum::<u64>() / SECTOR_BYTES;
             if trimmed < asked {
                 return Err(format!(
                     "the kernel counts {trimmed} discarded sectors of the {asked} asked"
@@ -204,6 +202,21 @@ impl Command<'_> {
                     "while fio ran: {trimmed} sectors discarded of {asked}"
                 ));
             }
+            if flushes > 0 {
+                return foreign(format!(
+                    "while fio ran: it flushed the drive {flushes} times"
+                ));
+            }
+            if written > 0 && jobs.iter().all(|job| job.load.percents()[1] == 0) {
+                return foreign(format!(
+                    "while fio ran: {written} sectors written, and no write was asked"
+                ));
+            }
+            moved = [
+                moved[0].saturating_add(read),
+                moved[1].saturating_add(written),
+            ];
+            each.push([read, written]);
         }
         for (what, at) in [("read", 0), ("written", 1)] {
             let (moved, own) = (moved[at], spent[at].saturating_sub(reaped[at]));
@@ -214,6 +227,20 @@ impl Command<'_> {
             }
         }
         let read = groups(&output.stdout, jobs, elapsed)?;
+        let parted = read.chunks(read.len() / self.drives.len());
+        for ((drive, moved), groups) in self.drives.iter().zip(each).zip(parted) {
+            for (what, at) in [("read", 0), ("written", 1)] {
+                let stated: u64 = groups.iter().map(|group| group.sides[at].bytes).sum();
+                if moved[at] < stated / SECTOR_BYTES {
+                    return Err(format!(
+                        "the kernel counts {} sectors {what} on {:?}, and fio states {}",
+                        moved[at],
+                        drive.path,
+                        stated / SECTOR_BYTES
+                    ));
+                }
+            }
+        }
         self.behind.set(Some(after));
         Ok(read)
     }
@@ -322,11 +349,14 @@ fn rung(drive: &Drive, point: Point, region: u64, group: &Group) -> String {
         format!(
             "{{\"requests\": {}, \"ran_ms\": {}, \"requests_per_s\": {}, \"bytes_per_s\": {}, \"p50_ns\": {half}, \"p90_ns\": {most}, \
              \"p99_ns\": {last}}}",
-            side.requests, side.ran_ms, side.requests_per_s, side.bytes_per_s
+            side.requests,
+            side.ran_ms,
+            side.requests_per_s(),
+            side.bytes_per_s()
         )
     };
-    let levels = group.depth_levels.iter();
-    let levels = levels.map(|(level, share)| format!("{}: {share}", quoted(level)));
+    let levels = group.levels();
+    let levels = levels.map(|(level, share)| format!("{}: {share:.6}", quoted(level)));
     let asked = point.load.percents();
     format!(
         "{{\"road\": \"kernel\", \"serial\": {}, \"nsid\": {}, \"load\": {}, \"size\": {}, \"depth\": {}, \
@@ -338,8 +368,8 @@ fn rung(drive: &Drive, point: Point, region: u64, group: &Group) -> String {
         point.size,
         point.depth,
         point.queues,
-        read.requests_per_s.saturating_add(write.requests_per_s),
-        read.bytes_per_s.saturating_add(write.bytes_per_s),
+        read.requests_per_s().saturating_add(write.requests_per_s()),
+        read.bytes_per_s().saturating_add(write.bytes_per_s()),
         stated((asked[0] > 0).then(|| side(read))),
         stated((asked[1] > 0).then(|| side(write))),
         group.processor_percent,
@@ -357,6 +387,13 @@ fn admitted<'c>(host: &'c Host, asked: &'c Asked, end: Instant) -> Result<Comman
     if let Some(cpu) = asked.cpus.iter().find(|cpu| !allowed.contains(cpu)) {
         return Err(format!(
             "--cpus names {cpu}, on which the command may not run"
+        ));
+    }
+    let online = processors(&host.line("sys/devices/system/cpu/online")?);
+    let online = online.ok_or("the processors online do not read")?.len();
+    if let Some(cpu) = asked.cpus.iter().find(|cpu| **cpu as usize > online) {
+        return Err(format!(
+            "--cpus names {cpu}, and fio takes none above the count of {online} online"
         ));
     }
     let drives = asked
@@ -377,8 +414,7 @@ fn admitted<'c>(host: &'c Host, asked: &'c Asked, end: Instant) -> Result<Comman
     Ok(command)
 }
 
-fn kept(mut record: &File, directory: &File, path: &Path, text: &str) -> io::Result<()> {
-    record.write_all(text.as_bytes())?;
+fn published(record: &File, directory: &File, path: &Path) -> io::Result<()> {
     record.sync_all()?;
     directory.sync_all()?;
     let (made, named) = (record.metadata()?, fs::symlink_metadata(path)?);
@@ -412,18 +448,22 @@ fn done(host: &Host, word: Word, asked: &Asked, begun: Instant) -> Result<(), St
         .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK)
         .open(parent.unwrap_or(Path::new(".")))
         .map_err(named)?;
-    directory.sync_all().map_err(named)?;
     let name = asked.record.file_name();
     let name = name.ok_or_else(|| named(io::ErrorKind::InvalidFilename.into()))?;
     let within = format!("/proc/self/fd/{}", directory.as_raw_fd());
-    let record = measure_judge::fresh(&Path::new(&within).join(name), false).map_err(named)?;
+    let mut record = measure_judge::fresh(&Path::new(&within).join(name), false).map_err(named)?;
+    directory.sync_all().map_err(named)?;
     let mut log = Log::default();
     let worked = command.worked(&mut log);
     let text = command.text(&head, &log, worked.as_ref().err());
-    let written = kept(&record, &directory, &asked.record, &text).map_err(|error| {
-        let left = match record.set_len(0) {
-            Ok(()) => "",
-            Err(_) => ", and what it holds is no record",
+    let whole = record.write_all(text.as_bytes());
+    let stands = whole.is_ok() && worked.is_err();
+    let written = whole.and_then(|()| published(&record, &directory, &asked.record));
+    let written = written.map_err(|error| {
+        let emptied = || record.set_len(0).and_then(|()| record.sync_all());
+        let left = match stands || emptied().is_ok() {
+            true => "",
+            false => ", and what it holds is no record",
         };
         format!("{}{left}", named(error))
     });
