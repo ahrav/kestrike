@@ -97,9 +97,11 @@ Optional: KESTRIKE_CELL_TURN, the owner's turn of each phase's loop: cell, which
 reads, or plan. Under cell the turn is the one the other paragraphs of this text state. Under plan it is the
 turn of the owner that the host plans over a volume of the workload's kind with no rate stated, and the input
 check refuses plan for a kind that the host plans no owner over:
-- each tenure's storage holds the plan's watermarks for its keys, the plan's PUTs and its request slots, in the
-  place of the member's. The input check and the check behind the tape hold the plan to them, RECORD states
-  them, and the run line's retired_units stays the member's;
+- each tenure's storage holds the plan's watermarks for the plan's PUTs, its request slots and the tenure's
+  keys less the spare slots of a phase of fills, in the place of the member's: the plan keeps free each slot
+  those keys do not take, the spare slots and one more. The input check and the check behind the tape hold the
+  plan to them, RECORD states them under turn and its full.marks names them, and the run line's retired_units
+  stays the member's;
 - a maintenance call takes the storage's least work times the plan's multiple, in the place of 1048576 steps.
   Behind a call that reports no more work the loop makes no call until a reading ahead of a call stands 1000 us
   past the reading ahead of that one. A fill or a replace that began and then ended, an accepted invalidation
@@ -111,9 +113,9 @@ check refuses plan for a kind that the host plans no owner over:
   behind it, and a fill that starts while another waits takes its place behind it with no claim of its own. A
   fill ends refused under the cause run wait in the first turn whose reading stands the plan's run_wait_us past
   the reading of the turn its wait began in. An object of several extents does not wait;
-- at most the plan's PUTs of fills and replaces stand in flight, a waiting one among them. A closed phase, the
-  load and the refill, holds no more rows in flight. In the other phases a fill or a replace past them is not
-  started and ends refused under the cause puts;
+- at most the plan's PUTs of fills and replaces stand in flight, a waiting one among them. A phase of fills
+  alone, the load, the refill and a phase of KESTRIKE_CELL_FILLS, holds no more rows in flight. In the other
+  phases a fill or a replace past them is not started and ends refused under the cause puts;
 - a refused fill or replace counts under the cause its own start met: staged, admission, or begin or reserve
   with the error. The storage is not asked a second time;
 - a phase's line holds waits beside its other members: the claims that found no free run, one where a wait
