@@ -92,7 +92,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 use crate::storage::Labeled;
 use crate::storage::page_coverage::{FenceRefused, Fencing, FencingRefusal, Withdraw};
 use crate::storage::store::{
-    Client, Enrolled, Key, Read, Refusal as Unwritten, Store, StoreError, WatermarkLog,
+    Client, Enrolled, Key, Read, Refusal as Unwritten, Store, StoreError, Watch, WatermarkLog,
 };
 use crate::storage::{
     BufferArena, Disk, MetadataOutcome, OpenReason, Platform, Readiness, ServingAuthority,
@@ -1243,11 +1243,15 @@ where
                 }
                 // An unwound takeover resumes nothing; the fencer's release keeps every command it still owns.
                 let ran = started.map(|(_, _, takeover)| {
+                    let recovering =
+                        Status::idle(inputs.shard(), holder.volume, run, Phase::Recovering);
+                    client.watch(Some(gaining(status, recovering)));
                     let ran = contain(|| {
                         takeover.run_vetted(client, local, &mut fencer, |client, volume, shard| {
                             vet(client, role, volume, shard)
                         })
                     });
+                    client.watch(None);
                     (takeover, ran)
                 });
                 // A period that took a witness made no check of its own, so the takeover's second step is its check.
@@ -1839,6 +1843,25 @@ impl Settling {
             false => Rerun::RoleChanged,
         }
     }
+}
+
+/// A watch that publishes `status` to `cell` on the first call whose reading is at least [`STATUS_US`] after the
+/// reported begin, and then on the first call at least [`STATUS_US`] after the last accepted publication. A
+/// refusal leaves the publication due.
+pub(crate) fn gaining(cell: &StatusCell, status: Status) -> Watch {
+    let cell = cell.clone();
+    let mut due = None;
+    Box::new(move |begun_us, at_us| {
+        let due_us = match due {
+            Some((begun, due_us)) if begun == begun_us => due_us,
+            _ => begun_us.saturating_add(STATUS_US),
+        };
+        let next_us = match at_us >= due_us && cell.publish(status) {
+            true => at_us.saturating_add(STATUS_US),
+            false => due_us,
+        };
+        due = Some((begun_us, next_us));
+    })
 }
 
 /// The waiting host's publications to its status cell: the status of the last role read that succeeded, the time of

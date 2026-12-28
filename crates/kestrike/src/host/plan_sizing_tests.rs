@@ -1140,6 +1140,16 @@ fn the_sizing_page_states_the_plan_s_figures() {
          ceiling.",
         grouped(max * 208 * ceiling)
     ));
+    let (tenure, kb, most) = (303, ITEM_LIMIT as u64 / 1_024, ceiling / full);
+    page.states(&format!(
+        "an owner whose objects change restarts once a tenure of {tenure} s"
+    ));
+    page.states(&format!(
+        "At the create's ceiling, {most} pages of {kb} KB, a start asks {} write units, so the starts of \
+         {owners} such owners ask the table {} write units a second.",
+        grouped(most * kb),
+        grouped((owners * most * kb + tenure / 2) / tenure)
+    ));
     page.states(&format!(
         "from 100 to 256,000 and at most 1,000 for each GiB (`crates/kestrike-aws/src/ec2/actions.rs`), \
          so at most {} on 64 GiB",

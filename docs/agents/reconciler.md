@@ -1602,12 +1602,32 @@ least half of that pass's pages in one of those two ways, the next pass
 carries at most as many pages as that one had answered, and one where it
 had answered none; where the table refused fewer, the limit stays as it
 was. Behind such a pass the fence starts no further pass once 30 s have
-passed since its first (`FENCE_SPAN_US`). A pass with no such refusal is
+passed since the last pass that fenced a page, or since its first pass
+where none has fenced one (`FENCE_SPAN_US`), and none once 600 s have
+passed since its first (`FENCE_LIMIT_US`). A pass with no such refusal is
 followed by the next whatever the time, within the fence's count of store
 calls, which is four passes over every page at two calls for each sixteen
-pages (`fence_calls`). The
+pages (`fence_calls`). So a fence that the table admits a page inside
+each 30 s keeps what it wrote and ends fenced, 600 s behind its first
+pass at the latest, and a fence that fences no page for 30 s ends
+refused. The
 next start fences under its own session and writes every page again, so a
 start that ended this way leaves the next one nothing.
+
+A fence that gains says so to its host. From one status period behind the
+fence's first pass on, a pass that fenced a page and left another
+unfenced publishes a `Recovering` status with no entry, one a status
+period at the most, under the run of the start, or of the standby whose
+takeover fences (`gaining` in `crates/kestrike/src/host/recover.rs`); a
+store class with no clock publishes none. The host's agent counts the
+process's silence from that status as it does from the warm load's, so
+the host's health bit stays true past the restart grace of 60 s while the
+fence gains, and no standby is nominated for the shard beside it. A fence
+that stops gaining publishes nothing more and ends within 30 s, inside
+that grace. The 600 s are the time for which a load publishes its
+progress status (`PROGRESS_US` in `crates/kestrike/src/host/agent.rs`),
+counted there from the recovery's start; a fence that ran to them ends
+refused.
 
 The fence reads every page it writes. Each pass reads the pages it
 carries, each with a strongly consistent read, and then writes them, so a
@@ -1617,15 +1637,14 @@ takes 100 read units a pass, one pass over 1,024 such pages 102,400 and
 one over 2,400 pages 240,000. A read the table throttles is a read that
 returned no value. The fence reads that page again in a later pass,
 behind the wait above, so a table short of read capacity alone slows a
-start to the reads it admits, and ends it at 30 s where those do not
-cover the shard's pages. A store that answers no read is asked every page
-once and then one page a pass until the 30 s have passed.
+start to the reads it admits. A store that answers no read is asked every
+page once and then one page a pass until the 30 s have passed.
 
-A table therefore takes, for its largest shard, a write capacity at or
+A table therefore takes, for one start of its largest shard to end inside
+30 s, a write capacity at or
 above the page count times the KB of a page, divided by 30, with a tenth
 more, and a read capacity at or above six tenths of that write capacity
-beside the views' reads; and it takes the sum of both over the shards
-that may start at once. A shard of fewer than 256 pages takes the read
+beside the views' reads. A shard of fewer than 256 pages takes the read
 capacity of 256 pages, 2,253 units a second for pages of 400 KB, and a
 write capacity at or above the KB of one page. A page holds 48 bytes an
 entry up to the shard's `page_cap`, so size the table by the full page. A
@@ -1633,6 +1652,26 @@ takeover under full pages of 400 KB asks 409,600 write units for 1,024
 pages, 15,020 a second with the tenth, and 960,000 for 2,400 pages,
 35,200 a second. The read capacities beside them are 9,012 and 21,120
 units a second.
+
+A zone's owners start again and again, so the table takes their rent as
+well. An owner whose objects change ends its tenure in a restart once a
+tenure, 303 s today
+([How a tenure ends](../sizing.md#how-a-tenure-ends)), and each restart
+writes every page. `N` owners of one shape therefore ask the table
+`N x pages x KB a page / tenure` write units a second for their starts
+alone, and at least `N x fence time / tenure` of them fence at one time.
+Size the table at that rent with room above it, and at the capacity of
+one start at the least. Starts that overlap share what the table admits:
+each fence then ends later than 30 s, and all of them end where the
+table admits each a page inside each 30 s and all its pages inside
+600 s. Under the rent the table admits less than the starts ask, and by
+the units alone each shard is then dark for at least the share of time
+by which the table falls short of the rent. In the model below, four
+owners of 430 pages of 400 KB on 6,307 units a second, the capacity of
+one start and 2.8 times their rent, end each start of ten tenures where
+two of their starts overlap, and 48 such owners on 54,494 units, twice
+their rent, end each start of 600 s behind ten shards that restart
+together.
 
 A start that the fence ended shows as a row: the host's entry reads
 `entries.recovery.check` `coverage`, or `unresolved-page` for a fresh
@@ -1653,39 +1692,45 @@ covers its units and charges a throttled write nothing; a store call
 takes 10 ms and carries sixteen pages of 400 KB, the bound above. At the
 page count times the KB of a page, divided by 30, with no tenth more, the
 first start fences 1,024 pages of 400 KB in 29.7 s, at 13,654 units a
-second, and 2,400 pages end no start at 32,000: a start fences 2,351 of
-them. With the tenth, 15,020 units a second fence the 1,024 pages in
+second, and 2,400 pages pass the 30 s at 32,000: a start has fenced 2,351
+of them by then. With the tenth, 15,020 units a second fence the 1,024 pages in
 27.0 s and 35,200 fence the 2,400 in 27.9 s. Those two starts send 2,358
 and 5,478 page writes, 2.3 a page, and read a page ahead of each: 235,800
 and 547,800 read units, 8,727 and 19,634 a second, under the six tenths.
 At 40,000 units a second the first start fences 1,024 pages of 400 KB in
 9.9 s and 2,400 in 24.6 s. A slower store asks more. At 30 ms a call the
-1,024 pages end in 28.3 s with the tenth, and the 2,400 pages end no start
+1,024 pages end in 28.3 s with the tenth, and the 2,400 pages pass the 30 s
 at 35,200 units and take two tenths over the formula, 38,400, for 28.7 s.
 At 100 ms a call one pass over the 2,400 pages takes the 30 s by its calls
-alone, so the start ends only where the table throttles no write of that
-pass, at 60,800 units a second in the model; the 1,024 pages end no start
-at 15,020 units, of which a start fences 881, and take 20,481 units for
+alone, so the start ends inside them only where the table throttles no
+write of that
+pass, at 60,800 units a second in the model; the 1,024 pages pass the 30 s
+at 15,020 units, with 881 fenced by then, and take 20,481 units for
 28.5 s. Pages that a call carries 64 of gain by the wider call. With the
 tenth, 1,024 pages of 100 KB end their first start in 26.5 s at 3,755
 write units a second and 2,400 such pages in 26.7 s at 8,800; at 30 ms a
 call they end in 26.9 s and 27.5 s; at 100 ms a call the 1,024 end in
-28.0 s and the 2,400 end no start, of which a start fences 2,384. With the
+28.0 s and the 2,400 pass the 30 s with 2,384 fenced. With the
 reads unlimited the 1,024 pages of 100 KB ask 2,565 read units a second,
 above their six tenths, 2,253, and the 2,400 pages 4,772, under theirs,
 5,280; held to the six tenths those two starts end in 26.5 s and 26.8 s,
 and for that time a start takes each read unit the table admits it. At
 4,000 units a second three shapes
-end no start: 1,024 pages of 400 KB, of which a start fences 303, 2,400
-pages of 400 KB, 294, and 1,024 pages of 205 KB, 596. At 4,000 units a
-shard ends its first start where its pages take 102,400 units or fewer, as
+pass the 30 s: 1,024 pages of 400 KB, with 303 fenced by then, 2,400
+pages of 400 KB, 294, and 1,024 pages of 205 KB, 596. The first of them
+ends fenced inside 104 s, on its second start as on its first; with no
+write admitted from 50 s on it ends refused at 80 s, 30 s behind its last
+fenced page; and 2,400 pages of 400 KB at 1,000 units a second end refused
+at 600 s with 1,498 fenced at the most. At 4,000 units a
+shard ends its first start inside the 30 s where its pages take 102,400
+units or fewer, as
 256 pages of 400 KB do in 24.8 s. With the reads limited the same way, one
 second of the read units in reserve and a throttled read charged nothing,
 the two starts with the tenth end at six tenths of their write units in
 26.9 s and 27.8 s. A small shard ends its start there as well, since the
 fence waits behind a read that returned no value: of the page counts from
-28 to 299 at 400 KB each ends its first start but 28, 29, 30 and 32, which
-fence 25 to 30 pages. At the read units of 256 pages, with the KB of one
+28 to 299 at 400 KB each ends its first start inside the 30 s but 28, 29,
+30 and 32, which have fenced 25 to 30 pages by then. At the read units of 256 pages, with the KB of one
 page in write units at the least, each shard of 1 to 300 pages of 400 KB,
 of 205 KB and of 100 KB ends its first start, in 28.6 s at most. Below 28
 pages the formula gives fewer write units a second than one page takes,

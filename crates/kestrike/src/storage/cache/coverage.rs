@@ -93,6 +93,8 @@ pub const FENCE_CALL_US: u64 = 100_000;
 /// The time, in microseconds, within which [`fence_fits`] requires one fence pass to end.
 pub const FENCE_SPAN_US: u64 = 30_000_000;
 
+pub const FENCE_LIMIT_US: u64 = 600_000_000;
+
 /// [`Fencing::fenced`] passes `FENCE_WAIT_US` microseconds to [`Client::pause`] after a fence pass with a throttled
 /// write.
 pub const FENCE_WAIT_US: u64 = FENCE_CALL_US;
@@ -2181,6 +2183,7 @@ impl Fencing {
         let mut fencing = Self::new(record, session, intervals).map_err(FenceRefused::Fencing)?;
         let mut calls = (rounds as u64).saturating_mul(fence_calls(record.pages));
         let started = client.pause(0);
+        let mut gained = started;
         let mut most = fencing.known.len();
         loop {
             let unfenced = (0..record.pages.get()).filter(|&page| fencing.known(page).is_none());
@@ -2189,9 +2192,16 @@ impl Fencing {
             if pass > calls {
                 break;
             }
+            let before = fencing.fenced;
             let passed = (fencing.fence_pages(client, &carried)).map_err(FenceRefused::Fence)?;
             if fencing.complete() {
                 return Ok(fencing);
+            }
+            if fencing.fenced > before
+                && let (Some(begun), Some(now)) = (started, client.pause(0))
+            {
+                gained = Some(now);
+                client.gained(begun, now);
             }
             let held = match started {
                 Some(_) => passed.throttled + passed.unread,
@@ -2207,8 +2217,11 @@ impl Fencing {
             if held * 2 >= passed.written + passed.unread {
                 most = passed.answered.max(1);
             }
-            let within = match (started, client.pause(FENCE_WAIT_US)) {
-                (Some(started), Some(now)) => now.saturating_sub(started) < FENCE_SPAN_US,
+            let within = match (started, gained, client.pause(FENCE_WAIT_US)) {
+                (Some(started), Some(gained), Some(now)) => {
+                    now.saturating_sub(gained) < FENCE_SPAN_US
+                        && now.saturating_sub(started) < FENCE_LIMIT_US
+                }
                 _ => false,
             };
             if !within {
