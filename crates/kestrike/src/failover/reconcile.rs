@@ -3247,8 +3247,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// receipt already held keeps its version, and `latch` repeats HOLD-BARRIER for it. A receipt the operator
     /// released retains its version. The caller must have observed the
     /// shard's active volume lost alongside another impaired or lost volume in the same AZ (CORRELATED-HOLD).
-    /// Over a receipt of the exit, `latch` writes the hold behind PAGE-BARRIER. It returns such a receipt unheld,
-    /// at the version it read, where page 0 reads sealed or fenced.
     ///
     /// # Errors
     ///
@@ -3300,8 +3298,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Ok(true);
         }
         match self.page_zero(shard, tenure.value(), true)? {
-            PageZero::Unfenced => Ok(true),
-            PageZero::Sealed | PageZero::Fenced => Ok(false),
+            PageZero::Unfenced | PageZero::Fenced => Ok(true),
+            PageZero::Sealed => Ok(false),
             PageZero::Unjudged => Err(ReconcileError::Conflict),
         }
     }
@@ -3574,8 +3572,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .layout
             .check_floor()
             .map_err(ReconcileError::Layout)?;
-        let refused =
-            current.phase == Phase::Issued && settles_by_read(&*provider, &current.layout);
+        let ended = current.cause != Cause::Loss && !current.cause.names(record.value());
+        let refused = current.phase == Phase::Issued
+            && (ended || settles_by_read(&*provider, &current.layout));
         let read = match current.phase {
             Phase::Issued => read,
             _ if !due => return Err(ReconcileError::Stale),
@@ -3737,6 +3736,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         observed: &Receipt,
         lost: bool,
+        hold: bool,
     ) -> Result<Read<Receipt>, ReconcileError> {
         let read = self.client.read::<Receipt>(Key::Replacement(shard))?;
         let current = read.value();
@@ -3759,6 +3759,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::Conflict);
         }
         let next = Receipt {
+            held: hold,
             released: false,
             cause: Cause::Loss,
             ..current.clone()
