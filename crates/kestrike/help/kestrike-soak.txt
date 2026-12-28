@@ -107,7 +107,11 @@ The five timing inputs are 64-bit counts of microseconds of `BootClock`
 (`CLOCK_BOOTTIME`), whose readings are nondecreasing and include suspended
 time. A missing input ends the program with exit status 2 and a line that
 names it, and an input that does not parse or is out of bounds ends it with
-a line that names the input and its bound. Starting values, under which no
+a line that names the input and its bound. The run names the four inputs it
+reads ahead of these the same way, on one line that holds the usage behind
+the name: a missing KESTRIKE_MAPPINGS or KESTRIKE_SOAK_RECEIPT, and a
+KESTRIKE_SOAK_SECONDS or KESTRIKE_SOAK_SEED that is no number of its bound.
+Starting values, under which no
 run on a device has measured a soak pass, from the gated owner case
 (`limits` and its `Bounds::new` in
 `storage/device/spdk/hardware_tests/gated/owner.rs`): `N_REG` 2, `N_RESV` 2,

@@ -982,7 +982,7 @@ fn the_soak_run_exits_2_on_its_usage_mappings_and_error_lines_when_standard_erro
         (
             usage,
             concat!(
-                "kestrike-soak: usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> ",
+                "kestrike-soak: missing KESTRIKE_MAPPINGS; usage: KESTRIKE_MAPPINGS=<state dir>/mappings KESTRIKE_SOAK_RECEIPT=<path> ",
                 "KESTRIKE_N_REG=<registrants, 1 to 4094> KESTRIKE_N_RESV=2 KESTRIKE_T_REPORT=<microseconds, 1 or more> ",
                 "KESTRIKE_T_PA=<microseconds, 1 or more> KESTRIKE_N_RETRY=<count, 1 to 4294967295> ",
                 "KESTRIKE_SERVING_WINDOW_US=<microseconds above max(KESTRIKE_REPORT_PERIOD_US, KESTRIKE_T_REPORT) + KESTRIKE_T_REPORT + ",
@@ -1071,6 +1071,46 @@ fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
         .collect();
     names.sort();
     names
+}
+
+/// The usage names every input of the run, so a refusal that printed the usage alone would pass a search of its
+/// line for the input at fault. Each row holds the start of the line, which names one input ahead of the usage.
+#[test]
+fn a_refused_input_of_the_four_the_run_reads_itself_is_named_ahead_of_the_usage() {
+    const MAPPINGS: (&str, &str) = ("KESTRIKE_MAPPINGS", "state/mappings");
+    const RECEIPT: (&str, &str) = ("KESTRIKE_SOAK_RECEIPT", "receipt");
+    let rows: [(&[(&str, &str)], &str); 5] = [
+        (&[], "missing KESTRIKE_MAPPINGS"),
+        (&[MAPPINGS], "missing KESTRIKE_SOAK_RECEIPT"),
+        (
+            &[MAPPINGS, RECEIPT, ("KESTRIKE_SOAK_SECONDS", "5m")],
+            "invalid KESTRIKE_SOAK_SECONDS: 1 to 18446744073709551615 seconds",
+        ),
+        (
+            &[MAPPINGS, RECEIPT, ("KESTRIKE_SOAK_SECONDS", "0")],
+            "invalid KESTRIKE_SOAK_SECONDS: 1 to 18446744073709551615 seconds",
+        ),
+        (
+            &[MAPPINGS, RECEIPT, ("KESTRIKE_SOAK_SEED", "-1")],
+            "invalid KESTRIKE_SOAK_SEED: a number from 0 to 18446744073709551615",
+        ),
+    ];
+    for (given, fault) in rows {
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"))
+            .env_clear()
+            .envs(given.iter().copied())
+            .current_dir("/")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{given:?}: {stderr}");
+        let start =
+            format!("kestrike-soak: {fault}; usage: KESTRIKE_MAPPINGS=<state dir>/mappings ");
+        assert!(
+            stderr.starts_with(&start) && stderr.matches('\n').count() == 1,
+            "{given:?}: {stderr}"
+        );
+    }
 }
 
 #[test]
