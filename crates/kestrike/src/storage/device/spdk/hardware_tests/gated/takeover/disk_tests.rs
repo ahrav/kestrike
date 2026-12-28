@@ -622,12 +622,14 @@ fn still() -> Option<u64> {
     Some(STEPPED_US.get())
 }
 
-/// The owner's turn reads the directory at most once in the disk's period of 10 ms, and an ask that finds fewer than
+/// The owner's turn hands the worker a look at most once in the disk's period of 10 ms, and an ask that finds fewer than
 /// four free buffers stands for a later look and takes none of them. A disk that took what is free would write three
 /// extents for a stream that the record says covers four. A pick alone takes no ask from the directory and leaves no
-/// record there, whatever the clock reads: one that did would hold the cache's completions up on the directory.
+/// record there, whatever the clock reads: one that did would hold the cache's completions up on the directory. A record
+/// that waits goes to the worker ahead of a look that is due, so a slow directory's looks hold back none.
 #[test]
 fn an_ask_stands_until_a_look_s_time_has_come_and_four_buffers_are_free() {
+    let reached = noting();
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
     let whole = free(&arena);
@@ -678,6 +680,10 @@ fn an_ask_stands_until_a_look_s_time_has_come_and_four_buffers_are_free() {
     turn(&desk);
     assert_eq!(asked(), json!(3));
     assert!(desk.borrow().asked.is_none(), "the ask 3 once more");
+    // The looks at 10, 20, 30 and 40 ms, with the records of the asks 1 to 3. The look that is due at 50 ms waits behind
+    // the last record.
+    let pieces = ["look", "look", RECORD, "look", RECORD, "look", RECORD];
+    assert_eq!(*reached.lock().unwrap(), pieces);
 }
 
 /// The record answers an ask only while the driver holds a write that it took for each extent, behind a pick that

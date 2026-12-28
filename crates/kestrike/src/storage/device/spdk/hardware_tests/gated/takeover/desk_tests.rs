@@ -28,7 +28,6 @@ use super::desk::Armed;
 use super::disk_tests::{OWN, asks_as, own, roomy};
 use super::form::{EXTENTS, shortened};
 use super::form_tests::enters;
-use super::records::Act;
 use super::worker::{AHEAD, Piece};
 use crate::storage::device::sim::{Fault, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
