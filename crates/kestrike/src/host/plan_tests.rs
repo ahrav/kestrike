@@ -2830,6 +2830,7 @@ struct Popular {
     rolls: bool,
     through: bool,
     first: bool,
+    ttl_ms: u32,
 }
 
 fn popular_reads(cell: &Popular) -> (u64, u64) {
@@ -2869,7 +2870,7 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
             let reader = &mut round.clients[1];
             if let Some(index) = putting {
                 let key = (turning_key(index), 0);
-                match put(reader, &mut refill, key, &object, round.now).0 {
+                match put_for(reader, &mut refill, key, (&object, cell.ttl_ms), round.now).0 {
                     None => {}
                     Some(UploadOutcome::Published) => putting = None,
                     Some(_) => {
@@ -2909,7 +2910,8 @@ fn popular_reads(cell: &Popular) -> (u64, u64) {
                 rest -= 1;
             } else {
                 let key = (turning_key(unread), 0);
-                match put(&mut round.clients[0], &mut upload, key, &object, round.now).0 {
+                let lived = (&object[..], cell.ttl_ms);
+                match put_for(&mut round.clients[0], &mut upload, key, lived, round.now).0 {
                     None => {}
                     Some(UploadOutcome::Published) => {
                         (unread, refused, rest) = (unread + 1, 0, cell.gap);
@@ -2943,6 +2945,7 @@ fn an_owner_that_rolls_as_its_plan_does_reads_every_key_of_a_popular_set_at_each
             rolls: true,
             through: false,
             first: false,
+            ttl_ms: 60_000,
         };
         let (reads, missing) = popular_reads(&cell);
         assert!(
@@ -2962,6 +2965,7 @@ fn an_owner_that_serves_reads_through_its_rolls_keeps_forty_nine_reads_in_fifty_
             rolls: true,
             through: true,
             first: false,
+            ttl_ms: 60_000,
         };
         let (reads, missing) = popular_reads(&cell);
         assert!(
@@ -2980,6 +2984,7 @@ fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popul
         rolls: false,
         through: false,
         first: false,
+        ttl_ms: 60_000,
     };
     let (reads, missing) = popular_reads(&cell);
     assert!(
@@ -3006,6 +3011,7 @@ fn an_owner_whose_tenures_end_in_a_power_cut_ends_no_more_reads_missing_than_a_w
         rolls: false,
         through: false,
         first: false,
+        ttl_ms: 60_000,
     };
     let (reads, missing) = popular_reads(&cell);
     let (keyed_reads, keyed_missing) = popular_reads_keyed(&cell);
@@ -3025,11 +3031,32 @@ fn an_owner_cut_beside_a_fill_each_ten_rounds_ends_a_twentieth_fewer_reads_missi
         rolls: false,
         through: false,
         first: false,
+        ttl_ms: 60_000,
     };
     let (reads, missing) = popular_reads(&cell);
     let (keyed_reads, keyed_missing) = popular_reads_keyed(&cell);
     assert!(
         reads >= 5_000 && keyed_reads >= 5_000 && 20 * missing <= 19 * keyed_missing,
+        "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} with no mark set"
+    );
+}
+
+#[test]
+fn an_owner_of_hour_long_objects_cut_at_each_tenure_ends_a_read_in_a_thousand_missing_and_a_writer_of_no_mark_one_in_a_hundred()
+ {
+    let cell = Popular {
+        popular: 1024,
+        every: 50,
+        gap: 40,
+        rolls: false,
+        through: false,
+        first: false,
+        ttl_ms: 3_600_000,
+    };
+    let (reads, missing) = popular_reads(&cell);
+    let (keyed_reads, keyed_missing) = popular_reads_keyed(&cell);
+    assert!(
+        reads >= 5_000 && 1_000 * missing <= reads && 100 * keyed_missing >= keyed_reads,
         "{missing} of {reads} reads ended Missing, and {keyed_missing} of {keyed_reads} with no mark set"
     );
 }
@@ -3044,6 +3071,7 @@ fn an_owner_that_rolls_beside_fills_at_half_its_read_rate_gives_up_a_tenth_of_th
         rolls: true,
         through: false,
         first: true,
+        ttl_ms: 60_000,
     };
     let (reads, missing) = popular_reads(&cell);
     let (keyed_reads, keyed_missing) = popular_reads_keyed(&cell);
