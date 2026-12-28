@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 98 |
+| Revision | 99 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -215,6 +215,27 @@
   flight together (APART in `failover/rollout/gate.rs`), beside the residual of a shard the directory omits that
   [RB-wave](RB-wave.md)'s What the code does states.
 - **Timeout:** the request's deadline, `{handoff_deadline}`: `TBD - BLOCKS EXECUTION` until the owner sets it.
+  The value has a floor, the time of the drain it bounds: a transfer that has not withdrawn inside its deadline resumes
+  `resumed-deadline`. Where the shard record names a checkpoint of the owner's tenure, the tenure's log stands at
+  most half its delta region above that record's cut, 8,193 blocks under a plan of 4,096 keys or more, and no
+  capture pass runs at the request, the drain
+  runs no capture pass (`publication_stands` in `host/duties_roll.rs`): the floor is the stop of mutations, the
+  seal of the journal's open block and one certify of the store. A capture pass under way at the request is
+  waited for, whatever checkpoint stands: a transfer takes it as its own and a restart starts behind it, and
+  the tenure's time ceiling starts one each 60 seconds over changes. Where no such checkpoint stands, the drain takes
+  the capture pass that runs already, or starts one. In both cases the floor is the pass that is left: behind a walk of the
+  pool's slots, one write command and one read-back command, one at a time, for each run of up to 64 units on an
+  EBS volume, of one unit and one more for each 41 residents of the shard:
+  `2 * ceil((1 + ceil(residents / 41)) / 64)` commands, 700 for a shard of 917,504 residents, whose units the
+  recovery share of 64 MiB a second admits in 2.7 s. A tenure publishes ahead of its journal's bound while
+  fills go on, twice the blocks its capture pass lets in at the pace of its changes and the margin ahead of that
+  bound and at most half the region (`Duties::publish_ahead`), and a tenure that restarted warm with its capacity
+  more than the margin under its bound publishes at its open, so behind its first
+  publication near the bound such a shard stands in the first case; it stands in the second until that
+  publication, and a tenure whose pass lets in more than the whole region stands in the second wherever its log has passed half the
+  region above its checkpoint's cut. A roll that comes due while a capture pass runs waits for the pass's end, and
+  the roll's cap of 10 seconds counts from the roll's own start and holds no part of that wait. A request sent again behind a `resumed-deadline` takes the pass the earlier try left running, or
+  its checkpoint once it stands, and starts no second pass.
   The wait for the command's decision has an escalation bound of its own, counted from the submission's recorded
   time, for which the tree fixes no value: `TBD - BLOCKS EXECUTION` until the owner sets it. No count of ticks
   bounds that wait: a tick that formed no zone view decides no command and leaves each one queued

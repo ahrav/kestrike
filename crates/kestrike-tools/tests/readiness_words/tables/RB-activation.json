@@ -866,6 +866,7 @@
                        ["duties.rs", "pub fn roll_due(&self) -> bool {"],
                        ["duties.rs", "self.roll_due"],
                        ["duties_capture.rs", "self.roll_due |= bound;"],
+                       ["duties_roll.rs", "self.roll_due && (self.rolling.as_ref()).is_some_and(|roll| roll.roll_deadline.is_some())"],
                        ["duties_roll.rs", "let Some(record) = roll.viewed.as_ref().filter(|_| bound && self.roll_due) else {"],
                        ["duties_status.rs", "roll_due: (self.sampled || self.roll_due).then_some(self.roll_due),"]]}},
   {"case": "a_committed_activation_asks_all_four_builders_of_every_owner_and_no_sequence_arena_of_every_host",
