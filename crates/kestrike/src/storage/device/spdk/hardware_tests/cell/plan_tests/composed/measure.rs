@@ -874,6 +874,7 @@ fn measured(var: Var<'_>) -> i32 {
         serving: None,
         fills_in_flight: Some(concurrency),
         journal: Word::Closed,
+        bodies: (super::cell::arrival::Word::Whole, None),
     };
     let mut ended = cell_ended(
         (&inputs, kind_word),
