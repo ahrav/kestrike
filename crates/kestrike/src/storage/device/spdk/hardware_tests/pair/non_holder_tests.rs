@@ -22,7 +22,7 @@ use super::super::super::native::Native;
 use super::super::super::withheld::{Pending, StopCause};
 use super::super::{PATIENCE, held_to_entry, locked_as_read, masks, recorded};
 use super::found::Found;
-use super::holder_tests::slow_stop_poll;
+use super::holder_tests::{parked, slow_stop_poll};
 use super::inputs::{End, Form, Run};
 use super::non_holder::{REGISTRATION, ahead, dma, register, withheld};
 use super::seam::{self, Counts, Seam};
@@ -1089,15 +1089,9 @@ fn kept(
     (timeout_admin_us, script): (u64, fn(&mut Script)),
     run: Attaching,
 ) -> Result<(String, bool), String> {
-    use std::sync::mpsc::RecvTimeoutError;
-    let (holding, held) = std::sync::mpsc::channel();
-    let ran = std::thread::spawn(move || {
+    parked(move || {
         let rig = rig(bdf, left_enabled);
         SCRIPT.with_borrow_mut(script);
-        crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-            let detached = calls().contains(&Call::Detach);
-            holding.send((why.to_owned(), detached)).unwrap();
-        })));
         let config = super::super::super::disk::SpdkConfig {
             timeout_admin_us,
             ..CONFIG
@@ -1107,14 +1101,6 @@ fn kept(
             ..rig.station()
         };
         scripted(|_| {}, |console| run(&rig, station, console));
-    });
-    let parked = held.recv_timeout(Duration::from_secs(30));
-    parked.map_err(|error| match error {
-        RecvTimeoutError::Timeout => "the run neither parked nor ended".to_owned(),
-        RecvTimeoutError::Disconnected => match ran.join() {
-            Ok(()) => "the run returned".to_owned(),
-            Err(panic) => *panic.downcast::<String>().expect("a formatted panic"),
-        },
     })
 }
 
