@@ -1470,12 +1470,13 @@ fn a_due_publication_starts_a_pass_and_the_handoff_sets_roll_due_while_hits_are_
     });
 }
 
-/// QuarantineUntilBarrier: the tenure's passes publish into every checkpoint slot in turn. The start that follows
-/// is refused with `roll_due` set, the tenure keeps serving, and each capture staged a slot no other capture of the
-/// tenure staged.
+/// QuarantineUntilBarrier on a tenure whose second use has ended: the tenure's passes publish into every checkpoint
+/// slot in turn. The start that follows is refused with `roll_due` set, the tenure keeps serving, and each capture
+/// staged a slot no other capture of the tenure staged.
 #[test]
 fn a_tenure_that_used_every_checkpoint_slot_sets_roll_due_and_reuses_no_slot() {
     staged_over(warm_volume_certified(0), |mut stage| {
+        stage.rounds.write_once(&layout());
         let mut duties = capture_duties_under(&stage, policy_every(1_000_000));
         let mut slots = Vec::new();
         let mut changed = 0;

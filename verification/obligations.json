@@ -31015,7 +31015,7 @@
         "host::plan::tests::roll::a_tenure_whose_measured_pass_lets_in_more_than_the_region_starts_none_ahead_and_its_roll_publishes",
         "host::plan::tests::roll::a_warm_tenure_that_has_measured_no_pass_publishes_twice_its_pass_ahead_of_its_bound_and_refuses_no_put",
         "host::plan::tests::roll::a_roll_that_comes_due_over_a_running_pass_waits_for_it_and_takes_its_publication",
-        "host::plan::tests::roll::a_tenure_that_opens_half_the_region_under_its_bound_runs_a_pass_at_its_open_and_one_ahead_of_its_bound",
+        "host::plan::tests::roll::a_tenure_that_stands_half_the_region_under_its_bound_runs_a_pass_for_its_capacity_and_one_ahead_of_its_bound",
         "host::plan::tests::roll::a_warm_tenure_whose_pass_lets_in_more_than_the_region_starts_none_ahead_and_its_roll_publishes",
         "host::duties::step_tests::a_tenure_whose_cut_lies_outside_the_reach_publishes_twice_its_pass_ahead_of_the_bound_within_the_reach"
       ],

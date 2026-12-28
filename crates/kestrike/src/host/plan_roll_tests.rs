@@ -952,8 +952,10 @@ fn a_warm_tenure_that_has_measured_no_pass_publishes_twice_its_pass_ahead_of_its
     );
 }
 
+/// The stream ends the tenure's second use at its first journal write, and the tenure's distance under its bound is
+/// read on the first round behind that write.
 #[test]
-fn a_tenure_that_opens_half_the_region_under_its_bound_runs_a_pass_at_its_open_and_one_ahead_of_its_bound()
+fn a_tenure_that_stands_half_the_region_under_its_bound_runs_a_pass_for_its_capacity_and_one_ahead_of_its_bound()
  {
     const UNIT_MS: u64 = 40;
     let (left, reach) = a_warm_tenure_whose_units_are_paced(UNIT_MS, 2);
@@ -1141,14 +1143,18 @@ fn ten_tenures_in_a_row(put_us: u64) {
     );
 }
 
+/// The stream ends each tenure's second use at its first journal write, and each tenure's distance under its bound
+/// is read on the first round behind that write.
 #[test]
-fn ten_tenures_at_the_stream_s_pace_publish_99_puts_in_100_and_open_the_same_blocks_under_their_bounds()
+fn ten_tenures_at_the_stream_s_pace_publish_99_puts_in_100_and_stand_the_same_blocks_under_their_bounds()
  {
     ten_tenures_in_a_row(0);
 }
 
+/// The stream ends each tenure's second use at its first journal write, and each tenure's distance under its bound
+/// is read on the first round behind that write.
 #[test]
-fn ten_tenures_at_300_puts_a_second_publish_99_puts_in_100_and_open_the_same_blocks_under_their_bounds()
+fn ten_tenures_at_300_puts_a_second_publish_99_puts_in_100_and_stand_the_same_blocks_under_their_bounds()
  {
     ten_tenures_in_a_row(1_000_000 / 300);
 }
