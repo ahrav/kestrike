@@ -34,8 +34,8 @@ use super::super::prefetch::{LINE, hint_read};
 use super::super::record::{Crc32c, HeaderMismatch, ValidRecordConfig, check_header, feed_header};
 use super::attach::{Owner, TickReport, Volume, VolumeReport};
 use super::read::{
-    ChunkTables, Place, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage, VerifiedReadInfo,
-    Verifying,
+    ChunkFold, ChunkTables, Place, Plain, ReadEvent, ReadOp, ReadRecord, ReadStatus, Stage,
+    VerifiedReadInfo, Verifying,
 };
 use super::write::Ending;
 
@@ -73,11 +73,16 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// `now` is a tick value on the timeline of every read's deadline; an operation whose deadline is at or below it ends `TimedOut` before it verifies or submits.
     /// `now` also drains the recovery I/O share's bucket and opens its report windows, both of which `HostShare::interval` counts in its ticks, so every volume on a host polls with one nondecreasing clock of the same unit and rate.
     pub fn poll_storage(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
-        self.poll_storage_turn(now, out, true)
+        self.poll_storage_turn(now, out, true, &mut Plain)
     }
 
     pub(crate) fn holds_terminals(&self) -> bool {
         !self.scratch.is_empty()
+    }
+
+    /// Bit `slot % 64` in word `slot / 64` marks a read waiting for its next command.
+    pub(crate) fn waiting_reads(&self) -> &[u64] {
+        self.waiting.words()
     }
 
     /// Applies deadlines and certified terminals before network receives while
@@ -114,12 +119,23 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     }
 
     /// Requires `poll_terminals` earlier in this turn, whose deadline sample this call keeps. Polls the device again, so a command that completed since `poll_terminals` applies in this turn with the terminals that call collected, then advances work; the work step samples the deadlines again before it applies a terminal or submits a Report.
+    #[cfg(test)]
     pub(crate) fn poll_storage_prepared(
         &mut self,
         now: u64,
         out: &mut Vec<ReadEvent<'a>>,
     ) -> TickReport {
-        self.poll_storage_turn(now, out, false)
+        self.poll_storage_turn(now, out, false, &mut Plain)
+    }
+
+    /// This variant of [`poll_storage_prepared`](Self::poll_storage_prepared) hands each run of a chunk's bytes to `fold`, which folds them into the running checksum that verifies the chunk.
+    pub(crate) fn poll_storage_folding(
+        &mut self,
+        now: u64,
+        out: &mut Vec<ReadEvent<'a>>,
+        fold: &mut dyn ChunkFold,
+    ) -> TickReport {
+        self.poll_storage_turn(now, out, false, fold)
     }
 
     fn poll_storage_turn(
@@ -127,6 +143,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         now: u64,
         out: &mut Vec<ReadEvent<'a>>,
         sample: bool,
+        fold: &mut dyn ChunkFold,
     ) -> TickReport {
         let armed = self.armed.replace(true);
         let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
@@ -143,7 +160,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         if self.lost {
             self.halt_metadata();
         }
-        let report = self.tick(now, out);
+        let report = self.tick(now, out, fold);
         withdrawal.returned();
         self.armed.set(false);
         if self.lost {
@@ -243,7 +260,12 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         picked.limit > 0 && picked.delivered + picked.stale == 0 && picked.drained
     }
 
-    fn tick(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> TickReport {
+    fn tick(
+        &mut self,
+        now: u64,
+        out: &mut Vec<ReadEvent<'a>>,
+        fold: &mut dyn ChunkFold,
+    ) -> TickReport {
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
@@ -267,7 +289,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             || self.has_step(now)
             || self.authority_report_due()
         {
-            let mut report = self.work(now, out, full);
+            let mut report = self.work(now, out, full, fold);
             report.submitted += flushed;
             report
         } else {
@@ -297,7 +319,13 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Out of line so a tick with nothing to do stays a short straight path.
     /// When `flush_runs` returns `full` as true, Report, metadata, and read submissions share a zero budget for the rest of the tick.
     #[inline(never)]
-    fn work(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>, full: bool) -> TickReport {
+    fn work(
+        &mut self,
+        now: u64,
+        out: &mut Vec<ReadEvent<'a>>,
+        full: bool,
+        fold: &mut dyn ChunkFold,
+    ) -> TickReport {
         let taken = !self.scratch.is_empty();
         // Deadlines precede collected terminals and a due Report's submission.
         if taken || self.authority_report_due() {
@@ -338,7 +366,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         {
             let (count, first) = (self.reads.len(), self.cursor);
             self.cursor = if first + 1 == count { 0 } else { first + 1 };
-            self.serve(now, first, stopped, reads, out)
+            self.serve(now, first, stopped, reads, out, fold)
         } else {
             (0, 0)
         };
@@ -364,6 +392,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         stopped: bool,
         mut quota: u32,
         out: &mut Vec<ReadEvent<'a>>,
+        fold: &mut dyn ChunkFold,
     ) -> (u32, usize) {
         let mut budget = self.tick.validate_bytes;
         let mut submitted = 0;
@@ -456,11 +485,11 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     verify(
                         record,
                         &mut tables,
-                        &self.record,
-                        self.crc,
+                        (&self.record, self.crc),
                         &mut budget,
                         op,
                         out,
+                        fold,
                     );
                 }
                 _ => {}
@@ -974,11 +1003,11 @@ enum Verdict {
 fn verify<'a>(
     record: &mut ReadRecord<'a>,
     tables: &mut ChunkTables<'_>,
-    config: &ValidRecordConfig,
-    crc: Crc32c,
+    (config, crc): (&ValidRecordConfig, Crc32c),
     budget: &mut usize,
     op: ReadOp,
     out: &mut Vec<ReadEvent<'a>>,
+    folds: &mut dyn ChunkFold,
 ) {
     let follows = record.extent_follows();
     let extents = record
@@ -1004,14 +1033,16 @@ fn verify<'a>(
         running,
     } = verifying;
     let bytes = done.bytes();
-    // Folds up to `budget` more bytes of `range` of the arrived bytes into the running crc, reading the header crc field as zero when `header`; yields the finished crc once the whole range is folded.
-    let mut fold = |range: Range<usize>, header: bool| {
+    // `fold` returns the CRC once it consumes all of `range`. For `payload = None`, it treats the header CRC field as zero. For `Some(start)`, `start` is the chunk's starting offset in the object payload; `folds.fold` receives each piece's starting offset in that payload.
+    let mut fold = |range: Range<usize>, payload: Option<u64>| {
         let take = (range.len() - *fed).min(*budget);
         let piece = range.start + *fed..range.start + *fed + take;
-        if header {
-            feed_header(running, &bytes[..range.end], piece);
-        } else {
-            running.update(&bytes[piece]);
+        match payload {
+            None => feed_header(running, &bytes[..range.end], piece),
+            Some(start) if take > 0 => {
+                folds.fold(op, start + *fed as u64, *fed == 0, &bytes[piece], running)
+            }
+            Some(_) => {}
         }
         *fed += take;
         *budget -= take;
@@ -1044,7 +1075,7 @@ fn verify<'a>(
                 }
                 // A header past the arrived bytes folds what arrived and fails `Truncated` below.
                 let span = 0..claimed.header_bytes().min(bytes.len());
-                let Some(computed) = fold(span, true) else {
+                let Some(computed) = fold(span, None) else {
                     break 'verdict Verdict::Suspended;
                 };
                 let header = match check_header(crc, bytes, &claimed, expected, computed) {
@@ -1076,8 +1107,10 @@ fn verify<'a>(
         };
         while *cursor < command.end {
             let index = *cursor;
-            let range = command.in_buffer(&verified, &verified.chunks(index, index + 1));
-            let Some(computed) = fold(range, false) else {
+            let span = verified.chunks(index, index + 1);
+            let range = command.in_buffer(&verified, &span);
+            let start = expected.position.offset + span.start;
+            let Some(computed) = fold(range, Some(start)) else {
                 break 'verdict Verdict::Suspended;
             };
             if computed != tables.crcs[index as usize] {

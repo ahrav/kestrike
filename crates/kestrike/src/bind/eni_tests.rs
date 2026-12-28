@@ -5218,6 +5218,44 @@ fn the_capture_admits_an_onlink_gateway_that_is_no_address_and_no_broadcast_addr
             "{route}"
         );
     }
+    let local = "local 10.0.3.6 dev ens5 table local proto kernel scope host src 10.0.3.6\n";
+    let broadcast =
+        "broadcast 10.0.3.6 dev ens5 table local proto kernel scope link src 10.0.3.5\n";
+    let wide = "local 10.0.3.0/24 dev lo table local proto kernel scope host src 10.0.3.1\n";
+    let hidden = "blackhole 10.0.3.6 table local\n";
+    let later = "blackhole 10.0.3.6 table local metric 5\n";
+    for held in [
+        local.to_owned(),
+        broadcast.to_owned(),
+        wide.to_owned(),
+        format!("{local}{later}"),
+    ] {
+        assert_eq!(
+            captured_beside(&address(), outside, &held),
+            Err(EniError::Unverifiable("routes")),
+            "an onlink gateway under another device's entry of the local table: {held}"
+        );
+    }
+    for free in [
+        local.replace("10.0.3.6", "10.0.3.7"),
+        broadcast.replace("10.0.3.6", "10.0.3.7"),
+        wide.replace("/24", "/30"),
+        hidden.to_owned(),
+        format!("{wide}{hidden}"),
+        "10.0.3.0/24 dev ens5 proto kernel scope link src 10.0.3.5\n".to_owned(),
+    ] {
+        assert_eq!(
+            captured_beside(&address(), outside, &free),
+            Ok(listed(outside)),
+            "an onlink gateway that the local table leaves a unicast address: {free}"
+        );
+    }
+    let beside = "local 10.0.1.1 dev ens5 table local proto kernel scope host src 10.0.1.1\n";
+    assert_eq!(
+        captured_beside(&address(), THROUGH_PREFIX, beside),
+        Ok(listed(THROUGH_PREFIX)),
+        "a gateway without onlink under another device's entry of the local table: {beside}"
+    );
 }
 
 #[test]

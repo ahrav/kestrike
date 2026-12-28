@@ -65,8 +65,8 @@ use super::eni::{Eni, EniError, NetState};
 use super::fake_links::{self, Address};
 use super::fake_routes::READ6;
 use super::fixture::{
-    BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, output_quiet,
-    status_quiet, temp_base, tmpfs_or_temp_dir,
+    BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, executable_beside,
+    output_quiet, status_quiet, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::kind::DeviceRequest;
@@ -1012,7 +1012,6 @@ fn the_guest_campaign_requires_each_namespace_tool() {
         });
         return;
     }
-    use std::os::unix::fs::PermissionsExt;
     const AT_THE_FLOOR: &str = "ip utility, iproute2-6.2.0";
     const ABOVE: &str = "ip utility, iproute2-6.10.0, libbpf 1.3.0";
     const BELOW: &str = "ip utility, iproute2-6.1.0, libbpf 1.3.0";
@@ -1074,8 +1073,7 @@ fn the_guest_campaign_requires_each_namespace_tool() {
                     ),
                     _ => "#!/bin/sh\nexit 0\n".to_owned(),
                 };
-                fs::write(&path, stub).unwrap();
-                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+                executable_beside(&path, &stub, || {});
             }
         }
         let mut env = vec![("PATH", OsStr::new(&path))];

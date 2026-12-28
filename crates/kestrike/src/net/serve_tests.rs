@@ -100,6 +100,9 @@ impl<C: Retaining> Core<C> {
                 range,
                 chunk,
                 window_crcs,
+                body_crcs: &[],
+                digests: &[],
+                digest_valid: 0,
             },
             now_us,
         )
@@ -3246,7 +3249,7 @@ fn refused_data_retransmit_and_terminal_frames_charge_nothing_and_are_resent() {
         [(Kind::Data, 0)],
         "the same first send, on the same token"
     );
-    core.tick(1_600);
+    core.tick(2_000);
     assert_eq!(core.report().retries, 1);
     assert_eq!(
         core.poll(2_000, 8, |_| 0),
@@ -3416,14 +3419,26 @@ fn a_delivered_chunk_caches_the_digests_of_its_whole_fragments() {
     for split in [None, Some(12_288u64)] {
         let mut core = core();
         let id = started(&mut core, &get(1, 0, 8), 8);
-        let mut digest = |bytes: &[u8]| Some(stand_in_digest(bytes));
         let chunks: Vec<std::ops::Range<u64>> = match split {
             None => std::iter::once(0..body as u64).collect(),
             Some(at) => vec![0..at, at..body as u64],
         };
         for range in chunks {
             let bytes: Chunk = payload[range.start as usize..range.end as usize].into();
-            assert!(core.serve.chunk_with_digests(
+            let first = range.start / 8192;
+            let (mut digests, mut digest_valid) = (Vec::new(), 0_u64);
+            for index in first..range.end.div_ceil(8192) {
+                let (start, end) = (index * 8192, ((index + 1) * 8192).min(body as u64));
+                let whole = start >= range.start && end <= range.end;
+                let held = &payload[start as usize..end as usize];
+                digests.push(if whole {
+                    stand_in_digest(held)
+                } else {
+                    [0; 16]
+                });
+                digest_valid |= u64::from(whole) << (index - first);
+            }
+            assert!(core.serve.chunk(
                 &mut core.requests,
                 id,
                 manifest,
@@ -3431,9 +3446,11 @@ fn a_delivered_chunk_caches_the_digests_of_its_whole_fragments() {
                     range,
                     chunk: bytes,
                     window_crcs: &[],
+                    body_crcs: &[],
+                    digests: &digests,
+                    digest_valid,
                 },
                 0,
-                Some(&mut digest),
             ));
         }
         let sent = frames(&mut core);
@@ -4339,7 +4356,7 @@ fn duplicates_bind_their_session_and_slots_bind_the_negotiated_cap() {
     );
 }
 
-/// Retries fire at exactly the time the last progress schedules, whatever ticks ran before: a tick between due times changes nothing, an ACK that makes progress moves the retry later, and a first DATA sent after every earlier fragment was acknowledged waits from that earlier progress.
+/// Retries fire at exactly the time the last progress or the send that started the wait schedules, whatever ticks ran before: a tick between due times changes nothing, an ACK that makes progress moves the retry later, and a first DATA sent after every earlier fragment was acknowledged waits one interval from its send.
 #[test]
 fn retries_fire_at_their_due_time_across_idle_ticks() {
     let mut core = core();
@@ -4376,13 +4393,13 @@ fn retries_fire_at_their_due_time_across_idle_ticks() {
         "the grant admits nothing new"
     );
     assert_eq!(core.report().retries, 1);
-    // The grant raised at 5,100 lets fragment 1 go out at 5,200; its retry counts from the 5,100 progress.
+    // The grant raised at 5,100 lets fragment 1 go out at 5,200; its retry counts from that send.
     core.ack(session(1), &ack(&request, &manifest, 1, 2), 5_100);
     assert_eq!(kinds(&poll(&mut core, 5_200)), [(Kind::Data, 1)]);
-    core.tick(6_099);
-    assert!(poll(&mut core, 6_099).is_empty());
-    core.tick(6_100);
-    assert_eq!(kinds(&poll(&mut core, 6_100)), [(Kind::Data, 1)]);
+    core.tick(6_199);
+    assert!(poll(&mut core, 6_199).is_empty());
+    core.tick(6_200);
+    assert_eq!(kinds(&poll(&mut core, 6_200)), [(Kind::Data, 1)]);
     assert_eq!(core.report().retries, 2);
 }
 
@@ -4507,9 +4524,9 @@ fn a_ready_check_and_a_spend_match_a_take() {
     assert!(!pacer.ready(1_000));
 }
 
-/// A wait on receipt that starts after the request waited on nothing for longer than the retry interval retries at the next tick, because its retry counts from its last progress, and resends from the base; this holds whether or not a tick ran during the idle interval.
+/// A wait on receipt that starts after the request waited on nothing for longer than the retry interval retries one interval after the send that starts it, not at the next tick, and resends from the base; the retry behind it waits twice the interval. This holds whether or not a tick ran during the idle interval.
 #[test]
-fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
+fn a_wait_started_after_an_idle_interval_retries_one_interval_after_its_send() {
     for idle_tick in [false, true] {
         let mut core = core();
         let request = get(2, 0, 8);
@@ -4548,20 +4565,309 @@ fn a_wait_started_after_an_idle_interval_retries_from_its_last_progress() {
         core.check_indexes();
         core.tick(3_000);
         core.check_indexes();
+        assert_eq!(
+            core.report().retries,
+            0,
+            "idle tick {idle_tick}: the wait counts from the send at 3,000"
+        );
+        assert!(poll(&mut core, 3_000).is_empty());
+        core.tick(3_999);
+        assert_eq!(core.report().retries, 0, "idle tick {idle_tick}");
+        core.tick(4_000);
+        core.check_indexes();
         assert_eq!(core.report().retries, 1, "idle tick {idle_tick}");
         assert_eq!(
-            kinds(&poll(&mut core, 3_000)),
+            kinds(&poll(&mut core, 4_000)),
             [(Kind::Data, 1), (Kind::Data, 2)],
             "the retry restarts at the base"
         );
-        core.tick(4_999);
+        core.tick(5_999);
         assert_eq!(
             core.report().retries,
             1,
             "the next retry without progress waits twice the interval"
         );
-        core.tick(5_000);
+        core.tick(6_000);
         assert_eq!(core.report().retries, 2);
+        core.check_indexes();
+    }
+}
+
+/// START waits on its receipt from its first send, and a START that has not gone out charges no retry: behind a first event at 900, no tick counts a retry before START goes out, whether it goes out 500 us or 1,700 us later, and the first retry comes one interval behind that send. The poll at 950 that first stages START, and whose sender takes no frame, starts no wait. A START sent again, for a duplicate GET or behind a counted retry, with a fragment sent or none, leaves the wait as it runs.
+#[test]
+fn a_start_waits_on_its_receipt_from_its_first_send_and_charges_no_retry_ahead_of_it() {
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 8192,
+    };
+    // Under a grant of one, the whole fragment sends fragment 0 behind START, and half of it sends START alone.
+    let rows = [8192_u64, 4096].into_iter().flat_map(|bytes| {
+        let frames = [(Kind::Start, 0), (Kind::Data, 0)][..1 + usize::from(bytes == 8192)].to_vec();
+        [1_400, 2_600].map(|sent| (bytes, frames.clone(), sent))
+    });
+    for (bytes, frames, sent) in rows {
+        let row = format!("{bytes} bytes delivered, START sent at {sent}");
+        let mut core = core();
+        let request = get(2, 0, 1);
+        let id = started(&mut core, &request, 8);
+        core.chunk(
+            id,
+            manifest,
+            0..bytes,
+            payload(bytes as usize).into(),
+            &[],
+            900,
+        );
+        let mut offered = Vec::new();
+        let taken = core.poll(950, 8, |frames| {
+            frames.for_each(|out| offered.push((out.header.kind, out.header.index)));
+            0
+        });
+        assert_eq!(
+            (taken, offered),
+            (0, frames.clone()),
+            "{row}: the poll that first stages START offers the row's frames, and its sender takes none"
+        );
+        core.check_indexes();
+        for held in [1_000, 1_900, sent - 1]
+            .into_iter()
+            .filter(|&held| held < sent)
+        {
+            core.tick(held);
+            core.check_indexes();
+        }
+        assert_eq!(
+            core.report().retries,
+            0,
+            "{row}: a START that has not gone out charges no retry"
+        );
+        assert_eq!(kinds(&poll(&mut core, sent)), frames, "{row}");
+        core.check_indexes();
+        // The duplicate GET stages START again, which leaves the wait that its first send started.
+        assert_eq!(
+            core.get(session(8), &request, sent + 400),
+            GetOutcome::Duplicate
+        );
+        assert_eq!(kinds(&poll(&mut core, sent + 400)), frames, "{row}");
+        core.tick(sent + 999);
+        assert_eq!(core.report().retries, 0, "{row}");
+        core.tick(sent + 1_000);
+        assert_eq!(
+            core.report().retries,
+            1,
+            "{row}: one interval behind START's first send"
+        );
+        // The retry's START goes out 400 us behind the retry and leaves its time, so the next retry comes two intervals behind the first.
+        assert_eq!(kinds(&poll(&mut core, sent + 1_400)), frames, "{row}");
+        core.tick(sent + 2_999);
+        assert_eq!(core.report().retries, 1, "{row}");
+        core.tick(sent + 3_000);
+        assert_eq!(core.report().retries, 2, "{row}");
+        core.check_indexes();
+    }
+}
+
+/// A START that the short-request pass stages and the sent prefix leaves out starts no wait, however long it is held: no retry is charged and no attempt is spent ahead of the poll that sends it, and the first retry falls due one interval behind that send, where a spent attempt would double that wait. [`shaped_core`]'s two reads of 16 fragments take the bucket, so the shaper holds the data round and the pass runs ahead of it; each read's receipt of every fragment it was sent leaves it no wait of its own. The pass stages START and the fragment of a read of 100 bytes, and the sender takes neither. Both go out in the pass of a poll 1,700 us later, behind more than one interval of 1,000 us. A core that starts the wait where the pass stages START counts a retry one interval behind that staging.
+#[test]
+fn a_start_the_short_request_pass_stages_charges_no_retry_ahead_of_the_poll_that_sends_it() {
+    const AT: u64 = Shaper::CONTROL_US;
+    const SENT: u64 = AT + 1_700;
+    let mut core = shaped_core(16);
+    let long = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 16 * 8192,
+    };
+    let peers = [0, 1].map(|peer| Admitted {
+        peer: PeerId(peer),
+        ..session(16)
+    });
+    // Each read of 16 fragments acknowledges through the highest fragment `frames` brought its peer, so it waits on no receipt.
+    let receipts = |core: &mut Core<Chunk>, frames: &[Framed], now_us: u64| {
+        for admitted in peers {
+            let base = frames
+                .iter()
+                .filter(|frame| frame.0 == admitted.peer && frame.1 == Kind::Data)
+                .map(|frame| frame.2 + 1)
+                .max()
+                .expect("a fragment of each read");
+            core.ack(admitted, &ack(&get(1, 0, 16), &long, base, 16), now_us);
+        }
+    };
+    let (first, refused, _) = shaped_order(16);
+    assert_eq!(framed(&poll(&mut core, AT)), first);
+    assert_eq!(
+        refused,
+        (PeerId(0), Kind::Data, 8),
+        "premise: the shaper holds the data round at a fragment of a longer read"
+    );
+    receipts(&mut core, &first, AT);
+    let GetOutcome::Read { id, .. } = core.get(peers[1], &get(2, 0, 1), AT) else {
+        panic!("a new request");
+    };
+    core.read_started(id);
+    let short = Manifest {
+        allocation: 8,
+        metadata_len: 0,
+        body_len: 100,
+    };
+    core.chunk(id, short, 0..100, payload(100).into(), &[], AT);
+    let pass = [(PeerId(1), Kind::Start, 0), (PeerId(1), Kind::Data, 0)];
+    let mut offered = Vec::new();
+    let taken = core.poll(AT, 64, |frames| {
+        frames.for_each(|out| offered.push((out.peer, out.header.kind, out.header.index)));
+        0
+    });
+    assert_eq!(
+        (taken, offered),
+        (0, pass.to_vec()),
+        "the pass stages START and the fragment ahead of the round the shaper holds, and the sender takes neither"
+    );
+    core.check_indexes();
+    for held in [AT + 1_000, SENT - 1] {
+        core.tick(held);
+        core.check_indexes();
+        assert_eq!(
+            core.report().retries,
+            0,
+            "a START that has not gone out charges no retry at {held}, behind the pass's staging at {AT}"
+        );
+    }
+    let sent = framed(&poll(&mut core, SENT));
+    assert_eq!(
+        sent[..2],
+        pass,
+        "the pass sends START and the fragment ahead of the longer reads' fragments"
+    );
+    core.check_indexes();
+    receipts(&mut core, &sent, SENT);
+    core.tick(SENT + 999);
+    assert_eq!(core.report().retries, 0);
+    core.tick(SENT + 1_000);
+    assert_eq!(
+        (core.report().retries, core.is_ended(id)),
+        (1, false),
+        "one interval behind START's first send"
+    );
+    core.check_indexes();
+}
+
+/// A tick disarms a request whose START and sent fragments are all acknowledged, the one place that sets the flag behind a START that went out. A duplicate GET behind it stages no START, so no START goes out while the flag is set and none starts a wait a second time; the next wait counts from the first send of its fragment.
+#[test]
+fn a_duplicate_behind_an_acknowledged_start_stages_no_start_and_starts_no_wait() {
+    let mut core = core();
+    let request = get(2, 0, 1);
+    let id = started(&mut core, &request, 8);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    core.chunk(id, manifest, 0..2 * 8192, payload(2 * 8192).into(), &[], 0);
+    assert_eq!(
+        kinds(&poll(&mut core, 0)),
+        [(Kind::Start, 0), (Kind::Data, 0)],
+        "a window of one"
+    );
+    core.ack(session(8), &ack(&request, &manifest, 1, 1), 100);
+    // Every sent frame is acknowledged and the grant is spent, so the tick past the retry time disarms the request.
+    core.tick(1_200);
+    core.check_indexes();
+    assert_eq!(core.get(session(8), &request, 1_300), GetOutcome::Duplicate);
+    assert!(
+        poll(&mut core, 1_300).is_empty(),
+        "a duplicate behind an acknowledged START stages no START"
+    );
+    core.ack(session(8), &ack(&request, &manifest, 1, 2), 1_400);
+    assert_eq!(kinds(&poll(&mut core, 1_500)), [(Kind::Data, 1)]);
+    core.tick(2_499);
+    assert_eq!(core.report().retries, 0);
+    core.tick(2_500);
+    assert_eq!(
+        core.report().retries,
+        1,
+        "one interval behind the fragment's first send"
+    );
+    core.check_indexes();
+}
+
+/// A first fragment's wait on its receipt counts from the poll whose sent prefix holds the fragment, whatever a staging that the sender left out saw. START is acknowledged ahead of its send, so it never goes out and the first fragment opens the request's first wait. The sender leaves the fragment out of a poll at 3,000, once with nothing taken and once behind another peer's reply that it takes, and takes it in a poll at 2,500: the timer index holds the retry one interval behind that send, the one retry the owner allows is counted at 3,500, and the retry's fragment goes out, where a core that keeps the later staging's due time finds no retry due before the deadline at 4,000.
+#[test]
+fn a_fragment_left_out_of_a_later_poll_counts_its_wait_from_the_poll_that_sends_it() {
+    for partial in [false, true] {
+        let row = format!("partial prefix {partial}");
+        let mut core = Core::<Chunk>::new(
+            ServeConfig {
+                attempts: 1,
+                max_wait_us: 4_000,
+                ..CONFIG
+            },
+            RequestTable::new(4, 2, 2),
+            2,
+            128,
+            0,
+            4,
+            &mut EngineBudget::new(1 << 20),
+        )
+        .unwrap();
+        let request = get(2, 0, 1);
+        let id = started(&mut core, &request, 8);
+        let manifest = Manifest {
+            allocation: 7,
+            metadata_len: 0,
+            body_len: 8192,
+        };
+        core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 0);
+        core.ack(session(8), &ack(&request, &manifest, 0, 1), 100);
+        core.tick(2_000);
+        core.check_indexes();
+        let mut ahead = Vec::new();
+        if partial {
+            // Another peer's refused GET queues an ERROR reply, which the poll offers ahead of the fragment.
+            let other = Admitted {
+                peer: PeerId(1),
+                ..session(2)
+            };
+            assert!(matches!(
+                core.get(other, &get(2, 0, 9), 3_000),
+                GetOutcome::Refused(Status::InvalidRequest)
+            ));
+            ahead.push((Kind::Error, 0));
+        }
+        let mut offered = Vec::new();
+        let taken = core.poll(3_000, 8, |frames| {
+            frames
+                .map(|out| offered.push((out.header.kind, out.header.index)))
+                .count()
+                .min(ahead.len())
+        });
+        ahead.push((Kind::Data, 0));
+        assert_eq!(
+            (taken, offered),
+            (ahead.len() - 1, ahead),
+            "{row}: the fragment is offered at 3,000 and left out of the sent prefix"
+        );
+        core.check_indexes();
+        assert_eq!(
+            kinds(&poll(&mut core, 2_500)),
+            [(Kind::Data, 0)],
+            "{row}: the fragment's first send"
+        );
+        core.check_indexes();
+        core.tick(3_499);
+        assert_eq!(core.report().retries, 0, "{row}");
+        core.tick(3_500);
+        assert_eq!(
+            (core.report().retries, core.is_ended(id)),
+            (1, false),
+            "{row}: one interval behind the send at 2,500"
+        );
+        assert_eq!(
+            kinds(&poll(&mut core, 3_500)),
+            [(Kind::Data, 0)],
+            "{row}: the retry's fragment goes out ahead of the deadline"
+        );
         core.check_indexes();
     }
 }
@@ -5002,4 +5308,219 @@ fn late_frames_and_read_events_of_a_cancelled_request_change_nothing_of_its_succ
     );
     assert_eq!(core.release_drained(|id| id == old), 1);
     assert_eq!(core.requests.slot(PeerId(0), 0).unwrap().active, Some(next));
+}
+
+/// An ACK of the asking session under the key of a request the owner ended with an ERROR replays that ERROR once the request's own ERROR left, one reply for one ACK: the reader of a lost ERROR holds the manifest and resends ACKs alone. While the request's own ERROR is still due it answers the ACK, which queues no second one. An ACK of another session, under another key or at the cached terminal's expiry stays stale and draws nothing, and of a completed request the final ACK alone replays the COMPLETE.
+#[test]
+fn an_ack_of_a_request_ended_with_an_error_replays_the_error_once_it_left() {
+    let mut core = core();
+    // A completed request: its final ACK replays the COMPLETE, and an ACK below its count draws nothing.
+    let completed = get(2, 0, 2);
+    let done = started(&mut core, &completed, 2);
+    let small = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 100,
+    };
+    core.chunk(done, small, 0..100, payload(100).into(), &[], 0);
+    core.read_done(done, ReadEnd::Complete(small), 0);
+    poll(&mut core, 0);
+    let last = ack(&completed, &small, 1, 3);
+    core.ack(session(2), &last, 0);
+    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Complete, 1)]);
+    let before = core.report();
+    core.ack(session(2), &last, 0);
+    assert_eq!(
+        kinds(&poll(&mut core, 0)),
+        [(Kind::Complete, 1)],
+        "the final ACK of a completed request replays its COMPLETE"
+    );
+    core.ack(session(2), &ack(&completed, &small, 0, 2), 0);
+    assert!(
+        poll(&mut core, 0).is_empty(),
+        "an ACK below the count of a completed request draws nothing"
+    );
+    assert_eq!(
+        (core.report().replays, core.report().stale_acks),
+        (before.replays + 1, before.stale_acks + 1)
+    );
+
+    let request = get(1, 0, 2);
+    let id = started(&mut core, &request, 2);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 0);
+    assert_eq!(
+        kinds(&poll(&mut core, 0)),
+        [(Kind::Start, 0), (Kind::Data, 0)]
+    );
+    let retried = ack(&request, &manifest, 1, 3);
+    core.ack(session(2), &retried, 0);
+    // The read fails behind the START, so the request ends with one ERROR due.
+    core.read_done(id, ReadEnd::Failed(Status::DeviceError), 100);
+    let before = core.report();
+    let counted = |core: &Core<Chunk>| {
+        let report = core.report();
+        (
+            report.replays - before.replays,
+            report.stale_acks - before.stale_acks,
+        )
+    };
+    core.ack(session(2), &retried, 100);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 100)),
+        [(Kind::Error, Status::DeviceError as u16)],
+        "the ERROR still due answers the ACK, which queues no second one"
+    );
+    assert_eq!(counted(&core), (0, 1));
+    // That ERROR is lost. An ACK of another session and one under another key stay stale.
+    let other_session = Admitted {
+        epoch: 5,
+        ..session(2)
+    };
+    core.ack(other_session, &retried, 200);
+    let other_key = Header {
+        key: [8; 32],
+        ..retried
+    };
+    core.ack(session(2), &other_key, 200);
+    assert!(
+        poll(&mut core, 200).is_empty(),
+        "neither another session's ACK nor one under another key draws the ERROR"
+    );
+    assert_eq!(counted(&core), (0, 3));
+    core.ack(session(2), &retried, 200);
+    let replayed = poll(&mut core, 200);
+    assert_eq!(replayed.len(), 1, "one ACK draws one reply");
+    let header = replayed[0].header;
+    assert_eq!(
+        (
+            replayed[0].peer,
+            header.kind,
+            header.status,
+            header.request,
+            header.key
+        ),
+        (
+            PeerId(0),
+            Kind::Error,
+            Status::DeviceError as u16,
+            request.request,
+            request.key
+        ),
+        "the owner's status, to the asking peer, under the ACK's request and key"
+    );
+    assert_eq!(counted(&core), (1, 3));
+    assert_eq!(
+        core.report().errors_of(Status::DeviceError),
+        2,
+        "the request's own ERROR and its one replay"
+    );
+    // The cached terminal lives through the GET's wait of 100 ms and the linger of 5 ms behind it.
+    core.ack(session(2), &retried, 104_999);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 104_999)),
+        [(Kind::Error, Status::DeviceError as u16)]
+    );
+    core.ack(session(2), &retried, 105_000);
+    assert!(
+        poll(&mut core, 105_000).is_empty(),
+        "an expired terminal answers no ACK"
+    );
+    assert_eq!(counted(&core), (2, 4));
+}
+
+/// Two ACKs of an ended GET between two polls draw one ERROR: the first queues the replay on its peer's ring, and the second finds that ERROR queued for its request and counts stale. An ERROR the ring queues for another request of the peer holds no replay back.
+#[test]
+fn two_acks_of_an_ended_get_between_two_polls_draw_one_error() {
+    let mut core = core();
+    let request = get(1, 0, 2);
+    let id = started(&mut core, &request, 2);
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 2 * 8192,
+    };
+    core.chunk(id, manifest, 0..8192, payload(8192).into(), &[], 0);
+    poll(&mut core, 0);
+    let retried = ack(&request, &manifest, 1, 3);
+    core.ack(session(2), &retried, 0);
+    core.read_done(id, ReadEnd::Failed(Status::DeviceError), 100);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 100)),
+        [(Kind::Error, Status::DeviceError as u16)],
+        "premise: the request's own ERROR left"
+    );
+    // A GET refused for its grant leaves the ERROR of another request on the peer's ring.
+    let refused = get(3, 0, 9);
+    assert_eq!(
+        core.get(session(2), &refused, 200),
+        GetOutcome::Refused(Status::InvalidRequest),
+        "premise: the other GET's grant is above the session's window"
+    );
+    let before = core.report();
+    core.ack(session(2), &retried, 200);
+    core.ack(session(2), &retried, 200);
+    let answers: Vec<_> = poll(&mut core, 200)
+        .iter()
+        .map(|frame| (frame.header.kind, frame.header.status, frame.header.request))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            (Kind::Error, Status::InvalidRequest as u16, refused.request),
+            (Kind::Error, Status::DeviceError as u16, request.request),
+        ],
+        "the two ACKs draw one ERROR, behind the other request's"
+    );
+    let report = core.report();
+    assert_eq!(
+        (
+            report.replays - before.replays,
+            report.stale_acks - before.stale_acks
+        ),
+        (1, 1)
+    );
+}
+
+/// An ACK under the wire ID of a GET refused for its grant draws no ERROR while the refusal's own ERROR stands on the peer's ring: the poll sends that one ERROR. Behind the poll the cached refusal answers an ACK as every cached ERROR does.
+#[test]
+fn an_ack_under_a_refused_get_s_id_draws_no_error_ahead_of_the_poll() {
+    let mut core = core();
+    let refused = get(3, 0, 9);
+    assert_eq!(
+        core.get(session(2), &refused, 0),
+        GetOutcome::Refused(Status::InvalidRequest),
+        "premise: the GET's grant is above the session's window"
+    );
+    let manifest = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 8192,
+    };
+    let under = ack(&refused, &manifest, 0, 2);
+    let before = core.report();
+    core.ack(session(2), &under, 0);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 0)),
+        [(Kind::Error, Status::InvalidRequest as u16)],
+        "the refusal's own ERROR answers the ACK, which queues no second one"
+    );
+    let report = core.report();
+    assert_eq!(
+        (
+            report.replays - before.replays,
+            report.stale_acks - before.stale_acks
+        ),
+        (0, 1)
+    );
+    core.ack(session(2), &under, 0);
+    assert_eq!(
+        kinds_and_statuses(&poll(&mut core, 0)),
+        [(Kind::Error, Status::InvalidRequest as u16)],
+        "premise: the cached refusal answers an ACK once its ERROR left the ring"
+    );
 }

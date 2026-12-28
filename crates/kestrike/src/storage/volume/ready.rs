@@ -153,6 +153,12 @@ impl WaitingSet {
         self.members.next(from, end)
     }
 
+    /// A set bit at `slot % 64` in word `slot / 64` marks a read waiting for its next command.
+    #[inline]
+    pub(super) fn words(&self) -> &[u64] {
+        &self.members.words
+    }
+
     #[cfg(test)]
     pub(super) fn members(&self) -> u32 {
         self.members.members

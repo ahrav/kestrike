@@ -535,6 +535,14 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         }),
         ..serving
     };
+    let (_, left) = leaving(1, crate::failover::report::ExitStatus::Exited);
+    let supplying = |state| Status {
+        entry: reported(state).entry.map(|entry| VolumeEntry {
+            ended_exit: Some(left),
+            ..entry
+        }),
+        ..serving
+    };
     for (sent, wire) in [
         (serving, VolumeState::Active),
         (reported(None), VolumeState::Active),
@@ -543,6 +551,8 @@ fn a_heartbeat_entry_reads_retired_only_for_a_volume_record_past_active() {
         (reported(Some(Recorded::Active)), VolumeState::Active),
         (reported(Some(Recorded::Retired)), VolumeState::Retired),
         (reported(Some(Recorded::Deleted)), VolumeState::Retired),
+        (supplying(Some(Recorded::Active)), VolumeState::Active),
+        (supplying(Some(Recorded::Retired)), VolumeState::Retired),
         (elsewhere(Some(Recorded::Retired)), VolumeState::Active),
         (elsewhere(Some(Recorded::Deleted)), VolumeState::Active),
     ] {
@@ -2841,61 +2851,65 @@ fn the_control_that_skips_the_binding_fails_the_unrequested_reply_scenario() {
 fn keys_from_a_host_projection_check_a_peers_probe_tags() {
     use crate::failover::zone_loop::directory::{DerivedKey, Directory, HostProjection};
     use crate::failover::zone_loop::tests::directory::{host_key as listed_key, listing};
-    let listing = listing(3, 1);
-    let derived = |h: &Host| {
-        let key = listed_key(h.get());
-        [
-            (*h, DerivedKey::Heartbeat(beat::BeatKey::derive(&key))),
-            (*h, DerivedKey::Probe(ProbeKey::derive(&key))),
-        ]
+    let refused = |exchanged: bool| {
+        let keyed = |host: u64| match (exchanged, host) {
+            (true, 2) => 3,
+            (true, 3) => 2,
+            _ => host,
+        };
+        let listing = listing(3, 1);
+        let derived = |h: &Host| {
+            let key = listed_key(keyed(h.get()));
+            [
+                (*h, DerivedKey::Heartbeat(beat::BeatKey::derive(&key))),
+                (*h, DerivedKey::Probe(ProbeKey::derive(&key))),
+            ]
+        };
+        let hosts: Vec<Host> = listing.hosts.iter().map(|entry| entry.host).collect();
+        let keys = hosts.iter().flat_map(derived).collect();
+        let directory = Directory::<HostProjection>::new(listing, keys).unwrap();
+        let mut agent = Agent::new(
+            (&HostGate::qualified(), &Source::INITIAL),
+            (host(1), BOOT, 500),
+            bounds(),
+            Keys::of(&listed_key(1)),
+            reporting(host(1), REPORT_US),
+        )
+        .unwrap();
+        let synced = agent.turn(
+            0,
+            Inputs {
+                sync: Some(Synced {
+                    records: &[],
+                    directory: &directory,
+                }),
+                clock: clock(0),
+                ..Inputs::NONE
+            },
+        );
+        assert!(synced.refused.is_empty(), "{:?}", synced.refused);
+        let request = ProbeRequest {
+            suspect: host(3),
+            ..sent_request(&probing().1, 50)
+        };
+        let asked = Message::Request(request);
+        let sealed = |under: u64| {
+            let key = ProbeKey::derive(&listed_key(under));
+            probe::encode(&asked, BOOT, host(2), host(1), &key).to_vec()
+        };
+        let own = at(&mut agent, 1, &[sealed(2)]).probes_refused;
+        let other = at(&mut agent, 2, &[sealed(3)]).probes_refused;
+        (own, other)
     };
-    let hosts: Vec<Host> = listing.hosts.iter().map(|entry| entry.host).collect();
-    let keys = hosts.iter().flat_map(derived).collect();
-    let directory = Directory::<HostProjection>::new(listing, keys).unwrap();
-    let mut agent = Agent::new(
-        (&HostGate::qualified(), &Source::INITIAL),
-        (host(1), BOOT, 500),
-        bounds(),
-        Keys::of(&listed_key(1)),
-        reporting(host(1), REPORT_US),
-    )
-    .unwrap();
-    let synced = agent.turn(
-        0,
-        Inputs {
-            sync: Some(Synced {
-                records: &[],
-                directory: &directory,
-            }),
-            clock: clock(0),
-            ..Inputs::NONE
-        },
-    );
-    assert!(synced.refused.is_empty(), "{:?}", synced.refused);
-    let request = ProbeRequest {
-        suspect: host(3),
-        ..sent_request(&probing().1, 50)
-    };
-    let asked = Message::Request(request);
-    let peer = probe::encode(
-        &asked,
-        BOOT,
-        host(2),
-        host(1),
-        &ProbeKey::derive(&listed_key(2)),
-    );
-    let other = probe::encode(
-        &asked,
-        BOOT,
-        host(2),
-        host(1),
-        &ProbeKey::derive(&listed_key(3)),
-    );
-    let out = at(&mut agent, 1, &[peer.to_vec(), other.to_vec()]);
     assert_eq!(
-        out.probes_refused,
-        [ProbeError::Tag, ProbeError::Untracked],
-        "the directory's probe key of host 2 verifies its request; another key does not"
+        refused(false),
+        (vec![ProbeError::Untracked], vec![ProbeError::Tag]),
+        "the directory's probe key of host 2 verifies its request; host 3's does not"
+    );
+    assert_eq!(
+        refused(true),
+        (vec![ProbeError::Tag], vec![ProbeError::Untracked]),
+        "a directory that lists the keys of hosts 2 and 3 exchanged"
     );
 }
 
@@ -5341,6 +5355,36 @@ pub(crate) fn held_final(record: &ShardRecord, run: Run) -> Status {
     };
     super::super::recover::held_status((&holder, record.shard, run), &exit, &recovery, 5)
         .expect("a held restart's final status")
+}
+
+/// The parked status [`uncompletable_status`](super::super::recover::uncompletable_status) builds for the run
+/// `run` of `record`'s shard, whose restart read `record` and refused `check`, one of the two checks of a record
+/// that no host can complete on: the named checkpoint, whose refusal carries no recovery hint, or the page cap,
+/// whose refusal names the read tenure as its hint.
+pub(crate) fn parked_uncompletable(
+    record: &ShardRecord,
+    check: crate::failover::restart::Check,
+    run: Run,
+) -> Status {
+    use crate::failover::report::{RecoveryKind, RecoveryRefusal, RecoveryStatus};
+    use crate::failover::restart::{Check, Refused};
+    let holder = crate::failover::poll::Holder {
+        volume: record.active,
+        ..crate::failover::takeover::tests::holder_of(record.owner)
+    };
+    let hinted = check != Check::Named;
+    let refused = Refused {
+        check: check.clone(),
+        flip: None,
+        recovery: hinted.then(|| Target::of(record)),
+    };
+    let mut recovery = RecoveryStatus::NO_ATTEMPT;
+    recovery.start(RecoveryKind::Restart, 0);
+    recovery.refuse(RecoveryRefusal::from(&refused));
+    let exit = Exit::Refused(crate::host::Refusal::Restart(check));
+    let key = (&holder, record.shard, run);
+    super::super::recover::uncompletable_status(key, &exit, &recovery)
+        .expect("the parked status of a restart refused on such a record")
 }
 
 pub(crate) fn unsent_bump(read: Target) -> crate::failover::report::RecoveryRefusal {
@@ -9935,6 +9979,66 @@ fn an_entry_the_agent_seals_under_no_status_neither_keeps_replaces_nor_ends_an_e
     sealed_entries(&mut agent, REPORT_US, &[own], None);
     let replaced = carried(&mut agent).map(|ended| ended.exit.status);
     assert_eq!(replaced, Some(refused), "the status's own entry");
+}
+
+#[test]
+fn an_ended_exit_in_a_status_s_own_entry_is_sealed_in_no_entry() {
+    use crate::failover::report::ExitStatus;
+    let records = [record(1, OWN, Some(11))];
+    let (_, left) = leaving(1, ExitStatus::Exited);
+    let next = successor(1, 1);
+    let supplied = Status {
+        entry: next.entry.map(|entry| VolumeEntry {
+            ended_exit: Some(left),
+            ..entry
+        }),
+        ..next
+    };
+    let stamped = Agent::stamped(&supplied, supplied.entry.unwrap());
+    assert!(stamped.encode().is_ok(), "a report's codec takes the entry");
+    let mut agent = synced(&records, &[supplied]);
+    let sealed = sealed_entries(&mut agent, REPORT_US, &[], None);
+    let read: Vec<_> = (sealed.iter())
+        .map(|entry| (entry.shard.get(), entry.tenure, entry.ended_exit))
+        .collect();
+    assert_eq!(read, [(1, supplied.tenure, None)], "the agent kept no exit");
+}
+
+#[test]
+fn an_ended_exit_in_another_shard_s_entry_leaves_a_kept_exit_to_the_report_of_its_own_shard() {
+    use crate::failover::report::ExitStatus;
+    let records = [record(1, OWN, Some(11))];
+    let later = [ShardRecord {
+        attempts: records[0].attempts + 2,
+        ..record(1, OWN, Some(11))
+    }];
+    let (leaving, left) = leaving(1, ExitStatus::Exited);
+    let next = successor(1, 1);
+    let other = Shard::new(2).unwrap();
+    let moved = Status {
+        shard: other,
+        entry: next.entry.map(|entry| VolumeEntry {
+            shard: other,
+            ended_exit: Some(left),
+            ..entry
+        }),
+        ..next
+    };
+    let mut agent = synced(&records, &[leaving]);
+    let sealed = sealed_entries(&mut agent, REPORT_US, &[moved], None);
+    let read: Vec<_> = (sealed.iter())
+        .map(|entry| (entry.shard.get(), entry.ended_exit))
+        .collect();
+    assert_eq!(read, [(2, None)], "another shard's entry of the volume");
+    let own = sealed_entries(&mut agent, 2 * REPORT_US, &[successor(1, 2)], Some(&later));
+    let read: Vec<_> = (own.iter())
+        .map(|entry| (entry.shard.get(), entry.ended_exit))
+        .collect();
+    assert_eq!(
+        read,
+        [(1, Some(left))],
+        "the kept exit's first report of its shard"
+    );
 }
 
 #[test]

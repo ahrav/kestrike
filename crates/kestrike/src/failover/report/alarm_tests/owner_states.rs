@@ -21,7 +21,9 @@ use super::{
     Deltas, Kind, PINNED, accepted, catalog, controls, evaluate, fired, fired_on_entries,
     firing_times, report, report_rows_fired, report_rows_firing, row, with_value,
 };
-use crate::failover::report::{Captures, Ended, Metadata, Phase, RecoveryNext, VolumeEntry};
+use crate::failover::report::{
+    Captures, Ended, Metadata, Phase, RecoveryNext, VolumeEntry, Withdrawal,
+};
 use crate::failover::serving::State;
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
@@ -68,16 +70,6 @@ fn control(catalog: &Value, id: &str) -> (Value, Vec<Step>) {
     (row, history)
 }
 
-/// Each of the five rows ships at ticket severity over the host report, names the procedure and the route class
-/// [`ROWS`] gives it, and its control history fires that row once and no other report row. The state's entry held
-/// for one report more than the longest report window still fires that row once and no other, so no row of a
-/// longer window reads the state. The clean twin of `retirement-parked-fresh`, the parked entry of a tenure whose
-/// serving authority requested the flip, fires `retirement-requested` once and nothing else, and the clean twin
-/// of `fresh-refused`, a fresh refusal behind its acknowledged bump, fires no report row. Each of those two twins
-/// differs from its control in the fields the row's filter reads and in fields it does not. With the filtered
-/// fields set as the control's, and the recovery labels the writer admits beside them, the twin fires the row, so
-/// the other fields decide nothing: the parked twin keeps its tenure, its serving state and its withdrawal cause,
-/// and the refused twin its check and its store class.
 #[test]
 fn each_owner_state_control_fires_its_row_alone_and_the_parked_twin_fires_the_request_row() {
     let catalog = catalog();
@@ -112,13 +104,21 @@ fn each_owner_state_control_fires_its_row_alone_and_the_parked_twin_fires_the_re
     assert_eq!(report_rows_fired(&catalog, &bumped), []);
     let as_control = edited(&requested, |entry| {
         entry.recovery = controls::retirement_parked_fresh().fault;
-        entry.flip = false;
+        (entry.flip, entry.withdrawal) = (false, Some(Withdrawal::Conflict));
     });
-    assert_eq!(fired(&parked, &as_control).len(), 1);
+    assert_eq!(
+        fired(&parked, &as_control).len(),
+        1,
+        "the parked twin fires the row under the control's recovery part and a clear flip bit"
+    );
     let as_control = edited(&bumped, |entry| {
         entry.recovery.next = Some(RecoveryNext::Stop);
     });
-    assert_eq!(fired(&refused, &as_control).len(), 1);
+    assert_eq!(
+        fired(&refused, &as_control).len(),
+        1,
+        "the refused twin fires the row under the control's next step"
+    );
 }
 
 /// Each row reads its one label and its filter's phases, and stays silent beside them. With every filtered field

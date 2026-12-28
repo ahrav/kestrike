@@ -75,12 +75,15 @@ mod clock_tests;
 #[cfg(test)]
 mod closed_cursor_tests;
 mod composed;
+pub(crate) use composed::Counts;
 mod config;
 #[cfg(test)]
 mod config_tests;
 #[cfg(test)]
 mod coverage_tests;
 mod cpus;
+#[cfg(test)]
+mod cpus_tests;
 #[cfg(test)]
 mod cursor_tests;
 #[cfg(test)]
@@ -108,6 +111,8 @@ pub(crate) use fence::gated;
 pub(crate) use label_tests::place_lower_root;
 #[cfg(test)]
 mod fenced_invalidation_tests;
+#[cfg(test)]
+mod fold_tests;
 mod following;
 #[cfg(test)]
 mod following_tests;
@@ -234,6 +239,8 @@ mod sealed_probe_states_tests;
 #[cfg(test)]
 mod sealed_sim_tests;
 #[cfg(test)]
+pub(crate) use sealed_older_root_tests::older_root;
+#[cfg(test)]
 pub(crate) use sealed_sim_tests::wide_root;
 #[cfg(test)]
 mod single_reach_gate_tests;
@@ -328,11 +335,11 @@ pub(crate) use helpers_tests::{Bomb, Dropped};
 #[cfg(test)]
 pub(crate) use read::RawRead;
 pub(crate) use read::ReadSpan;
+pub(crate) use read::{ChunkFold, Holder, JoinedRefusal, KeyRead};
 pub use read::{
     ControlRefusal, Grant, KeyReadError, MAX_READ_AHEAD, ReadEvent, ReadOp, ReadRefusal,
     ReadRefused, ReadStatus, ValidatedChunk, VerifiedReadInfo,
 };
-pub(crate) use read::{Holder, JoinedRefusal, KeyRead};
 pub use report::{
     PhaseReport, RECOVERY_PHASES, RECOVERY_TRANSITIONS, RecoveryPhase, RecoveryReport, Transition,
 };

@@ -781,7 +781,7 @@ fn tenure_on(
     for entry in &entries {
         cut.push(entry, &EngineBudget::unlimited()).unwrap();
     }
-    cut.save(Vec::new());
+    cut.save(Vec::new().into());
     if STATES_PAIR.get() {
         cut.key(storage.index_key_pair().expect("an indexed storage"));
     }
@@ -1396,6 +1396,7 @@ pub(crate) fn checkpoint_entries(
         slot_count: descriptor.slot_count,
         n_max: descriptor.slot_count,
         record_chunk_len: storage.record.chunk_len(),
+        extents: crate::storage::geometry::EXTENT_LIMIT as usize,
     };
     let checkpoint = Checkpoint {
         shard,

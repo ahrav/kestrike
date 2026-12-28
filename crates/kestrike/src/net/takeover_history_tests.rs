@@ -151,6 +151,7 @@ use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, composed_owner, entrie
 use super::requests::RequestId;
 
 mod alarm_histories;
+mod cleared_start;
 mod closed_end;
 pub(crate) mod cycles;
 mod deposed_commands;
@@ -734,6 +735,7 @@ struct World {
     /// units of the cut's slot last took new bytes, read when the history recorded the cut ([`World::record_cut`]),
     /// and zero for the seeded cut, whose units were on the media before the record's first version.
     landings: Vec<(CutId, u64)>,
+    /// The device units that [`World::arm_lies`] arms a fault on, each with its [`Lie`].
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
     /// device, and the bytes its arming kept ([`Kept`]), which [`World::lies_spent`] holds to the media.
@@ -2690,9 +2692,10 @@ fn capturing_duties<'w, S: Store>(
         periods,
     );
     let budget = crate::storage::EngineBudget::unlimited();
-    let Ok(duties) = duties.capturing(policy, budget) else {
+    let Ok(mut duties) = duties.capturing(policy, budget) else {
         panic!("the duties take the capture policy");
     };
+    duties.margin_only = true;
     duties
 }
 

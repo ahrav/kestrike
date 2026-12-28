@@ -647,8 +647,7 @@ fn judged(asked: &Asked) -> Result<(Ended, Vec<String>), String> {
     // it, so no computation of the run stands between a record that is linked and the return.
     if let Some(path) = &asked.record {
         let text = record::text(&workload, &run, &taken, plan.as_deref(), wire);
-        let write = |record: &mut dyn Write| record.write_all(text.as_bytes());
-        created(path, write, File::sync_all, linked, File::metadata)?;
+        published(path, &text)?;
     }
     Ok((ended, observed))
 }
@@ -738,6 +737,11 @@ fn planned(path: &Path, workload: &Workload, run: &str) -> Result<String, String
             "the plan holds bytes behind its seventh line".to_owned(),
         )),
     }
+}
+
+pub(crate) fn published(path: &Path, text: &str) -> Result<(), String> {
+    let write = |record: &mut dyn Write| record.write_all(text.as_bytes());
+    created(path, write, File::sync_all, linked, File::metadata)
 }
 
 /// Publishes the record at `path`, which holds no entry: the record's directory is opened once
