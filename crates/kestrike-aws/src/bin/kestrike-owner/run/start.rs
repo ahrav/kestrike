@@ -87,7 +87,8 @@ use std::sync::Arc;
 
 use kestrike::bind::supervise::frames;
 use kestrike::bind::{
-    BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Metadata, OwnerBudgets, OwnerLock,
+    BootMarkRefusal, DEVICE_LOCKS, FreshRecords, Host, Mappings, Metadata, NvmeBinding,
+    OwnerBudgets, OwnerLock, mappings_path,
 };
 use kestrike::failover::assignment::Content;
 use kestrike::failover::attachments::InstanceId;
@@ -105,6 +106,7 @@ use kestrike::host::time_namespace::{self, Source};
 use kestrike::host::{HostGate, Inputs, LabQualification};
 use kestrike::native::{Ended, MarkKeeper, bring_up};
 use kestrike::net::OwnerConfig;
+use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
@@ -211,6 +213,8 @@ pub(crate) struct Start<'a> {
     pub(crate) metadata: &'a dyn Metadata,
     /// The recovery CPUs and the owner's CPU they leave out (ONE-CPU), or the words of a sample that failed.
     pub(crate) cpus: &'a dyn Fn() -> Result<(CpuSet, u32), String>,
+    /// `mapped` reads the NVMe binding from the mappings file under `config.state`.
+    pub(crate) mapped: &'a dyn Fn(&Config) -> Result<NvmeBinding, String>,
     /// `memory` returns the host's available memory in bytes or an error message (BUDGETS-HELD).
     pub(crate) memory: &'a dyn Fn() -> Result<u64, String>,
     /// `entered` records the owner's byte budget under its configuration path in the host's table of owner
@@ -287,6 +291,7 @@ pub(crate) fn on(
         identity: &|| host.shown_instance_and_boot(),
         metadata: &crate::lab::Service,
         cpus: &plan::recovery_cpus,
+        mapped: &|config| mapped(&config.state),
         memory: &|| host.available_memory().map_err(|error| error.to_string()),
         entered: &|owner, budgets| match OwnerBudgets::enter(host, locks, owner, budgets) {
             Ok(made) => entry
@@ -298,6 +303,12 @@ pub(crate) fn on(
         lines,
     };
     start.run(words)
+}
+
+pub(crate) fn mapped(state: &Path) -> Result<NvmeBinding, String> {
+    let mappings = Mappings::read(&mappings_path(state));
+    let mappings = mappings.map_err(|error| format!("the mappings: {error:?}"))?;
+    (mappings.nvme).ok_or_else(|| "the mappings record no volume".to_owned())
 }
 
 /// `Unheld` identifies why an owner fails the startup memory check (BUDGETS-HELD).
@@ -438,6 +449,8 @@ struct Planned<'p> {
     config: &'p Config,
     keys: &'p PrincipalKeys,
     plan: &'p Plan,
+    /// Startup proceeds only if the binding read under the owner lock matches the binding used to build `plan`.
+    mapped: &'p NvmeBinding,
     storage: &'p Storage<LinuxPlatform>,
     /// The endpoint's caps, which the plan gave over `storage`.
     caps: OwnerConfig,
@@ -447,6 +460,7 @@ struct Planned<'p> {
     stop: &'p LabStop,
     /// The write end of the supervisor's status pipe, where the command line named one.
     status: Option<&'p File>,
+    ahead: &'p MarkAhead,
 }
 
 impl Start<'_> {
@@ -455,6 +469,28 @@ impl Start<'_> {
     fn ended(&mut self, end: End, line: impl Display) -> u8 {
         let _ = writeln!(self.err, "kestrike-owner: run: {line}");
         end.status()
+    }
+
+    /// Returns the mapped NVMe binding together with the plan built for that binding.
+    pub(crate) fn plan(
+        &mut self,
+        config: &Config,
+        recovery: CpuSet,
+    ) -> Result<(NvmeBinding, Plan), u8> {
+        let mapped = match (self.mapped)(config) {
+            Ok(entry) => entry,
+            Err(failed) => return Err(self.ended(End::Failed, failed)),
+        };
+        match Plan::starting(config, recovery, Some(&mapped)) {
+            Ok(plan) => Ok((mapped, plan)),
+            Err(refused) => {
+                let line = format!(
+                    "the configuration is refused for the mapped {} device {}: {refused}",
+                    mapped.kind, mapped.bdf
+                );
+                Err(self.ended(End::Refused, line))
+            }
+        }
     }
 
     /// Runs the command line `words` to the run's status (REFUSE-BEFORE-ACCESS, DRAINED).
@@ -490,12 +526,9 @@ impl Start<'_> {
             Ok(sampled) => sampled,
             Err(failed) => return self.ended(End::Failed, failed),
         };
-        let plan = match Plan::of(&config, cpus.0, None) {
-            Ok(plan) => plan,
-            Err(refused) => {
-                let line = format!("the configuration is refused: {refused}");
-                return self.ended(End::Refused, line);
-            }
+        let (mapped, plan) = match self.plan(&config, cpus.0) {
+            Ok(planned) => planned,
+            Err(status) => return status,
         };
         if let Err(refused) = time_namespace::check(&Source::host()) {
             let line = format!("the time namespace is refused: {refused}");
@@ -508,6 +541,13 @@ impl Start<'_> {
         if let Err(refused) = (self.entered)(words.config.as_path(), plan.budgets()) {
             return self.ended(End::Failed, refused);
         }
+        let ahead = {
+            let identity = (self.identity)();
+            let shown = identity
+                .as_ref()
+                .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
+            marked_ahead(&config.state, shown)
+        };
         let storage = match plan.storage(LinuxPlatform) {
             Ok(storage) => storage,
             Err(failed) => return self.ended(End::Failed, failed),
@@ -536,11 +576,13 @@ impl Start<'_> {
             config: &config,
             keys: &keys,
             plan: &plan,
+            mapped: &mapped,
             storage: &storage,
             caps,
             cpus,
             stop: &stop,
             status: status.as_ref(),
+            ahead: &ahead,
         };
         let (end, line) = self.started(&planned, &lines);
         let status = finished(end, line, lines);
@@ -561,11 +603,13 @@ impl Start<'_> {
             config,
             keys,
             plan,
+            mapped,
             storage,
             caps,
             cpus: (cpus, owner),
             stop,
             status,
+            ahead,
         } = *planned;
         let failed = |what: String| (End::Failed, what);
         let bound = CpuSet::from_cpus(&[owner as usize]).map(|one| one.apply_current());
@@ -592,6 +636,12 @@ impl Start<'_> {
         let boot = identity.as_ref().map(|(_, boot)| boot.as_str());
         let listed = dataplane.dma.allow_no_iommu;
         let (host, metadata) = (self.host, self.metadata);
+        let shown = identity
+            .as_ref()
+            .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
+        if let Err(ended) = quiet_boot(host, &lock, shown, None, ahead) {
+            return (End::Marked, ended);
+        }
         // The steps under the mark and the bring-up with its release, to the custody they left.
         let up = |lock: &mut OwnerLock| {
             let short = |line: String| Custody::Released(((End::Failed, line), false));
@@ -614,6 +664,13 @@ impl Start<'_> {
             let Some(nvme) = mappings.nvme.clone() else {
                 return short("the mappings record no volume".to_owned());
             };
+            if nvme != *mapped {
+                return short(format!(
+                    "the mappings record another device entry under the owner lock than the plan was made \
+                     on: {} of kind {} against {} of kind {}",
+                    nvme.bdf, nvme.kind, mapped.bdf, mapped.kind
+                ));
+            }
             // The assignment verifies under the host key of the locked state directory, and its admission
             // holds it to the running host's instance and to the mappings' volume: the qualification is of
             // that assignment.
@@ -665,7 +722,9 @@ impl Start<'_> {
                         gate: &gate,
                         standby,
                         config,
+                        path: words.config.as_path(),
                         plan,
+                        mapped: mapped.clone(),
                         owner: caps,
                         keys,
                         run: (std::process::id(), words.incarnation),

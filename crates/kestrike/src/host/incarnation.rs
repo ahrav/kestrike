@@ -150,8 +150,8 @@ use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Run, Status, StatusCell};
 use super::recover::{
     Ended, Reached, Recovery, Role, Selected, Settling, Signals, Sources, Tenure, Vet,
-    device_status, discarded, fresh_rerun_status, hand_over, held_status, recover, retried,
-    stand_by, survey, uncompletable_status, unheld_status,
+    device_status, discarded, fresh_rerun_status, gaining, hand_over, held_status, recover,
+    retried, stand_by, survey, uncompletable_status, unheld_status,
 };
 use super::renewal::Renewal;
 use super::serve::{
@@ -699,7 +699,24 @@ where
     let reached = Reached::of(&record, execution);
     let selected = (role, reached);
     let dated = (&mut *recovery, started);
-    match recover(
+    let Sources {
+        client,
+        local,
+        plane,
+        refusals,
+    } = sources;
+    let recovering = Status {
+        ended: announce.ended,
+        ..Status::idle(shard, holder.volume, announce.run, Phase::Recovering)
+    };
+    client.watch(Some(gaining(cell, recovering)));
+    let sources = Sources {
+        client: &mut *client,
+        local,
+        plane,
+        refusals,
+    };
+    let recovered = recover(
         (gate, time),
         selected,
         (inputs, &peers),
@@ -707,7 +724,9 @@ where
         fencer,
         clock,
         dated,
-    ) {
+    );
+    client.watch(None);
+    match recovered {
         Recovery::Tenure(tenure) => Begun::Tenure { tenure, role },
         Recovery::Ended(end) => {
             let Ended {
@@ -1155,10 +1174,11 @@ pub struct Serving {
     pub plane: Option<Plane>,
     pub bounds: SuffixBounds,
     pub periods: Periods,
-    /// The capture policy's configuration and the capture's own headroom (`Duties::capturing`). The policy's side
+    /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`), and the most units
+    /// one unit command of a pass carries with the slots one walk turn visits. The policy's side
     /// list is charged to the engine budget ([`Composition::budget`]), and its time ceiling starts at the turn
     /// clock's reading behind the lane's start.
-    pub capture: Option<(CaptureConfig, EngineBudget, u32)>,
+    pub capture: Option<(CaptureConfig, EngineBudget, (u32, u32))>,
     /// The cap of a roll at the tenure's bound (`Duties::rolling`).
     ///
     /// The tuple stores the roll cap and the `least_us` of `Duties::rolling` in microseconds.
@@ -1205,12 +1225,13 @@ fn unserved(
     if serving.next_start.is_none() && serving.requests.is_some() {
         return Err(Exit::Fault(UNCOMPOSED.to_owned()));
     }
-    let Some((config, headroom, run_units)) = serving.capture else {
+    let Some((config, headroom, (run_units, walk_slots))) = serving.capture else {
         return CaptureRefusal::of_arena(arena).map_or(Ok(0), |refused| Err(uncaptured(refused)));
     };
     let ahead = engine.used();
     let policy = CapturePolicy::new(config, 0, &mut engine)
         .and_then(|policy| policy.in_runs(run_units))
+        .and_then(|policy| policy.walking(walk_slots))
         .map_err(uncaptured)?;
     let refused = CaptureRefusal::of(&policy, headroom, (arena, indexed));
     refused.map_or(Ok(engine.used().saturating_sub(ahead)), |refused| {
@@ -1257,11 +1278,12 @@ where
     let duties = built.insert(Duties::over(
         gates, started, records, plane, bounds, periods,
     ));
-    if let Some((config, headroom, run_units)) = capture {
+    if let Some((config, headroom, (run_units, walk_slots))) = capture {
         // The engine budget retains its original value if policy creation or installation fails.
         let mut charged = *budget;
         let policy = CapturePolicy::new(config, now_us.saturating_mul(1_000), &mut charged)
             .and_then(|policy| policy.in_runs(run_units))
+            .and_then(|policy| policy.walking(walk_slots))
             .map_err(uncaptured)?;
         duties.set_capturing(policy, headroom).map_err(uncaptured)?;
         *budget = charged;
@@ -1347,6 +1369,13 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// of what it answers or in the drop of the payload of an unwind of either, as [`Composition::opens`]
     /// states for its own writer; for a writer that reaches a descriptor of the process the caller owes the
     /// signals' dispositions that field names as well.
+    ///
+    /// Before reading the role, [`incarnate`] calls `write` once on the writer with the refusal record from
+    /// [`Platform::lock_program`]:
+    ///
+    /// ```text
+    /// line=program-unlocked shard=<s> volume=<id> pid=<pid> incarnation=<n> step=<maps|lock> errno=<code> locked=<bytes> unlocked=<bytes|unread> memlock_soft=<bytes|unlimited|unread> memlock_hard=<bytes|unlimited|unread>
+    /// ```
     pub sink: &'r mut dyn std::io::Write,
     /// Takes the open line, one for each open (ONE-LINE), offered whole with its line feed in one `write` call
     /// directly ahead of the call of `opened`:
@@ -1811,6 +1840,15 @@ where
             persist,
             attached,
         };
+        // The incarnation attempts `lock_program` before reading the role.
+        if let Err(unlocked) = device.arena.platform().lock_program() {
+            let (pid, started) = (run.0, run.1.get());
+            let (shard, volume) = (shard.get(), holder.volume.as_str());
+            let line = format!(
+                "line=program-unlocked shard={shard} volume={volume} pid={pid} incarnation={started} {unlocked}\n"
+            );
+            let _ = contain(|| drop(sink.write(line.as_bytes())));
+        }
         let gates = (gate, &standby, time);
         // An unwind of the caller's code inside a standby's wait leaves `begin` (ONE-EXIT) with the vetting step
         // uncalled. The step would then drop in this frame as the unwind passes it, where a drop that unwinds
