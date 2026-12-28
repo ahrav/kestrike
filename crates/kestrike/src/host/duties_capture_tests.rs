@@ -70,6 +70,16 @@ use crate::storage::{
 
 pub(super) type CaptureDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
+pub(crate) const EVERY_INPUT: u16 = (1 << 11) - 1;
+
+pub(crate) fn ahead_turns() -> (u64, u64, u64) {
+    super::capture::AHEAD_TURNS.with(Cell::take)
+}
+
+pub(crate) fn unsee(inputs: Option<u16>) {
+    super::capture::UNSEEN.with(|unseen| unseen.set(inputs));
+}
+
 fn policy() -> CapturePolicy {
     policy_every(1_000_000)
 }
