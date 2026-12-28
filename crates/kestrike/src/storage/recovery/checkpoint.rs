@@ -474,8 +474,7 @@ impl Member<'_> {
     }
 }
 
-/// The eviction hand as unit 0 states it: the slot of the member the list's selection starts at, and the writer
-/// session whose selection set the hand.
+/// A capture writes the eviction hand's slot and writer session as zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Hand {
     slot: u32,
