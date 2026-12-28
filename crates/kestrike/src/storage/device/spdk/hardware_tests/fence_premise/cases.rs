@@ -100,7 +100,7 @@ fn open<'p>(
 /// # Errors
 ///
 /// The refusal of `check`, with `start` not called.
-pub(super) fn start_behind<A, E>(
+pub(in super::super) fn start_behind<A, E>(
     check: impl FnOnce() -> Result<A, String>,
     start: impl FnOnce() -> E,
 ) -> Result<(A, E), String> {
@@ -116,13 +116,18 @@ pub(super) fn start_behind<A, E>(
 /// the restart's case each call this once, at their start, through [`start_behind`] and so ahead of their
 /// environment, of their side's record and of their bring-up,
 /// and attach under no other pair: the restart's earlier incarnations attach under the pair their side holds.
+/// The standing restart case of `hardware_tests` starts the same way: it calls this once, through
+/// [`start_behind`] and ahead of its environment's start, and restarts under the record this hands it.
 ///
 /// # Errors
 ///
 /// In words, with nothing attached: a local record that does not read; a mappings file that does not read; and
 /// a record the admission refuses, since the host shows no instance and boot, the file names another instance
 /// or boot, the record names another instance, or the file holds no device entry of the record's volume.
-pub(super) fn recorded_pair(lock: &OwnerLock, host: &Host) -> Result<LocalRecord, String> {
+pub(in super::super) fn recorded_pair(
+    lock: &OwnerLock,
+    host: &Host,
+) -> Result<LocalRecord, String> {
     let record = lock.local().map_err(|unread| {
         format!("the local record does not read: {unread:?}; nothing is attached")
     })?;
@@ -201,9 +206,11 @@ pub(super) fn tabled<'a, 'l, N: Native>(
 }
 
 /// Finishes the environment behind the case's last proven stop, under `watchdog`, and fails the case unless
-/// its side ended clean. The holder's and the issuer's case hand in the watchdog their one stop returned armed,
-/// whose deadline covers the environment's finish as the stop states: the finish then runs under the teardown's
-/// own watchdog, which parks where it expires, and under no second one armed behind it. The finish's result is
+/// its side ended clean. The holder's, the issuer's and the own key's case hand in the watchdog their one stop
+/// returned armed, and the restart's form the one its last stop returned, which is its stop's own wherever its
+/// end holds a stop. A stop's deadline covers the environment's finish as the stop states: the finish then runs
+/// under the teardown's own watchdog, which parks where it expires, and under no second one armed behind it.
+/// The finish's result is
 /// kept, with the abort guard, across the watchdog's drop, which joins the watchdog's supervisor: where the
 /// watchdog expired, that drop waits for the supervisor's containment, which for a stop's watchdog is a park,
 /// so an expired finish ends the case parked, and the refusal unwinds under the guard only behind a

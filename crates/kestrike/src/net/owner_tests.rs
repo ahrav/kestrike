@@ -64,6 +64,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
     peer_requests: 2,
     get_reserve: 1,
     peer_get_reserve: 1,
+    peer_put_reserve: 0,
     maintain_work: 1 << 12,
     caller_maintains: false,
     put: PutConfig {
@@ -175,6 +176,14 @@ pub(super) fn key(n: u8) -> [u8; 32] {
     key
 }
 
+/// `wide_key(n)` yields a distinct key for each `n` and equals `key(n as u8)` when `n < 256`.
+pub(super) fn wide_key(n: u16) -> [u8; 32] {
+    let [low, high] = n.to_le_bytes();
+    let mut key = key(low);
+    key[1] = high;
+    key
+}
+
 pub(crate) fn payload(len: usize, seed: u64) -> Vec<u8> {
     let mut rng = crate::storage::seeded::SplitMix64::new(seed);
     (0..len).map(|_| rng.next_u64() as u8).collect()
@@ -204,6 +213,20 @@ thread_local! {
     pub(crate) static RECLAIM_RECOVERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// What a [`Mux`] send answered, as its log of calls holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answered {
+    /// The count of datagrams the links took.
+    Took(usize),
+    /// [`DatagramError::RecoveryDue`], with no link offered a datagram.
+    Due,
+    /// A link's error.
+    Failed,
+}
+
+/// One `send` call of a [`Mux`] that logs its calls: the peer and the kind of the call's first datagram, the count of datagrams it offered, and the answer.
+pub(crate) type Call = (u16, Option<super::frame::Kind>, usize, Answered);
+
 /// While a swallow is pending, the next [`Mux`] receive that fills a slot
 /// drops the last lease, reports one fewer datagram, and spends the swallow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,7 +236,7 @@ enum Swallow {
     Spent,
 }
 
-/// The owner's transport over one simulated link per peer: the owner reaches peer `i` through link `i`, and each receive takes an equal share of the batch from every link, modelling a socket that interleaves its senders' datagrams; a later link's call error ends the batch with the count so far. It records the largest batch one `send` call carried, the calls that failed, the reclaim and receive calls, and the receives that followed a reclaim with no receive between.
+/// The owner's transport over one simulated link per peer: the owner reaches peer `i` through link `i`, and each receive takes an equal share of the batch from every link, modelling a socket that interleaves its senders' datagrams; a later link's call error ends the batch with the count so far. It records the largest batch one `send` call carried, the calls that failed, the reclaim and receive calls, and the receives that followed a reclaim with no receive between. A test can have it log each `send` call ([`Mux::calls`]) and answer as a transport whose recovery is due ([`Mux::due_behind`]).
 pub(crate) struct Mux<'a> {
     ends: Vec<LinkEnd<'a>>,
     strangers: Vec<LinkEnd<'a>>,
@@ -224,6 +247,10 @@ pub(crate) struct Mux<'a> {
     pub(super) receives: u64,
     pub(super) receives_after_reclaim: u64,
     pub(super) egress_reads: u64,
+    /// While `Some`, each `send` call in order, logged at its entry, a refused one too.
+    pub(super) calls: Option<Vec<Call>>,
+    /// While `Some`, the count of `send` calls the multiplexer still passes to its links. At zero it answers each call [`DatagramError::RecoveryDue`] with no link offered a datagram, as a transport does behind a post whose frame its device may hold, until its next reclaim.
+    pub(super) due_behind: Option<usize>,
     reclaimed: bool,
     /// Whether the latest reclaim took [`RECLAIM_RECOVERS`].
     recovered: bool,
@@ -242,6 +269,8 @@ impl<'a> Mux<'a> {
             receives: 0,
             receives_after_reclaim: 0,
             egress_reads: 0,
+            calls: None,
+            due_behind: None,
             reclaimed: false,
             recovered: false,
             swallow: Swallow::Unset,
@@ -349,6 +378,7 @@ impl<'a> Datagrams<'a> for Mux<'a> {
         self.reclaims += 1;
         self.reclaimed = true;
         self.recovered = RECLAIM_RECOVERS.replace(false);
+        self.due_behind = None;
         self.ends
             .iter_mut()
             .chain(&mut self.strangers)
@@ -365,6 +395,36 @@ impl<'a> Datagrams<'a> for Mux<'a> {
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
+        let due = self.due_behind == Some(0);
+        if let Some(passes) = &mut self.due_behind {
+            *passes = passes.saturating_sub(1);
+        }
+        let answer = if due {
+            Err(DatagramError::RecoveryDue)
+        } else {
+            self.pass(batch)
+        };
+        if let (Some(calls), Some(first)) = (&mut self.calls, batch.first()) {
+            let kind = first.header.get(super::frame::KIND_AT).copied();
+            let answered = match answer {
+                Ok(taken) => Answered::Took(taken),
+                Err(DatagramError::RecoveryDue) => Answered::Due,
+                Err(_) => Answered::Failed,
+            };
+            calls.push((
+                first.peer.0,
+                kind.and_then(super::frame::Kind::from_wire),
+                batch.len(),
+                answered,
+            ));
+        }
+        answer
+    }
+}
+
+impl<'a> Mux<'a> {
+    /// Offers `batch` to the links, one datagram a link call, and returns the prefix they took.
+    fn pass(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         self.largest_batch = self.largest_batch.max(batch.len());
         let mut sent = 0;
         for datagram in batch {
@@ -492,6 +552,28 @@ pub(crate) fn sourced_client<'m>(
         nonce,
         super::client_tests::routes(),
     )
+}
+
+pub(crate) fn sourced_client_of<'m>(
+    peer: usize,
+    slots: u32,
+    pool: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    end: LinkEnd<'m>,
+    sources: Box<[super::upload::SourceSlot<'m>]>,
+    nonce: impl FnOnce(&mut [u8; 16]) -> Result<(), super::auth::EntropyError>,
+) -> Client<'m, LinkEnd<'m>> {
+    let base = client_config(peer);
+    let config = ClientConfig {
+        caps: Caps { slots, ..base.caps },
+        fetch: FetchConfig {
+            boxes: slots * base.fetch.window,
+            ..base.fetch
+        },
+        ..base
+    };
+    let routes = super::client_tests::routes();
+    configured_client(peer, config, pool, releases, end, sources, nonce, routes)
 }
 
 /// [`sourced_client`] of peer `peer` under `config` and `routes`, over a request table of as many slots as its session

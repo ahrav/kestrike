@@ -9,17 +9,16 @@ macro_rules! unit_test {
 }
 
 use std::fs::File;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
 use super::super::cell::commands::{Var, own_euid};
-use super::super::cell::device::{Bound, Spdk, state_of};
+use super::super::cell::device::{Bound, Spdk};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{
-    Admitted, Concluded, Kind, MARK_PAUSE, SHIPPED_INSTALL_RUN, Tenures, admitted_alone, approved,
-    begun, bind, clock_us, concluded, device, ebs, inside, kind_gate, mark_written, parted, queued,
-    release, settled, tenures, timely, unwound,
+    Admitted, Claim, Concluded, Device, Kind, MARK_PAUSE, SHIPPED_INSTALL_RUN, Tenures,
+    admitted_alone, approved, begun, bind, clock_us, concluded, device, ebs, inside, kind_gate,
+    mark_written, parted, queued, release, resealed, settled, stopped_in, tenures, timely, unwound,
 };
 use super::super::cell::owner::{Cut, OpenRecord, cpus, startable};
 use super::super::cell::phases;
@@ -27,7 +26,6 @@ use super::super::cell::said::{entered, said};
 use super::super::cell::samples::Samples;
 use super::super::cell::tools::{Printed, children_awaited, limits_as_errors};
 use super::given::{Given, USAGE, given, held_inputs};
-use super::kept::{self, Identity};
 use super::record;
 use super::run::{self, Bench, Runner, Stretch};
 use crate::storage::warm_cycle;
@@ -90,46 +88,6 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
     }
 }
 
-/// The state directory that the admission lock held, which the inputs were read against: a descriptor of that directory, and its device and inode. While the value lives the directory stays open, so its two numbers pass to no other directory, and a directory that reads them is this one.
-pub(super) struct Admission {
-    _held: File,
-    pub(super) numbers: Identity,
-}
-
-impl Admission {
-    /// Reads the device and inode of the directory that `lock` holds, through the lock's own descriptor, and opens that directory again by the same descriptor.
-    ///
-    /// # Errors
-    ///
-    /// The name of the state directory's variable with the kind of the error that kept the directory from being read or opened, `InvalidData` where the directory opened reads other numbers than the lock's.
-    pub(super) fn of(lock: &OwnerLock) -> Result<Self, String> {
-        let directory = lock.0.directory();
-        let read = directory.metadata().and_then(|meta| {
-            let numbers = (meta.dev(), meta.ino());
-            let held = kept::directory(&directory.anchored())?;
-            let again = held.metadata()?;
-            match (again.dev(), again.ino()) == numbers {
-                true => Ok(Self {
-                    _held: held,
-                    numbers,
-                }),
-                false => Err(std::io::ErrorKind::InvalidData.into()),
-            }
-        });
-        read.map_err(|error| {
-            let (name, kind) = (Reader::name("STATE"), error.kind());
-            format!("{name}: the directory the admission lock holds: {kind:?}")
-        })
-    }
-}
-
-/// The directory a run's record is published in: the one that `sealing` holds, by the path of that lock's descriptor, where the cell's `state_of` reads it as the directory of `admitted` by device and inode, the one the inputs were read against. It is `None` where no lock is held, and where the lock holds another directory by now or its directory is unread: the publication's lock is taken by the state path's name, as the tenure's is.
-pub(super) fn sealed_dir(sealing: Option<&OwnerLock>, admitted: Identity) -> Option<PathBuf> {
-    sealing
-        .filter(|lock| state_of(lock).is_ok_and(|held| held == admitted))
-        .map(binding::held_state)
-}
-
 thread_local! {
     /// The reason of the calling thread's last refusal with the usage text, for a case that holds which refusal a command returned with its exit 2.
     pub(super) static REFUSAL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
@@ -177,12 +135,15 @@ pub(super) fn sealed(
     }
 }
 
-/// `recorded` publishes the line that `sealed` gave a whole run as the record `name` in `dir`, says each flaw of any other run, and returns the command's status: 0 where the record was published and 1 otherwise. `dir` is the state directory the owner lock holds, and `None` where no lock is held behind the release or the lock holds another directory than the admitted one; the record is then unpublished.
+/// `recorded` publishes the line that `sealed` gave a whole run as the record `name` in `dir`, says each flaw of any other run, and returns the command's status: 0 where the record was published and 1 otherwise. `dir` is the state directory that the lock from the cell's `resealed` holds, and `None` where `resealed` gave no lock, as where the state path names another directory than the claimed one by then, or where an entry at one of the claim's names is another than the claim captured; the record is then unpublished.
 pub(super) fn recorded(dir: Option<&Path>, name: &str, sealed: Result<String, Vec<String>>) -> i32 {
     let written = sealed.and_then(|line| {
         let published = match dir {
             Some(dir) => record::published(dir, name, &line),
-            None => Err("the owner lock is not held on the admitted state directory".to_owned()),
+            None => Err(
+                "the owner lock does not hold the admitted state directory as the run claimed it"
+                    .to_owned(),
+            ),
         };
         published.map_err(|refused| vec![format!("the record: {refused}")])
     });
@@ -192,7 +153,30 @@ pub(super) fn recorded(dir: Option<&Path>, name: &str, sealed: Result<String, Ve
     i32::from(written.is_err())
 }
 
-/// `bound` passes the kind's gate, binds the volume as the cell's measure command does, runs the batch inside the frame, releases the volume and publishes the record of a run that ran whole. It makes its admission under the state directory's lifecycle lock, as the cell's measure command does, and keeps that lock until its tenure's run holds the owner lock, or until it has handed the device back where no tenure runs. Behind the admission it opens the directory the admission lock holds, as an [`Admission`] that lives to the run's end, and ahead of its first removal there it reads the inputs again, by [`held_inputs`], against that directory. The frame holds the directory of the tenure's lock, and the publication the directory of the lock it publishes under, to that directory's device and inode. It returns the command's status. The shape of `given` holds the CPUs of the thread that runs the owner, which [`measured`] reads ahead of the inputs' check, which sets them into it: the environment's start refuses a shape that holds none.
+/// `admitted` makes the command's admission as `owner`, under the state directory's lifecycle lock, by the cell's [`admitted_alone`]. Its probe holds the inputs, by [`held_inputs`], to the directory that the admission's owner lock holds, ahead of `device`, the device's read: behind its probe the admission removes an abandoned claim mark of one link, so an input whose one name by then is that mark's, as in a directory that took the state path behind the first check, is refused here with its entry as it stood and with the device unread. The check stands behind the owner lock's own sweep of its staging names, which the lock's acquisition runs, and it does not see a file that moves to the mark's name behind it.
+///
+/// # Errors
+///
+/// The command's status behind its usage text, 2: under the reason of `held_inputs` as that function words it, the input's variable or the state directory's, which the admission would put behind the device's variable as it does a probe's error, and else under the admission's own reason.
+pub(super) fn admitted(
+    given: &Given,
+    owner: u32,
+    device: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+) -> Result<(File, Admitted), i32> {
+    let refused = std::cell::Cell::new(None);
+    let probe = |lock: &OwnerLock| {
+        let held = held_inputs(given, &binding::held_state(lock));
+        held.inspect_err(|reason| refused.set(Some(reason.clone())))?;
+        device(lock)
+    };
+    let admitted = admitted_alone(&given.base, owner, probe);
+    match refused.take() {
+        Some(reason) => Err(usage(&reason)),
+        None => admitted.map_err(|reason| usage(&reason)),
+    }
+}
+
+/// `bound` passes the kind's gate, binds the volume as the cell's measure command does, runs the batch inside the frame, releases the volume and publishes the record of a run that ran whole. It makes its admission under the state directory's lifecycle lock, as the cell's measure command does, by [`admitted`], and keeps that lock until its tenure's run holds the owner lock, or until it has handed the device back where no tenure runs. It reads the inputs again, by [`held_inputs`], against the directory the admission lock holds twice: inside the admission's probe, ahead of the device's read and of the admission's removal of an abandoned claim mark, and behind the admission, ahead of the retirement of an earlier run's record and of the removal of the cell's record and samples. Neither check stands ahead of the sweep of staging names that the owner lock's acquisition runs. Between the admission and the claim the admission lock's own descriptor holds that directory: the second check, the retirement and the cell's `begun`, which removes the cell's record and samples, each act through it. Behind `begun`, and still under the admission lock, the command takes the cell's [`Claim`] of the directory, as the cell's measure command does, bound to a name that lives to the run's end: while the claim lives that directory stays open, so its device and inode pass to no other directory, and the claim holds the entry, or the absence of one, at each of its four names as `begun` left it. A claim that cannot be made, where that directory does not open, its device and inode cannot be read, or the entry at one of the claim's four names does not open for another cause than the entry's absence, is the command's refusal under the state directory's variable, with no run made and behind the retirement and the removals of `begun`; an entry that is absent at one of the four names is no refusal. The frame holds the directory of the tenure's lock to the claim's device and inode. The record is published under the lock that the cell's [`resealed`] gives: the tenure's lock where it is in custody, and else a lock taken through the claim's own descriptor where the state path still names the claimed directory, and either one only where it holds the claimed directory and each of the claim's four names holds what the claim captured. Where `resealed` gives no lock, no record is published. A custody lock that `resealed` leaves with the command names the directory for the mark of an unproven stop, by the cell's `stopped_in`. It returns the command's status. The shape of `given` holds the CPUs of the thread that runs the owner, which [`measured`] reads ahead of the inputs' check, which sets them into it: the environment's start refuses a shape that holds none.
 pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> i32 {
     let binder = match kind_gate(var, host, &given.base.state, &given.kind, kind) {
         Ok(binder) => binder,
@@ -203,9 +187,9 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
         return usage(&reason);
     }
     let probe = |lock: &OwnerLock| device(&given.base, &*binder, lock);
-    let (cycle, Admitted { device, lock, left }) = match admitted_alone(&given.base, 0, probe) {
+    let (cycle, Admitted { device, lock, left }) = match admitted(given, 0, probe) {
         Ok(admitted) => admitted,
-        Err(reason) => return usage(&reason),
+        Err(status) => return status,
     };
     // The lifecycle lock stays until the tenure's run holds the owner lock, or until the device is handed back where no tenure runs.
     let mut cycle = Some(cycle);
@@ -215,18 +199,24 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
         ..given.base.clone()
     };
     let name = record::name(&base.run, base.cycle);
-    // The directory the admission lock holds stays open to the run's end: its device and inode then pass to no other directory, and the tenure's lock and the publication's are held to them.
-    let admitted = match Admission::of(&lock) {
-        Ok(admitted) => admitted,
-        Err(reason) => return usage(&reason),
-    };
-    // The inputs are read again against the directory the admission lock holds, ahead of the first removal there.
+    // The inputs are read again against the directory the admission lock holds, behind the admission's own check and ahead of the retirement of an earlier run's record and of the removal of the cell's record and samples: an input can move between the two checks.
     if let Err(reason) = held_inputs(given, &binding::held_state(&lock)) {
         return usage(&reason);
     }
     if let Err(reason) = record::retired(&binding::held_state(&lock), &name) {
         return usage(&format!("KESTRIKE_CELL_STATE: {reason}"));
     }
+    let began = begun(&binding::held_state(&lock), &device, left);
+    // The claim is made behind `begun`: the publication holds each of the claim's four names to what the claim captured, so a claim made ahead of the removal of the cell's record and samples would refuse the record of every run that found either standing.
+    let claim = match Claim::of(&lock) {
+        Ok(claim) => claim,
+        Err(error) => {
+            let (variable, kind) = (Reader::name("STATE"), error.kind());
+            return usage(&format!(
+                "{variable}: the directory the admission lock holds: {kind:?}"
+            ));
+        }
+    };
     let (batch, limit_us) = (&given.batch, given.batch.limit_us);
     let mut now = clock_us;
     let mut custody: Option<OwnerLock> = None;
@@ -237,7 +227,7 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
         teardown,
         unstopped,
         unproven,
-    } = match begun(&binding::held_state(&lock), &device, left)
+    } = match began
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
             let manifest = approved(&manifest, device.step)?;
@@ -247,7 +237,7 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
         Ok(binding) => {
             let of = Tenures {
                 state: &base.state,
-                admitted: admitted.numbers,
+                admitted: claim.dir(),
                 binding: &binding,
                 shape: &batch.shape,
                 scope: (&base.run, base.cycle),
@@ -286,9 +276,8 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
         },
     };
     drop(cycle);
-    let sealing = custody.or_else(|| OwnerLock::acquire(&base.state).ok());
-    // The record is published in the directory the inputs were read against alone: a lock that holds another directory by now publishes none.
-    let held = sealed_dir(sealing.as_ref(), admitted.numbers);
+    let sealing = resealed(&base.state, &claim, &mut custody);
+    let held = sealing.as_ref().map(binding::held_state);
     // The record's open is the run's last one, the open ahead of the counted work.
     let closing = Closing {
         cut: match &ran {
@@ -311,11 +300,12 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
         sealed(given, &closing, shipped_tick),
     );
     if unproven {
-        let state = held.unwrap_or_else(|| base.state.clone());
+        let sealed_in = held.as_deref().unwrap_or(&base.state);
+        let state = stopped_in(custody.as_ref(), sealed_in);
         let boot = || Some(device.boot.clone());
         mark_written(&state, boot, || std::thread::sleep(MARK_PAUSE));
     }
-    parted(sealing, unstopped);
+    parted(sealing.or(custody), unstopped);
     exit
 }
 

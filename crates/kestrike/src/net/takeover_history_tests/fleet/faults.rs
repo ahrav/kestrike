@@ -114,6 +114,7 @@ pub(crate) enum Action {
     Delay(Vec<usize>, u64),
     /// `Partition` cuts the links between the scope and every host outside it; a scope of one host is an isolation.
     Partition,
+    Mute,
     Store(Arm),
     /// `StoreWrite` queues the arm for each scoped actor's next write; its reads pass it by, so the arm reaches the
     /// first write of a recovery, such as a takeover's compare-and-swap, past the waits' and the agent's reads. Its
@@ -180,6 +181,10 @@ pub(crate) enum Action {
     /// The zone double lists the volume of the shard at this cell index attached to one more instance, which no host
     /// of the fleet runs and no volume record names.
     AttachForeign(usize),
+    EndInstance,
+    ListDisk(usize),
+    SwapDisk(usize),
+    BindDisk(usize),
     /// The next read of the shard record of the cell at this index by reconciler 0's loop returns the record under
     /// another namespace when `namespace`, and its version before the last otherwise.
     ReconcilerRead {
@@ -215,6 +220,7 @@ pub(crate) enum Kind {
     /// A stall, a loss, a window of device errors or a control-plane impairment of one volume.
     Volume,
     OperatorRelease,
+    OperatorListing,
     StoreLatency,
     PlaneOutage,
     /// A planned handoff of one shard to its named standby.
@@ -270,9 +276,9 @@ impl Hostile {
 impl Kind {
     pub(super) fn of(episode: &Episode) -> Self {
         match &episode.action {
-            Action::Crash | Action::Kill(_) => Self::Crash,
+            Action::Crash | Action::Kill(_) | Action::EndInstance => Self::Crash,
             Action::Pause => Self::Pause,
-            Action::Drop(_) => Self::LinkDrop,
+            Action::Drop(_) | Action::Mute => Self::LinkDrop,
             Action::Delay(..) => Self::Delay,
             Action::Partition if episode.scope.len() == 1 => Self::Isolation,
             Action::Partition => Self::Partition,
@@ -298,12 +304,15 @@ impl Kind {
             | Action::LoseVolume(_)
             | Action::Impair(_)
             | Action::Rerun(_)
+            | Action::SwapDisk(_)
+            | Action::BindDisk(_)
             | Action::DeviceError(_)
             | Action::KeepCommand(_) => Self::Volume,
             Action::Release(_) | Action::Retire(_) => Self::OperatorRelease,
             Action::ReconcilerCrash(_) => Self::ReconcilerCrash,
             Action::Handoff { .. } => Self::Handoff,
             Action::ForgeReport => Self::Telemetry,
+            Action::ListDisk(_) => Self::OperatorListing,
         }
     }
 
@@ -365,17 +374,21 @@ impl HostLinks {
 
     /// A link resumes carrying traffic when all cuts affecting that pair have healed.
     fn cut(&mut self, pairs: &[(usize, usize)], on: bool) {
-        for &(a, b) in pairs {
-            for pair in [(a, b), (b, a)] {
-                let count = self.cut.entry(pair).or_default();
-                *count = if on {
-                    *count + 1
-                } else {
-                    count.saturating_sub(1)
-                };
-                if *count == 0 {
-                    self.cut.remove(&pair);
-                }
+        let back: Vec<_> = pairs.iter().map(|&(a, b)| (b, a)).collect();
+        self.mute(pairs, on);
+        self.mute(&back, on);
+    }
+
+    fn mute(&mut self, pairs: &[(usize, usize)], on: bool) {
+        for &pair in pairs {
+            let count = self.cut.entry(pair).or_default();
+            *count = if on {
+                *count + 1
+            } else {
+                count.saturating_sub(1)
+            };
+            if *count == 0 {
+                self.cut.remove(&pair);
             }
         }
     }
@@ -455,6 +468,10 @@ pub(crate) enum Effect {
     /// The next report of the host at the index reaches its zone loop with its tag altered.
     ForgeReport(usize),
     AttachForeign(usize),
+    EndInstance(usize, bool),
+    ListDisk(usize),
+    SwapDisk(usize),
+    BindDisk(usize),
     ReconcilerRead(usize, bool),
 }
 
@@ -814,7 +831,7 @@ impl Faults {
     /// The state the episodes other than `at` hold `member` in.
     fn hold(&self, at: usize, member: usize) -> Hold {
         let holds = self.others(at, member).map(|action| match action {
-            Action::Crash => Hold::Down,
+            Action::Crash | Action::EndInstance => Hold::Down,
             Action::Pause => Hold::Paused,
             _ => Hold::Free,
         });
@@ -866,6 +883,11 @@ impl Faults {
                         .map(Effect::Resume)
                         .collect(),
                 }
+            }
+            Action::Mute => {
+                let pairs = self.pairs(episode);
+                self.links.mute(&pairs, on);
+                Vec::new()
             }
             Action::Delay(_, rounds) => {
                 let pairs = self.pairs(episode);
@@ -933,6 +955,14 @@ impl Faults {
             Action::ForgeReport => Vec::new(),
             Action::AttachForeign(at) if on => vec![Effect::AttachForeign(*at)],
             Action::AttachForeign(_) => Vec::new(),
+            Action::ListDisk(disk) if on => vec![Effect::ListDisk(*disk)],
+            Action::ListDisk(_) => Vec::new(),
+            Action::SwapDisk(at) if on => vec![Effect::SwapDisk(*at)],
+            Action::BindDisk(at) if on => vec![Effect::BindDisk(*at)],
+            Action::SwapDisk(_) | Action::BindDisk(_) => Vec::new(),
+            Action::EndInstance => scope
+                .map(|member| Effect::EndInstance(member, on))
+                .collect(),
             Action::ReconcilerRead { at, namespace } if on => {
                 vec![Effect::ReconcilerRead(*at, *namespace)]
             }

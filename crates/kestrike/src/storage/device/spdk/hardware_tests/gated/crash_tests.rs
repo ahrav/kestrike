@@ -34,7 +34,7 @@ use super::crash::{
 };
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
-use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
+use super::owner_tests::{Doubled, Paced, Run, SEED, rig, shape, tenured_by};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
@@ -199,6 +199,7 @@ fn tenure<T: Send>(
             requested: Some(&requested),
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
+            serving_clock: &Paced::open,
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, doubled, &cycle.setup, run);
@@ -5515,6 +5516,115 @@ fn a_check_behind_a_refused_open_judges_the_cycle_under_the_session_its_adopted_
         (&json!(2), &Value::Null, &result),
         "the report of the refused start holds the crash's members: {report}"
     );
+}
+
+#[test]
+fn a_fill_behind_a_standing_pattern_reaches_the_owner_of_the_next_generation_alone() {
+    use super::super::cell::replace::{Change, GENERATION, Report, Side, change_record};
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(sent, (0, String::new()), "premise: the first pattern");
+    opening_from(exercise, 1, (2, (2 << 32) | 2), false);
+    let name = record_name("open", 2);
+    let open = state::read(dir, &name).unwrap().expect("the open record");
+    let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+    open["generation"] = 2.into();
+    state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+    let filled = |event: Event, answers: bool| {
+        let reached = Cell::new(false);
+        let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+            reached.set(true);
+            answers
+                .then_some(Unanswered)
+                .ok_or_else(|| "no owner listens".to_owned())
+        };
+        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+        let exercise = Exercise {
+            event,
+            ..exercise.clone()
+        };
+        let mut out = Vec::new();
+        let exit = filling(&exercise, own_euid(), &given, connect, timing, &mut out);
+        (exit, reached.get())
+    };
+    let next = [Event::Replace, Event::Return];
+    let refused = |what: &str| {
+        for event in next {
+            assert_eq!(filled(event, true), (2, false), "{event:?}: {what}");
+        }
+    };
+    refused("no generation record");
+    let side = |serial: &str, generation, attempts| Side {
+        serial: serial.to_owned(),
+        generation,
+        owner: 1,
+        attempts,
+    };
+    let change = Change {
+        former: side("vol0a", 1, 1),
+        successor: side("vol0b", 2, 0),
+        report: Report::Harness,
+    };
+    let line = change_record(base, 2, &change);
+    state::publish(dir, &record_name(GENERATION, 2), line.as_bytes()).unwrap();
+    assert_eq!(filled(Event::Plain, true), (2, false), "another event");
+    let claim = dir.join("cell-second-fill.2");
+    for _ in 0..2 {
+        assert_eq!(
+            filled(Event::Replace, false),
+            (1, true),
+            "an owner that listens no more"
+        );
+        assert!(
+            !claim.exists(),
+            "a fill that connected to nobody can run again"
+        );
+    }
+    let ledger = std::fs::read(dir.join(LEDGER)).unwrap();
+    assert_eq!(
+        filled(Event::Replace, true),
+        (1, true),
+        "a first act with no reply"
+    );
+    assert!(
+        std::fs::read(dir.join(LEDGER)).unwrap() == ledger,
+        "premise: no row"
+    );
+    refused("a second fill connected ahead");
+    std::fs::remove_file(claim).unwrap();
+    let header = ledger
+        .split_inclusive(|byte| *byte == b'\n')
+        .next()
+        .unwrap();
+    std::fs::write(dir.join(LEDGER), header).unwrap();
+    refused("a ledger with no act");
+    std::fs::remove_file(dir.join(LEDGER)).unwrap();
+    refused("no ledger");
+    assert_eq!(
+        filled(Event::Plain, true),
+        (2, false),
+        "no ledger under another event"
+    );
+    std::fs::remove_file(dir.join(record_name(GENERATION, 2))).unwrap();
+    refused("no ledger and no generation record");
+}
+
+struct Unanswered;
+
+impl super::super::cell::channel::Call for Unanswered {
+    fn call(
+        &mut self,
+        _: super::super::cell::ops::Request,
+    ) -> Result<super::super::cell::channel::Reply, String> {
+        Err("no reply".to_owned())
+    }
 }
 
 /// What [`returned`] returns: the exit and the lines of its two checks, and the reader's read of the planted

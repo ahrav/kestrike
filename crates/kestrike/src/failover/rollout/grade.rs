@@ -7,12 +7,12 @@ use crate::failover::report::{
 };
 use crate::failover::rollout::gate::{Action, ActionKind, Bounds, Observation, Reason, ShardFact};
 use crate::failover::serving::State as Serving;
+use crate::failover::zone_loop::evidence::waits;
 use crate::failover::zone_loop::status::ShardState;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
-use crate::storage::Readiness;
 
 /// `VERSION` identifies the rules [`graded`] uses to grade an admitted action.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 
 /// The grade of one admitted action on one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,7 +274,8 @@ pub(crate) fn owner_entry<'a>(
 
 /// The record's named standby and its fresh report, when the survey reads the shard protected, the active volume
 /// record shows the standby's live attach with an enrolled pair, and the standby's report holds the entry its wait
-/// publishes for the shard's active volume: the standby role, with the record read as naming the host standby.
+/// publishes for the shard's active volume. The entry must satisfy `evidence::waits` and read the record as naming
+/// the host standby.
 ///
 /// # Errors
 ///
@@ -301,9 +302,8 @@ pub(crate) fn standby_of<'a>(
     let listed = (report.entries.iter()).any(|entry| {
         entry.shard == record.shard
             && entry.volume == record.active
-            && entry.role == Some(RecordedRole::Standby)
             && entry.named == Some(true)
-            && entry.readiness != Some(Readiness::Detached)
+            && waits(entry)
     });
     if !(fact.enrolled && listed) {
         return Err(Reason::Enrolling);

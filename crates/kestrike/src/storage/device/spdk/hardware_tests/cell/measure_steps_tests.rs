@@ -1124,6 +1124,12 @@ fn publications(reached: &[super::binding::RecordStep]) -> usize {
     reached.iter().filter(|step| **step == create).count()
 }
 
+/// The head form's writer checks for a staging conflict before the step `Create`. The start form's writer detects
+/// it in that step, so `refused_creates` returns 1 there and 0 in the head form.
+fn refused_creates() -> usize {
+    usize::from(include_str!("binding.rs") == include_str!("binding_start.rs"))
+}
+
 /// The steps that a seal reached behind its `nth` directory sync, counted from 1. The record's writer takes its
 /// directory sync as its last step, so the steps behind a publication's sync follow that writer's return.
 fn behind_sync(
@@ -1193,8 +1199,8 @@ fn a_seal_refused_by_a_staging_conflict_retires_the_record_at_its_name() {
         let (refused, reached) = sealed_under(dir, end, vec![], Box::new(|_| {}));
         assert_eq!(
             (publications(&reached), refused.exit),
-            (0, 1),
-            "regular: {regular}: no publication reaches its create, and the end reads exit 1"
+            (refused_creates(), 1),
+            "regular: {regular}: no publication passes its create, and the end reads exit 1"
         );
         assert!(refused.record["unsynced"].is_string(), "{}", refused.record);
         assert!(
@@ -1377,8 +1383,8 @@ fn a_seal_whose_first_record_was_renamed_over_leaves_the_other_writer_s_file_beh
     let (refused, reached) = sealed_under(dir, end, unsynced, observe);
     assert_eq!(
         (publications(&reached), refused.exit),
-        (1, 1),
-        "one publication reaches its create, and the end reads exit 1"
+        (1 + refused_creates(), 1),
+        "one publication passes its create, and the end reads exit 1"
     );
     assert_failure_record(&refused);
     let planted = planted
@@ -1532,8 +1538,8 @@ fn a_seal_removes_its_own_first_record_behind_an_amended_publication_that_a_stag
     let (refused, reached) = sealed_under(dir, end, unsynced, observe);
     assert_eq!(
         (publications(&reached), refused.exit),
-        (1, 1),
-        "one publication reaches its create, and the end reads exit 1"
+        (1 + refused_creates(), 1),
+        "one publication passes its create, and the end reads exit 1"
     );
     assert_failure_record(&refused);
     let renames = reached.iter().filter(|step| **step == RecordStep::Rename);
@@ -7293,8 +7299,10 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let body = &source[from..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let at = |call: &str| body.find(call).unwrap();
-    let full = "bound(of.state, of.binding, of.boot, of.shape.cpus)?;";
+    let full = "bound(&state, of.binding, of.boot, of.shape.cpus)?;";
+    let compared = at("admitted_at(of.state, of.admitted).map_err(Untenured::refused)?;");
     let (locked, checked) = (at(full), at("custody_begun(of.state"));
+    assert!(compared < locked);
     let held = at("let held = match tenure_dir(&lock, of.state, of.admitted) {");
     let marks = at("    let of = &Tenures {\n        state: &held,\n        ..*of\n    };\n");
     assert!(locked < held && held < marks && marks < checked);
@@ -7307,7 +7315,7 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
         "        Ok(held) if held == admitted => Ok(binding::held_state(lock)),\n",
     );
     assert!(dir.contains(compared), "{dir}");
-    assert_eq!(body.matches("bound(of.").count(), 1);
+    assert_eq!(body.matches(".bound(").count(), 1);
     let device = include_str!("device.rs");
     let from = device.find("pub(crate) fn bound(").unwrap();
     let bound = &device[from..];
@@ -7477,6 +7485,7 @@ fn replaced_behind_the_bind(
     let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
     let binder = Told {
         host: &host,
+        swapped: None,
         held: Ok(None),
     };
     let of = Tenures {
@@ -7572,6 +7581,7 @@ fn a_tenure_settles_its_custody_mark_under_its_own_lock_and_keeps_that_lock_behi
         let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
         let binder = Told {
             host: &host,
+            swapped: None,
             held: Ok(None),
         };
         let of = Tenures {
@@ -7631,19 +7641,26 @@ fn a_tenure_refused_behind_its_bind_ends_its_environment_once_through_the_end_it
     let state = scratch.path().join("state");
     super::owner_tests::private(&state);
     let host = Host::rooted(&scratch.path().join("host"), mappings.pair().0, BOOT);
-    let binder = Told {
-        host: &host,
-        held: Ok(None),
+    let (other, aside) = (scratch.path().join("other"), scratch.path().join("aside"));
+    super::owner_tests::private(&other);
+    let swapped = || {
+        std::fs::rename(&state, &aside).unwrap();
+        std::fs::rename(&other, &state).unwrap();
+        state.clone()
     };
-    let locked = super::owner::dir_identity(&state).unwrap();
-    let another = (locked.0, locked.1.wrapping_add(1));
     let elsewhere =
         "state-directory: the tenure's owner lock holds another directory than the admitted one";
     let rows = [
-        ("another admitted directory", another, false),
-        ("a mark of this boot", locked, true),
+        ("another locked directory", false),
+        ("a mark of this boot", true),
     ];
-    for (what, admitted, marked) in rows {
+    for (what, marked) in rows {
+        let admitted = super::owner::dir_identity(&state).unwrap();
+        let binder = Told {
+            host: &host,
+            swapped: (!marked).then_some(&swapped as &dyn Fn() -> PathBuf),
+            held: Ok(None),
+        };
         if marked {
             mark(&state, BOOT).unwrap();
         }
@@ -8020,7 +8037,7 @@ fn the_binder_is_read_ahead_of_the_first_stretch_and_by_no_line_of_the_timed_loo
     };
     let squashed = |text: &str| tokens(text).concat();
     let tenures = squashed(body("pub(crate) fn tenures_by<T>("));
-    let read = "of.binder.bound(of.state,of.binding,of.boot,of.shape.cpus)?;";
+    let read = "of.binder.bound(&state,of.binding,of.boot,of.shape.cpus)?;";
     assert_eq!(
         binders(body("pub(crate) fn tenures_by<T>(")),
         1,
@@ -8138,6 +8155,7 @@ fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_writ
 
 struct Told<'h> {
     host: &'h Host,
+    swapped: Option<&'h dyn Fn() -> PathBuf>,
     held: Result<Option<(super::binding::Recorded, bool)>, String>,
 }
 
@@ -8184,7 +8202,9 @@ impl super::measure::Steps for Told<'_> {
         _: &str,
         _: Option<super::owner::Cpus>,
     ) -> Result<(OwnerLock, crate::native::Environment), Untenured> {
-        let lock = OwnerLock::acquire(state).map_err(|_| Untenured::refused("lock".to_owned()))?;
+        let at = self.swapped.map(|swapped| swapped());
+        let at = at.as_deref().unwrap_or(state);
+        let lock = OwnerLock::acquire(at).map_err(|_| Untenured::refused("lock".to_owned()))?;
         Ok((lock, crate::native::Environment::detached()))
     }
 
@@ -8221,7 +8241,11 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
         .join("driver");
     symlink("../../../../bus/pci/drivers/nvme", &driver).unwrap();
     mappings.write(&scratch.held_at(&state));
-    let told = |held| Told { host: &host, held };
+    let told = |held| Told {
+        host: &host,
+        swapped: None,
+        held,
+    };
 
     let lock = OwnerLock::acquire(&state).unwrap();
     let probe = |kind: &dyn super::measure::Reads| {
@@ -8623,64 +8647,61 @@ fn a_tenure_reads_and_writes_its_stop_mark_in_the_directory_its_lock_holds_behin
     assert_eq!(entries(&path), ["cell-unstopped"], "the path's directory");
 }
 
+/// A tenure in another directory than the admitted one is refused ahead of its drive. A state path that names another directory, or that is a link, even one to the admitted directory, has the tenure refused ahead of its lock: the binder is not called, and the other directory keeps its one entry alone. `tenure_dir` refuses a lock that holds another directory, in the head form also where the lock's state path names the admitted one again. The case hands it such a lock itself, since the frame gives its binder the path of a descriptor of the admitted directory and a lock of the head form so holds that directory; in the start form the lock goes by the path that descriptor resolves to, and a directory that takes that path ahead of the lock file's open is the one it holds.
 #[test]
 fn a_tenure_whose_lock_holds_another_directory_than_the_admitted_one_is_refused_ahead_of_its_drive()
 {
-    let head = include_str!("binding.rs") != include_str!("binding_start.rs");
-    for returned in [false, true] {
-        let _quiet = super::binding::spawn_quiet();
-        let scratch = Scratch::new();
-        let root = scratch.path();
-        let (first, other) = (root.join("admitted"), root.join("other"));
-        super::owner_tests::private(&first);
-        let admitted = identity_of(&first);
-        let (path, host, binding, boot) = bound_state(&scratch);
-        let back = || {
-            if returned {
-                std::fs::rename(&path, &other).unwrap();
-                std::fs::rename(&first, &path).unwrap();
-            }
-        };
-        let binder = Bindless {
-            binder: super::binding::Binder::new(host, path.clone()),
-            behind: &back,
-        };
-        let shape = super::owner_tests::shape();
-        let of = super::measure::Tenures {
-            state: &path,
-            admitted,
-            binding: &binding,
-            shape: &shape,
-            scope: (super::sim::RUN, super::sim::CYCLE),
-            limit_us: u64::MAX,
-            boot: &boot,
-            binder: &binder,
-        };
-        let (mut io, mut custody) = (None, None);
-        let driven = Cell::new(false);
-        let drive = |_: &mut super::device::Bound<'_, '_>| driven.set(true);
-        let ended = super::measure::tenures(&of, &mut io, &mut custody, drive, |_| None);
-        if returned && !head {
-            let by_path = "the start form compares the directory at the lock's state path";
-            match ended {
-                Ok(_) => assert!(driven.get(), "{by_path}"),
-                Err(refused) => assert!(
-                    refused.why().starts_with("arena "),
-                    "{by_path}: {refused:?}"
-                ),
-            }
-            continue;
-        }
-        let refused = ended.expect_err("a tenure in another directory than the admitted one");
-        let another = "state-directory: the tenure's owner lock holds another directory than the admitted one";
-        assert_eq!(refused.why(), another, "{returned}");
-        assert!(!refused.is_marked() && !driven.get(), "{returned}");
-        assert!(custody.is_none(), "{returned}: the lock is released");
-        let locked = if returned { &other } else { &path };
-        for dir in [locked, &path] {
-            assert!(!dir.join("cell-unstopped").exists(), "{returned}: {dir:?}");
-        }
-        drop(OwnerLock::acquire(locked).expect("the refused tenure's lock is released"));
+    let another =
+        "state-directory: the tenure's owner lock holds another directory than the admitted one";
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let (first, other) = (root.join("admitted"), root.join("other"));
+    super::owner_tests::private(&first);
+    let admitted = identity_of(&first);
+    let (path, host, binding, boot) = bound_state(&scratch);
+    let binder = Bindless {
+        binder: super::binding::Binder::new(host, path.clone()),
+        behind: &|| panic!("the binder took a lock"),
+    };
+    let shape = super::owner_tests::shape();
+    let of = super::measure::Tenures {
+        state: &path,
+        admitted,
+        binding: &binding,
+        shape: &shape,
+        scope: (super::sim::RUN, super::sim::CYCLE),
+        limit_us: u64::MAX,
+        boot: &boot,
+        binder: &binder,
+    };
+    let (mut io, mut custody) = (None, None);
+    let driven = Cell::new(false);
+    let drive = |_: &mut super::device::Bound<'_, '_>| driven.set(true);
+    let ended = super::measure::tenures(&of, &mut io, &mut custody, drive, |_| None);
+    let refused = ended.expect_err("a tenure in another directory than the admitted one");
+    assert_eq!(refused, Untenured::refused(another.to_owned()));
+    assert!(!driven.get() && custody.is_none());
+    assert_eq!(entries(&path), ["mappings"], "no mark and no lock file");
+    let linked = root.join("linked");
+    symlink(&first, &linked).unwrap();
+    let of = super::measure::Tenures {
+        state: &linked,
+        ..of
+    };
+    let ended = super::measure::tenures(&of, &mut io, &mut custody, drive, |_| None);
+    let link = Untenured::refused("state-directory NotADirectory".to_owned());
+    assert_eq!(ended.unwrap_err(), link, "a link to the admitted one");
+    assert!(!driven.get() && custody.is_none());
+
+    let lock = OwnerLock::acquire(&path).expect("the refused tenure holds no lock");
+    std::fs::rename(&path, &other).unwrap();
+    std::fs::rename(&first, &path).unwrap();
+    let held = super::measure::tenure_dir(&lock, &path, admitted);
+    let by_path = "the start form compares the directory at the lock's state path";
+    match include_str!("binding.rs") != include_str!("binding_start.rs") {
+        true => assert_eq!(held, Err(another.to_owned())),
+        false => assert_eq!(held, Ok(path), "{by_path}"),
     }
 }
 

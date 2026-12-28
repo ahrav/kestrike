@@ -1,7 +1,8 @@
 //! The two record files of a supervised volume, in its state directory: the supervisor's record, to which the
-//! shell appends one line for each start, each end and each line of its child's standard output that is no
-//! open line, and one where it stopped reading that output at its bound; and the open file, which holds the
-//! newest open line the child printed.
+//! shell appends one line for each start, each end, each status that is a child's first, changes its phase
+//! or is a `Withdrawn` one under another withdrawal label than the child's last `status` line, and each
+//! line of its child's standard output that is no open line, and one where it stopped reading that output
+//! at its bound; and the open file, which holds the newest open line the child printed.
 //!
 //! A line of the record is its kind, then `volume=`, `incarnation=` and `at_us=`, the reading of the host's
 //! boot clock in microseconds at which the shell wrote it, or for an `end` line the reading right behind the
@@ -9,6 +10,9 @@
 //!
 //! - `start`: `pid=`, the child's process ID; `started=`, the clock tick since boot its process started in,
 //!   or `none` where the process table did not show it; `command=`, its command line to the line's end.
+//! - `status`: `phase=`, the phase of a status the child wrote to its status pipe, and for the phase
+//!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where it holds one. Each
+//!   is the name of the label's variant in the report's label table, which holds no other text for it.
 //! - `end`: `exit=` with the exit code or `signal=` with the signal number, as the wait through the child's
 //!   descriptor returned it, and `label=`, the exit label by its word of [`LABELS`].
 //! - `line`: `text=`, a line of the child's standard output that does not begin with the open line's tag, to
@@ -51,6 +55,7 @@
 //! - ONE-SPELLING: [`LABELS`] is the one table of the exit labels' words. The record's `label=`, the word a
 //!   starter gives a child for the volume's last end and a reader of the record all take a label's word
 //!   from it.
+//!   Each label word matches `[a-z-]+` ([`label_form`]).
 //!
 //! The record is written with no sync: it is what an operator and a starter read of a running supervisor,
 //! and nothing of it is read back into a start. Each `at_us` is a reading of the boot clock of the boot that
@@ -72,7 +77,7 @@ use super::super::held_directory::HeldDirectory;
 use super::super::mappings::{Mappings, STAGING_SUFFIX};
 use super::super::tool::{Word, raw};
 use crate::failover::records::VolumeId;
-use crate::failover::report::Ended;
+use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
 
 /// The name of the supervisor's record in the state directory.
@@ -81,7 +86,7 @@ pub const RECORD_NAME: &str = "supervisor";
 pub const OPEN_NAME: &str = "open";
 
 /// The words of the exit labels, each with the label it names: `none` for a volume with no last end and for
-/// an end that names no label, and the eight labels of the closed set (ONE-SPELLING).
+/// an unlabeled end, and the ten labels of the closed set (ONE-SPELLING).
 pub const LABELS: [(&str, Option<Ended>); 11] = [
     ("none", None),
     ("stopped", Some(Ended::Stopped)),
@@ -102,13 +107,10 @@ pub fn word(label: Option<Ended>) -> &'static str {
     listed.map_or("none", |(word, _)| word)
 }
 
-/// The word a child reads for `label` where its table holds `none` and the first eight labels of [`LABELS`]:
-/// `rerun` for `role-changed` and for `takeover`, and the label's own word for every other label.
-pub fn word_of_eight(label: Option<Ended>) -> &'static str {
-    match label {
-        Some(Ended::RoleChanged | Ended::Takeover) => word(Some(Ended::Rerun)),
-        label => word(label),
-    }
+/// Whether `word` matches `[a-z-]+`, the form of a label's word (ONE-SPELLING).
+pub(super) fn label_form(word: &str) -> bool {
+    let letters = |byte: u8| byte.is_ascii_lowercase() || byte == b'-';
+    !word.is_empty() && word.bytes().all(letters)
 }
 
 pub const TAKEOVERS: [(&str, bool); 2] = [("settled", false), ("unsettled", true)];
@@ -251,6 +253,28 @@ impl Record {
             fields.extend_from_slice(word.as_bytes());
         }
         self.append("start", incarnation, at_us, &fields)
+    }
+
+    /// The `status` line of a status of the child of `incarnation` in `phase`, with the withdrawal label
+    /// `withdrawal` of its volume entry, which the line carries for the phase `Withdrawn` alone.
+    ///
+    /// # Errors
+    ///
+    /// As [`append`](Self::append).
+    pub(super) fn status(
+        &mut self,
+        incarnation: Incarnation,
+        at_us: u64,
+        phase: Phase,
+        withdrawal: Option<Withdrawal>,
+    ) -> io::Result<()> {
+        let fields = match withdrawal {
+            Some(label) if phase == Phase::Withdrawn => {
+                format!("phase={phase:?} withdrawal={label:?}")
+            }
+            _ => format!("phase={phase:?}"),
+        };
+        self.append("status", incarnation, at_us, fields.as_bytes())
     }
 
     /// The `end` line of the child of `incarnation`, whose wait returned `waited` at `at_us`, under `label`.

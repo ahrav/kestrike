@@ -1118,11 +1118,19 @@ fn cold(held: &Held) -> Tally {
 const NONE: [(&str, usize); 0] = [];
 
 fn held_rows(end: &ShortEnd) -> Vec<(&'static str, usize)> {
-    let report = end.warm.as_ref();
-    let damaged = report.is_some_and(|report| report.warm.first_damage.is_some());
-    let rows = ["load-refused", "retention-damage"];
-    let fired = rows[..1 + usize::from(damaged)].iter();
-    fired.map(|id| (*id, 1)).collect()
+    let warm = end.warm.as_ref().map(|report| report.warm);
+    let (damaged, units, blocks) = warm.map_or((false, 0, 0), |warm| {
+        let damaged = warm.first_damage.is_some();
+        (damaged, warm.disputed_units, warm.disputed_blocks)
+    });
+    let rows = [
+        ("load-refused", true),
+        ("retention-damage", damaged),
+        ("unit-disputed", units != 0),
+        ("block-disputed", blocks != 0),
+    ];
+    let fired = rows.iter().filter(|(_, fired)| *fired);
+    fired.map(|(id, _)| (*id, 1)).collect()
 }
 
 const SEEDS: [u64; 3] = [1, 2, 3];
@@ -1416,6 +1424,13 @@ fn one_lying_read_of_a_block_or_of_a_unit_holds_the_start_and_the_next_start_ope
                 disputed,
                 "{what}"
             );
+            let row = match class_of(unit) {
+                Class::Unit => "unit-disputed",
+                _ => "block-disputed",
+            };
+            let fired = firing(&incs[0].end().entries);
+            let rows = fired.iter().filter(|(id, _)| id.ends_with("-disputed"));
+            assert_eq!(rows.collect::<Vec<_>>(), [&(row, 1)], "{what}");
             assert_eq!((warm.unread_units, warm.suffix_missed), disputed, "{what}");
             base.located(&incs[0], unit, true, &what);
             assert!(
@@ -1621,7 +1636,7 @@ fn the_fault_sweeps_judge_an_entry_at_nine_tenths_of_its_largest_coverage_page()
 }
 
 #[path = "duties_read_span_tests.rs"]
-mod span;
+pub(super) mod span;
 
 #[path = "duties_unreadable_tail_tests.rs"]
 mod unreadable_tail;

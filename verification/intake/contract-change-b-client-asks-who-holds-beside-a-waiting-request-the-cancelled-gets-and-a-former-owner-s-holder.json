@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-client-asks-who-holds-beside-a-waiting-request-the-cancelled-gets-and-a-former-owner-s-holder",
+  "kind": "contract-change",
+  "changed": "The invariant of b-client-asks-who-holds-beside-a-waiting-request in verification/obligations.json gains three clauses, and its transition the three scenes they rest on. No clause that stood is taken back and no product code changes with them. Gets cancelled at 12 ms one behind the other behind a power cut open the second session generation 337 rounds behind the cut, inside the silence floor, behind two questions and one HELLO; with the question off no HELLO leaves through 140 ms. A late HOLDER of a former owner that read its volume retired leaves the route bound to its successor. That merge rests on one host ID for each attachment, which the record did not say: with one host ID for both attachments the HOLDER darkens the successor's generation. A former owner that names the later pair of its own host leaves the route a Candidate of that pair; the READY of the pair one attempt above it binds under another host ID, and a READY of the named pair itself under another host ID reads Conflict until the next pair's.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-client-asks-who-holds-beside-a-waiting-request",
+    "reason": "The record lists the three cases and a control for each: gets_cancelled_at_12_ms_behind_a_power_cut_open_a_session_ahead_of_the_floor_by_a_later_tenure_s_holder, a_retired_former_owner_s_late_holder_leaves_its_successor_s_generation_bound and a_former_owner_that_names_its_host_s_later_pair_leaves_the_restart_s_bump_bound_under_another_host_id. The cases stood in the tree and in neither the record nor scripts/test-inventory.json. LIMITS: the scenes run over the simulated link with the fixtures' host IDs, and no case reads the host ID that a deployed host presents."
+  }
+}

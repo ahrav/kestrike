@@ -45,12 +45,7 @@ pub(super) fn narrow() -> Storage<TestPlatform> {
 /// A storage of 64 slots over two index shards and records of up to three units, so a slot of its entries spans two
 /// data units and two destinations.
 fn wide() -> Storage<TestPlatform> {
-    two_shards([32, 32])
-}
-
-/// [`wide`] with visible limits of four and six keys on its two index shards.
-fn tight() -> Storage<TestPlatform> {
-    two_shards([4, 6])
+    two_shards([61, 61])
 }
 
 /// Under `PAIR`, each shard of [`two_shards`] receives at most 32 of keys 1 through 44.
@@ -91,50 +86,36 @@ fn two_shards(visible: [usize; 2]) -> Storage<TestPlatform> {
     storage
 }
 
+/// [`past_a_shard`] writes 62 keys that [`wide_spread`] routes to `full` and one key for the other shard, using
+/// storage from [`wide`].
+fn past_a_shard(full: usize) -> (Media, Vec<CaptureEntry>) {
+    let on = |n: &u8| usize::from(n % 8 >= 4) == full;
+    let keyed: Vec<(u8, usize)> = (1..=u8::MAX)
+        .filter(on)
+        .take(62)
+        .chain((1..=u8::MAX).filter(|n| !on(n)).take(1))
+        .map(|n| (n, 40))
+        .collect();
+    let (store, entries, _) = written_keyed(wide, &keyed);
+    (store, entries)
+}
+
 /// A restored set that routes more keys to an index shard than that shard's own visible limit refuses `Limits` at the
 /// marks, before the allocator's hold and any slot install or publication, and keeps the media, though the set fits the
-/// index's total; a set holding exactly each shard's limit opens and serves every key.
+/// pool's slots and the index's total; the same set less one key of that shard opens and serves every key.
 #[test]
 fn a_restored_set_past_a_shards_visible_limit_refuses_before_any_table_write() {
-    let (store, entries, _) = written_in(wide, 30);
-    let by_shard = |storage: &Storage<TestPlatform>| {
-        let index = storage.index().unwrap();
-        let mut routed: [Vec<(CaptureEntry, u64)>; 2] = [Vec::new(), Vec::new()];
-        for entry in entries.iter().cloned() {
-            let mut words = [0; crate::index::LANES];
-            (index.hasher).fingerprints(std::slice::from_ref(&entry.key), &mut words);
-            routed[crate::index::reduce(words[0], 2)].push((entry, words[0]));
-        }
-        assert!(
-            routed.iter().all(|shard| shard.len() >= 7),
-            "30 keys over two shards"
-        );
-        routed
-    };
-    // Shard 0 holds four keys and shard 1 six: one key past shard 0's limit refuses though it fits shard 1's, one key
-    // past shard 1's limit refuses, and each shard exactly at its limit opens.
-    for (counts, refuses) in [([5, 1], true), ([1, 7], true), ([4, 6], false)] {
-        let served: Vec<[u8; 32]> = (0..2)
-            .flat_map(|shard| by_shard(&wide())[shard][..counts[shard]].to_vec())
-            .map(|(entry, _)| entry.key)
-            .collect();
+    for (full, refuses) in [(0, true), (1, true), (0, false), (1, false)] {
+        let (store, entries) = past_a_shard(full);
+        let held = &entries[usize::from(!refuses)..];
         relaunch_in(
-            tight,
+            wide_spread,
             &store,
             &[],
-            |storage, _| {
-                let routed = by_shard(storage);
-                let chunks = (0..2)
-                    .map(|shard| {
-                        let held = &routed[shard][..counts[shard]];
-                        held.iter()
-                            .map(|held| Chunk::holding(std::slice::from_ref(held)))
-                            .collect()
-                    })
-                    .collect();
-                SlotLoad::handed(chunks)
-            },
+            |storage, _| handed_by_shard(storage, held),
             |storage, volume, control| {
+                let limit = storage.index().unwrap().geometry.shards()[full].visible;
+                assert_eq!((limit, held.len()), (61, 62 + usize::from(refuses)));
                 let before = pristine(storage);
                 settle(volume, control);
                 if refuses {
@@ -148,12 +129,12 @@ fn a_restored_set_past_a_shards_visible_limit_refuses_before_any_table_write() {
                 assert_eq!(
                     volume.metadata_outcome(),
                     MetadataOutcome::Open,
-                    "{counts:?}"
+                    "shard {full}"
                 );
                 live(storage, volume);
                 let mut reader = storage.register().unwrap();
-                for key in &served {
-                    drop(lookup(&mut reader, key, 4).expect("every restored key maps"));
+                for entry in held {
+                    drop(lookup(&mut reader, &entry.key, 4).expect("every restored key maps"));
                 }
             },
         );
@@ -178,11 +159,20 @@ fn written_bodies(
     make: fn() -> Storage<TestPlatform>,
     lens: &[usize],
 ) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
+    let keyed: Vec<(u8, usize)> = (1..).zip(lens.iter().copied()).collect();
+    written_keyed(make, &keyed)
+}
+
+/// For each `(n, len)` in `keyed`, [`written_keyed`] writes `len` body bytes under key `n`.
+fn written_keyed(
+    make: fn() -> Storage<TestPlatform>,
+    keyed: &[(u8, usize)],
+) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
     let store = media(MEDIA);
     let storage = make();
-    let buffers = arena_with(4, 9);
+    let buffers = arena_with(4, receive_buffers(&storage));
     let mut dev = Device::over(&storage, &buffers, Rc::clone(&store));
-    for (n, &len) in (1..).zip(lens) {
+    for &(n, len) in keyed {
         drop(publish(&storage, &mut dev, &key(n), &vec![n; len]).unwrap());
         for shard in 0..storage.index().unwrap().geometry.enabled().len() {
             let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
@@ -193,7 +183,7 @@ fn written_bodies(
     }
     storage.start_capture(1024, true, 1024).unwrap();
     let entries = drain(&storage);
-    assert_eq!(entries.len(), lens.len());
+    assert_eq!(entries.len(), keyed.len());
     (store, entries, units(&storage))
 }
 
@@ -336,6 +326,15 @@ fn handed(storage: &Storage<TestPlatform>, entries: Vec<CaptureEntry>) -> SlotLo
     SlotLoad::handed(shards)
 }
 
+fn handed_by_shard(storage: &Storage<TestPlatform>, entries: &[CaptureEntry]) -> SlotLoad {
+    let count = storage.index().unwrap().geometry.enabled().len();
+    let mut shards: Vec<Vec<Chunk>> = vec![Vec::new(); count];
+    for held in printed(storage, entries) {
+        shards[crate::index::reduce(held.1, count)].push(Chunk::holding(&[held]));
+    }
+    SlotLoad::handed(shards)
+}
+
 /// `entries`, each with its key's routing fingerprint under `storage`'s hasher.
 fn printed(storage: &Storage<TestPlatform>, entries: &[CaptureEntry]) -> Vec<(CaptureEntry, u64)> {
     let index = storage.index().unwrap();
@@ -385,16 +384,28 @@ pub(super) fn relaunch_in<R>(
     relaunch_under(make, store, fenced(covered), of, body)
 }
 
+/// An attach asks a receive-write buffer for each fill record of `storage` and one more.
+fn receive_buffers(storage: &Storage<TestPlatform>) -> u32 {
+    let fills = storage
+        .index()
+        .unwrap()
+        .geometry
+        .fills()
+        .iter()
+        .sum::<usize>();
+    (fills as u32 + 1).max(9)
+}
+
 /// [`relaunch_in`] under the tenure's fenced coverage `coverage`.
 fn relaunch_under<R>(
     make: fn() -> Storage<TestPlatform>,
     store: &Media,
-    coverage: super::super::super::cache::coverage::Coverage,
+    coverage: std::sync::Arc<super::super::super::cache::coverage::Coverage>,
     of: impl FnOnce(&Storage<TestPlatform>, u64) -> SlotLoad,
     body: impl for<'s> FnOnce(&'s Storage<TestPlatform>, &mut TestVolume<'s, '_>, &SimControl) -> R,
 ) -> R {
     let storage = make();
-    let buffers = arena_with(4, 9);
+    let buffers = arena_with(4, receive_buffers(&storage));
     let (mut volume, control) = attach_over(&storage, &buffers, store).unwrap();
     let load = of(&storage, volume.authority.session().get());
     volume.assume_warm(load, coverage).unwrap();
@@ -2037,7 +2048,7 @@ fn many() -> Storage<TestPlatform> {
     let fills = [2, 2, 2, 2];
     let index = IndexConfig {
         fills: &fills,
-        ..index_config(&[128, 128, 128, 128], (1, 1), 1)
+        ..index_config(&[190, 190, 190, 190], (1, 1), 1)
     };
     let mut volume = super::super::test_volume_with(513 * super::super::super::IO_UNIT, 256, 512);
     volume.recovery.helpers = 4;
@@ -2050,6 +2061,86 @@ fn many() -> Storage<TestPlatform> {
     let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
     storage.platform.ticks(&[Some(1)]);
     storage
+}
+
+const ROOMY_PAIRS: [(u64, u64); 2] = [(0x5eed_0002, 0x5eed_1002), (0x5eed_0004, 0x5eed_1004)];
+
+/// The 240-slot pool gives each tested shard more room than its even share of the slots.
+fn roomy<const SHARDS: usize, const PAIR: usize>() -> Storage<TestPlatform> {
+    let room = match SHARDS {
+        2 => 169,
+        4 => 105,
+        _ => 46,
+    };
+    let (limits, fills) = ([room; SHARDS], [1; SHARDS]);
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&limits, (1, 1), 1)
+    };
+    let config = StorageConfig {
+        lease_limit: 16,
+        volume: super::super::test_volume_with(241 * super::super::super::IO_UNIT, 256, 240),
+        ..storage_config(240)
+    };
+    let mut storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
+    let (k0, k1) = ROOMY_PAIRS[PAIR];
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(k0, k1));
+    storage.platform.ticks(&[Some(1)]);
+    storage
+}
+
+fn fullest(storage: &Storage<TestPlatform>, count: u8) -> usize {
+    let shards = storage.index().unwrap().geometry.shards().len();
+    let mut placed = vec![0usize; shards];
+    for n in 1..=count {
+        placed[storage.route(&key(n)).unwrap().shard().0] += 1;
+    }
+    placed.into_iter().max().unwrap()
+}
+
+/// For both 233 and 240 keys, writing and warm loading each require more than `240 / SHARDS` slots in the fullest
+/// shard.
+#[test]
+fn a_nearly_full_pool_fills_and_opens_warm_over_2_4_and_16_shards() {
+    fn case<const SHARDS: usize>() {
+        for count in [233u8, 240] {
+            let keyed: Vec<(u8, usize)> = (1..=count).map(|n| (n, 40)).collect();
+            let share = 240 / SHARDS;
+            let written = fullest(&roomy::<SHARDS, 0>(), count);
+            assert!(written > share, "{SHARDS} shards, {count} keys: {written}");
+            let (store, entries, writer) = written_keyed(roomy::<SHARDS, 0>, &keyed);
+            relaunch_in(
+                roomy::<SHARDS, 1>,
+                &store,
+                &[],
+                |storage, _| handed_by_shard(storage, &entries),
+                |storage, volume, control| {
+                    let loaded = fullest(storage, count);
+                    assert!(loaded > share, "{SHARDS} shards, {count} keys: {loaded}");
+                    for _ in 0..256 {
+                        if !volume.readiness().initializing() {
+                            break;
+                        }
+                        tick(volume, control);
+                    }
+                    assert_eq!(
+                        volume.metadata_outcome(),
+                        MetadataOutcome::Open,
+                        "{SHARDS} shards, {count} keys"
+                    );
+                    assert_eq!((units(storage), resident(storage)), (writer, entries.len()));
+                    live(storage, volume);
+                    let mut reader = storage.register().unwrap();
+                    for entry in &entries {
+                        drop(lookup(&mut reader, &entry.key, 4).expect("every restored key maps"));
+                    }
+                },
+            );
+        }
+    }
+    case::<2>();
+    case::<4>();
+    case::<16>();
 }
 
 /// Over four lanes of 128 slots and runs of 16 entries a lane a tick, a load of 200 entries spread over the lanes and
@@ -2326,13 +2417,7 @@ fn a_budget_one_byte_short_of_the_warm_bytes_refuses_memory() {
         relaunch(&store, whole(&entries), |storage, volume, control| {
             let assumed = volume.metadata.assumed.as_mut().unwrap();
             let payload_units = storage.pool().descriptor().geometry.payload_units();
-            let bytes = super::warm_bytes(
-                &assumed.load,
-                payload_units,
-                split(storage),
-                &assumed.coverage,
-            )
-            .unwrap();
+            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage)).unwrap();
             volume.budget = EngineBudget::new(bytes - usize::from(short));
             if short {
                 let before = pristine(storage);
@@ -2657,7 +2742,7 @@ fn conversion_of(
             payload_units,
             slots,
         },
-        coverage: std::sync::Arc::new(fenced(covered)),
+        coverage: fenced(covered),
         contracts: (contract.encode(), contract),
         sample,
         record: storage.record,
@@ -3992,7 +4077,7 @@ fn measured(
     let payload_units = job.split.payload_units;
     let routing = (index.hasher.clone(), index.geometry.clone());
     let groups = super::groups_of(&index.geometry);
-    let bytes = super::warm_bytes(&one, payload_units, split(storage), &job.coverage).unwrap();
+    let bytes = super::warm_bytes(&one, payload_units, split(storage)).unwrap();
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let converted = super::convert::<false>(job);
@@ -4741,9 +4826,8 @@ fn every_conversion_piece_s_vectors_fit_the_warm_bytes_estimate() {
         let load = SlotLoad::handed(vec![chunks.clone()]);
         let index = storage.index().unwrap();
         let groups = super::groups_of(&index.geometry);
-        let coverage = std::sync::Arc::new(fenced(&[]));
-        let bytes =
-            super::warm_bytes(&load, payload_units, (lanes, &index.geometry), &coverage).unwrap();
+        let coverage = fenced(&[]);
+        let bytes = super::warm_bytes(&load, payload_units, (lanes, &index.geometry)).unwrap();
         let pieces = super::pieces(vec![chunks], lanes);
         assert_eq!(
             pieces.len(),
@@ -5037,7 +5121,7 @@ fn loaded_from(
     relaunch_under(
         make,
         &store,
-        Coverage::of_pages(PAGES, pages),
+        std::sync::Arc::new(Coverage::of_pages(PAGES, pages)),
         whole(&entries),
         |storage, volume, control| {
             settle(volume, control);
@@ -6273,7 +6357,7 @@ fn on_a_sealed_area_a_refusal_of_the_conversion_reads_the_cold_root_for_saved_an
     let _facts = OneBlock::hold(BlockWrite::Sealed);
     let (store, entries, _) = written(2);
     let pair = [0, 4096];
-    let behind = [0, 4096, 8192, 12_288, 16_384, 0];
+    let behind = [0, 4096, 8192, 12_288, 16_384, 8192, 12_288, 16_384, 0];
     let cases: [(Planted, Option<LoadCause>, &[u64]); 3] = [
         (|entry, _| entry.lifetime_ms = 0, Some(Saved), &behind),
         (
@@ -6361,13 +6445,7 @@ fn a_stage_refused_for_memory_records_no_cause_and_overlapping_marks_record_save
         relaunch(&store, whole(&entries), |storage, volume, control| {
             let assumed = volume.metadata.assumed.as_mut().unwrap();
             let payload_units = storage.pool().descriptor().geometry.payload_units();
-            let bytes = super::warm_bytes(
-                &assumed.load,
-                payload_units,
-                split(storage),
-                &assumed.coverage,
-            )
-            .unwrap();
+            let bytes = super::warm_bytes(&assumed.load, payload_units, split(storage)).unwrap();
             volume.budget = EngineBudget::new(bytes - 1);
             if untrusted {
                 volume.clock = super::super::clock::Clock::new(
@@ -6419,23 +6497,12 @@ fn uncaused(volume: &TestVolume<'_, '_>, refusal: LoadRefusal) {
 
 #[test]
 fn a_restored_set_past_a_shards_visible_limit_records_no_cause() {
-    let (store, entries, _) = written_in(wide, 30);
+    let (store, entries) = past_a_shard(0);
     relaunch_in(
-        tight,
+        wide_spread,
         &store,
         &[],
-        |storage, _| {
-            let mut routed = vec![Vec::new(), Vec::new()];
-            for held in printed(storage, &entries) {
-                let shard = crate::index::reduce(held.1, 2);
-                if routed[shard].len() < [5, 1][shard] {
-                    routed[shard].push(Chunk::holding(&[held]));
-                }
-            }
-            let counts: Vec<usize> = routed.iter().map(Vec::len).collect();
-            assert_eq!(counts, [5, 1], "premise: five keys on a shard of four");
-            SlotLoad::handed(routed)
-        },
+        |storage, _| handed_by_shard(storage, &entries),
         |_, volume, control| {
             settle(volume, control);
             uncaused(volume, LoadRefusal::Limits);
@@ -6563,7 +6630,7 @@ fn a_report_accepted_with_the_loss_latched_on_the_tick_of_the_warm_commit_commit
         volume.budget = EngineBudget::unlimited();
         volume.metadata.assumed = Some(Box::new(Assumed {
             load,
-            coverage: fenced(&[]),
+            coverage: std::sync::Arc::unwrap_or_clone(fenced(&[])),
         }));
         let was = crate::storage::INLINE_RECOVERY.with(|inline| inline.replace(true));
         let mut at_commit = false;

@@ -1315,6 +1315,7 @@ pub(crate) fn held_check<C: Call>(
     out: &mut impl Write,
     instant: Instant,
 ) -> i32 {
+    let _said = super::said::Deferred::begin();
     let configured = outside_state(&exercise.base.state, &inputs(&exercise));
     let held = match configured.and_then(|()| state_held(&exercise.base.state, owner)) {
         Ok(held) => held,

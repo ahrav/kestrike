@@ -11,7 +11,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use super::case::property_repr;
-use super::traces::{LIMIT, Traces, verify_fixtures};
+use super::traces::{LIMIT, Traces, unaltered, verify_fixtures};
 use super::{Case, Command, Refusal, Settings, forms, suffix};
 use crate::json::{Object, Value};
 use crate::text::newlines;
@@ -306,6 +306,12 @@ impl Dispatch {
 
     /// Pass the normalized witness text used for generation. TLC step and recipe checks compare
     /// only the argument following the first `--step`.
+    ///
+    /// # Errors
+    ///
+    /// `command` propagates the refusals of `family_checks` and of the family's `argv`, and refuses a `tlc` argv that
+    /// drops the case's step or recipe. `command` refuses a replay that binds committed traces when the replay carries
+    /// a setting, a mutation, a recipe or extra text, or declares a violation, a depth or a lasso.
     pub fn command(
         &self,
         case: &Case,
@@ -314,27 +320,38 @@ impl Dispatch {
         port: Option<u16>,
         model: Option<&str>,
     ) -> Result<Vec<OsString>, Refusal> {
-        let argv = (self.family_checks(case)?.argv)(case, quint, directory, port, model)?;
+        let family = self.family_checks(case)?;
+        if case.fields().command == Command::Replay
+            && matches!(self.binding(family, case), Traces::Bound(_))
+        {
+            unaltered(case)?;
+        }
+        let argv = (family.argv)(case, quint, directory, port, model)?;
         checked_argv(case, argv)
     }
 
     /// A replay's command depends on its case alone, so `replay_test` passes empty tool arguments.
-    pub(super) fn replay_test(&self, case: &Case) -> Option<String> {
+    /// `replay_test` returns the refusal of [`Self::command`] for a replay whose command is refused.
+    pub(super) fn replay_test(&self, case: &Case) -> Result<Option<String>, Refusal> {
         self.operand(case, Command::Replay, "--exact")
     }
 
     pub(super) fn main_module(&self, case: &Case) -> Option<String> {
-        self.operand(case, Command::Tlc, "--main")
+        self.operand(case, Command::Tlc, "--main").ok()?
     }
 
-    fn operand(&self, case: &Case, command: Command, option: &str) -> Option<String> {
+    fn operand(
+        &self,
+        case: &Case,
+        command: Command,
+        option: &str,
+    ) -> Result<Option<String>, Refusal> {
         if case.fields().command != command {
-            return None;
+            return Ok(None);
         }
-        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None);
-        let argv = argv.ok()?;
-        let named = argv.iter().position(|argument| argument == option)?;
-        argv.get(named + 1)?.to_str().map(str::to_owned)
+        let argv = self.command(case, OsStr::new(""), Path::new(""), None, None)?;
+        let named = argv.iter().position(|argument| argument == option);
+        Ok(named.and_then(|named| argv.get(named + 1)?.to_str().map(str::to_owned)))
     }
 
     /// Lists the named family's cases from its own module using caller-supplied normalized text,

@@ -104,6 +104,10 @@ pub(super) fn policy_sized(
     CapturePolicy::new(config, 0, &mut EngineBudget::unlimited()).unwrap()
 }
 
+fn policy_run(run_units: u32) -> CapturePolicy {
+    policy().in_runs(run_units).unwrap()
+}
+
 fn capture_duties<'w>(stage: &Stage<'w>) -> CaptureDuties<'w> {
     capture_duties_under(stage, policy())
 }
@@ -191,6 +195,74 @@ pub(crate) fn owe_each_slot(duties: &mut CaptureDuties<'_>) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotPass {
+    Idle,
+    Running,
+    /// The pass took a stage of `units` units for slot `slot` at its first unit write.
+    Given {
+        slot: u32,
+        units: u32,
+    },
+    /// `Proved` identifies `Pass::Proving`; its flag holds the result of `staged.verified()`.
+    Proved(bool),
+}
+
+/// When `duties.possible` is `Set::Here` and the pass is at `Unit::Write(0)` with `retries == 0`,
+/// `give = Some(units)` replaces the staged checkpoint with `units` units for the same slot. Each unit is a copy of
+/// the pass's unit 0 with the copy's zero-based index encoded in its final four bytes in little-endian order.
+pub(crate) fn slot_pass<'a, S, L, D, T>(
+    duties: &mut Duties<'_, S, L, TestPlatform>,
+    owner: &crate::net::Owner<'_, 'a, '_, TestPlatform, D, T>,
+    give: Option<u32>,
+) -> SlotPass
+where
+    S: crate::storage::store::Store,
+    L: crate::storage::store::WatermarkLog,
+    D: crate::storage::Disk,
+    T: crate::net::Datagrams<'a>,
+{
+    let here = matches!(duties.possible, super::Set::Here(_));
+    let Some(capture) = duties.capture.as_ref() else {
+        return SlotPass::Idle;
+    };
+    let (named, first, units) = match (&capture.pass, give) {
+        (Pass::Idle, _) => return SlotPass::Idle,
+        (Pass::Proving { staged, .. }, _) => return SlotPass::Proved(staged.verified()),
+        (
+            Pass::Writing {
+                staged,
+                unit: Unit::Write(0),
+                retries: 0,
+                ..
+            },
+            Some(units),
+        ) if here => (staged.named(), staged.units()[0].clone(), units),
+        _ => return SlotPass::Running,
+    };
+    let whole = (0..units).map(|at| {
+        let mut unit = first.clone();
+        unit[UNIT_LEN - 4..].copy_from_slice(&at.to_le_bytes());
+        unit
+    });
+    let tenure = (owner.tenure().shard(), owner.tenure().get());
+    let checkpoint = Checkpoint {
+        shard: tenure.0,
+        session: tenure.1,
+        capture: named.capture,
+    };
+    let mut set = PossiblyNamed::new(tenure, *duties.here().layout(), None);
+    let given = StagedCheckpoint::reserved_at(&mut set, checkpoint, named.slot, whole.collect());
+    duties.returned(set);
+    if let Some(Pass::Writing { staged, .. }) = duties.capture.as_mut().map(|c| &mut c.pass) {
+        *staged = given;
+    }
+    SlotPass::Given {
+        slot: named.slot,
+        units,
+    }
+}
+
 /// The bytes the warm volume's suffix and the tenure's fills leave for object `n`: the predecessor's suffix replaced
 /// object 2.
 pub(crate) fn replaced(n: u8) -> Vec<u8> {
@@ -269,17 +341,19 @@ fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
 /// Whether a turn may move the pass from `from` to `to`: no move, or one edge of the pass or of its unit commands.
 fn one_transition(from: (u8, Option<Unit>), to: (u8, Option<Unit>)) -> bool {
     let unit = |unit: Option<Unit>| match unit {
-        Some(Unit::Write(at)) => (0, at),
-        Some(Unit::Written(at)) => (1, at),
-        Some(Unit::Read(at)) => (2, at),
-        Some(Unit::Reading(at)) => (3, at),
-        None => (0, 0),
+        Some(Unit::Write(at)) => (0, at, at),
+        Some(Unit::Written(at)) => (1, at, at),
+        Some(Unit::Read(at, end)) => (2, at, end),
+        Some(Unit::Reading(at, end)) => (3, at, end),
+        Some(Unit::Rewrite(at, end)) => (4, at, end),
+        Some(Unit::Rewritten(at, end)) => (5, at, end),
+        None => (0, 0, 0),
     };
     match (from, to) {
         _ if from == to => true,
         ((4, a), (4, b)) => {
-            let ((a, at), (b, bt)) = (unit(a), unit(b));
-            (b == a + 1 && at == bt) || (a == 3 && b == 0 && bt == at + 1)
+            let ((a, at, end), (b, bt, _)) = (unit(a), unit(b));
+            (b == a + 1 && at == bt) || (a == 3 && b == 0 && bt == end)
         }
         ((4, _), (5, _)) | ((5, _), (6, _)) | ((6, _), (7, _)) => true,
         ((7, _), (0, _)) | ((0, _), (1, _)) | ((1, _), (2, _)) | ((2, _), (3, _)) => true,
@@ -593,6 +667,75 @@ fn a_fill_with_no_portable_pair_in_the_cut_restarts_as_a_miss() {
             served_after_the_fill((!untrusted).then_some(&nine[..]))
         );
     }
+}
+
+#[test]
+fn a_warm_open_over_a_lower_root_of_another_id_publishes_and_restarts_warm_and_then_cold_on_shared_reach()
+ {
+    use crate::storage::volume_fixture::root_formats;
+    use crate::storage::{FormatId, Slot};
+    const LOWER: FormatId = FormatId([0x5c; 16]);
+    let (store, media) = warm_volume_certified(0);
+    let reach = shard_record(&store).reach;
+    assert_eq!(reach, crate::failover::records::Reach::Shared, "premise");
+    let [Some(id), Some(in_b)] = root_formats(&media, 4096) else {
+        panic!("premise: both nominal slots hold a root");
+    };
+    assert!(in_b == id && id != LOWER, "premise: one format ID");
+    crate::storage::place_lower_root(&media, LOWER, Slot::A);
+    let root_slots = |media: &Media| media.borrow()[..2 * IO_UNIT].to_vec();
+    let planted = root_slots(&media);
+    let nine = content(9, 9);
+    let filled = staged_over((store, media), |mut stage| {
+        let owner = stage.owner.as_ref().expect("the warm tenure's owner");
+        assert!(
+            owner.recovery_report().warm.installed > 0,
+            "the open over the two format IDs is warm"
+        );
+        assert_eq!(
+            owner.volume_format_id(),
+            Some(LOWER),
+            "the warm open reports slot A's ID"
+        );
+        fill_then_publish(&mut stage, (9, &nine, false), policy(), Lands::Cut)
+    });
+    assert_eq!(filled.fill, Some(Ok(())));
+    assert!(
+        filled.published_after >= 1,
+        "the warm tenure's cut holds object 9"
+    );
+    let (store, media) = filled.volume.clone();
+    assert!(
+        root_slots(&media) == planted,
+        "the warm tenure and its publication write no root slot"
+    );
+    let warm = served_after_restart(filled.volume, &[1, 2, 3, 4, 9]);
+    assert_eq!(warm, served_after_the_fill(Some(&nine[..])));
+    assert!(
+        root_slots(&media) == planted,
+        "the warm restart writes no root slot"
+    );
+    rewrite(&store, Key::Shard(shard()), |record: ShardRecord| {
+        ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..record
+        }
+    });
+    let cold = served_after_restart((store, media.clone()), &[1, 2, 3, 4, 9]);
+    let missing: Vec<_> = [1, 2, 3, 4, 9]
+        .map(|n| (n, Fetched::Missing, Vec::new()))
+        .into();
+    assert_eq!(
+        cold, missing,
+        "the cold restart serves no object of an earlier tenure"
+    );
+    assert_eq!(
+        root_formats(&media, 4096),
+        [Some(id); 2],
+        "the cold restart reset both slots under the higher root's ID"
+    );
 }
 
 /// An insert with no portable pair in the tenure's suffix restarts as a miss: the FILL goes out after the
@@ -5668,6 +5811,9 @@ fn a_stage_under_the_other_encoding_ends_the_pass_abandoned_with_its_slot_free_a
 #[path = "duties_capture_fallback_tests.rs"]
 mod fallback_tests;
 
+#[path = "duties_capture_run_tests.rs"]
+mod run_tests;
+
 struct UnitWritten {
     step: (u8, Option<Unit>),
     finishing: bool,
@@ -6390,3 +6536,8 @@ mod side_list_tests;
 
 #[path = "duties_capture_absent_pair_tests.rs"]
 mod absent_pair_tests;
+
+#[path = "duties_capture_unspent_retry_tests.rs"]
+mod unspent_retry_tests;
+#[path = "duties_capture_wait_tests.rs"]
+mod wait_tests;
