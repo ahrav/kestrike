@@ -13,6 +13,7 @@ use regex::bytes::NoExpand;
 use regex::{Match, Regex};
 
 use crate::classes::{SPACE, WORD, compiled};
+use crate::control_text::outer_attributes;
 use crate::rust_text::{FUNCTION, IGNORE, code};
 use crate::text::words;
 
@@ -73,7 +74,7 @@ pub struct Function {
 pub fn functions(text: &str) -> Vec<Function> {
     let view = code(text);
     let read = |(header, name): (Match<'_>, String)| {
-        let spans = attributes(&view[..header.start()]);
+        let spans = attributes(text, &view, header.start());
         let holds = |form: &Regex, span: &Range<usize>| form.is_match(&view[span.clone()]);
         let guards = spans.iter().filter(|span| holds(&GUARD, span));
         Function {
@@ -85,8 +86,8 @@ pub fn functions(text: &str) -> Vec<Function> {
     named(&view, &HEADER).into_iter().map(read).collect()
 }
 
-fn attributes(ahead: &str) -> Vec<Range<usize>> {
-    let mut ahead = ahead.trim_end();
+fn attributes(text: &str, view: &str, header: usize) -> Vec<Range<usize>> {
+    let mut ahead = view[..header].trim_end();
     while let Some(rest) = QUALIFIERS.iter().find_map(|word| ahead.strip_suffix(word)) {
         ahead = rest.trim_end();
     }
@@ -97,25 +98,7 @@ fn attributes(ahead: &str) -> Vec<Range<usize>> {
     {
         ahead = rest.trim_end();
     }
-    let mut found = Vec::new();
-    while let Some(rest) =
-        opening(ahead).and_then(|open| ahead[..open].trim_end().strip_suffix('#'))
-    {
-        found.push(rest.len()..ahead.len());
-        ahead = rest.trim_end();
-    }
-    found
-}
-
-fn opening(text: &str) -> Option<usize> {
-    let mut depth = 0_usize;
-    let mut edges = text
-        .ends_with(']')
-        .then(|| text.rmatch_indices(['[', ']']))?;
-    edges.find_map(|(at, edge)| {
-        depth = if edge == "]" { depth + 1 } else { depth - 1 };
-        (depth == 0).then_some(at)
-    })
+    outer_attributes(text, view, ahead.len())
 }
 
 pub fn declarations(text: &str) -> Declarations {
