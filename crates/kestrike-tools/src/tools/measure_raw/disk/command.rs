@@ -346,11 +346,11 @@ impl Command<'_> {
     }
 
     fn released(&mut self) -> Result<(), String> {
-        let Some(seats) = &mut self.seats else {
-            return Ok(());
-        };
-        seats.release(&mut self.drives)?;
-        self.queues = self.mapped()?;
+        if let Some(seats) = &mut self.seats
+            && seats.release(&mut self.drives)?
+        {
+            self.queues = self.mapped()?;
+        }
         Ok(())
     }
 

@@ -323,7 +323,7 @@ impl<'c> Seats<'c> {
             if let Err(reason) = self.seats[at].bind(self.asked) {
                 self.seats[at].refused = Some(reason.clone());
                 return Err(match self.release(drives) {
-                    Ok(()) => Stop::Refused(reason),
+                    Ok(_) => Stop::Refused(reason),
                     Err(left) => Stop::Failed(format!("{reason}; {left}")),
                 });
             }
@@ -396,9 +396,9 @@ impl<'c> Seats<'c> {
         ))
     }
 
-    pub(super) fn release(&mut self, drives: &mut [Drive]) -> Result<(), String> {
+    pub(super) fn release(&mut self, drives: &mut [Drive]) -> Result<bool, String> {
         if self.overstayed.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let mut left = Vec::new();
         for (seat, drive) in self.seats.iter_mut().zip(drives) {
@@ -434,7 +434,7 @@ impl<'c> Seats<'c> {
             }
         }
         match left.is_empty() {
-            true => Ok(()),
+            true => Ok(true),
             false => Err(left.join("; ")),
         }
     }
