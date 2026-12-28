@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 95 |
+| Revision | 96 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for a record of another boot it names the release's clear of that record, which step 3's item on `AlreadyBound` makes, and the bind behind a boot, by steps 1 to 3; for a record of the running boot it holds three reads and an escalation, and no release. |
@@ -224,7 +224,9 @@ the bind has its inputs, its refusals and its verdict in
 - **Precondition:** the entry conditions, their rule on a hosted client among them: for the present
   boot, the operator's recorded account shows that no hosted client ran, and no read of the rule bars.
 - **Target proof:** `{volume_id}` is the volume this bind is planned for, and `{bind_host}` the host it is attached
-  to.
+  to. The planned ID has the form `vol-` and hexadecimal digits: the read takes it as given, the block finds the
+  controller by it without its hyphen, which is the controller's serial, and `kestrike-bind --volume` takes it
+  with its hyphen or without it.
 - **Action:** first, where the operator holds the profile `{ec2_read_profile}`, read the volume's type and its
   Multi-Attach setting:
   `aws ec2 describe-volumes --profile {ec2_read_profile} --region {region} --volume-ids {volume_id} --query 'Volumes[0].[VolumeType,MultiAttachEnabled]' --output text`.
@@ -2360,7 +2362,8 @@ What the read does not see:
   record is no cure, since nothing holds the interval behind it. `bound` and exit 0
   do not show it: where the inspector could not read the record or show each of its devices, step 3 released
   nothing, and neither does this step. The release names a directory and no volume, and it acts on the record
-  it finds there. The release, and a new bind behind it, act on the devices of this host's binding, the ENI
+  it finds there; the release with `--volume {volume_id}` behind `--release`, which step 3's Rollback states,
+  is not this step's command. The release, and a new bind behind it, act on the devices of this host's binding, the ENI
   included where one is recorded: the release
   gives up this host's custody of the controller and restores the recorded ENI, the bind takes both again,
   and neither shows anything of
