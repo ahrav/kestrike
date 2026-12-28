@@ -421,6 +421,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(ceiling_ns / shared * unit_entries),
         ceiling_ns / 1_000_000_000
     ));
+    let room = suffix_payload_cap() / 96;
+    let wide = Sizing::of(64 * GIB, 8_000_000, 1024, 2 * GIB).expect("8,000,000 keys plan");
+    let written = u64::from(wide.layout.entries).div_ceil(unit_entries);
+    let pass_ms = written * shared / 1_000_000;
+    assert_eq!((room / 2, pass_ms), (21_288, 23_818));
+    page.states(&format!(
+        "it spans half the room, {} publications, from that count over the pass's time: {} fills a second at \
+         8,000,000 keys, whose pass takes 23.8 s",
+        grouped(room / 2),
+        room / 2 * 1_000 / pass_ms
+    ));
     let (paced, pressed) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
     let (paced, pressed) = (super::super::unit_ns(paced), super::super::unit_ns(pressed));
     page.states(&format!(
@@ -434,6 +445,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "a volume of more keys than {} bytes admit has no plan under an earlier build",
         grouped(ENGINE_BYTES)
+    ));
+    let least = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES).unwrap_err();
+    assert!(least.refusal.contains("requested: 268438816 }"), "{least}");
+    page.states(
+        "two builds of 27 and 28 December 2026 moved the charge that the plan's cases hold for one sizing from \
+         268,438,792 to 268,438,800 and to 268,438,816 bytes, by 8 and by 16 bytes",
+    );
+    let room_bytes = 1_u64 << 20;
+    page.states(&format!(
+        "Leave {} bytes above the printed count: that holds {} moves of 16 bytes",
+        grouped(room_bytes),
+        grouped(room_bytes / 16)
     ));
 
     let drive = 5_625_000_000_000 / unit * unit;
@@ -1618,7 +1641,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!((few, many), (51, 700));
     page.states(&format!(
         "so a checkpoint of 131,072 objects is {} bytes in {few} commands, and one of {} objects, the most \
-         a plan admits, is {} bytes in {many} commands.",
+         that the absent `engine_bytes` admits, is {} bytes in {many} commands.",
         grouped(small),
         grouped(most),
         grouped(large)
@@ -1652,6 +1675,44 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "The delta blocks add at most {} bytes in {commands} commands of the same kind",
         grouped(journal)
+    ));
+    let ((eight, eight_commands), (twenty, twenty_commands)) = (read(8_000_000), read(20_000_000));
+    let two_ms = |commands: u64, answer_ms: u64| commands * answer_ms / 2;
+    let times = [
+        (eight_commands, 1),
+        (eight_commands, 10),
+        (twenty_commands, 1),
+        (twenty_commands, 10),
+    ];
+    assert_eq!(
+        times.map(|(commands, answer_ms)| two_ms(commands, answer_ms)),
+        [1_524, 15_245, 3_811, 38_115]
+    );
+    page.states(&format!(
+        "one of 8,000,000 objects is {} bytes in {} commands, 1.5 s where the device answers a command in 1 \
+         ms and 15.2 s where it takes 10 ms, and one of 20,000,000 objects is {} bytes in {} commands, 3.8 s \
+         and 38.1 s.",
+        grouped(eight),
+        grouped(eight_commands),
+        grouped(twenty),
+        grouped(twenty_commands)
+    ));
+    let slow = |objects: u64| two_ms(read(objects).1 + commands, 10) <= 60_000;
+    page.states(&format!(
+        "With the {commands} commands of a full delta region behind it, at 10 ms a command the two reads pass \
+         the 60 seconds that the agent gives a restart from {} objects on.",
+        grouped(largest(slow, most, 1 << 32) + 1)
+    ));
+    let parted = |objects: u64| read(objects).0 + journal <= 60 * share.bytes;
+    assert_eq!(
+        (eight * 1_000 / share.bytes, twenty * 1_000 / share.bytes),
+        (11_909, 29_773)
+    );
+    page.states(&format!(
+        "Under a share that its host divides, the same bytes go over the part: 11.9 s and 29.8 s at a part of \
+         {} MiB a second, and past the 60 seconds from {} objects on.",
+        share.bytes >> 20,
+        grouped(largest(parted, most, 1 << 32) + 1)
     ));
     page.states("up to 4 in a load on either device");
 

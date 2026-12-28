@@ -229,12 +229,42 @@ back to back. On an NVMe device a unit comes each 40,960 nanoseconds, and
 each 20,480 while the journal presses, so the two counts are 10,009,740 and
 60,058,563.
 
+On an EBS volume and on a rotating disk the same pace bounds the fills
+beside a pass. A tenure holds at most 42,577
+publications ([How a tenure ends](#how-a-tenure-ends)), past that room each
+PUT ends failed until the tenure rolls, and a roll starts only while no pass
+runs (`Duties::roll_starts` in `crates/kestrike/src/host/duties_roll.rs`).
+So the fills past the room fail until a pass that is open at the room's end
+settles. A pass spans as many publications of the room as arrive in its
+time, and it spans half the room, 21,288 publications, from that count over
+the pass's time: 893 fills a second at 8,000,000 keys, whose pass takes
+23.8 s. From that rate on, every pass that starts in the second half of the
+room is still open at the room's end. The figure is arithmetic over the
+plan's values, and no run on a drive or on a simulated device stands behind
+it.
+
 Every host that owns or stands by for a volume states the same
 `engine_bytes`: a standby whose file omits the key refuses a sizing past
 the default at its plan, ahead of the volume. A build from before the key
 refuses a file that states it, so the line is added behind the build and
 taken out ahead of an earlier one, and a volume of more keys than
 268,435,456 bytes admit has no plan under an earlier build.
+
+State an `engine_bytes` above the least value that holds. The refusal at
+the engine budget prints the charge it asked as `requested`, and that count
+is exact to the byte for the build that printed it. A later build can charge
+the same sizing more: two builds of 27 and 28 December 2026 moved the charge
+that the plan's cases hold for one sizing from 268,438,792 to 268,438,800
+and to 268,438,816 bytes, by 8 and by 16 bytes. An owner whose file states
+the least value of the build before such a move is refused at its next
+start, which ends with status 2, and its supervisor starts it no more. Leave
+1,048,576 bytes above the printed count: that holds 65,536 moves of 16
+bytes, and the host holds that much more for the owner. A build that changes
+what it charges for an entry moves the charge by that change for each entry,
+which no fixed room holds, and a file that omits the key at the most keys of
+the table above has no room at all. So ahead of a wave the target build's
+`kestrike-inspect plan` runs over each owner's values
+([RB-wave](runbooks/failover/RB-wave.md) step 1).
 
 ## What each owner and each standby takes
 
@@ -838,6 +868,19 @@ inside 7.8 ms, so the charge lengthens the read on such a device and leaves
 it as it is on a slower one. The delta blocks add at most 67,121,152 bytes
 in 257 commands of the same kind, and the commands at and behind the
 journal's first unwritten block are issued a second time.
+
+For a larger owner the rule is the same: the read's time is its count of
+commands times the device's answer time, over two. A slot is 4,096 bytes for
+each 41 objects that rest and one unit more: one of 8,000,000 objects is
+799,223,808 bytes in 3,049 commands, 1.5 s where the device answers a
+command in 1 ms and 15.2 s where it takes 10 ms, and one of 20,000,000
+objects is 1,998,053,376 bytes in 7,623 commands, 3.8 s and 38.1 s. With the
+257 commands of a full delta region behind it, at 10 ms a command the two
+reads pass the 60 seconds that the agent gives a restart from 30,813,223
+objects on. Under a share that its host divides, the same bytes go over the
+part: 11.9 s and 29.8 s at a part of 64 MiB a second, and past the 60
+seconds from 39,632,733 objects on.
+
 `host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_two_at_a_time`
 holds the commands' count and the two outstanding for 131,072 objects on a
 simulated device that holds each command 1 ms and 10 ms, and
