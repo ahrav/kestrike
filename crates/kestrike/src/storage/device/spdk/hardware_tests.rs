@@ -3546,18 +3546,31 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
 }
 
 /// [`recorded`] for a case that attaches as `entry` and as no other: the case's check ahead of its
-/// environment's start ([`fence_premise::start_behind`]). Three holds stand ahead of `connect`, the case's
+/// environment's start ([`fence_premise::start_behind`]). Its holds stand ahead of `connect`, the case's
 /// connection to the metadata service, and of any write, in this order. The state directory passes the owner
 /// lock's rule: a 0700 directory of this user outside `/run`. A local record that stands is the entry's
-/// ([`held_to_entry`]). An `assignment` file that stands verifies under the directory's host key and carries
-/// the entry's key incarnation; a directory with no such file, an empty one or one with a host key alone,
-/// passes this hold and is written as [`recorded`] writes it. Behind the write the local record is held to
-/// the entry again.
+/// ([`held_to_entry`]). An `assignment` file that stands verifies under the directory's host key, carries
+/// the entry's key incarnation, names the instance of `host` and then the volume of `lock`'s mappings,
+/// the two [`recorded`] writes an assignment for, and owns the local record that stands beside it, by the
+/// record rule of the attach admission (`failover::admission::validate_record`): the record names the
+/// assignment's instance, volume and attachment. An attach entry's key incarnation is the same on every
+/// volume and instance, so a directory that a run of the entry filled for another volume or instance
+/// carries it, and the attach behind the case refuses such a directory only behind the environment's start.
+/// A directory with no `assignment` file, an empty one or one with a host key alone, passes the assignment's
+/// holds and is written as [`recorded`] writes it. Behind the write the local record is held to the entry
+/// again.
 ///
 /// # Errors
 ///
 /// In words: the directory the rule refuses, the refusal of [`held_to_entry`] ahead of the write or behind
-/// it, an assignment that does not verify, and the key incarnation it carries where that is not the entry's.
+/// it, an assignment that does not verify, the key incarnation it carries where that is not the entry's, the
+/// instance or the volume it names where that is not the host's or the mappings', and a local record it does
+/// not own.
+///
+/// # Panics
+///
+/// As [`recorded`] does. Where an assignment stands, a host whose instance does not read, and mappings that
+/// do not read or record no volume, panic here ahead of `connect` as they would in [`recorded`] behind it.
 #[cfg(test)]
 fn recorded_as<M: crate::bind::Metadata>(
     lock: &mut OwnerLock,
@@ -3565,6 +3578,9 @@ fn recorded_as<M: crate::bind::Metadata>(
     entry: u32,
     connect: impl FnOnce() -> M,
 ) -> Result<(), String> {
+    use crate::failover::admission::validate_record;
+    use crate::failover::identity::Key;
+    use crate::failover::record::Binding;
     use crate::failover::restart::{Local, LocalSource};
     lock.check_authority_directory().map_err(|error| {
         format!("not a 0700 state directory of this user outside /run: {error:?}")
@@ -3582,6 +3598,36 @@ fn recorded_as<M: crate::bind::Metadata>(
                 "the state directory's assignment carries key incarnation {held}, and this run attaches as \
                  entry {entry}, whose key incarnation is one above its number"
             ));
+        }
+        let named = signed.fields();
+        let (instance, _) = host.instance_and_boot().unwrap();
+        if named.instance != instance {
+            return Err(format!(
+                "the state directory's assignment names the instance {}, and this host is the instance \
+                 {instance}",
+                named.instance
+            ));
+        }
+        let volume = lock.mappings().unwrap().nvme.unwrap().volume;
+        if named.volume != volume {
+            return Err(format!(
+                "the state directory's assignment names the volume {}, and the owner lock's mappings record \
+                 the volume {volume}",
+                named.volume
+            ));
+        }
+        if let Ok(record) = lock.local() {
+            let binding = Binding {
+                instance,
+                volume,
+                attachment: named.attachment.clone(),
+            };
+            let key = Key::attachment(named.incarnation);
+            validate_record(&binding, key, Some(Ok(record))).map_err(|refused| {
+                format!(
+                    "the state directory's assignment does not own its local record: {refused:?}"
+                )
+            })?;
         }
     }
     recorded(lock, host, &connect(), entry);
