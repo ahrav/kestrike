@@ -541,6 +541,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 clock.since_us = clock.since_us.max(requested.last_us);
             }
             let owner = record.owner;
+            let mut rivals = (volume.live_hosts()).filter(|&other| other != host && other != owner);
+            let unoffered = clock.reached < Reached::Attached
+                && requested.is_none()
+                && view.listing(record.active).is_none()
+                && !rivals.any(|other| volume.enrolled(other).is_some());
             if reached == Reached::Waits && shown != Some(false) && !enrolled && !unjudged(host) {
                 clock.since_us = now_us;
             }
@@ -562,7 +567,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         && unjudged(owner)
                 }
             };
-            if (stands || (enrolled && shown.is_none())) && !stood.contains(&held.shard) {
+            if (stands || unoffered || (enrolled && shown.is_none()))
+                && !stood.contains(&held.shard)
+            {
                 stand(&mut clock);
             }
             let spoke_us = reports.taken_us(host).unwrap_or(0);
