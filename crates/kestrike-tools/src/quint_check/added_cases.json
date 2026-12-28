@@ -238,10 +238,13 @@
 {"family": "join", "name": "join-coverage-replacement-reach-witnessReturnThenServes", "after": "join-coverage-replacement-reach-witnessNewDiskReopened"},
 {"family": "join", "name": "join-coverage-replacement-reach-witnessReturnBehindLabel", "after": "join-coverage-replacement-reach-witnessReturnThenServes"},
 {"family": "join", "name": "join-coverage-replacement-reach-witnessLateReply", "after": "join-coverage-replacement-reach-witnessReturnBehindLabel"},
-{"family": "join", "name": "join-coverage-replacement-reach-witnessUnknownCommit", "after": "join-coverage-replacement-reach-witnessLateReply"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessLateReplyBehindReturn", "after": "join-coverage-replacement-reach-witnessLateReply"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessUnknownCommit", "after": "join-coverage-replacement-reach-witnessLateReplyBehindReturn"},
 {"family": "join", "name": "join-coverage-replacement-mutant-generation-write-clears-the-pages", "after": "join-coverage-replacement-reach-witnessUnknownCommit"},
 {"family": "join", "name": "join-coverage-replacement-mutant-warm-load-keeps-covered-entries", "after": "join-coverage-replacement-mutant-generation-write-clears-the-pages"},
 {"family": "join", "name": "join-coverage-replacement-mutant-refused-write-acknowledged", "after": "join-coverage-replacement-mutant-warm-load-keeps-covered-entries"},
-{"family": "join", "name": "join-coverage-replacement-mutant-generation-write-keeps-the-label", "after": "join-coverage-replacement-mutant-refused-write-acknowledged"}
+{"family": "join", "name": "join-coverage-replacement-mutant-generation-write-keeps-the-label", "after": "join-coverage-replacement-mutant-refused-write-acknowledged"},
+{"family": "join", "name": "join-coverage-replacement-mutant-label-compare-admits-any-disk", "after": "join-coverage-replacement-mutant-generation-write-keeps-the-label"},
+{"family": "join", "name": "join-coverage-replacement-mutant-displaced-fill-ignores-coverage", "after": "join-coverage-replacement-mutant-label-compare-admits-any-disk"}
 ]
 }

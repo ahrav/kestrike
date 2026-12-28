@@ -44,7 +44,7 @@ fn holds(name: &str) -> bool {
 fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_recorded() {
     let mut cases = vec![forms::typecheck("join").unwrap()];
     cases.extend((FAMILY.module.cases)(None).unwrap());
-    assert_eq!(cases.len(), 38);
+    assert_eq!(cases.len(), 41);
     cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 26);
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
@@ -113,48 +113,54 @@ type Replaced = Option<(&'static str, &'static str)>;
 
 /// Each row gives a case of `coverage-replacement` as its name, its invariant or witness, its replacement and the
 /// SHA-256 of its `case.qnt`.
-const REPLACEMENT: [(&str, &str, Replaced, &str); 11] = [
+const REPLACEMENT: [(&str, &str, Replaced, &str); 14] = [
     (
         "safety",
         "safety",
         None,
-        "e2fcf01178140386263da08f496454abece11a3c349340433c83b5770679ba6f",
+        "7ebc446e3bb69486815309352a52e68c7e76ccf061f2bcdcfc429702122ba66d",
     ),
     (
         "reach-witnessOldDiskReopened",
         "witnessOldDiskReopened",
         None,
-        "4b50cf144b83ee2a302addb220cb91be82f7748f1f8f69018901a07b5ed0dbfb",
+        "165c0250ea180c35327b91b415c9b676f419c5ec0131af07659108c4f339b088",
     ),
     (
         "reach-witnessNewDiskReopened",
         "witnessNewDiskReopened",
         None,
-        "848e140c39fa7ddee2e384a624727c10057d98c432a3c6dd85747ed7f539d263",
+        "c218d549d82a61a873adae8283762f160bd2f8f77d6c9c20dc13ef55c72e6ba6",
     ),
     (
         "reach-witnessReturnThenServes",
         "witnessReturnThenServes",
         None,
-        "d83ac7d3e30868d343406ecf1df640623e6d630bea734065e2fad4cd45bad12b",
+        "ec25ab279b3781e43a259a4cad90e83624a509f1e8a6cea64b939029ee6cf748",
     ),
     (
         "reach-witnessReturnBehindLabel",
         "witnessReturnBehindLabel",
         None,
-        "8864cd4e3339f3ba83bcf419f318de4e71f1f49c0b8aa6bbe7548264acc8eadf",
+        "ddba82c172e7386373886fa20a71c99c8b776076095249c37b980046e394080e",
     ),
     (
         "reach-witnessLateReply",
         "witnessLateReply",
         None,
-        "ed55acb4863d6db5e5156bdb0b756540f43d2f2629ce62f1cf9fc1fa40b89d43",
+        "9d840b58b273b1212846826ab9163826da92ee3aa8fcb1cb9ddf0c33e12ac7cc",
+    ),
+    (
+        "reach-witnessLateReplyBehindReturn",
+        "witnessLateReplyBehindReturn",
+        None,
+        "370297b878556fb416f56da2e169f72cf5f9ea53db5a2e9b887501f81424afb1",
     ),
     (
         "reach-witnessUnknownCommit",
         "witnessUnknownCommit",
         None,
-        "82e4b3b9b0cca755a21a9ab9e3890d7be83f1733386e596f8d9778dd2a907b92",
+        "ec7d5e6c5d7e62168e7a3c2146e68721aa33d513611b7ebe261fe12ed0389cff",
     ),
     (
         "mutant-generation-write-clears-the-pages",
@@ -166,7 +172,7 @@ const REPLACEMENT: [(&str, &str, Replaced, &str); 11] = [
                 "base' = P::st.ten,"
             ),
         )),
-        "8ead2cd010d21a985dd3664122df9924e2cf61636df2cdd72d38ba603b38c60f",
+        "23e6c7636d32d5dd4c8049c904fd5d08ca077c27a236edf4d4b19e5c56560c9f",
     ),
     (
         "mutant-warm-load-keeps-covered-entries",
@@ -175,7 +181,7 @@ const REPLACEMENT: [(&str, &str, Replaced, &str); 11] = [
             "acked: P::st.acked.union(omitted(P::st, C::extend(C::cov.get(r.t), r.page, r.value))) }",
             "acked: P::st.acked }",
         )),
-        "d97e19151f7afec1083a1e48105d174e33efcd40100318d5789d3baf71799934",
+        "86d2a9a0a49bbc2602fff38b4c02d2afda2a049285887942ddd7c98653c8a5a6",
     ),
     (
         "mutant-refused-write-acknowledged",
@@ -187,13 +193,28 @@ const REPLACEMENT: [(&str, &str, Replaced, &str); 11] = [
                 "observed' = if (r.kind == \"cover\") observed.union(Set((r.t, r.k, r.v))) else observed,"
             ),
         )),
-        "17afee548ebd7272dbe423bf3d492eee84ee25c88b456c0986f85687e2315b06",
+        "706ca6fd5d160fc98abc43ea6e93c7221129abc7fe0a1ed0c5b69c091b6a3aa0",
     ),
     (
         "mutant-generation-write-keeps-the-label",
         "OldDiskStaysClosed",
         Some(("label' = 0, disk' = 2,", "label' = label, disk' = 2,")),
-        "fff2385c30a349b23321a2d64fb90723fc13fe84cb4687820f6d8901e4c86418",
+        "1f0ce0ec1f94a9d070b5ed07fd7110b23da10289d6d2257e26abdcf5373842a6",
+    ),
+    (
+        "mutant-label-compare-admits-any-disk",
+        "OldDiskStaysClosed",
+        Some(("label == d or (label == 0 and d == 2)", "true")),
+        "594cc73dc34c4d35f1514361f6ffa9b8e6d64a2c1ab901c7b98ea9de2e2ba2dd",
+    ),
+    (
+        "mutant-displaced-fill-ignores-coverage",
+        "NoCoveredBytes",
+        Some((
+            "not(C::covered(C::cov.get(away.srv), k + 1, 1)), joint,",
+            "joint,",
+        )),
+        "86edf5db92a2c406daedf6a5037cf8006bfb67de737cb308b0e553e26f1012ff",
     ),
 ];
 
@@ -668,7 +689,7 @@ fn no_join_mutant_repeats_a_registered_mutant() {
             .filter(|c| !c.fields().mutations.is_empty())
             .count()
     };
-    assert_eq!(mutated(&join), 12);
+    assert_eq!(mutated(&join), 14);
     assert!(mutated(&others) > 0);
     assert_eq!(repeats(&join, &others), None);
     let twin = join

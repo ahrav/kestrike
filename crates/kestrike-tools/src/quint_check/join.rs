@@ -206,6 +206,7 @@ const PROJECTIONS: &[Row] = &[
             "witnessReturnThenServes",
             "witnessReturnBehindLabel",
             "witnessLateReply",
+            "witnessLateReplyBehindReturn",
             "witnessUnknownCommit",
         ],
         mutants: &[
@@ -247,6 +248,21 @@ const PROJECTIONS: &[Row] = &[
                 "OldDiskStaysClosed",
                 "witnessReturnThenServes",
                 &[("label' = 0, disk' = 2,", "label' = label, disk' = 2,")],
+            ),
+            (
+                "label-compare-admits-any-disk",
+                "OldDiskStaysClosed",
+                "witnessReturnBehindLabel",
+                &[("label == d or (label == 0 and d == 2)", "true")],
+            ),
+            (
+                "displaced-fill-ignores-coverage",
+                "NoCoveredBytes",
+                "witnessLateReply",
+                &[(
+                    "not(C::covered(C::cov.get(away.srv), k + 1, 1)), joint,",
+                    "joint,",
+                )],
             ),
         ],
     },

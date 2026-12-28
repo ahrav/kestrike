@@ -750,7 +750,7 @@ The join family's mutant
 `join-coverage-preserve-mutant-acknowledged-entry-stays-live` takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
 the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
-recorded `joins.qnt`. The eleven cases of the projection `coverage-replacement` take their fields and argv
+recorded `joins.qnt`. The fourteen cases of the projection `coverage-replacement` take their fields and argv
 from the recorded rows of `coverage-preserve`, whose prefix they share, under their own bound,
 invariants and replacements, and hold each `case.qnt` to a digest of its own.
 The preserve family's case takes its
