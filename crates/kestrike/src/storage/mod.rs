@@ -1301,7 +1301,7 @@ pub(crate) use recovery::checkpoint::{
     WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM, WRITTEN_VERSION as CHECKPOINT_WRITTEN_VERSION,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::checkpoint_tests::later_unit_0;
+pub(crate) use recovery::checkpoint_tests::{later_unit_0, unit_0_parts};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta::{
     PAYLOAD_BLOCKS as SUFFIX_PAYLOAD_BLOCKS, payload_cap as suffix_payload_cap, room as delta_room,

@@ -9160,6 +9160,7 @@
         "failover::rollout::tests::gate::a_gate_built_anew_keeps_the_name_an_old_report_gives_of_a_volume_the_earlier_gate_read_deleted",
         "failover::rollout::tests::rules::a_rebuilt_row_under_a_retry_identity_replaces_nothing_with_another_count_or_kind_and_is_refused_on_another_volume",
         "failover::rollout::tests::gate::this_build_reads_checkpoint_versions_0_to_3_and_writes_2_and_stands_beside_the_keyed_build_and_beside_the_writer_of_3",
+        "host::plan::tests::a_capture_of_this_build_states_in_unit_0_the_parts_of_the_version_its_row_declares_as_written",
         "failover::rollout::tests::gate::the_gate_admits_this_build_beside_the_keyed_build_and_beside_the_writer_of_version_3_and_refuses_that_writer_beside_a_build_that_reads_through_version_2_alone",
         "failover::rollout::tests::gate::the_gate_starts_no_host_on_a_build_of_today_behind_this_build_where_it_cannot_read_a_host_s_build",
         "failover::rollout::tests::gate::the_gate_starts_no_host_on_this_build_beside_a_host_whose_build_it_cannot_hold_to_version_2",

@@ -3027,6 +3027,11 @@ pub(crate) fn reseal_of(checkpoint: Checkpoint, unit: &mut [u8; UNIT_LEN], at: u
     .unwrap();
 }
 
+pub(crate) fn unit_0_parts(unit: &[u8]) -> u64 {
+    let at = layout().1.header_bytes() + 24;
+    u64::from_le_bytes(unit[at..at + 8].try_into().expect("one whole unit"))
+}
+
 pub(crate) fn later_unit_0(shard: Shard, (session, capture): (u64, u32), unit: &mut [u8]) {
     let unit: &mut [u8; UNIT_LEN] = unit.try_into().expect("one whole unit");
     let at = layout().1.header_bytes() + 24;

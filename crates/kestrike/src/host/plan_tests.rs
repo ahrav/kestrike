@@ -2944,6 +2944,33 @@ fn an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popul
     );
 }
 
+#[test]
+fn a_capture_of_this_build_states_in_unit_0_the_parts_of_the_version_its_row_declares_as_written() {
+    use crate::failover::rollout::{Family, FormatSet};
+    let config = six_keys();
+    let plan = planned(&config).expect("the configuration plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let mut rounds = 0_u64;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if (rounds.is_multiple_of(50) && opened(&volume)) || rounds == CEILING_ROUNDS {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    let named = (volume.shard().checkpoint).expect("the record names the open's checkpoint");
+    let unit = (plan.layout().prefix_unit(named.slot, 0)).expect("the named slot's unit 0");
+    let at = usize::try_from(unit).unwrap() * IO_UNIT;
+    let parts = crate::storage::unit_0_parts(&volume.media.borrow()[at..at + IO_UNIT]);
+    let written = FormatSet::current().versions(Family::CheckpointUnit).writes;
+    assert_eq!(
+        (parts, written),
+        (1, (2, 2)),
+        "bit 0 of unit 0's word at payload byte 24 states the pair and bit 1 the hand"
+    );
+}
+
 /// The stream targets one owner. `payload` counts `IO_UNIT`s of payload capacity, and `requests` counts GETs.
 struct Mix {
     payload: u64,

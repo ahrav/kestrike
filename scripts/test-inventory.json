@@ -5184,6 +5184,7 @@
             "host::plan::tests::an_owner_of_one_unit_objects_under_the_largest_cap_holds_its_units_to_the_low_unit_mark",
             "host::plan::tests::an_owner_of_sizes_spread_to_the_cap_refuses_at_most_one_in_fifty_of_its_largest_puts",
             "host::plan::tests::an_owner_that_restarts_as_its_plan_does_comes_back_from_a_move_of_its_popular_keys",
+            "host::plan::tests::a_capture_of_this_build_states_in_unit_0_the_parts_of_the_version_its_row_declares_as_written",
             "host::plan::tests::an_owner_whose_tenures_end_in_a_power_cut_keeps_four_reads_in_five_of_a_popular_set",
             "host::plan::tests::an_owner_with_one_key_in_a_thousand_at_the_cap_keeps_a_run_from_each_load_and_refuses_its_largest_puts_at_most_once_a_tenure",
             "host::plan::tests::the_plan_and_the_serving_gate_agree_on_the_shape_of_each_kind",
