@@ -59,9 +59,6 @@ const HEADER_IN_FIRST: usize = BLOCK_LEN - DOMAIN_LEN;
 const RUN: usize = 16;
 const HINTS: usize = RUN;
 
-/// `Direction::ClientToOwner` requires a body length divisible by `FOLD_STEP` for the digest pass to return a body CRC32C.
-const FOLD_STEP: usize = 1024;
-
 /// Memo slots per peer: one for each of GET, START, DATA, ACK and COMPLETE and one for each of PUT BEGIN, PUT AUTHORITY, PUT PREPARE, PUT READY, PUT DATA, PUT ACK and PUT RESULT, a transfer's ordinary traffic, and one that every other kind shares. A frame's first block holds the endpoint, the direction, the peer session epoch and the header's first 48 bytes: the magic, the version, the kind, the principal, the key epoch, the owner boot nonce and the first eight bytes of the client boot nonce. The request ID and every later field but the epoch lie in later blocks, so the frames of one kind in one session and direction share one block: concurrent uploads of one peer, whose control frames alternate in kind, each find their kind's block memoized. Whole-block comparisons on lookup preserve correctness across slot collisions.
 const MIDSTATES: usize = 13;
 
@@ -631,7 +628,7 @@ impl KeyRing {
         )
     }
 
-    /// The first result equals [`frame_digest`](Self::frame_digest). When `digest_direction(header.kind as u8) == Some(direction)`, the second result is the optional body CRC32C from [`PeerKey::digest_with_crc`], except that `Direction::ClientToOwner` requires a body length divisible by [`FOLD_STEP`]. All other cases return `None` as the second result.
+    /// The first result equals [`frame_digest`](Self::frame_digest). When `digest_direction(header.kind as u8) == Some(direction)`, the second result is the optional body CRC32C from [`PeerKey::digest_with_crc`]. All other cases return `None` as the second result.
     #[inline]
     fn frame_digest_with_crc(
         &self,
@@ -644,10 +641,7 @@ impl KeyRing {
         let header = frame.header();
         let folds = match digest_direction(header.kind as u8) {
             Some(Direction::OwnerToClient) => direction == Direction::OwnerToClient,
-            Some(Direction::ClientToOwner) => {
-                direction == Direction::ClientToOwner
-                    && frame.raw_body().len().is_multiple_of(FOLD_STEP)
-            }
+            Some(Direction::ClientToOwner) => direction == Direction::ClientToOwner,
             None => false,
         };
         if !folds {
