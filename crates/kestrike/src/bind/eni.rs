@@ -27,8 +27,8 @@
 //! and metric, and none that shares those three with a host route, a
 //! main-table route of another device or of a device-less type
 //! (`blackhole`, `unreachable`, `prohibit`, `throw`, `nat`, `xresolve`).
-//! The capture reads the host's complete route listing beside the listing
-//! by device, because `ip` before 6.10 leaves out of a listing by device
+//! The capture reads the host's complete IPv4 route listing beside the IPv4
+//! listing by device, because `ip` before 6.10 leaves out of a listing by device
 //! each route that names its device only in a next hop or a nexthop object,
 //! or names none. A host route stays when the device leaves `ena`, and the
 //! capture passes over it. It refuses with `"routes"` for a route the bind
@@ -127,9 +127,10 @@
 //! address. It refuses every other address
 //! word, including another scope, any label other than the device's name,
 //! `peer` and `deprecated`, any other route of the device in either family,
-//! an IPv4 rule naming the device by its name or an altname, or one of its
-//! IPv4 addresses, an IPv6 rule naming the device by its name or an altname,
-//! or its link-local address, and any IPv6 address beyond one link-local
+//! an IPv4 rule that holds, as a word behind its priority, the device's
+//! name, a word of an altname or one of its IPv4 addresses, an IPv6 rule
+//! whose `iif` or `oif` is, whole, the device's name or an altname, or
+//! whose `src` or `dst` is its link-local address, and any IPv6 address beyond one link-local
 //! address. A host forwarding IPv6 holds the kernel's `anycast fe80::` entry
 //! in the local table, so the capture returns `"routes"`. A
 //! route through a nexthop object, `nhid N`, refuses in either family, since
@@ -790,10 +791,11 @@ pub enum EniError {
     /// network namespace that holds an IPv6 address, or, on a host with
     /// IPv6, in one that holds none while the kernel's own listing of its IPv6
     /// routes holds a route or
-    /// cannot be read (`"tables"`), an IPv4 rule naming the device, one of its
-    /// altnames or one of its IPv4 addresses, or an IPv6 rule outside its
-    /// row or naming the
-    /// device, one of its altnames or its link-local address (`"rules"`),
+    /// cannot be read (`"tables"`), an IPv4 rule that holds, as a word behind
+    /// its priority, the device's name, a word of one of its altnames or
+    /// one of its IPv4 addresses, or an IPv6 rule outside its row or one
+    /// whose `iif` or `oif` is, whole, the device's name or one of its
+    /// altnames, or whose `src` or `dst` is its link-local address (`"rules"`),
     /// an IPv6 address beyond one link-local address (`"ipv6"`), a master
     /// (`"master"`), or a device of its network namespace stacked on the
     /// device (`"upper"`); release
