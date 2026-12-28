@@ -167,6 +167,12 @@ pub(super) fn condition(of: String, record: &Doc, kind: &str) -> Result<Settings
     Ok(Settings { of, held })
 }
 
+pub(super) fn declared(series: &Series) -> Settings {
+    let of = "the series".to_owned();
+    let held = vec![("condition", series.condition.clone())];
+    Settings { of, held }
+}
+
 type Read<'r> = &'r dyn Fn(&str) -> Result<String, String>;
 
 pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, String> {

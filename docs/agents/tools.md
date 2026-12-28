@@ -4888,7 +4888,8 @@ without words prints the words of a refusal and the exit codes.
   the drive reports of its write cache. The offered rate of a raw side is fio's own, within 1 percent of the rate
   that was asked: the division over queues and sizes rounds down. An equal rate does not show an equal split.
 - The raw point runs behind a condition record of its own and reads `as-found` itself; its condition is then that
-  record's. A drive's namespace is the NSID on the raw side and the number of the node's name on the cache's, since
+  record's. A side of another condition than its series states is refused as an unequal pair is. A drive's
+  namespace is the NSID on the raw side and the number of the node's name on the cache's, since
   no record of an owner states an NSID. The two agree on a drive of one namespace.
 - One series holds one build, one shape and one value each of `compare`, `clock`, `journal` and `run_phases`. The
   record names them, `unstated` where the host's record has no such member.

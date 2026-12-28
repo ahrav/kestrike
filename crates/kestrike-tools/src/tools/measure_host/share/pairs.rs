@@ -83,6 +83,7 @@ impl Series {
             let made =
                 settings::condition(of, &side.condition, self.workload.kind()).map_err(unread)?;
             made.alike(settings)?;
+            settings::declared(self).alike(settings)?;
         }
         match &sides[..] {
             [(_, raw), (_, cache)] => raw.alike(cache),

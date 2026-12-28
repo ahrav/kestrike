@@ -22,7 +22,7 @@ the record of measure-raw point, the record of measure-host judge and the record
 ahead of each. This command judges no ceiling and prints no share.
 A refusal prints one word and the reason, for unlike with both sides' settings:
   unread     a file or member that is absent, not read, of another digest or of no known form
-  unlike     two sides of a pair, a side and its condition, or two cache sides of different settings
+  unlike     two sides of a pair, a side and its condition or series, or two cache sides of different settings
   condition  a condition other than fresh and preconditioned
   count      under ten pairs, or another count than was set ahead of the first run
   order      instants against the order that the series states
