@@ -1771,6 +1771,51 @@ fn a_dangling_link_at_a_listed_fixed_name_refuses_a_receipt_that_an_absent_fixed
     );
 }
 
+#[test]
+fn a_fixed_record_whose_read_behind_its_pin_answers_not_found_refuses_the_receipt() {
+    let state = state("receipt-fixed-unread");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let receipt = outside.join("receipt");
+    fs::write(&receipt, b"a receipt").unwrap();
+    fs::write(state.join(MAPPINGS_NAME), b"a record").unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let shown = lock.state_dir().join(MAPPINGS_NAME);
+    let plain = open_receipt(&receipt, &lock).map(drop);
+    let operations = ["statx", "fstat"];
+    let refused = operations.map(|operation| {
+        let mut placed = operation == "statx";
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+            let ours = opened.to_string() == MAPPINGS_NAME;
+            let failed = ours && asked == operation && placed;
+            placed |= ours && asked == "statx";
+            failed.then_some(libc::ENOENT)
+        })));
+        let opened = open_receipt(&receipt, &lock).map(drop);
+        crate::bind::STAND_IN_READ.set(None);
+        opened
+    });
+    drop(lock);
+    let kept = fs::read(&receipt).unwrap();
+    fs::remove_file(&receipt).unwrap();
+    fs::remove_dir(&outside).unwrap();
+    remove(&state);
+    assert_eq!(
+        plain,
+        Ok(()),
+        "premise: the receipt opens beside the record"
+    );
+    let missing = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let expected = operations.map(|operation| {
+        Err(format!(
+            "receipt: {}: {operation} of {MAPPINGS_NAME} behind its open: {missing}",
+            shown.display()
+        ))
+    });
+    assert_eq!(refused, expected, "[the mount read, the metadata read]");
+    assert_eq!(kept, b"a receipt", "the receipt's bytes");
+}
+
 /// `BEHIND_OPEN` moves a fixed record or its staging file out of the state directory ahead of the fixed-name
 /// probes, and `BEHIND_FIXED` puts it back between those probes and the state listing. The receipt is a hard link
 /// in another directory, so its parent and its resolved path stand outside the state, and the state listing alone

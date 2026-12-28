@@ -12,7 +12,7 @@ use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use kestrike::failover::rollout::Family;
@@ -44,6 +44,9 @@ mod local_fs;
     reason = "this target expects the lines of its own binary's formats alone"
 )]
 mod version;
+
+#[path = "support/file_size_limit.rs"]
+mod file_size_limit;
 
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
@@ -77,6 +80,47 @@ fn status(output: &Output) -> Option<i32> {
 /// The arguments that scan the whole of `image`.
 fn scan(image: &Path) -> Output {
     inspect(&["--image".as_ref(), image.as_os_str()])
+}
+
+/// Makes a FIFO at `path` and leaves both its ends closed.
+fn fifo(path: &Path) {
+    let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
+    let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// If `try_wait` reports a running child at the ten-second deadline, `ended` attempts to kill the child, waits
+/// for it, and panics. The deadline bounds an open that waits for a pipe's writer.
+fn ended(mut command: Command) -> std::io::Result<Output> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the command waited at a pipe: {command:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output()
+}
+
+fn limited(command: &mut Command, limit: u64) -> Output {
+    file_size_limit::capped(command.env_clear(), limit)
+        .output()
+        .unwrap()
+}
+
+/// The zero-byte limit identifies which signal, if any, ends the shell when it writes to the regular file `taken`.
+fn limit_s_signal(taken: fs::File) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", "echo line"]).stdout(taken);
+    limited(&mut shell, 0).status.signal()
 }
 
 #[test]
@@ -350,26 +394,13 @@ fn a_word_given_twice_is_refused_ahead_of_the_open_and_a_range_takes_one_spellin
 #[test]
 fn a_writerless_fifo_is_refused_without_blocking() {
     let dir = scratch("fifo");
-    let fifo = dir.join("image.fifo");
-    let c_path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
-    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+    let pipe = dir.join("image.fifo");
+    fifo(&pipe);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+    command
         .env_clear()
-        .args(["--image".as_ref(), fifo.as_os_str()])
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("the open of a writerless FIFO blocked");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let output = child.wait_with_output().unwrap();
+        .args(["--image".as_ref(), pipe.as_os_str()]);
+    let output = ended(command).unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(status(&output), Some(2), "{stderr}");
     assert!(
@@ -757,57 +788,38 @@ fn scan_stdout(image: &Path) -> Vec<u8> {
 
 #[test]
 fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
-    use std::os::unix::process::ExitStatusExt;
     let dir = scratch("output-limit");
     let image = dir.join("golden.img");
     fs::write(&image, golden()).unwrap();
     let report = dir.join("report");
-    let limited = |script: &str, words: &[&OsStr], out: fs::File| {
-        Command::new("/bin/sh")
-            .env_clear()
-            .current_dir(&dir)
-            .args(["-c", script, "sh"])
-            .args(words)
-            .stdout(out)
-            .output()
-            .unwrap()
-    };
-    let created = fs::File::create(&report).unwrap();
-    let premise = limited("ulimit -f 0; echo report", &[], created);
+    let created = || fs::File::create(&report).unwrap();
     assert_eq!(
-        premise.status.signal(),
+        limit_s_signal(created()),
         Some(libc::SIGXFSZ),
-        "premise: a write at the limit ends a process by the limit's signal: {premise:?}"
+        "premise: a write at the limit ends a process by the limit's signal"
     );
-    let words: [&OsStr; 3] = [
-        OsStr::new(env!("CARGO_BIN_EXE_kestrike-inspect")),
-        "--image".as_ref(),
-        image.as_os_str(),
-    ];
-    let opened = fs::OpenOptions::new().write(true).open(&report).unwrap();
-    let output = limited("ulimit -f 0; exec \"$@\"", &words, opened);
+    let command = |words: &[&OsStr]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+        command.args(words);
+        command
+    };
+    let words: [&OsStr; 2] = ["--image".as_ref(), image.as_os_str()];
+    let output = limited(command(&words).stdout(created()), 0);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(status(&output), Some(2), "{output:?}");
     assert!(stderr.contains(": writing the report of "), "{stderr}");
     assert_eq!(fs::read(&report).unwrap(), b"");
-    let unused = fs::File::open(&report).unwrap();
-    let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words[..1], unused);
+    let refused = limited(command(&[]).stderr(created()), 0);
     assert_eq!(status(&refused), Some(2), "{refused:?}");
     assert_eq!(fs::read(&report).unwrap(), b"");
     for (name, near) in NEAR_MISSES {
-        let words: Vec<&OsStr> = words[..1]
-            .iter()
-            .copied()
-            .chain(near.iter().map(OsStr::new))
-            .collect();
-        let unused = fs::File::open(&report).unwrap();
-        let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words, unused);
+        let words: Vec<&OsStr> = near.iter().map(OsStr::new).collect();
+        let refused = limited(command(&words).stderr(created()), 0);
         assert_eq!(status(&refused), Some(2), "{name}: {refused:?}");
         assert_eq!(fs::read(&report).unwrap(), b"", "{name}");
     }
 
-    // A write that fails behind the image's line: a limit of eight blocks takes that line, which the scan
-    // writes ahead of its first read, and not the record lines of 64 records.
+    // The 8,192-byte limit places the write failure after the image line, partway through the 64-record output.
     let many = dir.join("many.img");
     fs::write(&many, golden().repeat(64)).unwrap();
     let whole = scan(&many);
@@ -822,11 +834,10 @@ fn a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal() {
         .expect("a summary line");
     assert!(
         ahead > 8192,
-        "premise: the record lines of 64 records pass 8,192 bytes, the most eight blocks hold: {ahead}"
+        "premise: the record lines of 64 records pass 8,192 bytes, the limit: {ahead}"
     );
-    let words: [&OsStr; 3] = [words[0], "--image".as_ref(), many.as_os_str()];
-    let created = fs::File::create(&report).unwrap();
-    let output = limited("ulimit -f 8; exec \"$@\"", &words, created);
+    let words: [&OsStr; 2] = ["--image".as_ref(), many.as_os_str()];
+    let output = limited(command(&words).stdout(created()), 8192);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(status(&output), Some(2), "{output:?}");
     assert!(stderr.contains(": writing the report of "), "{stderr}");
@@ -2619,8 +2630,7 @@ mod format_words {
     use kestrike::version::{Declared, SET_BYTES};
     use sha2::Digest;
 
-    use super::clock_probe::{ended, fifo};
-    use super::{inspect, scratch, status, version};
+    use super::{ended, fifo, inspect, limit_s_signal, limited, scratch, status, version};
 
     const CENSUS: &str = "family=Census reads=1-1 writes=1-1\n";
     const PROBE: &str = "family=Probe reads=1-1 writes=1-1\n";
@@ -2632,7 +2642,7 @@ mod format_words {
     const COMPARE: &str = "give format-compare --present <file> --target <file> [--command start|rollback]
   each file holds one set as format-set prints it, and each row is read by its family's name
   --command names the command the answer is for, start where it is not given: in the Link family a start needs the target to read every version the present build writes, and a rollback needs the present build to read every version the target writes
-  exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs
+  exit 0: compatible: in every other family each of the two builds reads every version the other writes, and the Link family reads as the command needs; the word compares neither TakeoverFence nor WaveGrade, which a gate compares with its own build
   exit 1: incompatible, with the first family that fails: PresentReads where the present build does not read a version the target writes, TargetReads where the target does not read a version the present build writes
   exit 2: an argument, a file that cannot be read, a file that is no set of this build's form with each family of this build once, or an answer that cannot be written";
 
@@ -2772,12 +2782,73 @@ mod format_words {
         assert_eq!(compared(&dir, &new, &old), said("TargetReads"));
         let both = (new.replace(PROBE, "family=Probe reads=2-2 writes=2-2\n"))
             .replace(&"ab".repeat(32), &"cd".repeat(32));
+        assert_ne!(old.lines().nth(1), both.lines().nth(1));
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
-        assert_eq!(lines[2], "family=WaveGrade reads=1-1 writes=1-1");
-        assert_eq!(lines[5], "family=Probe reads=2-2 writes=2-2");
+        assert_eq!(lines[2], "family=GenerationWait reads=1-1 writes=1-1");
+        assert_eq!(lines[6], "family=Probe reads=2-2 writes=2-2");
         let reversed = format!("{}\n", lines.join("\n"));
         assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn format_compare_refuses_a_set_with_no_generation_wait_row_and_one_whose_window_this_build_s_wait_does_not_cover()
+     {
+        let family = Family::GenerationWait;
+        let wait = format!("{}\n", version::both(family));
+        let (low, high) = FormatSet::current().versions(family).reads;
+        let above = high + 1;
+        let dir = scratch("format-wait");
+        let own = String::from_utf8(inspect(&["format-set".as_ref()]).stdout).unwrap();
+        assert_eq!(own.matches(&wait).count(), 1, "this build's own row");
+        let rowless = own.replace(&wait, "");
+        let later = format!("family=GenerationWait reads={low}-{above} writes={above}-{above}\n");
+        let ahead = own.replace(&wait, &later);
+        let written = FormatSet::current().versions(family).writes;
+        let wider = own.replace(
+            &wait,
+            &format!(
+                "family=GenerationWait reads={low}-{above} writes={}-{}\n",
+                written.0, written.1
+            ),
+        );
+        for (present, target) in [(&wider, &ahead), (&ahead, &wider)] {
+            assert_eq!(
+                compared(&dir, present, target),
+                (Some(0), "compatible\n".to_owned(), String::new())
+            );
+        }
+        let (old, new) = (dir.join("present.set"), dir.join("target.set"));
+        let missing = "the family GenerationWait is missing";
+        let unread = |side: &str| {
+            let answer = format!("incompatible refusal={side}(GenerationWait)\n");
+            (Some(1), answer, String::new())
+        };
+        let unset =
+            |name: &str, path: &Path| (Some(2), String::new(), refusal(name, path, missing));
+        for command in [None, Some("start"), Some("rollback")] {
+            for (present, target, expected) in [
+                (&own, &rowless, unset("--target", &new)),
+                (&rowless, &own, unset("--present", &old)),
+                (&own, &ahead, unread("PresentReads")),
+                (&ahead, &own, unread("TargetReads")),
+            ] {
+                fs::write(&old, present).unwrap();
+                fs::write(&new, target).unwrap();
+                let mut args = words(&old, &new).to_vec();
+                if let Some(command) = command {
+                    args.extend(["--command".as_ref(), OsStr::new(command)]);
+                }
+                let output = inspect(&args);
+                let read = (
+                    status(&output),
+                    String::from_utf8(output.stdout).unwrap(),
+                    String::from_utf8(output.stderr).unwrap(),
+                );
+                assert_eq!(read, expected, "{command:?}");
+            }
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2936,6 +3007,12 @@ mod format_words {
             [Some(0), Some(1)],
             "premise: a plan and a refusal"
         );
+        let full = || fs::OpenOptions::new().write(true).open("/dev/full");
+        let read_only = || fs::File::open("/dev/null");
+        let streams: [(&dyn Fn() -> std::io::Result<fs::File>, &str); 2] = [
+            (&full, "No space left on device (os error 28)"),
+            (&read_only, "Bad file descriptor (os error 9)"),
+        ];
         for (word, args) in [
             ("format-set", &["format-set".as_ref()][..]),
             ("format-compare", &compare[..]),
@@ -2943,68 +3020,90 @@ mod format_words {
             ("plan", &planned[..]),
             ("plan", &unplanned[..]),
         ] {
-            let full = fs::OpenOptions::new()
-                .write(true)
-                .open("/dev/full")
-                .expect("premise: /dev/full opens for writing");
-            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
-                .env_clear()
-                .args(args)
-                .stdout(full)
-                .output()
-                .unwrap();
-            assert_eq!(
-                String::from_utf8_lossy(&output.stderr),
-                format!(
-                    "kestrike-inspect: {word}: writing the answer: No space left on device (os error 28)\n"
-                ),
-                "{args:?}"
-            );
-            assert_eq!(status(&output), Some(2), "{args:?}");
+            for (stream, cause) in streams {
+                let out = stream().expect("premise: the stream opens");
+                let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                    .env_clear()
+                    .args(args)
+                    .stdout(out)
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stderr),
+                    format!("kestrike-inspect: {word}: writing the answer: {cause}\n"),
+                    "{args:?}"
+                );
+                assert_eq!(status(&output), Some(2), "{args:?}: {cause}");
+            }
         }
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_answer_at_the_file_size_limit_ends_2_and_not_by_the_limit_s_signal() {
-        use std::os::unix::process::ExitStatusExt;
         let dir = scratch("format-limit");
         let whole = dir.join("whole.set");
         fs::write(&whole, plain()).unwrap();
-        let answer = dir.join("answer");
-        let limited = |script: &str, words: &[&OsStr]| {
-            Command::new("/bin/sh")
-                .env_clear()
-                .current_dir(&dir)
-                .args(["-c", script, "sh"])
-                .args(words)
-                .stdout(fs::File::create(&answer).unwrap())
-                .output()
-                .unwrap()
-        };
-        let premise = limited("ulimit -f 0; echo answer", &[]);
+        let ahead = dir.join("ahead.set");
+        fs::write(
+            &ahead,
+            plain().replace(CENSUS, "family=Census reads=2-2 writes=2-2\n"),
+        )
+        .unwrap();
+        let taken = dir.join("taken");
+        let created = || fs::File::create(&taken).unwrap();
         assert_eq!(
-            premise.status.signal(),
+            limit_s_signal(created()),
             Some(libc::SIGXFSZ),
-            "premise: a write at the limit ends a process by the limit's signal: {premise:?}"
+            "premise: a write at the limit ends a process by the limit's signal"
         );
-        let inspector = OsStr::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
-        let compare = words(&whole, &whole);
-        let planned = plan_words("1024");
-        for (word, args) in [
-            ("format-set", &["format-set".as_ref()][..]),
-            ("format-compare", &compare[..]),
-            ("plan", &planned[..]),
+        let command = |args: &[&OsStr]| {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+            command.args(args).stdin(Stdio::null());
+            command
+        };
+        let (compare, refuse) = (words(&whole, &whole), words(&whole, &ahead));
+        let (planned, unplanned) = (plan_words("1024"), plan_words("4294967296"));
+        for (word, args, ends) in [
+            ("format-set", &["format-set".as_ref()][..], 0),
+            ("format-compare", &compare[..], 0),
+            ("format-compare", &refuse[..], 1),
+            ("plan", &planned[..], 0),
+            ("plan", &unplanned[..], 1),
         ] {
-            let output = limited("ulimit -f 0; exec \"$@\"", &[&[inspector], args].concat());
-            assert_eq!(
-                String::from_utf8_lossy(&output.stderr),
-                format!(
-                    "kestrike-inspect: {word}: writing the answer: File too large (os error 27)\n"
-                )
-            );
-            assert_eq!(status(&output), Some(2), "{word}");
-            assert_eq!(fs::read(&answer).unwrap(), b"", "{word}");
+            let free = inspect(args);
+            assert_eq!(status(&free), Some(ends), "premise: {args:?}");
+            let answer = free.stdout;
+            for limit in [0, answer.len() - 1] {
+                let output = limited(command(args).stdout(created()), limit as u64);
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stderr),
+                    format!(
+                        "kestrike-inspect: {word}: writing the answer: File too large (os error 27)\n"
+                    ),
+                    "{args:?} at {limit}"
+                );
+                assert_eq!(status(&output), Some(2), "{args:?} at {limit}");
+                assert_eq!(
+                    fs::read(&taken).unwrap(),
+                    answer[..limit],
+                    "{args:?} at {limit}"
+                );
+            }
+        }
+        for refused in [
+            &["format-set", "--digest"][..],
+            &["format-compare"],
+            &["plan"],
+        ] {
+            let args: Vec<&OsStr> = refused.iter().map(OsStr::new).collect();
+            let free = inspect(&args);
+            assert_eq!(status(&free), Some(2), "premise: {refused:?}");
+            assert!(!free.stderr.is_empty(), "premise: {refused:?}");
+            let output = limited(command(&args).stderr(created()), 0);
+            assert_eq!(status(&output), Some(2), "{refused:?}: {output:?}");
+            assert_eq!(output.stdout, b"", "{refused:?}");
+            assert_eq!(fs::read(&taken).unwrap(), b"", "{refused:?}");
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -3018,11 +3117,11 @@ mod plan_word {
 
     use super::{inspect, status};
 
-    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n>
-  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max and object_bytes
-  builds the start plan of the three values with no device, store or port, and prints a first line, sizing, with the values
-  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges the three values alone
-  for a sizing the plan admits, three lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
+    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
+  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
+  builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
+  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges these values alone
+  for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the sizing
@@ -3049,17 +3148,32 @@ mod plan_word {
         run(&words.map(OsStr::new))
     }
 
+    fn keyed(sizing: [&str; 3], engine: &str) -> (Option<i32>, String, String) {
+        let words = [
+            "--engine-bytes",
+            engine,
+            "--volume-bytes",
+            sizing[0],
+            "--keys-max",
+            sizing[1],
+            "--object-bytes",
+            sizing[2],
+        ];
+        run(&words.map(OsStr::new))
+    }
+
     fn charge(volume: u64, keys: u64, object: u64) -> usize {
-        let sizing = Sizing::of(volume, keys, object);
-        sizing.expect("the sizing plans").engine_bytes
+        let sizing = Sizing::of(volume, keys, object, 1 << 28);
+        sizing.expect("the sizing plans").engine_charge
     }
 
     #[test]
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
-            "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888\n\
-             layout units=1148 slots=4 slot_units=28 entries=1088 delta_blocks=1027\n\
+            "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456\n\
+             layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099\n\
              engine charge_bytes={} budget_bytes=268435456\n\
+             budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
              rest objects=1024 placed_bytes=253952\n",
             charge(1 << 30, 1024, 253_888)
         );
@@ -3070,15 +3184,15 @@ mod plan_word {
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
             units_bind.lines().last(),
-            Some("rest objects=4125 placed_bytes=253952")
+            Some("rest objects=3875 placed_bytes=253952")
         );
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
         assert_eq!(
-            (ended, lines[1], lines[3]),
+            (ended, lines[1], lines[4]),
             (
                 Some(0),
-                "layout units=1148 slots=4 slot_units=28 entries=1088 delta_blocks=1027",
+                "layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099",
                 "rest objects=1024 placed_bytes=64"
             )
         );
@@ -3094,13 +3208,16 @@ mod plan_word {
         };
         assert_eq!(
             asked,
-            "sizing volume_bytes=21474836480 keys_max=1830691 object_bytes=20000"
+            "sizing volume_bytes=21474836480 keys_max=1830691 object_bytes=20000 engine_bytes=268435456"
         );
-        let opens = "the values of volume_bytes, keys_max, object_bytes are refused: storage: \
+        let opens = "the values of volume_bytes, keys_max, object_bytes, engine_bytes are refused: storage: \
             EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
         assert!(refusal.starts_with(opens), "{refusal}");
-        assert!(refusal.contains("needs more than one owner"), "{refusal}");
-        let typed = "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=18446744073709551615\n\
+        assert!(
+            refusal.contains("needs more than one owner or a larger `engine_bytes`"),
+            "{refusal}"
+        );
+        let typed = "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=18446744073709551615 engine_bytes=268435456\n\
             the values of object_bytes are refused: the largest object of 18446744073709551615 bytes passes its \
             limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
             object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume that a \
@@ -3109,8 +3226,8 @@ mod plan_word {
             plan("1073741824", "1024", "18446744073709551615"),
             (Some(1), typed.to_owned(), String::new())
         );
-        let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096\n\
-            the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 1148, max: 0 }\n";
+        let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096 engine_bytes=268435456\n\
+            the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 4220, max: 0 }\n";
         assert_eq!(
             plan("0", "1024", "4096"),
             (Some(1), unheld.to_owned(), String::new())
@@ -3118,9 +3235,61 @@ mod plan_word {
         let (ended, widest, said) = plan("18446744073709547520", "1024", "4096");
         assert_eq!((ended, said.as_str()), (Some(1), ""));
         let guard = "the values of volume_bytes, keys_max, object_bytes are refused: the warm load's guard for \
-            1088 object slots and 4503599627369347 payload units passes its limit of 67108864 bytes";
+            1088 object slots and 4503599627366275 payload units passes its limit of 67108864 bytes";
         let refusal = widest.lines().nth(1).expect("the refusal's line");
         assert!(refusal.starts_with(guard), "{refusal}");
+    }
+
+    /// On a 2 GiB volume with 1,024-byte objects, 1,835,008 keys exceed the default 256 MiB engine budget but fit
+    /// within 512 MiB.
+    #[test]
+    fn plan_judges_the_engine_charge_against_the_engine_bytes_it_is_given() {
+        let sizing = ["2147483648", "1835008", "1024"];
+        let over = "the values of volume_bytes, keys_max, object_bytes, engine_bytes are refused: storage: \
+            EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
+        for (ended, printed, said) in [
+            plan(sizing[0], sizing[1], sizing[2]),
+            keyed(sizing, "268435456"),
+        ] {
+            assert_eq!((ended, said.as_str()), (Some(1), ""));
+            let refusal = printed.lines().nth(1).expect("the refusal's line");
+            assert!(refusal.starts_with(over), "{refusal}");
+        }
+        let (ended, printed, said) = keyed(sizing, "536870912");
+        assert_eq!((ended, said.as_str()), (Some(0), ""));
+        let lines: Vec<&str> = printed.lines().collect();
+        assert_eq!(
+            lines[0],
+            "sizing volume_bytes=2147483648 keys_max=1835008 object_bytes=1024 engine_bytes=536870912"
+        );
+        let engine = lines[2].split_once(" budget_bytes=");
+        let (charge, budget) = engine.expect("the engine line's budget");
+        assert_eq!(budget, "536870912");
+        let charge = charge.strip_prefix("engine charge_bytes=");
+        let charge: u64 = charge.expect("the engine line's charge").parse().unwrap();
+        assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
+        assert_eq!(
+            lines[3],
+            "budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2684354560"
+        );
+        let large = ["137438953472", "20000000", "1024"];
+        let (ended, printed, said) = keyed(large, "4294967296");
+        assert_eq!((ended, said.as_str()), (Some(0), ""));
+        let budgets = printed.lines().nth(3).expect("the budgets' line");
+        let fields: Vec<&str> = budgets.split(' ').collect();
+        let ["budgets", start, headroom, sum] = fields[..] else {
+            panic!("the budgets' line: {budgets}");
+        };
+        let bytes = |field: &str, name: &str| -> u64 {
+            let value = field.strip_prefix(name).expect("the field's name");
+            value.parse().expect("the field's bytes")
+        };
+        let (start, headroom) = (
+            bytes(start, "start_bytes="),
+            bytes(headroom, "headroom_bytes="),
+        );
+        assert!(start > 7 << 30 && headroom > 3 << 30, "{budgets}");
+        assert_eq!(bytes(sum, "sum_bytes="), 4_294_967_296 + start + headroom);
     }
 
     #[test]
@@ -3172,6 +3341,11 @@ mod plan_word {
                     "{name} {outside:?}"
                 );
             }
+            assert_eq!(
+                keyed(["1073741824", "1024", "4096"], outside),
+                refused(&format!("--engine-bytes {count}")),
+                "--engine-bytes {outside:?}"
+            );
         }
         let bytes = OsString::from_vec(vec![b'1', 0xff]);
         let unreadable = [
@@ -3203,11 +3377,12 @@ mod clock_probe {
     use std::fs;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
 
-    use super::{SCAN_USAGE, failing, inspect, scratch, status};
+    use super::{
+        SCAN_USAGE, ended, failing, fifo, inspect, limit_s_signal, limited, scratch, status,
+    };
 
     const MARKER: u64 = 0xD15C;
 
@@ -3764,45 +3939,20 @@ mod clock_probe {
 
     /// A report directed to a regular file at the process's file size limit ends 2, as every report that
     /// cannot be written does, and not by the limit's signal: the word takes that signal as the write's error.
-    /// So does a refused command line whose diagnostic goes to a regular file at the limit. A shell sets the
-    /// limit to zero and becomes the program. The premise shows that under the same limit a write ends a
-    /// process that keeps the signal's default disposition, as the shell itself does.
     #[test]
     fn a_report_at_the_file_size_limit_ends_2_and_not_by_the_limit_s_signal() {
         let fixture = Fixture::new("limit");
         fs::write(fixture.segment(), segment()).unwrap();
         fs::write(fixture.marker(), device(MARKER)).unwrap();
         let report = fixture.0.join("report");
-        let limited = |script: &str, words: &[&OsStr], out: fs::File| {
-            Command::new("/bin/sh")
-                .env_clear()
-                .current_dir(&fixture.0)
-                .args(["-c", script, "sh"])
-                .args(words)
-                .stdout(out)
-                .output()
-                .unwrap()
-        };
-        let created = fs::File::create(&report).unwrap();
-        let premise = limited("ulimit -f 0; echo report", &[], created);
         assert_eq!(
-            premise.status.signal(),
+            limit_s_signal(fs::File::create(&report).unwrap()),
             Some(libc::SIGXFSZ),
-            "premise: a write at the limit ends a process by the limit's signal: {premise:?}"
+            "premise: a write at the limit ends a process by the limit's signal"
         );
-        let (segment, marker) = (fixture.segment(), fixture.marker());
-        let mut words: Vec<&OsStr> = vec![
-            OsStr::new(env!("CARGO_BIN_EXE_kestrike-inspect")),
-            "clock-probe".as_ref(),
-            "--segment".as_ref(),
-            segment.as_os_str(),
-            "--marker".as_ref(),
-            marker.as_os_str(),
-        ];
-        words.extend(settings());
-        let opened = fs::OpenOptions::new().write(true).open(&report).unwrap();
+        let opened = || fs::OpenOptions::new().write(true).open(&report).unwrap();
         let before = listing(&fixture.0);
-        let output = limited("ulimit -f 0; exec \"$@\"", &words, opened);
+        let output = limited(on_the_fixture(&fixture).stdout(opened()), 0);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(status(&output), Some(2), "{output:?}");
         assert!(
@@ -3811,8 +3961,12 @@ mod clock_probe {
         );
         assert_eq!(listing(&fixture.0), before, "the run wrote nothing");
         assert_eq!(fs::read(&report).unwrap(), b"");
-        let unused = fs::File::open(&report).unwrap();
-        let refused = limited("ulimit -f 0; exec \"$@\" 2>>report", &words[..2], unused);
+        let mut refused = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+        refused
+            .current_dir(&fixture.0)
+            .arg("clock-probe")
+            .stderr(opened());
+        let refused = limited(&mut refused, 0);
         assert_eq!(status(&refused), Some(2), "{refused:?}");
         assert_eq!(listing(&fixture.0), before, "the refused run wrote nothing");
     }
@@ -3984,14 +4138,6 @@ mod clock_probe {
         assert_eq!(reads(&fixture, &numeric, 1)[2], floor);
     }
 
-    /// Makes a FIFO at `path`, which no process opens for writing.
-    pub(super) fn fifo(path: &Path) {
-        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-        // SAFETY: `c_path` is a NUL-terminated string that outlives the call.
-        let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
-        assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
-    }
-
     /// The probe's command on the fixture's two paths with [`SETTINGS`], in the fixture's directory.
     fn on_the_fixture(fixture: &Fixture) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
@@ -4005,30 +4151,6 @@ mod clock_probe {
             .arg(fixture.marker())
             .args(SETTINGS);
         command
-    }
-
-    /// Starts `command` and waits for its end under a limit of ten seconds: a child that still runs then is
-    /// killed and the case fails, so an open that waits for a pipe's writer fails its case and does not hold the
-    /// suite. The run is not held to the directory's listing, which reads each entry's bytes and would wait at a
-    /// pipe itself. The error is that of a child that did not start.
-    pub(super) fn ended(mut command: Command) -> std::io::Result<Output> {
-        use std::process::Stdio;
-        use std::time::{Duration, Instant};
-
-        let mut child = command
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while child.try_wait().unwrap().is_none() {
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("the command waited at a pipe: {command:?}");
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        child.wait_with_output()
     }
 
     /// The refusal of a pipe at `path`, the input the word names as `named`: status 2, one sentence on standard

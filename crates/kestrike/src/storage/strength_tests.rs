@@ -40,7 +40,7 @@ use crate::index::Key;
 use crate::oracle::{
     ActionKind, Checkpoint, ClockSample, Custodian, Episode, EvidenceLabel, Failure, Geometry,
     KeyId, Label, NoInformation, OBLIGATIONS, Obligation, OpId, Outcome, Recorder, ReportKind,
-    ResourceKind, Row, SearchBudget, Verdict, Violation, VisibilityCause, check_within,
+    ResourceKind, Row, RuleText, SearchBudget, Verdict, Violation, VisibilityCause, check_within,
 };
 use crate::sim::round::{Act, Actor, round};
 
@@ -83,7 +83,7 @@ struct Strength {
     /// operation the oracle must blame.
     plant: fn(Vec<Row>) -> (Vec<Row>, OpId),
     /// The rule the planted defect must break.
-    rule: &'static str,
+    rule: RuleText,
 }
 
 static STRENGTH: [Strength; 7] = [
@@ -94,7 +94,7 @@ static STRENGTH: [Strength; 7] = [
         run: exact_read,
         premise: complete_read,
         plant: wrong_byte,
-        rule: "a complete read returned bytes other than the label's content",
+        rule: rule!("a complete read returned bytes other than the label's content"),
     },
     Strength {
         obligation: Obligation::History,
@@ -103,7 +103,7 @@ static STRENGTH: [Strength; 7] = [
         run: acknowledged_invalidation,
         premise: lookup_after_invalidation,
         plant: stale_hit,
-        rule: "a hit of a version an acknowledged invalidation covered",
+        rule: rule!("a hit of a version an acknowledged invalidation covered"),
     },
     Strength {
         obligation: Obligation::Custody,
@@ -112,7 +112,7 @@ static STRENGTH: [Strength; 7] = [
         run: reclaimed_extent_reuse,
         premise: reclaim_and_reuse,
         plant: overlapping_extent,
-        rule: "writable extents overlapped",
+        rule: rule!("writable extents overlapped"),
     },
     Strength {
         obligation: Obligation::Resources,
@@ -121,7 +121,7 @@ static STRENGTH: [Strength; 7] = [
         run: released_read,
         premise: released_reports,
         plant: lost_credit,
-        rule: "a production report disagreed with the independent count",
+        rule: rule!("a production report disagreed with the independent count"),
     },
     Strength {
         obligation: Obligation::Progress,
@@ -130,7 +130,7 @@ static STRENGTH: [Strength; 7] = [
         run: funded_reclaim,
         premise: funded_recovery,
         plant: over_budget,
-        rule: "funded recovery exceeded its action bound",
+        rule: rule!("funded recovery exceeded its action bound"),
     },
     Strength {
         obligation: Obligation::Isolation,
@@ -139,7 +139,7 @@ static STRENGTH: [Strength; 7] = [
         run: failed_owner_beside_healthy,
         premise: retained_beside_healthy,
         plant: blocked_peer,
-        rule: "a healthy owner starved past its fixture bound",
+        rule: rule!("a healthy owner starved past its fixture bound"),
     },
     Strength {
         obligation: Obligation::Contain,
@@ -148,7 +148,7 @@ static STRENGTH: [Strength; 7] = [
         run: damaged_later_chunk,
         premise: second_chunk_mismatch,
         plant: failed_chunk_bytes,
-        rule: "bytes from a failed chunk or a later one were exposed",
+        rule: rule!("bytes from a failed chunk or a later one were exposed"),
     },
 ];
 
@@ -1271,7 +1271,7 @@ fn a_slot_accepted_again_over_an_undelivered_command_is_recorded_reused_while_he
         Verdict::Violation(Violation {
             obligation: Obligation::Custody,
             op: reusing,
-            rule: "a resource was reused while a custodian held an earlier incarnation",
+            rule: rule!("a resource was reused while a custodian held an earlier incarnation"),
         })
     );
 }
@@ -1302,7 +1302,7 @@ fn a_buffer_seen_under_an_earlier_incarnation_is_recorded_retaken() {
         Verdict::Violation(Violation {
             obligation: Obligation::Custody,
             op: retaking,
-            rule: "a resource was retaken under an earlier incarnation",
+            rule: rule!("a resource was retaken under an earlier incarnation"),
         })
     );
 }
@@ -1325,7 +1325,7 @@ fn a_buffer_index_seen_again_with_no_sample_out_of_use_is_recorded_reused_while_
         Verdict::Violation(Violation {
             obligation: Obligation::Custody,
             op: reusing,
-            rule: "a resource was reused while a custodian held an earlier incarnation",
+            rule: rule!("a resource was reused while a custodian held an earlier incarnation"),
         })
     );
 }
