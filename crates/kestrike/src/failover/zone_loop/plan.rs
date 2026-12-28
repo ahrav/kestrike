@@ -3896,6 +3896,15 @@ impl<'a> Zone<'a> {
             let shard = record.shard;
             let exchange = exchanges.contains(&shard);
             let standby = charged > 0 && start.need == Need::Standby;
+            let slot = self.census.slot(shard);
+            if slot.is_none() && self.census.len() + tally.added >= self.cap() {
+                let plan = &mut shards[at];
+                (plan.state, plan.blocker) = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+                if start.need == Need::Fresh {
+                    waiting.push(start);
+                }
+                continue;
+            }
             if reserved >= config.enroll_inflight_max as usize && !exchange {
                 // A hold or the full window that would stop this start's new attach with a unit free judges
                 // it: a start under a hold enters neither list, and one the window stops is the window's.
@@ -3921,14 +3930,6 @@ impl<'a> Zone<'a> {
                 continue;
             }
             let plan = &mut shards[at];
-            let slot = self.census.slot(shard);
-            if slot.is_none() && self.census.len() + tally.added >= self.cap() {
-                (plan.state, plan.blocker) = (ShardState::NoCandidate, Some(Blocker::CensusFull));
-                if start.need == Need::Fresh {
-                    waiting.push(start);
-                }
-                continue;
-            }
             let shared = shares(&start, held);
             let chosen = chooses(&start, &tally, shared, opened);
             let (host, attach) = match chosen {
