@@ -81,7 +81,9 @@
 //! the function's. Where no stop of that device is proven, by a stop that
 //! refused or unwound or with no driver left to ask, the case's thread
 //! parks as well, behind a line of its own, and behind both lines where
-//! neither stop is shown.
+//! neither stop is shown, but for a start that its stage's attach refused
+//! and whose release is held at the port's stop, where the park names the
+//! network function alone.
 //!
 //! An owner case, which the hardware lane asks to close by SIGTERM, takes
 //! [`IgnoredTerm`] ahead of its start: from there to the end of its
