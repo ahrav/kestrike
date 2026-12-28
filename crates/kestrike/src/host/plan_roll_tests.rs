@@ -695,8 +695,12 @@ fn the_plan_s_next_start_states_the_owner_s_bytes_the_duties_stated_last_and_its
     assert_eq!(next.next_start().reservation, None);
 }
 
+/// Eight REMOVEs of 73 bytes a round share the blocks of the flush's wait, 16 a block. The tenure rolls at its
+/// journal's last blocks, behind more than four times the 4,087,460 bytes of parts that the room of 1,027 blocks
+/// holds: a log that held its parts to that room above each settled cut rolls behind its fourth slot, inside four
+/// rooms.
 #[test]
-fn a_tenure_whose_records_fill_their_bytes_behind_its_last_slot_rolls_and_no_sooner() {
+fn a_tenure_whose_blocks_hold_sixteen_records_each_rolls_at_its_journal_s_end_and_no_sooner() {
     const ROOM: u64 = 4_087_460 / 73;
     roll_tests::reset();
     let config = Config {
@@ -722,9 +726,10 @@ fn a_tenure_whose_records_fill_their_bytes_behind_its_last_slot_rolls_and_no_soo
     let fresh = (Role::Fresh, &volume);
     let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
     assert_eq!(exit, Exit::Rerun(Rerun::Planned));
+    let region = crate::failover::records::delta_blocks(&plan.layout());
     assert!(
-        (3 * ROOM..=4 * ROOM).contains(&taken),
-        "{taken} REMOVEs of 73 bytes: four checkpoint slots give four rooms of {ROOM} at the most"
+        (4 * ROOM + 1..=17 * region).contains(&taken),
+        "{taken} REMOVEs of 73 bytes in {region} blocks, past four rooms of {ROOM}"
     );
 }
 

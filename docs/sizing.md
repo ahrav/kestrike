@@ -124,7 +124,7 @@ evicted objects come on top.
   allowance counts it in the recovery's input bytes and in the slot's
   decode. A drive of 5,624,999,997,440 bytes, the whole units of 5,625 GB,
   plans at 1,024 keys with a guard of 171,660,992 bytes and an engine
-  charge of 196,402,464 bytes. Under the absent `engine_bytes` a volume of
+  charge of 196,402,448 bytes. Under the absent `engine_bytes` a volume of
   7,690,390,585,344 bytes plans at 1,024 keys, and one of 4,096 bytes more
   is refused at the engine budget. On that drive the absent key admits
   458,688 keys of 1,024 bytes, and the start's allowance there passes
@@ -184,7 +184,7 @@ than under that charge, and 219 such owners 70,589,749,875.
 The line `budgets` of the command prints both with their sum, and an owner's
 start ends with status 1 on a host whose available memory is below that sum.
 At 20,000,000 keys of 1,024 bytes on 128 GiB the engine charge is
-3,109,428,512 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
+3,109,428,496 bytes. Under an `engine_bytes` of 4,294,967,296 the start's
 allowance is about 8,318 MB, the capture's headroom 3,880,034,268 bytes
 and the sum about 16,493 MB.
 
@@ -390,13 +390,10 @@ the device posted:
   At 25,000 fills a second a block sealed at the poll behind its first
   record carried 3 records, the recovery share held the log to 16,642
   blocks a second, and the blocks ended the tenure behind 24,604 fills,
-  0.98 s. Sealed at 250 microseconds a block carried 14 records, the log
-  wrote 3,572 blocks a second, and the records' bytes and the checkpoint
-  slots below ended the tenure behind 87,711 fills, 3.51 s. At 95,000 fills
-  a second the blocks ended the tenure behind 93,459 fills under the first
-  age, and the records' bytes and the slots ended it behind 87,527 fills
-  under the second, each inside one second. Those runs start
-  a tenure's pass by the margin alone.
+  0.98 s. Sealed at 250 microseconds a block carried 14 records and the log
+  wrote 3,572 blocks a second. At 95,000 fills a second the blocks ended
+  the tenure behind 93,459 fills under the first age, inside one second.
+  Those runs start a tenure's pass by the margin alone.
   Where the store takes time, the certified end and the reserved end move
   one store step at a time, and the log refuses the records past them. On
   the same device, with the test store holding each request 5 milliseconds
@@ -413,39 +410,37 @@ the device posted:
   blocks a second at each pace: the records gather behind
   the write in flight, so the EBS volume and the rotating disk keep their
   age.
-- **The records' bytes.** Changes that arrive together share a block, and
-  the records of one tenure above its last checkpoint's cut fill at most the
-  room of 1,027 blocks: 4,087,460 bytes with their part headers. A warm
-  start is charged for each block above the cut it loads, whatever the
-  block holds: 4,096 bytes for the block and 40,837 bytes for its records,
-  the 985 bytes that a replay holds for a publication of one extent over
-  the 96 bytes that record takes of the block. A full region of 16,387
-  blocks is charged 736,324,131 bytes and one of 259 blocks 11,653,443
+- **The records of a tenure.** Changes that arrive together share a block,
+  and the delta blocks are the one bound of what a tenure records above the
+  cut of its last settled checkpoint. A block holds 3,980 bytes of records
+  with their part headers: a publication takes 96 of them, a removal 73 and
+  a replacement 153. A warm start is charged for each block above the cut
+  it loads, whatever the block holds: 4,096 bytes for the block and 40,837
+  bytes for its records, the 985 bytes that a replay holds for a
+  publication of one extent over the 96 bytes that record takes of the
+  block. A full region of 16,387 blocks is charged 736,324,131 bytes and
+  one of 259 blocks 11,653,443
   (`bytes` in `crates/kestrike/src/storage/recovery/delta_replay.rs`). A
   replay keeps the publications of up to as many extents as the storage's
   largest object takes, which is one for every plan. It counts a
   publication of more extents, keeps no entry of it and applies the records
-  around it. An earlier build charged a suffix the records of 1,027 blocks
-  alone and reads every block of it: over a suffix that holds more it
-  starts warm and holds memory it did not charge. A tenure of this build
-  writes no such suffix. A publication takes
-  96 of those bytes, a removal 73 and a replacement 153, so a tenure holds at
-  most 42,577 publications above one cut. A checkpoint pass is due the room
-  of 32 blocks ahead of that bound, at 3,960,100 bytes, and the settled
-  publication of that pass gives the tenure the bytes below its cut again.
-  Under an NVMe plan's bounds the pass is due the room of 128 blocks ahead,
-  at 3,578,020 bytes.
-  Where a second checkpoint slot is free the pass is due sooner, by the
-  bytes it lets in at the pace of the tenure's record bytes, where the
-  bytes end ahead of the tenure's last block (`publish_ahead` in
-  `crates/kestrike/src/host/duties_capture.rs`).
-  While that pass runs the tenure takes the bytes that were left and refuses
-  each change past them, until the publication settles. At 95,000 fills a
-  second, each with its eviction, the room of 32 blocks lasts 8
-  milliseconds: by that margin alone a pass over 4,096 keys settles inside it
-  on a simulated device and refused 1 change in 100, and the unit commands of
-  a pass over 917,440 keys take 2.7 seconds there, so about 1 change in 12 is
-  taken while it runs.
+  around it. An earlier build held a tenure's records above one cut to the
+  room of 1,027 blocks and charged a suffix the records of that many blocks
+  alone, while it reads every block: over a suffix of this build that holds
+  more it starts warm and holds memory it did not charge, and no row of the
+  format set refuses that pair.
+  A checkpoint pass is due ahead of the blocks, as the paragraphs on the
+  end of a tenure state below, and on a shard of single reach the settled
+  publication of that pass gives the tenure the blocks below its cut again.
+  While the pass runs the tenure takes the blocks that were left and refuses
+  each change past them, until the publication settles. On the plan's
+  fixture, a simulated NVMe device with a full owner of single reach under
+  two clients of two uploads each, 190,000 keys took 5,000 fills a second
+  with 4 fills a block and started 4.9 passes a minute, where a tenure that
+  held its records to the room of 1,027 blocks started 16.7; one of
+  1,800,000 keys took 4,683 fills a second and refused 158,528 PUTs in
+  500 s, where that tenure took 2,038 and refused 1,481,201. No device was
+  read for these rows.
   A tenure whose four checkpoint slots are spent starts no such pass: at the
   bound each PUT then ends failed, and each removal that needs a record is
   refused, and the tenure's roll is due.
@@ -516,9 +511,7 @@ behind, has published nothing of its own and starts a pass at its open,
 which gives it its whole region. Ahead of its last block a tenure whose own
 checkpoint lies more than half the delta blocks behind starts a pass where
 the blocks left are 32 and twice what a pass lets in, and at most half the
-delta blocks. Ahead of its records' bytes it starts one where the bytes left
-are the room of 32 blocks and what a pass lets in, and only where the bytes
-end ahead of the last block at the tenure's pace. What a pass lets in is its
+delta blocks. What a pass lets in is its
 time at the tenure's own pace, the highest of
 its last two view periods and the one that runs, which is read over the time
 since the turn before its first block or record byte and over a quarter view

@@ -4282,7 +4282,7 @@ fn a_tenure_behind_publications_made_by_hand(publications: u64, measured: (u64, 
                     }
                     let ready = idle && capture.published == publications;
                     if ready {
-                        capture.rates = [(1, 0, 100); 2];
+                        capture.rates = [(1, 100); 2];
                         capture.measured = Some(measured);
                     }
                     let exit = duties.turn(owner, now);

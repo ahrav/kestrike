@@ -272,8 +272,8 @@ fn a_plan_of_2_048_slots_holds_them_in_one_shard_with_the_bytes_and_the_layout_o
         charges.index,
         charges.startup,
     );
-    assert_eq!(charged, (4096, 325_496, 94_632, 1024));
-    assert_eq!(charges.total(), Some(425_248));
+    assert_eq!(charged, (4096, 325_480, 94_632, 1024));
+    assert_eq!(charges.total(), Some(425_232));
 }
 
 /// The serving gate admits the lab configuration's plan: its storage, its arena and its command table's depth
@@ -3400,8 +3400,12 @@ fn a_full_owner_publishes_a_fill_for_each_journal_block_at_a_pause_of_five_and_o
     }
 }
 
+/// Eight REMOVEs of 73 bytes a round, which share the blocks of the flush's wait: the tenure takes three times
+/// the 4,087,460 bytes of parts that the room of 1,027 blocks holds, in fewer blocks than its region, behind the
+/// open's publication alone. A log that held a tenure's parts to that room above its settled cut publishes three
+/// times more, in slots 1 to 3.
 #[test]
-fn a_tenure_whose_records_reach_their_bytes_publishes_and_takes_three_times_those_bytes() {
+fn a_tenure_takes_three_times_the_room_of_1_027_blocks_in_records_behind_one_publication() {
     use crate::storage::SuffixRefusal;
     const ROOM: u64 = 4_087_460 / 73;
     let config = Config {
@@ -3412,7 +3416,7 @@ fn a_tenure_whose_records_reach_their_bytes_publishes_and_takes_three_times_thos
     let plan = planned(&config).expect("the sizing plans");
     let volume = Volume::fresh(&plan, config.volume_bytes);
     let (mut taken, mut refused, mut other) = (0_u64, 0_u64, None);
-    let (mut rounds, mut open) = (0_u64, false);
+    let (mut rounds, mut open, mut head) = (0_u64, false, 0_u64);
     let script = &mut |round: &mut Round<'_, '_>| {
         rounds += 1;
         if !open {
@@ -3426,10 +3430,12 @@ fn a_tenure_whose_records_reach_their_bytes_publishes_and_takes_three_times_thos
             match round.storage.probe_append(round.now * 1_000) {
                 Some(Ok(_)) => taken += 1,
                 Some(Err(SuffixRefusal::Capacity)) => refused += 1,
+                Some(Err(SuffixRefusal::Reserved | SuffixRefusal::Uncertified)) => {}
                 verdict => other = other.or(Some(verdict)),
             }
         }
         if taken >= 3 * ROOM || other.is_some() || refused > ROOM {
+            head = round.storage.with_suffix(|log| log.head()).unwrap_or(0);
             round.stop.store(true, Ordering::Relaxed);
         }
     };
@@ -3438,209 +3444,23 @@ fn a_tenure_whose_records_reach_their_bytes_publishes_and_takes_three_times_thos
     assert_eq!(
         (other, refused),
         (None, 0),
-        "{taken} REMOVEs of 73 bytes taken, where 4,087,460 bytes above one cut hold {ROOM}"
+        "{taken} REMOVEs of 73 bytes taken"
     );
     assert!(taken >= 3 * ROOM, "{taken} taken");
     let record = volume.shard();
+    let start = record.ancestry.as_slice().last().map(|suffix| suffix.start);
+    let blocks = head - start.expect("the tenure's suffix");
+    assert!(
+        (1_027 * 3..16_387 - 32).contains(&blocks),
+        "{blocks} blocks hold the {taken} records: more than the bytes fill, and fewer than the region"
+    );
     let named = record.checkpoint.expect("the tenure names a checkpoint");
     assert_eq!(
         (named.slot, named.capture),
-        (3, 4),
-        "the open's publication and one ahead of each of the three bounds"
-    );
-    assert!(record.cut > 0, "the last publication's cut");
-}
-
-#[test]
-fn a_tenure_whose_pass_lets_in_more_record_bytes_than_the_margin_s_room_publishes_ahead_by_them() {
-    use crate::storage::SuffixRefusal;
-    const ROOM: u64 = 4_087_460 / 73;
-    const OFFERED: u64 = 32;
-    let config = Config {
-        endpoint: OWNER.endpoint,
-        keys_max: 4096,
-        ..configured()
-    };
-    let plan = planned(&config).expect("the sizing plans");
-    let walk = u64::from(plan.layout().entries) / 41;
-    assert!(
-        walk * OFFERED * 73 > 32 * 3_980 && walk * OFFERED * 73 < 4_087_460 / 4,
-        "premise: the {walk} turns of a pass's walk let in more record bytes than the room of the margin's \
-         32 blocks, and fewer than a quarter of the room"
-    );
-    let volume = Volume::fresh(&plan, config.volume_bytes);
-    let (mut taken, mut refused, mut other) = (0_u64, 0_u64, None);
-    let (mut rounds, mut open) = (0_u64, false);
-    let script = &mut |round: &mut Round<'_, '_>| {
-        rounds += 1;
-        if !open {
-            open = rounds % 50 == 0 && opened(&volume);
-            if !open && rounds == CEILING_ROUNDS + 1_000 {
-                round.stop.store(true, Ordering::Relaxed);
-            }
-            return;
-        }
-        for _ in 0..OFFERED {
-            match round.storage.probe_append(round.now * 1_000) {
-                Some(Ok(_)) => taken += 1,
-                Some(Err(SuffixRefusal::Capacity)) => refused += 1,
-                Some(Err(SuffixRefusal::Reserved | SuffixRefusal::Uncertified)) => {}
-                verdict => other = other.or(Some(verdict)),
-            }
-        }
-        if taken >= 2 * ROOM + ROOM / 8 || other.is_some() || refused > ROOM {
-            round.stop.store(true, Ordering::Relaxed);
-        }
-    };
-    let fresh = (Role::Fresh, &volume);
-    let slow_store = Stepping {
-        store_us: 10_000,
-        ..LAB
-    };
-    let serving = (1, Some(slow_store));
-    tenure_under(&plan, config.volume_bytes, fresh, serving, script);
-    assert_eq!(other, None, "{taken} REMOVEs taken");
-    let named = volume.shard().checkpoint;
-    let named = named.expect("the tenure names a checkpoint");
-    assert_eq!(
-        (named.slot, named.capture),
-        (2, 3),
-        "the open's publication and one ahead of each of the two bounds: no pass starts while the bytes below \
-         the cut of the one before it wait for their release; {refused} REMOVEs refused"
-    );
-    assert!(
-        refused * 2 < ROOM,
-        "{refused} of {taken} REMOVEs of 73 bytes were refused at the two bounds of {ROOM}, at {OFFERED} a \
-         round: the first pass leads by a pass over an empty log, and the second by what the first took and \
-         by its wait for the release"
+        (0, 1),
+        "the open's publication"
     );
 }
-
-struct LostPublish {
-    inner: Shared,
-    armed: Rc<Cell<bool>>,
-    commit: bool,
-}
-
-impl Store for LostPublish {
-    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.inner.read(key)
-    }
-
-    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        let (Write::Create(value) | Write::Exact { value, .. }) = write;
-        let named = ShardRecord::decode(value).map(|record| record.checkpoint);
-        let publish = matches!(key, Key::Shard(_))
-            && named.is_ok_and(|named| named != fresh_tests::shard_now(&self.inner).checkpoint);
-        if publish && self.armed.replace(false) {
-            let arm = Arm::Timeout {
-                commit: self.commit,
-            };
-            self.inner.0.borrow_mut().schedule(arm);
-        }
-        self.inner.write(key, write)
-    }
-
-    fn namespace(&self) -> Namespace {
-        self.inner.namespace()
-    }
-}
-
-fn bytes_behind_a_publish_the_store_left_unanswered(commit: bool) -> (u64, usize, (u32, u32), u64) {
-    const ROOM: u64 = 4_087_460 / 73;
-    let config = Config {
-        endpoint: OWNER.endpoint,
-        keys_max: 4096,
-        ..configured()
-    };
-    let plan = planned(&config).expect("the sizing plans");
-    let volume = Volume::fresh(&plan, config.volume_bytes);
-    let armed = Rc::new(Cell::new(false));
-    let commits = || {
-        let shard = Key::Shard(crate::storage::store_tests::shard());
-        volume.store.0.borrow().commit_count(&shard)
-    };
-    let (mut taken, mut rounds, mut open) = (0_u64, 0_u64, false);
-    let (mut lost, mut resumed) = (None::<(usize, u64)>, None::<(u64, usize)>);
-    let (mut lost_at, mut waited) = (0_u64, 0_u64);
-    let script = &mut |round: &mut Round<'_, '_>| {
-        rounds += 1;
-        if !open {
-            open = rounds % 50 == 0 && opened(&volume);
-            armed.set(open);
-            if !open && rounds == CEILING_ROUNDS + 1_000 {
-                round.stop.store(true, Ordering::Relaxed);
-            }
-            return;
-        }
-        if lost.is_none() && !armed.get() {
-            lost = Some((commits(), taken));
-            lost_at = rounds;
-        }
-        let before = taken;
-        for _ in 0..8 {
-            taken += u64::from(matches!(
-                round.storage.probe_append(round.now * 1_000),
-                Some(Ok(_))
-            ));
-        }
-        if let Some((at, _)) = lost
-            && resumed.is_none()
-            && taken > before
-            && before >= ROOM
-        {
-            resumed = Some((before, commits() - at));
-            waited = rounds - lost_at;
-        }
-        if taken >= ROOM + 1_000 || rounds > CEILING_ROUNDS {
-            round.stop.store(true, Ordering::Relaxed);
-        }
-    };
-    let fresh = (Role::Fresh, &volume);
-    tenure_over(
-        &plan,
-        config.volume_bytes,
-        fresh,
-        (1, Some(LAB)),
-        script,
-        |_, _, storage| {
-            let store = LostPublish {
-                inner: volume.store.clone(),
-                armed: Rc::clone(&armed),
-                commit,
-            };
-            let client = StoreClient::open(store, MemLog::default());
-            Lane::inline(client.unwrap(), storage)
-        },
-        None,
-    );
-    let (stood, behind) = resumed.expect("the log takes a record again");
-    let named = volume.shard().checkpoint.expect("a checkpoint");
-    (stood, behind, (named.slot, named.capture), waited)
-}
-
-#[test]
-fn the_bytes_behind_a_publish_the_store_left_unanswered_stand_until_a_settled_record_names_its_cut()
-{
-    let (stood, behind, named, waited) = bytes_behind_a_publish_the_store_left_unanswered(true);
-    assert!(
-        stood == 55_992 && behind >= 1 && named == (1, 2),
-        "the Publish landed: {stood} REMOVEs stand until a commit behind it, {behind} commits, {named:?}"
-    );
-    let view_rounds = LAB.view_us / ROUND_US;
-    assert!(
-        waited < view_rounds / 2,
-        "the Publish landed: {waited} rounds from the lost answer to the first record taken again; the view, \
-         the Confirm and the step follow at once, where a view by its period of {view_rounds} rounds and a \
-         step by its period each add up to a period"
-    );
-    let (stood, behind, named, _) = bytes_behind_a_publish_the_store_left_unanswered(false);
-    assert!(
-        stood == 55_992 && behind >= 2 && named == (2, 3),
-        "the Publish did not land: {stood} REMOVEs stand until the next Publish, {behind} commits, {named:?}"
-    );
-}
-
 fn lab() -> (Config, Plan) {
     let config = Config {
         endpoint: OWNER.endpoint,
@@ -6433,7 +6253,7 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     let past = keyed(1_835_008, ENGINE_BYTES).expect_err("64 keys past the default's most");
     let named = ["volume_bytes", "keys_max", "object_bytes", "engine_bytes"];
     assert_eq!(past.keys, named);
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971616 }; the \
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 303971600 }; the \
         engine budget is `engine_bytes`; ";
     assert!(past.refusal.starts_with(asked), "{}", past.refusal);
     let lifted =
@@ -6441,15 +6261,15 @@ fn the_plan_admits_a_sizing_at_an_engine_bytes_of_its_charge_and_refuses_it_one_
     assert!(past.refusal.contains(lifted), "{}", past.refusal);
     let most = keyed(1_834_944, ENGINE_BYTES).expect("the default's most keys");
     assert_eq!(most.budgets(), 3_035_870_089);
-    let plan = keyed(1_835_008, 303_971_616).expect("the sizing plans at its charge");
-    assert_eq!(plan.storage.engine_budget().limit(), 303_971_616);
+    let plan = keyed(1_835_008, 303_971_600).expect("the sizing plans at its charge");
+    assert_eq!(plan.storage.engine_budget().limit(), 303_971_600);
     let start = plan.allowance() as u64;
     assert!(start > 3 << 29, "{start}");
-    assert_eq!(plan.budgets(), 303_971_616 + (1 << 30) + start);
-    let under = keyed(1_835_008, 303_971_615).expect_err("one byte under the charge");
+    assert_eq!(plan.budgets(), 303_971_600 + (1 << 30) + start);
+    let under = keyed(1_835_008, 303_971_599).expect_err("one byte under the charge");
     assert_eq!(under.keys, named);
     let limit =
-        "storage: EngineBudgetExceeded { limit: 303971615, used: 0, requested: 303971616 }; ";
+        "storage: EngineBudgetExceeded { limit: 303971599, used: 0, requested: 303971600 }; ";
     assert!(under.refusal.starts_with(limit), "{}", under.refusal);
     let widest = keyed(1_024, u64::MAX).expect_err("a sum past 64 bits");
     assert_eq!(

@@ -21,8 +21,7 @@ use crate::storage::store::dynamo::text;
 use crate::storage::store::{ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
-    CpuSet, EXTENT_PAYLOAD, IO_UNIT, ReservationLimits, SUFFIX_PAYLOAD_BLOCKS, StorageCharges,
-    delta_room, suffix_payload_cap,
+    CpuSet, EXTENT_PAYLOAD, IO_UNIT, ReservationLimits, StorageCharges, delta_room,
 };
 
 const GIB: u64 = 1 << 30;
@@ -89,7 +88,7 @@ fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_ow
 fn a_refused_sizing_returns_the_plan_s_own_refusal() {
     let past_budget = Sizing::of(20 * GIB, 1_830_648, 20_000, ENGINE_BYTES).unwrap_err();
     assert_eq!(past_budget.keys, ENGINE);
-    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438816 }; \
+    let opens = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 268438800 }; \
         the engine budget is `engine_bytes`";
     assert!(past_budget.refusal.starts_with(opens), "{past_budget}");
     for (volume, keys, object, named, words) in [
@@ -697,11 +696,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
          tenure behind 32,772 fills, 6.56 s. At 25,000 fills a second a block sealed at the poll behind its \
          first record carried 3 records, the recovery share held the log to 16,642 blocks a second, and the \
          blocks ended the tenure behind 24,604 fills, 0.98 s. Sealed at {wait} microseconds a block carried \
-         14 records, the log wrote 3,572 blocks a second, and the records' bytes and the checkpoint slots \
-         below ended the tenure behind 87,711 fills, 3.51 s. At 95,000 fills a second the blocks ended the \
-         tenure behind 93,459 fills under the first age, and the records' bytes and the slots ended it \
-         behind 87,527 fills under the second, each inside one second. Those runs start a tenure's pass by \
-         the margin alone."
+         14 records and the log wrote 3,572 blocks a second. At 95,000 fills a second the blocks ended the \
+         tenure behind 93,459 fills under the first age, inside one second. Those runs start a tenure's \
+         pass by the margin alone."
     ));
     page.states(&format!(
         "with the test store holding each request 5 milliseconds and blocks sealed at {wait} microseconds, \
@@ -716,18 +713,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "Where the device answers a block's write in 500 microseconds the ages of one nanosecond and of \
          {wait} microseconds each wrote 1,998 to 2,001 blocks a second at each pace"
     ));
-    page.states(&format!(
-        "Under an NVMe plan's bounds the pass is due the room of {ahead} blocks ahead, at {} bytes.",
-        grouped(suffix_payload_cap() - ahead * delta_room() as u64)
-    ));
-    let (paid, cap) = (SUFFIX_PAYLOAD_BLOCKS, suffix_payload_cap());
     let margin = SUFFIX.margin;
-    page.states(&format!(
-        "the records of one tenure above its last checkpoint's cut fill at most the room of {} blocks: {} bytes \
-         with their part headers",
-        grouped(paid),
-        grouped(cap)
-    ));
     // A publication of one extent takes 16 bytes of part header and 80 of body, and a replay holds 865 bytes for
     // its record and 120 for its extent: the storage's own case works the same sums against its charge.
     let (room, taken, held) = (delta_room() as u64, 16 + 72 + 8, 865 + 120);
@@ -775,22 +761,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(&sentence);
     page.states(&format!(
-        "A publication takes 96 of those bytes, a removal 73 and a replacement 153, so a tenure holds at \
-         most {} publications above one cut.",
-        grouped(cap / 96)
+        "A block holds {} bytes of records with their part headers: a publication takes {taken} of them, a \
+         removal 73 and a replacement 153.",
+        grouped(room)
     ));
-    page.states(&format!(
-        "A checkpoint pass is due the room of {margin} blocks ahead of that bound, at {} bytes",
-        grouped(cap - margin * delta_room() as u64)
-    ));
-    let fill = 73 + 96;
-    let lasts_ms = (margin * delta_room() as u64 * 1_000).div_ceil(95_000 * fill);
-    page.states(&format!(
-        "At 95,000 fills a second, each with its eviction, the room of {margin} blocks lasts {lasts_ms} \
-         milliseconds: by that margin alone a pass over 4,096 keys settles inside it on a simulated device and \
-         refused 1 change in 100, and the unit commands of a pass over 917,440 keys take 2.7 seconds there, so \
-         about 1 change in 12 is taken while it runs."
-    ));
+    // The fixture's rows of a full owner under two clients of two uploads each, 500 s behind the first eviction.
+    page.states(
+        "190,000 keys took 5,000 fills a second with 4 fills a block and started 4.9 passes a minute, where a \
+         tenure that held its records to the room of 1,027 blocks started 16.7; one of 1,800,000 keys took \
+         4,683 fills a second and refused 158,528 PUTs in 500 s, where that tenure took 2,038 and refused \
+         1,481,201",
+    );
     page.states(&format!(
         "each {} blocks end a tenure in a restart",
         grouped(delta - margin)
