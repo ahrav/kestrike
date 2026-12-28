@@ -1002,6 +1002,29 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     assert_eq!(snapshot([&files, &state]), before);
     drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
 
+    let record = state.join("mappings");
+    let written = std::fs::read_to_string(&record).expect("the record's text");
+    let rest = written.strip_prefix("format=4\n");
+    let rest = rest.expect("the writer's format line");
+    private(&record, &format!("format=5\n{rest}nvme.mark=4711\n"));
+    let (status, lines) = run(&config, Some(BOOT));
+    let (unlifted, _) = current
+        .split_once("the mapped device entry")
+        .expect("the refusal's words");
+    let reboot = "; reboot the host before the next start\n";
+    assert!(
+        status == 10 && lines.starts_with(unlifted) && lines.ends_with(reboot),
+        "{status}: {lines}"
+    );
+    assert!(
+        !lines.contains("carries no mark"),
+        "a record of format 5 hands its mark to the proof: {lines}"
+    );
+    private(&record, &format!("format=5\n{rest}"));
+    let unmarked = "kestrike-owner: run: the mappings: Format(\"nvme.mark\")\n";
+    assert_eq!(run(&config, Some(BOOT)), (1, unmarked.to_owned()));
+    private(&record, &written);
+
     let aside = state.join("cell-unstopped.4242.aside");
     std::fs::rename(&mark, &aside).expect("the mark at a process's aside name alone");
     let before = snapshot([&files, &state]);

@@ -704,12 +704,19 @@ replays first; a route with `onlink` needs neither, and its IPv4 gateway
 must be no address of the ENI, no broadcast address of one, and no
 address whose entry of the local table in the capture's route listing,
 under the longest prefix that holds it, is a `local`, `broadcast`,
-`anycast` or `multicast` entry of another interface, each of which the
-kernel refuses at the release; an
+`anycast` or `multicast` entry of another interface, an entry of those
+four types that lists no table counted with that table's, each of
+which the kernel refuses at the release; an
 address that another interface takes behind the capture refuses the
 release's replay all the same; an IPv6 gateway
 must be link-local or `onlink`, on an ENI whose MTU is at least 1280 and
-a host whose `net.ipv6.conf.default.disable_ipv6` is 0. A
+a host whose `net.ipv6.conf.default.disable_ipv6` is 0. The capture
+holds an IPv6 gateway against no address of the host: the kernel
+refuses, with `Gateway can not be a local address.`, a link-local
+gateway that is the ENI's own address and any other gateway that an
+interface of the host holds as its own, and a release whose replay
+meets that keeps the record and leaves the ENI on its kernel driver
+without that route and each route that the replay orders behind it. A
 route line with whitespace outside ASCII refuses. An address has no
 line of its own: a label that holds such whitespace is a label other
 than the ENI's name and refuses with `label`.
@@ -1012,10 +1019,10 @@ another user than root or writable by others; `Wc(Kernel)`,
 than 65535 peers and for a peer that names no single station;
 `AlreadyBound`; `OtherOwner`; an absent record or `--other-state-dir`
 (`Mappings(Io(..))` of kind `NotFound`) and an `--other-state-dir` that is
-no directory (`Mappings(Format("state directory"))`); a record of another
-format than this build writes (`Mappings(Version)`, and
+no directory (`Mappings(Format("state directory"))`); a record of a
+format this build does not read (`Mappings(Version)`, and
 `Mappings(OtherVersion { record: <n>, build: <m> })` where the record's
-one `format` line names the format `<n>` and this build reads and writes
+one `format` line names the format `<n>` and this build writes
 the format `<m>`), at a release, at a
 bind with `--earlier-boot` and, for the record of an `--other-state-dir`,
 at every bind; a record of
@@ -1479,13 +1486,14 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   can refuse a record of its own `format` that an earlier build
   admitted, as the paragraph on installing another build states below.
   `Instance`: a record of another instance. `Version`: a
-  record that holds no `format` line of this build's format and names no
-  one other format; its remedy names no release.
+  record that holds no `format` line of a format this build reads and
+  names no one other format; its remedy names no release.
   `OtherVersion { record: <n>, build: <m> }`: a record that holds no
-  `format` line of this build's format and one `format` line whose value
-  is the number `<n>`, from 1 to 4294967295 in digits alone with a nonzero
-  first digit, where this build reads and writes the format `<m>`; its
-  cause names both formats, and its remedy clears no release and no bind
+  `format` line of a format this build reads and one `format` line whose
+  value is the number `<n>`, from 1 to 4294967295 in digits alone with a
+  nonzero first digit, where this build writes the format `<m>`; its
+  cause names the record's format and the formats this build reads and
+  writes, and its remedy clears no release and no bind
   and names step 9 of RB-wave, in which the build that wrote the record
   releases it; at a bind with no `--earlier-boot`, where the record is
   another owner's, the remedy withholds the host and escalates, since
@@ -1617,7 +1625,7 @@ empty staging file of the directory's records as for every bind and
 every release that takes the lock, and the lock of each recorded
 device, and holds each to the record of each `--other-state-dir` as
 the item on `OtherOwner` states: on a host with other owners, give it
-their directories as the bind gives them. A release decides by the record it
+each of their directories that stands on the host now. A release decides by the record it
 reads under the state directory's lock: where a bind of this boot has put
 its record there since the read that showed the record of the earlier
 boot, the same command restores that record's devices and prints
@@ -1843,9 +1851,11 @@ with `Wc` before any driver write, keeping the mappings file. A release
 that clears the record of an earlier boot writes no driver file and runs
 none of those checks, so it clears under another kernel or other VFIO
 modules than the record's manifest names.
-The tool refuses a mappings file whose `format` differs from the one
-this build writes. Where the file's one `format` line names another
-format, the refusal names both formats, and within step 9 of RB-wave the
+The tool writes mappings format 4 and reads formats 4 and 5; format 5
+is format 4 with a mark of each recorded device's instance. It refuses a
+mappings file of any other `format`. Where the file's one `format` line
+names another format, the refusal names that format and this build's, and
+within step 9 of RB-wave the
 build that wrote the file releases its binding. It can also refuse a file of its own `format` whose
 values break a rule its read holds, though an earlier build of that
 format admitted the file; the refusal names the field.

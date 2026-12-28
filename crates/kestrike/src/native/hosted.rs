@@ -2425,7 +2425,7 @@ pub(crate) fn file_fault(error: &MappingsError) -> String {
             format!("the file's `{field}` is missing, repeated, unknown or malformed")
         }
         MappingsError::Version => {
-            "the file holds no line of the format this build reads and writes".to_owned()
+            "the file holds no line of a format this build reads".to_owned()
         }
         MappingsError::OtherVersion { record, build } => {
             let formats = MappingsError::formats(*record, *build);

@@ -1366,8 +1366,8 @@ fn other_owner_slip(
                 ),
                 format!(
                     "where the binding meant belongs to another directory, give that one as \
-                     --state-dir; otherwise that owner's release, with the directories as its \
-                     bind named them, ends that binding and removes that record, and its \
+                     --state-dir; otherwise that owner's release, with the directories that its \
+                     bind named and that stand on the host now, ends that binding and removes that record, and its \
                      operator rules on it; {kept}"
                 ),
             )
@@ -1674,7 +1674,7 @@ fn format_slip(named: Option<(u32, u32)>, arguments: &Arguments) -> Option<Slip>
     let others = arguments.others_named();
     let holds = match named {
         Some((format, build)) => MappingsError::formats(format, build),
-        None => "holds no format= line of the format this build writes".to_owned(),
+        None => "holds no format= line of a format this build reads".to_owned(),
     };
     let asked = (release, arguments.others.is_empty());
     let cause = match asked {
@@ -3451,6 +3451,7 @@ mod tests {
             wc: approving(""),
             nvme: None,
             eni: None,
+            marks: kestrike::bind::Marks::default(),
         };
         let earlier = "6f2a9a1c-0000-4000-8000-000000000000";
         let verdict = rebound((earlier.to_owned(), mappings.clone()));
@@ -5310,13 +5311,13 @@ mod tests {
             (
                 &BindError::Mappings(MappingsError::Version),
                 "kestrike-bind: Mappings(Version)",
-                "holds no format= line of the format this build writes",
+                "holds no format= line of a format this build reads",
             ),
             (
                 &other,
                 "kestrike-bind: Mappings(OtherVersion { record: 3, build: 4 })",
-                "holds mappings format 3 in its format= line, and this build reads and writes \
-                 format 4 alone",
+                "holds mappings format 3 in its format= line, and this build reads formats 4 to 5 \
+                 and writes format 4",
             ),
         ];
         let alone = ["--volume", VOLUME];
@@ -5362,7 +5363,7 @@ mod tests {
             lines[1],
             format!(
                 "kestrike-bind: cause: the record {record} holds mappings format 3 in its format= \
-                 line, and this build reads and writes format 4 alone: the first line of {record} \
+                 line, and this build reads formats 4 to 5 and writes format 4: the first line of {record} \
                  states format 3, and this build writes format 4"
             )
         );
@@ -5415,7 +5416,7 @@ mod tests {
         assert_slip(
             &own,
             first,
-            &["the record /run/kb/mappings holds no format= line of the format this build writes"],
+            &["the record /run/kb/mappings holds no format= line of a format this build reads"],
             &["leave each record in place", escalate, unnamed],
         );
         let either = bind_lines(&version(), &release_request(&others), None);
@@ -5424,7 +5425,7 @@ mod tests {
             first,
             &[
                 "the record /run/kb/mappings, or the mappings record of an --other-state-dir \
-                 (/run/b, /run/c), holds no format= line of the format this build writes",
+                 (/run/b, /run/c), holds no format= line of a format this build reads",
             ],
             &["leave each record in place", escalate, unnamed],
         );
@@ -5433,8 +5434,8 @@ mod tests {
             &bound,
             first,
             &[
-                "the mappings record of an --other-state-dir holds no format= line of the format \
-                 this build writes: /run/b, /run/c",
+                "the mappings record of an --other-state-dir holds no format= line of a format \
+                 this build reads: /run/b, /run/c",
             ],
             &["leave each record in place", escalate, unnamed],
         );
@@ -5451,7 +5452,7 @@ mod tests {
             })
         };
         let first = "kestrike-bind: Mappings(OtherVersion { record: 3, build: 4 })";
-        let formats = "holds mappings format 3 in its format= line, and this build reads and writes format 4 alone";
+        let formats = "holds mappings format 3 in its format= line, and this build reads formats 4 to 5 and writes format 4";
         let act = "this line clears no release and no bind: run no reset and take no other state directory to get past it; step 9 of RB-wave states when the host crosses and when it is withheld, as on a boot on which a hosted client ran; within that step the release is the act of the build that wrote the record: a binding that a kestrike-bind build of mappings format 3 made";
         let hold = "cannot be confirmed, where that hold cannot be kept, or where that build refuses a record of another owner's directory, release nothing and escalate with this output to the owner of the host's bindings";
         assert_slip(
@@ -5784,7 +5785,7 @@ mod tests {
         let mut seen = Vec::new();
         for (name, bytes, named, stated) in [
             ("below", "format=3\ninstance=i-0\n", Some(3), Some(3)),
-            ("above", "format=5\ninstance=i-0\n", Some(5), Some(5)),
+            ("above", "format=6\ninstance=i-0\n", Some(6), Some(6)),
             ("unstated", "instance=i-0\n", None, None),
             ("zero", "format=0\ninstance=i-0\n", None, None),
             ("second-line", "boot=b\nformat=3\n", Some(3), None),
@@ -5802,19 +5803,22 @@ mod tests {
             ));
         }
         let own = recorded("own", "format=4\ninstance=i-0\n");
-        let (fifth, third, again) = (
-            recorded("fifth", "format=5\n"),
+        let (sixth, third, again) = (
+            recorded("sixth", "format=6\n"),
             recorded("third", "format=3\n"),
             recorded("again", "format=3\n"),
         );
+        let fifth = recorded("fifth", "format=5\n");
         let several = lines(
-            &other(5),
+            &other(6),
             &request(&[
                 "--release",
                 "--state-dir",
                 &own,
                 "--other-state-dir",
                 &fifth,
+                "--other-state-dir",
+                &sixth,
                 "--other-state-dir",
                 &third,
                 "--other-state-dir",
@@ -5846,9 +5850,9 @@ mod tests {
             let record = format!("{state}/mappings");
             let holds = match named {
                 Some(format) => format!(
-                    "holds mappings format {format} in its format= line, and this build reads and writes format 4 alone"
+                    "holds mappings format {format} in its format= line, and this build reads formats 4 to 5 and writes format 4"
                 ),
-                None => "holds no format= line of the format this build writes".to_owned(),
+                None => "holds no format= line of a format this build reads".to_owned(),
             };
             let present = format!("kestrike-bind: cause: the record {record} {holds}");
             match stated {
@@ -5870,13 +5874,17 @@ mod tests {
         }
         assert!(
             several.0.ends_with(&format!(
-                ": the first line of {fifth}/mappings states format 5, the first line of {third}/mappings states format 3, the first line of {again}/mappings states format 3, and this build writes format 4"
+                ": the first line of {sixth}/mappings states format 6, the first line of {third}/mappings states format 3, the first line of {again}/mappings states format 3, and this build writes format 4"
             )),
             "each other record once, in the command's order, and no clause for the own record of this build's format: {several:#?}"
         );
         assert!(
-            several.1.ends_with(&answer(&[3, 5])),
+            several.1.ends_with(&answer(&[3, 6])),
             "each format once, in ascending order: {several:#?}"
+        );
+        assert!(
+            !several.0.contains(&format!("{fifth}/mappings")),
+            "no clause for a record of format 5, which this build reads: {several:#?}"
         );
         assert!(
             bound[1].ends_with(&format!(
@@ -6573,8 +6581,8 @@ mod tests {
             ],
             &[
                 "where the binding meant belongs to another directory, give that one as \
-                 --state-dir; otherwise that owner's release, with the directories as its bind \
-                 named them, ends that binding and removes that record",
+                 --state-dir; otherwise that owner's release, with the directories that its bind \
+                 named and that stand on the host now, ends that binding and removes that record",
                 kept,
             ],
         );
