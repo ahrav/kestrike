@@ -60,7 +60,11 @@ charge beside its budget, and its line `layout` the `units`, `slots`,
 blocks. For a sizing that the plan refuses it prints the plan's refusal and
 exits 1. It holds every other key of an owner's configuration at the values
 of an owner of one client, so its exit status 0 judges the three values
-alone. With `--engine-bytes <n>` the command plans under that engine budget
+alone. Its plan is of a volume of kind `ebs`, with no mapped device. An
+owner's start plans on the kind that its host's mappings file records
+(`Plan::of` in `crates/kestrike/src/host/plan.rs`), whose command table and
+queue pairs are that kind's, so for an owner of kind `nvme` or `hdd` the
+command prints the figures of `ebs`. With `--engine-bytes <n>` the command plans under that engine budget
 in place of 268,435,456, and prints the value on its first line. Its line
 `budgets` gives the start's allowance, the capture's headroom and their sum
 with the engine budget.

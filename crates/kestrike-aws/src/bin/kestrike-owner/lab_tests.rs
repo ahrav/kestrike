@@ -210,7 +210,7 @@ fn state_dir(row: &str) -> PathBuf {
 
 /// The mappings of a controller of `kind` at the PCI device `device` of Amazon's vendor ID. A record of the
 /// EBS controller carries the serial its volume ID names, and one of local storage a stated serial.
-fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
+pub(crate) fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
     let serial = match device {
         0x8061 => "vol0123456789abcdef0",
         _ => "AWS1F2E3D4C5B6A7980",
@@ -231,7 +231,7 @@ fn mapping(kind: DeviceKind, device: u16) -> NvmeBinding {
 
 /// Writes the mappings record of `state` as a bind leaves it: with `nvme` as its bound controller, or, where
 /// `nvme` is `None`, with a network interface and no controller.
-fn record(state: &Path, nvme: Option<&NvmeBinding>) {
+pub(crate) fn record(state: &Path, nvme: Option<&NvmeBinding>) {
     let interface = || EniBinding {
         eni: Eni {
             id: "eni-0123456789abcdef0".into(),
