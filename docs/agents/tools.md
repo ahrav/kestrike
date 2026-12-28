@@ -761,10 +761,13 @@ cases whose search and whose mutation the added case shares. Each other added mi
 argv of a recorded case of its form under its own invariant, and holds its `case.qnt` to a digest
 of its own. While `quint/mint.qnt` has the recorded blob, the test applies the case's mutation and
 holds the mutated `mint.qnt` to a second digest; where the blob differs, it skips both.
-The join family's case takes its
+The join family's mutant
+`join-coverage-preserve-mutant-acknowledged-entry-stays-live` takes its
 fields, argv and source digests from the recorded row of a mutant of the same projection, and
 the digest of its `case.qnt` from the join family's program of the frozen Python runner, run over the
-recorded `joins.qnt`.
+recorded `joins.qnt`. The fourteen cases of the projection `coverage-replacement` take their fields and argv
+from the recorded rows of `coverage-preserve`, whose prefix they share, under their own bound,
+invariants and replacements, and hold each `case.qnt` to a digest of its own.
 The preserve family's case takes its
 fields, its argv and the digest of its model copy from the recorded rows of the mutant whose model
 copy it shares and of the run whose recipe it follows, with each text of its replacement behind the
@@ -863,6 +866,9 @@ and by `pure val J = 5`, which took the SHA-256 of the model's first module behi
 two suffix heads names the blob of that module, and `PROVENANCE` of `tests/quint_suffix.rs` holds the
 second head whole. The tool `suffix_fixtures` wrote the 36 replay traces again at that commit. The
 family's 25 cases of the ring stand in `added_cases.json` and take no row of these recordings.
+The file `quint/joins.qnt` with the module `coverageReplacement` was laid this way under the file's pin
+and the row `join-typecheck` of `join_recorded.json` and three rows of `join_cli_recorded.json`. The text
+of each earlier module of that file is as it was, so the digest of each recorded `case.qnt` stands.
 Each of these recordings states in `again.command` how the tool gave the rows. The tool
 `tenure-fixtures` wrote the 21 traces at the commit that `traces_recorded.json` names, and its own
 recording is `quint_check/tenure/writer_recorded.json`. The eighteen cases of the resume stand in

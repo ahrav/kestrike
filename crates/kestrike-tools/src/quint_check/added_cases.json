@@ -336,6 +336,20 @@
 {"family": "suffix", "name": "suffix-run-wholeBehindDamage", "after": "suffix-run-landBeforeRaise-reached"},
 {"family": "suffix", "name": "suffix-run-wholeBehindDamage-reached", "after": "suffix-run-wholeBehindDamage"},
 {"family": "suffix", "name": "suffix-run-damagedTail", "after": "suffix-run-wholeBehindDamage-reached"},
-{"family": "suffix", "name": "suffix-run-damagedTail-reached", "after": "suffix-run-damagedTail"}
+{"family": "suffix", "name": "suffix-run-damagedTail-reached", "after": "suffix-run-damagedTail"},
+{"family": "join", "name": "join-coverage-replacement-safety", "after": "join-prefix-saturation-mutant-floor-at-capture"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessOldDiskReopened", "after": "join-coverage-replacement-safety"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessNewDiskReopened", "after": "join-coverage-replacement-reach-witnessOldDiskReopened"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessReturnThenServes", "after": "join-coverage-replacement-reach-witnessNewDiskReopened"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessReturnBehindLabel", "after": "join-coverage-replacement-reach-witnessReturnThenServes"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessLateReply", "after": "join-coverage-replacement-reach-witnessReturnBehindLabel"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessLateReplyBehindReturn", "after": "join-coverage-replacement-reach-witnessLateReply"},
+{"family": "join", "name": "join-coverage-replacement-reach-witnessUnknownCommit", "after": "join-coverage-replacement-reach-witnessLateReplyBehindReturn"},
+{"family": "join", "name": "join-coverage-replacement-mutant-generation-write-clears-the-pages", "after": "join-coverage-replacement-reach-witnessUnknownCommit"},
+{"family": "join", "name": "join-coverage-replacement-mutant-warm-load-keeps-covered-entries", "after": "join-coverage-replacement-mutant-generation-write-clears-the-pages"},
+{"family": "join", "name": "join-coverage-replacement-mutant-refused-write-acknowledged", "after": "join-coverage-replacement-mutant-warm-load-keeps-covered-entries"},
+{"family": "join", "name": "join-coverage-replacement-mutant-generation-write-keeps-the-label", "after": "join-coverage-replacement-mutant-refused-write-acknowledged"},
+{"family": "join", "name": "join-coverage-replacement-mutant-label-compare-admits-any-disk", "after": "join-coverage-replacement-mutant-generation-write-keeps-the-label"},
+{"family": "join", "name": "join-coverage-replacement-mutant-displaced-fill-ignores-coverage", "after": "join-coverage-replacement-mutant-label-compare-admits-any-disk"}
 ]
 }
