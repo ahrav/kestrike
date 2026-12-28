@@ -1571,9 +1571,14 @@ when the step's test selection or the nightly pin changes.
   CPU-seconds of verification. The scheduled total rests on no figure of that
   host: it holds twice the longest scheduled run on the runner class. A
   `scheduled` run that reaches the total is judged a timeout and credits no
-  record. The declared cut is 46 batches now, since the four harnesses over
-  the standby credit of the pending count and the sealed unit's spread and
-  gather proof each run alone; no `scheduled` run has measured it. That proof,
+  record. The declared cut is 46 batches now, and no `scheduled` run has
+  measured it. Of the eleven batches above the 35 of 2026-11-24, two came
+  with harnesses of weight 1. The other nine are there because seven
+  harnesses have come to run alone since, each at weight 14, and the cut
+  is 37 batches with each of the seven at weight 1: the tenure writers'
+  proof, the driver table's proof of a polling call, the four harnesses
+  over the standby credit of the pending count and the sealed unit's
+  spread and gather proof. That proof,
   `storage::recovery::sector_kani::verification::spread_moves_each_logical_byte_outside_the_tags_and_gather_restores_it_and_zeroes_the_tail`,
   stands in `scheduled` alone at weight 14: on 2026-12-05, measured alone
   under the lane's CBMC argument on a 32-vCPU Graviton4 share, its CBMC
