@@ -6331,11 +6331,12 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
     fn send(&mut self, frames: &mut dyn Iterator<Item = Out<'_, 'a>>) -> usize {
         let mut consumed = 0;
         loop {
-            // When at most `SMALL_ROUND` frames are left, the round fills arrays of that length; the transport calls and the frames each carries match those of `SEND_ROUND` arrays.
+            // When a positive `size_hint` upper bound fits a smaller round, the round fills fewer array slots and sends the same frames per transport call as a `SEND_ROUND` round.
             let (sent, last) = match frames.size_hint().1 {
                 // A zero upper bound ends the batch before a round requests admission.
                 Some(0) => return consumed,
                 Some(left) if left <= SMALL_ROUND => self.round::<SMALL_ROUND>(frames),
+                Some(left) if left <= BATCH_ROUND => self.round::<BATCH_ROUND>(frames),
                 _ => self.round::<SEND_ROUND>(frames),
             };
             if let Some(settled) = self.denied.take() {
@@ -6385,8 +6386,8 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
         let (mut pulled, mut more) = (0, true);
         for (encoded, slot) in headers.iter_mut().zip(staged.iter_mut()) {
             // The frame is read where `next` returned it. Moving it out of the `Option` would copy the whole frame, its header included, to a second slot with loads wider than the stores that just wrote it.
-            let next = frames.next();
-            let Some(frame) = next.as_ref() else {
+            let mut next = frames.next();
+            let Some(frame) = next.as_mut() else {
                 more = false;
                 break;
             };
@@ -6395,9 +6396,10 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
             if withheld | (sessions.tenure(frame.peer) != Some(tenure)) {
                 continue;
             }
-            let Some(header) = under_session(sessions, ring, frame) else {
+            if under_session(sessions, ring, frame).is_none() {
                 continue;
-            };
+            }
+            let header = &frame.header;
             // `under_session` sets `header.sequence` to `u64::MAX` when `Sessions::take_sequence` returns `SessionReject::Exhausted`.
             if header.sequence == u64::MAX {
                 let entry = Staged {
@@ -6406,11 +6408,11 @@ impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Sender<'_, '_, 'a, P, D, T> {
                     digest: frame.digest,
                 };
                 let to = (encoded, slot, pulled - 1);
-                stage_unsequenced((crc, frame.body_crc), &header, entry, to, &mut marks);
+                stage_unsequenced((crc, frame.body_crc), header, entry, to, &mut marks);
                 continue;
             }
             let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()];
-            if encode_with_body_crc(crc, &header, payload, frame.body_crc, encoded).is_err() {
+            if encode_with_body_crc(crc, header, payload, frame.body_crc, encoded).is_err() {
                 sessions.give_back(frame.peer, header.sequence);
                 report.failed += 1;
                 continue;
@@ -6807,6 +6809,9 @@ const SEND_ROUND: usize = 64;
 /// The round length for a batch of at most this many frames left, whose arrays cost an eighth of a full round's to fill.
 const SMALL_ROUND: usize = 8;
 
+/// For a `size_hint` upper bound in `SMALL_ROUND + 1..=BATCH_ROUND`, the round fills one quarter as many array slots as a `SEND_ROUND` round.
+const BATCH_ROUND: usize = 16;
+
 /// `EMPTY` fills a round's unused `Outgoing` slots.
 const EMPTY: Outgoing<'static, 'static> = Outgoing {
     peer: PeerId(0),
@@ -6816,7 +6821,7 @@ const EMPTY: Outgoing<'static, 'static> = Outgoing {
 
 /// `under_session` uses `u64::MAX` as the header sequence to signal `SessionReject::Exhausted`.
 #[inline]
-fn under_session(sessions: &mut Sessions, ring: &KeyRing, frame: &Out<'_, '_>) -> Option<Header> {
+fn under_session(sessions: &mut Sessions, ring: &KeyRing, frame: &mut Out<'_, '_>) -> Option<()> {
     let (owner_nonce, client_nonce) = sessions.nonces(frame.peer)?;
     let principal = ring.principal(frame.peer)?;
     let active = sessions
@@ -6827,16 +6832,15 @@ fn under_session(sessions: &mut Sessions, ring: &KeyRing, frame: &Out<'_, '_>) -
         Err(SessionReject::Exhausted) => u64::MAX,
         Err(_) => return None,
     };
-    Some(Header {
-        principal,
-        key_epoch: ring.epoch(),
-        owner_nonce,
-        client_nonce,
-        sequence,
-        epoch: frame.epoch,
-        datagram_len: (frame.payload[0].len() + frame.payload[1].len()) as u32,
-        ..frame.header
-    })
+    let header = &mut frame.header;
+    header.principal = principal;
+    header.key_epoch = ring.epoch();
+    header.owner_nonce = owner_nonce;
+    header.client_nonce = client_nonce;
+    header.sequence = sequence;
+    header.epoch = frame.epoch;
+    header.datagram_len = (frame.payload[0].len() + frame.payload[1].len()) as u32;
+    Some(())
 }
 
 /// Encodes `header` with `payload` into `encoded` and tags it under `peer`'s key for `endpoint`; false when the frame failed to encode or tag.
