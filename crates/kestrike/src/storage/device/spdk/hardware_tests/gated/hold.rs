@@ -116,7 +116,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{hex, sha256_of};
 use super::super::cell::units::digest_formed;
 use super::instant::Instant;
-use super::owner::{Attacher, Gated, Inside, Restarting, Tenured};
+use super::owner::{Admitting, Attacher, Gated, Inside, Restarting, Stored, Tenured};
 use super::reading::{Attached, Owed};
 use crate::bind::{DeviceKind, FreshRecords};
 use crate::failover::evidence::Pair;
@@ -293,10 +293,29 @@ pub(crate) fn preceded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<u
 /// accepted open; the took record, once the owner holds the device; the end record, behind the tenure's
 /// return; and the endings record, which a gated owner whose start's words arm it creates behind its open
 /// record, at the first fill or invalidation it ends. An entry at such a name counts by its presence alone,
-/// whatever it holds, and its absence shows nothing. The first four are the cell's own list for its admission
-/// of an owner. The list is not every record that an owner alone writes: the gated start's record
+/// whatever it holds, and its absence shows nothing. The cell's admission of an owner reads the same five beside
+/// the tenure record. The list is not every record that an owner alone writes: the gated start's record
 /// `cell-gated.<n>` stands outside it, as it stands outside the cell's.
 const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
+
+/// `left` is the name of the first record of [`OWNED`] at which an entry stands in `dir` for the start
+/// `ordinal`, or `None` where none stands. It looks each name up and opens no entry, so an entry of any
+/// type counts, whatever it holds.
+///
+/// # Errors
+///
+/// The reason, where the lookup of one of the names fails for another cause than that no entry stands.
+pub(crate) fn left(dir: &Path, ordinal: u64) -> Result<Option<String>, String> {
+    for kind in OWNED {
+        let name = record_name(kind, ordinal);
+        match std::fs::symlink_metadata(dir.join(&name)) {
+            Ok(_) => return Ok(Some(name)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
+        }
+    }
+    Ok(None)
+}
 
 /// `ran` is whether an owner of the start `ordinal` entered a tenure of `base`'s run and cycle, by the
 /// cell's records in `dir`: the start's tenure record stands, or, with no tenure record, an entry stands at
@@ -308,21 +327,9 @@ const OWNED: [&str; 5] = ["open", "ready", "took", "end", "endings"];
 ///
 /// # Errors
 ///
-/// The reason, where the tenure record does not read or is not the run's and cycle's, and where the lookup
-/// of one of the other names fails for another cause than that no entry stands.
+/// The reason, where the tenure record does not read or is not the run's and cycle's, and as [`left`].
 pub(crate) fn ran(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String> {
-    if entered(dir, ordinal, base)? {
-        return Ok(true);
-    }
-    for kind in OWNED {
-        let name = record_name(kind, ordinal);
-        match std::fs::symlink_metadata(dir.join(&name)) {
-            Ok(_) => return Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
-        }
-    }
-    Ok(false)
+    Ok(entered(dir, ordinal, base)? || left(dir, ordinal)?.is_some())
 }
 
 /// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name. It
@@ -2619,13 +2626,24 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         self.inner.gated(rig)
     }
 
+    fn fresh(
+        &mut self,
+        rig: &mut R,
+        local: &FreshRecords<'_>,
+        admitted: Admitting,
+        storage: &Stored,
+    ) -> Result<(R::Disk, Attacher), Refused> {
+        self.inner.fresh(rig, local, admitted, storage)
+    }
+
     fn restart(
         &mut self,
         rig: &mut R,
         local: &FreshRecords<'_>,
         held: Restarting<'_>,
+        storage: &Stored,
     ) -> Result<(R::Disk, Attacher), Refused> {
-        self.inner.restart(rig, local, held)
+        self.inner.restart(rig, local, held, storage)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -2651,8 +2669,12 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         self.inner.unwrap(inner)
     }
 
-    fn single(&self, rig: &R) -> Result<Option<crate::bind::NvmeBinding>, String> {
-        self.inner.single(rig)
+    fn single<'s>(
+        &self,
+        rig: &R,
+        local: &FreshRecords<'s>,
+    ) -> Result<Option<crate::host::incarnation::Single<'s>>, String> {
+        self.inner.single(rig, local)
     }
 
     /// `laid` holds the record's hold to the layout the tenure runs over ([`Writes::laid`]).

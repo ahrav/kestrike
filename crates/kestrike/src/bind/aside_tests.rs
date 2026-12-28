@@ -120,6 +120,7 @@ fn each_staging_name_of_the_directory_s_users_moves_and_every_other_entry_stays(
         "standbys-2.tmp",
         "page-1-0.tmp",
         "volume-vol-0123456789abcdef0.tmp",
+        "label.tmp",
     ];
     let beside = [
         "mappings",
@@ -174,7 +175,7 @@ fn each_staging_name_of_the_directory_s_users_moves_and_every_other_entry_stays(
     fs::remove_dir_all(root).unwrap();
     assert_eq!(
         (ended, lines.len()),
-        (Ok(14), 14),
+        (Ok(15), 15),
         "a run that covers the owner lock's records alone leaves the client's, the owner's and the store's"
     );
     assert_eq!(
@@ -217,6 +218,39 @@ fn an_empty_entry_reads_as_a_regular_file_with_the_digest_of_no_bytes_and_moves(
         (ended, lines),
         (Ok(2), expected.to_vec()),
         "a run whose lock sweeps removes the empty file, and one that reads a type as stat prints it reads `regular empty file`"
+    );
+}
+
+#[test]
+fn each_line_of_a_run_shows_its_directory_with_the_bytes_outside_printable_ascii_escaped() {
+    let root = root("escaped");
+    let state = root.join("k\u{e9}b\u{a0}");
+    directory(&state);
+    file(&state.join(LOCK_NAME), b"");
+    file(&state.join("mappings.tmp"), b"abc");
+    let (moved, lines) = run(&state);
+    let unlocked = root.join("j\u{430}");
+    directory(&unlocked);
+    let (refused, _) = run(&unlocked);
+    let shown = |escaped: &str| format!("\"{}/{escaped}\"", root.display());
+    fs::remove_dir_all(&root).unwrap();
+    let Err(Unmoved::Refused(causes)) = refused else {
+        panic!("a run in a directory whose lock no process took: {refused:?}");
+    };
+    let raw: Vec<&String> = (lines.iter().chain(&causes))
+        .filter(|line| !line.bytes().all(|byte| (b' '..=b'~').contains(&byte)))
+        .collect();
+    assert_eq!(
+        raw,
+        Vec::<&String>::new(),
+        "the lines that hold a byte outside printable ASCII"
+    );
+    assert_eq!(moved, Ok(1));
+    let moved_in = format!(" in {}: regular file, ", shown(r"k\xc3\xa9b\xc2\xa0"));
+    let untaken = format!("the lock of {} was not taken; ", shown(r"j\xd0\xb0"));
+    assert!(
+        lines.len() == 1 && lines[0].contains(&moved_in) && causes[1].starts_with(&untaken),
+        "{lines:?} {causes:?}"
     );
 }
 
@@ -477,7 +511,8 @@ fn a_store_directory_whose_lock_a_store_value_holds_refuses_the_run_whole() {
         panic!("a run beside a store value that holds the store directory's lock: {ended:?}");
     };
     assert!(
-        causes[0] == "Lock(Kind(WouldBlock))" && causes[1].contains(STORE_DIR),
+        causes[0] == "Lock(Kind(WouldBlock)): operation would block"
+            && causes[1].contains(STORE_DIR),
         "a run that takes the owner lock alone moves a store's staging entry under a store value, and one that prints another code for a held store lock sends its operator to escalation: {causes:?}"
     );
     assert_eq!(freed, Ok(2));
@@ -761,7 +796,7 @@ fn a_run_beside_a_process_that_holds_the_lock_refuses_as_a_second_bind_does_and_
             (ended, lines),
             (
                 Err(Unmoved::Refused(vec![
-                    "Lock(Kind(WouldBlock))".to_owned(),
+                    "Lock(Kind(WouldBlock)): operation would block".to_owned(),
                     act
                 ])),
                 Vec::new()

@@ -556,6 +556,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         (None, None),
         "no turn has finished"
     );
+    assert_eq!(counters.poll_turns, 0, "no turn has reported");
     let refusals = AdmissionRefusals {
         request_pressure: 4,
         ..AdmissionRefusals::default()
@@ -575,6 +576,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
     let counters = handle.counters();
     assert_eq!(counters.fetch, Some(FetchReport::default()));
     assert_eq!(counters.refusals, Some(refusals));
+    assert_eq!(counters.poll_turns, 1, "the one report's one turn");
     assert_eq!(
         counters.late_results, 3,
         "the driver's two and the table's one"
@@ -715,7 +717,7 @@ fn the_last_handle_still_takes_an_unread_result() {
     assert!(table.upgrade().is_none());
 }
 
-/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it. The strangers are the report's too: zero with no turn finished, then the count of the last finished turn, which a later turn's count replaces. A snapshot that drops the count reads zero behind a report of seven, and one that adds the reports up reads nineteen behind the second.
+/// The counters' two instants today: the engine's report is the last finished turn's and stays the same between two reads with no turn between them, while the table's two gauges are read at the call. On a table of one entry a loan and a refused second loan move `entries_in_use` and `busy` to one each, and the engine's report in the second read equals the first read's; another finished turn's report then replaces it. The strangers are the report's too: zero with no turn finished, then the count of the last finished turn, which a later turn's count replaces. A snapshot that drops the count reads zero behind a report of seven, and one that adds the reports up reads nineteen behind the second. The count of turns is the report's too: the same in two reads with no turn between them, and one more behind the next report.
 #[test]
 fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     let shell = shell(1);
@@ -738,6 +740,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
     assert_eq!(first.strangers, 7);
+    assert_eq!(first.poll_turns, 1);
     let lent = handle.lend().expect("the one entry is free");
     assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
     let second = handle.counters();
@@ -757,10 +760,18 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         ),
         "no turn finished between the two reads"
     );
+    assert_eq!(
+        second.poll_turns, 1,
+        "no turn finished between the two reads"
+    );
     shell.report(finished(9), None, 0);
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
     assert_eq!(third.strangers, 12, "the last turn's count, no sum");
+    assert_eq!(
+        third.poll_turns, 2,
+        "the second report's turn beside the first"
+    );
     assert_eq!((third.entries_in_use, third.busy), (1, 1));
     drop(lent);
 }
@@ -786,6 +797,7 @@ fn row(seed: u8) -> PeerRow {
             activations: u64::from(seed) + 4,
             active: Some(active),
         },
+        other_version: None,
     }
 }
 

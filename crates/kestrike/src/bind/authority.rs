@@ -409,7 +409,7 @@ impl OwnerLock {
     ///
     /// `Instance` when the host shows no instance and boot as the binder stamps them
     /// (`Host::shown_instance_and_boot`): an ID's file cannot be read, a mount covers its lookup, or the thread's
-    /// mount table cannot be read or checked. `Binding` when the file mismatches the host's instance or boot, when
+    /// mount table cannot be read or fails its check. `Binding` when the file mismatches the host's instance or boot, when
     /// `record` names another instance, and when the file holds no device entry of `record`'s volume.
     pub(crate) fn restart_authority(
         &self,
@@ -671,7 +671,7 @@ impl OwnerLock {
     ///
     /// The errors of [`verified_assignment`](Self::verified_assignment); `Instance` for a host that shows no
     /// instance and boot as the binder stamps them (an ID file that cannot be read, a mount over an ID's lookup, a
-    /// mount table that cannot be read or checked), an instance `metadata` does not confirm and an assignment
+    /// mount table that cannot be read or fails its check), an instance `metadata` does not confirm and an assignment
     /// that names another instance; `Volume` for a mappings file that cannot be read or holds no NVMe mapping and
     /// `Binding` for one that is not of this instance and boot; and the admission checks' errors.
     pub fn admitted_binding(
@@ -836,7 +836,7 @@ impl OwnerLock {
     ///
     /// The host's instance and boot are the pair the binder stamps (`Host::shown_instance_and_boot`): `binding`
     /// returns `Instance` where the host shows no such pair, for an ID file that cannot be read, a mount over an
-    /// ID's lookup or a mount table that cannot be read or checked.
+    /// ID's lookup or a mount table that cannot be read or fails its check.
     fn binding(
         &self,
         host: &Host,
@@ -1011,7 +1011,7 @@ impl crate::failover::fresh::LocalRecords for FreshRecords<'_> {
     /// mappings file to its instance and boot, as the binder stamps them (`Host::shown_instance_and_boot`). Once
     /// the directory check has passed and ahead of its write of the local record, it returns `Instance` where the
     /// host shows no such pair: an ID's file cannot be read, a mount covers its lookup, or the thread's mount table
-    /// cannot be read or checked. It returns `Retained` for a refused attachment once the checks ahead of its read
+    /// cannot be read or fails its check. It returns `Retained` for a refused attachment once the checks ahead of its read
     /// of the refusal marker have passed; an earlier error of those checks says nothing of a retained refusal.
     fn persist(
         &mut self,

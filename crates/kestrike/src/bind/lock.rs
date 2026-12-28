@@ -115,8 +115,8 @@
 //!   source is that address, on whatever device, and refuses such a route
 //!   from then on. A route of another owner's replay that names such a
 //!   source therefore stands at that capture, which refuses the bind
-//!   where its listing shows the route (`HostRoutes` in `eni.rs` states
-//!   what a listing can leave out), or is asked of the kernel behind the
+//!   where its listings show the route (`HostRoutes` in `eni.rs` states
+//!   what two listings that agree can still leave out), or is asked of the kernel behind the
 //!   detach, which refuses it, and the replay then fails with its record
 //!   kept. The lock orders the replays and the binds that take it and is
 //!   no snapshot of the host's routes.
@@ -157,8 +157,9 @@
 //!   ahead of the listings' end, the reap of each `ip` it then kills,
 //!   for up to the tool runner's cleanup bound, a deadline that the
 //!   runner reads between its waits: behind it the bind leaves that
-//!   `ip` unreaped, a listing run of the system kernel's
-//!   `start_listing` that writes nothing and holds no file of the lock
+//!   `ip` unreaped, the first run of a settled listing run of the system
+//!   kernel's `start_settled_listing`, a listing run that writes nothing
+//!   and holds no file of the lock
 //!   (`Drop for Running` in `tool.rs`).
 //!   It keeps it through the read of the loaded
 //!   modules and the three driver writes of the move, which the kernel
@@ -559,6 +560,16 @@ impl OwnerLock {
 
     pub(crate) fn acquire_unswept(state_dir: &Path) -> io::Result<Self> {
         Self::acquire_for(state_dir, None, false)
+    }
+
+    pub(crate) fn vacant(state_dir: &Path) -> bool {
+        let absent = |directory: &HeldDirectory, name: &str| {
+            let looked = directory.link_metadata(OsStr::new(name));
+            looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        };
+        HeldDirectory::open(state_dir).is_ok_and(|directory| {
+            absent(&directory, LOCK_NAME) && absent(&directory, MAPPINGS_NAME)
+        })
     }
 
     pub(crate) fn acquire_held(held: &HeldDirectory, state_dir: &Path) -> io::Result<Self> {

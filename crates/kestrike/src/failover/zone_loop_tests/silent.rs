@@ -95,8 +95,8 @@ fn a_standby_whose_entry_leaves_for_less_than_the_bound_stays_protected() {
     }
 }
 
-/// While H3 publishes nothing the shard reads `StandbyUnknown`. The bound restarts at the first survey that reads
-/// H3 live again.
+/// H3 publishes nothing from 50 s to 400 s: the shard reads `StandbyUnknown` through 140 s and `StandbySilent`
+/// from 150 s. The bound restarts at the first survey that reads H3 live again.
 #[test]
 fn a_standby_whose_host_is_itself_silent_reads_unknown_and_its_return_starts_the_bound_again() {
     let mut fixture = zone(1);
@@ -104,9 +104,13 @@ fn a_standby_whose_host_is_itself_silent_reads_unknown_and_its_return_starts_the
     fixture.stopped.insert((3, 1));
     let unknown = (ShardState::StandbyUnknown, Some(Blocker::LossUnconfirmed));
     assert_eq!(read(&tick(&mut fixture, &[], NAMED), 1).0, PROTECTED);
-    for at in 5..=40 {
+    for at in 5..=14 {
         let quiet = tick(&mut fixture, &[3], NAMED + at * 10 * S);
         assert_eq!(read(&quiet, 1), (unknown, 0, true), "{at}0 s");
+    }
+    for at in 15..=40 {
+        let quiet = tick(&mut fixture, &[3], NAMED + at * 10 * S);
+        assert_eq!(read(&quiet, 1), (SILENT, 1, true), "{at}0 s");
     }
     for at in 41..=50 {
         let back = tick(&mut fixture, &[], NAMED + at * 10 * S);
@@ -898,4 +902,58 @@ fn a_named_standby_whose_wait_entry_reads_its_volume_detached_reads_silent_past_
     for at in 10..=20 {
         assert_eq!(read_at(at), (SILENT, 1, true), "{at}0 s");
     }
+}
+
+/// QUIET-HOST: H3 sends its last report at the survey that names the run, and a doubt falls on a survey that
+/// reads less than the whole zone. In the first history the shard's record read and H5's report read fail
+/// together at 10 s. In the second H5 sends no report from 60 s to 90 s, so it is silent on the survey at 90 s
+/// alone, whose instance listing fails. Each time the standby reads silent more than the bound behind the first
+/// whole survey that follows the doubt, at 120 s and at 200 s. A run that keeps such a survey with no doubt
+/// reads the standby silent at 100 s.
+#[test]
+fn a_doubt_on_a_survey_that_leaves_the_shard_or_the_listing_unread_starts_the_bound_anew() {
+    use crate::storage::store::sim::Arm;
+    let silent_at = |unread_shard: bool| {
+        let mut fixture = zone(1);
+        designate_all(&mut fixture);
+        for at in 0..=3 {
+            tick(&mut fixture, &[], NAMED + at * 10 * S);
+        }
+        let last_us = NAMED + 30 * S;
+        let mut first = None;
+        for at in 1..=22 {
+            let quiet: &[u64] = match (unread_shard, at) {
+                (false, 6..=9) => &[3, 5],
+                _ => &[3],
+            };
+            match (unread_shard, at) {
+                (true, 1) => {
+                    fixture.store.schedule(Arm::Pass);
+                    fixture.store.schedule(Arm::Unavailable);
+                    fixture.world.faults.reports.insert(host(5));
+                }
+                (false, 9) => fixture.world.faults.instances = true,
+                _ => {
+                    fixture.world.faults.reports.clear();
+                    fixture.world.faults.instances = false;
+                }
+            }
+            let read = read(&tick(&mut fixture, quiet, last_us + at * 10 * S), 1);
+            if read.1 == 1 && first.is_none() {
+                assert_eq!(read.0.1, Some(Blocker::StandbySilent));
+                first = Some(at * 10);
+            }
+        }
+        first
+    };
+    assert_eq!(
+        silent_at(true),
+        Some(120),
+        "an unread shard beside a failed read"
+    );
+    assert_eq!(
+        silent_at(false),
+        Some(200),
+        "an unread listing beside a second silent host"
+    );
 }

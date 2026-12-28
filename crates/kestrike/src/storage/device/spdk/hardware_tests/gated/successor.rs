@@ -282,6 +282,10 @@ fn followed(dir: &Path, (run, cycle, ordinal): (&str, u64, u64)) -> Result<Behin
                 "start {before} left an open record and entered no tenure"
             ));
         }
+        // A start with neither record is a try only where no other record of an entered owner stands for it.
+        if let Some(name) = super::hold::left(dir, before)? {
+            return Err(format!("{name} stands with no tenure record of its start"));
+        }
         boot(before)?;
         tries += 1;
     }
@@ -1403,6 +1407,7 @@ pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
 }
 
 fn start_of(var: Var<'_>, takes: bool) -> i32 {
+    let var: Var<'_> = &cell::passed_once(var);
     let read = taken(var, takes).and_then(|words| match words {
         Some(_) => Words::passed(var),
         None => Ok(Vec::new()),
@@ -1415,7 +1420,6 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
         true => OWNER_CASE,
         false => RESTART_CASE,
     };
-    let var: Var<'_> = &super::instant::once(var, Reader::name("BYTES"));
     let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
     let clocks = (
         clock_us(),

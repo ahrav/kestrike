@@ -13,6 +13,7 @@ use crate::failover::retire::Target;
 use crate::failover::sim::host;
 use crate::failover::standbys::{Census, Need, Zone};
 use crate::failover::zone_loop::actuate::{Discard, Outcome, Reason, Reclaim, Verdict};
+use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::{Context, Debts, Moves, Step, Survey, Unit, plan};
 use crate::failover::zone_loop::slot::Slots;
 use crate::failover::zone_loop::sources::{Attacher, DetachReply, Witness};
@@ -36,6 +37,9 @@ use super::world::{AttachFault, DetachFault, Event};
 
 #[path = "stated.rs"]
 mod stated;
+
+#[path = "relisted_slot.rs"]
+mod relisted_slot;
 
 pub(super) fn gone(cell: &Cell, number: u32, host: Host) -> bool {
     let held = cell.volume(number);
@@ -2262,7 +2266,6 @@ fn the_exit_under_another_shard_s_name_keeps_the_shard_s_census_slot_until_the_c
 /// shard's name keeps this one.
 #[test]
 fn the_exit_keeps_the_census_slot_of_a_lost_candidate_from_the_plan_that_ends_its_live_entry() {
-    use crate::failover::zone_loop::evidence::HostEvidence;
     let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
     let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
     let reserved = slot(&cell, 1).unwrap();
@@ -2359,16 +2362,12 @@ fn a_relisted_detach_whose_write_back_failed_sends_ahead_of_the_release_of_its_s
     );
 }
 
-/// The slot's hold ends where the survey refutes the exit. The scene is the slot's scene above: the slot stands
-/// reserved for a target the record left, and the record names no standby. The exit ends the candidate's entry,
-/// and the other shard's record then comes to name the candidate standby. The next survey refutes the exit, so
-/// the hold is over and the ordinary rule decides: the host's own entry reads ended, and the plan releases the
-/// stale slot. Behind that one tick the census lists no slot of the shard, the other shard's record names the
-/// candidate standby still, no step of the shard ran on the entry, and the entry reads ended with no detach
-/// requested. A hold that keeps every slot of a volume under another shard's name keeps this one.
+/// While shard 2's record names the candidate standby, the census keeps shard 1's slot on the candidate and shard 1
+/// defers the detach of the candidate's ended entry. When shard 2's record clears its standby, shard 1 requests one
+/// detach of the candidate's instance and marks the entry gone.
 #[test]
-fn the_exit_s_hold_of_the_census_slot_ends_where_the_other_shard_s_record_comes_to_name_the_candidate()
- {
+fn a_role_on_the_named_shard_leaves_the_exit_its_census_slot_and_the_exit_goes_on_behind_the_role()
+{
     let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
     let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
     let reserved = slot(&cell, 1).unwrap();
@@ -2377,20 +2376,67 @@ fn the_exit_s_hold_of_the_census_slot_ends_where_the_other_shard_s_record_comes_
     let kind = |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
     run(&mut cell, 20, |cell| kind(cell) == Some(EventKind::Ended));
     assert_eq!(slot(&cell, 1), Some(reserved));
-    plant_shard(&cell, 2, |record| record.standby = Some(candidate));
-    let at = cell.now_us;
-    let (_, outcomes) = cell.tick();
-    let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|step| (at, step)).collect();
-    assert_eq!(cell.shard(2).standby, Some(candidate));
-    assert_eq!(
-        slot(&cell, 1),
-        None,
-        "the stale slot of the ended entry stands behind a survey that refutes the exit: {seen:?}"
-    );
-    assert_eq!(entry_steps(&seen, candidate), []);
-    assert_eq!(kind(&cell), Some(EventKind::Ended));
+    for _ in 0..3 {
+        plant_shard(&cell, 2, |record| record.standby = Some(candidate));
+        let at = cell.now_us;
+        let (_, outcomes) = cell.tick();
+        let seen: Vec<(u64, Outcome)> = outcomes.into_iter().map(|step| (at, step)).collect();
+        assert_eq!(
+            slot(&cell, 1),
+            Some(reserved),
+            "the slot left under the role"
+        );
+        assert_eq!(entry_steps(&seen, candidate), []);
+        assert_eq!(kind(&cell), Some(EventKind::Ended));
+    }
     assert_eq!(detach_requests(&cell, 1, candidate), 0);
+    plant_shard(&cell, 2, |record| record.standby = None);
+    let seen = run(&mut cell, 200, |cell| gone(cell, 1, candidate));
+    let reclaimed = kinds(&reclaims_of(&seen, candidate));
+    assert_eq!(reclaimed, [Reclaim::DetachRequested, Reclaim::Gone]);
+    assert_eq!(detach_requests(&cell, 1, candidate), 1);
     cell.clean();
+}
+
+/// While the directory omits shard 1, each tick yields a `Release` outcome for shard 1's census entry, and the
+/// census keeps the entry. When the directory lists shard 1 again, shard 1 marks the candidate's entry gone.
+#[test]
+fn a_shard_the_directory_omits_keeps_the_census_slot_of_its_exit_and_ends_it_once_listed_again() {
+    for reached in [EventKind::Ended, EventKind::Attach] {
+        let moved = |cell: &Cell, _: Host| plant_shard(cell, 1, |record| record.attempts += 1);
+        let (mut cell, candidate, _) = candidate_under_another_shard_s_name(moved);
+        let reserved = slot(&cell, 1).unwrap();
+        assert_ne!(reserved.target, Target::of(&cell.shard(1)));
+        let kind = |cell: &Cell| (cell.volume(1).latest(candidate)).map(|(_, event)| event.kind);
+        match reached {
+            EventKind::Ended => drop(run(&mut cell, 20, |cell| kind(cell) == Some(reached))),
+            _ => cell.lose(candidate.get()),
+        }
+        let mut left = None;
+        super::actuate::relist(&mut cell, |shards| left = Some(shards.remove(0)));
+        let left = left.unwrap();
+        assert_eq!(left.shard, shard(1));
+        let release = Step::Release {
+            shard: shard(1),
+            host: candidate,
+            target: reserved.target,
+        };
+        let mut lost = false;
+        for at in 0..20 {
+            let (survey, outcomes) = cell.tick();
+            lost = super::takeover_fence::verdict_of(&survey, candidate) == HostEvidence::Lost;
+            let asked = outcomes.iter().find(|outcome| outcome.step == release);
+            let kept = Some(Verdict::Wait(Reason::Moved));
+            let state = format!("{reached:?}, release {at}");
+            assert_eq!(asked.map(|outcome| outcome.verdict), kept, "{state}");
+            assert_eq!(slot(&cell, 1), Some(reserved), "{state}");
+            assert_eq!(kind(&cell), Some(reached), "{state}");
+        }
+        assert_eq!(lost, reached == EventKind::Attach);
+        super::actuate::relist(&mut cell, |shards| shards.insert(0, left));
+        run(&mut cell, 200, |cell| gone(cell, 1, candidate));
+        cell.clean();
+    }
 }
 
 /// A survey that could not read the named shard plans no step of the candidate's entry and keeps the slot. The
@@ -4195,6 +4241,7 @@ fn waiting_end_holds_no_unit(third: bool) {
     let mut waits = 0;
     while cell.now_us - started < stuck_us + 300 * S {
         let at = cell.now_us;
+        let moved = slot(&cell, 1).map(|slot| slot.host) != Some(candidate);
         let (survey, outcomes) = cell.tick();
         let view = survey.observation().zone.as_ref().unwrap();
         assert!(view.listing(volume(1)).is_none(), "{at}");
@@ -4204,9 +4251,9 @@ fn waiting_end_holds_no_unit(third: bool) {
             let ran = outcomes.iter().find(|outcome| outcome.step == end);
             let ran = ran.map(|outcome| (outcome.verdict, outcome.reclaim));
             assert_eq!(ran, Some((Verdict::Wait(Reason::Unlisted), None)), "{at}");
-            let moved = slot(&cell, 1).map(|slot| slot.host) != Some(candidate);
-            let held =
-                moved || (unit(&survey) == Unit::Absent && !plan.steps.iter().any(reserving));
+            let failed = survey.failed().contains(&(shard(1), candidate));
+            let waits_unit = unit(&survey) == Unit::Absent && !plan.steps.iter().any(reserving);
+            let held = moved || failed || waits_unit;
             assert!(held, "{at}: {:?} {:?}", plan.shards, plan.steps);
             waits += 1;
         }
@@ -4332,6 +4379,7 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         overdue: &none,
         silent: &BTreeSet::new(),
         orphaned: &BTreeSet::new(),
+        due: &BTreeSet::new(),
         slots: &Slots::default(),
         units: &[],
         withheld: &withheld,
@@ -4340,8 +4388,10 @@ fn the_plan_names_its_refused_ends_by_shard_and_then_by_entry() {
         moving: &Moves::NONE,
         lapsed: &BTreeSet::new(),
         kept: &BTreeSet::new(),
+        replacing: &BTreeSet::new(),
         stalled: &BTreeSet::new(),
         fenced: &BTreeSet::new(),
+        taking: &BTreeSet::new(),
     };
     let planned = plan(&observation, &context);
     let end = |number: u32, host: Host| Step::End {
@@ -6947,7 +6997,6 @@ fn zone_lost_with_a_third_entry(enrolls: bool) -> (Cell, Host, Vec<(Survey, Vec<
 
 /// Whether `survey` reads every host of its zone `Lost` or `Unknown` and plans under the zone host hold.
 fn zone_held(survey: &Survey) -> bool {
-    use crate::failover::zone_loop::evidence::HostEvidence;
     let view = survey.observation().zone.as_ref().unwrap();
     let bad = |verdict| matches!(verdict, HostEvidence::Lost | HostEvidence::Unknown);
     survey.plan().holds.zone_host && view.hosts.iter().all(|held| bad(held.verdict))

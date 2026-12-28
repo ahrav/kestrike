@@ -332,11 +332,10 @@ pub(crate) struct Tight<'a, const POLLS: usize> {
     pub(crate) seen: std::cell::RefCell<Vec<Seen>>,
     /// `step` calls `ahead` with the attached device's control before the simulated rig's step.
     ahead: Option<Ahead>,
-    /// On cold fallback, each poll with `accepted == first + 1` runs `clear` extra simulation steps, one per buffer-sized chunk of the delta region.
-    clear: usize,
+    /// On cold fallback, the attach's first poll runs `survey` extra simulation steps, one per buffer-sized chunk of the delta region.
+    survey: usize,
     warmed: bool,
     fallback: bool,
-    writes: Option<usize>,
 }
 
 type Ahead = Box<dyn FnMut(&SimControl)>;
@@ -355,10 +354,9 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
             fail_at: None,
             seen: Default::default(),
             ahead: None,
-            clear: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
+            survey: region.div_ceil(u64::from(shape.values().buffer_bytes)) as usize,
             warmed: false,
             fallback: false,
-            writes: None,
         }
     }
 
@@ -366,7 +364,6 @@ impl<'a, const POLLS: usize> Tight<'a, POLLS> {
         let warm = super::binding::warm_sourced(authority);
         self.fallback = self.warmed && !warm;
         self.warmed |= warm;
-        self.writes = None;
     }
 }
 
@@ -392,10 +389,8 @@ impl<'a, const POLLS: usize> Rig<'a> for Tight<'a, POLLS> {
         if let (Some(ahead), Some(control)) = (&mut self.ahead, self.sim.control()) {
             ahead(control);
         }
-        let accepted = (self.sim.control()).map_or(0, |control| control.accepted(Operation::Write));
-        let first = *self.writes.get_or_insert(accepted);
-        if self.fallback && accepted == first + 1 {
-            for _ in 0..self.clear {
+        if std::mem::take(&mut self.fallback) {
+            for _ in 0..self.survey {
                 self.sim.step(volume, out);
             }
         }
@@ -10044,6 +10039,36 @@ fn an_owner_file_with_no_canonical_scope_line_is_refused_and_kept_until_a_zeroin
     assert_eq!(state::read(dir, state::OWNER).unwrap(), None);
     assert!(!rig.attached());
     std::fs::remove_dir(dir.join(state::SCOPE)).unwrap();
+    let (device, name) = (rig.device_path.clone(), owner::entry(rig.serial()));
+    let records = [
+        ("owner-authorization", device.as_path(), name.as_str()),
+        ("owner-scope", dir, state::SCOPE),
+        ("owner-file", dir, state::OWNER),
+    ];
+    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
+    for (code, held, record) in records {
+        let storages = Storages::default();
+        let (_, mut tenure) = opened(&mut rig, dir, &storages);
+        drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
+        owner::revoke(&device, rig.serial()).unwrap();
+        let staging = held.join(format!("{record}.tmp"));
+        std::fs::write(&staging, b"another").unwrap();
+        let cut = clean_stop(&mut rig, tenure).unwrap_err();
+        let text = match start_form {
+            true => "File exists (os error 17)".to_owned(),
+            false => format!(
+                "the staging name \"{record}.tmp\" in {} holds an entry this write did not make: a file of 7 \
+                 bytes, where the write removes an empty file alone; the write leaves that entry and the \
+                 record as they stand",
+                held.display()
+            ),
+        };
+        assert_eq!(cut, Cut::new(format!("{code} AlreadyExists: {text}")));
+        assert_eq!(std::fs::read(&staging).unwrap(), b"another", "{code}");
+        assert_eq!(state::read(dir, state::OWNER).unwrap(), None, "{code}");
+        assert!(!rig.attached(), "{code}");
+        std::fs::remove_file(&staging).unwrap();
+    }
     let storages = Storages::default();
     let (record, mut tenure) = opened(&mut rig, dir, &storages);
     assert_eq!((record.open, record.owner_file), (Opened::Cold, false));
@@ -12689,8 +12714,14 @@ fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_
     };
     let fills: Vec<Request> = (0..shape.keys).map(fill).collect();
     let run = (SEED, &shape.classes[..]);
-    let acked = drive_with(&mut rig, dir, &mut tenure, run, &fills);
-    assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
+    let prefix = usize::try_from(shape.prefix().unwrap()).unwrap();
+    for part in fills.chunks(100_000) {
+        let mut without_payload = vec![0; rig.media.borrow().len()];
+        without_payload[..prefix].copy_from_slice(&rig.media.borrow()[..prefix]);
+        *rig.media.borrow_mut() = without_payload;
+        let acked = drive_with(&mut rig, dir, &mut tenure, run, part);
+        assert!(acked.iter().all(|&outcome| outcome == Outcome::Acked));
+    }
     let file = clean_stop(&mut rig, tenure).unwrap();
     let captured = (file.captured.named.units, file.captured.entries as u64);
     let units = super::shape::stop_units(&shape).unwrap();
