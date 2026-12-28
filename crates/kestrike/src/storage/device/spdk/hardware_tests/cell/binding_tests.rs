@@ -732,6 +732,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("owner_tests/reach.rs".to_owned(), 1),
         ("phases_tests.rs".to_owned(), 3),
         ("replace_tests/act.rs".to_owned(), 1),
+        ("returned_tests.rs".to_owned(), 1),
         ("rules_tests.rs".to_owned(), 2),
         ("shape_tests.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
@@ -1774,7 +1775,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word` and the `mod` line of their cases' file `binding/forward_tests.rs`; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read.
-const REPLACEMENTS: [(&str, &str, &str); 75] = [
+const REPLACEMENTS: [(&str, &str, &str); 76] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -2699,6 +2700,20 @@ const REPLACEMENTS: [(&str, &str, &str); 75] = [
             "            .as_deref()\n",
             "            .unwrap_or(\"\\n\");\n",
         ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "    fn start_settled_listing<'k>(\n",
+            "        &'k self,\n",
+            "        program: &str,\n",
+            "        args: &[&str],\n",
+            "    ) -> io::Result<Box<dyn Started + 'k>> {\n",
+            "        self.kernel.start_settled_listing(program, args)\n",
+            "    }\n",
+            "\n",
+        ),
+        "",
     ),
     (
         ADAPTER,
@@ -15491,14 +15506,6 @@ impl Kernel for &Settled<'_> {
         SysfsKernel.start(program, args)
     }
 
-    fn start_settled_listing<'k>(
-        &'k self,
-        program: &str,
-        args: &[&str],
-    ) -> io::Result<Box<dyn Started + 'k>> {
-        SysfsKernel.start_settled_listing(program, args)
-    }
-
     fn solicit(&self, netdev: &str, hop: std::net::Ipv4Addr) -> io::Result<()> {
         SysfsKernel.solicit(netdev, hop)
     }
@@ -15531,6 +15538,14 @@ impl Kernel for &Settled<'_> {
     }
 
     super::binding::head_form! {
+        fn start_settled_listing<'k>(
+            &'k self,
+            program: &str,
+            args: &[&str],
+        ) -> io::Result<Box<dyn Started + 'k>> {
+            SysfsKernel.start_settled_listing(program, args)
+        }
+
         fn open_device(&self, node: &std::path::Path, claim: bool) -> io::Result<std::fs::File> {
             SysfsKernel.open_device(node, claim)
         }
