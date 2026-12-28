@@ -910,3 +910,50 @@ fn the_return_of_a_slot_that_no_list_holds_leaves_the_lists_as_they_stood() {
     );
     access.release();
 }
+
+#[test]
+fn a_pass_paused_on_a_holder_that_returns_reads_the_span_s_holders_again() {
+    let storage = storage_arena(
+        UNITS,
+        Some(watermarks(5, 1)),
+        KEPT as usize * IO_UNIT - 2048,
+        1,
+        0,
+        31,
+    );
+    for n in 1..=31u8 {
+        let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
+        assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
+    }
+    free(&storage, &[11, 12]);
+    let live = storage.live_pool().unwrap();
+    let step = |records: usize| {
+        let mut access = live.lock().unwrap();
+        let stepped = storage.maintain.window().step(
+            &mut access.tables(),
+            live,
+            KEPT as u32,
+            records,
+            (u64::MAX, &|_| false),
+        );
+        access.release();
+        stepped
+    };
+    assert!(
+        matches!(step(31 + 19), (Stepped::Passing, 50, None)),
+        "the 31 slots are listed, and the pass reads the holders of units 30 to 12 and pauses on unit 9's"
+    );
+    free(&storage, &[10]);
+    let (stepped, scanned, named) = step(64);
+    assert_eq!(
+        (stepped, scanned),
+        (Stepped::Named, 28),
+        "the pass reads each of the 28 holders that stand"
+    );
+    assert_eq!(
+        named.map(|(victim, units)| (victim.id.slot().0, units)),
+        Some((8, 1)),
+        "the windows at units 8 and 9 each hold one resident beside three free units, and the lower is named: \
+         the pass read the holder of unit 8, which stood behind the returned holder in its list"
+    );
+}

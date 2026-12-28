@@ -77,6 +77,7 @@ pub(super) struct Window {
     start: u64,
     len: u32,
     cursor: usize,
+    paused: u32,
     class: [u8; SPAN],
     holders: [Holder; SPAN],
     count: usize,
@@ -99,6 +100,7 @@ impl Window {
             start: 0,
             len: 0,
             cursor: 0,
+            paused: 0,
             class: [UNNAMED; SPAN],
             holders: [Holder {
                 slot: 0,
@@ -199,7 +201,18 @@ impl Window {
         let mut region = first + (self.cursor >> 32);
         let mut member = match self.cursor & (u32::MAX as usize) {
             0 => place.first(region),
-            named => Some(named - 1),
+            named => {
+                let slot = named - 1;
+                let current = records[slot].ident.load(Ordering::Relaxed);
+                if word::incarnation(current) == self.paused && place.holds(slot, region) {
+                    Some(slot)
+                } else {
+                    self.class = [UNNAMED; SPAN];
+                    self.count = 0;
+                    region = first;
+                    place.first(first)
+                }
+            }
         };
         loop {
             let Some(slot) = member else {
@@ -213,6 +226,7 @@ impl Window {
             };
             if read == run {
                 self.cursor = (region - first) << 32 | (slot + 1);
+                self.paused = word::incarnation(records[slot].ident.load(Ordering::Relaxed));
                 return (read, false);
             }
             read += 1;

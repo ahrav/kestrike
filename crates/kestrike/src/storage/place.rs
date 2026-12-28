@@ -66,17 +66,23 @@ impl PlaceLists {
         head.store(named, Ordering::Relaxed);
     }
 
+    pub(super) fn holds(&self, slot: usize, region: usize) -> bool {
+        self.links[slot][0].load(Ordering::Relaxed) != 0
+            || self.heads[region].load(Ordering::Relaxed) == slot as u32 + 1
+    }
+
     /// `unlink` leaves the lists unchanged for a slot that no list holds: its predecessor link is zero and the
     /// region head differs from `slot + 1`.
     pub(super) fn unlink(&self, slot: usize, start_unit: u64) {
         if slot >= self.built.load(Ordering::Relaxed) {
             return;
         }
-        let head = &self.heads[Self::region(start_unit)];
-        let before = self.links[slot][0].load(Ordering::Relaxed);
-        if before == 0 && head.load(Ordering::Relaxed) != slot as u32 + 1 {
+        let region = Self::region(start_unit);
+        if !self.holds(slot, region) {
             return;
         }
+        let head = &self.heads[region];
+        let before = self.links[slot][0].load(Ordering::Relaxed);
         let behind = self.links[slot][1].load(Ordering::Relaxed);
         self.links[slot][0].store(0, Ordering::Relaxed);
         self.links[slot][1].store(0, Ordering::Relaxed);
