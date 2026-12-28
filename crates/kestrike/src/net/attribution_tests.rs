@@ -794,7 +794,7 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
     use super::DropReason;
     use super::owner_tests::{RELABEL, Relabel};
     type Case = (Option<DropReason>, fn(&mut Scene<'_, '_>));
-    let cases: [Case; 11] = [
+    let cases: [Case; 10] = [
         (None, |scene| {
             let get = scene.get(0, request(0, 1), 1);
             scene.inject(0, &get);
@@ -845,14 +845,6 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
             let ack = scene.frame(0, Kind::PutAck, request(0, 1), 1, |_| {});
             scene.inject(0, &ack);
         }),
-        (Some(DropReason::Body), |scene| {
-            let object = payload(3000, 7);
-            let (header, body) = scene.fragment(request(0, 1), 9, &object, 0);
-            scene.inject_edited(1, &header, &body, |encoded| {
-                encoded[164] ^= 1;
-                super::frame_tests::reseal(encoded);
-            });
-        }),
         (Some(DropReason::Declined), |scene| {
             let object = payload(3000, 7);
             let (header, body) = scene.fragment(request(0, 1), 9, &object, 0);
@@ -882,6 +874,21 @@ fn each_dropped_datagram_counts_once_under_its_reason() {
             assert!(accounted(&twice).is_some(), "{reason:?}: the self-test");
         });
     }
+    // The body crc is checked behind the fragment's claim, so its case runs over a ready upload.
+    scene_with(OWNER, &PRINCIPALS, |mut scene| {
+        let object = payload(3000, 7);
+        let (at, serial) = super::put_tests::ready_upload(&mut scene, &object);
+        let (before, after) = examined(&mut scene, |scene| {
+            let (header, body) = scene.fragment(at, serial, &object, 0);
+            scene.inject_edited(1, &header, &body, |encoded| {
+                encoded[164] ^= 1;
+                super::frame_tests::reseal(encoded);
+            });
+        });
+        assert_eq!(moved(&before, &after), [(Some(DropReason::Body), 1)]);
+        assert_eq!(after.received - before.received, 1);
+        assert_eq!(accounted(&after), None);
+    });
 }
 
 /// The session table refuses this CONFIRM: its epoch exceeds peer 0's
@@ -1037,18 +1044,20 @@ fn the_first_failed_check_names_the_reason_and_each_group_fragment_counts_once()
         let (at, serial) = super::put_tests::ready_upload(&mut scene, &object);
         let (before, after) = examined(&mut scene, |scene| group(scene, at, serial));
         assert_eq!(after.received - before.received, 4);
+        // The failed body ends the upload, so the fragment behind it finds its place gone.
         assert_eq!(
             moved(&before, &after),
-            [(None, 3), (Some(DropReason::Body), 1)]
+            [
+                (None, 2),
+                (Some(DropReason::Body), 1),
+                (Some(DropReason::Declined), 1)
+            ]
         );
         assert_eq!(accounted(&after), None);
     });
     scene_with(OWNER, &[], |mut scene| {
         let (before, after) = examined(&mut scene, |scene| group(scene, request(0, 1), 9));
-        assert_eq!(
-            moved(&before, &after),
-            [(Some(DropReason::Body), 1), (Some(DropReason::Declined), 3)]
-        );
+        assert_eq!(moved(&before, &after), [(Some(DropReason::Declined), 4)]);
         assert_eq!(after.received - before.received, 4);
         let (before, after) = examined(&mut scene, |scene| {
             for index in 0..2 {

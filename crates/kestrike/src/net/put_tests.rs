@@ -3630,9 +3630,9 @@ fn three_data_frames_of_one_batch_authenticate_in_one_pass() {
     });
 }
 
-/// One of three PUT DATA frames of a batch arrives with a changed body byte under its original tag. The pass of three chains refuses that frame alone: the owner drops it, takes the other two, and the upload publishes once the fragment arrives unchanged.
+/// One of three PUT DATA frames of a batch arrives with a changed body byte under its original header and tags. The pass of three chains refuses that frame alone, and its upload ends with `IntegrityError`.
 #[test]
-fn a_changed_frame_among_three_is_dropped_alone() {
+fn a_changed_frame_among_three_ends_the_upload() {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(3 * FRAGMENT_LEN as usize, 28);
         let (at, serial) = ready_upload(&mut scene, &object);
@@ -3656,28 +3656,16 @@ fn a_changed_frame_among_three_is_dropped_alone() {
         );
         assert_eq!(
             scene.owner.report().dropped,
-            dropped + 1,
-            "the changed frame is dropped"
+            dropped + 2,
+            "the changed frame is dropped, and the fragment behind it finds its upload ended"
         );
-        let replies = scene.replies(1);
-        assert_eq!(
-            acks(&replies).last().map(|ack| ack.0),
-            Some(1),
-            "fragment 0 is received and fragment 1 is missing: {replies:?}"
-        );
-        let (header, body) = scene.fragment(at, serial, &object, 1);
-        let kinds: Vec<_> = scene
-            .put_data(&header, &body)
-            .iter()
-            .map(|reply| reply.kind)
-            .collect();
         scene.turns(10);
-        let kinds: Vec<_> = kinds
-            .into_iter()
-            .chain(scene.replies(1).iter().map(|reply| reply.kind))
-            .collect();
-        assert!(kinds.contains(&Kind::PutResult), "{kinds:?}");
-        assert_eq!(scene.fetch(5), object);
+        let replies = scene.replies(1);
+        let errors: Vec<_> = replies.iter().filter_map(error).collect();
+        assert_eq!(errors, [Status::IntegrityError], "{replies:?}");
+        assert!(replies.iter().all(|reply| reply.kind != Kind::PutResult));
+        assert_eq!(scene.live(), 0);
+        assert!(!scene.visible(5), "nothing is published");
     });
 }
 
@@ -6576,7 +6564,7 @@ fn a_replayed_put_error_frees_the_wire_slot_its_dropped_terminal_kept() {
 }
 
 #[test]
-fn a_forged_fragment_in_a_pair_drops_alone_and_the_upload_completes_exact() {
+fn a_forged_fragment_in_a_pair_ends_the_upload() {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(4 * FRAGMENT_LEN as usize, 23);
         let (at, serial) = ready_upload(&mut scene, &object);
@@ -6591,21 +6579,24 @@ fn a_forged_fragment_in_a_pair_drops_alone_and_the_upload_completes_exact() {
             forged[HEADER_LEN + 4000] ^= 1;
             scene.nets[1].borrow_mut().inject(1, &forged);
         }
-        scene.turns(4);
-        assert_eq!(scene.owner.report().dropped, dropped + 1);
-        let last = *acks(&scene.replies(1)).last().unwrap();
-        assert_eq!((last.0, last.1), (1, 0b11), "{last:?}");
-        let (header, body) = scene.fragment(at, serial, &object, 1);
-        scene.put_data(&header, &body);
-        scene.turns(10);
+        scene.turns(14);
+        assert_eq!(
+            scene.owner.report().dropped,
+            dropped + 3,
+            "the forged fragment and the two behind it, which find their upload ended"
+        );
+        let replies = scene.replies(1);
+        let errors: Vec<_> = replies.iter().filter_map(error).collect();
+        assert_eq!(errors, [Status::IntegrityError], "{replies:?}");
+        assert!(replies.iter().all(|reply| reply.kind != Kind::PutResult));
         assert_eq!(scene.live(), 0);
-        assert_eq!(scene.fetch(5), object);
+        assert!(!scene.visible(5), "nothing is published");
     });
 }
 
 /// The owner reports `DropReason::Body` for a sealed one-bit body CRC mismatch in any of four batch positions or in a lone frame. Retransmitting the fragment with the correct CRC completes the upload byte-for-byte. On little-endian AArch64 with NEON, AES, SHA3, and CRC, the folded digest uses the retained data key and checks the lone frame's CRC in the same pass (`Kernel::CrcPmull` runs zero times).
 #[test]
-fn a_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_a_group() {
+fn a_put_data_frame_sealed_over_a_wrong_body_crc_ends_the_upload_in_each_position_of_a_group() {
     use crate::isa_witness::{Kernel, detected, runs};
     let crc = Crc32c::detect();
     let full = FRAGMENT_LEN as usize;
@@ -6670,25 +6661,27 @@ fn a_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_
                 }
             }
             assert_eq!(body_refusals(&scene), refused + 1, "position {wrong}");
-            let missing = if alone { 4 } else { wrong };
-            let last = acks(&scene.replies(1)).last().copied();
+            scene.turns(14);
+            let replies = scene.replies(1);
+            let errors: Vec<_> = replies.iter().filter_map(error).collect();
             assert_eq!(
-                last.map(|ack| ack.0),
-                Some(missing),
-                "position {wrong}: {last:?}"
+                errors,
+                [Status::IntegrityError],
+                "position {wrong}: {replies:?}"
             );
-            let (header, body) = scene.fragment(at, serial, &object, missing);
-            scene.put_data(&header, &body);
-            scene.turns(10);
+            assert!(
+                replies.iter().all(|reply| reply.kind != Kind::PutResult),
+                "position {wrong}"
+            );
             assert_eq!(scene.live(), 0, "position {wrong}");
-            assert_eq!(scene.fetch(5), object, "position {wrong}");
+            assert!(!scene.visible(5), "position {wrong}");
         });
     }
 }
 
 /// The 3,000-byte PUT DATA body leaves a remainder modulo `FOLD_STEP`, so the checksum kernel computes its CRC32C in a separate pass.
 #[test]
-fn a_short_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_by_the_checksum_kernel() {
+fn a_short_put_data_frame_sealed_over_a_wrong_body_crc_is_refused_by_the_checksum_kernel() {
     use crate::isa_witness::{Kernel, detected, runs};
     let crc = Crc32c::detect();
     scene(&PRINCIPALS, |mut scene| {
@@ -6721,12 +6714,13 @@ fn a_short_put_data_frame_sealed_over_a_wrong_body_crc_is_dropped_by_the_checksu
             scene.owner.report().dropped_by[super::DropReason::Body as usize],
             refused + 1
         );
-        assert_eq!(acks(&scene.replies(1)), [], "the frame is not acknowledged");
-        let (header, body) = scene.fragment(at, serial, &object, 1);
-        scene.put_data(&header, &body);
-        scene.turns(10);
+        scene.turns(14);
+        let replies = scene.replies(1);
+        assert_eq!(acks(&replies), [], "the frame is not acknowledged");
+        let errors: Vec<_> = replies.iter().filter_map(error).collect();
+        assert_eq!(errors, [Status::IntegrityError], "{replies:?}");
         assert_eq!(scene.live(), 0);
-        assert_eq!(scene.fetch(5), object);
+        assert!(!scene.visible(5), "nothing is published");
     });
 }
 
@@ -7711,7 +7705,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     a_consumed_short_final_fragment_compares_by_its_retained_bytes,
     a_duplicate_prepare_keeps_the_sampled_expiry,
     a_failed_final_header_write_ends_the_upload_unpublished,
-    a_forged_fragment_in_a_pair_drops_alone_and_the_upload_completes_exact,
+    a_forged_fragment_in_a_pair_ends_the_upload,
     a_fragment_above_the_grant_is_dropped,
     a_fragment_ahead_of_a_frame_a_replay_window_later_is_taken,
     a_fragment_ahead_of_a_frame_inside_its_replay_window_is_taken,
