@@ -4855,12 +4855,15 @@ who owns the state directories. It starts no owner, and no program of the reposi
   `owners`, the sum of the bytes and that sum's rate, each rate rounded down once, and under `steady` the
   latencies of the hits, of the hits of `large_object_bytes` and of the fills. Its stamps are microseconds of
   `CLOCK_MONOTONIC`.
-- Under each of the three phases `requests` counts the rows that ended in the shared window: `all`, and of them
-  `refused` and `failed` (outcome `error`).
+- Under each of the three phases `requests` counts the requests that ended in the shared window: `all`, and of them
+  `refused` and `failed` (outcome `error`). A get that misses and the fill that answers it are one request of
+  `all`, and a refused or failed answer still counts under its word.
 - `settled` under a phase is its rate behind a drive's burst, the rate above the held one that a drive can serve
-  to the first load that asks for more. It leaves out `--burst-s` seconds of the shared window, or for `load` the
-  first `--burst-bytes` bytes that ended in it. Give bytes to compare a load with a raw run of another speed: a
-  slower side takes less of the burst in the same seconds. It is null where under five seconds stand behind.
+  to the first load that asks for more, with each owner's part under `owners`. It leaves out `--burst-s` seconds of
+  the shared window, or for `load` the bytes that ended up to the request that brought `--burst-bytes` together.
+  Give bytes to compare a load with a raw run of another speed: a slower side takes less of the burst in the same
+  seconds. For `saturation` it counts the hits alone, so a miss lowers it. It is null where under five seconds
+  stand behind.
 - Compare two records only where `instance_type`, the drives, `workload_sha256` and `shape` agree and
   `instance_type` is not null. The record states no condition of the drives, so the caller holds it alike.
 

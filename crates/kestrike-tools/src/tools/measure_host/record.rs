@@ -57,14 +57,21 @@ fn phase(shared: &Shared, figures: &Figures) -> String {
     });
     let ((begin_us, end_us), total) = (shared.window(), shared.total());
     let settled = shared.settled().map(|settled| {
-        let (seconds, bytes) = match settled.burst {
+        let (seconds, burst) = match settled.burst {
             Burst::Seconds(seconds) => (Some(seconds), None),
             Burst::Bytes(bytes) => (None, Some(bytes)),
         };
+        let rate = |bytes: u128| bytes * 1_000_000 / u128::from(settled.us);
+        let owners = figures.owners.iter().zip(&settled.bytes);
+        let owners = owners.map(|((unit, _), bytes)| {
+            let (serial, rate) = (unit.stated("serial"), rate(*bytes));
+            object(members! { "serial": serial, "bytes": bytes, "bytes_per_s": rate })
+        });
+        let total = settled.bytes.iter().sum::<u128>();
         object(members! {
-            "burst_s": or_null(seconds), "burst_bytes": or_null(bytes),
-            "begin_us": settled.begin_us, "bytes": settled.bytes,
-            "bytes_per_s": settled.bytes_per_s,
+            "burst_s": or_null(seconds), "burst_bytes": or_null(burst),
+            "begin_us": settled.begin_us, "owners": listed(owners), "bytes": total,
+            "bytes_per_s": rate(total),
         })
     });
     let Requests {
