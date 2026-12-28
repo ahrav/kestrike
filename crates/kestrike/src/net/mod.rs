@@ -71,7 +71,7 @@ pub(crate) mod ena_hardware_tests;
 #[cfg(test)]
 mod frame_tests;
 #[cfg(test)]
-mod host_pair_tests;
+pub(crate) mod host_pair_tests;
 #[cfg(test)]
 mod q1_replay_tests;
 #[cfg(test)]
@@ -218,6 +218,8 @@ mod geometry_tests;
 #[cfg(test)]
 mod get_bound_tests;
 #[cfg(test)]
+mod get_deadline_tests;
+#[cfg(test)]
 mod get_retry_wait_tests;
 #[cfg(test)]
 mod held_get_retry_tests;
@@ -356,6 +358,8 @@ mod put_at_get_row_tests;
 mod put_attempt_serials_tests;
 #[cfg(test)]
 mod put_buffer_wait_tests;
+#[cfg(test)]
+mod put_claim_wait_tests;
 #[cfg(test)]
 mod put_command_quota_tests;
 #[cfg(test)]
@@ -524,6 +528,9 @@ mod upload_tests;
 mod upload_unknown_tests;
 #[cfg(test)]
 mod upload_untaken_begin_tests;
+mod walk;
+#[cfg(test)]
+mod walk_tests;
 #[cfg(test)]
 mod window_tests;
 #[cfg(test)]
@@ -572,7 +579,8 @@ pub use geometry::{
     GeometryRefusal,
 };
 pub use memory::{
-    EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig, sources,
+    EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig,
+    sources, sources_charge,
 };
 pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,

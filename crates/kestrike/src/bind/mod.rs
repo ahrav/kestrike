@@ -99,7 +99,11 @@
 //!   whichever network namespace it resides, and release recreates none of
 //!   them, so the deployment keeps every other network namespace free of a
 //!   device stacked on the ENI's device over the same interval.
-//! - Each peer's next-hop MAC comes from a `REACHABLE` neighbor entry, the
+//! - A bind takes 1 to 65,535 peers, each the address of one station by the
+//!   four classes the ENI's own address is held to, inside the ENI's subnet
+//!   or outside it, and refuses any other list of peers ahead of every
+//!   check of a device.
+//!   Each peer's next-hop MAC comes from a `REACHABLE` neighbor entry, the
 //!   kernel's confirmation, or a `PERMANENT` one, which the deployment
 //!   trusts as configuration. A bind resolves next hops after its first
 //!   checks pass, under the ENI's device lock with the ENI still on `ena`:
@@ -121,7 +125,8 @@
 //!   A bind and a release that name an ENI run under an `ip` of iproute2
 //!   6.1.0 or newer alone: a bind refuses an older one ahead of its first
 //!   other `ip` process and a release ahead of its first driver write. A
-//!   bind reads the two listings of each neighbor read, the proxy entries
+//!   bind reads its capture's address listing and the two listings of each
+//!   neighbor read, the proxy entries
 //!   of every device and the ordinary entries of the ENI's, and
 //!   a release reads each of its two link listings, in the closed form of the
 //!   tool's JSON that `listing` states, which refuses every other text.
@@ -312,6 +317,8 @@ mod boot_mark_tests;
 #[cfg(test)]
 mod capture_closing_tests;
 #[cfg(test)]
+mod capture_listing_tests;
+#[cfg(test)]
 mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
@@ -431,6 +438,8 @@ mod owner_budgets;
 #[cfg(test)]
 mod owner_budgets_tests;
 #[cfg(test)]
+mod peer_station_tests;
+#[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
 mod reading_order_tests;
@@ -542,9 +551,10 @@ pub use binder::SESSION_SPAN;
 #[cfg(any(test, kestrike_lab))]
 pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
-    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, PathFault,
-    RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal, VfioPosture, admit_state_dir,
-    escaped_path, make_state_dir, mappings_path, prepare_state_dir, private_state_dir, shell_word,
+    BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest,
+    OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal,
+    VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path, prepare_state_dir,
+    private_state_dir, shell_word,
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
@@ -552,8 +562,8 @@ pub(crate) use binder::{Trusted, VFIO, owned};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
-pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id};
-#[cfg(any(test, feature = "measure"))]
+pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id, one_station};
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use group::{GroupError, vfio_request};
 pub(crate) use held_directory::{
     Alias, Misplaced, OPEN_RETRIES, Place, opened_path, past_pin, reopened_regular,
@@ -598,7 +608,9 @@ pub(crate) use mappings::{
 };
 pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
-pub use owner_budgets::{BudgetsRefusal, OwnerBudgets};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use owner_budgets::node_of;
+pub use owner_budgets::{BudgetsRefusal, NodePages, OwnerBudgets, Running, Seat, Seating};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

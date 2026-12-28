@@ -374,8 +374,8 @@ const STATED: &str = "\
 native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: #define WINDOW 16
 native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->window = WINDOW;
 native/hosted.rs :: const WINDOW: u32 = 16; :: c_words.h :: client->fetch_window = WINDOW;
-native/hosted.rs :: const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
-native/hosted.rs :: const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
+native/hosted.rs :: pub(crate) const UPLOAD_RETRY_US: u64 = FetchConfig::DEFAULT_RETRY_US; :: c_words.h :: #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
+native/hosted.rs :: pub(crate) const UPLOAD_ATTEMPTS: u32 = 20; :: c_words.h :: #define UPLOAD_ATTEMPTS 20
 native/hosted.rs :: const BOOTSTRAP_RETRY_US: u64 = 5_000; :: c_words.h :: #define BOOTSTRAP_RETRY_US 5000
 net/session.rs :: pub const CONFIRM_REPEATS: u32 = 2; :: c_words.h :: #define CONFIRM_REPEATS 2
 native/hosted.rs :: const BOOTSTRAP_ATTEMPTS: u32 = CONFIRM_REPEATS + 2; :: c_words.h :: #define BOOTSTRAP_ATTEMPTS (CONFIRM_REPEATS + 2)

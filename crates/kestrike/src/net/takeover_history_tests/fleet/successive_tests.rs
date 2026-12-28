@@ -330,7 +330,10 @@ pub(super) fn isolated_on(root: u64) {
 /// successor's takeover wrote: the authority withdraws on `NewerFence`, the duties end `Exit::Deposed`, and they
 /// acknowledge nothing.
 pub(super) fn stale_view_on(root: u64) {
-    let report = passing(&Config::successive(root, Cell::StaleView));
+    let config = Config::successive(root, Cell::StaleView);
+    let ran = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(judged(&ran), None, "root {root}");
+    let report = passing(&config);
     assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
     let deposed = &report.degraded.successive.deposed;
     let shards: Vec<u32> = deposed.iter().map(|of| of.shard).collect();

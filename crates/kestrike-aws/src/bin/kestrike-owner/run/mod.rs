@@ -22,17 +22,10 @@
 //!    initialize end it with status 1. Each stands ahead of the owner lock and of the first device, store or
 //!    port.
 //!    `time_namespace::check` runs after `Plan::of` and before `plan.storage`.
-//! 3. The two handoffs in front of the process's streams are made and the stop guard is installed, which
-//!    stands until the run's last line is drained. The start then binds its thread to the owner's CPU,
-//!    which it sampled once beside the recovery CPUs, and takes the state directory's owner lock. An end
-//!    here is status 1.
+//! 3. Startup sets up both stream handoffs, installs the stop guard, and acquires the state directory's owner
+//!    lock. The stop guard remains active until the run's last line drains. Failure to acquire the owner lock
+//!    ends the run with status 1.
 //! 4. Under the lock it reads the mark of the boot, at its name and at each name a removal set it aside to.
-//!    A mark of the running boot, or one it cannot read or tell stale, ends the run with status 10, with no
-//!    memory of the dataplane taken and no device touched, and so does a state directory it cannot list; a
-//!    mark of another boot at the mark's name is removed, and a removal that fails ends the run with status
-//!    10 as well. On a host its configuration lists as one that may run without an IOMMU the start then lays
-//!    the mark. It then reads the mappings and holds them to the host's instance and boot as its own reader
-//!    gave them: where that pair does not read, or the mappings are another's, the run ends with status 1.
 //! 5. The verified assignment, the qualification and both lab gates and the file store's client follow. An
 //!    end here is status 1.
 //! 6. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device

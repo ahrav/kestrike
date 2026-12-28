@@ -240,7 +240,11 @@ extern "C" {
  * block of its three write signals, its core is unreadable, it is allowed
  * a CPU at or above the native environment's limit on a core's number and
  * none below it, or the bring-up's own check refused a `descriptors` or a
- * `batch` of zero ahead of its first stage.
+ * `batch` of zero ahead of its first stage. Also a host whose posture
+ * `no_iommu` does not admit, as the start reads it ahead of its arena: a
+ * start admits a guest IOMMU with VFIO out of no-IOMMU mode and, under
+ * KESTRIKE_NO_IOMMU_ALLOWED, no guest IOMMU with VFIO in no-IOMMU mode. The
+ * number does not tell that refusal from the thread's own.
  */
 #define KESTRIKE_START_STAGE_THREAD 200
 /* The sixteen stages of the dataplane's bring-up, in the start's order. */

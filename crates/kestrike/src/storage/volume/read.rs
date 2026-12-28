@@ -46,6 +46,20 @@ pub struct ReadOp {
     pub generation: u64,
 }
 
+/// Each `fold` call must leave `running` in the same state as [`RunningCrc::update`] on `bytes`. Verification compares the completed chunk checksum with the header value.
+pub(crate) trait ChunkFold {
+    /// `fold` receives payload bytes for `op` in object order. `at` gives the starting payload offset; `opens` marks the first bytes of a chunk.
+    fn fold(&mut self, op: ReadOp, at: u64, opens: bool, bytes: &[u8], running: &mut RunningCrc);
+}
+
+pub(super) struct Plain;
+
+impl ChunkFold for Plain {
+    fn fold(&mut self, _: ReadOp, _: u64, _: bool, bytes: &[u8], running: &mut RunningCrc) {
+        running.update(bytes);
+    }
+}
+
 /// A read of one object's records: its one extent, or the extents of its sequence in order. The header must name the identity the read names and pass the read predicate against the volume's session; the lengths and checksums come from the headers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RawRead {
@@ -69,6 +83,8 @@ pub enum ReadRefusal {
     /// The lease is over another storage's object.
     ForeignLease,
     HolderRights,
+    /// `admit` returned `false` for the object's byte bound.
+    Declined,
     /// The volume closed, it has not passed its attach gate, its serving authority refused the read, or the storage left its live phase.
     Closed,
     /// The volume is lost: the device is gone, a tick, a `close` or a submit's driver call unwound, or the refusal of this read's first command lost it.

@@ -84,6 +84,7 @@ pub(crate) fn planned(large: usize) -> Plan {
         refill_cap_s: 60,
         limit_us: u64::MAX,
         samples_limit: FILE_LIMIT,
+        fills: None,
     }
 }
 
@@ -141,6 +142,8 @@ struct Watched<'a, 'c, const POLLS: usize = AMPLE> {
     unformatted: bool,
     warmed: bool,
     fallback: bool,
+    /// The stop reason of the first look that returned one, which `read_failure` then states.
+    ended: Option<String>,
 }
 
 impl<'a, 'c> Watched<'a, 'c> {
@@ -175,6 +178,7 @@ impl<'a, 'c, const POLLS: usize> Watched<'a, 'c, POLLS> {
             unformatted: false,
             warmed: false,
             fallback: false,
+            ended: None,
         }
     }
 
@@ -240,10 +244,13 @@ impl<'a, const POLLS: usize> Rig<'a> for Watched<'a, '_, POLLS> {
             control.set_halted(true);
             control.set_quiesce(QuiesceMode::Unproven);
         }
+        if self.ended.is_none() {
+            self.ended = super::binding::window_ended(volume).map(str::to_owned);
+        }
     }
 
     fn read_failure(&self) -> Option<String> {
-        self.sim.read_failure()
+        self.ended.clone().or_else(|| self.sim.read_failure())
     }
 
     fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
@@ -309,7 +316,7 @@ impl<'a, const POLLS: usize> CellRig<'a> for Watched<'a, '_, POLLS> {
         Ok(volume)
     }
 
-    fn device_dir(&self) -> Result<&std::path::Path, Refused> {
+    fn device_dir(&self) -> Result<super::owner::AdmittedDevice<'_>, Refused> {
         self.sim.device_dir()
     }
 
@@ -1746,6 +1753,51 @@ fn names(phases: &[Phase]) -> Vec<&str> {
     phases.iter().map(|phase| phase.name.as_str()).collect()
 }
 
+super::binding::head_form! {
+    /// Five phases over authorities of the fixture's pair whose Report window is `[0, closes_us)` on the run's clock.
+    fn closing(closes_us: u64) -> Ran {
+        use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits, own};
+        let (plan, scratch) = (plan(), Scratch::new());
+        let tape = Tape::parse(TAPE).unwrap();
+        let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
+        let (now, serving) = (Cell::new(FIRST_US), Rc::new(Cell::new(FIRST_US)));
+        let mut rig = Watched::new(&arena, &plan.shape, &now);
+        let bounds = bounds_with(limits(), closes_us, 0);
+        let authority = |attempts| {
+            let session = super::binding::session_at(3, attempts);
+            let (offset_us, error_us) = (0, 0);
+            let strategy = Strategy::Honest { offset_us, error_us };
+            let now = Rc::clone(&serving);
+            let clock = Box::new(OwnerClock { strategy, now });
+            let machine = crate::failover::serving::Machine::issued(bounds, &session, own());
+            Ok(ServingAuthority::new(bounds, machine, clock, session))
+        };
+        rig.sim.drawn = Some((2..12).map(authority).collect());
+        five_phases(&mut rig, scratch.path(), &plan, &tape, || {
+            now.set(now.get() + STEP_US);
+            serving.set(now.get());
+            Some(now.get())
+        })
+    }
+
+    /// Each of the five phases polls the volume through the rig's step, whose look reads the serving window. A window that ends at the middle of a phase cuts the run in that phase with `window-closed`.
+    #[test]
+    fn a_serving_window_that_ends_inside_any_of_the_five_phases_cuts_the_run_in_that_phase() {
+        let whole = watched(&plan(), TAPE, &Scratch::new(), Faults::default());
+        let (_, _, spans) = form(whole.ran.samples.text());
+        assert_eq!(names(&spans), PHASES);
+        for span in &spans {
+            let end_us = span.end_us.expect("a phase that closed");
+            let ran = closing(span.begin_us.midpoint(end_us));
+            let cut = cut_of(&ran).unwrap_or_default();
+            assert!(cut.contains("window-closed"), "{}: {cut}", span.name);
+            let (_, _, phases) = form(ran.samples.text());
+            let last = names(&phases).last().copied();
+            assert_eq!(last, Some(span.name.as_str()), "{cut}");
+        }
+    }
+}
+
 #[test]
 fn a_fill_of_load_that_is_not_acked_cuts_the_run_in_its_phase() {
     let scratch = Scratch::new();
@@ -2158,6 +2210,114 @@ fn load_and_refill_fill_the_population_at_a_concurrency_above_four() {
             "six fills in flight ahead of the first end: {text}"
         );
     }
+}
+
+fn together(phase: &Phase) -> usize {
+    let beside = |row: &Row| {
+        let live = |other: &&Row| other.start_us <= row.start_us && row.start_us < other.end_us;
+        phase.rows.iter().filter(live).count()
+    };
+    phase.rows.iter().map(beside).max().unwrap_or(0)
+}
+
+#[test]
+fn a_workload_of_72_in_flight_under_the_plan_s_shape_of_nvme_starts_and_loads_at_the_plan_s_puts() {
+    let puts = super::binding::puts("nvme").expect("the host's plan of nvme");
+    assert!((1..32).contains(&puts), "{puts}");
+    let mut plan = plan();
+    (plan.population, plan.shape.keys, plan.shape.concurrency) = (32, 32 + 9, 72);
+    plan.shape.record = super::shape::Record::selected("nvme").unwrap();
+    let load: String = (0..32)
+        .map(|key| format!("[null,\"fill\",{key},1,1]\n"))
+        .collect();
+    let (head, rest) = TAPE
+        .split_once("{\"section\":\"load\",\"rows\":8}\n")
+        .unwrap();
+    let (_, open) = rest.split_once("{\"section\":\"open\"").unwrap();
+    let (open, _) = open.split_once("{\"section\":\"saturation\"").unwrap();
+    let open = open
+        .replace("\"get\",8,", "\"get\",32,")
+        .replace("\"get\",9,", "\"get\",33,");
+    let gets: String = (0..32)
+        .map(|key| format!("[null,\"get\",{key},1,1]\n"))
+        .collect();
+    let sections = [
+        "{\"section\":\"load\",\"rows\":32}\n",
+        "{\"section\":\"open\"",
+    ];
+    let saturation = "{\"section\":\"saturation\",\"rows\":32}\n";
+    let [loading, opening] = sections;
+    let tape = format!("{head}{loading}{load}{opening}{open}{saturation}{gets}");
+
+    let asked = watched(&plan, &tape, &Scratch::new(), Faults::default());
+    let refused = cut_of(&asked.ran).expect("73 write buffers of the plan's");
+    assert!(refused.contains("ReceiveBuffersBelowFills"), "{refused}");
+
+    plan.fills = Some(puts);
+    let watch = watched(&plan, &tape, &Scratch::new(), Faults::default());
+    assert_eq!(watch.ran.cut, None);
+    let text = watch.ran.samples.text();
+    let (_, _, phases) = form(text);
+    for phase in [&phases[0], &phases[4]] {
+        assert_eq!(acked(phase).len(), 32, "{}", phase.name);
+        assert_eq!(together(phase), puts as usize, "{}", phase.name);
+    }
+    assert_eq!(together(&phases[2]), 72, "the saturation's gets in flight");
+}
+
+#[test]
+fn load_and_refill_hold_the_plan_s_fills_in_flight_and_the_other_phases_the_shape_s_count() {
+    let record = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let mut plan = plan();
+    plan.shape.record = Some(super::shape::Record::parse(record.as_bytes()).unwrap());
+    assert_eq!(
+        (plan.shape.concurrency, plan.storing()),
+        (2, plan.shape.clone())
+    );
+    let records = |plan: &Plan| {
+        let (_, _, index) = plan.storing().plan(false).unwrap();
+        index.fills().iter().sum::<usize>()
+    };
+    assert_eq!(records(&plan), 2);
+    let counts = |plan: &Plan| {
+        let watch = watched(plan, TAPE, &Scratch::new(), Faults::default());
+        assert_eq!(watch.ran.cut, None);
+        let text = watch.ran.samples.text();
+        let (_, _, phases) = form(text);
+        for phase in [&phases[0], &phases[4]] {
+            assert_eq!(times_each(acked(phase).into_iter()), [1; 8], "{text}");
+        }
+        let counts: Vec<usize> = phases.iter().map(together).collect();
+        <[usize; 5]>::try_from(counts).unwrap()
+    };
+    let [load, steady, saturation, restart, refill] = counts(&plan);
+    assert_eq!((load, saturation, refill), (2, 2, 2));
+    assert!(steady <= 2 && restart <= 2, "{steady} {restart}");
+
+    plan.fills = Some(6);
+    let sized = plan.storing();
+    assert_eq!((sized.concurrency, sized.values().fills), (2, Some(6)));
+    assert_eq!(records(&plan), 6);
+    assert_eq!(counts(&plan), [6, steady, saturation, restart, 6]);
+
+    plan.fills = Some(1);
+    assert_eq!(records(&plan), 1, "a fill record for each fill in flight");
+    let [load, steady, saturation, restart, refill] = counts(&plan);
+    assert_eq!((load, saturation, refill), (1, 2, 1));
+    assert!(steady <= 2 && restart <= 2, "{steady} {restart}");
+
+    let unrecorded = Plan {
+        shape: Shape {
+            record: None,
+            ..plan.shape.clone()
+        },
+        ..plan.clone()
+    };
+    assert_eq!(
+        unrecorded.storing(),
+        unrecorded.shape,
+        "no record states the count"
+    );
 }
 
 #[test]
@@ -5099,9 +5259,17 @@ fn run_taking(plan: &Plan, pool: Option<&Pool>, end: End, step_us: u64) -> Ran {
         now.set(now.get() + step_us);
         Some(now.get())
     };
-    let taken = (pool, end);
+    let taken = (pool, end, None);
     let ran = gated_pooled(&mut rig, scratch.path(), plan, &tape, clock, None, taken);
     assert_eq!(rig.starts, rig.sim.stops, "every driver started is stopped");
+    if ran.cut.is_none() {
+        let owner = state::read(scratch.path(), state::OWNER).unwrap();
+        let (kept, short) = (owner.is_some(), end == End::Saturation);
+        assert_eq!(
+            kept, short,
+            "a short run keeps its clean stop's owner file and a full run's second zeroing removes it"
+        );
+    }
     ran
 }
 
@@ -5115,7 +5283,7 @@ fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_times_the_b
     let tape = Tape::parse(TAPE).unwrap();
     let (whole, _) = ran(&plan, &Scratch::new());
     let longest = plan.shape.largest().unwrap();
-    let pool = Pool::drawn(tape.header().seed, longest).unwrap();
+    let pool = Pool::drawn(tape.header().seed, longest, super::ops::BLOCKS * 1024).unwrap();
     let edges = run_taking(&plan, Some(&pool), End::Refill, STEP_US);
     assert_eq!((cut_of(&whole), cut_of(&edges)), (None, None));
     assert_eq!(edges.samples.text(), whole.samples.text());
@@ -5146,6 +5314,7 @@ fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_times_the_b
         .samples
         .compare_ns()
         .expect("each reading of the saturation");
+    assert!(compare_ns > 0, "the saturation's loop timed its compares");
     let span_us = pooled.end_us - pooled.begin_us;
     let pattern_us = (u128::from(compare_ns) * 67_108_864)
         .div_ceil(u128::from(read))
@@ -5164,7 +5333,7 @@ fn a_run_under_the_edges_compare_writes_the_whole_compare_s_rows_and_times_the_b
     assert_eq!(generator_timed(&edges.samples), stated);
     assert!(generator_timed(&whole.samples).is_null());
     assert!(generator_timed(&Samples::bounded(0)).is_null());
-    let other = Pool::drawn(tape.header().seed ^ 1, longest).unwrap();
+    let other = Pool::drawn(tape.header().seed ^ 1, longest, super::ops::BLOCKS * 1024).unwrap();
     let again = run_taking(&plan, Some(&other), End::Refill, STEP_US);
     assert_eq!(cut_of(&again), None);
     assert_eq!(again.samples.text(), whole.samples.text());
@@ -5182,6 +5351,26 @@ fn the_generator_of_the_edges_compare_states_the_time_of_67108864_bytes_at_the_c
         samples
     };
     let timed = |bytes: u64, ns: Option<u64>| generator_timed(&spanned(Compared { bytes, ns }));
+    let mut steady = Samples::bounded(FILE_LIMIT);
+    steady.header(&header, "r").unwrap();
+    steady.begin("steady", 1_000, None).unwrap();
+    let counted = Compared {
+        bytes: 1,
+        ns: Some(1),
+    };
+    let outside = steady.end_counted(2_000, counted).unwrap_err();
+    assert_eq!(
+        outside.what,
+        "samples: a counted close outside the saturation"
+    );
+    assert_eq!(steady.compare_ns(), None);
+    let mut unopened = Samples::bounded(FILE_LIMIT);
+    unopened.header(&header, "r").unwrap();
+    let outside = unopened.end_counted(2_000, counted).unwrap_err();
+    assert_eq!(
+        outside.what,
+        "samples: a counted close outside the saturation"
+    );
     let figures = timed(1 << 20, Some(500_000));
     let stated = serde_json::json!({
         "pattern_bytes": 67_108_864,
@@ -5253,7 +5442,7 @@ fn a_gated_run_that_ends_behind_its_saturation_asks_three_words_and_ends_its_gat
     let (ends, mut step) = gate();
     let (ran, heard) = std::thread::scope(|scope| {
         let heard = scope.spawn(|| starter(ends, (&steps, &readings), |_| Release::Now));
-        let taken = (None, End::Saturation);
+        let taken = (None, End::Saturation, None);
         let (dir, clock) = (scratch.path(), walled(&now));
         let ran = gated_pooled(&mut rig, dir, &plan, &tape, clock, Some(&mut step), taken);
         drop(step);

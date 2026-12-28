@@ -22,7 +22,7 @@ const BODY: &[u8] = include_bytes!("../src/storage/record/fixtures/body.rec");
 /// The record unit and the chunk length the fixture was written under.
 const UNIT: usize = 4096;
 const SCAN_USAGE: &str = "give --image <path> [--range <start>:<end>] [--serial <serial> | --sha256 <digest>]
-  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare or plan runs that command in place of the scan
+  a first argument of clock-probe, clock-writer, bind-record, bind-starts, format-set, format-compare, owners or plan runs that command in place of the scan
   the scan reads 4096-byte unit boundaries from the window's start rounded up to one; a candidate is a boundary that starts with the record magic, and the scan steps over the units of a record that reads valid
   a window that starts at 0 and holds the first 32768 bytes has its two root slots read
   --serial states the serial of the controller of a whole namespace and --sha256 the SHA-256 of a whole file, which takes no --range; the scan holds the opened image to the stated value ahead of its first line
@@ -2785,8 +2785,8 @@ mod format_words {
         assert_ne!(old.lines().nth(1), both.lines().nth(1));
         let mut lines: Vec<&str> = both.lines().collect();
         lines[2..].reverse();
-        assert_eq!(lines[2], "family=GenerationWait reads=1-1 writes=1-1");
-        assert_eq!(lines[6], "family=Probe reads=2-2 writes=2-2");
+        assert_eq!(lines[2], "family=SuffixRun reads=1-1 writes=1-1");
+        assert_eq!(lines[7], "family=Probe reads=2-2 writes=2-2");
         let reversed = format!("{}\n", lines.join("\n"));
         assert_eq!(compared(&dir, &old, &reversed), said("PresentReads"));
         let _ = fs::remove_dir_all(&dir);
@@ -3120,7 +3120,7 @@ mod plan_word {
     const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
-  every other key of an owner's configuration is held at the values of an owner of one client, so exit 0 judges these values alone
+  every other key of an owner's configuration is held at the values of an owner of one client, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
   for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   exit 0: the plan's figures are printed
@@ -3184,7 +3184,7 @@ mod plan_word {
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
             units_bind.lines().last(),
-            Some("rest objects=3875 placed_bytes=253952")
+            Some("rest objects=3853 placed_bytes=253952")
         );
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
@@ -3234,10 +3234,9 @@ mod plan_word {
         );
         let (ended, widest, said) = plan("18446744073709547520", "1024", "4096");
         assert_eq!((ended, said.as_str()), (Some(1), ""));
-        let guard = "the values of volume_bytes, keys_max, object_bytes are refused: the warm load's guard for \
-            1088 object slots and 4503599627366275 payload units passes its limit of 67108864 bytes";
-        let refusal = widest.lines().nth(1).expect("the refusal's line");
-        assert!(refusal.starts_with(guard), "{refusal}");
+        let placed = "the values of volume_bytes, keys_max, object_bytes are refused: storage config: \
+            VolumeTooLarge { units: 4503599627370495 }";
+        assert_eq!(widest.lines().nth(1), Some(placed));
     }
 
     /// On a 2 GiB volume with 1,024-byte objects, 1,835,008 keys exceed the default 256 MiB engine budget but fit
@@ -3270,7 +3269,7 @@ mod plan_word {
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2684354560"
+            "budgets start_bytes=1713183820 headroom_bytes=1073741824 sum_bytes=3323796556"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
@@ -4455,4 +4454,67 @@ fn bind_record_and_bind_starts_exit_2_where_standard_output_takes_no_report() {
         }
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_processor() {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = scratch("owners");
+    let locks = dir.join("locks");
+    let owners = |extra: &[&OsStr]| {
+        let mut args: Vec<&OsStr> = vec!["owners".as_ref(), "--locks".as_ref(), locks.as_os_str()];
+        args.extend(extra);
+        let output = inspect(&args);
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (status(&output), text(&output.stdout), text(&output.stderr))
+    };
+    let absent = (
+        Some(0),
+        "owners count=0 sum_bytes=0\n".to_owned(),
+        String::new(),
+    );
+    assert_eq!(owners(&[]), absent);
+    assert!(!locks.exists(), "a reading makes no directory");
+    fs::DirBuilder::new().mode(0o700).create(&locks).unwrap();
+    let held = |name: &str, line: &str| {
+        let path = locks.join(name);
+        fs::write(&path, line).unwrap();
+        let entry = fs::File::options().write(true).open(path).unwrap();
+        entry.lock().unwrap();
+        entry
+    };
+    let a = held("budgets.0", "5000 \"7\" /etc/kestrike-owner/a.conf\n");
+    let b = held("budgets.1", "7 /etc/kestrike-owner/b c.conf\n");
+    fs::write(
+        locks.join("budgets.2"),
+        "9 \"3\" /etc/kestrike-owner/d.conf\n",
+    )
+    .unwrap();
+    let listed = "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
+                  owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
+                  owners count=2 sum_bytes=5007\n";
+    assert_eq!(
+        owners(&[]),
+        (Some(0), listed.to_owned(), String::new()),
+        "a reading that lists an entry with no lock counts an owner that ended"
+    );
+    assert!(!locks.join("budgets.2").exists());
+    fs::write(locks.join("budgets.1"), "7\n").unwrap();
+    let (code, out, err) = owners(&[]);
+    let unread = format!(
+        "kestrike-inspect: owners: the host's table of owner budgets in {}, entry budgets.1: ",
+        locks.display()
+    );
+    assert!(
+        code == Some(1) && out.is_empty() && err.starts_with(&unread),
+        "{code:?}: {out}{err}"
+    );
+    drop((a, b));
+    let (code, out, err) = owners(&["--bogus".as_ref()]);
+    let usage = "kestrike-inspect: owners: unknown argument --bogus; give owners [--locks <dir>]\n";
+    assert!(
+        code == Some(2) && out.is_empty() && err.starts_with(usage),
+        "{code:?}: {out}{err}"
+    );
+    fs::remove_dir_all(dir).unwrap();
 }
