@@ -40,13 +40,14 @@
 //!   absent. A state directory that
 //!   does not list refuses the start, ahead of the look at the mark's name: a listing that was not made shows
 //!   no such name free of a mark. The listing stands first, so an entry that a removal returns to the mark's
-//!   name between the two reads is read at that name. The two reads are no state of the whole directory: an
-//!   entry that a removal sets aside behind the listing, and that is not back at the mark's name at the look,
-//!   is read at neither, whether the removal returns it later, fails to return it or ends between its two
-//!   renames, and a mark that reaches the mark's name behind the look is not read. A name the listing gave
-//!   is opened behind the listing, and the entry judged there is the one that stands at that open: where the
-//!   name is reused, an entry that a removal sets aside there behind the listing is judged if it reaches the
-//!   name ahead of the open, and is not read by this admission if it reaches it behind. Each takes a writer
+//!   name between the two reads is read at that name. The reads are no state of the whole directory. The
+//!   admission opens each name the listing gave, behind the listing, and judges the entry that stands there
+//!   at that open; where none of them refuses, it then judges the entry that stands at the mark's name at its
+//!   look. So an entry that a removal sets aside behind the listing is judged where it reaches a listed name
+//!   ahead of that name's open, as where the name is reused, and where it is back at the mark's name at the
+//!   look. The admission misses it where neither holds, whether the removal returns it later, fails to
+//!   return it or ends between its two renames, and it misses a mark that reaches the mark's name behind the
+//!   look. Each takes a writer
 //!   that holds no owner lock of the directory, and an owner's own acts hold it; an entry that stays aside is
 //!   judged by the next admission.
 //! - CREATE-ONLY: [`OwnerLock::lay_boot_mark`] writes and syncs a file that has no name and links it at the
@@ -371,9 +372,9 @@ impl OwnerLock {
     pub fn admit_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
         let directory = self.directory();
         // The listing stands ahead of the look at the mark's name: an entry that a removal returns to the
-        // mark's name behind the listing is read there. One that a removal sets aside behind the listing,
-        // and that is not back at the look, is read at neither, but for one that reaches a listed name
-        // ahead of that name's open.
+        // mark's name behind the listing is read there. One that a removal sets aside behind the listing is
+        // read only where it reaches a listed name ahead of that name's open or is back at the mark's name
+        // at the look.
         let asides = directory.names_where(set_aside).map_err(at("listing"))?;
         for aside in asides {
             if let Err(refusal) = judged(directory, &aside, boot) {
