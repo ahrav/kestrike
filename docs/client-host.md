@@ -130,8 +130,13 @@ On a host with no guest IOMMU nothing pins these pages, and the network
 device keeps the physical address of each. Such a host runs with two
 settings, under which its kernel moves no huge page by itself. A start
 refuses the host without them, at exit status 1 and ahead of every stage.
-Its line starts `the start failed: Dma(` and holds
-`no IOMMU pins a huge page here`, what stood and the act:
+The program writes the refusal on standard error as one line, which starts
+`kestrike-client: the start failed: Dma(` and holds
+`no IOMMU pins a huge page here`, what stood and the act. A service that
+links the hosted client reads the same words in the `cause` of its start's
+error, with no `kestrike-client: the start failed: ` ahead of them, and a
+caller of the C library reads the number `KESTRIKE_START_STAGE_THREAD` and
+no words. The two settings, each with its act:
 
 - the kernel has no contiguous memory: take `numa_cma=` off the kernel's
   command line, add `cma=0` there and boot the host. `CmaTotal` of
@@ -139,6 +144,13 @@ Its line starts `the start failed: Dma(` and holds
 - the kernel offlines no page softly: `vm.enable_soft_offline = 0` in a file
   under `/etc/sysctl.d`, and `sysctl -w vm.enable_soft_offline=0` for the
   boot that runs.
+
+A line that says a setting `gives no reading` shows no open road: the start
+did not read the kernel's own file, and the line names the cause. A mount
+stands over `/proc/meminfo` or over a file of `/proc/sys/vm`, as a container
+that lays a file of its own there makes, or the text is malformed, or the
+read failed. Neither act above lifts that refusal. Lift the cause that the
+line names, and start the client where the kernel's own file reads.
 
 "A host whose kernel can move its huge pages" in
 `docs/runbooks/failover/RB-bind-volume.md` holds the order for a host that
