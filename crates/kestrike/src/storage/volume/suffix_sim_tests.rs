@@ -1092,6 +1092,38 @@ struct RemovalSeen {
     /// `None` and empty when the load did not end open.
     removed: Option<Looked>,
     bystanders: Vec<Looked>,
+    /// `later` records lookup results for objects published after the removal; `behind` counts the blocks the warm
+    /// load checked beyond a tail hole.
+    later: Vec<Looked>,
+    behind: u64,
+}
+
+thread_local! {
+    static ROWS_LATER: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static ROWS_LOST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ROWS_KIND: std::cell::Cell<Option<crate::bind::DeviceKind>> =
+        const { std::cell::Cell::new(None) };
+    static ROWS_HEAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static ROWS_AHEAD: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static ROWS_EARLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ROWS_AHEAD_SEEN: std::cell::RefCell<Vec<Looked>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn objects_ahead(draw: &RemovalDraw) -> Vec<u8> {
+    let named: Vec<u8> = draw.bystanders().chain([draw.entry, draw.refill]).collect();
+    (1..=50u8)
+        .rev()
+        .filter(|n| !named.contains(n))
+        .take(ROWS_AHEAD.get() as usize)
+        .collect()
+}
+
+fn objects_behind(draw: &RemovalDraw) -> Vec<u8> {
+    let named: Vec<u8> = draw.bystanders().chain([draw.entry, draw.refill]).collect();
+    (1..=50u8)
+        .filter(|n| !named.contains(n))
+        .take(ROWS_LATER.get() as usize)
+        .collect()
 }
 
 /// The damaged-removal history. Its properties are IDENTITY-BEFORE-BYTES of the `storage` module, under which a
@@ -1147,6 +1179,15 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
         }
     }
     let _run = Run(removal, at_rest, draw);
+    let _kind = ROWS_KIND.get().map(|kind| {
+        use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+        let set: fn(&mut crate::storage::AttachFacts) = match kind {
+            Hdd => |facts| facts.kind = Hdd,
+            Ebs => |facts| facts.kind = Ebs,
+            Nvme => |facts| facts.kind = Nvme,
+        };
+        super::super::super::volume_fixture::OfKind::hold(set)
+    });
     assert!(
         at_rest != AtRest::Planted || removal.refilled(),
         "premise (step 6): the planted control writes its record behind a refilled removal"
@@ -1217,6 +1258,13 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
         "premise (step 1): the medium holds at the entry's extent the record of the entry's identity with its \
          published bytes"
     );
+    let ahead = objects_ahead(draw);
+    for n in &ahead {
+        let lease = publish(&storage, &mut dev, &key(*n), &draw.body(*n))
+            .expect("premise (ahead): each object between the cut and the removal publishes");
+        drop(lease);
+        settle(&storage, &mut dev.volume, &dev.control);
+    }
 
     // Step 2.
     let (_, r, idle) = log(&storage);
@@ -1226,7 +1274,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     );
     assert_eq!(
         r,
-        draw.bystanders().count() as u64 + 1,
+        draw.bystanders().count() as u64 + 1 + ahead.len() as u64,
         "premise (step 2): each object published ahead of the removal took one block of the suffix, so the \
          certified ends a root draws reach r"
     );
@@ -1314,12 +1362,21 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
         (stored.checkpoint, stored.cut) == (pass.value().checkpoint, pass.value().cut)
             && stored.ancestry.as_slice() == [suffix]
             && (stored.checkpoint).is_some_and(|named| named.capture == counter)
-            && (suffix.certified <= r && stored.cut == r),
+            && (suffix.certified <= r && stored.cut + ahead.len() as u64 == r),
         "premise (step 3): the store record names the checkpoint of the tenure's pass and the tenure's suffix, \
          whose certified end, as the harness gave it, lies at or below r and whose cut is r, so block r is the \
          first block a replay reads: r {r}, {stored:?}"
     );
     assert!(log(&storage).2, "premise (step 3): the log is idle");
+    let later = objects_behind(draw);
+    if ROWS_EARLY.get() {
+        for n in &later {
+            let lease = publish(&storage, &mut dev, &key(*n), &draw.body(*n))
+                .expect("premise (early): each object behind the removal publishes");
+            drop(lease);
+            settle(&storage, &mut dev.volume, &dev.control);
+        }
+    }
 
     // Step 4. No slot service ran behind the removal, and a volume tick runs none, so behind the drawn ticks the
     // entry's units are still held: the drains are the first slot service behind the removal.
@@ -1377,6 +1434,30 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
         );
     }
 
+    if !later.is_empty() && !ROWS_EARLY.get() {
+        settle(&storage, &mut dev.volume, &dev.control);
+        for n in &later {
+            let lease = publish(&storage, &mut dev, &key(*n), &draw.body(*n))
+                .expect("premise (later): each object behind the removal publishes");
+            drop(lease);
+            settle(&storage, &mut dev.volume, &dev.control);
+        }
+    }
+    let changed = r - ahead.len() as u64;
+    if !later.is_empty() || !ahead.is_empty() {
+        let (_, head, idle) = log(&storage);
+        let prefix = (dev.volume.journal_words.prefix).load(std::sync::atomic::Ordering::Acquire);
+        let whole = (changed..prefix).all(|lsn| holds(&media.borrow(), lsn));
+        let behind = (later.len() + ahead.len()) as u64;
+        assert!(
+            (idle || removal.refilled()) && prefix >= changed + behind && head >= prefix && whole,
+            "premise (later): the durable prefix covers the changed block and each block behind it, and \
+             every block from the changed one to the prefix passes its checks on the medium: prefix \
+             {prefix}, head {head}, changed {changed}, r {r}"
+        );
+        ROWS_HEAD.set(prefix);
+    }
+
     // Step 6. The crash, then the medium at rest.
     assert!(
         dev.control.held().is_empty(),
@@ -1390,18 +1471,22 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
         // suffix above r that holds another byte was written.
         let above = (DELTA + r + 1) as usize * IO_UNIT..(DELTA + suffix.end) as usize * IO_UNIT;
         assert!(
-            medium[above].iter().all(|byte| *byte == 0),
+            !later.is_empty() || medium[above].iter().all(|byte| *byte == 0),
             "premise (step 5): no block above r is on the medium: r {r}"
         );
         if at_rest != AtRest::Intact {
-            let block = (DELTA + r) as usize * IO_UNIT;
-            for sector in (0..IO_UNIT / SECTOR).filter(|sector| draw.sectors >> sector & 1 == 1) {
+            let block = (DELTA + changed) as usize * IO_UNIT;
+            if ROWS_LOST.get() {
+                medium[block..block + IO_UNIT].fill(0);
+            }
+            let drawn = (0..IO_UNIT / SECTOR).filter(|sector| draw.sectors >> sector & 1 == 1);
+            for sector in drawn.filter(|_| !ROWS_LOST.get()) {
                 let damaged = &mut medium[block + sector * SECTOR..][..SECTOR];
                 damaged.iter_mut().for_each(|byte| *byte = !*byte);
             }
             // A block that failed its content alone would count as passed and make the hole damage.
             assert!(
-                !holds(&medium, r),
+                !holds(&medium, changed),
                 "premise (step 6): the damaged block r fails its header check or its chunk checksum"
             );
         }
@@ -1440,6 +1525,8 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
                 raised: None,
                 removed: None,
                 bystanders: Vec::new(),
+                later: Vec::new(),
+                behind: warm.suffix_behind,
             };
             if seen.outcome != MetadataOutcome::Open {
                 return seen;
@@ -1455,7 +1542,10 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
                 })
             };
             seen.removed = Some(looked(draw.entry));
-            seen.bystanders = draw.bystanders().map(looked).collect();
+            seen.bystanders = draw.bystanders().map(&mut looked).collect();
+            seen.later = objects_behind(draw).into_iter().map(&mut looked).collect();
+            let ahead: Vec<Looked> = objects_ahead(draw).into_iter().map(&mut looked).collect();
+            ROWS_AHEAD_SEEN.with(|seen| *seen.borrow_mut() = ahead);
             seen
         },
     )
@@ -8167,5 +8257,93 @@ fn a_removed_entry_whose_unit_was_refilled_reads_no_byte_behind_a_lost_block_ins
     assert!(
         ebs.outcome != MetadataOutcome::Open && ebs.entry.is_none(),
         "{ebs:?}"
+    );
+}
+
+fn answer_of(looked: &Looked, own: &[u8]) -> &'static str {
+    match looked {
+        Ok((ReadStatus::Complete, got)) if got[..] == *own => "own",
+        Ok((ReadStatus::Complete, _)) => "OTHER-BYTES",
+        Ok((ReadStatus::HeaderMismatch(_), got)) if got.is_empty() => "header-refused",
+        Ok(_) => "other-status",
+        Err(LookupError::Missing) => "missing",
+        Err(_) => "lookup-error",
+    }
+}
+
+fn end_of(seen: &RemovalSeen) -> String {
+    let draw = &seen.draw;
+    let entry = key(draw.entry);
+    let first = bytes(&entry, &draw.body(draw.entry));
+    let second = bytes(&entry, &draw.replacement());
+    let removed = match &seen.removed {
+        None => "-",
+        Some(Ok((ReadStatus::Complete, got))) if *got == first => "first",
+        Some(Ok((ReadStatus::Complete, got))) if *got == second => "second",
+        Some(looked) => answer_of(looked, &[]),
+    };
+    let (later, ahead) = (objects_behind(draw), objects_ahead(draw));
+    let ahead_seen = ROWS_AHEAD_SEEN.with(|seen| std::mem::take(&mut *seen.borrow_mut()));
+    let own = |n: u8| bytes(&key(n), &draw.body(n));
+    let answers = |looked: &[Looked], names: &[u8], want: &str| {
+        (looked.iter().zip(names))
+            .filter(|(looked, n)| answer_of(looked, &own(**n)) == want)
+            .count()
+    };
+    let by: Vec<u8> = draw.bystanders().collect();
+    let wrong = answers(&seen.later, &later, "OTHER-BYTES")
+        + answers(&seen.bystanders, &by, "OTHER-BYTES")
+        + answers(&ahead_seen, &ahead, "OTHER-BYTES");
+    format!(
+        "{:?} damage={} tails={} behind={} removed={removed} later={}/{} ahead={}/{} bystanders={}/{} wrong={wrong}",
+        seen.outcome,
+        seen.damage,
+        seen.tails,
+        seen.behind,
+        answers(&seen.later, &later, "own"),
+        later.len(),
+        answers(&ahead_seen, &ahead, "own"),
+        ahead.len(),
+        answers(&seen.bystanders, &by, "own"),
+        by.len(),
+    )
+}
+
+#[test]
+fn a_written_block_that_reads_as_fresh_media_under_a_whole_block_is_suffix_damage_on_every_kind() {
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    let mut failed = Vec::new();
+    for kind in [Ebs, Nvme, Hdd] {
+        for root in REMOVAL_ROOTS {
+            let draw = RemovalDraw::of(root);
+            ROWS_KIND.set(Some(kind));
+            ROWS_AHEAD.set(1);
+            ROWS_LOST.set(true);
+            let lost = damaged_removal(Removal::Replaced, AtRest::Damaged, &draw);
+            let lost_end = end_of(&lost);
+            let whole = damaged_removal(Removal::Replaced, AtRest::Intact, &draw);
+            let whole_end = end_of(&whole);
+            ROWS_KIND.set(None);
+            ROWS_AHEAD.set(0);
+            ROWS_LOST.set(false);
+            let second = bytes(&key(draw.entry), &draw.replacement());
+            assert_eq!(
+                (whole.outcome, &whole.removed),
+                (
+                    MetadataOutcome::Open,
+                    &Some(Ok((ReadStatus::Complete, second)))
+                ),
+                "premise, {kind:?}, root {root}: with the block whole the load is open and the key answers its \
+                 second publication: {whole_end}"
+            );
+            if lost.outcome == MetadataOutcome::Open || lost.damage != 1 {
+                failed.push(format!("{kind:?}, root {root}: {lost_end}"));
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "a load took a written block that reads as fresh media, with a whole block of the same suffix behind it, \
+         for the unflushed tail: {failed:#?}"
     );
 }
