@@ -451,6 +451,7 @@ impl<'s, P: Platform> ExtentReservation<'s, P> {
         }
         // The whole object's payload, which the slot's extents hold together.
         tables.publish_payload(self.layout.payload());
+        tables.record_in(slot);
         tables.state.ledger.filling -= 1;
         tables.state.ledger.resident += 1;
         access.release();
@@ -648,6 +649,7 @@ pub(crate) fn retire_held(
             // Reserved bytes reach retired through resident, in this
             // one hold, so no reader sees the intermediate ledger.
             tables.publish_payload(payload);
+            tables.record_in(slot);
             tables.state.ledger.filling -= 1;
         }
         Owned::Resident => {
