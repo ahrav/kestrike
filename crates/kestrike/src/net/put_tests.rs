@@ -10747,7 +10747,7 @@ fn fill_coverage_checked_twice() {
                 });
                 assert_eq!(
                     error(&scene.one(1, &begin)),
-                    Some(Status::Contended),
+                    Some(Status::Covered),
                     "key {name}"
                 );
             }
@@ -10773,7 +10773,7 @@ fn fill_coverage_checked_twice() {
             }
             assert_eq!(
                 (outcome, scene.visible(7)),
-                (Some(Status::Contended), false)
+                (Some(Status::Covered), false)
             );
             let serial = ready_named(&mut scene, request(0, 2), 8, &object);
             assert_eq!(
@@ -11050,7 +11050,7 @@ fn version_zero_and_named_version_fills_meet_coverage() {
         let zero = scene.frame(1, Kind::PutBegin, request(0, 1), 5, |header| {
             header.remaining_ms = 10_000
         });
-        assert_eq!(error(&scene.one(1, &zero)), Some(Status::Contended));
+        assert_eq!(error(&scene.one(1, &zero)), Some(Status::Covered));
         assert_eq!(attempts(&scene), before, "version 0 starts no attempt");
         let object = payload(100, 9);
         let serial = ready_named(&mut scene, request(1, 1), 8, &object);
@@ -11062,7 +11062,7 @@ fn version_zero_and_named_version_fills_meet_coverage() {
         let outcome = finish_named(&mut scene, request(1, 1), serial, 8, &object);
         assert_eq!(
             (outcome, scene.visible(8)),
-            (Some(Status::Contended), false)
+            (Some(Status::Covered), false)
         );
     });
     for acknowledged in [true, false] {
@@ -11090,7 +11090,7 @@ fn version_zero_and_named_version_fills_meet_coverage() {
             let refused = scene.send(1, &six);
             assert_eq!(
                 refused.iter().map(error).collect::<Vec<_>>(),
-                [Some(Status::Contended)],
+                [Some(Status::Covered)],
                 "acknowledged {acknowledged}"
             );
             assert_eq!(
@@ -11118,7 +11118,7 @@ fn version_zero_and_named_version_fills_meet_coverage() {
         let refused = scene.send(1, &six);
         assert_eq!(
             refused.iter().map(error).collect::<Vec<_>>(),
-            [Some(Status::Contended)]
+            [Some(Status::Covered)]
         );
         let before = attempts(&scene);
         let four = named_begin(&mut scene, request(1, 1), 5, 4);
@@ -11182,7 +11182,7 @@ fn version_zero_and_named_version_fills_meet_coverage() {
         let outcome = finish_named(&mut scene, request(1, 2), authority.allocation, 9, &object);
         assert_eq!(
             (outcome, scene.visible(9)),
-            (Some(Status::Contended), false),
+            (Some(Status::Covered), false),
             "a versioned FILL covered after its payload write is refused at the insert"
         );
     });

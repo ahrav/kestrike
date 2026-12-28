@@ -202,6 +202,42 @@ pub fn hit(fields: &Fields) -> Option<Hit> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Begun {
+    Held,
+    Covered,
+}
+
+pub fn begun(fields: &Fields) -> Option<Begun> {
+    match (fields.kind, fields.status) {
+        (19, 29) => Some(Begun::Held),
+        (19, 30) => Some(Begun::Covered),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Answer {
+    pub version: u16,
+    pub client_nonce: [u8; 16],
+    pub request: u64,
+}
+
+pub fn answer(bytes: &[u8]) -> Option<Answer> {
+    if bytes.len() != BODY_START || bytes[..8] != *b"IMGNET01" || be(bytes, 12, 2) != 192 {
+        return None;
+    }
+    let zero = |from: usize, to: usize| bytes[from..to].iter().all(|byte| *byte == 0);
+    if !(zero(10, 12) && zero(14, 40) && zero(64, 192)) {
+        return None;
+    }
+    Some(Answer {
+        version: be(bytes, 8, 2) as u16,
+        client_nonce: array(bytes, 40),
+        request: be(bytes, 56, 8),
+    })
+}
+
 fn be(bytes: &[u8], at: usize, width: usize) -> u64 {
     let mut value = 0u64;
     for i in 0..width {

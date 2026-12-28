@@ -13,7 +13,7 @@
 //! - The kind byte is at MAC input offset 26. MAC inputs of different layouts differ in length or in the kind byte.
 //! - For a 180-byte MAC input, [`parse`] requires the header crc `[160, 164)` to equal the fold over `[0, 160)` and `[164, 176)`. For the 180-byte layout of DATA and PUT DATA, [`parse`] also fixes the values in `[112, 128)`: the datagram body length equals the lesser of the fragment length and the total minus the offset, and the remaining twelve bytes are zero. Two accepted frames that differ in a header byte before the tag therefore have different MAC inputs.
 //! - Zero is reserved: the client boot nonce is nonzero on every frame, and the owner boot nonce and the peer session epoch are zero exactly on HELLO, which precedes both, so every session epoch an endpoint issues is at least 1.
-//! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the five PUT statuses 24 to 28.
+//! - The version field holds [`VERSION`]: a frame with any other value, version 2 included, fails with `FrameError::Version` after the magic and header-length checks. [`Kind`] and [`Status`] are closed sets: an unlisted value rejects the frame. The eleven bootstrap and GET kinds are 1 to 11, the nine PUT kinds 12 to 20, the six ownership kinds 21 to 26, INVALIDATE and INVALIDATED 27 and 28, and PARKED 29. The 23 GET statuses are 1 to 23 and the seven PUT statuses 24 to 30.
 //! - HELLO, CHALLENGE and CONFIRM carry the 8-byte control body, and READY the body [`ReadyBody`](super::ownership::ReadyBody) decodes. Each ownership kind's body is the envelope [`OwnershipBody`](super::ownership::OwnershipBody) decodes, and its header follows the bootstrap kinds' field rules with the request field free.
 //! - INVALIDATE and INVALIDATED carry the request, the key and the inclusive version interval, its low end in the allocation field and its high end in the offset field, with every other object, length, fragment, grant, status and duration field zero; an interval whose low end exceeds its high end refuses the frame. INVALIDATED echoes the INVALIDATE it acknowledges.
 //! - An end drops a PARKED frame when kind 29 is unlisted, as it does for every unlisted kind, and the dropped frame still takes a place of that end's receive batch, so the order of rollout is required, readers first: every reader takes the kind before an owner that sends it serves that reader. A reader that has not taken the kind still reads every other frame of such an owner; what it can lose is the place of its receive batch that a dropped PARKED frame took.
@@ -251,8 +251,6 @@ impl Kind {
 }
 
 /// An ERROR, CANCEL, PUT ERROR or PUT CANCEL status; a status outside this set rejects the frame, and every other kind carries status 0.
-///
-/// Statuses 1 to 23 are GET's; 24 to 28 belong to PUT alone, so GET's ERROR refuses them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
 pub enum Status {
@@ -290,6 +288,8 @@ pub enum Status {
     AttemptExhausted = 27,
     /// A resent fragment's body differs from the bytes the owner holds for its index or, after the owner consumed that fragment, from the body the original frame's tag covers; the upload ends.
     ConflictingData = 28,
+    Held = 29,
+    Covered = 30,
 }
 
 impl Status {
@@ -323,6 +323,8 @@ impl Status {
             26 => Self::PermissionDenied,
             27 => Self::AttemptExhausted,
             28 => Self::ConflictingData,
+            29 => Self::Held,
+            30 => Self::Covered,
             _ => return None,
         })
     }
@@ -473,6 +475,39 @@ impl std::fmt::Display for OtherVersion {
 }
 
 impl std::error::Error for OtherVersion {}
+
+/// `Foreign::read` interprets foreign-version headers using the local wire layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Foreign {
+    pub version: u16,
+    pub client_nonce: [u8; 16],
+    pub request: u64,
+    pub tagged: bool,
+}
+
+impl Foreign {
+    pub fn read(bytes: &[u8], truncated: bool) -> Option<Self> {
+        let head = bytes.first_chunk::<HEADER_LEN>().filter(|_| !truncated)?;
+        let version = be16(head, VERSION_AT);
+        let framed = head[..8] == MAGIC && usize::from(be16(head, HEADER_LEN_AT)) == HEADER_LEN;
+        (framed && version != VERSION).then(|| Self {
+            version,
+            client_nonce: std::array::from_fn(|at| head[CLIENT_NONCE_AT + at]),
+            request: be64(head, REQUEST_AT),
+            tagged: head[TAG_AT..] != [0; 16],
+        })
+    }
+
+    pub fn answer(&self) -> [u8; HEADER_LEN] {
+        let mut out = [0; HEADER_LEN];
+        out[..8].copy_from_slice(&MAGIC);
+        out[VERSION_AT..VERSION_AT + 2].copy_from_slice(&VERSION.to_be_bytes());
+        out[HEADER_LEN_AT..HEADER_LEN_AT + 2].copy_from_slice(&(HEADER_LEN as u16).to_be_bytes());
+        out[CLIENT_NONCE_AT..CLIENT_NONCE_AT + 16].copy_from_slice(&self.client_nonce);
+        out[REQUEST_AT..REQUEST_AT + 8].copy_from_slice(&self.request.to_be_bytes());
+        out
+    }
+}
 
 /// A datagram whose header passed every check through the header crc, and its body, whose crc is still unchecked.
 ///

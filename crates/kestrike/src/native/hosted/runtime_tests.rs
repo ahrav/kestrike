@@ -4161,7 +4161,7 @@ fn a_turn_s_retirements_free_their_entries_in_entry_order_whatever_the_order_of_
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// The guide's example of versions behind an invalidate, and the two histories a service's own grouping rests on, as records of the present behaviour: an acknowledged invalidate of 5 to 5 fences version 0 and version 5 of its key, so a put at 0 and a put of the old read at 5 each end `Failed` with the contended status, a put at 6 ends `Published`, and a get behind it reads the object at 6; and two gets of one key ahead of any fill each get a ticket and each end `Missing`.
+/// The guide's example of versions behind an invalidate, and the two histories a service's own grouping rests on, as records of the present behaviour: an acknowledged invalidate of 5 to 5 fences version 0 and version 5 of its key, so a put at 0 and a put of the old read at 5 each end `Failed` with status 30, `Covered`, a put at 6 ends `Published`, and a get behind it reads the object at 6; and two gets of one key ahead of any fill each get a ticket and each end `Missing`.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4185,7 +4185,7 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
         assert_eq!(refused.outcome(), Outcome::Failed, "version {fenced}");
         assert_eq!(
             refused.status(),
-            Some(Status::Contended as u16),
+            Some(Status::Covered as u16),
             "version {fenced}"
         );
         assert_eq!(

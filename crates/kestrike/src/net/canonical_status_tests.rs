@@ -3,10 +3,10 @@
 //!
 //! The base frame of each of the 27 kinds is the first committed version 5 vector of that kind
 //! (`fuzz/corpus/frame`), which parses as it stands. The first two tests set the status field of every base to
-//! every value from 0 through 29 and to `u16::MAX`, and the third to every value from 29 through `u16::MAX`.
+//! every value from 0 through 31 and to `u16::MAX`, and the third to every value from 31 through `u16::MAX`.
 //! Each leaves every other field canonical and compares what the frame code accepts with `listed`, a table
-//! written here from the wire document (`net/frame.rs`: the 23 GET statuses are 1 to 23 and the five PUT
-//! statuses 24 to 28; `TimedOut` is 17 and `Cancelled` 18).
+//! written here from the wire document (`net/frame.rs`: the 23 GET statuses are 1 to 23 and the seven PUT
+//! statuses 24 to 30; `TimedOut` is 17 and `Cancelled` 18).
 //!
 //! - `the_parser_takes_exactly_the_listed_statuses_of_every_kind`: the status bytes are overwritten in the
 //!   datagram and the header crc recomputed, so `parse` sees a frame whose status alone changed. A listed
@@ -16,7 +16,7 @@
 //! - `the_encoder_takes_exactly_the_listed_statuses_of_every_kind`: the parsed base header with the status
 //!   set goes through `encode`. A listed status encodes to the bytes the parser test builds; any other is
 //!   refused at the status field of that kind and no byte of the output is written.
-//! - `every_number_past_the_listed_statuses_is_refused_for_every_kind`: every number from 29 through
+//! - `every_number_past_the_listed_statuses_is_refused_for_every_kind`: every number from 31 through
 //!   `u16::MAX`, none of which the table lists for any kind, goes through both steps above on every base:
 //!   `parse` and `encode` each refuse it at the status field of the base's kind. The test keeps one buffer
 //!   for each kind and recomputes its header crc with the frame code's crc; at the first and the last status
@@ -24,7 +24,7 @@
 //!
 //! The tests hold no fixture with a destructor. The first two collect every disagreement into a list and
 //! assert once, after the last frame, that the list is empty. The third checks on every frame that the table
-//! lists no status from 29 on, counts its disagreements, keeps the first eight for the message, and asserts
+//! lists no status from 31 on, counts its disagreements, keeps the first eight for the message, and asserts
 //! after the last frame that the count is zero.
 
 use super::datagram::HEADER_LEN;
@@ -41,7 +41,7 @@ const CRC_COVERED: usize = 176;
 
 /// The statuses the first two tests try: every listed status, zero, the first unlisted number and the largest.
 fn statuses() -> impl Iterator<Item = u16> {
-    (0..=29).chain([u16::MAX])
+    (0..=31).chain([u16::MAX])
 }
 
 /// The document's table: whether a frame of the kind numbered `kind` carries `status`.
@@ -49,8 +49,8 @@ fn listed(kind: u8, status: u16) -> bool {
     match kind {
         // GET's ERROR: the 23 GET statuses.
         10 => (1..=23).contains(&status),
-        // PUT ERROR: the GET statuses and the five PUT statuses.
-        19 => (1..=28).contains(&status),
+        // PUT ERROR: the GET statuses and the seven PUT statuses.
+        19 => (1..=30).contains(&status),
         // CANCEL and PUT CANCEL: TimedOut or Cancelled.
         11 | 20 => status == 17 || status == 18,
         _ => status == 0,
@@ -122,7 +122,7 @@ fn the_parser_takes_exactly_the_listed_statuses_of_every_kind() {
             }
         }
     }
-    assert_eq!(tried, 27 * 31, "every kind met every status");
+    assert_eq!(tried, 27 * 33, "every kind met every status");
     assert!(
         wrong.is_empty(),
         "the parser takes a status exactly when the kind lists it: {wrong:#?}"
@@ -157,7 +157,7 @@ fn the_encoder_takes_exactly_the_listed_statuses_of_every_kind() {
             }
         }
     }
-    assert_eq!(tried, 27 * 31, "every kind met every status");
+    assert_eq!(tried, 27 * 33, "every kind met every status");
     assert!(
         wrong.is_empty(),
         "the encoder takes a status exactly when the kind lists it: {wrong:#?}"
@@ -181,14 +181,14 @@ fn every_number_past_the_listed_statuses_is_refused_for_every_kind() {
         let body = &base[HEADER_LEN..];
         // One buffer holds the kind's frame through the sweep.
         let mut bytes = base.clone();
-        for status in 29..=u16::MAX {
+        for status in 31..=u16::MAX {
             assert!(
                 !listed(kind as u8, status),
-                "premise: the table lists no status from 29 on"
+                "premise: the table lists no status from 31 on"
             );
             tried += 1;
             restatus(&mut bytes, status);
-            if status == 29 || status == u16::MAX {
+            if status == 31 || status == u16::MAX {
                 assert!(
                     bytes == with_status(&base, status),
                     "premise: the reused frame of {kind:?} at status {status} is the base with that status under the bitwise header crc"
@@ -215,8 +215,8 @@ fn every_number_past_the_listed_statuses_is_refused_for_every_kind() {
     }
     assert_eq!(
         tried,
-        27 * (u32::from(u16::MAX) - 28),
-        "every kind met every number from 29 through u16::MAX"
+        27 * (u32::from(u16::MAX) - 30),
+        "every kind met every number from 31 through u16::MAX"
     );
     assert!(
         failures == 0,

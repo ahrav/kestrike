@@ -13,7 +13,7 @@ use crate::net::ownership::{
 };
 use crate::net::session::Caps;
 
-pub(in crate::net) const V5_VECTORS: [&str; 60] = [
+pub(in crate::net) const V5_VECTORS: [&str; 62] = [
     "v5-ack",
     "v5-ack-empty",
     "v5-ack-final",
@@ -68,6 +68,8 @@ pub(in crate::net) const V5_VECTORS: [&str; 60] = [
     "v5-put-error-status-26",
     "v5-put-error-status-27",
     "v5-put-error-status-28",
+    "v5-put-error-status-29",
+    "v5-put-error-status-30",
     "v5-put-prepare",
     "v5-put-ready",
     "v5-put-result",

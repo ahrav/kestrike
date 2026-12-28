@@ -64,9 +64,9 @@ use super::datagram::{
     DatagramError, Datagrams, HEADER_LEN, MAX_PACKED_GETS, Outgoing, Payload, PeerId, Received,
 };
 use super::frame::{
-    AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, Frame, Header, KIND_AT, Kind, MAX_SLOT_CAP,
-    MAX_WINDOW, MacInput, Status, encode, encode_with_body_crc, parse, principal_and_key_epoch,
-    raw_sequence, seal,
+    AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, Foreign, Frame, Header, KIND_AT, Kind,
+    MAX_SLOT_CAP, MAX_WINDOW, MacInput, Status, encode, encode_with_body_crc, parse,
+    principal_and_key_epoch, raw_sequence, seal,
 };
 use super::geometry::{FragmentGeometry, GeometryError, GeometryInputs, read_backed};
 use super::namespace::{Operation, Route};
@@ -599,6 +599,9 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     ownership_waiting: u32,
     ownership_cursor: u16,
     ownership_leads: bool,
+    /// `foreign` tracks one pending answer per peer for frames from another wire version.
+    foreign: Box<[(Option<Foreign>, u64)]>,
+    foreign_waiting: u32,
     /// `send_batch` sets `data_waits` when a control reply takes a send and the transport accepts zero frames of the data round's offer. The next turn's data round then leads with the whole batch.
     data_waits: bool,
     transport: T,
@@ -1795,6 +1798,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             ownership_waiting: 0,
             ownership_cursor: 0,
             ownership_leads: false,
+            foreign: vec![(None, 0); usize::from(peers)].into_boxed_slice(),
+            foreign_waiting: 0,
             data_waits: false,
             transport,
             receive,
@@ -1888,7 +1893,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .checked_add(peer_count.checked_mul(
                 size_of::<Option<Bootstrap>>()
                     + size_of::<PeerId>()
-                    + size_of::<Option<OwnershipReply>>(),
+                    + size_of::<Option<OwnershipReply>>()
+                    + size_of::<(Option<Foreign>, u64)>(),
             )?)?
             .checked_add(peer_count.div_ceil(64).checked_mul(size_of::<u64>())?)?
             .checked_add((slots as usize).checked_mul(size_of::<Option<Bound>>())?)?
@@ -2493,6 +2499,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         } else {
             self.send_batch(now_us);
             self.offer_kept();
+            if self.foreign_waiting > 0 {
+                self.answer_foreign(now_us);
+            }
         }
         self.release(now_us);
         if now_us >= self.serve.control_due_us() {
@@ -3624,7 +3633,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let mut outcomes = [None; DATA_GROUP];
         for (at, entry) in group.into_iter().enumerate() {
-            if let (Some((lease, _)), Some(checked)) = (entry, checked[at]) {
+            if let (Some((lease, meta)), Some(checked)) = (entry, checked[at]) {
+                if matches!(checked, Err(DropReason::Version)) {
+                    self.note_foreign(lease.bytes(), meta, now_us);
+                }
                 outcomes[at] =
                     Some(checked.and_then(|admitted| self.take_data(admitted, lease, now_us)));
             }
@@ -3657,8 +3669,60 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now_us: u64,
     ) -> Result<(), DropReason> {
         debug_assert!(!is_put_data(bytes));
-        let (frame, peer) = parse_received(self.crc, bytes, meta)?;
+        let (frame, peer) = match parse_received(self.crc, bytes, meta) {
+            Ok(parsed) => parsed,
+            Err(reason) => {
+                if reason == DropReason::Version {
+                    self.note_foreign(bytes, meta, now_us);
+                }
+                return Err(reason);
+            }
+        };
         self.take_frame(&frame, peer, prepared, tag, now_us)
+    }
+
+    /// A tagged frame from another wire version creates a pending answer for its peer when the peer's slot is empty and `now_us >= from_us`. Clearing the slot starts a [`FOREIGN_ANSWER_US`] cooldown, even for a discarded answer.
+    #[cold]
+    fn note_foreign(&mut self, bytes: &[u8], meta: Received, now_us: u64) {
+        let Some(foreign) = Foreign::read(bytes, meta.truncated).filter(|foreign| foreign.tagged)
+        else {
+            return;
+        };
+        let Some((owed, from_us)) = meta
+            .peer
+            .and_then(|peer| self.foreign.get_mut(usize::from(peer.0)))
+        else {
+            return;
+        };
+        if owed.is_none() && now_us >= *from_us {
+            *owed = Some(foreign);
+            self.foreign_waiting += 1;
+        }
+    }
+
+    #[cold]
+    fn answer_foreign(&mut self, now_us: u64) {
+        let admitted = (self.volume.serving_token()).is_some_and(|token| self.admits_reply(token));
+        for at in 0..self.foreign.len() {
+            let Some(foreign) = self.foreign[at].0 else {
+                continue;
+            };
+            if admitted {
+                let header = foreign.answer();
+                let datagram = Outgoing {
+                    peer: PeerId(at as u16),
+                    header: &header,
+                    payload: [Payload::EMPTY; 2],
+                };
+                match self.transport.send(&[datagram]) {
+                    Ok(0) | Err(DatagramError::RecoveryDue) => return,
+                    Ok(_) => self.report.sent += 1,
+                    Err(_) => self.report.failed += 1,
+                }
+            }
+            self.foreign[at] = (None, now_us.saturating_add(FOREIGN_ANSWER_US));
+            self.foreign_waiting -= 1;
+        }
     }
 
     /// Hands the parsed frame `frame` from `peer` to the session table and the transfer core, with the lookup context its window prepared for it if any, and returns the reason of the first check it failed when it was not accepted. A GET frame with no such context is prepared here as a window of one key when `lookup_work` covers `AHEAD`: its route and bucket hints precede its authentication, its staging follows a verified tag, and its entry leaves the lookahead on either outcome.
@@ -6261,6 +6325,9 @@ impl<P: Platform, D: Disk, T> std::fmt::Debug for Refused<'_, '_, P, D, T> {
 
 /// PUT DATA datagrams authenticated in one pass, the width of the SHA-256 kernel's chain group.
 const DATA_GROUP: usize = 4;
+
+/// Clearing a peer's pending answer for a frame from another wire version starts the cooldown in microseconds, even if the owner discards the answer.
+const FOREIGN_ANSWER_US: u64 = 100_000;
 
 #[inline]
 fn is_put_data(bytes: &[u8]) -> bool {

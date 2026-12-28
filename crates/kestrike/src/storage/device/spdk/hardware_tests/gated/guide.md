@@ -2258,7 +2258,7 @@ that ended with 0. Where the cell's result passed, the step judges the start the
 - it takes each key that A left invalidated, a key whose last row is an invalidation of the tenure ahead,
   and ends with exit 1 where the ledger holds none;
 - it sends each such key one fill at the invalidation's version and then one read, under the judged open's
-  session. The owner has to refuse the fill as `Contended`, the status the cache gives a covered version,
+  session. The owner has to refuse the fill as `Covered`, the status the cache gives a covered version,
   and the read has to miss. A fill that the owner acknowledges, and a hit behind a refused fill, read
   `check:covered-fill`, name the key on standard error and end the step with no further request. A fill
   that the owner refuses with another status or with none, as a device error, a pressure or a closed gate
