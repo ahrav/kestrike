@@ -266,10 +266,14 @@ higher than each of the five allows on the host:
 
 - the network interfaces of the instance type, less the one the host keeps
   for itself;
-- its CPUs, less one: each role polls on a CPU of its own, and its helpers
-  run on a permitted CPU apart from that one (`recovery_cpus` in
-  `crates/kestrike/src/host/plan.rs`), so a host with a role on every CPU
-  runs the helpers on polled CPUs;
+- its CPUs, less one: each role polls on a CPU of its own, which an owner's
+  start takes in the host's table of owner budgets, and its helpers run on
+  the permitted CPUs that no running owner's entry named at its start
+  (`OwnerBudgets::enter` in `crates/kestrike/src/bind/owner_budgets.rs`); a
+  later owner can take one of them. A start that finds one such CPU takes it
+  and runs its helpers on the permitted CPUs that running owners poll on,
+  and a start that finds none is refused. With a role for each CPU the last
+  role's helpers share polled CPUs, so keep one CPU more than roles;
 - the volume attachments of the instance type;
 - its memory, at what the list above gives one role;
 - the device commands and the bytes a second that the instance type passes
@@ -292,6 +296,18 @@ the commands as the storage issues them, and no device ran them. No program
 of this tree checks a host's owners against its instance's limits:
 `crates/kestrike/src/net/envelope.rs` holds a host budget of `ebs_iops` and
 `ebs_bytes_per_s` that test code alone builds.
+
+An owner states the memory policy of its own threads and writes nothing to
+the host. Where its polling thread takes its CPU, the thread sets that policy
+to `MPOL_LOCAL` (`CpuSet::seat_current` in
+`crates/kestrike/src/storage/volume/cpus.rs`), and each thread it starts
+afterwards, its recovery helpers among them, inherits that policy. The
+kernel's automatic NUMA balancing walks a process's memory on that process's
+threads, and under this policy the walk skips every mapping that has no
+policy of its own; the hugepages an owner binds to its node keep that
+binding. So `kernel.numa_balancing` may stay as the image has it, and no
+`sysctl` is written for an owner. A start whose kernel refuses the policy
+says so in one line on standard error and serves under the policy it had.
 
 This page sizes a host's network interfaces and no bandwidth: no document
 states a figure for the network traffic of a role.
