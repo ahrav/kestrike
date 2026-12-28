@@ -431,15 +431,14 @@ where
         let Some(pending) = stage.take() else {
             return unconnected(AdmissionError::Binding);
         };
-        if let Some((asked, granted)) = pending.short_pairs() {
-            said(
-                err,
-                format_args!(
-                    "the controller granted {granted} of the {asked} queue pairs the plan asked: this owner \
-                     serves over {granted}"
-                ),
-            );
-        }
+        let ((pairs, granted), (depth, kept)) = pending.queues();
+        said(
+            err,
+            format_args!(
+                "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \
+                 keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}"
+            ),
+        );
         let connected = match record {
             None => pending.install_fresh(metadata, registration),
             Some(record) => pending.install_restart(registration, record),
