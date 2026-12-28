@@ -20,8 +20,9 @@
 //! `install.sh build` starts the tool `native-install` through that launcher. In the lineage,
 //! build, patch and record cases
 //! [`stand_in_pkg_config`] panics unless the install path is a shell word of ASCII letters, ASCII
-//! digits and `_@%+=:,./-`, because the stand-in `pkg-config` prints that path bare and both
-//! scripts split its flags on whitespace. A start of the digest script takes the lane's
+//! digits and `_@%+=:,./-`, because the stand-in `pkg-config` prints that path bare, and the reader
+//! of `crates/spdk-sys/native/answer.rs`, through which both scripts ask, ends a word at a space
+//! and refuses any other white space. A start of the digest script takes the lane's
 //! environment as well. The cases over relocatable installs hold each install's path to the same
 //! rule in [`shown`], and their flags name the core `-march=native`, which the digest script
 //! hands to the host's `cc -M`. The patch cases also panic unless the lane's path, as
@@ -3827,7 +3828,7 @@ fn shown(install: &Path) -> String {
     assert_eq!(
         shell_word(install),
         shown,
-        "a stand-in pkg-config prints this install path unquoted, and the scripts split its flags on whitespace"
+        "a stand-in pkg-config prints this install path unquoted, and the reader both scripts ask through ends a word at a space and refuses any other white space"
     );
     shown
 }
