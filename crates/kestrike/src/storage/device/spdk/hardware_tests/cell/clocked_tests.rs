@@ -233,11 +233,13 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
     let joined = ebs.map(|ebs| Values {
         table_depth: 48,
         write_join: 262_144,
+        write_buffers: Some(96),
         ..ebs
     });
     assert_eq!(
         hdd, joined,
-        "hdd holds the reads and the buffers of ebs at a table of 48, with joined writes"
+        "hdd holds the reads and the read buffers of ebs at a table of 48, with 96 write buffers and \
+         joined writes"
     );
     assert_ne!(nvme, ebs);
     assert_eq!(of("made"), None);
