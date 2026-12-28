@@ -1561,7 +1561,10 @@ fn blocks_let_in(pass_us: u128, seen: [(u64, u64, u64); 3]) -> (u64, u64) {
     (blocks_in, bytes_in)
 }
 
-/// `publish_ahead_due` returns whether a checkpoint publication is due ahead of the log's capacity, its bound or its room of record bytes. `record` holds whether the caller holds a read of the shard record and the cut of the checkpoint that the tenure published. `pass_us` is the time of one pass in microseconds. Each entry of `seen` holds the blocks and the record bytes that entered the log over a span in microseconds.
+/// `publish_ahead_due` returns whether a checkpoint publication is due ahead of the log's capacity, its bound or its
+/// room of record bytes. `record` holds whether the caller holds a read of the shard record and the cut of the
+/// checkpoint that the tenure published. `pass_us` is the time of one pass in microseconds. Each entry of `seen`
+/// holds the blocks and the record bytes that entered the log over a span in microseconds.
 pub(crate) fn publish_ahead_due(
     log: &Ahead,
     (read, cut): (bool, Option<u64>),
