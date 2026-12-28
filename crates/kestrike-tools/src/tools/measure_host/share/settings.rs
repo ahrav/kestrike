@@ -336,6 +336,12 @@ pub(super) fn build(of: String, record: &Doc) -> Result<Settings, String> {
         let member = record.at(name).ok();
         member.map_or("unstated".to_owned(), shown)
     };
+    let owners = |member: &str| {
+        each(record, "owners", |path| {
+            let own = record.at(&format!("{path}.{member}")).ok();
+            Ok(own.map_or("unstated".to_owned(), shown))
+        })
+    };
     let held = [
         ("commit", record.text("commit")?.to_owned()),
         ("executable", record.text("executable_sha256")?.to_owned()),
@@ -344,7 +350,9 @@ pub(super) fn build(of: String, record: &Doc) -> Result<Settings, String> {
         ("clock", stated("clock")),
         ("journal", stated("journal")),
         ("phases", stated("run_phases")),
-        ("queue pairs", stated("queue_pairs")),
+        ("shape selected", owners("shape_selected")?),
+        ("queue pairs asked", owners("queue.pairs_requested")?),
+        ("queue pairs", owners("queue.pairs")?),
     ];
     Ok(Settings {
         of,

@@ -32,7 +32,8 @@ The figure of a pair is the cache's over the raw side's. ratio is the geometric 
 pairs. bound is one-sided at 95 percent by Student's t on the logarithms: the lower one of a rate and
 of delivered, the upper one of a latency. A state stands for each bar, 0.90 and 0.95 or 1.10 for a
 latency: met where bound holds the bar, missed where the other side's bound is past it, undecided
-between, and no verdict where unjudged says why.
+between, and no verdict where unjudged says why. A bar is met, of a trial where the clock is scripted or an
+owner ran a shape that the product did not select. counted_s is the least count of seconds behind a figure.
   <metric>.saturation.rate       payload bytes a second behind the drive's burst: hits of the saturation,
                                  fills of the load, both of steady for mixed. Each side leaves out the
                                  series' burst_s seconds, or for fills the bytes that the ceiling
@@ -45,16 +46,17 @@ between, and no verdict where unjudged says why.
                                  cache slower than it is
 limit names what bounds the saturation: drive where bound is 0.95 or more; in-flight where the
 workload holds fewer requests than the ceiling needed; owner-thread where the busy turns fill nine
-tenths of the phase; else unknown. Paced rows repeat it from the same call. one_queue_bytes_per_s is
+tenths of the phase; unstated where an owner printed no such line; else unknown. Paced rows repeat it from the same call. one_queue_bytes_per_s is
 the best rate of the ceiling's climb on one queue. On nvme the cache
 writes a large object's second piece ahead of its first and the raw side writes in order, so a p99 of
 hits can differ by that alone.
 A pair is void, by one word: absent, cut, late, failed (more than 1 in 1,000 requests of the phase
 refused or failed), short (a side with under five seconds behind the burst), idle (a drive under half of
-an even share), band (the raw side outside 0.85 to 1.15 of the ceiling or of the offered load), or the word by
-which measure-host judge refused the cache's side. No verdict stands under ten whole pairs, behind two
-pairs void as failed, judge or missing, and where the raw sides' mean is outside 0.97 to 1.05 of the
-ceiling at saturation.
+an even share), band (the raw side outside 0.85 to 1.15 of the ceiling or of the offered load),
+segment-untrusted (a clock that lost a segment in this pair and not in each), or the word by which
+measure-host judge refused the cache's side. No verdict stands under ten whole pairs, behind two pairs void
+as failed, judge or missing, and where the raw sides' mean is outside 0.97 to 1.05 of the ceiling at
+saturation.
 A refusal prints one word and the reason, for unlike with both sides' settings:
   unread     a file or member that is absent, not read, of another digest or of no known form
   unlike     sides, ceiling, series or builds of different settings
