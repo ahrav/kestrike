@@ -905,7 +905,8 @@ A failed driver step, or a recorded address that changed, also prints the
 device's actual state. Each refusal keeps its exit status whether or not
 standard error takes its line, and a bind or release that completes exits
 0 whether or not standard output takes its `bound` or `released` line, or
-the line of a release that cleared the record of an earlier boot.
+the line of a release that skipped a controller that left or cleared the
+record of an earlier boot.
 Where standard output loses the `bound` line, the state directory's
 mappings file holds the mappings that line prints: the bind writes it
 before its first driver write and keeps it once the bind completes. A
@@ -1057,7 +1058,8 @@ or with `<n> bytes that its record's proof accepts` in the place of
 `empty`, and once for a failure of its sweep, as
 `the staging sweep listed no entry: <error>`. The lines stand ahead of a
 refusal's line and also beside a `bound` or `released` line or the line
-of a release that cleared the record of an earlier boot, and the exit
+of a release that skipped a controller that left or cleared the record
+of an earlier boot, and the exit
 status is the bind's or the release's with them or without.
 RB-bind-volume step 3 routes the line of a kept entry, which names the
 step unless its cause is that the mount of the entry or of its directory
@@ -1374,9 +1376,15 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   `Boot`, at a release and at a
   bind with `--earlier-boot`: a record of an earlier boot of this
   instance that the command kept, as stated below.
-- `NotRecorded(<device>)`: at a release, the device at a recorded address
-  has other PCI IDs than the record's, or sits on a driver other than
-  `vfio-pci` and the recorded one.
+- `NotRecorded(<device>)`: at a release, a recorded address fails the
+  release's device check. The check reads the PCI IDs at the address,
+  which for a controller are the record's and stand in a row of the
+  identity table for the recorded kind, and for an ENI are a supported
+  ENA pair, and the driver, which is `vfio-pci`, the recorded one or
+  none. The refusal does not show that a device stands at the address:
+  an address whose PCI function is gone fails the check as well, and a
+  release passes over the controller's address alone, where it
+  certifies that the function left, as stated below.
 - `EarlierRecord(<unmet>)`: at a bind with `--earlier-boot`, the record
   is none the option binds over, and it stays in place. `ThisBoot`: the
   record holds this boot's ID. `Devices`: the record names other devices
@@ -1428,6 +1436,26 @@ a device that a bind of another state directory moved stays where that
 bind left it. A link or any other entry at the record's name is refused
 with its `Mappings` line and exit 1, and a state directory that does not
 stand is refused by name with exit 1.
+
+A release of a record of this boot whose recorded controller's PCI
+function has left the host, as a detach of the volume inside the boot
+leaves it, writes nothing at that address, restores the record's ENI
+where it names one, removes the record, prints
+`skipped the controller <address>, whose PCI function has left the host, and removed the record`
+on standard output and exits 0. The release takes the function as gone
+only where the recorded address fails its device check, a row of the
+identity table holds the recorded kind and PCI IDs, and the kernel's
+listing of PCI functions, `/sys/bus/pci/devices` under a whole `/sys`
+with no mount over the listing, inside it or under `/sys/devices`,
+holds no entry of the address, by its read to its end and by a lookup
+of the name. Where the listing shows the function, or its read is not
+certified so, the release refuses with `NotRecorded(<device>)` and keeps
+the record.
+A release that prints `released` passed a device at each recorded
+address through its check and restored it. That check reads the PCI
+IDs and the driver and no serial: a controller of the recorded PCI IDs
+that stands at the recorded address on `nvme`, on `vfio-pci` or on no
+driver is restored as the record's own, whichever volume it serves.
 
 Make a release or a bind only where no hosted client ran on this boot of
 the host, whatever state directory it used and also where it has exited,

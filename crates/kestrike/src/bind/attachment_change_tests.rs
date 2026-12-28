@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::binder::{BindError, BindRequest, Binder, mappings_path};
+use super::binder::{BindError, BindRequest, Binder, Released, mappings_path};
 use super::binder_tests::{ALLOWLISTED, ENI_REPLAY, bind_eni, observed};
 use super::fixture::{
     BDF, ENI_BDF, ENI_MAC, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, VOLUME, answered,
@@ -65,6 +65,7 @@ struct Outcome {
     answer: String,
     /// `named` holds the BDF for `NotRecorded`.
     named: Option<String>,
+    end: Option<Released>,
     writes: Vec<(String, String)>,
     commands: Vec<String>,
 }
@@ -160,7 +161,7 @@ impl World {
             Op::Bind(Owner::B) | Op::Release(Owner::B) => (Owner::A, V2),
         };
         let others: Vec<PathBuf> = listed.then(|| self.dir(other)).into_iter().collect();
-        let result: Result<(), BindError> = match op {
+        let result: Result<Option<Released>, BindError> = match op {
             Op::Bind(_) => {
                 let manifest = Fixture::manifest_of(&binder.host);
                 let request = BindRequest {
@@ -170,12 +171,12 @@ impl World {
                     wc: &manifest,
                     others: &others,
                 };
-                binder.bind(&request).map(drop)
+                binder.bind(&request).map(|_| None)
             }
-            Op::Release(_) => binder.release(&others),
+            Op::Release(_) => binder.release_kept(&others).0.map(Some),
         };
         let answer = match &result {
-            Ok(()) => "ok".to_owned(),
+            Ok(_) => "ok".to_owned(),
             Err(error) => {
                 let text = format!("{error:?}");
                 let name = text.split(|c: char| !c.is_alphanumeric()).next();
@@ -189,6 +190,7 @@ impl World {
         Outcome {
             answer,
             named,
+            end: result.ok().flatten(),
             writes: binder.kernel.writes.take(),
             commands: binder.kernel.runs.take(),
         }
@@ -305,8 +307,17 @@ fn released(writes: &[(String, String)]) -> Outcome {
     Outcome {
         answer: "ok".to_owned(),
         named: None,
+        end: Some(Released::Restored),
         writes: writes.to_vec(),
         commands: Vec::new(),
+    }
+}
+
+fn skipped() -> Outcome {
+    let bdf = X.to_owned();
+    Outcome {
+        end: Some(Released::Skipped { bdf }),
+        ..released(&[])
     }
 }
 
@@ -332,7 +343,7 @@ fn a_release_removes_the_record_of_a_controller_that_left_the_host() {
     for listed in [true, false] {
         let world = World::detached(listed);
         world.refuses(Op::Bind(Owner::A), listed, "AlreadyBound");
-        assert_eq!(world.release(Owner::A, listed), released(&[]));
+        assert_eq!(world.release(Owner::A, listed), skipped());
         assert_eq!(world.record(Owner::A), None, "listed {listed}");
     }
 }
@@ -345,7 +356,7 @@ fn a_volume_that_returns_at_another_address_binds_behind_the_release() {
         world.attach(V1, Z);
         world.refuses(Op::Bind(Owner::A), listed, "AlreadyBound");
         assert_eq!(world.record(Owner::A), names(V1, X));
-        assert_eq!(world.release(Owner::A, listed), released(&[]));
+        assert_eq!(world.release(Owner::A, listed), skipped());
         world.bound(Owner::A, listed);
         assert_eq!(
             (world.record(Owner::A), world.driver(Z)),
@@ -371,6 +382,8 @@ fn a_release_behind_a_left_controller_restores_the_recorded_eni_and_the_volume_b
     world.leave(X);
     let outcome = world.release(Owner::A, true);
     assert_eq!(outcome.answer, "ok");
+    let bdf = X.to_owned();
+    assert_eq!(outcome.end, Some(Released::Skipped { bdf }));
     assert!(!outcome.writes.is_empty(), "the release wrote for the ENI");
     assert!(outcome.writes.iter().all(on_eni), "{:?}", outcome.writes);
     assert_eq!(
@@ -416,7 +429,7 @@ fn release_with_no_listing(world: &World, owner: Owner) -> Outcome {
         return world.release(owner, true);
     }
     Mappings::discard(&record).unwrap();
-    released(&[])
+    skipped()
 }
 
 /// When a mount covers the listing, the planted release answers `ok`; the check expects `NotRecorded`.
@@ -460,7 +473,7 @@ fn unread_listing_keeps_the_record() {
     kept(&world, &before, &outcome, X, "a listing whose read fails");
     assert_eq!(
         world.release(Owner::A, true),
-        released(&[]),
+        skipped(),
         "the same release on a thread that reads the listing to its end"
     );
     assert!(world.gone(Owner::A), "the record is removed");
@@ -632,7 +645,7 @@ fn a_bind_s_tries_keep_each_record_of_its_address(release: fn(&World, Owner) -> 
     );
     assert_eq!(binder.kernel.writes.take(), [], "the bind's driver writes");
     assert!(world.gone(Owner::A), "the refused bind removes its record");
-    assert_eq!(world.release(Owner::B, false), released(&[]));
+    assert_eq!(world.release(Owner::B, false), skipped());
     assert!(world.gone(Owner::B), "the release behind the bind");
 }
 
@@ -682,6 +695,7 @@ fn an_unlisted_stale_release_moves_another_owner_s_controller_unless_its_group_i
     world.fixture.unhold(&world.group_node(X));
     let outcome = world.release(Owner::A, false);
     assert_eq!(outcome.answer, "ok");
+    assert_eq!(outcome.end, Some(Released::Restored));
     let unbind = ("bus/pci/drivers/vfio-pci/unbind".to_owned(), X.to_owned());
     assert!(outcome.writes.contains(&unbind), "{:?}", outcome.writes);
     assert_eq!(
