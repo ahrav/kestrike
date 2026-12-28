@@ -20,7 +20,7 @@ use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::Reservation;
 use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
-use super::super::mempool::mbuf_room;
+use super::super::mempool::{MempoolError, mbuf_room};
 use super::config::{Charged, Config, ConfigError, DROPPED, FIXED_BYTES, PrincipalKey, Slot};
 use super::config_tests::{self, config, whole};
 use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Taken, Ticket};
@@ -1489,6 +1489,32 @@ fn budget_s_refusal(cause: &Failure) -> Option<EngineBudgetExceeded> {
         ) => Some(*exceeded),
         _ => None,
     }
+}
+
+/// A PART WITH NO SIZE IS ITS STAGE'S TO REFUSE, through a start: a payload pool of no descriptor passes the checks under the value's own public sum, which counts the pool at no byte, and the start is then refused at the payload pool's stage for the count, with no stage failed by the script, behind the ordered release of the stages ahead of it. The scripted stage refuses the count where the native pool's own size function gives none, as the native constructor does; that constructor's refusal is held on the constructor itself. A sum that refused the value at load would end this start as the configuration's, and a start that skipped the pool's stage for the count would come up.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_payload_pool_of_no_descriptor_passes_the_checks_and_is_refused_at_its_stage() {
+    let scene = Scripted::new();
+    let mut config = config();
+    config.dataplane.descriptors = 0;
+    config.dataplane.engine_bytes = whole(&config);
+    let refused = scene.start(config, None, None).err();
+    let Some(StartError::Stage(refusal)) = refused else {
+        panic!("the payload pool's stage refuses the start: {refused:?}");
+    };
+    assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::PayloadPool));
+    let count = bringup::StartError::PayloadPool(MempoolError::Count);
+    assert_eq!(refusal.cause, Failure::Dataplane(count));
+    // The release of a start that came up, less the two pools this start never built: the payload pool, whose stage refused, and the receive pool behind it.
+    let unbuilt = [ReleaseStage::PayloadPool, ReleaseStage::ReceivePool];
+    let released = RELEASE.into_iter().filter(|stage| !unbuilt.contains(stage));
+    let stages = refusal.release.map(|report| report.stages);
+    assert_eq!(stages, Ok(released.collect()), "the release ran to its end");
+    assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
 }
 
 /// Starts `config` over the scripted stages with its limit at its own public sum, and holds the budget's use where the start returns to that sum. The budget's own count is the reference: each constructor of the start debits it, apart from the sum's composition. A start that a stage refuses because its charge passes the sum, by the budget's own refusal with the sum as its limit, panics with words of its own, which the negative controls expect; every other refusal, a refused thread among them, panics with other words, so a control passes only where the sum was short of what the start charges.

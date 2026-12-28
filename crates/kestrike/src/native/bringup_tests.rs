@@ -737,9 +737,9 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.up(Stage::PayloadPool) {
             return Err(MempoolError::Count);
         }
-        budget
-            .charge(payload_charge(descriptors))
-            .map_err(MempoolError::Budget)?;
+        // A count of no descriptor has no size by the native pool's own function: the stage refuses it as the native pool does, ahead of its charge and of the check of the fixture's count.
+        let charge = PacketMempool::payload_charge(descriptors).ok_or(MempoolError::Count)?;
+        budget.charge(charge).map_err(MempoolError::Budget)?;
         assert_eq!(descriptors, config().descriptors);
         // SAFETY: the returned pool borrows the arena, so it and every handle made through it end ahead of the arena's release and of its drop.
         let mock = unsafe { mock::payload_pool_over(arena, descriptors) };
@@ -1231,7 +1231,7 @@ pub(super) fn config() -> DataplaneConfig<'static> {
 /// What the scripted body charges the budget it is lent.
 const BODY_CHARGE: usize = 7;
 
-/// What the scripted payload pool charges for `descriptors` descriptors: the bytes the native payload pool charges, by its own function. The scripted header and receive pools charge the native arena pool's own figure, so a scripted start charges for its three pools what a native one does.
+/// What the scripted payload pool charges for the fixture's `descriptors` descriptors: the bytes the native payload pool charges, by its own function. The scripted header and receive pools charge the native arena pool's own figure, so a scripted start charges for its three pools what a native one does.
 fn payload_charge(descriptors: u32) -> usize {
     let charge = PacketMempool::payload_charge(descriptors);
     charge.expect("a payload pool of at least one descriptor")
