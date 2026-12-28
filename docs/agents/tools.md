@@ -4708,7 +4708,7 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 | Step | Tool | Reads | Writes |
 | --- | --- | --- | --- |
 | 1 | `measure-tape` | a workload file and a seed | the run's tape; `fio-job` and `fio-shape-job` write the fio job file of the raw mode |
-| 2 | `measure-composed` | a composed workload file and a seed; `judge` reads the samples file and the composed file of one composed run | the composed tape; `judge` writes that run's `MEASURE` lines |
+| 2 | `measure-composed` | a composed workload file and a seed; `judge` and `invalidations` read the samples file and the composed file of one composed run, and `invalidations --beside` the samples file of a second run of the same workload file with `invalidate_share` at 0 | the composed tape; `judge` writes that run's `MEASURE` lines; `invalidations` writes one `INVALIDATIONS` line of the steady phase's acknowledged invalidations, and with `--beside` one `BESIDE` line of both runs' hit and fill bytes a second |
 | 3 | `measure-symbols` | the built binary `kestrike-measure` | one line with the binary's SHA-256 and `passed`, or one line for each symbol it refuses |
 | 4 | `kestrike-measure` | the cell's `KESTRIKE_CELL_` variables and the workload file; `measure` starts `measure-tape tape` and `measure-judge samples` from the tools binary | the run's samples file `cell-samples`, its `MEASURE` lines and its `RECORD` line |
 | 5 | `measure-trace` | a checkout, the binary `kestrike-measure` and a bound in seconds | a new evidence directory of one run of `kestrike-measure measure` under trace |
@@ -4720,6 +4720,18 @@ text of each `measure-` tool names the tool before it and the tool behind it on 
 
 Steps 1 to 6 give a judged run of one cell, step 7 its raw measure, and steps 8 to 10 a judged
 pair. [The raw measure tools](#the-raw-measure-tools) states how to read a `MEASURE` line.
+
+`measure-composed invalidations` gives no `MEASURE` line and enters no row of a targets file. Its
+`INVALIDATIONS` line reads the steady phase of `cell-composed`: the invalidate rows by outcome, the
+acknowledged ones a second over the phase's span, and p50, p90, p99 and the longest time from a
+row's intended time to its acknowledgment, by the nearest rank. It exits 1 with the line written
+where a get ended `hit` behind an acknowledged invalidation of its key with no fill or replace of
+the key started between, where steady refused an invalidation for want of journal room, where it
+acknowledged no invalidation of a held key, and where it evicted nothing; each is named on
+standard error. The line shows one owner over its own volume and no network, client or second
+owner. The tool's usage text states each rule, what the covered check leaves unseen, and what
+`--beside` holds of a pair of runs: the kind, the seed and the workload file's digest, and no
+build or attach shape, which each run's record states as `commit`, `executable_sha256` and `shape`.
 
 ## The raw measure tools
 

@@ -5,6 +5,7 @@ pub const NAME: &str = "measure-composed";
 mod command;
 #[cfg(test)]
 mod full_tests;
+mod invalidations;
 pub mod member;
 pub mod tape;
 pub mod third;

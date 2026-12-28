@@ -8,6 +8,7 @@ use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
 use super::NAME;
+use super::invalidations;
 use super::member::{Member, Split, split};
 use super::tape::{self, Refusal, mutation};
 use super::third::{ACKED, Composed, Phase, REFUSED, WORDS};
@@ -26,6 +27,7 @@ const RECOVERED: &str = "first-recovered-hit";
 
 pub const USAGE: &str = "usage: measure-composed tape --workload FILE --seed N
        measure-composed judge --workload FILE --samples FILE --composed FILE [--targets FILE]
+       measure-composed invalidations --workload FILE --samples FILE --composed FILE [--beside SAMPLES]
 On the measurement road this tool stands behind measure-tape and ahead of measure-symbols:
 docs/agents/tools.md, section The measurement road.
 FILE of --workload is a composed workload file: a workload file as measure-tape reads it whose last member is
@@ -73,11 +75,64 @@ word whose share is above 0. A phase line counts as held the acknowledged invali
 row's preparation took a lease, and as absent those whose lookup ended missing or expired; one whose lookup
 ended in another error is in neither count and shows no held key. For a run short of that, judge prints the
 lines all the same and names on standard error what the run is short of.
+invalidations reads the three files of one run as judge reads them, by judge's own code, and refuses what
+judge refuses. It prints one line for the steady phase:
+  INVALIDATIONS {\"phase\": \"steady\", \"issued\": N, \"acked\": N, \"refused\": N, \"error\": N, \"held\": N,
+  \"absent\": N, \"acked_a_second\": R, \"p50_ms\": T, \"p90_ms\": T, \"p99_ms\": T, \"longest_ms\": T,
+  \"refusals\": {CAUSE: N, ...}, \"history\": N, \"evicted\": N}
+issued, acked, refused and error count the phase's invalidate rows, and held and absent are the phase line's
+counts of the acknowledged ones. acked_a_second is the acknowledged invalidations over the phase's span, its
+elapsed_us, in six decimals cut off, and null for a span of no time. The four times are milliseconds in three
+decimals, from a row's intended time to its acknowledgment, its end_us, over the acknowledged invalidations of
+the phase: of n such times in ascending order, p50, p90 and p99 are those at the ranks ceil(0.5 n), ceil(0.9 n)
+and ceil(0.99 n), the nearest rank of measure-judge, and longest is the last; each reads null where the phase
+acknowledged none. refusals holds the phase line's refused as it stands and history its history: the refused
+rows of the phase by cause, where one cause counts the gets, fills, invalidations and replaces that met it.
+evicted is the phase's evictions.
+invalidations exits 1 with its lines written where one of four things holds, and names each on standard error:
+a get that an acknowledged invalidation of its key covers, an invalidation of steady refused for want of
+journal room, a steady that acknowledged no invalidation of a held key, and a steady that evicted nothing.
+A get is covered where it ended hit, it started at a later microsecond than the end_us of an acknowledged
+invalidation of its key, and no acknowledged fill or replace of the key started from that invalidation's
+start_us to the get's end_us, both included. The cell's invalidation ends its key's mapping whatever version
+the mapping holds, and neither file states the version a hit returned, so a write that started at or behind the
+invalidation counts as the newer version and every earlier one as covered. The tool reads the gets, fills,
+replaces and invalidations of all five phases, so a hit of the restart behind an invalidation of steady is read
+as well. Its line on standard error names the first covered get by its line of the samples file, the
+invalidation by its line of the composed file, and the count of such gets. The check passes a stale hit beside a
+write of its key that started inside those bounds and was published behind the get's read, and a get that
+started in the microsecond of the acknowledgment.
+A refusal for want of journal room is the phase line's history, its count of the publications and invalidations
+that a warm tenure refuses for its history, or a member of refused whose name begins with journal. The composed
+measure opens no journal, so no file of it states such a member: a refused invalidation of it reads
+invalidate, or lookup with the error, which the line prints and which makes no exit 1. A phase line counts a
+cause over the four words together, so with J such refusals the tool names a range of invalidations: at least J
+less the refused gets, fills and replaces of the phase, at most the smaller of J and its refused invalidations.
+It exits 1 where the most is above 0.
+With --beside, invalidations reads a second samples file: that of a run of the same workload file with
+invalidate_share at 0. It refuses a file of another kind or seed than this run's by that name, a file whose
+workload_sha256 is not the SHA-256 of this workload file with the token of invalidate_share written as 0 or as
+0. and one to nine zeros, so that the two workload files differ in that token alone, and a workload file whose
+own share is 0. Of the file beside it holds the form, that the five phases stand and that no get ended
+mismatched, and it holds no row of it to a tape, since that run's composed file is not given. It then prints
+  BESIDE {\"phase\": \"steady\", \"run\": RUN, \"beside_run\": RUN, \"hit_bytes_a_second\": N,
+  \"beside_hit_bytes_a_second\": N, \"hit_ratio\": R, \"fill_bytes_a_second\": N,
+  \"beside_fill_bytes_a_second\": N, \"fill_ratio\": R}
+the run names of the two samples files' headers, and the bytes of steady's hits and of its acknowledged fills
+over the phase's span in whole bytes a second, for this run and for the run beside, and this run's over the
+other's in six decimals cut off; a rate reads null
+for a span of no time and a ratio null where it has no value. A samples file states no build and no attach
+shape: each run's record does, as commit, executable_sha256 and shape, and whoever orders the pair compares
+them.
+The lines show one owner over its own volume: the time from a row's intended time on the tape to the turn in
+which the cell read the invalidation's acknowledgment. They show no network, no client and no second owner, and
+a refused or failed invalidation stands in no time.
 A workload or targets file is read up to 1 MiB, a samples file up to 8 GiB and a composed file up to 2 GiB,
-of which each line holds at most 65536 bytes. tape writes its lines as it draws them, and judge writes its
-lines once it has read its files.
+of which each line holds at most 65536 bytes. tape writes its lines as it draws them, and judge and
+invalidations write their lines once they have read their files.
 Exit 0 once the text is written whole. Exit 1 for a file refused or unread and for a seed outside the file's
-seeds, with standard output empty. Exit 2 for a usage fault or a target other than 64-bit Linux on x86-64 or
+seeds, with standard output empty, and for invalidations with its lines written as stated above. Exit 2 for a
+usage fault or a target other than 64-bit Linux on x86-64 or
 aarch64. Exit 3 where a write to standard output or its duplication returns an error.";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -91,6 +146,12 @@ enum Word {
         samples: PathBuf,
         composed: PathBuf,
         targets: Option<PathBuf>,
+    },
+    Invalidations {
+        workload: PathBuf,
+        samples: PathBuf,
+        composed: PathBuf,
+        beside: Option<PathBuf>,
     },
 }
 
@@ -120,6 +181,16 @@ fn arguments(args: &[OsString]) -> Result<Word, String> {
                 samples: path("--samples", samples)?,
                 composed: path("--composed", composed)?,
                 targets: targets.map(PathBuf::from),
+            })
+        }
+        Some((word, rest)) if word == "invalidations" => {
+            let names = ["--workload", "--samples", "--composed", "--beside"];
+            let [workload, samples, composed, beside] = input::flags(rest, names)?;
+            Ok(Word::Invalidations {
+                workload: path("--workload", workload)?,
+                samples: path("--samples", samples)?,
+                composed: path("--composed", composed)?,
+                beside: beside.map(PathBuf::from),
             })
         }
         Some((word, _)) => Err(format!("unknown word {word:?}")),
@@ -180,12 +251,54 @@ fn on_tape(
     })
 }
 
-pub fn judged(
-    workload: &[u8],
+pub(super) enum Unread {
+    Line(String),
+    Digest,
+    Rows(String),
+}
+
+/// `restated` requires exactly one `workload_sha256` header field matching an entry in `digests`. It replaces that digest in `samples` with `read.sha256()` before calling `Samples::read`.
+pub(super) fn restated(
     samples: &mut [u8],
-    composed: &[u8],
-    targets: Option<&[u8]>,
-) -> Result<Judged, String> {
+    digests: &[String],
+    read: &Workload,
+) -> Result<Samples, Unread> {
+    let bounded = &samples[..samples.len().min(LINE_MAX_BYTES + 1)];
+    let Some(end) = bounded.iter().position(|&byte| byte == b'\n') else {
+        let problem = match samples.len() > LINE_MAX_BYTES {
+            true => format!("is longer than {LINE_MAX_BYTES} bytes"),
+            false => "ends with no line feed".to_owned(),
+        };
+        return Err(Unread::Line(format!("line 1: {problem}")));
+    };
+    let header = std::str::from_utf8(&samples[..end]).map_err(|_| Unread::Digest)?;
+    let members = json::member_spans(header, 0).map_err(|_| Unread::Digest)?;
+    let mut named = members.iter().filter(|(key, _)| *key == "workload_sha256");
+    let (Some((_, span)), None) = (named.next(), named.next()) else {
+        return Err(Unread::Digest);
+    };
+    let stated = &header[span.clone()];
+    if !digests
+        .iter()
+        .any(|digest| stated == format!("\"{digest}\""))
+    {
+        return Err(Unread::Digest);
+    }
+    let (digits, own) = (span.start + 1, read.sha256().as_bytes());
+    samples[digits..digits + own.len()].copy_from_slice(own);
+    Samples::read(samples).map_err(|why| Unread::Rows(why.to_string()))
+}
+
+/// `read` represents the workload after [`held`] extracts the `composition` member.
+pub(super) struct Held {
+    pub(super) read: Workload,
+    pub(super) member: Member,
+    pub(super) sampled: Samples,
+    pub(super) third: Composed,
+    verdict: Verdict,
+}
+
+pub(super) fn held(workload: &[u8], samples: &mut [u8], composed: &[u8]) -> Result<Held, String> {
     let Split { plain, member } = split(workload).map_err(|why| format!("the workload: {why}"))?;
     let digest = sha256::hex(workload);
     let read = Workload::read(plain.as_bytes()).map_err(|why| format!("the workload: {why}"))?;
@@ -226,27 +339,11 @@ pub fn judged(
             "names other opens for its phases than the first for load, steady and saturation, the second for the restart and the third for the refill",
         );
     }
-    let bounded = &samples[..samples.len().min(LINE_MAX_BYTES + 1)];
-    let Some(end) = bounded.iter().position(|&byte| byte == b'\n') else {
-        let problem = match samples.len() > LINE_MAX_BYTES {
-            true => format!("is longer than {LINE_MAX_BYTES} bytes"),
-            false => "ends with no line feed".to_owned(),
-        };
-        return Err(format!("the samples file: line 1: {problem}"));
-    };
-    let other = || "the samples file names another workload file's digest".to_owned();
-    let header = std::str::from_utf8(&samples[..end]).map_err(|_| other())?;
-    let members = json::member_spans(header, 0).map_err(|_| other())?;
-    let mut named = members.iter().filter(|(key, _)| *key == "workload_sha256");
-    let (Some((_, span)), None) = (named.next(), named.next()) else {
-        return Err(other());
-    };
-    if header[span.clone()] != format!("\"{digest}\"") {
-        return Err(other());
-    }
-    let digits = span.start + 1;
-    samples[digits..digits + digest.len()].copy_from_slice(read.sha256().as_bytes());
-    let sampled = Samples::read(samples).map_err(|why| format!("the samples file: {why}"))?;
+    let digests = std::slice::from_ref(&digest);
+    let sampled = restated(samples, digests, &read).map_err(|unread| match unread {
+        Unread::Line(problem) | Unread::Rows(problem) => format!("the samples file: {problem}"),
+        Unread::Digest => "the samples file names another workload file's digest".to_owned(),
+    })?;
     let head = sampled.header();
     if (head.run(), head.kind(), head.seed()) != (run.run.as_str(), run.kind.as_str(), run.seed) {
         let two = "the samples file and the composed file name two runs, kinds or seeds";
@@ -358,6 +455,7 @@ pub fn judged(
             ));
         }
     }
+    drop(bytes);
     on_tape(&read, &member, &sampled, &third)?;
     let verdict =
         judge::judge(&read, &sampled).map_err(|why| format!("the samples file: {why}"))?;
@@ -425,6 +523,29 @@ pub fn judged(
             Verdict::new(read.kind(), &MEASURES, lines.collect(), notes)
         }
     };
+    Ok(Held {
+        read,
+        member,
+        sampled,
+        third,
+        verdict,
+    })
+}
+
+pub fn judged(
+    workload: &[u8],
+    samples: &mut [u8],
+    composed: &[u8],
+    targets: Option<&[u8]>,
+) -> Result<Judged, String> {
+    let taken = held(workload, samples, composed)?;
+    let Held {
+        read,
+        member,
+        third,
+        verdict,
+        ..
+    } = taken;
     let verdict = match targets {
         Some(targets) => {
             let targets = Targets::read(targets, read.kind());
@@ -494,7 +615,7 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     let read = |path: &Path, limit: u64| {
         input::file(path, limit).map_err(|reason| format!("{path:?}: {reason}"))
     };
-    let text: Result<Vec<u8>, String> = match &word {
+    let text: Result<(Vec<u8>, u8), String> = match &word {
         Word::Tape { workload, seed } => {
             return match taped(workload, *seed) {
                 Ok(()) => 0,
@@ -519,18 +640,39 @@ pub fn run(_top: &Path, args: &[OsString]) -> u8 {
             for note in &judged.notes {
                 let _ = writeln!(err, "{NAME}: {note}");
             }
-            Ok(judged.lines.into_bytes())
+            Ok((judged.lines.into_bytes(), 0))
+        })(),
+        Word::Invalidations {
+            workload,
+            samples,
+            composed,
+            beside,
+        } => (|| {
+            let workload = read(workload, FILE_MAX_BYTES)?;
+            let composed = read(composed, COMPOSED_MAX_BYTES)?;
+            let mut samples = read(samples, SAMPLES_MAX_BYTES)?;
+            let held = held(&workload, &mut samples, &composed)?;
+            drop((samples, composed));
+            let invalidations::Found { mut lines, short } = invalidations::found(&held);
+            if let Some(path) = beside {
+                let mut other = read(path, SAMPLES_MAX_BYTES)?;
+                lines.push_str(&invalidations::beside(&held, &workload, &mut other)?);
+            }
+            for short in &short {
+                let _ = writeln!(err, "{NAME}: {short}");
+            }
+            Ok((lines.into_bytes(), u8::from(!short.is_empty())))
         })(),
     };
-    let text = match text {
-        Ok(text) => text,
+    let (text, exit) = match text {
+        Ok(written) => written,
         Err(reason) => {
             let _ = writeln!(err, "{NAME}: {reason}");
             return 1;
         }
     };
     match printed(&text) {
-        Ok(()) => 0,
+        Ok(()) => exit,
         Err(error) => {
             let _ = writeln!(err, "{NAME}: the text is not written whole: {error}");
             3

@@ -60,6 +60,8 @@ pub struct Phase {
     pub writes_failed: u64,
     pub restarted: u64,
     pub refused: u64,
+    /// `causes` stores each cause and its count in the order they appear in the phase line's `refused` object.
+    pub causes: Vec<(String, u64)>,
     pub revoked: u64,
     pub maintain_us: u64,
     pub elapsed_us: Option<u64>,
@@ -214,9 +216,11 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         return None;
     };
     let (mut revoked, mut caused) = (0, 0u64);
+    let mut by_cause = Vec::new();
     for (cause, times) in causes {
         let times = number(times)?;
         caused = caused.checked_add(times)?;
+        by_cause.push((cause.clone(), times));
         if cause == "revoked" {
             revoked = times;
         }
@@ -247,6 +251,7 @@ fn phase(value: &Value, rows: Vec<Row>) -> Option<Phase> {
         writes_failed: number(writes_failed)?,
         restarted: number(restarted)?,
         refused: caused,
+        causes: by_cause,
         revoked,
         maintain_us,
         elapsed_us,

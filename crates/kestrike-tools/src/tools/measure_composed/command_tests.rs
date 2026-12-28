@@ -530,6 +530,56 @@ fn the_words_take_their_flags_and_refuse_a_missing_or_unknown_one() {
         "--composed is missing"
     );
     assert_eq!(refused(&["judge", "--gets"]), "unknown argument \"--gets\"");
+    let files = ["--workload", "w", "--samples", "s", "--composed", "c"];
+    let line = |more: &[&str]| {
+        let given: Vec<&str> = ["invalidations"].into_iter().chain(files).collect();
+        arguments(&words(&[&given[..], more].concat()))
+    };
+    let taken = |beside: Option<&str>| {
+        Ok(Word::Invalidations {
+            workload: "w".into(),
+            samples: "s".into(),
+            composed: "c".into(),
+            beside: beside.map(Into::into),
+        })
+    };
+    assert_eq!(line(&[]), taken(None));
+    assert_eq!(line(&["--beside", "b"]), taken(Some("b")));
+    assert_eq!(
+        line(&["--targets", "t"]).unwrap_err(),
+        "unknown argument \"--targets\""
+    );
+    assert_eq!(
+        refused(&["invalidations", "--workload", "w", "--composed", "c"]),
+        "--samples is missing"
+    );
+}
+
+const TODAY: &str = "MEASURE {\"target\": \"made-composed.hit-throughput\", \"value\": 26465544, \"low\": 24133339, \"high\": 28054152}
+MEASURE {\"target\": \"made-composed.fill-throughput\", \"value\": 54718270, \"low\": 0, \"high\": 110322162}
+MEASURE {\"target\": \"made-composed.first-recovered-hit\", \"value\": 0.517500, \"low\": 0.517500, \"high\": 0.517500}
+MEASURE {\"target\": \"made-composed.origin-load\", \"value\": 2, \"low\": 2, \"high\": 2}
+MEASURE {\"target\": \"made-composed.refill-time\", \"value\": 0.018500, \"low\": 0.018500, \"high\": 0.018500}
+";
+const TODAY_NOTES: [&str; 11] = [
+    "the run is no run of a full volume and enters no row: load, steady and saturation evicted nothing",
+    "phase load: 0 refused and 0 error rows count for no measure",
+    "phase steady: 0 refused and 0 error rows count for no measure",
+    "phase saturation: 0 refused and 0 error rows count for no measure",
+    "phase restart: 2 refused and 0 error rows; the 2 of them that are fills ending inside the span count for origin-load alone, the others for no measure",
+    "phase refill: 0 refused and 0 error rows count for no measure",
+    "hit-latency-p50: 2 rows give no lower or upper order rank at 95 percent",
+    "hit-latency-p90: 2 rows give no upper order rank at 95 percent",
+    "hit-latency-p99: 2 rows give no upper order rank at 95 percent",
+    "hit-latency-large-p99: 1 rows give no upper order rank at 95 percent",
+    "fill-latency-p99: 3 rows give no upper order rank at 95 percent",
+];
+
+#[test]
+fn the_judge_prints_the_recorded_lines_and_notes_of_the_golden_files_byte_for_byte() {
+    let judged = files().judged(None).unwrap();
+    assert_eq!(judged.lines, TODAY);
+    assert_eq!(judged.notes, TODAY_NOTES);
 }
 
 #[test]

@@ -262,3 +262,116 @@ fn both_words_read_a_workload_file_named_by_a_descriptor_of_the_process_that_sta
     assert_eq!(judge(&by_descriptor), by_path);
     drop(held);
 }
+
+const GOLDEN_LINE: &str = "INVALIDATIONS {\"phase\": \"steady\", \"issued\": 3, \"acked\": 3, \"refused\": 0, \"error\": 0, \"held\": 3, \"absent\": 0, \"acked_a_second\": 1.633319, \"p50_ms\": 2.417, \"p90_ms\": 2.750, \"p99_ms\": 2.750, \"longest_ms\": 2.750, \"refusals\": {}, \"history\": 0, \"evicted\": 0}\n";
+
+fn resealed(composed: &str, samples: &str) -> String {
+    let body = &composed[..composed.trim_end().rfind('\n').expect("a last line") + 1];
+    format!(
+        "{body}{{\"composed_sha256\":\"{}\",\"samples_sha256\":\"{}\"}}\n",
+        hexdigest(body.as_bytes()),
+        hexdigest(samples.as_bytes())
+    )
+}
+
+#[test]
+fn invalidations_prints_steady_s_line_and_exits_1_with_it_where_the_phase_is_short() {
+    let (workload, samples) = (golden("workload.json"), golden("samples.jsonl"));
+    let composed = golden("composed-sealed.jsonl");
+    let line = |composed: &Path, more: &[&str]| {
+        let files = ["--workload", named(&workload), "--samples", named(&samples)];
+        let words: Vec<&str> = (["invalidations"].into_iter())
+            .chain(files)
+            .chain(["--composed", named(composed)])
+            .chain(more.iter().copied())
+            .collect();
+        ran("measure-composed", &words)
+    };
+    let short = "measure-composed: steady evicted nothing\n".to_owned();
+    assert_eq!(
+        line(&composed, &[]),
+        (Some(1), GOLDEN_LINE.to_owned(), short.clone())
+    );
+
+    let scratch = Scratch::within(scratch_root(), "measure-composed");
+    let evicting = scratch.0.join("evicting.jsonl");
+    let sealed = text(&composed);
+    let steady = "\"evicted\":0,\"held\":3";
+    assert_eq!(sealed.matches(steady).count(), 1);
+    let changed = sealed.replace(steady, "\"evicted\":5,\"held\":3");
+    fs::write(&evicting, resealed(&changed, &text(&samples))).expect("the file is written");
+    let whole = GOLDEN_LINE.replace("\"evicted\": 0", "\"evicted\": 5");
+    assert_eq!(
+        line(&evicting, &[]),
+        (Some(0), whole.clone(), String::new())
+    );
+
+    let own = hexdigest(text(&workload).as_bytes());
+    let share = "\"invalidate_share\": 0.25";
+    assert_eq!(text(&workload).matches(share).count(), 1);
+    let unshared = text(&workload).replace(share, "\"invalidate_share\": 0.0");
+    let beside = scratch.0.join("beside.jsonl");
+    let other = text(&samples)
+        .replace(&own, &hexdigest(unshared.as_bytes()))
+        .replace("\"run\":\"made-run-1\"", "\"run\":\"made-run-2\"");
+    fs::write(&beside, other).expect("the file is written");
+    let ratio = "BESIDE {\"phase\": \"steady\", \"run\": \"made-run-1\", \"beside_run\": \"made-run-2\", \"hit_bytes_a_second\": 111118, \"beside_hit_bytes_a_second\": 111118, \"hit_ratio\": 1.000000, \"fill_bytes_a_second\": 113348, \"beside_fill_bytes_a_second\": 113348, \"fill_ratio\": 1.000000}\n";
+    assert_eq!(
+        line(&evicting, &["--beside", named(&beside)]),
+        (Some(0), format!("{whole}{ratio}"), String::new())
+    );
+    assert_eq!(
+        line(&composed, &["--beside", named(&beside)]),
+        (Some(1), format!("{GOLDEN_LINE}{ratio}"), short)
+    );
+    let refused = "measure-composed: the samples file beside: its workload_sha256 is not the SHA-256 of this workload file with invalidate_share at 0: it is a run of another shape, or of another share than 0\n";
+    assert_eq!(
+        line(&evicting, &["--beside", named(&samples)]),
+        (Some(1), String::new(), refused.to_owned()),
+        "a refused file leaves standard output empty"
+    );
+
+    let unsealed = scratch.0.join("unsealed.jsonl");
+    fs::write(&unsealed, &changed).expect("the file is written");
+    let other = "measure-composed: the composed file's last line states another digest than its bytes hold\n";
+    assert_eq!(
+        line(&unsealed, &[]),
+        (Some(1), String::new(), other.to_owned()),
+        "the refusal is the judge's"
+    );
+    let said = format!("measure-composed: --composed is missing\n{USAGE}\n");
+    let unnamed = ["invalidations", "--workload", "w", "--samples", "s"];
+    assert_eq!(
+        ran("measure-composed", &unnamed),
+        (Some(2), String::new(), said)
+    );
+}
+
+#[test]
+fn invalidations_exits_3_where_standard_output_takes_no_byte_also_for_a_short_phase() {
+    let (workload, samples) = (golden("workload.json"), golden("samples.jsonl"));
+    let composed = golden("composed-sealed.jsonl");
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full opens");
+    let files = ["--workload", named(&workload), "--samples", named(&samples)];
+    let output = Command::new("timeout")
+        .args(["-k", "5", "300", BINARY])
+        .arg(top())
+        .args(["measure-composed", "invalidations"])
+        .args(files)
+        .args(["--composed", named(&composed)])
+        .stdin(Stdio::null())
+        .stdout(full)
+        .output()
+        .expect("the tools binary starts");
+    let said = "measure-composed: steady evicted nothing\nmeasure-composed: the text is not written whole: No space left on device (os error 28)\n";
+    assert_eq!(
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned()
+        ),
+        (Some(3), said.to_owned())
+    );
+}
