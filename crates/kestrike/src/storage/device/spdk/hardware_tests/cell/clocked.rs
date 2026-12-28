@@ -3,7 +3,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::OsString;
-use std::path::Path;
 
 use super::binding;
 use super::inputs::Reader;
@@ -23,6 +22,8 @@ type Stopped<'s> = &'s dyn Fn() -> bool;
 type Opener = Box<dyn Fn(Stopped<'_>) -> Result<Box<dyn PhysicalClock>, String>>;
 type Ticks = Box<dyn Fn() -> Option<u64>>;
 type Late = Box<dyn Fn() -> bool>;
+/// The bounds a run's owner ran under, then the product's own for the attached device.
+type Compared = (serde_json::Value, serde_json::Value);
 
 fn monotonic_ns() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
@@ -63,6 +64,9 @@ pub(crate) struct Clocks {
     notes: RefCell<Vec<Note>>,
     said: RefCell<Option<Result<(), String>>>,
     selected: Cell<Option<bool>>,
+    compared: RefCell<Option<Compared>>,
+    /// The plan's grant for the rates stated of the run's volume, under which each attach is bounded and judged.
+    rated: Option<binding::Rated>,
 }
 
 impl Clocks {
@@ -84,6 +88,8 @@ impl Clocks {
             notes: RefCell::new(Vec::new()),
             said: RefCell::new(None),
             selected: Cell::new(None),
+            compared: RefCell::new(None),
+            rated: None,
         }
     }
 
@@ -98,6 +104,10 @@ impl Clocks {
 
     pub(crate) fn until(self, late: Late) -> Self {
         Self { late, ..self }
+    }
+
+    pub(crate) fn rated(self, rated: Option<binding::Rated>) -> Self {
+        Self { rated, ..self }
     }
 
     pub(crate) fn shipped(&self) -> bool {
@@ -123,7 +133,10 @@ impl Clocks {
             let wait_us = waited.ok_or_else(|| Cut::new("clock"))? / 1_000;
             readers.push_back((clock, wait_us));
         }
-        Ok(())
+        match (self.late)() {
+            true => Err(Cut::new("limit")),
+            false => Ok(()),
+        }
     }
 
     pub(crate) fn noted(&self, label: Option<&'static str>) {
@@ -131,11 +144,14 @@ impl Clocks {
         self.notes.borrow_mut().push(Note { wait_us, label });
     }
 
-    pub(crate) fn read<D: Disk>(&self, volume: &RigVolume<'_, '_, D>) {
+    pub(crate) fn read<D: Disk>(&self, volume: &RigVolume<'_, '_, D>, closed: bool) {
         if !self.shipped() {
             return;
         }
         let read = binding::clock_said(&volume.report().clock);
+        if read.is_ok() && !closed {
+            return;
+        }
         let mut said = self.said.borrow_mut();
         *said = match said.take() {
             Some(Err(first)) => Some(Err(first)),
@@ -169,6 +185,11 @@ impl Clocks {
 
     pub(crate) fn selected(&self) -> Option<bool> {
         self.selected.get()
+    }
+
+    /// The objects of the run's last attach, or of the first attach whose two objects differ.
+    pub(crate) fn compared(&self) -> Option<Compared> {
+        self.compared.borrow().clone()
     }
 
     pub(crate) fn notes(&self) -> Vec<Note> {
@@ -279,8 +300,17 @@ impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
             }
         };
         let depth = self.rig.planner().table_depth;
+        let (rated, arena) = (self.clocks.rated.as_ref(), self.rig.arena());
+        if let Some(rated) = rated {
+            binding::rebounded(&mut volume, rated);
+        }
+        let mut compared = self.clocks.compared.borrow_mut();
+        if (compared.as_ref()).is_none_or(|(ran, product)| ran == product) {
+            *compared = binding::compared(&mut volume, arena, rated);
+        }
+        drop(compared);
         let attached = Dry::attached(&mut volume);
-        let admitted = binding::shape_admitted(storage, self.rig.arena(), &attached, depth);
+        let admitted = binding::shape_admitted(storage, arena, &attached, depth, rated);
         let earlier = self.clocks.selected.get().unwrap_or(true);
         self.clocks
             .selected
@@ -288,7 +318,7 @@ impl<'a, R: CellRig<'a>> CellRig<'a> for Clocked<'_, '_, R> {
         Ok(volume)
     }
 
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<super::owner::AdmittedDevice<'_>, Refused> {
         self.rig.device_dir()
     }
 

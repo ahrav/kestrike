@@ -1876,6 +1876,8 @@ fn driven<T>(
         cycle: of.scope.1,
         bytes: of.shape.bytes,
         depth: of.shape.values().table_depth,
+        tick: of.shape.tick(),
+        bounded: of.shape.bounded(),
         budget: ENGINE_BUDGET,
         unstopped: false,
         io: None,
@@ -2843,6 +2845,8 @@ pub(crate) struct Checked {
     pub(crate) compare: Compare,
     pub(crate) end: End,
     pub(crate) clock: Provider,
+    /// The plan's grant for the rates stated of the volume, `None` where none is stated.
+    pub(crate) rated: Option<binding::Rated>,
     pub(crate) cpus: Cpus,
     pub(crate) step: Option<Step>,
     pub(crate) hugepages: Option<serde_json::Value>,
@@ -2922,15 +2926,22 @@ pub(crate) fn collides(state: &Path, path: &Path) -> io::Result<bool> {
     Ok(crossed || owned(state, &located(path)?))
 }
 
+/// [`binding::granted`] evaluates the stated volume rates under the owner's reservation limits using `Plan::starting`.
+pub(crate) type Granted = fn(
+    &str,
+    Option<(u64, u64)>,
+    crate::storage::ReservationLimits,
+) -> Result<Option<binding::Rated>, String>;
+
 pub(crate) fn cell_checked(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Checked, String> {
-    checked_over(var, Arena::Cell, binding::patch_sets())
+    checked_over(var, Arena::Cell, binding::patch_sets(), binding::granted)
 }
 
 #[cfg(test)]
 pub(crate) fn checked(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<Checked, String> {
-    checked_over(var, Arena::Stand, binding::patch_sets())
+    checked_over(var, Arena::Stand, binding::patch_sets(), binding::granted)
 }
 
 /// A `candidate` run requires matching installed and committed patch sets because its sealed row uses the commit's native library. `patched` accepts every other class.
@@ -2955,18 +2966,20 @@ pub(crate) fn checked_over(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     arena: Arena,
     sets: (Option<&str>, &str),
+    granted: Granted,
 ) -> Result<Checked, String> {
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
-    let (compare, end, clock) = match arena {
+    let (compare, end, clock, fills) = match arena {
         Arena::Cell => (
             Compare::named(var)?,
             End::named(var)?,
             Provider::named(var)?,
+            fills_named(var)?,
         ),
         #[cfg(test)]
-        Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted),
+        Arena::Stand => (Compare::Whole, End::Refill, Provider::Scripted, None),
     };
     if inputs.class != "characterization" {
         if compare == Compare::Edges {
@@ -2975,6 +2988,9 @@ pub(crate) fn checked_over(
         }
         if end == End::Saturation {
             return Err(Reader::refused(End::VARIABLE, "saturation", SEALED_FIVE));
+        }
+        if let Some(fills) = fills {
+            return Err(Reader::refused(FILLS, &fills.to_string(), SEALED_FILLS));
         }
     }
     patched(&inputs.class, sets)?;
@@ -3030,25 +3046,32 @@ pub(crate) fn checked_over(
     Reader::held("BYTES", inputs.bytes, &rule, inputs.bytes == volume)?;
     (plan.shape.prefix()).map_err(|error| format!("KESTRIKE_CELL_WORKLOAD: {error}"))?;
     workload.held(&plan.shape)?;
-    plan.shape.record = match (inputs.shape.as_deref(), arena) {
-        (Some(path), _) => Some(recorded(path)?),
-        (None, Arena::Cell) => Record::selected(&workload.kind)?,
+    // A stated rate is judged here whether or not a shape record is named, under the reservation limits the
+    // command's owner serves under: the plan's refusal of the rate, or of the table it derives, ends the run
+    // ahead of the state directory.
+    let limits = match arena {
+        Arena::Cell => binding::bounded_limits(),
         #[cfg(test)]
-        (None, Arena::Stand) => None,
+        Arena::Stand => super::device::limits().map_err(|limits| limits.code)?,
     };
-    if let (None, Some(selected)) = (&inputs.shape, &plan.shape.record) {
-        let slots = selected.values().read_ops;
-        let sizes = plan.shape.classes.iter().map(super::ops::Class::staged);
-        if let Some(largest) = super::ops::overstaged(slots as usize, sizes) {
-            let rule = format!(
-                "a shape record: the selected shape's {slots} requests in flight stage fills of {largest} bytes above the owner's bound of {}",
-                super::ops::STAGED_LIMIT
-            );
-            return Err(Reader::refused("SHAPE", "", &rule));
-        }
-        plan.shape.concurrency = slots;
-    }
-    super::shape::dry_checked(&plan.shape, binding::attach_budget(&workload.kind), arena)?;
+    let rated = granted(&workload.kind, inputs.volume_rates, limits)?;
+    let selected = match arena {
+        Arena::Cell => Record::selected(&workload.kind, rated.as_ref())?,
+        #[cfg(test)]
+        Arena::Stand => None,
+    };
+    plan.shape.record = match inputs.shape.as_deref() {
+        Some(path) => Some(recorded(path)?),
+        None => selected,
+    };
+    let puts = match (inputs.shape.as_deref(), arena) {
+        (None, Arena::Cell) => binding::puts(&workload.kind, rated.as_ref())?,
+        _ => None,
+    };
+    plan.fills = fills_of(fills, &inputs.class, plan.shape.concurrency, puts)?;
+    fills_held(&plan)?;
+    let sized = plan.storing();
+    super::shape::dry_checked(&sized, binding::attach_budget(&workload.kind), arena)?;
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
         .map(|targets| {
@@ -3083,6 +3106,7 @@ pub(crate) fn checked_over(
         compare,
         end,
         clock,
+        rated,
         cpus,
         step,
         hugepages,
@@ -3340,7 +3364,81 @@ pub(crate) const SEALED_WHOLE: &str = "whole beside the classes candidate, basel
 
 pub(crate) const SEALED_FIVE: &str = "unset beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read from a run of five phases";
 
+pub(crate) const FILLS: &str = "FILLS_IN_FLIGHT";
+
+pub(crate) const FILLS_RULE: &str = "a whole number of digits alone, 1 to 1024";
+
+pub(crate) const SEALED_FILLS: &str = "unset beside the classes candidate, baseline and noise, whose runs give a sealed row its values, and a sealed row is read from fills at the workload's rates.concurrency";
+
+pub(crate) const FILLS_SHAPED: &str =
+    "a count beside a shape record or a workload of a kind the product selects a shape for";
+
+pub(crate) fn fills_of(
+    word: Option<u32>,
+    class: &str,
+    slots: u32,
+    puts: Option<u32>,
+) -> Result<Option<u32>, String> {
+    match (word, puts) {
+        (Some(fills), Some(puts)) if fills > puts => {
+            let rule = format!(
+                "a count at or below the {puts} PUTs that the host's plan admits for the workload's kind"
+            );
+            Err(Reader::refused(FILLS, &fills.to_string(), &rule))
+        }
+        (Some(fills), _) => Ok(Some(fills)),
+        (None, Some(puts)) if class == "characterization" && (1..slots).contains(&puts) => {
+            Ok(Some(puts))
+        }
+        (None, _) => Ok(None),
+    }
+}
+
+pub(crate) fn fills_named(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<u32>, String> {
+    let Some(word) = Reader(var).set(FILLS)? else {
+        return Ok(None);
+    };
+    let plain = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
+    let count = plain.then(|| word.parse::<u32>().ok()).flatten();
+    let count = count.filter(|count| (1..=super::inputs::CONCURRENCY_MAX).contains(count));
+    count
+        .map(Some)
+        .ok_or_else(|| Reader::refused(FILLS, &word, FILLS_RULE))
+}
+
+/// `fills_held` admits a plan whose `fills` is `None`. For `Some(count)` it requires a shape record on the plan, `count` fills of the largest class within `STAGED_LIMIT` bytes, and `Shape::admitted` to pass on the shape [`Plan::storing`] returns.
+///
+/// # Errors
+///
+/// Each refusal identifies the `FILLS` setting, the requested count, and the failed rule.
+pub(crate) fn fills_held(plan: &Plan) -> Result<(), String> {
+    let Some(fills) = plan.fills else {
+        return Ok(());
+    };
+    let refused = |rule: &str| Reader::refused(FILLS, &fills.to_string(), rule);
+    if plan.shape.record.is_none() {
+        return Err(refused(FILLS_SHAPED));
+    }
+    let sizes = plan.shape.classes.iter().map(Class::staged);
+    if let Some(largest) = super::ops::overstaged(fills as usize, sizes) {
+        let bound = super::ops::STAGED_LIMIT;
+        return Err(refused(&format!(
+            "a count whose fills of {largest} bytes stage at most the owner's bound of {bound} bytes together"
+        )));
+    }
+    let sized = plan.storing().admitted();
+    sized.map(drop).map_err(|why| {
+        refused(&format!(
+            "a count whose fills the tenure's storage holds: {why}"
+        ))
+    })
+}
+
 pub(crate) const POOL_REFUSED: &str = "pool: no memory for the bodies of the edges compare";
+
+pub(crate) const POOL_UNREAD: &str = "pool: no reading of MemAvailable in /proc/meminfo ahead of the draw of the bodies of the edges compare";
 
 pub(crate) const POOL_SHORT: &str = "pool: the edges compare takes records of 128 bytes or more, a block of the pool and 64 bytes of its run";
 
@@ -3361,7 +3459,40 @@ pub(crate) fn short_held(mismatched: u64) -> Result<Vec<String>, String> {
     }
 }
 
-pub(crate) fn pooled(compare: Compare, seed: u64, plan: &Plan) -> Result<Option<Pool>, String> {
+pub(crate) fn pooled(
+    compare: Compare,
+    seed: u64,
+    plan: &Plan,
+    run: usize,
+) -> Result<Option<Pool>, String> {
+    pooled_within(compare, seed, plan, run, &mem_available)
+}
+
+pub(crate) fn mem_available() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    available_in(&text)
+}
+
+pub(crate) fn available_in(meminfo: &str) -> Option<u64> {
+    let mut lines = meminfo
+        .lines()
+        .filter_map(|line| line.strip_prefix("MemAvailable:"));
+    let (line, None) = (lines.next()?, lines.next()) else {
+        return None;
+    };
+    let digits = line.trim_start().strip_suffix(" kB")?;
+    let plain = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+    let kilobytes = plain.then(|| digits.parse::<u64>().ok()).flatten()?;
+    kilobytes.checked_mul(1024)
+}
+
+pub(crate) fn pooled_within(
+    compare: Compare,
+    seed: u64,
+    plan: &Plan,
+    run: usize,
+    available: &dyn Fn() -> Option<u64>,
+) -> Result<Option<Pool>, String> {
     match compare {
         Compare::Whole => Ok(None),
         Compare::Edges => {
@@ -3370,7 +3501,17 @@ pub(crate) fn pooled(compare: Compare, seed: u64, plan: &Plan) -> Result<Option<
             if shortest.is_some_and(|shortest| shortest < 2 * super::ops::BLOCK) {
                 return Err(POOL_SHORT.to_owned());
             }
-            let pool = Pool::drawn(seed, longest).ok_or(POOL_REFUSED)?;
+            let bytes = Pool::bytes(longest, run).ok_or(POOL_REFUSED)?;
+            match available() {
+                Some(free) if free >= bytes as u64 => {}
+                Some(free) => {
+                    return Err(format!(
+                        "pool: the bodies of the edges compare take {bytes} bytes of memory and MemAvailable reads {free}"
+                    ));
+                }
+                None => return Err(POOL_UNREAD.to_owned()),
+            }
+            let pool = Pool::drawn(seed, longest, run).ok_or(POOL_REFUSED)?;
             Ok(Some(pool))
         }
     }
@@ -3434,6 +3575,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         compare,
         end,
         clock,
+        rated,
         cpus,
         mut step,
         hugepages,
@@ -3444,7 +3586,8 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         Ok(checked) => checked,
         Err(reason) => return usage(&reason),
     };
-    let clocks = Clocks::under(clock, Box::new(move || !inside(clock_us(), limit_us)));
+    let late = Box::new(move || !inside(clock_us(), limit_us));
+    let clocks = Clocks::under(clock, late).rated(rated);
     let host = Host::system();
     if let Some(handed) = inputs.step {
         // SAFETY: the caller transfers sole ownership of both descriptors, and `cell_checked` duplicated each while it was open.
@@ -3482,6 +3625,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         }
     };
     let mut cycle = Some(cycle);
+    let mut pool_bytes = None;
     // Subsequent state-directory operations use the directory held by the admission lock.
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -3542,10 +3686,12 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
                 let budget = binding::attach_budget(&workload.kind);
-                super::shape::dry_checked(&plan.shape, budget, Arena::Cell)
+                super::shape::dry_checked(&plan.storing(), budget, Arena::Cell)
                     .map_err(Untenured::refused)?;
-                let pool =
-                    pooled(compare, tape.header().seed, &plan).map_err(Untenured::refused)?;
+                fills_held(&plan).map_err(Untenured::refused)?;
+                let pool = pooled(compare, tape.header().seed, &plan, super::ops::RUN_BYTES)
+                    .map_err(Untenured::refused)?;
+                pool_bytes = pool.as_ref().map(Pool::run_bytes);
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -3560,7 +3706,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let run = |bench: &mut Bound<'_, '_>| {
                     drop(cycle.take());
                     let ran = gated_pooled(
-                        bench.under(budget),
+                        bench.under(budget).bounded(),
                         &inputs.state,
                         &plan,
                         tape,
@@ -3627,7 +3773,12 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             clock: clocks.word(),
             clock_cause: clocks.cause(),
             shape_selected: clocks.selected(),
+            compared: clocks.compared(),
             notes: clocks.notes(),
+            serving: binding::serving_member(),
+            pool_bytes,
+            concurrency: Some(plan.shape.concurrency),
+            fills_in_flight: Some(plan.fills.unwrap_or(plan.shape.concurrency)),
         },
     );
     let locked = sealing.is_some();

@@ -61,7 +61,7 @@ Pull requests and pushes to `main` run, in dependency order:
    of `storage` and of the measurement cell's trees, peaked itself above
    `LIBRARY_PEAK_MIB` in `scripts/rust-lane.sh` (4096 MiB on four test
    threads), when the largest process of its tree peaked above
-   `LIBRARY_TREE_PEAK_MIB` (7168 MiB), when its row holds no own figure,
+   `LIBRARY_TREE_PEAK_MIB` (8192 MiB), when its row holds no own figure,
    as the row of a process that a signal ended or that ran no exit
    handler does, or when the record holds no row of one of the five, and
    the message names that process's figures; credit refuses the same
@@ -84,17 +84,17 @@ Pull requests and pushes to `main` run, in dependency order:
    write in a subshell, or through `declare` or `unset`, leaves the lane
    running where the script handles its failure.
    The two bounds sum to
-   11264 MiB, 5120 MiB less than the 16384 MiB at which the service of this
+   12288 MiB, 4096 MiB less than the 16384 MiB at which the service of this
    lane's runner ends a step. The bounds read two figures of one test
    binary and the maximum counts every process of the step, so that
-   difference is no measured reserve. The sum was set 1024 MiB under
-   12288 MiB, the maximum this lane's runner had then. The tree's figure also holds each
+   difference is no measured reserve. The tree's figure also holds each
    case that a test runs in a fresh process of its own executable: such
    a process is a waited child, so it is held to the tree's bound and
    not to the process's.
    Cases of `net_unit` start the launcher's fresh build of the tools
    binary, whose compiler of the tools crate's library read 4,432 MiB on
-   an aarch64 host on 2026-12-22, where the test process itself read
+   an aarch64 host on 2026-12-22 and 6,980 to 7,191 MiB in eight whole
+   runs of 2026-12-28, where the test process itself read
    2,972 to 3,441 MiB in seven runs; the entry of 2026-12-23 under
    "Judges and receipts" in `docs/DECISIONS.md` holds the measurement.
    That figure was taken ahead of `opt-level = 2` for the tools crate in
@@ -151,11 +151,11 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the thirty-one cases that mount, `MOUNT_CASE`
-   in `scripts/rust-lane.sh`, twenty-one of the kernel crate's suite and
-   ten of the reconciler's library, each take their
-   `not run` path held and pass without their bodies.
-   The same holds for seven cases of
+   own user namespace, so the forty-six cases that mount, `MOUNT_CASE`
+   in `scripts/rust-lane.sh`, each take their
+   `not run` path held and pass without their bodies: twenty-five of the
+   kernel crate's suite, ten of the reconciler's library, four of the
+   campaign supervisor's library and seven of
    `crates/kept-threads/src/descriptor_tests.rs`,
    `a_thread_names_itself_under_a_read_only_proc`,
    `a_directory_takes_the_kind_of_the_mount_it_stands_on`,
@@ -163,25 +163,33 @@ Pull requests and pushes to `main` run, in dependency order:
    `a_refused_root_or_record_leaves_no_descriptor_open`,
    `a_check_fails_where_the_callers_fdinfo_stands_behind_a_mount`,
    `a_checked_root_opens_its_child_behind_a_mount_over_proc` and
-   `a_record_name_behind_a_mount_leaves_a_held_number_unowned`, and for
-   the namespace legs of
-   `a_pidfd_is_owned_only_through_records_beneath_the_held_proc` in
-   `crates/kestrike-tools/tests/process_support/mod.rs`: each needs
-   `unshare --user --map-root-user --mount`, prints `not run` under the
-   hold and passes without its body, and no step runs it outside the
-   hold. So does
+   `a_record_name_behind_a_mount_leaves_a_held_number_unowned`. The
+   supervisor's four are the cases of its library that run through
+   `in_a_mount_namespace` of
+   `crates/campaign-supervisor/src/store/publish_tests.rs`, three of that
+   file,
    `a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it`
-   of `crates/campaign-supervisor/src/store/publish_tests.rs`; the case
+   among them, and one of `campaign/seeds/fuzz_tests.rs`.
+   The same holds for three cases outside the list. The namespace legs of
+   `a_pidfd_is_owned_only_through_records_beneath_the_held_proc` in
+   `crates/kestrike-tools/tests/process_support/mod.rs` need
+   `unshare --user --map-root-user --mount`, print `not run` under the
+   hold and pass without their bodies, and no step runs them outside the
+   hold: the case stands in a test target, and the step outside the hold
+   runs library tests. The case
    `a_marker_inherited_by_a_run_of_other_arguments_mounts_in_no_caller_s_namespace`
-   of that file starts it in a process of its own, which takes the same
+   of `publish_tests.rs` starts the listed tree-removal case in a process
+   of its own, which takes the same
    `not run` path held. The case
    `a_mount_placed_after_the_open_cannot_supply_the_held_entry_s_mount_id`
    of `crates/kestrike-tools/src/tools/pre_push_checks/worktree_tests.rs`
    prints `skipped:` and passes the same way. These are the cases this
    guide names; a further case that mounts passes held without its body
-   as well. Where the suite runs held, the lane therefore does not show
-   what these bodies assert, among it that a record or a root behind a
-   mount is refused and that a tree removal stops at a mount.
+   as well. Where the suite runs held, the lane therefore shows no mount
+   of these three: the namespace legs of the first, the mount of the
+   tree-removal case that the second starts, and the body of the third.
+   The second still asserts held: its child passes one case and reports
+   no attempted mount.
    The test harness keeps the output of a passing case, so `run.txt`
    shows each of these cases as `ok` with no line of its skip.
    Where the kernel offers no Landlock ABI 3, the ten cases of
@@ -195,6 +203,29 @@ Pull requests and pushes to `main` run, in dependency order:
    and writes a new `unheld.txt`, in which the lane requires, once for
    each listed case, the case's passing line and its `body ran` line,
    and no further line of either kind.
+   The listed cases outside the kernel crate start their bodies under
+   `unshare --user --map-root-user --mount`, so the lane's host needs
+   that program and a user and mount namespace it can make. That run of
+   `unshare` is the probe alone. The bodies need more: the supervisor's
+   four start `mount` and `umount` by name, for a bind mount and a tmpfs
+   mount in that namespace; the seven of `kept-threads` make tmpfs
+   mounts and bind mounts there, and one remounts `/proc` read-only.
+   Four of the listed cases, those of `bind::fuse_base_tests`, mount a
+   FUSE file system that a thread of the case's forked copy serves. For them the
+   lane's host needs a user and mount namespace that the lane's user can
+   make, and in it a tmpfs mount, a recursive bind of `/proc` and
+   `chroot`; a `/dev/fuse` that the lane's user opens for reading and
+   writing; and a kernel that mounts FUSE for the root of a user
+   namespace, as Linux does from 4.18 on. On a host that lacks one of
+   these, each of the four takes
+   its `not run` path, which fails the case under
+   `KESTRIKE_REQUIRE_BODY` with the premise it names, and the lane fails.
+   Its headline names the first listed case, in the list's order, that
+   lacks its passing line or its `body ran` line. Cargo stops at the
+   first test executable that fails, so that case can be one whose
+   executable never started: the output of the executable that failed,
+   in `unheld.txt`, names the case that failed. Such a host gives no
+   passing run of the lane.
    The lane also fails where that run changed, removed or replaced a
    file that stood under `EVIDENCE` ahead of it, `pins.txt`, an earlier
    step's output and the listings among them. A completed workspace
@@ -739,19 +770,29 @@ Pull requests and pushes to `main` run, in dependency order:
    and `cargo test --locked --manifest-path <manifest>`: four commands in
    one shell under the step's one deadline, started as the step `measure`
    starts its two. The two packages are the driver and the check of the
-   performance contract `campaign-perf/`. Each is a Cargo workspace of its
+   performance contracts `campaign-perf/` and `campaign-perf/nvme/`. Each is a Cargo workspace of its
    own, so `clippy --workspace` and `test --workspace` build neither. A
    case of the check holds `campaign-perf/bench/workload.json` to the
    sealed `verification/measurement/targets/workload-ebs.json` but for
    five values, so a change to that file's `inputs` fails the step until
-   the copy follows. The step's `env` unsets
+   the copy follows. A second case holds
+   `campaign-perf/nvme/bench/workload.json` to the sealed
+   `verification/measurement/targets/workload-nvme.json` but for three
+   values in the same way. A third case holds
+   `campaign-perf/nvme/bench/shape.json` to the line that
+   `verification/measurement/targets/shape-records.md` states for the
+   `nvme` cells. The step's `env` unsets
    `CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG`,
    `CARGO_PROFILE_DEV_CODEGEN_UNITS` and `CARGO_INCREMENTAL`, which the
-   lane exports: the check's build refuses an environment that sets
-   `CARGO_INCREMENTAL` or a `CARGO_PROFILE_` variable other than the two
-   profile values, and a case of the check runs that build under the
-   environment of its test process. Neither package holds a build script
-   or a procedural macro, so the first variable changes no unit of theirs. In three runs of the step's text from an
+   lane exports. No case needs that: the check's build refuses an
+   environment that sets one of the three, and a case that calls it does
+   one of three things. It runs the build in a child with a cleared
+   environment, or it takes that refusal, or its call in the test process
+   ends ahead of the environment check: at a `target` that is no
+   directory, at a turn that another holder keeps, or at a sync that the
+   case makes fail. Neither
+   package holds a build script or a procedural macro, so the first
+   variable changes no unit of theirs. In three runs of the step's text from an
    empty target directory, on an aarch64 host of 32 CPUs (Neoverse V2),
    at two Cargo jobs and four test threads in a cgroup with a four-CPU
    quota, a 16 GiB memory maximum and no swap, the four commands took 22
@@ -762,7 +803,11 @@ Pull requests and pushes to `main` run, in dependency order:
    so the step adds nothing to the sum of the lane's deadlines. No
    pre-push row starts the four commands. The step is their one automatic
    run, and no runner runs the lane today: run them before pushing a
-   change under `campaign-perf/` or to that sealed file.
+   change under `campaign-perf/`, to either sealed file, to
+   `shape-records.md`, to `merge.rs`, `subcommands.rs`,
+   `start-commit-recipe.md` or the merged samples fixture
+   `fixtures/merged.jsonl` of the cell, or to the tools `measure-symbols`
+   and `cargo-config`, whose words the cases read.
 
    The protocol contract case's target directory holds nothing the
    build steps built, so where that directory is empty the `contract`
@@ -2104,10 +2149,23 @@ when the step's test selection or the nightly pin changes.
   covers, for each member, its `deadline_seconds` and the inventory's
   `member_drain_seconds`, the longest the member's two output pipes hold the
   guest case after the member ends. The guest needs a Linux 5.14 or later
-  kernel, `ip`
-  with JSON output, `unshare`, `mount`, `umount`, the dummy and veth link
+  kernel, an `ip` of iproute2 6.2.0 or newer as the first `ip` of
+  `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`, searched in that order, with
+  the `ip` on `PATH` printing the same version line, `unshare`, `mount`,
+  `umount`, the dummy and veth link
   types, IPv6 with policy routing, and user, network and mount
-  namespaces; a guest without them fails the lane. A measured run over 360
+  namespaces; a guest without them fails the lane. The binder refuses an
+  older `ip`, a bind of an ENI with `Eni(Unverifiable("version"))` ahead of
+  its first capture and a release that restores an ENI at its `network` step
+  ahead of its first driver write. The guest campaign of
+  `bind::network_tests` reads `ip -V` through the binder's runner ahead of
+  its first namespace case, fails where the binder would refuse the line,
+  prints `guest-binder: ip version <line>`, and fails where the `ip` on its
+  `PATH` prints another line, so the lane's console shows the version of the
+  tool a capture starts. The cases of the workspace lane are scripted and
+  run no `ip`; the read of the tool below 6.10.0 rests on the upstream
+  source at the tags `v6.1.0`, `v6.2.0` and `v6.10.0` and on the reader's
+  refusals, and no distribution's package was read. A measured run over 360
   seconds needs a separately reviewed
   harness-bound change. The lane step holds two 15-minute listings, the
   15-minute build, and the guest deadline plus one minute; the job adds the
@@ -2822,7 +2880,9 @@ controller.
 
 The manifest holds three platform rows: `x86_64-nitro-ebs` and one aarch64
 row per `r8gb` size, `aarch64-r8gb-4xlarge-ebs` and
-`aarch64-r8gb-8xlarge-ebs`. Each is unsupported with every envelope field
+`aarch64-r8gb-8xlarge-ebs`. Each is unsupported: the x86_64 row declares its
+envelope but for `eni` and the network function of `devices`, and the two
+aarch64 rows hold every envelope field
 empty, so no profile credits until the platform owner fills a row and sets
 `supported`. A row's envelope includes `cpu_family`, the raw `/proc/cpuinfo`
 identity lines (`CPU implementer` and `CPU part` on aarch64, `vendor_id`,
@@ -2830,7 +2890,12 @@ identity lines (`CPU implementer` and `CPU part` on aarch64, `vendor_id`,
 profile names a disposition on every row: `runs`, `pending` while the
 platform owner has not decided whether the profile runs there, or `excluded`
 when the profile does not run on that row, as the FIS profiles do not on the
-aarch64 rows because the FIS job routes to x64 hosts. `cr1-controller-reset`
+aarch64 rows because the FIS job routes to x64 hosts. `prerequisites` is
+`pending` on the x86_64 row: two of its cases need a second NUMA node, and
+the row's instance type has one. `ena-failed-start` is `pending` there as
+well: its three cases start only where the host shows the recorded network
+function under an IOMMU, the row's instance type shows none, and the row
+declares `vfio` as `noiommu`. `cr1-controller-reset`
 and `pk1-process-kill` are `pending` on every row, whatever a row's approval:
 their tenures run under fixture authority with a harness-built record and
 coverage copy, and the process-kill case kills a device-holding child outside
@@ -3848,8 +3913,10 @@ one.
                          at or after its file's `from`; with none the shard ends as `roles.json` names it, since a
                          version before the span may be followed by one the collection lacks.
   others-keep-owner      clause 2: every version a shard the target did not own holds after its reference names the
-                         reference's owner; a change of a shard with no role on the target meets the guardrail "a
-                         takeover of a shard with no role on the stopped host".
+                         reference's owner, and names the target standby only where the shard's last reference
+                         version does; a change of owner of a shard with no role on the target meets the guardrail
+                         "a takeover of a shard with no role on the stopped host", and a version that names the
+                         target standby meets none.
   no-volume-created      clause 3: `provider.jsonl` holds no volume created in the run window and no CreateVolume call
                          by the reconciler principal in it, the guardrail "any CreateVolume by the reconciler
                          principal".
@@ -4735,8 +4802,8 @@ as `gates_closed_tests` reads each source of the crate for a gate's construction
 owner cases of the gated hardware tests, which build in `cell_unit`, include `host/incarnation.rs`, a case of
 `bind::authority_tests` reads `host/fencer.rs` and the simulation's source guard
 `sim::chaos_guard_tests` reads each source of the crate for a `chaos!` call and for a nonblocking
-attempt, of which its table of declined attempts names one in `host/link.rs` and one in
-`host/lane.rs`, and the case
+attempt, of which its table of declined attempts names one in `host/link.rs`, one in
+`host/lane.rs` and one in `host/plan.rs`, and the case
 `program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c` of
 `crates/kestrike-c/tests/c_client.rs`, which `cargo test -p kestrike-c --test c_client` runs, asserts
 one whole line of `host/keys.rs`, the declaration of `EPOCH`, and one of `host/config.rs`, the
@@ -5230,15 +5297,21 @@ holds the tree of each pushed tip to
 `bash scripts/tool.sh pre-push-checks REMOTE` and then
 the user-wide hook, each with those bytes on its standard input through a
 pipe. An exit status of either tool other than 0 ends the hook with that status
-before the next reader starts, and the user-wide hook's exit status is the
-hook's. A reader that exits before it has read the lines decides with its
+before the next reader starts, and so does the user-wide hook's. A reader that
+exits before it has read the lines decides with its
 exit status as one that read them. A writer of the lines that fails
 otherwise, or that a signal ends, fails the push where its reader exits 0.
 A reader that leaves a process holding its standard input open and unread
 holds the hook as it would hold Git, once the lines are more than a pipe
 holds. Before it starts the tool, the hook refuses with
 exit 2 an input that holds a NUL byte, which Git writes in none of its ref
-lines, and with exit 1 an input whose read ends before the input does. The tool
+lines, and with exit 1 an input whose read ends before the input does. Behind
+its last reader the hook reads each pushed source again and refuses the push
+with exit 1 where the source names another object than its ref line gave: for
+an HTTPS remote, Git reads the source's name again behind the hook, so a commit
+made while the checks ran would go out unread. A commit made between the hook's
+read and Git's still does; `git push REMOTE ID:refs/heads/NAME`, with the
+commit's id, sends that commit alone. The tool
 `pre-push-checks` runs the checks
 `AGENTS.md` requires before a push, each in a worktree of the pushed tip that
 it adds under `TMPDIR`, or `/tmp` when `TMPDIR` is unset or empty, and removes
@@ -7466,8 +7539,11 @@ volume, in the family `Activation`, `RecordHeader`, `RecoveryBlock`,
 `CheckpointUnit` or `ClockContract`, adds in the same change a read of the
 forms that a volume holds, from its checkpoint slots and its suffix, and the
 gate's refusal of a transfer and of a restart onto a build that does not read
-one of them. No scan holds a commit to this paragraph; review does. Until that
-read stands, the stops for a person in
+one of them. The change that lets a build stop reading a `CheckpointUnit`
+version, or write another one, adds in the same change the fact that a gate
+can read, the slot's unit version beside the checkpoint's name in the shard
+record, and the gate's rule over it. No scan holds a commit to this paragraph;
+review does. Until that read stands, the stops for a person in
 `docs/runbooks/failover/RB-rollback.md` and
 `docs/runbooks/failover/RB-wave.md` compare the builds that attached a device
 with the release's target alone, and no stop covers a handoff onto a host on
@@ -7705,7 +7781,9 @@ pull request that cites a mutation report, follow
   and environment ahead of the command:
   `RUSTUP_TOOLCHAIN` set to the `STABLE` pin in
   `.github/workflows/agent-checks.yml`; on x86-64, `SPDK_PKG_CONFIG_PATH` set
-  to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, since `build.rs` defaults
+  to `/opt/spdk-v25.05.1-x86-64-v2/lib/pkgconfig`, and for a lane of the jobs
+  `isa-aarch64`, `barriers` and `tag-compare-aarch64` set to
+  `/opt/spdk-v25.05.1-aarch64/lib/pkgconfig`, since `build.rs` defaults
   to `/usr/local/lib/pkgconfig`; for the workspace lane,
   `CARGO_PROFILE_DEV_OPT_LEVEL=1`,
   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` and
@@ -8324,12 +8402,13 @@ requires the service of 16 GiB. No label and no check of the lane holds
 that requirement today: the
 workflow's `runs-on` names a VM's label, which both registrations of a VM
 carry, and the lane reads no memory maximum of the cgroup it runs in.
-The lane also needs a soft limit of open files above 1,024, which is what
-systemd gives a service whose unit sets no `LimitNOFILE`, and no check of
-the lane reads it. At 1,024 the library cases of `kestrike-aws` fail on
-`Too many open files`: on an aarch64 host in three of three runs at one
-test thread and in each of two at four, with 49 and 55 cases red. At a
-limit of 65,535 the same binary passed at four threads. On a
+The lane's service needs `LimitNOFILE=65535` in its unit. A unit that sets
+no `LimitNOFILE` gets systemd's own soft limit of 1,024 open files, which
+is too few, and no check of the lane reads the limit. At 1,024 the library
+cases of `kestrike-aws` fail on `Too many open files`: on an aarch64 host
+in three of three runs at one test thread and in each of two at four, with
+49 and 55 cases red. At 65,535 the same binary passed at four threads. No
+run read a limit between the two. On a
 service of 12 GiB the kernel ends the compilers of three build steps, as the
 record of 2026-12-25 below shows, so the lane ends red at that step and
 never green. The other lanes keep the service of

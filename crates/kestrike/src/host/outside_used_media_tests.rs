@@ -303,7 +303,7 @@ fn a_second_record_over_untouched_media_of_a_one_tenure_record_is_held_once_and_
 #[test]
 fn a_second_record_over_untouched_media_of_a_two_tenure_record_restarts_warm_on_its_own_objects_alone()
  {
-    let second: Vec<u8> = (11..=74).rev().collect();
+    let second: Vec<u8> = (11..=170).rev().collect();
     let served = history_of((10, 10), &second, |_, _| {}, (true, true));
     assert_eq!(served, OWN_ALONE);
 }

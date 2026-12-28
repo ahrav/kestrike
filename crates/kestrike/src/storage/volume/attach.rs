@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
 use super::super::device::{
-    AttachFacts, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken, Disk, IO_UNIT,
-    PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, ReadShare, Refusal, Rejected,
-    TableReport, Terminal, ValidDeviceGeometry, check_geometry, check_reserve,
+    AttachFacts, AttachShape, BorrowUntilDrop, Buffer, BufferArena, CommandTable, CommandToken,
+    Disk, IO_UNIT, PersistenceProfile, PoolKind, QuiesceProgress, Quiesced, ReadShare, Refusal,
+    Rejected, TableReport, Terminal, ValidDeviceGeometry, check_geometry, check_reserve,
     reservation_slot_bytes, slot_of,
 };
 use super::super::extent::ExtentLocator;
+use super::super::geometry::EXTENT_PAYLOAD;
 use super::super::held::Held;
 use super::super::image::PoolDescriptor;
 use super::super::join::{FillFollower, JoinedReadError, Observed, Sought, SoughtError};
@@ -30,7 +31,7 @@ use super::super::recovery::checkpoint::UNIT_LEN;
 use super::super::recovery::{Area, JournalWords};
 use super::super::register::Registration;
 use super::clock::Clock;
-use super::composed::{Composed, Driven, Pooled};
+use super::composed::{Composed, Counts, Driven, Pooled};
 use super::config::{AttachError, TickConfig};
 use super::helpers::contain;
 use super::metadata::{Metadata, Reading, cells, mark_words, readings_len, root_area_len};
@@ -67,6 +68,14 @@ pub(super) enum Owner {
 /// Token bindings a volume keeps, reserved at attach so recording one allocates nothing.
 #[cfg(test)]
 const BOUND_ROOM: usize = 1 << 14;
+
+#[cfg(test)]
+fn written_room<T: Clone>(filler: T) -> Vec<T> {
+    let mut room = Vec::with_capacity(BOUND_ROOM);
+    room.resize(BOUND_ROOM, filler);
+    room.clear();
+    room
+}
 
 /// The owner a command token was bound to when the volume accepted its command: a write set with its fill's serial, or a read record's slot and generation.
 #[cfg(test)]
@@ -111,6 +120,7 @@ pub(super) struct Plan {
     /// The checkpoint-unit read-back copy holds `unit_copy` bytes.
     unit_copy: usize,
     read_share: ReadShare,
+    whole_unit: bool,
     order: super::write::ReadOrder,
     following: Option<super::following::Following>,
 }
@@ -262,6 +272,10 @@ pub struct VolumeReport {
     /// Following reads whose terminal the volume applied, on every outcome.
     pub following_ended: u64,
     pub holder_refused: u64,
+    /// Read commands whose applied terminal was `Failed` with `Failure::Device` or `Failure::Short`.
+    pub read_errors: u64,
+    /// Write commands whose applied terminal was `Failed` with `Failure::Device` or `Failure::Short`.
+    pub write_errors: u64,
     /// The physical-clock provider's trust state, the monotonic sample after its last trusted reading, and the publications that persisted no portable pair, by cause.
     pub clock: ClockReport,
 }
@@ -371,9 +385,14 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) write_commands: u32,
     /// [`write_room`](Self::write_room) counts lent read slots when `read_share` is `Lent`, the `ebs` kind's read share; the `nvme` and `hdd` kinds attach `Kept`.
     pub(super) read_share: ReadShare,
+    pub(super) whole_unit: bool,
     pub(super) order: super::write::ReadOrder,
     /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
     pub(super) write_held: u32,
+    /// The most write commands `write_held` counts at once, lent read slots among them (OPEN-WRITES-BOUND in the
+    /// `write` module). An attach leaves it at `u32::MAX`, under which the shares and the lending alone bound the
+    /// writes; [`bound_open_writes`](Self::bound_open_writes) sets it.
+    pub(super) open_writes: u32,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
     /// A flush sets `refusal_saved` when it saves a refusal; [`take_refusal_saved`](Self::take_refusal_saved) clears the flag.
@@ -411,7 +430,6 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) unwound_writes: u32,
     /// Payload commands the owner's turn may still submit, set by `begin_write_turn`; a flush submits a run only while one is left. `None` on a volume that no owner turn drives, whose flushes submit every run.
     pub(super) turn_writes: Option<u32>,
-    pub(super) opening_claim: Option<super::write::WriteSet>,
     /// Set when the device queue refused a Report, another reservation command or a metadata command as full; the tick's work step clears it ahead of its Report and reads it to end the call's submits.
     pub(super) queue_full: bool,
     /// Every accepted command's token and the owner it was bound to, in acceptance order, within the room reserved at attach; `bound_overflow` marks an acceptance past it.
@@ -477,13 +495,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         // unwinds reaches neither the result nor the payload.
         let mut lent = Some(authority);
         let attached = catch_unwind(AssertUnwindSafe(|| {
+            let counts = Counts::of(storage, depth);
             Self::attach_lent(
                 storage,
                 arena,
                 disk,
                 clock,
                 &mut lent,
-                depth,
+                &counts,
                 tick,
                 (budget, 0),
             )
@@ -495,7 +514,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// [`attach`](Self::attach) over an authority its caller lends in `lent`. The attach takes the authority out of `lent` at its claim of the storage, the point from which the storage's words are published under it.
+    /// [`attach`](Self::attach) over an authority its caller lends in `lent`, with the table depth and the read share of `counts` (COUNTS-AT-OR-UNDER in the `composed` module). The attach takes the authority out of `lent` at its claim of the storage, the point from which the storage's words are published under it.
+    ///
+    /// The volume's read operation records, its read share and its commands ahead are `counts`' own, which stand at or under the storage's, and the write share is what the depth leaves beside that read share. `attach` passes the storage's own read share.
     ///
     /// Ahead of the claim every check borrows the authority, so a refusal leaves it in `lent`, and so does an unwind of the driver's or the clock's code inside a check: the caller drops it where its own rules ask.
     /// Behind the claim the command table's build is the one call that reads the driver and the one step that can refuse. Where it refuses or unwinds, the attach drops the authority and then `clock`, each inside an unwind boundary of its own, ahead of the refusal's return and ahead of the resume of the unwind's own payload. A drop that unwinds there is contained and changes neither end: the refusal keeps its error and the unwind its payload.
@@ -517,11 +538,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         disk: D,
         clock: Box<dyn PhysicalClock>,
         lent: &mut Option<super::authority::ServingAuthority>,
-        depth: u16,
+        counts: &Counts,
         tick: TickConfig,
         (budget, later): (&mut EngineBudget, usize),
     ) -> Result<Self, (AttachError, D)> {
         let held = lent.as_ref().expect("the caller lends an authority");
+        let depth = counts.depth();
         // Every check runs before the claim, on borrowed inputs, so a refusal hands the driver back and leaves the
         // authority lent.
         let checked = || -> Result<_, AttachError> {
@@ -531,8 +553,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             if storage.is_closed() {
                 return Err(AttachError::Closed);
             }
-            Self::plan(
-                &Composed::of(storage),
+            // A torn-down storage holds no pool to compose from, so the composition is read behind that check.
+            let composed = Composed::of(storage).counted(counts);
+            let plan = Self::plan(
+                &composed,
                 &Pooled::of(arena),
                 &Driven::of(&disk),
                 ProviderShape::of(&*clock),
@@ -540,32 +564,37 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 depth,
                 tick,
                 (budget, later),
-            )
+            )?;
+            Ok((plan, composed))
         };
-        let Plan {
-            read_windows,
-            write_max,
-            max_chunks,
-            max_units,
-            write_sets,
-            area,
-            mut charged,
-            warm,
-            io,
-            cells,
-            pass_run,
-            unit_copy,
-            read_share,
-            order,
-            following,
-        } = match checked() {
-            Ok(plan) => plan,
+        let (
+            Plan {
+                read_windows,
+                write_max,
+                max_chunks,
+                max_units,
+                write_sets,
+                area,
+                mut charged,
+                warm,
+                io,
+                cells,
+                pass_run,
+                unit_copy,
+                read_share,
+                whole_unit,
+                order,
+                following,
+            },
+            composed,
+        ) = match checked() {
+            Ok(planned) => planned,
             Err(error) => return Err((error, disk)),
         };
         // The last read of the driver ahead of the claim. A driver answers the same limits for its whole life, so
         // this answer sizes the Report scratch and the write share alike.
         let limits = disk.reservation_limits();
-        let read_ops = storage.read_ops;
+        let read_ops = composed.read_ops;
         // The relaxed swap elects a single attach through the bit's modification order.
         if storage.attached().swap(true, Ordering::Relaxed) {
             return Err((AttachError::AlreadyAttached, disk));
@@ -576,6 +605,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(publication) = words.claim() else {
             return Err((AttachError::AlreadyAttached, disk));
         };
+        let _ = storage.pool().place.allocate();
         let mut authority = lent.take().expect("the checks read the lent authority");
         if let Some(limits) = limits {
             let pair = crate::failover::evidence::Pair {
@@ -664,16 +694,18 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             max_chunks,
             max_units,
             reads: Records::new(read_ops),
-            read_commands: storage.read_commands,
-            read_free: storage.read_commands,
-            read_ahead: storage.read_ahead,
+            read_commands: composed.read_commands,
+            read_free: composed.read_commands,
+            read_ahead: composed.read_ahead,
             write_commands: u32::from(depth)
-                - storage.read_commands
+                - composed.read_commands
                 - storage.metadata_commands
                 - report_commands,
             read_share,
+            whole_unit,
             order,
             write_held: 0,
+            open_writes: u32::MAX,
             write_ends: 0,
             refusal_saved: false,
             ready: SlotSet::new(read_ops),
@@ -707,14 +739,19 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             quiesced: false,
             unwound_writes: 0,
             turn_writes: None,
-            opening_claim: None,
             queue_full: false,
             #[cfg(test)]
-            bound: Vec::with_capacity(BOUND_ROOM),
+            bound: written_room((
+                CommandToken::from_raw(0),
+                Bound::Read {
+                    slot: 0,
+                    generation: 0,
+                },
+            )),
             #[cfg(test)]
             bound_overflow: false,
             #[cfg(test)]
-            minted: Vec::with_capacity(BOUND_ROOM),
+            minted: written_room((0, 0)),
             #[cfg(test)]
             minted_overflow: false,
             cursor: 0,
@@ -726,6 +763,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             asked: std::cell::Cell::new(super::metadata::Sample::NONE),
             following,
         })
+    }
+
+    /// Holds the write commands that stand open at once to `most`, lent read slots counted
+    /// (OPEN-WRITES-BOUND in the `write` module). The serving start calls it behind the attach with the open
+    /// writes of the shape its gate derived. Writes already open keep their slots to their ends, and the room
+    /// reads zero while they number `most` or more.
+    pub(crate) fn bound_open_writes(&mut self, most: u32) {
+        self.open_writes = most;
     }
 
     /// `shape_ahead` returns the pre-attachment [`ReadShape`], or `None` if `CommandTable::check_driver` rejects
@@ -1016,6 +1061,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             pass_run,
             unit_copy,
             read_share: facts.read_share,
+            whole_unit: AttachShape::facts(facts.kind).whole_unit,
             order: super::write::ReadOrder::of(facts),
             following: super::following::Following::on(facts, read.limit()),
         })
@@ -1184,7 +1230,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         deadline: u64,
     ) -> Result<ReadOp, KeyReadError> {
         let prepared = PreparedLookup::scalar(self.storage, key);
-        self.read_key_prepared(registration, &prepared, None, retries, budget, deadline)
+        self.read_key_prepared(
+            registration,
+            &prepared,
+            None,
+            retries,
+            budget,
+            deadline,
+            |_| true,
+        )
     }
 
     /// [`read_key`](Self::read_key) of `prepared`'s key, its lookup starting from the route preparation derived for it when `prepared` carries one; the route chooses where the search starts, and the lookup validates and reserves as an unrouted one does.
@@ -1192,6 +1246,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// # Errors
     ///
     /// As [`read_key`](Self::read_key); `ForeignRegistration`, before any step, when `registration` or `prepared` belongs to another storage.
+    /// After its checks and before command submission, the read calls `admit` once with [`byte_bound`] of the object's locator. If `admit` returns `false`, the read releases the response buffer and the right and returns `Read(Declined)`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a key read takes its lookup's inputs, its read's inputs and the caller's predicate"
+    )]
     pub(crate) fn read_key_prepared(
         &mut self,
         registration: &mut Registration<'s, P>,
@@ -1200,6 +1259,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         retries: usize,
         budget: &mut WorkBudget,
         deadline: u64,
+        admit: impl FnOnce(u64) -> bool,
     ) -> Result<ReadOp, KeyReadError> {
         if !std::ptr::eq(registration.storage(), self.storage) || !prepared.is_for(self.storage) {
             return Err(KeyReadError::ForeignRegistration);
@@ -1207,7 +1267,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let right = registration
             .lookup_right_prepared(prepared, retries, budget)
             .map_err(KeyReadError::Lookup)?;
-        self.read_right(prepared.key(), right, holder, deadline)
+        self.read_right(prepared.key(), right, holder, deadline, admit)
             .map_err(KeyReadError::Read)
     }
 
@@ -1222,6 +1282,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// As [`read_key_prepared`](Self::read_key_prepared), with a miss that
     /// finds no joinable fill the lookup's `Missing` and a refused join
     /// `Join`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a key read takes its lookup's inputs, its read's inputs and the caller's predicate"
+    )]
     pub(crate) fn read_or_join_prepared(
         &mut self,
         registration: &mut Registration<'s, P>,
@@ -1230,6 +1294,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         retries: usize,
         budget: &mut WorkBudget,
         deadline: u64,
+        admit: impl FnOnce(u64) -> bool,
     ) -> Result<KeyRead<'s, P>, KeyReadError> {
         if !std::ptr::eq(registration.storage(), self.storage) || !prepared.is_for(self.storage) {
             return Err(KeyReadError::ForeignRegistration);
@@ -1243,7 +1308,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             })?;
         match sought {
             Sought::Hit(right) => self
-                .read_right(prepared.key(), right, holder, deadline)
+                .read_right(prepared.key(), right, holder, deadline, admit)
                 .map(KeyRead::Started)
                 .map_err(KeyReadError::Read),
             Sought::Joined(follower) => Ok(KeyRead::Joined(follower)),
@@ -1302,19 +1367,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let right = follower
             .acquire_right(tries, budget)
             .map_err(|(follower, error)| JoinedRefusal::Follower(follower, error))?;
-        self.read_right(&key, right, holder, deadline)
+        self.read_right(&key, right, holder, deadline, |_| true)
             .map_err(JoinedRefusal::Read)
     }
 
     /// Begins the read of `key`'s object, whose right a lookup reserved,
     /// with [`read`](Self::read)'s checks in its order, `ForeignLease`
     /// aside; a refusal releases the right.
+    /// As its last check, `read_right` calls `admit` with the object's [`byte_bound`]. If `admit` returns `false`, `read_right` returns `Declined`.
     fn read_right(
         &mut self,
         key: &Key,
         right: ReadRight<'s, P>,
         holder: Option<Holder>,
         deadline: u64,
+        admit: impl FnOnce(u64) -> bool,
     ) -> Result<ReadOp, ReadRefusal> {
         self.admission_at_sample()?;
         let Some(pool) = self.storage.live_pool() else {
@@ -1329,6 +1396,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let request = Self::request(pool, right.id(), key);
         // `right` drops on a refusal here, releasing the lookup's right.
         let buffer = self.admit(&request)?;
+        let bound = byte_bound(request.locator, |last| {
+            pool.sequence_extent(right.id(), last)
+        });
+        if !admit(bound) {
+            return Err(ReadRefusal::Declined);
+        }
         self.begin(&request, buffer, deadline, Some(right.into_id()), holder)
     }
 
@@ -1468,7 +1541,11 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Some(_) => (0, 0, 0),
             None => (
                 request.locator.start_unit(),
-                read_end(request.locator, self.table.geometry().block_size()),
+                read_end(
+                    request.locator,
+                    self.table.geometry().block_size(),
+                    self.whole_unit,
+                ),
                 request.locator.len_units(),
             ),
         };
@@ -1650,8 +1727,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             record.plan_current(ahead, chunk_len, windows)
         } else {
             let block = self.table.geometry().block_size();
-            plan_in_sequence(self.storage, record, ahead, chunk_len, windows, block)
-                .ok_or(Unsubmitted::Locator)?
+            plan_in_sequence(
+                self.storage,
+                record,
+                ahead,
+                (chunk_len, windows),
+                (block, self.whole_unit),
+            )
+            .ok_or(Unsubmitted::Locator)?
         };
         let current = record.expected.position.index;
         let range = self
@@ -2044,7 +2127,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The read path's shape: the record chunk, the read-response buffers, the device's largest transfer, the largest admissible local header and the operation records.
     pub(crate) fn read_shape(&self) -> ReadShape {
         ReadShape {
+            read_ops: self.reads.len(),
             read_live: self.reads.live(),
+            read_ahead: self.read_ahead,
             ..ReadShape::over(
                 self.storage,
                 self.arena,
@@ -2067,6 +2152,13 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     #[cfg(test)]
     pub(crate) fn table_tokens(&self) -> Vec<(super::super::device::CommandToken, bool)> {
         self.table.tokens()
+    }
+
+    /// The work of one poll, the table depth, the write share and the bound on open writes this volume runs under.
+    #[cfg(any(test, feature = "measure"))]
+    pub(crate) fn run_bounds(&self) -> (TickConfig, u32, u32, u32) {
+        let depth = self.tokens.len() as u32;
+        (self.tick, depth, self.write_commands, self.open_writes)
     }
 
     #[cfg(any(test, feature = "measure"))]
@@ -2092,9 +2184,8 @@ fn plan_in_sequence<P: Platform>(
     storage: &Storage<P>,
     record: &mut ReadRecord<'_>,
     ahead: bool,
-    chunk_len: u32,
-    windows: u32,
-    block: u32,
+    (chunk_len, windows): (u32, u32),
+    (block, whole_unit): (u32, bool),
 ) -> Option<Command> {
     let current = record.expected.position.index;
     let Some(sequence) = record.sequence.as_mut() else {
@@ -2103,7 +2194,7 @@ fn plan_in_sequence<P: Platform>(
     if sequence.locate {
         let locator = locate(storage, sequence.id, current)?;
         sequence.locate = false;
-        record.set_extent(Extent::of(locator, block));
+        record.set_extent(Extent::of(locator, block, whole_unit));
     }
     let newest = *record.newest();
     if !ahead || (newest.extent == current && record.more_in_current()) {
@@ -2127,7 +2218,11 @@ fn plan_in_sequence<P: Platform>(
     let next = match sequence.planned(reach + 1) {
         Some(next) => next,
         None => {
-            let next = Extent::of(locate(storage, sequence.id, newest.extent + 1)?, block);
+            let next = Extent::of(
+                locate(storage, sequence.id, newest.extent + 1)?,
+                block,
+                whole_unit,
+            );
             sequence.next[reach as usize] = Some(next);
             next
         }
@@ -2147,9 +2242,23 @@ fn locate<P: Platform>(
     storage.live_pool()?.sequence_extent(id, index)
 }
 
-/// Bytes from the record's start a read of `locator`'s extent covers: the record's end rounded up to the device's `block` size, within the extent's units.
-pub(super) fn read_end(locator: ExtentLocator, block: u32) -> u64 {
+/// Read admission uses `byte_bound` as an upper bound on deliverable payload bytes. For a sequence, each extent before the last contributes [`EXTENT_PAYLOAD`]. The last contributes the [`record_end`](ExtentLocator::record_end) of the locator `last` returns for its index, capped at [`EXTENT_PAYLOAD`], or [`EXTENT_PAYLOAD`] if `last` returns `None`. For other locators, the bound is `locator.record_end()`.
+fn byte_bound(locator: ExtentLocator, last: impl FnOnce(u32) -> Option<ExtentLocator>) -> u64 {
+    match Held::decode(locator) {
+        Some(Held::Sequence { count, .. }) => {
+            let tail = last(count - 1).map_or(EXTENT_PAYLOAD, ExtentLocator::record_end);
+            u64::from(count - 1) * EXTENT_PAYLOAD + tail.min(EXTENT_PAYLOAD)
+        }
+        _ => locator.record_end(),
+    }
+}
+
+/// For extents longer than one unit, `read_end` rounds the record end up to a `block` boundary and caps the result at the extent length.
+pub(super) fn read_end(locator: ExtentLocator, block: u32, whole_unit: bool) -> u64 {
     let units = u64::from(locator.len_units()) * UNIT;
+    if whole_unit && units == UNIT {
+        return UNIT;
+    }
     locator
         .record_end()
         .next_multiple_of(u64::from(block))

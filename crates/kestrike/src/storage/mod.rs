@@ -564,6 +564,8 @@ mod ledger;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_deadline_oracle_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+mod place;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod place_claim;
 #[cfg(all(test, loom))]
 mod publication_model;
@@ -1146,6 +1148,8 @@ pub use attempt::{
 pub use builder::{Builder, PromiseError};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use cache::{Cache, CacheError};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use capture::SUFFIX_BUSY;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use closing::{CloseBlockers, CloseError, CloseStage, ClosingReport};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1156,6 +1160,8 @@ pub use coverage::{Advance, CoverageError, FeedContract, FeedError};
 pub use device::CanaryError;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::Native;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use device::WALK_SLOTS_MOST;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{AboveBound, held_by_recorded, parse_above_bound, unheld_among_recorded};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1187,7 +1193,9 @@ pub use device::{
     TornWriteFields, TransferLimits, UnitSource, VolatileWriteCache, completion_is_durable,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use device::{AttachShape, ShapeMember, ShapeRefusal};
+pub use device::{
+    AttachShape, DriverGrant, HostGrant, PUTS_MAX, ReportShare, ShapeMember, ShapeRefusal, Shaped,
+};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use device::{
     EbsStatistics, EndedPreempt, EndedRefusal, HolderRefusal, HostIdFailure, IdentityPart,
@@ -1239,7 +1247,7 @@ pub(crate) use os::serialize_after_sample;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use os::serialize_before_sample;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub use os::{HugepageSize, LinuxPlatform, OsCode, Platform};
+pub use os::{HugepageSize, LinuxPlatform, LockStep, OsCode, Platform, ProgramUnlocked};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use owner::READER_CAPTURE;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1300,13 +1308,15 @@ pub(crate) use recovery::checkpoint::{
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::checkpoint::{
     KEPT_VERSION as CHECKPOINT_KEPT_VERSION, KEYED_VERSION as CHECKPOINT_KEYED_VERSION,
-    LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM,
-    WRITTEN_VERSION as CHECKPOINT_WRITTEN_VERSION,
+    LEAST_READ_FORM as CHECKPOINT_LEAST_READ_FORM, MARKED_VERSION as CHECKPOINT_MARKED_VERSION,
+    WRITTEN_FORM as CHECKPOINT_WRITTEN_FORM, WRITTEN_VERSION as CHECKPOINT_WRITTEN_VERSION,
 };
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::delta::{
-    PAYLOAD_BLOCKS as SUFFIX_PAYLOAD_BLOCKS, payload_cap as suffix_payload_cap, room as delta_room,
-};
+pub(crate) use recovery::checkpoint_tests::{later_unit_0, unit_0_parts};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::delta::room as delta_room;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::delta_replay::BOUNDS_CHARGED as SUFFIX_BOUNDS_CHARGED;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::delta_replay::{PLANT as DELTA_REPLAY_PLANT, Plant as DeltaReplayPlant};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -1315,14 +1325,18 @@ pub(crate) use recovery::io_share::BYPASSED as BYPASSED_SHARE;
 pub(crate) use recovery::io_share::IGNORE as IGNORE_SHARE;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::io_share::NO_RESERVE as NO_RESERVE_SHARE;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::label_tests::Reset as RootPlant;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::look::first as first_look;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use recovery::look::{HeldBack, Unwritten};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::suffix::SuffixBacklog;
+pub(crate) use recovery::suffix::BOUND_VERSION as SUFFIX_BOUND_VERSION;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use recovery::suffix::{SuffixBacklog, SuffixLog};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::suffix::SuffixRefusal;
+pub(crate) use recovery::suffix::{SuffixRefusal, sealed_cut};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::unwritten_tests::armed as unwritten_armed;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1363,6 +1377,8 @@ pub use tables::{SlotIndex, SlotState, TableInventory};
 pub(crate) use volume::Coded;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::Counted;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::Counts;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::ENCODE_PANIC;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -1391,6 +1407,8 @@ pub(crate) use volume::{Holder, JoinedRefusal, KeyRead};
 pub(crate) use volume::{ReadShape, ReadSpan};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::{TEST_CLOCK, TEST_FEED, TEST_METADATA_UNITS, test_recovery, test_volume};
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use window::PASS as WINDOW_PASS;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use writable::{FillReserveError, PlacingFill, ReceiveError, WritableFill};
 
@@ -1408,6 +1426,8 @@ pub(crate) use volume::gated;
 pub(crate) use volume::lapse_plant;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::next_start_tests as next_start_fixture;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use volume::older_root;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::place_lower_root;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

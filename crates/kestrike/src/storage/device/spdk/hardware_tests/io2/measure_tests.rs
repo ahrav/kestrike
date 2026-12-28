@@ -117,27 +117,34 @@ pub(super) fn arm_stated(withheld: Option<&str>, targets: &[&str], owed: Option<
     json!({"printed": withheld.is_none(), "withheld": withheld, "targets": targets, "owed": owed})
 }
 
+/// The inputs of a case, read by the cell's reader from the words a run is given. This module is laid over the start commit's cell, whose `Inputs` holds fewer members than a later one: the reader names no member, so a member that a later cell adds changes no line here.
 pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
-    Inputs {
-        run: "made-run-1".to_owned(),
-        cycle: 1,
-        device: "/dev/nvme1n1".into(),
-        bytes: 1 << 30,
-        state: state.to_owned(),
-        limit_s: 600,
-        wc_manifest: state.join("wc-manifest"),
-        workload: state.join("workload.json"),
-        seed: 6,
-        commit: "0".repeat(40),
-        tools: "/bin/sh".into(),
-        top: state.join("top"),
-        class: (if targets { "candidate" } else { "baseline" }).to_owned(),
-        targets: targets.then(|| state.join("targets.json")),
-        shape: None,
-        step: None,
-        hugepages: None,
-        admitted_serial: None,
-    }
+    let under = |name: &str| state.join(name).into_os_string();
+    let class = if targets { "candidate" } else { "baseline" };
+    let words = [
+        ("RUN", Some("made-run-1".into())),
+        ("CYCLE", Some("1".into())),
+        ("DEVICE", Some("/dev/nvme1n1".into())),
+        ("BYTES", Some((1u64 << 30).to_string().into())),
+        ("STATE", Some(state.into())),
+        ("LIMIT_S", Some("600".into())),
+        ("WC_MANIFEST", Some(under("wc-manifest"))),
+        ("WORKLOAD", Some(under("workload.json"))),
+        ("SEED", Some("6".into())),
+        ("COMMIT", Some("0".repeat(40).into())),
+        ("TOOLS", Some("/bin/sh".into())),
+        ("TOP", Some(under("top"))),
+        ("CLASS", Some(class.into())),
+        ("TARGETS", targets.then(|| under("targets.json"))),
+    ];
+    let read = Inputs::read(&|name: &str| -> Option<std::ffi::OsString> {
+        let short = name.strip_prefix("KESTRIKE_CELL_")?;
+        let (_, word) = words.iter().find(|(word, _)| *word == short)?;
+        word.clone()
+    });
+    read.unwrap_or_else(|refused| {
+        panic!("premise: the cell's reader takes the case's words: {refused}")
+    })
 }
 
 pub(super) fn quoted(path: &Path) -> String {
@@ -153,9 +160,12 @@ pub(super) fn shell_in(dir: &Path) -> PathBuf {
     shell
 }
 
+/// `shell_pinned` returns `Ok` with a pinned scratch-directory copy of `/bin/sh` on success and panics on failure.
+///
 /// # Panics
 ///
-/// `shell_pinned` panics if [`Tools::pinned`] refuses the copy.
+/// `shell_pinned` panics if [`shell_in`] cannot copy `/bin/sh` or set the copy's mode, or if [`Tools::pinned`]
+/// refuses the copy.
 pub(super) fn shell_pinned() -> Result<Tools, String> {
     let dir = Dir::new();
     let pinned = Tools::pinned(&shell_in(dir.path()));
@@ -953,6 +963,30 @@ fn the_five_phases_run_unchanged_behind_the_capture_tenure_on_one_device() {
 }
 
 /// A whole capture samples file is published and its text freed ahead of the capture samples' judge run, which a run reaches behind the arm "none"'s verdict, and the tenure stands behind that as it stood; a samples file with a phase open is not published and keeps its text.
+#[test]
+fn the_record_states_the_count_that_the_five_phases_held_in_flight() {
+    let run = Run::new(None);
+    let mut wide = plan();
+    assert_eq!((wide.shape.concurrency, run.none.concurrency), (2, 2));
+    wide.shape.concurrency = 3;
+    let arena = wide.shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, &wide.shape);
+    let (dir, now, tape) = (Dir::new(), Cell::new(FIRST_US), Tape::parse(TAPE).unwrap());
+    let ran = five_phases(&mut sim, dir.path(), &wide, &tape, || {
+        now.set(now.get() + STEP_US);
+        Some(now.get())
+    });
+    assert!(ran.cut.is_none() && ran.samples.whole(), "{:?}", ran.cut);
+    assert_eq!(ran.concurrency, 3);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let stated =
+        |ran: Result<&Ran, String>| run.ended(&inputs, ran, false).record["concurrency"].clone();
+    assert_eq!(stated(Ok(&ran)), json!(3));
+    assert_eq!(stated(Ok(&run.none)), json!(2));
+    assert_eq!(stated(Err("no tenure".to_owned())), Value::Null);
+}
+
 #[test]
 fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
     let (state, device) = (Dir::new(), Dir::new());
@@ -2484,7 +2518,9 @@ fn resealed_pinned(
     )
 }
 
-fn acquired_once_free(held: &Path) -> std::io::Result<OwnerLock> {
+pub(in crate::storage::device::spdk::hardware_tests) fn acquired_once_free(
+    held: &Path,
+) -> std::io::Result<OwnerLock> {
     acquired_attempting(held, || ())
 }
 
@@ -2529,7 +2565,9 @@ fn pinned_now(admitted: &AdmittedDir) -> Option<super::measure::Outputs> {
     super::measure::Outputs::under(&lock).ok()
 }
 
-fn lifecycle_once_free(dir: &Path) -> std::io::Result<std::fs::File> {
+pub(in crate::storage::device::spdk::hardware_tests) fn lifecycle_once_free(
+    dir: &Path,
+) -> std::io::Result<std::fs::File> {
     use super::super::cell::commands::lifecycle;
     once_free(|| lifecycle(dir), would_block)
 }

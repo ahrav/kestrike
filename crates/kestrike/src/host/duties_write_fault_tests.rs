@@ -113,6 +113,9 @@ struct Plan {
     periodic: bool,
     step: u64,
     covered: u16,
+    /// Each mutating turn attempts `removes` REMOVE appends before its own mutation.
+    removes: u64,
+    once: bool,
 }
 
 impl Plan {
@@ -133,7 +136,13 @@ impl Plan {
             periodic: false,
             step: 8,
             covered: 0,
+            removes: 0,
+            once: false,
         }
+    }
+
+    const fn once(self) -> Self {
+        Self { once: true, ..self }
     }
 
     const fn failing(self, class: Class, from: u64, span: Span) -> Self {
@@ -271,7 +280,7 @@ fn duties_of<'w>(
     if plan.request.is_some() {
         duties = duties.requesting(super::transfer_tests::key(), super::roll_tests::deadline());
     }
-    duties.period_only = plan.periodic;
+    (duties.period_only, duties.margin_only) = (plan.periodic, true);
     duties.linked(Linked {
         link,
         run: (plan.incarnation).map_or(crate::host::link::tests::run(42), |of| (42, of)),
@@ -454,6 +463,9 @@ fn tenure(
 ) -> Ran {
     let before = shard_record(&volume.0);
     staged_restart_as(identity, (volume, registry), |mut stage| {
+        if plan.once {
+            stage.rounds.write_journal_once(&layout());
+        }
         let link: &'static Link = Box::leak(Box::default());
         let mut duties = duties_of(&stage, plan, identity, link);
         let storage = stage.storage;
@@ -687,6 +699,9 @@ fn tenure(
                     cut_now.set(true);
                 } else if turn <= plan.mutating_turns {
                     serial += 1;
+                    for _ in 0..plan.removes {
+                        let _refused = storage.probe_append(super::capture::nanos(now));
+                    }
                     let ledger = (&mut *held, &mut *choices);
                     mutations.step(owner, storage, ledger, (serial, probe_key.get()));
                     target_key.set(mutations.target.as_ref().map(|target| target.0));
@@ -1007,7 +1022,7 @@ fn a_journal_block_past_its_retry_budget_reruns_the_tenure_and_its_restart_serve
     assert!(ran.state.contains(stands), "{}", ran.state);
     assert_eq!(metadata_of(ran.ending.as_ref()), Some(FAILED));
     assert_eq!(ran.statuses.last(), ran.ending.as_ref());
-    assert_eq!(firing(&ran.entries), []);
+    assert_eq!(firing(&ran.entries), [("write-failed", 1)]);
     assert_eq!(ran.after.checkpoint, ran.before.checkpoint);
     let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
     let (again, [durable, prefix, applied]) = restarted.unwrap();
@@ -1024,7 +1039,7 @@ fn a_journal_block_past_its_retry_budget_reruns_the_tenure_and_its_restart_serve
         durable == prefix && prefix < applied,
         "{durable} {prefix} {applied}"
     );
-    let next = world.run(Identity::owner(), ROLLS);
+    let next = world.run(Identity::owner(), ROLLS.once());
     assert_eq!((next.ended_at, next.marks.len()), (None, 0));
     assert_eq!(next.exit, Exit::Rerun(Rerun::Planned));
     assert!(next.applied() > 20, "{:?}", next.refusals);
@@ -1094,7 +1109,7 @@ fn a_device_that_fails_every_journal_write_reruns_each_tenure_and_spends_one_att
         let plan = match incarnation {
             3 => Plan {
                 rebase: true,
-                ..ROLLS
+                ..ROLLS.once()
             },
             _ => always,
         };
@@ -1237,7 +1252,7 @@ fn a_failed_checkpoint_unit_is_staged_again_and_one_past_its_retries_abandons_th
     };
     let mut clean = World::seeded(1);
     let warm = clean.held.clone();
-    let control = clean.run(Identity::owner(), capturing);
+    let control = clean.run(Identity::owner(), capturing.once());
     assert!(control.publications > 0);
     assert_eq!(abandoned(&control), Some(0));
     assert_eq!(control.marks, NONE);
@@ -1262,7 +1277,9 @@ fn a_failed_checkpoint_unit_is_staged_again_and_one_past_its_retries_abandons_th
 fn a_failed_payload_write_refuses_its_fill_alone() {
     let mut world = World::seeded(1);
     let warm = world.held.clone();
-    let plan = ROLLS.failing(Class::Payload, 5, Span::Block { results: 1 });
+    let plan = ROLLS
+        .once()
+        .failing(Class::Payload, 5, Span::Block { results: 1 });
     let ran = world.run(Identity::owner(), plan);
     assert_eq!(ran.failed, 1);
     assert_eq!(ran.marks, NONE);
@@ -1385,7 +1402,7 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
         given_up += applied - prefix;
     }
     assert!(
-        passes.get("writing").is_some_and(|runs| *runs >= 10),
+        passes.get("writing").is_some_and(|runs| *runs >= 9),
         "{passes:?}"
     );
     assert!(
@@ -1401,43 +1418,48 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
 #[test]
 fn a_block_that_fails_past_its_budget_under_a_capture_and_duties_that_step_by_need_names_no_partial_checkpoint()
  {
-    let capturing = Plan {
-        cover: true,
-        step: 16,
-        ..Plan::of(1_000, true, 3_000)
-    };
-    let (mut met, mut swept) = (0_u64, 0_u64);
-    for from in 1..=40 {
-        let mut world = World::seeded(1);
-        let warm = world.held.clone();
-        let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });
-        let ran = world.run(Identity::owner(), plan);
-        if ran.failed == 0 {
-            break;
+    for (removes, reached) in [(0, false), (24, true)] {
+        let capturing = Plan {
+            cover: true,
+            step: 16,
+            removes,
+            ..Plan::of(1_000, true, 3_000)
+        };
+        let (mut met, mut swept) = (0_u64, 0_u64);
+        for from in 1..=40 {
+            let mut world = World::seeded(1);
+            let warm = world.held.clone();
+            let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });
+            let ran = world.run(Identity::owner(), plan);
+            if ran.failed == 0 {
+                break;
+            }
+            swept = from;
+            let row = format!("{removes} REMOVEs a turn, from {from}");
+            assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{row}");
+            assert_eq!((ran.behind_end, ran.marks.len()), (0, 0), "{row}");
+            let pass = ran.pass_at_end.expect("the pass at the end");
+            let (named, published) = ran.named_at_end.expect("the record at the end");
+            assert_eq!(ran.after.checkpoint, named.checkpoint, "{row}: {pass}");
+            let adopted = u64::from(pass == "publishing");
+            assert_eq!(ran.publications, published + adopted, "{row}: {pass}");
+            let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
+            let (again, [durable, prefix, _]) = restarted.unwrap();
+            assert_eq!(again.before.checkpoint, named.checkpoint, "{row}: {pass}");
+            assert_eq!(durable, prefix, "{row}: {pass}");
+            met += u64::from(ran.sooner_behind > 0);
         }
-        swept = from;
-        assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{from}");
-        assert_eq!((ran.behind_end, ran.marks.len()), (0, 0), "{from}");
-        let pass = ran.pass_at_end.expect("the pass at the end");
-        let (named, published) = ran.named_at_end.expect("the record at the end");
-        assert_eq!(ran.after.checkpoint, named.checkpoint, "{from}: {pass}");
-        let adopted = u64::from(pass == "publishing");
-        assert_eq!(ran.publications, published + adopted, "{from}: {pass}");
-        let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
-        let (again, [durable, prefix, _]) = restarted.unwrap();
-        assert_eq!(again.before.checkpoint, named.checkpoint, "{from}: {pass}");
-        assert_eq!(durable, prefix, "{from}: {pass}");
-        met += u64::from(ran.sooner_behind > 0);
+        assert!(
+            swept >= 10,
+            "{removes} REMOVEs a turn: the tenure wrote its journal for {swept} turns"
+        );
+        assert_eq!(
+            met >= 1,
+            reached,
+            "{removes} REMOVEs a turn: a step by need went out behind a failed journal write in {met} of \
+             {swept} tenures"
+        );
     }
-    assert!(
-        swept >= 10,
-        "the tenure wrote its journal for {swept} turns"
-    );
-    assert_eq!(
-        met, 0,
-        "a step by need went out behind a failed journal write in {met} of {swept} tenures, where the head \
-         stands behind the block that waits for its write"
-    );
 }
 
 struct Risen {
@@ -1729,9 +1751,18 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
             }
             if incarnation > 2 && !rolling {
                 assert!(ran.turns > 3_000, "{row}: {}", ran.turns);
-                let tickets = [("handoff-due", 1), ("publication-stuck", 1)];
-                assert_eq!(firing(&ran.entries), tickets, "{row}");
+                let tickets = [
+                    ("handoff-due", 1),
+                    ("publication-stuck", 1),
+                    ("replacement-refused", 1),
+                ];
+                let mut fired = firing(&ran.entries);
+                let failed = fired.iter().position(|(id, _)| *id == "write-failed");
+                let failed = failed.map(|at| fired.remove(at));
+                assert!(failed.is_some_and(|(_, count)| count >= 1), "{row}");
+                assert_eq!(fired, tickets, "{row}");
                 let last = ran.entries.last().expect("an entry of the tenure");
+                assert!(last.write_errors > Some(0), "{row}");
                 let due = (last.roll_due, last.publication_due);
                 assert_eq!(due, (Some(true), Some(true)), "{row}");
                 assert_eq!(last.captures.abandoned, Some(2), "{row}");

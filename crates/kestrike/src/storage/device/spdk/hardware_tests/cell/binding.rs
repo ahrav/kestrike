@@ -2058,6 +2058,39 @@ pub(crate) fn warm_reads_peak<P: crate::storage::Platform, D: crate::storage::Di
     Some(volume.recovery_report().warm_reads_peak)
 }
 
+/// The cell's device directory, held by one descriptor. [`DeviceDir::open`] opens the entry at the directory's name itself (`O_NOFOLLOW`), and [`DeviceDir::path`] stays anchored to the held directory even if its original name refers to another entry.
+#[derive(Debug)]
+pub(crate) struct DeviceDir(bind::HeldDirectory);
+
+impl DeviceDir {
+    /// `open` returns `Ok(None)` on `NotFound` and propagates all other errors, including errors for a symlink or other non-directory entry at `dir`.
+    pub(crate) fn open(dir: &Path) -> io::Result<Option<Self>> {
+        let parent = bind::HeldDirectory::containing(dir);
+        match parent.and_then(|(parent, name)| parent.subdirectory(name)) {
+            Ok(held) => Ok(Some(Self(held))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn metadata(&self) -> io::Result<fs::Metadata> {
+        self.0.metadata()
+    }
+
+    /// The returned path resolves to the held directory while `self` lives.
+    pub(crate) fn path(&self) -> PathBuf {
+        self.0.anchored()
+    }
+}
+
+pub(crate) const FORMAT_IDS: bool = true;
+
+pub(crate) fn format_id<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, P, D>,
+) -> Option<u128> {
+    (volume.format_id()).map(|format| u128::from_be_bytes(format.bytes()))
+}
+
 pub(crate) fn patch_sets() -> (Option<&'static str>, &'static str) {
     (spdk_sys::INSTALL_PATCHES, spdk_sys::COMMIT_PATCHES)
 }
@@ -2137,10 +2170,16 @@ pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), Str
 pub(crate) fn warm_clock<D: crate::storage::Disk>(
     volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> Option<String> {
+    let (cause, reason) = {
+        let warm = &volume.recovery_report().warm;
+        (warm.cause, warm.reason)
+    };
+    if cause != Some(crate::storage::LoadCause::Clock) {
+        return None;
+    }
     if let Some(crate::storage::Trust::Untrusted(cause)) = volume.report().clock.trust {
         return Some(format!("{cause:?}"));
     }
-    let reason = volume.recovery_report().warm.reason;
     reason.map(|reason| format!("warm load {reason:?}"))
 }
 
@@ -2156,21 +2195,321 @@ pub(crate) fn label(records: Option<&Records>) -> &'static str {
     }
 }
 
-pub(crate) fn shape_of(kind: DeviceKind) -> serde_json::Value {
-    let granted = crate::storage::AttachShape::expected(kind, super::owner::CHUNK_LEN);
+pub(crate) fn members_of(shape: &crate::storage::AttachShape) -> serde_json::Value {
     serde_json::json!({
-        "read_ops": granted.read_ops,
-        "read_commands": granted.read_commands,
-        "read_ahead": granted.read_ahead,
-        "buffer_bytes": granted.buffer_bytes,
-        "table_depth": granted.table_depth,
-        "metadata_commands": granted.metadata_commands,
-        "write_join": granted.write_join,
+        "read_ops": shape.read_ops,
+        "read_commands": shape.read_commands,
+        "read_ahead": shape.read_ahead,
+        "buffer_bytes": shape.buffer_bytes,
+        "table_depth": shape.table_depth,
+        "metadata_commands": shape.metadata_commands,
+        "write_join": shape.write_join,
     })
 }
 
-pub(crate) fn selected(kind: &str) -> Option<serde_json::Value> {
-    DeviceKind::parse(kind).map(shape_of)
+/// The grant of the host's plan for the rates stated of a run's volume, beside the reservation limits the run's owner serves under. A rated run derives the bounds of its attach from the two: the command table and its shares, the read-ahead, the storage poll, the buffers and the open writes. A run that states no rate derives them from the plan of no rate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Rated {
+    pub(crate) host: crate::storage::HostGrant,
+    pub(crate) limits: ReservationLimits,
+}
+
+/// The two variables a refusal of the volume's rates names.
+pub(crate) const RATES: &str = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC";
+
+/// The grant of the plan of an owner's start on the kind `kind` whose volume states `rates`, the operations and the bytes of a second, under `limits`. `None` where no rate is stated. [`Plan::starting`](crate::host::plan::Plan::starting) decides: a rate that an owner's start refuses is refused here in the plan's words, and a rate it plans is taken.
+///
+/// # Errors
+///
+/// Each error starts with [`RATES`]: a kind the product plans no start for, then the plan's refusal.
+pub(crate) fn granted(
+    kind: &str,
+    rates: Option<(u64, u64)>,
+    limits: ReservationLimits,
+) -> Result<Option<Rated>, String> {
+    granted_by(kind, rates, limits, crate::host::plan::Plan::starting)
+}
+
+/// [`granted`] with `start` as the constructor that decides on the rates.
+///
+/// # Errors
+///
+/// Those of [`granted`].
+pub(crate) fn granted_by(
+    kind: &str,
+    rates: Option<(u64, u64)>,
+    limits: ReservationLimits,
+    start: crate::host::plan::sizing::Planner,
+) -> Result<Option<Rated>, String> {
+    let Some((operations, bytes)) = rates else {
+        return Ok(None);
+    };
+    let refused = |why: String| format!("{RATES}: {why}");
+    let kind = DeviceKind::parse(kind)
+        .ok_or_else(|| refused(format!("the product plans no start for the kind {kind}")))?;
+    let rates = (Some(operations), Some(bytes));
+    let plan = plan_of(kind, rates, Some(limits), start);
+    let host = plan.map_err(|plan| refused(plan.to_string()))?.grant();
+    Ok(Some(Rated { host, limits }))
+}
+
+/// The plan a run over a device of `kind` derives the bounds of its attach from: the plan of the rates `rated` holds, under its limits, or the plan of no rate. [`Plan::of`](crate::host::plan::Plan::of) makes it, which plans the table of a rate that [`granted`] admitted.
+///
+/// # Errors
+///
+/// The plan's refusal, in its words.
+fn planned(kind: DeviceKind, rated: Option<&Rated>) -> Result<crate::host::plan::Plan, String> {
+    let (rates, limits) = match rated {
+        Some(rated) => (
+            (rated.host.operations, rated.host.bytes),
+            Some(rated.limits),
+        ),
+        None => ((None, None), None),
+    };
+    let plan = plan_of(kind, rates, limits, crate::host::plan::Plan::of);
+    plan.map_err(|refused| refused.to_string())
+}
+
+/// The plan that `plan` makes of a start over a device of `kind` whose volume states `rates`, under `limits` where they are given and under the plan's own where they are not.
+fn plan_of(
+    kind: DeviceKind,
+    rates: (Option<u64>, Option<u64>),
+    limits: Option<ReservationLimits>,
+    plan: crate::host::plan::sizing::Planner,
+) -> Result<crate::host::plan::Plan, crate::host::plan::Refused> {
+    let row = bind::identities().find(|&(listed, _, _)| listed == kind);
+    let mapped = NvmeBinding {
+        volume: String::new(),
+        bdf: String::new(),
+        nsid: 1,
+        sector_size: 512,
+        capacity: 0,
+        original_driver: String::new(),
+        original_override: None,
+        kind,
+        serial: String::new(),
+        pci: row.map_or((0, 0), |(_, _, pci)| pci),
+    };
+    crate::host::plan::sizing::rated(&mapped, rates, limits, plan)
+}
+
+/// # Errors
+///
+/// The refusal of [`planned`]. A kind plans with no rate stated.
+pub(crate) fn shape_of(
+    kind: DeviceKind,
+    rated: Option<&Rated>,
+) -> Result<crate::storage::AttachShape, String> {
+    Ok(planned(kind, rated)?.shaped().shape)
+}
+
+/// The memory node of `processor`, where the host states one.
+pub(crate) fn node_of(processor: u32) -> Option<u32> {
+    bind::node_of(&bind::Host::system(), processor)
+}
+
+/// The platform of a storage on the memory node `node`: its mappings lie on the node they are bound to. A run
+/// whose processor names no node takes a heap that binds nothing.
+pub(crate) fn platform_on(node: Option<u32>) -> TestPlatform {
+    node.map_or_else(
+        || TestPlatform::heap(4096),
+        |_| TestPlatform::placed_heap(4096),
+    )
+}
+
+/// The storage poll of the host's plan for a volume of `kind`.
+///
+/// # Errors
+///
+/// The refusal of [`planned`].
+pub(crate) fn tick(
+    kind: &str,
+    rated: Option<&Rated>,
+) -> Result<crate::storage::TickConfig, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(super::super::TICK);
+    };
+    Ok(planned(kind, rated)?.tick())
+}
+
+/// The read and write buffers of the host's plan for a volume of `kind`.
+///
+/// # Errors
+///
+/// The refusal of [`planned`].
+pub(crate) fn buffers(kind: &str, rated: Option<&Rated>) -> Result<Option<(u32, u32)>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    let shaped = planned(kind, rated)?.shaped();
+    Ok(Some((shaped.read_buffers, shaped.write_buffers)))
+}
+
+/// # Errors
+///
+/// The refusal of [`planned`].
+pub(crate) fn puts(kind: &str, rated: Option<&Rated>) -> Result<Option<u32>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(planned(kind, rated)?.shaped().puts))
+}
+
+/// # Errors
+///
+/// The refusal of [`planned`].
+pub(crate) fn selected(
+    kind: &str,
+    rated: Option<&Rated>,
+) -> Result<Option<serde_json::Value>, String> {
+    let Some(kind) = DeviceKind::parse(kind) else {
+        return Ok(None);
+    };
+    Ok(Some(members_of(&shape_of(kind, rated)?)))
+}
+
+/// The events one poll of the owner over `volume` may push.
+pub(crate) fn events<D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> usize {
+    crate::net::tick_events(&volume.read_shape())
+}
+
+/// What an owner runs a volume under. [`ran`] reads it from the attached volume and [`product`] from the host's
+/// plan for the attached device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct Bounds {
+    pub(crate) queue_pairs: u32,
+    pub(crate) table_depth: u32,
+    pub(crate) read_ops: u32,
+    pub(crate) read_commands: u32,
+    pub(crate) read_ahead: u8,
+    pub(crate) metadata_commands: u32,
+    pub(crate) write_commands: u32,
+    pub(crate) open_writes: u32,
+    pub(crate) write_join: u32,
+    pub(crate) buffer_bytes: u32,
+    pub(crate) read_buffers: u32,
+    pub(crate) write_buffers: u32,
+    pub(crate) maintenance_buffers: u32,
+    pub(crate) submit_burst: u32,
+    pub(crate) terminal_burst: u32,
+    pub(crate) validate_bytes: usize,
+    pub(crate) events: usize,
+}
+
+pub(crate) fn ran<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+) -> Bounds {
+    use crate::storage::PoolKind;
+    let (tick, table_depth, write_commands, open_writes) = volume.run_bounds();
+    let (events, reads, storage) = (events(volume), volume.read_shape(), volume.storage());
+    let pool = |kind| arena.config().pool(kind);
+    let table = volume.table_mut();
+    Bounds {
+        queue_pairs: super::device::granted(table.attach_facts())
+            .map_or(1, |(_, queue)| queue.pairs),
+        table_depth,
+        read_ops: reads.read_ops,
+        read_commands: storage.read_commands,
+        read_ahead: reads.read_ahead,
+        metadata_commands: storage.metadata_commands,
+        write_commands,
+        open_writes,
+        write_join: storage.write_join,
+        buffer_bytes: pool(PoolKind::ReceiveWrite).buffer_len,
+        read_buffers: pool(PoolKind::ReadResponse).count,
+        write_buffers: pool(PoolKind::ReceiveWrite).count,
+        maintenance_buffers: pool(PoolKind::Maintenance).count,
+        submit_burst: tick.submit_burst,
+        terminal_burst: tick.terminal_burst,
+        validate_bytes: tick.validate_bytes,
+        events,
+    }
+}
+
+/// `None` for a driver that states no kind, for one the plan's shape cannot lower to and for a kind whose plan under `rated` is refused.
+pub(crate) fn product<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    rated: Option<&Rated>,
+) -> Option<Bounds> {
+    use crate::storage::{AttachShape, DriverGrant, ReadShape};
+    let reads = volume.read_shape();
+    let table = volume.table_mut();
+    let kind = table.attach_facts()?.kind;
+    let limits = table.reservation_limits();
+    let plan = planned(kind, rated).ok()?;
+    let driver = DriverGrant::of(table.geometry(), limits);
+    let asked = DriverGrant {
+        queue: DriverGrant::expected(kind, None).queue,
+        ..driver
+    };
+    let derived = |driver| {
+        AttachShape::derive(Some(kind), driver, super::owner::CHUNK_LEN, &plan.grant()).ok()
+    };
+    let asked = derived(&asked)?;
+    let shaped = match driver.queue < u32::from(asked.shape.table_depth) {
+        true => derived(&driver)?,
+        false => asked,
+    };
+    let (shape, tick) = (
+        shaped.shape,
+        crate::host::plan::lowered_tick(plan.tick(), &shaped),
+    );
+    Some(Bounds {
+        queue_pairs: plan.spdk().queue_pairs,
+        table_depth: u32::from(shape.table_depth),
+        read_ops: shape.read_ops,
+        read_commands: shape.read_commands,
+        read_ahead: shape.read_ahead,
+        metadata_commands: shape.metadata_commands,
+        write_commands: shaped.write_commands,
+        open_writes: shaped.open_writes,
+        write_join: shape.write_join,
+        buffer_bytes: shape.buffer_bytes,
+        read_buffers: shaped.read_buffers,
+        write_buffers: shaped.write_buffers,
+        maintenance_buffers: shaped.maintenance_buffers(),
+        submit_burst: tick.submit_burst,
+        terminal_burst: tick.terminal_burst,
+        validate_bytes: tick.validate_bytes,
+        events: crate::net::tick_events(&ReadShape {
+            read_ops: shape.read_ops,
+            ..reads
+        }),
+    })
+}
+
+/// Holds `volume` to the open writes of the host's plan, as the serving start does behind its attach.
+pub(crate) fn bounded<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    rated: Option<&Rated>,
+) {
+    if let Some(product) = product(volume, rated) {
+        volume.bound_open_writes(product.open_writes);
+    }
+}
+
+/// Holds `volume` to the open writes of the plan of `rated`'s rates where the attach's rig bounded it. A rig whose shape is the host's plan bounds its volume by the plan of no rate, and an attach leaves the bound unset on every other volume, which then keeps none.
+pub(crate) fn rebounded<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    rated: &Rated,
+) {
+    let (_, _, _, open_writes) = volume.run_bounds();
+    if open_writes != u32::MAX {
+        bounded(volume, Some(rated));
+    }
+}
+
+/// The two objects a run's record states: the bounds the owner over `volume` ran under and the product's own.
+pub(crate) fn compared<D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, TestPlatform, D>,
+    arena: &crate::storage::BufferArena<TestPlatform>,
+    rated: Option<&Rated>,
+) -> Option<(serde_json::Value, serde_json::Value)> {
+    let (ran, product) = (ran(volume, arena), product(volume, rated)?);
+    Some((serde_json::json!(ran), serde_json::json!(product)))
 }
 
 pub(crate) fn shape_admitted<D: crate::storage::Disk>(
@@ -2178,8 +2517,22 @@ pub(crate) fn shape_admitted<D: crate::storage::Disk>(
     arena: &crate::storage::BufferArena<TestPlatform>,
     disk: &D,
     depth: u16,
+    rated: Option<&Rated>,
 ) -> Option<bool> {
-    Some(crate::storage::AttachShape::admit_granted(storage, arena, disk, depth).is_ok())
+    use crate::storage::device::ShapeHeld;
+    use crate::storage::{AttachShape, HostGrant};
+    let facts = disk.attach_facts();
+    let kind = facts.map(|facts| facts.kind);
+    let planned = || kind.map_or(HostGrant::UNSTATED, HostGrant::planned);
+    let host = rated.map_or_else(planned, |rated| rated.host);
+    let driver = (disk.geometry(), disk.reservation_limits());
+    let held = ShapeHeld::of(storage, arena);
+    let shaped = AttachShape::admit_derived(&held, driver, kind, depth, &host);
+    let paired = match super::device::granted(facts) {
+        Some((requested, queue)) => queue.pairs >= requested,
+        None => kind.is_none_or(|kind| AttachShape::queue_pairs(kind) == 1),
+    };
+    Some(paired && shaped.is_ok_and(|shaped| shaped.shape.table_depth == depth))
 }
 
 pub(crate) const WAITS: &str = "Recovery::Waits";
@@ -2265,6 +2618,9 @@ pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
 
 mod held_log;
 pub(crate) use held_log::HeldLog;
+
+mod bounded;
+pub(crate) use bounded::{bounded_limits, draw_bounded, serving_member, window_ended};
 
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     use std::num::{NonZeroU16, NonZeroU32};

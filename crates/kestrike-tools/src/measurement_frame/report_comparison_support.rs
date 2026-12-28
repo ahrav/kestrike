@@ -76,9 +76,10 @@ pub(crate) fn campaign_id_of(
 ///
 /// # Panics
 ///
-/// `words_of` panics where `cell` names no term.
+/// `words_of` panics where the decode of `cell` finds no room, and where `cell` names no term.
 pub(crate) fn words_of(cell: &str) -> [Text; 3] {
     term(&Text::from(cell))
+        .expect("the key's decode finds room")
         .unwrap_or_else(|| panic!("the cell key {cell} names a term"))
         .words
 }
