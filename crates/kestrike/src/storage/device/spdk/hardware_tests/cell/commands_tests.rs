@@ -405,7 +405,7 @@ fn an_owner_hands_back_only_while_its_start_is_the_last() {
         "the release freed the lock"
     );
     started(&scratch.anchored(), 2);
-    let lock = OwnerLock::acquire(dir).unwrap();
+    let lock = acquired_once_free(dir).unwrap();
     assert!(!returned(dir, 1, lock, held, release));
     assert_eq!(acts.get(), (1, 1), "a superseded start");
     assert!(acquired_once_free(dir).is_ok(), "the lock is free");
@@ -1969,7 +1969,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     started(&scratch.anchored(), 1);
     taken(dir, 1, BOOT, false).unwrap();
     std::fs::write(dir.join(&other), b"{}\n").unwrap();
-    let lock = OwnerLock::acquire(dir).unwrap();
+    let lock = acquired_once_free(dir).unwrap();
     let clean = super::measure::Stopped::Clean;
     let custody = (1, Some(BOOT.to_owned()), false);
     assert!(yielded(dir, custody, clean, lock, |_| Ok(()), unheld));
@@ -1979,7 +1979,7 @@ fn a_proven_stop_on_a_host_with_an_iommu_removes_its_own_start_s_took_record() {
     let dir = scratch.path();
     started(&scratch.anchored(), 1);
     std::fs::create_dir(dir.join(&took)).unwrap();
-    let lock = OwnerLock::acquire(dir).unwrap();
+    let lock = acquired_once_free(dir).unwrap();
     let (clean, mut released) = (super::measure::Stopped::Clean, false);
     let release = |_| {
         released = true;
@@ -2010,7 +2010,7 @@ fn an_owner_whose_lock_holds_another_directory_than_its_state_path_enters_no_ten
     for dir in [dir, other.path()] {
         assert!(!dir.join(record_name("tenure", 1)).exists());
     }
-    let own = OwnerLock::acquire(dir).unwrap();
+    let own = acquired_once_free(dir).unwrap();
     assert!(super::commands::entered(&base, 1, own).is_ok());
     assert!(dir.join(record_name("tenure", 1)).exists());
 }
@@ -5109,7 +5109,7 @@ fn an_owner_past_the_scan_budget_clears_its_mark_and_hands_back_unless_a_later_s
         "a proven stop of the last start: clean, released behind a cleared mark, no mark left"
     );
     assert!(!dir.join(record_name("took", 1)).exists());
-    let lock = OwnerLock::acquire(dir).unwrap();
+    let lock = acquired_once_free(dir).unwrap();
     assert!(still_last(dir, 1, &lock).is_ok(), "the last start");
     drop(lock);
 
@@ -5117,7 +5117,7 @@ fn an_owner_past_the_scan_budget_clears_its_mark_and_hands_back_unless_a_later_s
     let dir = scratch.path();
     past(dir);
     started(&scratch.held_at(dir), 2);
-    let lock = OwnerLock::acquire(dir).unwrap();
+    let lock = acquired_once_free(dir).unwrap();
     let superseded = still_last(dir, 1, &lock).unwrap_err();
     assert_eq!(superseded.code, "superseded");
     let release = |_: OwnerLock| -> Result<(), String> { panic!("a superseded owner released") };
@@ -5131,7 +5131,7 @@ fn an_owner_past_the_scan_budget_clears_its_mark_and_hands_back_unless_a_later_s
     ));
     assert!(custody_held(dir, BOOT), "a later start keeps the mark");
     assert!(dir.join(record_name("took", 1)).exists());
-    let lock = OwnerLock::acquire(dir).unwrap();
+    let lock = acquired_once_free(dir).unwrap();
     let unentered = entered(&base(dir), 2, lock).unwrap_err();
     assert_eq!(unentered.code, "history", "the owner's entry");
     assert!(!dir.join(record_name("tenure", 2)).exists());
@@ -5148,7 +5148,7 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
         panic!("stop read its kind behind a reading at or past its window's end")
     };
     for (what, late) in [("at the end", end), ("past the end", end + 1)] {
-        let held = std::cell::Cell::new(Some(lifecycle(dir).unwrap()));
+        let held = std::cell::Cell::new(Some(lifecycle_once_free(dir).unwrap()));
         let mut calls = 0_u64;
         let mut clock = || {
             calls += 1;
@@ -6260,7 +6260,7 @@ fn the_owner_of_the_last_start_enters_once() {
     started(&scratch.anchored(), 1);
     started(&scratch.anchored(), 2);
     let code = |ordinal| {
-        let lock = OwnerLock::acquire(dir).unwrap();
+        let lock = acquired_once_free(dir).unwrap();
         let entry = entered(&base, ordinal, lock);
         entry.map(drop).map_err(|refused| refused.code)
     };
@@ -6433,7 +6433,7 @@ fn an_empty_start_history_admits_no_owner_at_its_entry_behind_its_attach_or_at_i
     for ordinal in [0, 1] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
-        let lock = || OwnerLock::acquire(dir).unwrap();
+        let lock = || acquired_once_free(dir).unwrap();
         let entry = entered(&base, ordinal, lock()).unwrap_err();
         assert_eq!(entry.code, "history", "the entry of ordinal {ordinal}");
         let tenure = dir.join(record_name("tenure", ordinal));
@@ -6745,7 +6745,7 @@ fn one_start_of_a_state_directory_holds_its_start_lock() {
         }),
     ];
     for (way, leave) in ways {
-        let held = lifecycle(dir).unwrap();
+        let held = lifecycle_once_free(dir).unwrap();
         let first = std::fs::metadata(&name).unwrap().ino();
         leave();
         assert_eq!(taken(), busy, "{way}: a second command beside the holder");
@@ -6760,7 +6760,8 @@ fn one_start_of_a_state_directory_holds_its_start_lock() {
     }
     let guard = std::fs::File::open(dir).unwrap();
     guard.try_lock().unwrap();
-    let held = lifecycle(dir).expect("a directory whose own descriptor another holds by flock");
+    let held =
+        lifecycle_once_free(dir).expect("a directory whose own descriptor another holds by flock");
     assert_eq!(taken(), busy);
     drop((held, guard));
     let taking = std::fs::File::open(&name).unwrap();
@@ -9596,7 +9597,7 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
         drop(held);
         Ok(())
     };
-    let lock = OwnerLock::acquire(dir).unwrap();
+    let lock = acquired_once_free(dir).unwrap();
     assert!(!yielded(dir, (1, None, true), Clean, lock, release, unheld));
     let under = Some(Err(std::io::ErrorKind::WouldBlock));
     assert_eq!(released, under, "an unknown boot id");
@@ -9604,7 +9605,7 @@ fn a_proven_stop_clears_its_starts_mark_and_releases_and_reads_clean_only_with_e
     let scratch = Scratch::new();
     let dir = scratch.path();
     started(&scratch.anchored(), 1);
-    let lock = OwnerLock::acquire(dir).unwrap();
+    let lock = acquired_once_free(dir).unwrap();
     let mut released = None;
     let release = |held: OwnerLock| {
         released = Some(
@@ -10660,7 +10661,7 @@ fn an_owner_enters_within_its_reserve_and_is_refused_behind_its_attach_past_the_
         let dir = scratch.path();
         let base = super::exercise_tests::base(dir);
         started(&scratch.anchored(), 1);
-        let lock = OwnerLock::acquire(dir).unwrap();
+        let lock = acquired_once_free(dir).unwrap();
         let lock = entered(&base, 1, lock).unwrap();
         filled_to(dir, entries);
         let teardowns = std::cell::Cell::new(0);
@@ -19520,7 +19521,7 @@ fn a_fill_and_a_check_that_add_entries_beside_a_held_lifecycle_lock_are_refused(
     assert_eq!(cell.fill(&mut mem), 0, "a fill behind the span");
     assert!(cell.dir().join(LEDGER).is_file());
     let asked = mem.asked;
-    let held = lifecycle(cell.dir()).unwrap();
+    let held = lifecycle_once_free(cell.dir()).unwrap();
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
     assert_eq!(exit, 0, "a check over a standing ledger: {out}");
     assert!(mem.asked > asked, "the check sent its requests");
@@ -19707,7 +19708,7 @@ fn a_lock_file_whose_open_would_block_is_an_open_error_and_no_held_lock() {
         0
     );
     drop(leased);
-    let held = lifecycle(dir).unwrap();
+    let held = lifecycle_once_free(dir).unwrap();
     let busy = roomed(base, "fill", FILL_RESERVE).map(drop);
     assert_eq!(busy.map_err(|(exit, _)| exit), Err(2), "a held lock");
     assert_eq!(cell.fill(&mut mem), 2, "a fill beside a held lock");
@@ -23788,7 +23789,7 @@ fn a_stop_s_release_takes_no_binding_that_a_measure_made_beside_it() {
             _ => {
                 measure();
                 let made = bound.take().expect("a measure with the lock free binds");
-                let tenure = OwnerLock::acquire(&state).expect("the tenure's owner lock");
+                let tenure = acquired_once_free(&state).expect("the tenure's owner lock");
                 drop(held.take());
                 let mut units = Measuring {
                     attempt: &mut idle,
