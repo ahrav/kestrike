@@ -4097,9 +4097,10 @@ still land on it.
 
 The takeover history tests in
 `crates/kestrike/src/net/takeover_history_tests.rs` witness model cases'
-outcomes through the Rust code and judge each run with the history oracle.
-But for the trace replay of `run-slotsExhausted`, each test is written by hand
-to reach the outcome a case's table entry states. No ITF trace, model digest or
+outcomes through the Rust code. But for the trace replay of
+`run-slotsExhausted`, which compares the code's state with the model's, each
+test is written by hand to reach the outcome a case's table entry states, and
+the history oracle judges its run. No ITF trace, model digest or
 registry entry binds a hand-written test to its
 case, so these witnesses carry no trace-replay credit: a change to a model
 run or to its Rust scenario can leave both suites passing. Registered trace
@@ -4108,10 +4109,13 @@ detection replays bind theirs, is part of history-evidence's acceptance. Of the
 cases that the table below lists, the [preservation replay](#replay-against-the-takeover-histories)
 takes `warmTakeover`, `chainABC`, `fencedCrash`, `tombCompleted`, `tombLanded`,
 `tombLost`, `faultLocal`, `faultRepaired` and `slotsExhausted` of that model to
-their last state by a registered trace. No registered trace takes
+their last state by a registered trace. In that replay the removal record of
+`tombCompleted` is durable and not certified by the store, so the certified one
+of the table is a hand-written history's alone. No registered trace takes
 `faultLocalRow`, `faultLocalTwo`, `deposedWrites`, a `-no-end` twin, a suffix
 run or a mutant of the table to its last state, and for those it remains open;
-the takeover record lists it among the activation blockers. A tenure
+the takeover record lists it among the activation blockers. In a hand-written
+history a tenure
 writes its payloads and its checkpoint through the volume, the takeover
 sequence runs over the store double, the reconciler's steps designate a fresh
 host, the successor attaches the same simulated media warm, and a client reads
@@ -4408,23 +4412,30 @@ publishes through a store double whose shard record names no checkpoint. A
 `fill` streams a record through the volume and publishes it. A `capture`
 is a whole pass: its walk, its stage, each unit's write and read-back, and
 `checkpoint::publish`, whose request the store double parks with an unknown
-reply. Each read-back the replay stages covers one unit, through
+reply; the last of `slotsExhausted` ends at its start, which finds no free slot.
+Each read-back the replay stages covers one unit, through
 `Volume::stage_unit_read`; a read-back of several units is held by the cases of
 `crates/kestrike/src/storage/volume/checkpoint_run_tests.rs` and not by this
 replay. `applyId` releases the one parked write. `ackId` reads the record
 and retries that Publish, and the retry's acknowledged write settles the
 possibly named set, so no driven Publish gets its own first reply. `drop`
-is `Storage::evict_step`, and `tombDone` ticks, at most 256 times, the
-volume until the log's durable prefix passes the removal record's block and
-runs slot service. Behind the acknowledged Publish the driver opens the
-tenure's suffix log, which a removal needs, by one more store write. The
+is `Storage::evict_step` and slot service, behind which the retired slot waits
+for its removal record's block. `tombDone` ticks, at most 256 times, the
+volume until the log's durable prefix passes that block and runs slot service,
+behind which none waits. Behind the acknowledged Publish the driver opens the
+tenure's suffix log, which a removal needs, by one more store write, under a
+cold attach's proof that the driver makes, since the fixture's attach names
+another volume than the store's record. The
 clock repeats one sample and the log opens with a flush interval of 0,
 so a removal record's block is due at once. No owner turn starts these
 captures: the driver starts each by the test's `start_capture`, which
 skips the pass policy.
 
 From a run's first damage, repeated landing or loss on, the store and the
-media stand in the world of the takeover histories. `corrupt` flips each
+media stand in the world of the takeover histories. Building it adds two inputs
+that no step of the first tenure made: its fence on coverage page 0, and a
+reservation table in which the record's owner holds and its standby is
+registered. `corrupt` flips each
 byte of a payload unit. `landId` of a fill lands the tenure's own write of
 that unit again; of a removal record, the device executes the block's waiting
 write and posts no completion, so the tenure is lost with that write
@@ -4436,7 +4447,8 @@ preempt, and a successor whose trace takes no `fence` is lost there. `fence`
 is the rest of the call: the preempt, the second Report and the fence of the
 coverage pages. The record's standby takes the first takeover of a run, and
 the reconciler's steps designate a fresh host ahead of the second. `recover`
-attaches the same media warm, brings the successor to `Live` and lets a client
+attaches the same media warm, over a reservation table of its own that lists the
+successor alone, brings the successor to `Live` and lets a client
 read each key.
 
 At the initial state and after each step the replay compares the stored
@@ -4445,9 +4457,11 @@ Publishes; the bytes of the payload units, of the units a capture staged, of a
 slot no capture wrote and of the region's first two blocks, with the model's
 record of each write they hold and of each removal and the cut of each written
 slot; that every
-coverage page is empty; the model's phase, by who stands and by whether the
-record's owner holds the shared reservation; and the model's damaged units,
-by the world's damage rows with no repair behind them. While a tenure serves,
+coverage page is empty; the model's phase, by who stands, which is the driver's
+own account, and, once the world above stands, by whether the record's owner
+holds the shared reservation; and the model's damaged units, by that world's
+damage rows with no repair behind them, of which there is none ahead of it.
+While a tenure serves,
 ahead of the first loss and behind the `recover`, it compares as well the
 resident slots; the order of the version the tenure holds against the stored
 one; the possibly named slots and the count of pending Publishes; the free
@@ -4457,15 +4471,20 @@ bytes against the units no slot holds; and each removal record as durable or
 pending: in the first tenure by its block's LSN against the log's durable
 prefix, with the journal's next position, which is the
 log's head, plus one while its open block holds a record, and behind the
-`recover` by the blocks that stand on the media. Behind a `recover` the driver
+`recover` by the blocks that stand on the media, which reads nothing of the
+load. Behind a `recover` the driver
 builds the possibly named set, and takes the version, from the record that the
 takeover returned; the owner's own are not read. Between a loss and
 a `recover` no tenure stands, so those variables of the model have no reader.
+A completed takeover ends the holder's registration alone and leaves each
+coverage page at the fence of its session, and one that stops ahead of its
+preempt leaves the holder and each registration.
 At a `recover` the keys a client reads whole are those of the model's
 `recovered` entries, the keys whose read ends with the integrity failure are
 those of its `lost` ones, and the load's report counts both as installed and
-no failed unit. The journal blocks' place in the model's free and quarantined
-sets is compared nowhere.
+no failed unit; the storage and that report are read ahead of the client's
+first GET. The journal blocks' place in the model's free and quarantined
+sets and the LSN of a payload's write are compared nowhere.
 
 The code and the model differ at these points, each stated here and in the
 record `preserve-trace-correspondence` in the same words.
@@ -4478,38 +4497,52 @@ record `preserve-trace-correspondence` in the same words.
 
 The unit of the first point is payload unit 0, which the model holds
 quarantined at states 7 to 10 of `tombCompleted` and the allocator holds free
-at state 7; at states 8 to 10 no allocator stands. `tombLanded` and `tombLost`
+at state 7; no tenure serves at states 8 to 10, so no allocator's free set is
+compared there. `tombLanded` and `tombLost`
 take no `tombDone`, so no state of theirs shows it. The version of the second
 point also rises at the writes of the owner's fence and of the designation,
 which stand inside a `takeover` step, and the retry of an `ackId` alone is held
-to its count: it stores and returns the version one above the one it read.
+to its count: it stores and returns the version one above the one it read. The
+opening's write and that of the lost owner's fence are each seen as a rise of
+their own.
 At state 10 of `faultLocal` the model's `free` holds payload unit 1 and its
 `own` of that unit is 0, while the entry of key 1 that the load installed
 holds the extent of that unit, so the allocator does not hold it free; the
 free payload units are compared there less the unit of each entry the model
-counts lost.
+counts lost. The resident slots are compared there with that entry added.
 
 The steps take `fill` 17 times, `capture` 12, `takeover` 10, `lose` and
 `fence` 9 each, `applyId`, `ackId` and `recover` 8 each, `drop` 3, `landId`
 and `corrupt` 2 each and `tombDone` once. The five steps ahead of a first
 removal, damage or loss are the same ones in every trace but
-`slotsExhausted`. Not reached are a Publish that loses its version race, an
+`slotsExhausted`, and counted by the recipe up to each step 45 of the 89 steps
+are distinct. The last successor of `tombLost` and that of `faultRepaired` load
+the same stored record and media as that of `warmTakeover`, and that of
+`tombCompleted` the same as that of `tombLanded`. Not reached are a Publish that
+loses its version race, an
 `applyId` while another Publish stays parked, an acknowledgment that drops a
-slot from the set, a loss with a Publish pending or parked, a fill behind a
+slot from the set or finds a later Publish pending, a loss with a Publish
+pending or parked, a loss, a damage or a fill's repeated landing ahead of the
+first committed Publish, the repeated landing of a row's write, a Certify write
+of the store, a fill behind a
 capture and a capture behind a removal, a fill or a removal between a
 capture and the log's opening being one that the model admits and the code
-refuses, an invalidation, an expiry, a refused fill or eviction, damage of a
-row unit, damage or a landing behind a loss, a landing on a quarantined unit,
+refuses, an eviction with no removal record, a second removal record, an
+invalidation, an expiry, a refused fill or eviction, damage of a
+row unit, damage or a landing behind a loss, a landing on a quarantined unit, a
+command of a deposed tenure or one that waits at a preempt,
 and a step of a successor behind its `recover`. So each
 compared cut and removal's LSN is 0, each parked Publish expects the stored
-version, the named slot is none or 0, the tenure is 1 to 3 and no row slot is
+version, the named slot is none or 0, the tenure is 1 to 3, three less than the
+stored attempts, and no row slot is
 quarantined.
 
 A driver that does not retry an acknowledged Publish fails `warmTakeover` at
 state 5 on the pending Publishes, one that leaves either of the stage's two
 units unread fails it at state 3, where the Publish is refused `Unverified`,
-and a store double that acknowledges the retry of that Publish and keeps its
-record fails it at state 5 on the retry's write. A driver that drops the
+and a store double that acknowledges the retry of that Publish, or the opening's
+write behind it, and keeps its record fails it at state 5 on that write. A
+driver that drops the
 `tombDone` of `tombCompleted`, the `corrupt` of `faultLocal` or the preempt of
 `warmTakeover` fails at that step's state. Where it compares no state from
 there to the `recover`, and of the preempt from the `takeover` ahead of it, it
@@ -4518,7 +4551,9 @@ fails at the `recover`: the removed key 0 is recovered at state
 under at state 9. A planted defect that takes a Publish of unknown outcome out
 of the set fails `slotsExhausted` at state 2, and one of the delta replay that
 applies no removal record and one of the warm load that holds no restored
-extent each fail `tombLanded` at state 11. Each of 77 edits to a recorded
+extent each fail `tombLanded` at state 11. A registration of the middle
+successor of `chainABC` that ends by no step fails at state 8, and a run fails
+at its end where a state was compared nowhere. Each of 82 edits to a recorded
 state, one or more for each compared variable, fails its trace at that state.
 The `preserve-replay` case makes the traces again with
 `preserve_fixtures`, requires each to equal its committed fixture byte

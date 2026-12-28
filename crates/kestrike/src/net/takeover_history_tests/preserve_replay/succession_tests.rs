@@ -7,7 +7,7 @@ use super::super::deposed_commands::Windowed;
 use super::super::{
     Answer, Event, Serving, Source, World, content, fence_ahead, first, serve, store_client,
 };
-use super::{KEYS, Replay, State, holds, object};
+use super::{Driver, KEYS, Replay, State, holds, object};
 use crate::failover::evidence::Pair;
 use crate::failover::records::Host;
 use crate::failover::restart::{Failed, LocalSource, Restarted};
@@ -15,7 +15,7 @@ use crate::failover::takeover::Check;
 use crate::failover::takeover::tests::takeover_of;
 use crate::storage::MetadataOutcome;
 use crate::storage::checkpoint::PossiblyNamed;
-use crate::storage::store_tests::{shard, stored};
+use crate::storage::store_tests::{page, shard, stored};
 use crate::storage::warm_sim::{TenureA, block_unit, checkpoint_entries, layout};
 
 use super::tenure_tests::Tenure;
@@ -28,6 +28,8 @@ pub(super) struct Scene<'s, 'a> {
     pub(super) world: Option<World>,
     /// What a successor's takeover returned, until its loss or its attach.
     taken: Option<Restarted>,
+    /// The pair of the last successor that was stopped ahead of its preempt, which stays registered.
+    stopped: Option<Pair>,
 }
 
 impl<'s, 'a> Scene<'s, 'a> {
@@ -36,6 +38,7 @@ impl<'s, 'a> Scene<'s, 'a> {
             tenure: Some(tenure),
             world: None,
             taken: None,
+            stopped: None,
         }
     }
 
@@ -60,7 +63,7 @@ impl<'s, 'a> Scene<'s, 'a> {
         if self.world.is_none() {
             let tenure = self.first()?;
             let named = stored(&tenure.records).1.checkpoint;
-            let named = named.ok_or("a loss with no named checkpoint")?;
+            let named = named.ok_or("the store names no checkpoint to build a world on")?;
             let media = tenure.dev.control.shared_media();
             let entries = checkpoint_entries(tenure.storage, &media, (shard(), named));
             let a = TenureA {
@@ -94,6 +97,12 @@ fn pair_of(world: &World, host: Host) -> Option<Pair> {
     world.host(host).1.local().ok().map(|local| local.pair())
 }
 
+/// Ends the registration of `pair` in the shared reservation, as no step of a trace does.
+fn unregister(world: &World, pair: Option<Pair>) {
+    let mut reservation = world.reservation.borrow_mut();
+    (reservation.entries).retain(|entry| Some(entry.pair) != pair);
+}
+
 /// The pair that holds the shared reservation, and each registered pair.
 fn registrants(world: &World) -> (Option<Pair>, Vec<Pair>) {
     let reservation = world.reservation.borrow();
@@ -115,8 +124,8 @@ impl Replay<'_> {
         Ok(())
     }
 
-    /// Lands model write `w` while its attempt lives: a fill's payload write again, or a removal record's block for the
-    /// first time, its completion left out.
+    /// Lands model write `w`: a fill's payload write again, or, while the first tenure stands, the one removal record
+    /// whose block waits for its first landing, its completion left out.
     pub(super) fn land(&mut self, scene: &mut Scene<'_, '_>, w: i64) -> Result<(), String> {
         if let Some(filled) = self.fills.get(&w) {
             let landed = scene.world()?.land_again(filled.fact.device_unit as u32);
@@ -127,9 +136,10 @@ impl Replay<'_> {
     }
 
     /// The takeover of the record's standby, or of the fresh host the reconciler designates where the record names none,
-    /// behind the fence of the owner that a standby's takeover waits on. It compares the model state `after` once the
-    /// takeover's record write is acknowledged and its preempt not issued. Where `fenced` it then goes on through its
-    /// preempt, which must end the holder's registration and no other; otherwise the successor is lost there.
+    /// behind the fence of the owner that a standby's takeover waits on, which must write the record. It compares the
+    /// model state `after` once the takeover's record write is acknowledged and its preempt not issued. Where `fenced` it
+    /// then goes on through its preempt, which must end the holder's registration and no other, and the fence of each
+    /// coverage page; otherwise the successor is lost there and must leave the holder and each registration.
     pub(super) fn take_over(
         &mut self,
         scene: &mut Scene<'_, '_>,
@@ -143,9 +153,15 @@ impl Replay<'_> {
         }
         let standby = stored(&world.records).1.standby;
         let host = standby.ok_or("a takeover by no standby")?;
+        let ahead = stored(&world.records).0;
         fence_ahead(&world.records, world.shard, host);
+        let fence = stored(&world.records).0 > ahead;
+        holds("the lost owner's fence writes no record", fence)?;
         let scene_ahead = &*scene;
         let world = scene_ahead.world.as_ref().ok_or("no world")?;
+        if self.driver == (Driver::StoppedEnded { inside: false }) {
+            unregister(world, scene_ahead.stopped);
+        }
         let (card, local) = world.host(host);
         let (holder, mut pairs) = registrants(world);
         let mut differs = None;
@@ -153,6 +169,9 @@ impl Replay<'_> {
             differs = self.agree(scene_ahead, after).err();
             if stopped || differs.is_some() {
                 return Err(Failed(None));
+            }
+            if self.driver == (Driver::StoppedEnded { inside: true }) {
+                unregister(world, scene_ahead.stopped);
             }
             Ok(())
         };
@@ -165,24 +184,32 @@ impl Replay<'_> {
         if let Some(differs) = differs {
             return Err(differs);
         }
+        let own = pair_of(world, host);
+        let (now, mut left) = registrants(world);
         let taken = match taken {
             Ok(taken) if !stopped => taken,
             Err(refused) if stopped && refused.check == Check::Preempt(Failed(None)) => {
+                let kept = pairs.iter().all(|pair| left.contains(pair));
+                holds("registrants", now == holder && kept)?;
+                scene.stopped = own;
                 return Ok(());
             }
             ended => return Err(format!("takeover {:?}", ended.map(drop))),
         };
-        let own = pair_of(world, host);
+        let stays = scene.stopped.is_none_or(|pair| left.contains(&pair));
         pairs.retain(|pair| Some(*pair) != holder && Some(*pair) != own);
-        let (now, mut left) = registrants(world);
         left.retain(|pair| Some(*pair) != own);
-        holds("registrants", now == own && left == pairs)?;
+        holds("registrants", now == own && left == pairs && stays)?;
+        let fence = taken.session().get();
+        let mut pages = 0..stored(&world.records).1.pages.get();
+        let fenced = pages.all(|at| page(&world.records, at).fence == fence);
+        holds("page fences", fenced)?;
         scene.taken = Some(taken);
         Ok(())
     }
 
     /// The successor's open, attach and activation, and a client's read of each key. It compares the model state `after`
-    /// while the successor serves.
+    /// while the successor serves, its storage and its load's report as they stand ahead of the first read.
     pub(super) fn recover(
         &mut self,
         scene: &mut Scene<'_, '_>,
@@ -199,9 +226,10 @@ impl Replay<'_> {
             if outcome != MetadataOutcome::Open {
                 return Err(format!("recover {outcome:?}"));
             }
+            let installed = self.tenure_agrees(serving.storage, &possible, after);
+            let installed = installed.and_then(|()| self.load_agrees(serving, after));
             self.reads_agree(world, serving, after)?;
-            self.tenure_agrees(serving.storage, &possible, after)?;
-            self.load_agrees(serving, after)?;
+            installed?;
             self.kept_agrees(Some(known), after)?;
             self.landed_agree(after)?;
             self.world_agrees(Some(world), "serving", after)
@@ -219,7 +247,8 @@ impl Replay<'_> {
     }
 
     /// The keys whose read a client gets whole against the model's recovered entries, and those whose read ends with the
-    /// owner's integrity failure and no byte against its lost ones. Every other key misses.
+    /// owner's integrity failure and no byte against its lost ones, each entry's key as the model's record of its write
+    /// names it. Every other key misses.
     fn reads_agree(
         &self,
         world: &mut World,
@@ -245,11 +274,17 @@ impl Replay<'_> {
             }
         }
         let keys = |entries: &BTreeSet<i64>| -> Option<BTreeSet<i64>> {
-            let filled = entries.iter().map(|w| self.fills.get(w));
-            filled.map(|filled| Some(filled?.key)).collect()
+            let key = |w: &i64| {
+                let filled = self.fills.get(w)?;
+                let write = st.write(*w, ("payload", filled.unit))?;
+                (write.key == filled.key).then_some(write.key)
+            };
+            entries.iter().map(key).collect()
         };
-        holds("recovered entries", keys(&st.recovered) == Some(served))?;
-        holds("lost entries", keys(&st.lost) == Some(failed))
+        let recovered = keys(&st.recovered).as_ref() == Some(&served);
+        holds(&format!("recovered entries, {served:?} read"), recovered)?;
+        let lost = keys(&st.lost).as_ref() == Some(&failed);
+        holds(&format!("lost entries, {failed:?} fail"), lost)
     }
 
     /// The load's own report: it installed the entries the model recovers and the ones it counts lost, and it counts no

@@ -80,7 +80,8 @@ impl<'s, 'a> Tenure<'s, 'a> {
     }
 
     /// Polls the volume until its device holds one write to execute, and moves that write's bytes. Its completion is
-    /// never posted, so the tenure dies with the write outstanding.
+    /// never posted, so the tenure dies with the write outstanding. That the write is the removal record's shows in the
+    /// block's bytes alone.
     pub(super) fn land_waiting(&mut self) -> Result<(), String> {
         let (mut out, control) = (Vec::with_capacity(16), &self.dev.control);
         for _ in 0..ROUNDS {
@@ -90,7 +91,9 @@ impl<'s, 'a> Tenure<'s, 'a> {
                 [write] => {
                     control.hold(write);
                     control.execute(write);
-                    return Ok(());
+                    let held = control.held().into_iter().find(|held| held.token == write);
+                    let waits = held.is_some_and(|held| !held.posted).then_some(());
+                    return waits.ok_or_else(|| "land: no write waits for its completion".into());
                 }
                 ref waiting => return Err(format!("land: {} commands wait", waiting.len())),
             }
