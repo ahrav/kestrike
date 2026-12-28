@@ -4838,8 +4838,8 @@ who owns the state directories. It starts no owner, and no program of the reposi
   Every owner replays one tape on one host, so that coverage is not established for the run, and the
   interval bounds no other run.
 - `<kind>.steady-delivered-ppm` counts the gets of `steady` that were due in the window, by their intended send, and
-  gives the share of them that ended hit or miss inside it, rounded down. It is at most 1000000, and null where no
-  get was due there. A get due in the window's last moments that ended behind it counts as due and not delivered,
+  gives the share of them that ended hit or miss inside it, rounded down. It is at most 1000000. A get due in the
+  window's last moments that ended behind it counts as due and not delivered,
   so a run that delivered every get can read a little under 1000000. It refuses nothing, and no value of it says
   which requests the quantiles hold: a get due ahead of the window can end inside it, a request that ended behind
   the window stands in no quantile, and a delivered miss gives one only through its acknowledged fill.

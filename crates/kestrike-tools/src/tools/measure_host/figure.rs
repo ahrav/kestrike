@@ -227,7 +227,7 @@ pub(super) struct Figures {
     pub(super) phases: [Shared; 3],
     pub(super) latencies: [Latency; 4],
     pub(super) delivered: usize,
-    pub(super) delivered_ppm: Option<u128>,
+    pub(super) delivered_ppm: u128,
 }
 
 impl Figures {
@@ -282,7 +282,7 @@ impl Figures {
         let fills = Latency::of("fill-latency", &timed, p99, |row| !hit(row));
         Ok(Figures {
             delivered,
-            delivered_ppm: (delivered as u128 * u128::from(MICROS)).checked_div(due),
+            delivered_ppm: delivered as u128 * u128::from(MICROS) / due,
             latencies: [pooled, hits, large, fills],
             phases,
             owners,
