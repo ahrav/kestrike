@@ -44,8 +44,8 @@ use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::{Exit, Refusal, Rerun};
 use kestrike::native::{
-    Cause, DataplaneError, Ended, EnvError, Held, PortError, RegistrationError, RegistrationStep,
-    ReleaseReport, ReleaseStage, StartError,
+    Cause, DataplaneError, DmaObserved, Ended, EnvError, Held, OpenRoad, OpenRoads, PortError,
+    RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage, StartError,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::store::{
@@ -57,7 +57,8 @@ use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{hold, in_reach};
 use super::lines::{Lines, kept_panic, panicked, quiet_panics};
 use super::start::{
-    Custody, Seated, Start, Words, closed, finished, guarded, left, mapped, on, permits_format,
+    Custody, Seated, Start, Words, cleaned, closed, finished, guarded, left, mapped, on,
+    permits_format,
 };
 use super::tenure::{Cycle, Outcome, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -1516,6 +1517,26 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
         read(Some(claim)),
         "released Failed: the dataplane did not start: CallerClaim(\"no mark\")"
     );
+    let area = OpenRoad::ContiguousMemory { bytes: 128 << 20 };
+    let roads = OpenRoads(area, Some(OpenRoad::SoftOffline));
+    let words = "no IOMMU pins a huge page here, and the kernel may move one that a device addresses: \
+                 CmaTotal: 131072 kB: take numa_cma= off the kernel's command line, add cma=0 there and boot the \
+                 host; and vm.enable_soft_offline = 1: set vm.enable_soft_offline=0";
+    let movable = Ended {
+        body: Err(StartError::Dma(DmaObserved {
+            guest_iommu: Some(false),
+            vfio_no_iommu: Some(true),
+            movable: Some(roads),
+        })),
+        release: whole(&[]),
+    };
+    assert_eq!(
+        read(Some(movable)),
+        format!(
+            "released Failed: the dataplane did not start: Dma(DmaObserved {{ guest_iommu: Some(false), \
+             vfio_no_iommu: Some(true), movable: Some({words}) }})"
+        )
+    );
     let down = [
         PortBack,
         CallerStop,
@@ -2794,4 +2815,31 @@ fn a_lab_word_answered_under_a_file_size_limit_ends_with_its_status_and_not_on_a
 fn a_command_line_that_opens_with_no_lab_word_ends_with_the_lab_build_s_refusal_and_status_2() {
     let deadline = Duration::from_secs(60);
     child::run_through(alone, UNANSWERED_CASE, deadline, unanswered);
+}
+
+#[test]
+fn a_failed_clean_up_keeps_the_end_of_an_incarnation_that_ran_and_ends_a_start_where_none_ran_failed()
+ {
+    let failed = || Err::<(), _>(io::Error::other("an entry stays"));
+    for end in [End::Stopped, End::Failed, End::Held, End::Fault, End::Cycle] {
+        for ran in [false, true] {
+            assert_eq!(
+                cleaned(end, ran, &Ok(())),
+                end,
+                "a clean-up that removed its files"
+            );
+        }
+        assert_eq!(
+            cleaned(end, true, &failed()),
+            end,
+            "an incarnation that ran keeps its end"
+        );
+    }
+    assert_eq!(cleaned(End::Held, false, &failed()), End::Failed);
+    assert_eq!(cleaned(End::Failed, false, &failed()), End::Failed);
+    assert_eq!(
+        cleaned(End::Cycle, false, &failed()),
+        End::Cycle,
+        "the reset is still owed"
+    );
 }

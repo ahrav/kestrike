@@ -6,7 +6,7 @@
 
 use core::fmt;
 
-/// The 128-bit extended host identifier of one attachment. The fresh path draws it unless a valid local record of the same binding and key incarnation has landed, and every later run and restart of the attachment uses the recorded value. The all-zero value refuses, because the device reports it for a controller with no identifier.
+/// The 128-bit extended host identifier of one attachment. The fresh path draws it unless a valid local record of the same binding and key incarnation has landed, and every later run and restart of the attachment uses the recorded value while that record decodes. The all-zero value refuses, because the device reports it for a controller with no identifier.
 /// `VolumeRecord::enroll` keeps the host IDs of a volume record's enrolled pairs distinct.
 /// The 8-byte alignment pads a Report [`Registrant`](super::evidence::Registrant) to 32 bytes, four whole 8-byte words.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
