@@ -117,6 +117,13 @@ impl Slice {
             None => Ok(self),
         }
     }
+
+    /// For the slice-relative byte range `start..end`, `place` returns the namespace offset `Some(base + start)`
+    /// when `start <= end <= length` and `base + length` fits in `u64`; otherwise, `place` returns `None`.
+    #[cfg(test)]
+    pub(crate) fn place(self, start: u64, end: u64) -> Option<u64> {
+        super::place::place(self.base, self.length, start, end)
+    }
 }
 
 impl Limits {

@@ -2342,3 +2342,6 @@ mod suffix_sim_tests;
 #[cfg(test)]
 #[path = "warm_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "two_ranges_sim_tests.rs"]
+mod two_ranges_sim_tests;

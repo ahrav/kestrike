@@ -57,6 +57,8 @@
 //! A misdirection snapshots the intended media into scratch reserved at construction, and damage and omission records ride on capacity reserved at construction, so faults allocate nothing.
 //! These bounds hold for a device that records no write attempts: after [`SimControl::record_attempts`] the device also copies the lasting bytes of every write it executes into an unbounded record, faulted writes included, which [`SimControl::footprint`] does not count.
 //!
+//! [`sim_on`] and [`sim_attached_on`] expose `config.capacity` bytes of the medium starting at `base`. [`Slice::place`] checks the submitted range against `config.capacity` and maps its device-relative start offset `start` to medium offset `base + start`. Commands, cache journal records, faults, damage records, cut sectors, and the control half's byte accessors use device-relative offsets. [`SimControl::shared_media`] returns the whole medium.
+//!
 //! The `fidelity_tests` table lists behavioral differences between this device and the production driver.
 
 use std::cell::RefCell;
@@ -76,6 +78,7 @@ use super::disk::{
 use super::geometry::{DeviceGeometry, DeviceRange};
 use super::identify::AttachFacts;
 use super::profile::PersistenceProfile;
+use super::spdk::Slice;
 use super::status::{Classification, DeviceStatus};
 use super::table::Operation;
 use super::write_cache::{Cache, Uncovered};
@@ -652,6 +655,8 @@ struct Core {
     rng: SplitMix64,
     /// The media bytes, shared with every device built over the same handle.
     store: Media,
+    /// The device serves `slice.length` bytes of `store` from byte `slice.base`.
+    slice: Slice,
     host: Vec<u8>,
     pending: Vec<Command>,
     posted: VecDeque<Posted>,
@@ -1006,6 +1011,29 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
         store.borrow().len() as u64 >= config.capacity,
         "the media covers the device's capacity"
     );
+    built(config, store, Slice::whole(config.capacity))
+}
+
+/// The device exposes `config.capacity` bytes and maps device byte `n` to `store` byte `base + n`.
+///
+/// # Panics
+///
+/// `sim_on` panics if [`Slice::on`] rejects the range against `store`'s length or if `built` rejects `config`.
+pub(crate) fn sim_on(config: SimConfig, store: Media, base: u64) -> (SimDisk, SimControl) {
+    let slice = Slice {
+        base,
+        length: config.capacity,
+    };
+    let medium = store.borrow().len() as u64;
+    assert_eq!(
+        slice.on(medium, |_| None),
+        Ok(slice),
+        "the range is whole 4 KiB units of the medium"
+    );
+    built(config, store, slice)
+}
+
+fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl) {
     assert!(
         config.form == StatusForm::Nvme || config.max_transfer <= i32::MAX as u32,
         "a kernel result encodes every transfer length"
@@ -1023,6 +1051,7 @@ pub(crate) fn sim_over(config: SimConfig, store: Media) -> (SimDisk, SimControl)
     let core = Rc::new(RefCell::new(Core {
         rng: SplitMix64::new(config.seed),
         store,
+        slice,
         host,
         pending,
         posted,
@@ -1097,11 +1126,48 @@ pub(crate) fn sim_attached(
     store: Media,
     facts: AttachFacts,
 ) -> (SimDisk, SimControl) {
-    let identity = &facts.identity;
     assert_eq!(
-        identity.capacity, config.capacity,
+        facts.identity.capacity, config.capacity,
         "the identity's capacity is the device's"
     );
+    attached(config, store, facts, None)
+}
+
+/// The device serves `config.capacity` bytes of `store` starting at `base` and reports `facts`. `facts.identity.capacity` describes the whole namespace.
+///
+/// # Panics
+///
+/// `sim_attached_on` panics if [`Slice::on`] rejects the range against `facts.identity.capacity`, if [`sim_on`] rejects the range against the length of `store`, or if `attached` rejects `config` or `facts`. A nonzero `base` requires `PersistenceProfile::derive(&facts)` to succeed and `profile.off_grain(base)` to return `None`.
+pub(crate) fn sim_attached_on(
+    config: SimConfig,
+    store: Media,
+    facts: AttachFacts,
+    base: u64,
+) -> (SimDisk, SimControl) {
+    let slice = Slice {
+        base,
+        length: config.capacity,
+    };
+    let profile = PersistenceProfile::derive(&facts);
+    let off_grain = |base| match &profile {
+        Ok(profile) => profile.off_grain(base),
+        Err(_) => Some(0),
+    };
+    assert_eq!(
+        slice.on(facts.identity.capacity, off_grain),
+        Ok(slice),
+        "the range lies on the identity's namespace at a base its write grain divides"
+    );
+    attached(config, store, facts, Some(base))
+}
+
+fn attached(
+    config: SimConfig,
+    store: Media,
+    facts: AttachFacts,
+    base: Option<u64>,
+) -> (SimDisk, SimControl) {
+    let identity = &facts.identity;
     assert!(
         identity.sector_size.is_power_of_two() && (512..=4096).contains(&identity.sector_size),
         "the identity's sector size is a power of two from 512 to 4096 bytes"
@@ -1110,7 +1176,10 @@ pub(crate) fn sim_attached(
         facts.identify.transfer().command <= config.max_transfer,
         "the Identify's command limit fits the device's maximum transfer"
     );
-    let (SimDisk(core, _), control) = sim_over(config, store);
+    let (SimDisk(core, _), control) = match base {
+        Some(base) => sim_on(config, store, base),
+        None => sim_over(config, store),
+    };
     {
         let mut core = core.borrow_mut();
         core.block_size = identity.sector_size;
@@ -1317,6 +1386,19 @@ impl Core {
         }
     }
 
+    /// `span` maps device byte offsets `start..start + len` to the corresponding range in `store`.
+    ///
+    /// # Panics
+    ///
+    /// `span` panics if the range ends past the device's capacity.
+    fn span(&self, start: usize, len: usize) -> std::ops::Range<usize> {
+        let placed = start
+            .checked_add(len)
+            .and_then(|end| self.slice.place(start as u64, end as u64));
+        let at = usize::try_from(placed.expect("a range inside the device")).unwrap();
+        at..at + len
+    }
+
     /// Keeps `damage` attributed and raises its high-water mark; [`damage_room`](Self::damage_room) reserved its record.
     fn attribute(&mut self, damage: Damage) {
         debug_assert!(self.damage.len() < self.damage.capacity());
@@ -1429,7 +1511,7 @@ impl Core {
                 self.turn_gone();
             }
             Some((scripted, Origin::Script))
-        } else if device.end() > self.config.capacity
+        } else if self.slice.place(device.start(), device.end()).is_none()
             || device.byte_len() > self.config.max_transfer
             || device.byte_len() != memory.byte_len()
         {
@@ -1519,10 +1601,11 @@ impl Core {
         let command = &self.pending[at];
         let (op, token, memory) = (command.op, command.token, command.memory);
         let start = usize::try_from(command.device.start()).unwrap();
+        let span = self.span(start, len);
         let offset = memory.offset();
         let media = Rc::clone(&self.store);
         let mut media = media.borrow_mut();
-        let store = &mut media[start..start + len];
+        let store = &mut media[span];
         let moved = match (op, self.config.mode) {
             (Operation::Read, Mode::Modeled { .. }) => {
                 let host = &mut self.host[offset..offset + len];
@@ -1609,7 +1692,7 @@ impl Core {
         let mut changed = None;
         for index in 0..sectors {
             let mut choice = sector_draw(seed, index);
-            let sector = &mut media[start + index * SECTOR..start + (index + 1) * SECTOR];
+            let sector = &mut media[self.span(start + index * SECTOR, SECTOR)];
             match choice.below(3) {
                 0 => {
                     if let Some(first) = changed.take() {
@@ -1660,9 +1743,10 @@ impl Core {
         while let Some(token) = self.cache.as_mut()?.write_back_for(write.len) {
             self.log(Event::WrittenBack(token));
         }
+        let span = self.span(write.start, write.len);
         let media = self.store.borrow();
         let cache = self.cache.as_mut()?;
-        Some(cache.take(write, &media[write.start..write.start + write.len], number))
+        Some(cache.take(write, &media[span], number))
     }
 
     fn unmoved(&mut self, op: Operation) -> Option<u64> {
@@ -1771,7 +1855,7 @@ impl Core {
         let before: Vec<Vec<u8>> = {
             let media = self.store.borrow();
             (caught.iter())
-                .map(|write| media[write.start..write.start + write.len].to_vec())
+                .map(|write| media[self.span(write.start, write.len)].to_vec())
                 .collect()
         };
         let mut settled = BTreeSet::new();
@@ -1785,9 +1869,10 @@ impl Core {
         let mut sectors: Vec<u64> = (caught.iter().zip(&before))
             .flat_map(|(write, old)| {
                 let start = write.start;
+                let at = self.span(start, write.len).start;
                 (0..write.len / SECTOR)
                     .filter(move |index| {
-                        media[start + index * SECTOR..][..SECTOR] != old[index * SECTOR..][..SECTOR]
+                        media[at + index * SECTOR..][..SECTOR] != old[index * SECTOR..][..SECTOR]
                     })
                     .map(move |index| (start + index * SECTOR) as u64)
             })
@@ -1816,7 +1901,7 @@ impl Core {
             let mut choice = sector_draw(seed, write.first + index);
             let drawn = Landing::drawn(choice.below(3));
             let landing = if write.qualified { whole } else { drawn };
-            let sector = &mut media[at..at + SECTOR];
+            let sector = &mut media[self.span(at, SECTOR)];
             let bytes = index * SECTOR..(index + 1) * SECTOR;
             match (landing, write.lands) {
                 (Landing::Old, Lands::Waiting(_)) => continue,
@@ -1942,11 +2027,12 @@ impl Core {
         let start = usize::try_from(command.device.start()).unwrap();
         let len = command.device.byte_len() as usize;
         let other = usize::try_from(other).unwrap();
-        let restore = Restore::snapshot(&self.store, &self.scratch, start, len);
+        let (intended, misdirected) = (self.span(start, len), self.span(other, len));
+        let restore = Restore::snapshot(&self.store, &self.scratch, intended.start, len);
         let number = if op == Operation::Read {
             self.store
                 .borrow_mut()
-                .copy_within(other..other + len, start);
+                .copy_within(misdirected, intended.start);
             self.move_bytes(at, len, false);
             None
         } else {
@@ -1960,8 +2046,8 @@ impl Core {
                 attempt.start = other as u64;
             }
             let mut media = self.store.borrow_mut();
-            media.copy_within(start..start + len, other);
-            let digest = Sha256::digest(&media[other..other + len]).into();
+            media.copy_within(intended, misdirected.start);
+            let digest = Sha256::digest(&media[misdirected]).into();
             drop(media);
             self.attribute(Damage {
                 start: other as u64,
@@ -2460,13 +2546,16 @@ impl SimControl {
     /// `reattach` drops every pending or posted command on the old controller. Pending commands may already have
     /// moved bytes. `reattach` flushes any write cache before returning a device under `config` over the same medium.
     pub(crate) fn reattach(&self, config: SimConfig) -> (SimDisk, SimControl) {
-        let store = {
+        let (store, base) = {
             let mut core = self.0.borrow_mut();
             core.reset();
             core.quiesce = QuiesceMode::Reset;
-            Rc::clone(&core.store)
+            (Rc::clone(&core.store), core.slice.base)
         };
-        sim_over(config, store)
+        match base {
+            0 => sim_over(config, store),
+            base => sim_on(config, store, base),
+        }
     }
 
     /// Pending commands whose bytes already moved.
@@ -2732,7 +2821,10 @@ impl SimControl {
             kind: ScriptKind::Damage,
             reason,
         })?;
-        let range = usize::try_from(start).unwrap()..usize::try_from(start + len).unwrap();
+        let range = core.span(
+            usize::try_from(start).unwrap(),
+            usize::try_from(len).unwrap(),
+        );
         let mut media = core.store.borrow_mut();
         for byte in &mut media[range.clone()] {
             *byte ^= DAMAGE_XOR;
@@ -3047,14 +3139,17 @@ impl SimControl {
 
     pub(crate) fn write_device(&self, start: usize, bytes: &[u8]) {
         let mut core = self.0.borrow_mut();
-        core.store.borrow_mut()[start..start + bytes.len()].copy_from_slice(bytes);
+        let at = core.slice.base as usize + start;
+        core.store.borrow_mut()[at..at + bytes.len()].copy_from_slice(bytes);
         if let Some(cache) = core.cache.as_mut() {
             cache.overwrite(start, bytes.len());
         }
     }
 
     pub(crate) fn device(&self, start: usize, len: usize) -> Vec<u8> {
-        self.0.borrow().store.borrow()[start..start + len].to_vec()
+        let core = self.0.borrow();
+        let at = core.slice.base as usize + start;
+        core.store.borrow()[at..at + len].to_vec()
     }
 
     /// Copies the device bytes of `range` into `out`, passively: `false`
@@ -3068,7 +3163,9 @@ impl SimControl {
         let Ok(media) = core.store.try_borrow() else {
             return false;
         };
-        let Some(bytes) = media.get(range) else {
+        let base = core.slice.base as usize;
+        let range = (base.checked_add(range.start)).zip(base.checked_add(range.end));
+        let Some(bytes) = range.and_then(|(start, end)| media.get(start..end)) else {
             return false;
         };
         out.clear();
@@ -3088,7 +3185,12 @@ impl SimControl {
 
     /// Starts recording every write the device executes as an [`Attempt`].
     pub(crate) fn record_attempts(&self) {
-        self.0.borrow_mut().attempts.get_or_insert_default();
+        let mut core = self.0.borrow_mut();
+        assert_eq!(
+            core.slice.base, 0,
+            "an attempt names a medium byte, which is the device's byte at base 0 alone"
+        );
+        core.attempts.get_or_insert_default();
     }
 
     /// The writes the device executed since [`record_attempts`](Self::record_attempts), in execution order.
