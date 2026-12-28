@@ -492,6 +492,7 @@ the runs behind this bound).
   An owner under a build that holds this revision's limit check against a last LSN of `2^32 - 2` parks at its first record check with no write (What the code does).
   A record whose chain ends at `2^32 - 1` is stored in format 2, 3 or 4 and is no such record: it passes the target's limit check.
   No shipped build writes a format-4 record of single reach at attempt zero with a label: such bytes come from a hand-planted record, a fixture or a build of an unmerged commit.
+  A build of this revision declares reads of watermark log formats 2 to 3 and writes of format 3, and the gate's comparison refuses it beside a build that reads format 2 alone, in both directions (`failover::rollout::tests::gate::the_watermark_writer_is_admitted_beside_the_bridge_and_refused_beside_format_2_alone`): the floor of a target behind a build that declares writes of watermark log format 3 is an artifact whose declared row for the watermark log reads format 3.
 - **Expected invariant:** A build of this revision refuses to decode that record (`CodecError::Field`), at its create and at every read, and it reads an unlabelled record at attempt zero and a labelled record at a positive attempt.
   A build of this revision declares writes of shard formats 2 to 7, and the check refuses that target beside it.
 - **Deviation:** The gate itself stops only some of them.
@@ -786,8 +787,7 @@ Beside this step: [what the code does](#the-code-at-step-1).
   that record: the wave ends here the same way, also where no stored shard record reads format 5, 6 or 7 at this
   step. The floor of a target behind such a build is an artifact whose declared row for the shard record reads
   up to 7. The floor of a target behind a build that declares writes of checkpoint unit version 2 is an artifact
-  whose declared row for the checkpoint unit reads version 2. The floor of a target behind a build that declares writes of watermark log
-  format 3 is an artifact whose declared row for the watermark log reads format 3. The gate refuses a target below that floor while a
+  whose declared row for the checkpoint unit reads version 2. The gate refuses a target below that floor while a
   host reports such a build, and a start below it by a road around that refusal, as a host started from an
   older image makes one, can be final for the warm set of the volume it opens, so an emergency return begins
   with a build at or above the floor: the artifact's warm load ends
