@@ -504,11 +504,17 @@ delta blocks. Ahead of its records' bytes it starts one where the bytes left
 are the room of 32 blocks and what a pass lets in, and only where the bytes
 end ahead of the last block at the tenure's pace. What a pass lets in is its
 time at the tenure's own pace, the highest of
-its last two view periods and the one that runs. Ahead of a tenure's first
-pass the pass's time is what its units take at the paced interval of 100
-microseconds a unit or under the recovery share, whichever is longer, with a
-turn of the owner for each 41 key slots of the walk and the publication's
-two store calls; behind it, the measured time of that pass. Its
+its last two view periods and the one that runs, which is read over the time
+since the turn before its first block or record byte and over a quarter view
+period at the least. The time of a pass's units
+is the longest of three: the paced interval of 100 microseconds a unit for
+each run but the last; the units' writes and read-backs above the share's
+bulk room, at what the recovery share leaves beside the journal's blocks at
+the fastest of those three paces; and, behind a tenure's first pass, that
+pass's measured time a run for each run. Beside its units a pass takes, ahead
+of a tenure's first pass, a turn of the owner for each 41 key slots of the
+walk and the publication's two store calls, and behind it the time the last
+pass measured beside its units. Its
 roll then takes that checkpoint and runs no pass: it stops changes, seals
 the open block and certifies the journal's end in the store
 (`host::plan::tests::roll::a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass`).
