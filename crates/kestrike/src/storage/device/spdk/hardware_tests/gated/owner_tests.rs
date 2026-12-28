@@ -91,6 +91,7 @@ pub(super) fn bind_alone(setup: &Setup) {
     }
 }
 
+/// The span of the watchdog of [`tenured_by`] where a run states none, on the fixture's paced clock.
 pub(super) const WATCHDOG: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -352,6 +353,8 @@ impl Paced {
         Box::new(Self::default())
     }
 
+    /// The reading for the sample `boot` of a monotonic clock in microseconds: the first sample as it
+    /// stands, and behind it the reading before plus the samples' advance, [`PACE_US`] at most.
     fn paced(&self, boot: u64) -> u64 {
         let (was, gave) = self.last.get().unwrap_or((boot, boot));
         let now = gave.saturating_add(boot.saturating_sub(was).min(PACE_US));
@@ -422,6 +425,24 @@ where
     let stop_asked = run.asked.unwrap_or(&flagged);
     let (done, fired) = (AtomicBool::new(false), AtomicBool::new(false));
     let span = run.watchdog;
+    // The watchdog reads the tenure's age on a paced clock of the fixture's own, seeded here and fed the
+    // host's monotonic time ahead of each reading the owner's thread makes of the run's turn clock: a thread
+    // that stood blocked between two readings ages by one pace. The owner reads a source that failed no
+    // more, so from a failed reading on the watcher adds the host's time to the age.
+    let (paced, begun) = (Paced::default(), Instant::now());
+    let host_us = || u64::try_from(begun.elapsed().as_micros()).unwrap_or(u64::MAX);
+    let seed = paced.paced(host_us());
+    let (age_us, failed) = (AtomicU64::new(0), AtomicBool::new(false));
+    let ticks = || {
+        if !failed.load(Ordering::Acquire) {
+            age_us.store(paced.paced(host_us()) - seed, Ordering::Release);
+        }
+        let read = (run.ticks_ns)();
+        if read.is_none() {
+            failed.store(true, Ordering::Release);
+        }
+        read
+    };
     let opened = || {
         (run.opened)(setup);
         if run.stops_at_open {
@@ -436,9 +457,14 @@ where
     let _inline = Flag::set(&crate::storage::INLINE_RECOVERY);
     let tenured = std::thread::scope(|threads| {
         threads.spawn(|| {
-            let started = Instant::now();
+            let (mut host, mut seen) = (Duration::ZERO, Instant::now());
             while !done.load(Ordering::Acquire) {
-                if started.elapsed() > span {
+                let now = Instant::now();
+                if failed.load(Ordering::Acquire) {
+                    host += now - seen;
+                }
+                seen = now;
+                if Duration::from_micros(age_us.load(Ordering::Acquire)) + host > span {
                     fired.store(true, Ordering::Release);
                     requested.store(true, Ordering::Release);
                     stop.store(true, Ordering::Release);
@@ -467,7 +493,7 @@ where
                 ceiling_ns: run.ceiling_ns,
                 opened: &opened,
                 intake: run.intake,
-                ticks_ns: run.ticks_ns,
+                ticks_ns: &ticks,
                 serving_clock: run.serving_clock,
                 clock_us: run.clock_us,
                 timed: &|| run.timed,
@@ -708,9 +734,9 @@ fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
 
 /// The open hook here holds the owner's thread for longer than the run's watchdog span on the host's clock,
 /// as a sync on a slow disk holds it between two readings of its turn clock. The tenure then stops clean by
-/// its own request at the open and the fixture passes it: the time its thread stood held is none of the
-/// tenure's age. The span stands well above the age that a tenure which stops at its open reaches while it
-/// turns.
+/// its own request at the open and the fixture passes it: of the time its thread stood held, the tenure's
+/// age takes one pace. The span stands well above the age that a tenure which stops at its open reaches
+/// while it turns.
 #[test]
 fn a_tenure_whose_open_hook_outwaits_the_watchdog_s_span_stops_clean_by_its_own_request() {
     let setup = owner_setup();
