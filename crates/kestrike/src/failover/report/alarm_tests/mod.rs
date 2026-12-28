@@ -50,7 +50,8 @@ mod matched;
 mod near_cap;
 mod owner_states;
 pub(crate) mod rises;
-mod status_rows;
+#[cfg(test)]
+test_module! { mod status_rows; }
 mod thresholds;
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
