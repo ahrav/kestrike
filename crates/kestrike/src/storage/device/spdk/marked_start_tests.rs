@@ -232,6 +232,20 @@ fn a_refusal_ahead_of_the_proof_calls_no_controller_and_keeps_the_mark() {
         kept(why, 0),
         "mappings of another boot than the running one"
     );
+
+    let wired = Place::new("0000:c9:0e.0");
+    wired.killed();
+    let mut recorded = wired.rig.setup.lock.mappings().unwrap();
+    recorded.eni = Some(crate::bind::mappings_tests::eni(1));
+    recorded
+        .write(&wired.rig.setup.state.join("mappings"))
+        .unwrap();
+    let why = "the mappings record a network function, and no proof shows it quiet";
+    assert_eq!(
+        refused(&wired, Scene::killed(), wired.shown(), Place::bound()).0,
+        kept(why, 0),
+        "mappings that record a network function beside the volume"
+    );
 }
 
 #[test]

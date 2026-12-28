@@ -4,6 +4,7 @@
 //!
 //! - PROOF-ALONE: only `OwnerLock::lift_proven_boot_mark` removes a mark that holds the running boot's id, and it consumes the certificate from `quiet::admitted`.
 //! - UNDER-THE-BOUND-CLAIM: [`under_mark`] validates the host instance and boot in the mappings, then acquires the recorded entry's [`BoundClaim`] before the first controller call. The claim locks the controller's address until [`under_mark`] returns.
+//! - CONTROLLER-ALONE: the proof covers the volume's controller alone. When the mappings record a network function, [`under_mark`] returns its refusal before it acquires the [`BoundClaim`] and leaves the mark in place.
 //! - MARK-KEPT: a refusal before the removal leaves the mark's entry unchanged. Its line ends with [`REBOOT`].
 //! - STANDING-READS: a boot-mark lookup miss returns `Ok(())` immediately. Mapping reads and controller calls require a mark matching the running boot's id.
 
@@ -73,6 +74,10 @@ pub(crate) fn under_mark(
             "the mappings are not this host's from this boot: {other:?}"
         ))
     })?;
+    if mappings.eni.is_some() {
+        let unproven = "the mappings record a network function, and no proof shows it quiet";
+        return Err(refused(&unproven));
+    }
     let Some(entry) = mappings.nvme.as_ref() else {
         return Err(refused(&"the mappings record no volume"));
     };
