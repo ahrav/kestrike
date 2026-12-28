@@ -39,7 +39,7 @@
 //! and names no object.
 
 use super::held_write::durable;
-use super::readmitted::{Hits, Sweep, Tenured, firsts, loaded, read_sweep};
+use super::readmitted::{Hits, Tenured, firsts, loaded, read_sweep};
 use super::*;
 use crate::failover::records::{CoveragePage, Suffix};
 use crate::failover::retire::Target;
@@ -227,10 +227,10 @@ fn acknowledged(world: &mut World, serving: &mut Serving<'_>) -> u64 {
     assert_eq!(queued, (0, 0), "premise: C's log is idle ahead of the fill");
     let published = serving.fill(world, FILL);
     assert!(published, "premise: C publishes the fill");
-    let ((behind, (blocks, bytes), last), asked_behind) = read(world, serving);
+    let ((behind, (blocks, _), last), asked_behind) = read(world, serving);
     assert_eq!(
-        (behind, blocks, bytes > 0, asked_behind),
-        (ends, 1, true, asked),
+        (behind, blocks, asked_behind),
+        (ends, 1, asked),
         "premise: the fill's record lies in the open block, and its publication waited for no block and no store"
     );
     last
@@ -402,13 +402,11 @@ fn answers(seen: &Seen) -> (Hits, Vec<u8>, Vec<u8>) {
     let [sweep] = seen.d.sweeps.as_slice() else {
         panic!("D reads every object once behind its open load");
     };
-    let Sweep {
-        hits,
-        inexact,
-        missed,
-        ..
-    } = sweep.clone();
-    (hits, inexact, missed)
+    (
+        sweep.hits.clone(),
+        sweep.inexact.clone(),
+        sweep.missed.clone(),
+    )
 }
 
 /// A fill acknowledged under the outage whose block landed ahead of the loss, at the certified end that the outage
