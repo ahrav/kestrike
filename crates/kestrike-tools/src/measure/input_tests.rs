@@ -23,10 +23,41 @@ fn a_source_two_bytes_past_its_reported_length_is_refused_inside_the_reservation
         assert_eq!(bytes_asked, 0, "a source of {length} bytes");
         let bytes = reserved(length).expect("reserved");
         let shrunk = filled(&source[..length - 1], bytes, reported);
-        assert_eq!(shrunk.expect("the source reads").len(), length - 1);
+        let refused = shrunk.expect_err("the source shrank").to_string();
+        assert_eq!(
+            refused,
+            "the file yields fewer bytes than the length it reported"
+        );
     }
     assert!(refusals[0] < 1024, "{refusals:?}");
     assert_eq!(refusals, [refusals[0]; 3]);
+}
+
+#[test]
+fn a_file_cut_between_its_status_and_its_read_is_refused() {
+    use std::io::{Seek, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_TMPFILE)
+        .open(std::env::temp_dir())
+        .expect("a file with no name");
+    file.write_all(&[7; 4096]).expect("written");
+    file.rewind().expect("rewound");
+    let reported = file.metadata().expect("the status").len();
+    assert_eq!(reported, 4096);
+    file.set_len(1024).expect("cut");
+    let cut = filled(&file, reserved(4096).expect("reserved"), reported);
+    let refused = cut.expect_err("the file was cut").to_string();
+    assert_eq!(
+        refused,
+        "the file yields fewer bytes than the length it reported"
+    );
+    file.set_len(4096).expect("extended");
+    file.rewind().expect("rewound");
+    let whole = filled(&file, reserved(4096).expect("reserved"), reported);
+    assert_eq!(whole.expect("the file reads").len(), 4096);
 }
 
 #[test]
@@ -39,6 +70,45 @@ fn the_target_is_64_bit_linux_on_x86_64_or_aarch64() {
         ("macos", "aarch64", 64),
     ] {
         assert!(!target(os, arch, bits), "{os} {arch} {bits}");
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn a_usage_fault_states_its_cause_and_the_usage_lines_of_its_subcommand() {
+    use super::{fault, helps};
+    let usage = "usage: tool one --a FILE\n       tool two --b FILE\n                --c FILE\n       \
+                 tool two --d FILE\n       tool --help\nA sentence.\n       tool three";
+    let args = |words: &[&str]| -> Vec<std::ffi::OsString> {
+        words.iter().map(std::ffi::OsString::from).collect()
+    };
+    let every = "tool: why\nusage: tool one --a FILE\n       tool two --b FILE\n                --c \
+                 FILE\n       tool two --d FILE\n       tool --help\n";
+    let cases: [(&[&str], &str); 7] = [
+        (&["one", "--x"], "tool: why\nusage: tool one --a FILE\n"),
+        (
+            &["two"],
+            "tool: why\nusage: tool two --b FILE\n                --c FILE\n       tool two --d FILE\n",
+        ),
+        (&["--help", "--help"], "tool: why\nusage: tool --help\n"),
+        (&[], every),
+        (&["three"], every),
+        (&["tool"], every),
+        (&["on"], every),
+    ];
+    for (words, text) in cases {
+        assert_eq!(fault("tool", usage, &args(words), "why"), text, "{words:?}");
+    }
+    assert!(helps("linux", "aarch64", &args(&["--help"])));
+    let others: [(&str, &[&str]); 5] = [
+        ("macos", &["--help"]),
+        ("linux", &["--help", "--help"]),
+        ("linux", &["one", "--help"]),
+        ("linux", &["-h"]),
+        ("linux", &[]),
+    ];
+    for (os, words) in others {
+        assert!(!helps(os, "aarch64", &args(words)), "{os}: {words:?}");
     }
 }
 

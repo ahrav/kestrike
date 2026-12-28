@@ -148,9 +148,9 @@ impl Kind {
     /// receipt and coverage page 0 when every request succeeds, each read and write one distinct operation of the
     /// step's `Reconciler` call: `Reserve` and `Release` read the census, the shard record and the volume record and
     /// write the census; `RecordAttach` reads the census for its slot, reads the volume record, the shard record and
-    /// the page to find the owner ready, reads all three again to record the attach, writes the volume record and
+    /// the page to find the owner ready, reads all three again and the receipt to record the attach, writes the volume record and
     /// the shard record before a final page read; `Attach` reads the shard record, the census and the volume record before its
-    /// request; `Designate` reads the census for its slot, then the volume record, the shard record, the census and
+    /// request; `Designate` reads the census for its slot, then the volume record, the shard record, the receipt, the census and
     /// the serving tenure, and writes the shard record; `End` reads and writes the shard record and the volume
     /// record; `Detach` reads the volume record for its witness; `ReleaseAttach`
     /// reads it for its witness and reads and writes it to record the entry gone. `None` for `Replace`, whose
@@ -161,9 +161,9 @@ impl Kind {
         // In order: census, shard record, volume record, receipt, page 0.
         Some(match self {
             Self::Reserve | Self::Release => [(1, 1), (1, 0), (1, 0), (0, 0), (0, 0)],
-            Self::RecordAttach => [(1, 0), (2, 1), (2, 1), (0, 0), (3, 0)],
+            Self::RecordAttach => [(1, 0), (2, 1), (2, 1), (1, 0), (3, 0)],
             Self::Attach => [(1, 0), (1, 0), (1, 0), (0, 0), (0, 0)],
-            Self::Designate => [(2, 0), (1, 1), (2, 0), (0, 0), (1, 0)],
+            Self::Designate => [(2, 0), (1, 1), (2, 0), (1, 0), (1, 0)],
             Self::End => [(0, 0), (1, 1), (1, 1), (0, 0), (0, 0)],
             Self::Detach => [(0, 0), (0, 0), (1, 0), (0, 0), (0, 0)],
             Self::ReleaseAttach => [(0, 0), (0, 0), (2, 1), (0, 0), (0, 0)],
@@ -430,6 +430,14 @@ fn waiting(
             _ => continue,
         };
         waits.push((step, host, seq));
+    }
+    let marked = volume
+        .deposed(owner)
+        .filter(|_| waits.is_empty() && nominated);
+    let complete = standby.is_some_and(|standby| volume.fenced_beside(standby).is_ok());
+    if let Some((seq, _)) = marked.filter(|_| complete) {
+        let step = Step::ReleaseAttach { shard, host: owner };
+        waits.push((step, owner, seq));
     }
     waits
 }
@@ -838,13 +846,12 @@ impl ServingLog {
     }
 }
 
-/// The member whose store the stuck-enrollment scenario faults: H4, the host the loop of `small` reserves as the
-/// standby of [`STUCK_CELL`]'s shard once H5 is lost.
-pub(crate) const STUCK_HOST: usize = 4;
-/// H4 of `small`, the host of member [`STUCK_HOST`].
-pub(crate) const STUCK_HOST_ID: u64 = 1005;
-/// The cell whose replacement standby the stuck-enrollment scenario holds unenrolled: s4, owned by H2.
-pub(crate) const STUCK_CELL: usize = 4;
+/// After H5 fails, the loop reserves H2 as standby for [`STUCK_CELL`]'s shard.
+/// The stuck-enrollment scenario then faults H2's store.
+pub(crate) const STUCK_HOST: usize = 2;
+pub(crate) const STUCK_HOST_ID: u64 = 1003;
+/// The cell whose replacement standby the stuck-enrollment scenario holds unenrolled.
+pub(crate) const STUCK_CELL: usize = 2;
 /// [`STUCK_HOST`]'s store outage outlasts the scenario's enrollment deadline, [`STUCK_ENROLL_ROUNDS`] rounds from the
 /// first listing of its instance, and the detach request that follows the attach's end.
 pub(crate) const STUCK_ROUNDS: u64 = 140;

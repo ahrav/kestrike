@@ -1,21 +1,26 @@
 //! An owner's end needs a standby's refusal with an age. A further host's end behind the owner's mark needs the
 //! refusal alone.
 
+use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::report::{RecoveryCheck, VolumeEntry};
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::plan::Step;
+use crate::failover::zone_loop::sources::Elapsed;
 use crate::net::ownership::ActivatedEpoch;
-use crate::storage::store::Key;
+use crate::storage::store::sim::Arm;
+use crate::storage::store::{Key, Outcome as Written, Refusal};
 
-use super::actuate::Cell;
-use super::observe::S;
+use super::actuate::{Cell, plant_volume};
+use super::observe::{S, volume};
 use super::takeover_fence::{
-    FRESH_US, advanced_end, alarmed, detach_calls, fenced_cell, fenced_under, free_host,
-    nominated_tick, nomination, owner_step, plans_end, verdict_of,
+    FRESH_US, TICKS, advanced_end, alarmed, detach_calls, fenced_cell, fenced_under, free_host,
+    marked, nominated_tick, nomination, owner_step, plans_end, verdict_of,
 };
 use super::takeover_set::{attach, marked_owner};
+use super::world::{Event, Log};
 
 const TICK: u64 = 10 * S;
 const WINDOW: u64 = S;
@@ -90,6 +95,14 @@ fn an_owner_that_stays_silent_is_ended_on_the_nomination_s_tick_and_behind_a_lat
     }
 }
 
+fn raise(cell: &Cell) {
+    let mut client = super::actuate::owner(cell.store());
+    let key = Key::Shard(cell.shard(1).shard);
+    let read = client.read::<ShardRecord>(key).unwrap();
+    client.bump(&read).unwrap();
+    assert_eq!(cell.shard(1).attempts, read.value().attempts + 1);
+}
+
 #[test]
 fn a_raise_between_the_plan_and_the_end_keeps_the_owner_and_no_later_tick_ends_him() {
     let (mut cell, owner, standby) = cell();
@@ -102,11 +115,8 @@ fn a_raise_between_the_plan_and_the_end_keeps_the_owner_and_no_later_tick_ends_h
     };
     let survey = nominate(&mut cell);
     assert!(plans_end(&survey, owner), "the plan ahead of the raise");
-    let mut client = super::actuate::owner(cell.store());
-    let read = client.read::<ShardRecord>(Key::Shard(entry.shard)).unwrap();
-    client.bump(&read).unwrap();
+    raise(&cell);
     let (raised, held) = (cell.shard(1), cell.volume(1));
-    assert_eq!(raised.attempts, read.value().attempts + 1);
     let outcomes = cell.actuate(&survey);
     cell.after_actuate();
     let waits = |of: &Outcome| {
@@ -127,10 +137,10 @@ fn a_raise_between_the_plan_and_the_end_keeps_the_owner_and_no_later_tick_ends_h
 
 fn fence_alarms(ages: impl Fn(usize) -> Option<u64>) -> (Vec<usize>, bool) {
     let mut config = super::config::config_of(8);
-    config.silent_periods = 40;
+    config.silent_periods = 50;
     config.detach_settle_us = 131 * S;
     let bounds = config.validate().unwrap();
-    assert!(bounds.fence_us() < bounds.silent_us());
+    assert!(bounds.fence_us() + TICK + WINDOW < bounds.silent_us());
     let (mut cell, owner) = fenced_under(bounds);
     let standby = cell.shard(1).standby.unwrap();
     cell.ends = false;
@@ -216,8 +226,9 @@ fn a_third_host_keeps_its_attach_without_a_refusal_at_the_present_tenure_in_a_me
     type Entries<'a> = (&'a str, Box<dyn Fn(&Cell) -> Vec<VolumeEntry>>);
     let earlier = |entry: &mut VolumeEntry| {
         let (generation, epoch) = entry.tenure.unwrap();
-        let epoch = ActivatedEpoch::new(epoch.get() - 2);
-        entry.tenure = Some((generation, epoch.unwrap()));
+        let epoch = ActivatedEpoch::new(epoch.get() - 2).unwrap();
+        assert!(epoch.is_activated());
+        entry.tenure = Some((generation, epoch));
     };
     let rows: [Entries<'_>; 4] = [
         ("no entry", Box::new(|_| Vec::new())),
@@ -240,6 +251,7 @@ fn a_third_host_keeps_its_attach_without_a_refusal_at_the_present_tenure_in_a_me
         };
         let third = free_host(&cell, &[]);
         attach(&mut cell, third);
+        raise(&cell);
         for (row, entries) in &rows {
             let row = format!("the owner marked {marked}: {row}");
             for _ in 0..4 {
@@ -269,4 +281,260 @@ fn a_third_host_keeps_its_attach_without_a_refusal_at_the_present_tenure_in_a_me
         assert!(!plans_end(&again, third), "{row}: the same report again");
         assert_eq!(cell.volume(1).deposed(owner).is_some(), marked, "{row}");
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lands {
+    AheadOfTheSurvey,
+    AheadOfTheWriteBack,
+    BehindTheWriteBack,
+}
+
+fn verdict_of_end(outcomes: &[Outcome], host: Host) -> Verdict {
+    let ends = |of: &&Outcome| matches!(of.step, Step::End { host: of, .. } if of == host);
+    outcomes.iter().find(ends).expect("an End").verdict
+}
+
+#[test]
+fn an_owner_s_end_with_a_lost_reply_commits_ahead_of_the_next_write_back_or_not_at_all() {
+    for lands in [
+        Lands::AheadOfTheSurvey,
+        Lands::AheadOfTheWriteBack,
+        Lands::BehindTheWriteBack,
+    ] {
+        let (mut cell, owner, standby) = cell();
+        let seq = cell.volume(1).live(owner).unwrap();
+        cell.fault_next(Arm::Hold);
+        let (_, outcomes) = nominated_tick(&mut cell, standby, Some(WINDOW));
+        let lost = Verdict::Wait(Reason::Unknown);
+        assert_eq!(verdict_of_end(&outcomes, owner), lost, "{lands:?}");
+        assert_eq!(cell.volume(1).live(owner), Some(seq), "{lands:?}");
+        let release = |cell: &Cell, wanted: Lands| {
+            if lands == wanted {
+                let landed = cell.store().release();
+                let commits = matches!(landed[..], [Written::Committed(_)]);
+                assert_eq!(commits, lands != Lands::BehindTheWriteBack, "{landed:?}");
+            }
+        };
+
+        release(&cell, Lands::AheadOfTheSurvey);
+        let entry = nomination(&cell, None);
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        assert!(!plans_end(&survey, owner), "{lands:?}");
+        release(&cell, Lands::AheadOfTheWriteBack);
+        cell.actuate(&survey);
+        cell.after_actuate();
+        release(&cell, Lands::BehindTheWriteBack);
+
+        if lands == Lands::BehindTheWriteBack {
+            for tick in 0..8 {
+                let (_, outcomes) = nominated_tick(&mut cell, standby, None);
+                assert!(!outcomes.iter().any(owner_step(owner)), "tick {tick}");
+            }
+            assert_eq!(cell.volume(1).live(owner), Some(seq));
+        } else {
+            assert!(cell.volume(1).ended(owner), "{lands:?}");
+            for _ in 0..TICKS {
+                if marked(&cell.volume(1), owner) {
+                    break;
+                }
+                nominated_tick(&mut cell, standby, None);
+            }
+            assert!(marked(&cell.volume(1), owner), "{lands:?}: no mark");
+        }
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_drained_host_s_end_with_a_lost_reply_ends_no_entry_once_the_host_is_active_again() {
+    let (mut cell, _, _) = cell();
+    let third = free_host(&cell, &[]);
+    attach(&mut cell, third);
+    cell.unenrolled.push(third.get());
+    plant_volume(&cell, 1, |held| {
+        held.pairs.retain(|pair| pair.host != third)
+    });
+    let seq = cell.volume(1).live(third).unwrap();
+    cell.drain(third);
+    cell.fault_next(Arm::Hold);
+    let (_, outcomes) = cell.tick();
+    let lost = Verdict::Wait(Reason::Unknown);
+    assert_eq!(verdict_of_end(&outcomes, third), lost);
+    cell.list(third, DirectoryState::Active);
+    let (survey, _) = cell.tick();
+    assert!(!plans_end(&survey, third));
+    let refused = Written::NotCommitted(Refusal::Condition);
+    assert_eq!(cell.store().release(), [refused]);
+    assert_eq!(cell.volume(1).live(third), Some(seq));
+    cell.clean();
+}
+
+struct ReadClock {
+    log: Log,
+    from: usize,
+    now_us: u64,
+    read_us: u64,
+}
+
+fn reads_in(events: &[Event]) -> u64 {
+    let reads = events
+        .iter()
+        .filter(|event| matches!(event, Event::Read(_)));
+    reads.count() as u64
+}
+
+impl Elapsed for ReadClock {
+    fn elapsed_us(&mut self) -> Option<u64> {
+        let reads = reads_in(&self.log.borrow()[self.from..]);
+        Some(self.now_us + reads * self.read_us)
+    }
+}
+
+#[test]
+fn an_owner_s_end_whose_own_reads_outlast_its_tick_or_its_nomination_writes_nothing() {
+    let key = Key::Volume(volume(1));
+    let end = |age_us: u64, read_us: u64| {
+        let (mut cell, owner, standby) = cell();
+        let entry = nomination(&cell, Some(age_us));
+        let survey = cell.survey_of(|number| match number == standby.get() {
+            true => vec![entry],
+            false => Vec::new(),
+        });
+        let from = cell.fixture.world.events().len();
+        let clock = ReadClock {
+            log: cell.fixture.world.log.clone(),
+            from,
+            now_us: cell.now_us,
+            read_us,
+        };
+        let (gate, world) = (StandbyGate::qualified(), &mut cell.fixture.world);
+        let outcomes = cell.zone.actuate(&gate, &survey, clock, world).unwrap();
+        let events = &cell.fixture.world.events()[from..];
+        let write = events.iter().position(|event| *event == Event::Write(key));
+        let reads = write.map(|at| reads_in(&events[..at]));
+        (verdict_of_end(&outcomes, owner), reads)
+    };
+    let left = 5 * S;
+    for (age_us, limit_us, reason) in [
+        (WINDOW, TICK, Reason::Overrun),
+        (60 * S - left, left + 1, Reason::Moved),
+    ] {
+        let (verdict, reads) = end(age_us, 0);
+        let reads = reads.expect("a write");
+        assert_eq!(verdict, Verdict::Advance, "{reason:?}");
+        let inside = end(age_us, (limit_us - 1) / reads);
+        assert_eq!(inside, (Verdict::Advance, Some(reads)), "{reason:?}");
+        let past = end(age_us, limit_us.div_ceil(reads));
+        assert_eq!(past, (Verdict::Wait(reason), None), "{reason:?}");
+    }
+}
+
+fn ended_at(
+    (cell, owner, standby): (&mut Cell, Host, Host),
+    ticks: usize,
+    ahead: impl Fn(&mut Cell, usize),
+) -> Option<usize> {
+    for tick in 0..ticks {
+        ahead(cell, tick);
+        let (survey, outcomes) = nominated_tick(cell, standby, Some(WINDOW));
+        let ends = plans_end(&survey, owner);
+        assert_eq!(
+            outcomes.iter().any(advanced_end(owner)),
+            ends,
+            "tick {tick}"
+        );
+        if ends {
+            return Some(tick);
+        }
+    }
+    None
+}
+
+#[test]
+fn an_owner_first_read_serving_beside_a_nomination_keeps_its_attach_where_the_next_report_ends_it()
+{
+    for returned in [false, true] {
+        let (mut cell, owner, standby) = cell();
+        let seq = cell.volume(1).live(owner).unwrap();
+        if returned {
+            raise(&cell);
+            cell.tick();
+            cell.fixture.owners_serve = false;
+            cell.tick();
+            cell.fixture.owners_serve = true;
+        }
+        raise(&cell);
+        for tick in 0..8 {
+            let row = format!("returned {returned}, tick {tick}");
+            let age_us = (tick == 0).then_some(WINDOW);
+            let (survey, outcomes) = nominated_tick(&mut cell, standby, age_us);
+            assert_eq!(verdict_of(&survey, standby), HostEvidence::Live, "{row}");
+            assert!(!plans_end(&survey, owner), "{row}: an End");
+            assert!(!outcomes.iter().any(owner_step(owner)), "{row}");
+        }
+        assert_eq!(cell.volume(1).live(owner), Some(seq));
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_nomination_that_stands_in_the_next_report_ends_an_owner_first_read_serving_beside_it() {
+    for quiet in 0..3 {
+        let (mut cell, owner, standby) = cell();
+        raise(&cell);
+        let (survey, _) = nominated_tick(&mut cell, standby, Some(WINDOW));
+        assert!(!plans_end(&survey, owner));
+        cell.silent.push(standby.get());
+        for tick in 0..quiet {
+            let (survey, _) = cell.tick();
+            assert!(!plans_end(&survey, owner), "quiet tick {tick} of {quiet}");
+        }
+        cell.silent.clear();
+        let nominated = (&mut cell, owner, standby);
+        let ended = ended_at(nominated, 3, |_, _| {});
+        let unmeasured = usize::from(quiet > 1);
+        assert_eq!(ended, Some(unmeasured), "behind {quiet} quiet ticks");
+        cell.clean();
+    }
+}
+
+#[test]
+fn an_owner_that_served_through_one_report_of_the_standby_is_ended_on_the_nomination_s_tick() {
+    for served in 1..4 {
+        let (mut cell, owner, standby) = cell();
+        raise(&cell);
+        for _ in 0..served {
+            cell.tick();
+        }
+        let ended = ended_at((&mut cell, owner, standby), 3, |_, _| {});
+        assert_eq!(ended, Some(0), "served for {served} ticks");
+        cell.clean();
+    }
+}
+
+#[test]
+fn an_owner_that_starts_a_tenure_in_every_report_is_ended_on_the_second_nomination() {
+    let (mut cell, owner, standby) = cell();
+    let ended = ended_at((&mut cell, owner, standby), 8, |cell, _| raise(cell));
+    assert_eq!(ended, Some(1));
+    cell.clean();
+}
+
+#[test]
+fn a_new_loop_ends_a_serving_owner_on_the_first_tick_behind_its_warm_up() {
+    let (mut cell, owner, standby) = cell();
+    cell.restart();
+    let ticks: Vec<(bool, bool)> = (0..4)
+        .map(|_| {
+            let (survey, _) = nominated_tick(&mut cell, standby, Some(WINDOW));
+            (survey.status().holds.warm_up, plans_end(&survey, owner))
+        })
+        .collect();
+    let warms = (true, false);
+    assert_eq!(ticks, [warms, warms, warms, (false, true)]);
+    cell.clean();
 }

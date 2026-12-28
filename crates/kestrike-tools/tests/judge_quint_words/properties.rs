@@ -98,6 +98,7 @@ const MODELS: [(&str, &[&str]); 50] = [
     (
         "detect.qnt",
         &[
+            "BrakedDeclarationNeedsSecondClass",
             "DeclaredCountFollowsWindows",
             "DeclaredNeedsOnsetCount",
             "DeclaredReadingIsFresh",
@@ -107,6 +108,9 @@ const MODELS: [(&str, &[&str]); 50] = [
             "GrayNominationHasSecondClass",
             "GrayPreserved",
             "HealthyWindowNeverDeclares",
+            "NominationNeedsHearing",
+            "NominationNeedsQuorum",
+            "NominationNeedsTrustedClock",
             "UnhealthyWindowKeepsSilentExit",
             "declaredProgress",
             "progress",
@@ -317,7 +321,15 @@ const MODELS: [(&str, &[&str]); 50] = [
     ),
     (
         "overlap.qnt",
-        &["endBounded", "lockExcludes", "noH1", "noH2", "withinBound"],
+        &[
+            "endBounded",
+            "lockExcludes",
+            "noH1",
+            "noH2",
+            "noH3",
+            "noH4",
+            "withinBound",
+        ],
     ),
     (
         "parked.qnt",

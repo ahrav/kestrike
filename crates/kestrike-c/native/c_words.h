@@ -36,7 +36,7 @@
 #include <unistd.h>
 
 /* The fragments one request holds, in the session's caps and in its fetch. */
-#define WINDOW 4
+#define WINDOW 16
 /* An upload's retry time and the resends of its frame. */
 #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
 #define UPLOAD_ATTEMPTS 20
@@ -44,9 +44,8 @@
 #define BOOTSTRAP_RETRY_US 5000
 #define CONFIRM_REPEATS 2
 #define BOOTSTRAP_ATTEMPTS (CONFIRM_REPEATS + 2)
-/* The session policy: four opening times, and the larger retry time. */
 #define BACKOFF_CEILING_US (4 * (BOOTSTRAP_ATTEMPTS + 1) * BOOTSTRAP_RETRY_US)
-#define SILENCE_FLOOR_US UPLOAD_RETRY_US
+#define SILENCE_FLOOR_US 150000
 /* The request driver's bound on a client's batch. */
 #define INVALIDATED_INBOX 64
 /* The epoch a key file's key loads at, and the most bytes a key file holds. */
@@ -283,7 +282,7 @@ static int start_read(int count, char **given, struct start *start)
 	client->fetch_retry_us = KESTRIKE_FETCH_RETRY_US_DEFAULT;
 	client->fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
 	client->fetch_window = WINDOW;
-	/* Four boxes for each slot, held at the member's width. */
+	/* client->fetch_boxes is WINDOW boxes for each slot and saturates at UINT32_MAX when read[SLOTS] exceeds UINT32_MAX / WINDOW. */
 	client->fetch_boxes = UINT32_MAX;
 	if (read[SLOTS] <= UINT32_MAX / WINDOW)
 		client->fetch_boxes = (uint32_t)read[SLOTS] * WINDOW;

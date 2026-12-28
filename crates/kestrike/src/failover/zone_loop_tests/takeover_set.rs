@@ -222,7 +222,13 @@ fn behind_a_successor_that_stops_after_its_cas_the_loop_designates_a_fresh_host_
         until_us: u64::MAX,
     };
     let mut client = Client::open(cell.store().clone(), MemLog::default()).unwrap();
-    let stopping = Takeover::nominated(restart_of(&cell, standby), &witness, 0).unwrap();
+    let stopping = Takeover::nominated(
+        restart_of(&cell, standby),
+        &witness,
+        0,
+        takeover::tests::UNREAD,
+    )
+    .unwrap();
     let refused = stopping.run(&mut client, &local, &mut Stopped).unwrap_err();
     assert_eq!(refused.check, Check::Driver(Driver::LiveQueues));
     assert_eq!(
@@ -892,6 +898,8 @@ fn a_replacement_that_awaits_its_flip_defers_the_end_of_a_second_displaced_host(
     attach(&mut cell, third);
     cell.drops = false;
     named(&mut cell);
+    let unlisted = instance(lost.standby.unwrap().get());
+    cell.fixture.world.detach(lost.active, unlisted);
     let spare = cell.shard(1).spare.map(|(_, host)| host).unwrap();
     let mut rows = Vec::new();
     while !flipped(&cell, &lost) && rows.len() < TICKS {
@@ -919,8 +927,8 @@ fn a_replacement_that_awaits_its_flip_defers_the_end_of_a_second_displaced_host(
     assert!(rows[..=abandon].iter().all(|row| row.1), "{rows:?}");
     assert_eq!(
         (rows[abandon + 1].0, rows[abandon + 1].3),
-        ([(true, false); 2], [true; 2]),
-        "the survey behind the abandon ends both attaches: {rows:?}"
+        ([(true, false), (false, true)], [true, false]),
+        "the survey behind the abandon ends the owner and releases the host the attempt ended: {rows:?}"
     );
     cell.clean();
 }
@@ -1363,13 +1371,13 @@ fn a_new_attach_is_admitted_exactly_where_each_owed_mark_keeps_a_row_behind_it()
             "a gone entry on the attaching host's instance",
             Row::GoneOn(|_, fresh| fresh),
             15,
-            false,
+            true,
         ),
         (
             "the attaching host's own gone entry behind its mark",
             Row::MarkedBefore,
             15,
-            false,
+            true,
         ),
     ];
     for (name, row, len, admitted) in rows {
@@ -1434,7 +1442,7 @@ fn a_new_attach_is_admitted_exactly_where_each_owed_mark_keeps_a_row_behind_it()
         let gate = StandbyGate::qualified();
         let mut steps = Reconciler::new(reconciler_client(cell.store()));
         let active = cell.shard(1).active;
-        if matches!(row, Row::MarkedBefore) {
+        if !admitted {
             let reserved = steps.reserve(
                 &gate,
                 &Population { cap: 8 },
@@ -1482,6 +1490,7 @@ fn a_former_owner_that_a_transfer_left_ended_and_unmarked_holds_the_next_takeove
     let mut writer = host_client(cell.store());
     let read = writer.read::<ShardRecord>(key).unwrap();
     let session = Session::activate(writer.bump(&read).unwrap()).unwrap();
+    cell.tick();
     let read = writer.read::<ShardRecord>(key).unwrap();
     let transfer = move || {
         let outgoing = Outgoing::of(&session);
@@ -1662,5 +1671,162 @@ fn an_end_judged_over_an_unpaired_attach_keeps_an_entry_that_enrolls_ahead_of_it
         assert_eq!(held.live(third), kept.then_some(seq), "{row}: {outcomes:?}");
         assert!(held.pinned(third, seq).is_some(), "{row}");
         assert_eq!(cell.shard(1).owner, owner, "{row}");
+    }
+}
+
+#[test]
+fn a_new_attach_leaves_room_behind_each_live_host_that_a_designation_would_take() {
+    for (len, admitted) in [(13, false), (12, true)] {
+        let (mut cell, owner) = fenced_cell();
+        let third = free_host(&cell, &[]);
+        let fresh = free_host(&cell, &[third]);
+        attach(&mut cell, third);
+        end(&cell, owner);
+        plant_volume(&cell, 1, |held| {
+            let own = held.events.iter_mut().find(|entry| entry.host == owner);
+            own.unwrap().instance = Some(instance(owner.get()));
+            let older = held.events.iter_mut().find(|entry| entry.host == third);
+            older.unwrap().instance = None;
+            for kind in [EventKind::Gone, EventKind::Attach] {
+                let seq = held.push(kind, third, ERA).unwrap();
+                held.events.last_mut().unwrap().instance = Some(instance(third.get()));
+                let pair = held.pairs.iter_mut().find(|pair| pair.host == third);
+                pair.unwrap().attach = seq;
+            }
+        });
+        fill_to(&cell, crate::failover::sim::host(77), len);
+        attaches(&cell, fresh, admitted, &format!("{len} events"));
+    }
+}
+
+fn attaches(cell: &Cell, fresh: Host, admitted: bool, name: &str) {
+    use super::actuate::reconciler_client;
+    use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
+    use crate::failover::standbys::Attach;
+    let before = cell.volume(1);
+    let bounds = *cell.bounds.bounds();
+    let candidate = (fresh, Some(instance(fresh.get())));
+    let planned = Attach::reserving(&before, &cell.shard(1), candidate, &bounds);
+    assert_eq!(planned == Attach::Open, admitted, "{name}: the plan");
+    let peers = cell.fixture.directory().peers();
+    let binding = Binding {
+        instance: instance(fresh.get()),
+        unbound: &peers,
+        listing: Some(&[]),
+        stated: &[],
+    };
+    let mut steps = Reconciler::new(reconciler_client(cell.store()));
+    let (gate, active) = (StandbyGate::qualified(), cell.shard(1).active);
+    let recorded = steps.record_standby(&gate, shard(1), active, fresh, ERA, &bounds, &binding);
+    let refused = (!admitted).then_some(ReconcileError::Conflict);
+    assert_eq!(recorded.err(), refused, "{name}");
+    assert_eq!(cell.volume(1) == before, !admitted, "{name}");
+}
+
+#[test]
+fn an_attach_at_the_cap_sheds_the_gone_entry_that_leaves_the_owed_mark_its_row() {
+    use crate::failover::records::MAX_EVENTS;
+    let far = crate::failover::sim::host(78);
+    type Row<'a> = (&'a str, &'a [Option<Host>], Option<&'a [Host]>);
+    let rows: [Row<'_>; 4] = [
+        ("the second entry", &[Some(far), None], Some(&[far])),
+        ("the first entry", &[None, Some(far)], Some(&[far])),
+        ("both entries", &[None, None], Some(&[])),
+        ("one entry alone", &[None], None),
+    ];
+    for (name, bound, kept) in rows {
+        let (cell, owner) = fenced_cell();
+        let fresh = free_host(&cell, &[]);
+        end(&cell, owner);
+        plant_volume(&cell, 1, |held| {
+            let own = held.events.iter_mut().find(|entry| entry.host == owner);
+            own.unwrap().instance = Some(instance(owner.get()));
+            held.push(EventKind::Detach, owner, ERA).unwrap();
+            for (bound, host) in bound.iter().zip(79..) {
+                let host = crate::failover::sim::host(host);
+                held.push(EventKind::Gone, host, ERA).unwrap();
+                let bound = instance(bound.unwrap_or(fresh).get());
+                held.events.last_mut().unwrap().instance = Some(bound);
+            }
+        });
+        fill_to(&cell, crate::failover::sim::host(77), MAX_EVENTS);
+        attaches(&cell, fresh, kept.is_some(), name);
+        let held = cell.volume(1);
+        let gone = held
+            .events
+            .iter()
+            .filter(|entry| entry.kind == EventKind::Gone);
+        let gone: Vec<_> = gone.map(|entry| entry.instance).collect();
+        if let Some(kept) = kept {
+            let kept: Vec<_> = (kept.iter().map(|kept| Some(instance(kept.get())))).collect();
+            assert_eq!(gone, kept, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_designation_behind_the_owner_s_end_takes_a_live_host_only_where_the_owed_marks_have_room() {
+    use super::actuate::reconciler_client;
+    use super::observe::ZONE;
+    use crate::failover::reconcile::{ReconcileError, Reconciler, StandbyGate};
+    use crate::failover::records::MAX_EVENTS;
+    use crate::failover::standbys::{Attach, Population};
+    for (free, owner_live, named, admitted) in [
+        (1, false, false, false),
+        (2, false, false, true),
+        (1, true, false, true),
+        (1, false, true, true),
+    ] {
+        let name = format!("{free} free, owner live {owner_live}, named {named}");
+        let (mut cell, owner) = fenced_cell();
+        let standby = cell.shard(1).standby.unwrap();
+        let third = free_host(&cell, &[]);
+        attach(&mut cell, third);
+        let candidate = if named { standby } else { third };
+        plant_volume(&cell, 1, |held| {
+            let own = held.events.iter_mut().find(|entry| entry.host == owner);
+            own.unwrap().instance = Some(instance(owner.get()));
+        });
+        if !owner_live {
+            end(&cell, owner);
+        }
+        fill_to(&cell, crate::failover::sim::host(77), MAX_EVENTS - free);
+        let bounds = *cell.bounds.bounds();
+        let entry = (candidate, Some(instance(candidate.get())));
+        let read = Attach::reserving(&cell.volume(1), &cell.shard(1), entry, &bounds);
+        assert_eq!(read == Attach::Live, admitted, "{name}: the plan");
+        let mut steps = Reconciler::new(reconciler_client(cell.store()));
+        let gate = StandbyGate::qualified();
+        if !owner_live {
+            super::takeover_fence::plant_shard(&cell, |record| {
+                record.standby = named.then_some(standby)
+            });
+        }
+        let roomy = crate::failover::standbys::tests::roomy(candidate);
+        let live = cell.volume(1);
+        plant_volume(&cell, 1, |held| {
+            held.events.retain(|entry| entry.host.get() != 77)
+        });
+        let target = Target::of(&cell.shard(1));
+        let slot = steps.reserve(
+            &gate,
+            &Population { cap: 8 },
+            &bounds,
+            ZONE,
+            shard(1),
+            target,
+            &roomy,
+            |_| None,
+            |_, _, _| true,
+        );
+        let slot = slot.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        plant_volume(&cell, 1, |held| *held = live);
+        let designated = steps
+            .designate(&gate, &slot, cell.shard(1).active)
+            .map(drop);
+        let refused = (!admitted).then_some(ReconcileError::Conflict);
+        assert_eq!(designated.err(), refused, "{name}");
+        let now = cell.shard(1).standby;
+        assert_eq!(now == Some(candidate), admitted, "{name}: {now:?}");
     }
 }

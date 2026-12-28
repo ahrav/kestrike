@@ -19,8 +19,11 @@ use super::super::bringup_tests::{
 use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
 use super::super::ena::{CAUSE_TURNS, Cadence, holds_frame};
 use super::super::env::Reservation;
-use super::super::hosted_tests::{LIVE, QUIET, private_scratch};
+use super::super::hosted_tests::{
+    LIVE, QUIET, WRITE_SIGNALS, private_scratch, write_signals_masked,
+};
 use super::super::mempool::mbuf_room;
+use super::UNBLOCKED;
 use super::config::{Charged, Config, ConfigError, PrincipalKey, Slot};
 use super::config_tests::{self, config};
 use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Taken, Ticket};
@@ -47,7 +50,9 @@ use crate::storage::{CpuSet, EngineBudget, EngineBudgetExceeded, PoolKind, PoolS
 
 mod boot_mark;
 mod further_counts;
+mod peer_turns;
 mod port_counts;
+mod slot_of_two;
 
 const KEY: [u8; 32] = [9; 32];
 
@@ -112,7 +117,7 @@ pub(crate) struct Gate {
     asked: Mutex<(u64, u64)>,
     /// The cut a case armed: which of the owner's replies to a get of [`KEY`] the driver's transport withholds, and what it passed and withheld.
     cut: Mutex<Cut>,
-    /// Whether the driver's transport answers the next INVALIDATE it is offered with an uncertain post: it hands the frame to the link, reports no frame taken, and sets the frame aside.
+    /// Whether the driver's transport answers the next INVALIDATE it is offered with an uncertain post: it hands the frame to the link, counts the frame in the prefix it returns, and sets the frame aside.
     uncertain: AtomicBool,
     /// The INVALIDATE frames the driver's transport handed to the link.
     invalidates: AtomicUsize,
@@ -192,11 +197,6 @@ struct Cutting<'t, D> {
 }
 
 impl<D> Cutting<'_, D> {
-    /// Whether the send that just returned its prefix set aside the frame behind it.
-    fn set_aside(&self) -> bool {
-        self.poisoned
-    }
-
     /// The first half of the reclaim, as the burst's cleanup: the device returns the header buffer it finished with.
     fn tx_returns(&mut self) {
         self.gate.returns.fetch_add(1, Ordering::SeqCst);
@@ -290,8 +290,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
         }
         if self.poisoned {
             self.gate.refused.fetch_add(1, Ordering::SeqCst);
-            let code = Some(libc::EIO);
-            return Err(DatagramError::Failed { code });
+            return Err(DatagramError::RecoveryDue);
         }
         // The one header: a send takes one frame while the buffer stands free, and none while the device holds it.
         let one = self.gate.one_header.load(Ordering::SeqCst);
@@ -306,7 +305,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
             let header = Message::decode(0, 0, 0, datagram.header).header;
             header.is_some_and(|header| header.kind == Kind::Invalidate)
         };
-        // The uncertain post: the link gets the frame, the send reports no frame taken, and the transport stands poisoned with that frame set aside.
+        // The uncertain post: the link gets the frame, the send counts it as the one frame of its prefix, and the transport stands poisoned with that frame set aside.
         if batch.first().is_some_and(invalidates)
             && self.gate.uncertain.swap(false, Ordering::SeqCst)
         {
@@ -318,7 +317,7 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
             self.gate.invalidates.fetch_add(1, Ordering::SeqCst);
             self.gate.requests.fetch_add(1, Ordering::SeqCst);
             self.poisoned = true;
-            return Ok(0);
+            return Ok(1);
         }
         let taken = self.end.send(batch)?;
         self.spent = one && taken > 0;
@@ -723,10 +722,10 @@ fn link_start(
             };
             let parts = || Parts {
                 view,
-                releases,
+                releases: std::slice::from_ref(releases),
                 arena: sourced,
             };
-            assert_eq!(source_slots(arena), sources);
+            assert_eq!(source_slots(arena.config(), 1), sources);
             if custody == Custody::RefusedTwice {
                 let early = Charged {
                     config: Config {
@@ -740,7 +739,7 @@ fn link_start(
                 let refused = serve(
                     &early,
                     shell,
-                    OnLoan::plain(&mut end),
+                    OnLoan::new(&mut end),
                     parts(),
                     &mut budget,
                     fixed,
@@ -753,7 +752,7 @@ fn link_start(
                 let refused = serve(
                     &charged,
                     shell,
-                    OnLoan::plain(&mut end),
+                    OnLoan::new(&mut end),
                     parts(),
                     &mut budget,
                     spent,
@@ -776,8 +775,7 @@ fn link_start(
             let served = serve(
                 &charged,
                 shell,
-                OnLoan::new(&mut cutting, Cutting::set_aside)
-                    .halved(Cutting::tx_returns, Cutting::service),
+                OnLoan::new(&mut cutting).halved(Cutting::tx_returns, Cutting::service),
                 parts(),
                 &mut budget,
                 fixed,
@@ -818,7 +816,7 @@ fn link_start(
                 spent: false,
             };
             rx_drawn_stands(&mut cutting, view, drawn);
-            rx_drawn_stands(&mut &OnLoan::plain(&mut cutting), view, drawn);
+            rx_drawn_stands(&mut &OnLoan::new(&mut cutting), view, drawn);
             // THE TRANSPORT IS ON LOAN: the end is this frame's still, behind every build and the body's whole run.
             drop(end);
         });
@@ -1193,9 +1191,9 @@ fn a_start_whose_function_s_config_refuses_its_open_is_refused_with_no_native_st
     });
 }
 
-/// A linked start whose network function's clear is not shown does not return, and keeps the lock of its mappings' directory: on the public start's own path, over a function whose command register reads all zeroes, a start refused at its port's attach makes its one attempt at the clear behind a release that ran to its end, and its polling thread then parks for good with the notice of a function in reach. The caller's `start` waits on that thread and gets no refusal, and no other holder takes the lock. The same start over a function whose clear reads back returns its refusal and gives the lock back. A stop is held the same way: a start that came up and is stopped, whose port's own stop cleared a live register and read the clear back, whose release then holds at the header pool, ahead of the undo, and whose own clear fails at its write, parks its polling thread with the same notice, and the caller's `stop` gets no report while the lock stays held. Each call that is not to return is witnessed so: its result is bound and its return told ahead of the result's drop, and no return is told behind the notice.
+/// A linked start whose network function's clear is not shown does not return, and keeps the lock of its mappings' directory. On the public start's own path, over a function whose command register reads all zeroes, a start refused at its port's attach makes its one attempt at the clear inside its release, ahead of everything the release gives back, and the release is held there with no release step called; its polling thread then parks for good with the notice of a function in reach. The caller's `start` waits on that thread and gets no refusal, and no other holder takes the lock. A start refused at its environment's stage over a live function, which no port of its own holds, parks the same way behind its one attempt, and it alone shows the lock kept behind a release that ran to its end, its arena's. The start refused at its port's attach over a function whose clear reads back returns its refusal and gives the lock back. A stop is held the same way: a start that came up and is stopped, whose port's own stop cleared a live register and read the clear back, whose release then holds at the header pool, ahead of the undo, and whose own clear fails at its write, parks its polling thread with the same notice, and the caller's `stop` gets no report while the lock stays held. Each call that is not to return is witnessed so: its result is bound and its return told ahead of the result's drop, and no return is told behind the notice.
 ///
-/// The case rejects a linked start that returns a refusal a service can pass on unread while its device may still write memory; one that parks behind a clear that read back; one that gives the lock back behind a release that ran to its end though its function is in reach; and a stop that returns a held report behind a clear that was not shown.
+/// The case rejects a linked start that returns a refusal a service can pass on unread while its device may still write memory; one that parks behind a clear that read back; one that gives the lock back behind a release that ran to its end though its function is in reach; one refused at its port's attach that undoes, finishes or unmaps behind a clear that is not shown; and a stop that returns a held report behind a clear that was not shown.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1223,48 +1221,57 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
         let lifted = boot_mark::mark(&stopped);
         assert_eq!(lifted, None, "a stopped function's start lifts its mark");
 
-        let unshown = Bound::new("in-reach-unshown");
-        let scene = Arc::new(Scripted {
-            refuses: attach,
-            function: Some(0),
-            ..Scripted::new()
-        });
-        let (told, parked) = mpsc::channel();
-        let (starter, config) = (Arc::clone(&scene), unshown.config());
-        let returns = told.clone();
-        let start = thread::spawn(move || {
-            // The maker runs on the polling thread, where the park's notice is written.
-            let on_polling_thread = move || -> Box<dyn FnMut(u64)> {
-                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-                    let _ = told.send(Some(why.to_owned()));
-                })));
-                Box::new(|_| {})
-            };
-            // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
-            let started = starter.public_with(config, on_polling_thread);
-            let _ = returns.send(None);
-            drop(started);
-        });
-        let notice = parked.recv_timeout(PROMPT);
         let in_reach = Some(HELD_IN_REACH.to_owned());
-        assert_eq!(notice, Ok(in_reach.clone()), "the polling thread parks");
-        let returned = parked.recv_timeout(UNRETURNED);
         let waiting = Err(mpsc::RecvTimeoutError::Timeout);
-        assert_eq!(returned, waiting, "the start returned a refusal");
-        let steps = scene.steps();
-        assert_eq!(
-            (steps.read(), steps.clears()),
-            (released, 1),
-            "one attempt at the clear, behind the release"
-        );
-        assert!(
-            unshown.held(),
-            "the parked thread keeps the lock behind a release that ran to its end"
-        );
-        let kept = boot_mark::mark(&unshown);
-        assert_eq!(kept, boot_mark::laid(), "and the mark of the boot");
-        // The start's thread waits on the parked polling thread for the life of this process.
-        std::mem::forget(start);
+        // Each start that does not return: the stage that refuses it, the command register its function reads from the environment's stage on, and the scripted stages it calls. One refused at its port's attach over a register of all zeroes makes its attempt inside its release, behind its four acquisitions and ahead of everything the release gives back, and is held there with no release step called. One refused at its environment's stage over the fixture's live register, which no port of its own holds, makes its attempt behind its two acquisitions and its arena's release: its release ran to its end.
+        let rows = [
+            ("in-reach-unshown", attach, Some(0), (4, 0)),
+            (
+                "in-reach-unprobed",
+                Some(bringup::Stage::Environment),
+                None,
+                (2, 1),
+            ),
+        ];
+        for (name, refuses, function, called) in rows {
+            let unshown = Bound::new(name);
+            let scene = Arc::new(Scripted {
+                refuses,
+                function,
+                ..Scripted::new()
+            });
+            let (told, parked) = mpsc::channel();
+            let (starter, config) = (Arc::clone(&scene), unshown.config());
+            let returns = told.clone();
+            let start = thread::spawn(move || {
+                // The maker runs on the polling thread, where the park's notice is written.
+                let on_polling_thread = move || -> Box<dyn FnMut(u64)> {
+                    crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                        let _ = told.send(Some(why.to_owned()));
+                    })));
+                    Box::new(|_| {})
+                };
+                // A RETURN IS WITNESSED AS A RETURN: the start's result is bound, its return told, and only then dropped.
+                let started = starter.public_with(config, on_polling_thread);
+                let _ = returns.send(None);
+                drop(started);
+            });
+            let notice = parked.recv_timeout(PROMPT);
+            assert_eq!(notice, Ok(in_reach.clone()), "{name}: the thread parks");
+            let returned = parked.recv_timeout(UNRETURNED);
+            assert_eq!(returned, waiting, "{name}: the start returned a refusal");
+            let steps = scene.steps();
+            assert_eq!(
+                (steps.read(), steps.clears()),
+                (called, 1),
+                "{name}: one attempt at the clear, and the stages called at the park"
+            );
+            assert!(unshown.held(), "{name}: the parked thread keeps the lock");
+            let kept = boot_mark::mark(&unshown);
+            assert_eq!(kept, boot_mark::laid(), "{name}: and the mark of the boot");
+            // The start's thread waits on the parked polling thread for the life of this process.
+            std::mem::forget(start);
+        }
 
         // A start that came up and is stopped: the port's own stop clears a live register and reads the clear back, the release then holds at the header pool, ahead of the undo, and the start's own clear fails at its write. The stop returns no report.
         let stopping = Bound::new("in-reach-stopping");
@@ -1298,6 +1305,17 @@ fn a_linked_start_whose_function_s_clear_is_not_shown_does_not_return_and_keeps_
         // The stop's thread waits on the parked polling thread for the life of this process.
         std::mem::forget(stop);
     });
+}
+
+/// A park of the hosted client makes one attempt at its notice, however long it stands. The supervisor's park runs over a scripted stream that keeps every write and a wait that ends the case at its third call: the stream then holds the supervisor's line once, and each wait was given no period. A hosted park that goes through the storage side's entry writes the line three times and waits 60 seconds a call.
+#[test]
+fn a_hosted_client_s_park_makes_one_attempt_at_its_notice_however_long_it_stands() {
+    const NOTICE: &str = "kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+    let (kept, waits) = crate::storage::device::scripted_park(false, None, || {
+        crate::native::Supervisor::contain(&super::Parked);
+    });
+    assert_eq!(kept, NOTICE);
+    assert_eq!(waits, [(None, NOTICE.len()); 3]);
 }
 
 /// A refusal the start makes ahead of any native step names its field, spawns no polling thread, so no stage is acquired, and the corrected value starts in the same process: every bound of the configuration's own cases, refused here by the start.
@@ -1543,7 +1561,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
         };
         let parts = || Parts {
             view,
-            releases,
+            releases: std::slice::from_ref(releases),
             arena,
         };
         let unlent = || panic!("a refused body lends nothing");
@@ -1551,7 +1569,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
         let refused = serve(
             &charged,
             &shell,
-            OnLoan::plain(&mut end),
+            OnLoan::new(&mut end),
             parts(),
             &mut short,
             fixed,
@@ -1569,7 +1587,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
         let refused = serve(
             &charged,
             &shell,
-            OnLoan::plain(&mut end),
+            OnLoan::new(&mut end),
             parts(),
             &mut exact,
             fixed,
@@ -1618,7 +1636,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         };
         let parts = || Parts {
             view,
-            releases,
+            releases: std::slice::from_ref(releases),
             arena,
         };
         let unlent = || panic!("a refused body lends nothing");
@@ -1627,7 +1645,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         let pool = Err((Stage::Driver, pool));
 
         end.set_ring(16);
-        let over_link = OnLoan::plain(&mut end);
+        let over_link = OnLoan::new(&mut end);
         let refused = serve(
             &charged,
             &shell,
@@ -1643,7 +1661,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         let refused = serve(
             &charged,
             &shell,
-            OnLoan::plain(&mut silent),
+            OnLoan::new(&mut silent),
             parts(),
             &mut budget,
             fixed,
@@ -1658,7 +1676,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
         let served = serve(
             &charged,
             &shell,
-            OnLoan::plain(&mut silent),
+            OnLoan::new(&mut silent),
             parts(),
             &mut budget,
             fixed,
@@ -1816,7 +1834,7 @@ fn a_loan_and_a_taken_completion_held_across_the_stop_stay_usable_and_return_the
     assert_eq!(handle.counters().entries_in_use, 0);
 }
 
-/// A stop whose release shows no proven stop of the port gives the requests it finds pending no outcome: the report names none, the request stays pending behind the stop, and it ends at its own deadline.
+/// A stop whose release shows no proven stop of the port gives the requests it finds pending no outcome and discharges none: the report names none, each request stays pending behind the stop and ends at its own deadline, and the entry of a get the driver held stays occupied behind its taken and dropped completion. Two gets stand at the stop: one the driver took behind a session with an owner that takes no further turn, its admission published, and one that still waits in its entry. The gate is shut ahead of the first get and lets eight turns through, so no further turn runs the get's retry ladder out ahead of the stop.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1826,8 +1844,15 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_up(None, &gate, Custody::Unproven);
     let handle = runtime.handle();
+    // The session is up, and the owner takes no further turn.
+    gate.passed(8);
+    gate.silent.store(true, Ordering::SeqCst);
     let _shut = gate.stall();
     let deadline_us = handle.now_us() + 2_000_000;
+    let held = handle.get([0x61; 32], 0, deadline_us);
+    let held = held.expect("the table takes the get").ticket;
+    // Eight turns, and no more, offer the first get to the engine and publish its admission; the second get meets no turn.
+    (0..8).for_each(|_| gate.step());
     let submitted = handle.get(KEY, 0, deadline_us);
     let ticket = submitted.expect("the table takes the get").ticket;
     let stopper = thread::spawn(move || runtime.stop());
@@ -1840,13 +1865,29 @@ fn a_stop_with_no_proven_port_stop_writes_no_outcome_and_its_request_ends_at_its
     let report = stopper.join().expect("the stop returns");
     assert_eq!(report.outcome, None, "no stop of the port was proven");
     assert_eq!(report.release, Ok(ReleaseReport::default()));
-    assert!(
-        matches!(handle.take(ticket), Taken::Pending),
-        "the stop wrote the request no outcome"
-    );
+    for pending in [ticket, held] {
+        assert!(
+            matches!(handle.take(pending), Taken::Pending),
+            "the stop wrote the request no outcome"
+        );
+    }
     let expired = done(handle.wait(ticket));
     assert_eq!(expired.outcome(), Outcome::Expired);
     assert!(expired.decided_us() >= deadline_us);
+    drop(expired);
+    let driven = done(handle.wait(held));
+    assert_eq!(driven.outcome(), Outcome::Expired);
+    assert!(driven.decided_us() >= deadline_us);
+    assert!(
+        driven.admitted_us().is_some(),
+        "the premise: a turn drove the get ahead of the stop: {driven:?}"
+    );
+    drop(driven);
+    assert_eq!(
+        handle.counters().entries_in_use,
+        1,
+        "a stop that proved nothing discharges nothing: the entry of the get the driver held stays occupied"
+    );
 }
 
 impl Scripted {
@@ -2170,6 +2211,7 @@ fn one_row(handle: &Handle) -> PeerRow {
             activations: u64::MAX,
             active: None,
         },
+        other_version: None,
     };
     let mut rows = [stood; 2];
     assert_eq!(
@@ -2722,7 +2764,7 @@ fn negative_control_source_slots_of_a_foreign_arena() {
     one_byte_publication(Custody::ForeignSources);
 }
 
-/// What `entries_in_use` counts behind a proven stop and the polling thread's join: occupied entries, and not the values a service still holds. Two gets and a put that the driver held undecided at the stop, each with its admission published, which shows that a turn drove it, keep their entries for the life of the handle: the polling side took their buffers and published no terminal for them. Behind the stop each ticket gives its `Stopped` completion once and then reads `Gone`; with every completion taken and dropped the gauge reads four while the loan beside them is held, and three once it is dropped. The control beside it: a get that still waited in its entry at the stop, which no turn drove, reads one, and zero once its completion is taken and dropped.
+/// What `entries_in_use` counts behind a proven stop and the polling thread's join: each ticket not yet read, each completion not yet dropped and each loan, and no request the dropped driver took. Two gets and a put that the driver held undecided at the stop, each with its admission published, which shows that a turn drove it, had their buffers with the polling side, which published no terminal for them. Behind the stop each ticket gives its `Stopped` completion once and then reads `Gone`. The gauge reads four while the three completions stand unread beside a loan, and each entry leaves the count where its completion is taken and dropped, and not while it is held: one with the loan alone, and zero once that is dropped. The control beside it: a get that still waited in its entry at the stop, which no turn drove, reads one, and zero once its completion is taken and dropped.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2735,8 +2777,9 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     // The turns behind the session's first answer retire it, so every entry is free.
     gate.passed(8);
     assert_eq!(handle.counters().entries_in_use, 0);
-    // The owner takes no further turn, so nothing decides what the driver is given from here on.
+    // The owner takes no further turn, so nothing decides what the driver is given from here on. The gate is shut ahead of the submits and lets eight turns through, so no further turn runs a get's retry ladder out ahead of the stop.
     gate.silent.store(true, Ordering::SeqCst);
+    let _held = gate.stall();
     let deadline_us = handle.now_us() + FAR_US;
     let gets = [[0x61; 32], [0x62; 32]].map(|key| get(&handle, key));
     let mut written = handle.lend().expect("an entry is free");
@@ -2744,8 +2787,8 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
     let submitted = written.put(KEY, 1, 0, 6, 60_000, 0, deadline_us);
     let put = submitted.expect("the table takes the put").ticket;
     let loan = handle.lend().expect("an entry is free");
-    // The turns behind the submits offer all three to the engine and publish their admissions.
-    gate.passed(8);
+    // Eight turns behind the submits, and no more, offer all three to the engine and publish their admissions.
+    (0..8).for_each(|_| gate.step());
     let driven = [gets[0], gets[1], put];
     for ticket in driven {
         assert!(
@@ -2754,8 +2797,21 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
         );
     }
     assert_eq!(handle.counters().entries_in_use, 4);
-    let report = runtime.stop();
+    let stopper = thread::spawn(move || runtime.stop());
+    let began = Instant::now();
+    while handle.lend().map(drop).map_err(|refused| refused.cause) != Err(Refusal::Stopped) {
+        assert!(began.elapsed() < PROMPT, "the stop closes admission");
+        thread::yield_now();
+    }
+    gate.open();
+    let report = stopper.join().expect("the stop returns");
     assert_eq!(report.outcome, Some(Outcome::Stopped), "a proven stop");
+    let mut held = 4;
+    assert_eq!(
+        handle.counters().entries_in_use,
+        held,
+        "three unread completions, and the loan"
+    );
     for ticket in driven {
         let completion = done(handle.take(ticket));
         assert_eq!(completion.outcome(), Outcome::Stopped);
@@ -2763,19 +2819,26 @@ fn a_joined_handle_counts_occupied_entries_after_driven_requests_stop() {
             completion.admitted_us().is_some(),
             "the premise: a turn drove the request ahead of the stop: {completion:?}"
         );
+        assert_eq!(
+            handle.counters().entries_in_use,
+            held,
+            "a taken completion holds its entry until it drops"
+        );
         drop(completion);
+        held -= 1;
+        assert_eq!(
+            handle.counters().entries_in_use,
+            held,
+            "an entry the dropped driver took leaves the count with its completion"
+        );
         assert!(matches!(handle.take(ticket), Taken::Gone));
     }
-    assert_eq!(
-        handle.counters().entries_in_use,
-        4,
-        "three entries the polling side drove, and the loan"
-    );
+    assert_eq!(handle.counters().entries_in_use, 1, "the loan alone");
     drop(loan);
     assert_eq!(
         handle.counters().entries_in_use,
-        3,
-        "the driven entries stay occupied for the life of the handle"
+        0,
+        "the service holds nothing, and the gauge counts nothing"
     );
     // The control: a get that waits in its entry at the stop, which no turn drove.
     let gate: Arc<Gate> = Arc::default();
@@ -3392,6 +3455,42 @@ fn a_polling_thread_that_holds_a_request_asks_to_wake_within_its_outstanding_per
     }
 }
 
+/// An invalidate whose INVALIDATE no send takes leaves the polling thread its period between turns. The driver's transport fails each receive and each send, so the engine leaves a submitted INVALIDATE unsent in every turn, and the driver names the next turn one interval of its client on, three milliseconds, far behind the thread's own 100 microseconds. Each turn then asks the thread to wait a whole period: the case reads the runtime's clock ahead of each of 64 steps, while the thread waits at the gate, so the stepped turn's own time stands at or behind that reading, and the time the turn returns lies at least the period behind it. No delay of the host fails a driver that holds this, since the turn's own time only moves later. A driver that names its own time behind each unsent INVALIDATE returns the turn's time, which lies less than a period behind the reading in each turn the thread starts within 100 microseconds of its step; the thread then turns without sleeping until the INVALIDATE leaves or its deadline ends it.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn behind_sends_that_fail_an_unsent_invalidate_leaves_the_polling_thread_its_period() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = settled(link_config().idle_sleep_us, &gate);
+    let handle = runtime.handle();
+    let _shut = gate.stall();
+    gate.failing.store(true, Ordering::SeqCst);
+    let sends = || gate.failed_sends.load(Ordering::SeqCst);
+    let submitted = handle.invalidate(KEY, 0, 9, 0, handle.now_us() + FAR_US);
+    let unsent = submitted.expect("the table takes the invalidate").ticket;
+    for turn in 0..64 {
+        let (floor_us, before) = (handle.now_us(), sends());
+        gate.step();
+        assert!(
+            sends() > before,
+            "the premise: turn {turn} offered the INVALIDATE to a send that failed"
+        );
+        let (_, until_us) = gate.asked();
+        assert!(
+            until_us >= floor_us + HELD_PERIOD_US,
+            "turn {turn} behind an unsent INVALIDATE asks to wait to {until_us}, less than the thread's period behind {floor_us}"
+        );
+    }
+    assert!(
+        matches!(handle.take(unsent), Taken::Pending),
+        "the premise: the invalidate waited through every turn"
+    );
+    gate.open();
+    assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
 /// The wait of a quiet miss's deadline, in microseconds: far above the time its polls take.
 const MISS_WAIT_US: u64 = 500_000;
 
@@ -3812,9 +3911,9 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
 }
 
-/// An invalidate whose one INVALIDATE met an uncertain post is not offered again. The driver's transport hands the frame to the link, reports no frame taken and sets the frame aside, as the port's burst does with a post its device may have taken. The owner gets that one frame and answers it, so the ticket reads `Acknowledged` with one INVALIDATE on the link and no late result: one ticket, one purge at the owner.
+/// An invalidate whose one INVALIDATE met an uncertain post is not offered again. The driver's transport hands the frame to the link, counts it in the prefix it returns and sets the frame aside, as the port's burst does with a post its device may have taken. The owner gets that one frame and answers it, so the ticket reads `Acknowledged` with one INVALIDATE on the link and no late result: one ticket, one purge at the owner.
 ///
-/// The case rejects a runtime that passes the transport's count of zero on to the engine, which reads the frame as not sent and offers the invalidate again under a new request number: the owner then gets two INVALIDATE frames for one ticket.
+/// The case rejects a loan that hands the engine a count without the frame its transport set aside: the engine reads the frame as not sent and offers the invalidate again under a new request number, and the owner then gets two INVALIDATE frames for one ticket.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -3988,7 +4087,7 @@ fn each_turn_makes_one_reclaim_behind_its_publication_and_outside_the_table_s_lo
     );
 }
 
-/// Two invalidates of two keys that one turn starts, over a link whose session stands: the transport answers the first INVALIDATE it is offered with an uncertain post and fails the second at its offer, with an error, while that frame stands set aside. Returns once both tickets read `Acknowledged`, behind the premise that the transport refused an INVALIDATE.
+/// Two invalidates of two keys that one turn starts, over a link whose session stands: the transport answers the first INVALIDATE it is offered with an uncertain post and takes nothing of the second at its offer, which it answers as a poisoned burst does, while that frame stands set aside. Returns once both tickets read `Acknowledged`, behind the premise that the transport refused an INVALIDATE.
 fn two_invalidates_meet_a_frame_set_aside(gate: &Gate, handle: &Handle) {
     // Both invalidates wait in their entries while the gate is shut, so one turn starts both.
     let shut = gate.stall();
@@ -4009,9 +4108,9 @@ fn two_invalidates_meet_a_frame_set_aside(gate: &Gate, handle: &Handle) {
     );
 }
 
-/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan reports the first taken and the second refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
+/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, for the send behind a frame set aside: two invalidates of two keys start in one turn, and the transport answers the first INVALIDATE it is offered with an uncertain post and refuses the second while that frame stands set aside. The loan hands the driver the first as taken and the second as refused: the turn's reclaim settles the frame, a later turn offers the second again, and each ticket reads `Acknowledged` behind one INVALIDATE on the link.
 ///
-/// The case rejects a loan that reads a refused send as the one that set its frame aside and reports it taken: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
+/// The case rejects a loan that hands the driver a refused send as a taken one: the second INVALIDATE then reaches no link, and its ticket ends at its deadline.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4031,6 +4130,63 @@ fn an_invalidate_refused_behind_a_frame_set_aside_is_offered_again_and_reaches_t
     );
     assert_eq!(handle.counters().late_results, 0);
     assert_eq!(runtime.stop().outcome, Some(Outcome::Stopped));
+}
+
+/// A SEND REPORTS WHAT THE DEVICE MAY HOLD, over the port's burst: the loan hands the driver the burst's count as it is. The mock port takes neither of two frames and reports the first as one it may hold; the burst sets that frame aside, counts it as the one frame it took from its caller, and releases the frame behind it. The loan's count is one.
+///
+/// The case rejects a loan that adds the frame set aside to a count that already holds it: its count is then two, and the engine reads the frame the burst released as sent.
+#[cfg_attr(
+    miri,
+    ignore = "the mock fixtures leak their arena, pools and translation, which the interpreter's leak check refuses"
+)]
+#[test]
+fn the_loan_hands_the_driver_the_burst_s_count_behind_a_frame_set_aside() {
+    use crate::native::burst_tests::{LOCAL, PEERS};
+    use crate::native::mock::{self, Forged, MockPort, iova};
+    use crate::native::{Burst, Role};
+    use crate::net::{Payload, PeerId};
+
+    let arena = mock::arena();
+    let header = mock::arena_pool(arena, PoolKind::PacketHeader, Role::Header);
+    let payload = mock::payload_pool(arena, mock::COUNT);
+    let receive = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
+    let port = MockPort {
+        accept: 0,
+        uncertain: true,
+        ..MockPort::open()
+    };
+    let wire = crate::native::Wire::new(LOCAL, &PEERS, &mut EngineBudget::unlimited());
+    let translation = &*Box::leak(Box::new(Forged(iova, || true)));
+    let mut burst = Burst::new(
+        port,
+        wire.expect("the wire"),
+        [header.state, payload.state, receive.state],
+        translation,
+        mock::watch(),
+        8,
+        &mut EngineBudget::unlimited(),
+    )
+    .expect("the burst stands over the mock port");
+    let bytes = [0x5D; 192];
+    let frame = Outgoing {
+        peer: PeerId(0),
+        header: &bytes,
+        payload: [Payload::Inline(b"f"), Payload::EMPTY],
+    };
+    let loan = OnLoan::port(&mut burst);
+    let mut lent = &loan;
+    let sent = lent.send(&[frame; 2]);
+    let report = burst.report();
+    assert_eq!(
+        (report.sent, report.quarantined, report.ring_full),
+        (0, 1, 1),
+        "the premise: the burst set the first frame aside and released the second"
+    );
+    assert_eq!(
+        sent,
+        Ok(1),
+        "the loan's count holds the frame set aside alone"
+    );
 }
 
 /// AN ANSWER COMES AHEAD OF THE PORT'S RECOVERY, for the cleanup that a poll's ask still makes: the transport has one header buffer, and a put of twenty-six fragments has a PUT DATA frame ready at each poll, which takes the buffer. An invalidate of another key is offered behind that poll in the same turn. The cleanup that the poll's ask makes returns the buffer between the poll's sends and that offer, so the INVALIDATE leaves inside eight turns of its submit, while the put still has frames to send, and both requests end with the owner's answer.
@@ -4136,7 +4292,7 @@ impl<'a> Datagrams<'a> for Counting<'_> {
 fn a_loan_makes_one_reclaim_behind_a_turn_whatever_the_count_of_polls_that_asked() {
     let reclaims = std::cell::Cell::new(0);
     let mut counting = Counting(&reclaims);
-    let loan = OnLoan::plain(&mut counting);
+    let loan = OnLoan::new(&mut counting);
     loan.reclaim_owed();
     assert_eq!(reclaims.get(), 0, "no poll asked");
     let mut polled = &loan;
@@ -4273,6 +4429,114 @@ fn the_public_start_holds_its_mappings_lock_while_it_serves_and_lends_the_port_s
     let release = report.release.expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
     assert!(!bound.held(), "a whole release gives the lock back");
+}
+
+/// The polling thread of a start blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself as the first act of its body and keeps them blocked while it serves. The start runs on the public start's own path over the scripted stages, from a thread of the case's own that first opens the three on itself: the polling thread is given a mask that holds none of them, so what it reads is its own call's and no inherited mask. That thread reads its mask twice: in the hook that runs where its rig is built, ahead of every stage, and in the hook between two turns, directly behind the reclaim in which a recovery of the port writes the driver's log. The starter reads its own mask behind the start and the stop: the three are as open on it as they were.
+///
+/// The case rejects a polling thread that keeps the mask it was started with, one whose call leaves `SIGTTOU` out, and one that blocks the three only behind its first stage, each at its first read; and one that lifts its block once its stages have run, at its second. It rejects a start that blocks the three on its starter for the polling thread to inherit: a host's own thread would then keep them blocked behind the start.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_s_polling_thread_blocks_the_three_write_signals_ahead_of_its_stages_and_while_it_serves()
+{
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    let bound = Bound::new("write-signals");
+    let config = bound.config();
+    let starter = thread::spawn(move || {
+        for signal in WRITE_SIGNALS {
+            let open = crate::net::serving::only(signal);
+            // SAFETY: `open` is an initialized set, a null old mask is valid, and `pthread_sigmask` changes the mask of this thread alone.
+            let opened =
+                unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &open, std::ptr::null_mut()) };
+            assert_eq!(opened, 0, "signal {signal} is open on the starter");
+        }
+        let given = write_signals_masked();
+        let (at_the_rig, built) = mpsc::channel();
+        let (between_turns, turned) = mpsc::channel();
+        let between = move || -> Box<dyn FnMut(u64)> {
+            let _ = at_the_rig.send(write_signals_masked());
+            let mut first = Some(between_turns);
+            Box::new(move |_| {
+                if let Some(first) = first.take() {
+                    let _ = first.send(write_signals_masked());
+                }
+            })
+        };
+        let runtime = Scripted::new().public_with(config, between).0;
+        let runtime = runtime.expect("the start comes up over the scripted stages");
+        let serving = turned.recv_timeout(PROMPT);
+        let release = runtime.stop().release;
+        let behind = write_signals_masked();
+        (given, built.try_recv(), serving, release, behind)
+    });
+    let (given, at_the_rig, between_turns, release, behind) =
+        starter.join().expect("the starter's thread returned");
+    assert_eq!(
+        given, [false; 3],
+        "the premise: the starter's mask holds none of the three"
+    );
+    assert_eq!(
+        at_the_rig,
+        Ok([true; 3]),
+        "SIGXFSZ, SIGPIPE and SIGTTOU in the polling thread's mask ahead of its stages"
+    );
+    assert_eq!(
+        between_turns,
+        Ok([true; 3]),
+        "the three in the polling thread's mask between two turns"
+    );
+    let release = release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
+    assert_eq!(
+        behind, [false; 3],
+        "the starter's mask behind the start and the stop"
+    );
+}
+
+/// A start whose polling thread cannot block the three write signals is refused at the thread's stage, with the cause of a refused thread, a release that ran no stage and no stage's time. The thread builds no rig and calls no stage, and the process's one start is unspent: the start behind it, whose thread blocks the three, comes up in the same scripted process and builds its rig. The seam `UNBLOCKED` refuses the block for the first start's thread alone, so the second start is the control.
+///
+/// The case rejects a polling thread that goes on with the mask it was started with: it builds its rig and runs its stages, and a log it then writes with its port held is answered with a signal.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_polling_thread_cannot_block_the_write_signals_is_refused_at_its_thread_s_stage() {
+    let scene = Scripted::new();
+    UNBLOCKED.set(true);
+    let refusal = match scene.start(config(), None, None) {
+        Err(StartError::Stage(refusal)) => refusal,
+        other => panic!(
+            "a thread that cannot block the three refuses its start at a stage: {:?}",
+            other.map(drop)
+        ),
+    };
+    let at_its_thread = StageRefusal {
+        stage: Stage::Thread,
+        cause: Failure::Spawn(std::io::ErrorKind::Other),
+        release: Ok(ReleaseReport::default()),
+        times: Vec::new(),
+    };
+    assert_eq!(*refusal, at_its_thread);
+    assert_eq!(
+        scene.reached.load(Ordering::SeqCst),
+        0,
+        "the refused thread builds no rig"
+    );
+    let unspent = !scene.latch.load(Ordering::Acquire);
+    assert!(unspent, "the process's one start is unspent");
+    let runtime = scene.start(config(), None, None);
+    let runtime = runtime.expect("the control: a thread that blocks the three comes up");
+    assert_eq!(
+        scene.reached.load(Ordering::SeqCst),
+        1,
+        "the control's thread builds its rig"
+    );
+    let release = runtime.stop().release.expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
 }
 
 /// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has.

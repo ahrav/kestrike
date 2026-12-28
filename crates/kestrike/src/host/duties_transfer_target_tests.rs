@@ -546,10 +546,8 @@ struct Handed {
     target: Option<AtTarget>,
 }
 
-/// One history of the fewer-slots case, with its premise asserted on the way: the placement tenure fills the last
-/// window from its first slot up to slot `last`, the owner's next tenure receives the transfer request, and where it
-/// transfers the standby restarts over a pool of 63 slots and index shards of 32 and 31 keys, since 64 visible keys
-/// over 63 slots fail the geometry's validation.
+/// The placement tenure fills the final window from its first slot through slot `last`. The owner's next tenure
+/// receives the transfer request.
 ///
 /// The premise: the placement tenure ran on a storage of the limits [`OWNER`], and placed and served as
 /// [`assert_placed`] reads it; the requested tenure ran on a storage of the same limits; and, behind a transfer, the
@@ -557,7 +555,7 @@ struct Handed {
 /// slot `last`, and the storage the target's first bring-up runs over holds 63 slots with the owner's payload units
 /// and reserve.
 fn handed_to_fewer_slots(last: usize) -> Handed {
-    let make: Make = || storage_of(TARGET_SLOTS, [32, 31]);
+    let make: Make = || storage_of(TARGET_SLOTS, [61, 61]);
     let narrow = Limits {
         slots: TARGET_SLOTS,
         ..OWNER

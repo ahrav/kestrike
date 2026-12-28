@@ -43,7 +43,8 @@ use super::gate::HostGate;
 use crate::failover::attachments::{ControlPlane, Unlisted};
 use crate::failover::evidence::Pair;
 use crate::failover::flip::volume_state;
-use crate::failover::reconcile::StandbyGate;
+use crate::failover::loss::Receipt;
+use crate::failover::reconcile::{StandbyGate, flip_pends};
 use crate::failover::records::{Host, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::retire::{Stale, Target};
 use crate::net::ownership::Shard;
@@ -63,8 +64,7 @@ pub const DEPTH: usize = 4;
 /// A store job the lane thread runs. Each variant is one kind; the lane holds at most one job of each kind.
 #[derive(Debug)]
 pub enum Job {
-    /// Reads the volume record `volume` through the client's volume memo ([`Client::read_volume`]), then the shard
-    /// record of `shard` (READ-ORDER). `sent_at` is a serving-clock sample the submitter takes before the submit,
+    /// `sent_at` is a serving-clock sample the submitter takes before the submit,
     /// which [`Done::View`] returns unchanged. A View can wait in the queue and behind the job running at its submit,
     /// so the shard read is sent at or after `sent_at` and before the completion's adoption: `sent_at` is a lower
     /// bound on the send time, and the adoption time an upper bound.
@@ -72,6 +72,7 @@ pub enum Job {
         volume: VolumeId,
         shard: Shard,
         sent_at: u64,
+        paired: bool,
     },
     /// Confirms the tenure's set over `read` with an own shard-record write ([`checkpoint::confirm`]).
     Confirm {
@@ -255,9 +256,15 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             volume,
             shard,
             sent_at,
+            paired,
         } => {
-            let volume = client.read_volume(volume);
-            let shard = client.read_sent::<ShardRecord>(Key::Shard(shard), sent_at);
+            let (volume, shard) = match paired {
+                true => client.read_view(volume, shard, sent_at),
+                false => {
+                    let volume = client.read_volume(volume);
+                    (volume, client.read_sent(Key::Shard(shard), sent_at))
+                }
+            };
             Done::View {
                 sent_at,
                 volume,
@@ -376,7 +383,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             // A tenure whose log never opened records no suffix of its own: its own exact-version write over the
             // record settles the set and proves the record still holds the tenure.
             let certified = match own_suffix {
-                true => checkpoint::certify(client, &mut possible, (&read, own), (session, end)),
+                true => checkpoint::certify(client, &mut possible, (&read, own), end),
                 false => checkpoint::confirm(client, &mut possible, &read, own),
             };
             Done::Certify {
@@ -397,13 +404,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let skips = false;
             let enrolled = match skips {
                 true => Ok(()),
-                false => (client.read::<VolumeRecord>(Key::Volume(read.value().active))).and_then(
-                    |volume| {
-                        transferable(read.value(), volume.value(), target)
-                            .then_some(())
-                            .ok_or(StoreError::Stale(Stale::Target))
-                    },
-                ),
+                false => admits_transfer(client, read.value(), target),
             };
             let transferred =
                 enrolled.and_then(|()| client.transfer(&gate, &read, &outgoing, target));
@@ -431,8 +432,33 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
 
 pub(crate) fn transferable(record: &ShardRecord, held: &VolumeRecord, target: Host) -> bool {
     let active = volume_state(record, held) == Ok(VolumeState::Active);
+    let unmodified = held.modification.is_none();
     let mut owned = (held.pairs.iter()).filter(|recorded| recorded.host == record.owner);
-    active && held.enrolled(target).is_some() && owned.any(|recorded| held.preemptable(recorded))
+    active
+        && unmodified
+        && held.enrolled(target).is_some()
+        && owned.any(|recorded| held.preemptable(recorded))
+}
+
+pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
+    client: &mut Client<S, L>,
+    record: &ShardRecord,
+    target: Host,
+) -> Result<(), StoreError> {
+    let refused = StoreError::Stale(Stale::Target);
+    let volume = client.read::<VolumeRecord>(Key::Volume(record.active))?;
+    if !transferable(record, volume.value(), target) {
+        return Err(refused);
+    }
+    if record.spare.is_none() {
+        return Ok(());
+    }
+    match client.read::<Receipt>(Key::Replacement(record.shard)) {
+        Err(StoreError::Absent) => Ok(()),
+        Ok(receipt) if !flip_pends(record, receipt.value()) => Ok(()),
+        Ok(_) => Err(refused),
+        Err(error) => Err(error),
+    }
 }
 
 /// [`Job::Publish`] carries the inputs for [`checkpoint::publish`] to the lane thread.
@@ -590,6 +616,7 @@ pub(crate) struct Inline<'scope, S, L, P: Platform> {
     holding: bool,
     /// [`Inline::defer`] initializes the queue; [`Inline::release_deferred`] runs one queued job per call in FIFO order.
     deferred: Option<VecDeque<Job>>,
+    sampled: VecDeque<Option<(u64, u64)>>,
     opens: Vec<Result<bool, WriteRefused>>,
 }
 
@@ -717,6 +744,7 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 released: VecDeque::new(),
                 holding: false,
                 deferred: None,
+                sampled: VecDeque::new(),
                 opens: Vec::new(),
             })),
             outstanding: Vec::with_capacity(DEPTH),
@@ -744,9 +772,9 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 waiting.ready.notify_one();
             }
             #[cfg(test)]
-            Mode::Inline(inline) => match inline.deferred.as_mut() {
-                Some(deferred) => deferred.push_back(job),
-                None => inline.run(kind, job),
+            Mode::Inline(inline) => match inline.deferred.is_some() {
+                true => inline.queue(job),
+                false => inline.run(kind, job),
             },
         }
         self.outstanding.push(kind);
@@ -891,11 +919,33 @@ impl<S: Store, L: WatermarkLog, P: Platform> Inline<'_, S, L, P> {
         self.deferred.get_or_insert_with(VecDeque::new);
     }
 
+    /// A deferred `Job::Step` uses the `(head, durable)` pair captured at submission when `with_suffix` succeeds.
+    fn queue(&mut self, job: Job) {
+        let sample = match &job {
+            Job::Step { .. } => {
+                let sampled = self.storage.with_suffix(|log| (log.head(), log.durable()));
+                sampled.ok()
+            }
+            _ => None,
+        };
+        self.sampled.push_back(sample);
+        self.deferred
+            .get_or_insert_with(VecDeque::new)
+            .push_back(job);
+    }
+
+    pub(crate) fn deferred_len(&self) -> usize {
+        self.deferred.as_ref().map_or(0, VecDeque::len)
+    }
+
     pub(crate) fn release_deferred(&mut self) -> bool {
         let Some(job) = self.deferred.as_mut().and_then(VecDeque::pop_front) else {
             return false;
         };
+        let sample = self.sampled.pop_front().flatten();
+        checkpoint::SUBMITTED.with(|submitted| submitted.set(sample));
         self.run(std::mem::discriminant(&job), job);
+        checkpoint::SUBMITTED.with(|submitted| submitted.set(None));
         true
     }
 

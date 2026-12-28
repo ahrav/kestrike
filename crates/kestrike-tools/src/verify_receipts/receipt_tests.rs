@@ -1306,3 +1306,139 @@ fn declared_lanes_are_the_selector_s_lists_and_fault_on_a_malformed_qualified_en
         }
     }
 }
+
+const NO_PYTHON: &str =
+    "     Running unittests src/lib.rs (target/debug/deps/no_python-0123456789abcdef)";
+
+#[test]
+fn a_judgment_under_the_ordinary_cfg_reads_each_outcome_record_once_and_binds_its_digest() {
+    let run = format!(
+        "{NO_PYTHON}\n\nrunning 2 tests\ntest a ... ok\ntest b ... outok\n\ntest result: ok. \
+         2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+    );
+    let list = format!("{NO_PYTHON}\na: test\nb: test\n\n2 tests, 0 benchmarks\n");
+    let ignored = format!("{NO_PYTHON}\n\n0 tests, 0 benchmarks\n");
+    let record = "no_python-0123456789abcdef.31.outcomes";
+    let files = [
+        ("run.txt", run.as_str()),
+        ("list.txt", list.as_str()),
+        ("ignored.txt", ignored.as_str()),
+        (record, "ok a\nok b\n"),
+    ];
+    let words =
+        |words: &[&str]| -> Vec<Text> { words.iter().map(|word| Text::from(*word)).collect() };
+    let ordinary = words(&["--cfg=ordinary", "--crate=no-python", "--today=2026-01-01"]);
+    let loom = words(&["--cfg=loom", "--module=credit_model", "--today=2026-01-01"]);
+    let judged = |files: Files<'_>, cfg: &[Text]| {
+        let planted = Planted::new(files);
+        let evidence = planted.evidence();
+        let mut held = Held::new(&evidence);
+        let run = held.selected("run.txt").unwrap();
+        let judged = super::judged_selection(&checkout(), cfg, &mut held, run.as_ref(), Some("0"));
+        let judged = judged.unwrap();
+        assert_eq!(judged.unbound, Vec::<Text>::new());
+        let report = Value::Object(judged.report.expect("the judge wrote a report"));
+        let bound = held.digests.get(record).map(json::line);
+        (report, judged.summaries.map(Value::Object), bound)
+    };
+    let (report, summaries, bound) = judged(&files, &ordinary);
+    assert_eq!(line(&report, &["reason"]), "null");
+    assert_eq!(line(&report, &["code"]), "0");
+    assert_eq!(
+        line(&report, &["targets", "no_python", "unread_lines"]),
+        "1"
+    );
+    let passed = names(&summaries.expect("the run parsed"), &["no_python", "ok"]);
+    assert_eq!(passed, ["a", "b"]);
+    let digest = python::hexdigest(b"ok a\nok b\n");
+    assert_eq!(bound, Some(format!("{digest:?}")));
+
+    let (report, _, bound) = judged(&files[..3], &ordinary);
+    let counted = r#""no_python reports 1 executed outcomes for a summary of 2""#;
+    assert_eq!(line(&report, &["reason"]), counted);
+    assert_eq!(bound, None);
+
+    let (report, _, bound) = judged(&files, &loom);
+    assert_eq!(line(&report, &["credited"]), "false");
+    assert_eq!(bound, None);
+}
+
+/// A judged document whose parse finds no room is a crash of the read, which names the
+/// reservation, and no judge that wrote another document. `written` is the one reader of what
+/// the selection judge wrote. The document holds a summary whose `ok` names are 16,384 texts.
+/// Under the thread's limit the reader is refused the one reservation that takes the array
+/// past 4,096 values, room for one more value, and with the limit lifted the same document is
+/// the judgment. The control is a document that is no JSON ahead of its wide array, which is
+/// the fault of a judge that wrote no judged document under the limit, on no refused request,
+/// and without it. A reader on the parser that takes no refusal ends the test executable at
+/// the refused reservation, through the allocation error handler. The crash carries the mark
+/// of a refused reservation (`Fault::found_no_room`) and the control's fault carries none; a
+/// reader that builds its crash with no mark fails.
+#[test]
+fn a_judged_document_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_document() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, WIDE, no_room, wide};
+
+    let document = |first: &str| {
+        format!(
+            r#"{{"report": {{"credited": true}}, "summaries": {{"lib": {{"ok": {}}}}}}}"#,
+            wide(first, r#""a""#)
+        )
+    };
+    let read = |written: &str| {
+        let judged = super::written(written.as_bytes());
+        let counted = |judged: super::Judged| {
+            let summaries = judged.summaries.expect("the document holds summaries");
+            names(&Value::Object(summaries), &["lib", "ok"]).len()
+        };
+        judged
+            .map(counted)
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
+    };
+
+    let valid = document(r#""a""#);
+    let fault = format!(
+        "Crash: the selection judge wrote a document whose read found no room: {}",
+        no_room(&valid)
+    );
+    let under = refusals(|| limited(ROOM, || read(&valid)));
+    assert_eq!(under, (Err((fault, true)), 1));
+    assert_eq!(read(&valid), Ok(WIDE));
+
+    let no_json = document("nope");
+    let blamed = "ValueError: the selection judge wrote no judged document".to_owned();
+    let blamed = Err((blamed, false));
+    let under = refusals(|| limited(ROOM, || read(&no_json)));
+    assert_eq!(under, (blamed.clone(), 0));
+    assert_eq!(read(&no_json), blamed);
+}
+
+/// An embedded record whose parse finds no room is the fault of that read, and no record the
+/// lane lacks. The enveloped lane's `qualified.json` holds an array of 16,384 numbers. Under
+/// the thread's limit the reader is refused the one reservation that takes the array past
+/// 4,096 values, room for one more value, and the receipt ends with the crash that names the
+/// file and that reservation. With the limit lifted the same record stands in the receipt. A
+/// receipt that takes every crash of the parse as a record it refuses is built under the
+/// limit with a null `qualified`.
+#[test]
+fn an_embedded_record_whose_parse_finds_no_room_is_the_fault_of_the_read_and_no_null_record() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, WIDE, no_room, wide};
+
+    let record = format!(r#"{{"samples": {}}}"#, wide("0", "0"));
+    let planted = Planted::new(&[("qualified.json", &record)]);
+    let embedded = || {
+        let receipt = planted.receipt("asan");
+        receipt.map(|receipt| match at(&receipt, &["qualified"]) {
+            Value::Null => None,
+            record => crate::python::len(at(record, &["samples"])),
+        })
+    };
+    let fault = format!(
+        "Crash: unreadable {}: {}",
+        planted.evidence().join("qualified.json").display(),
+        no_room(&record)
+    );
+    assert_eq!(refusals(|| limited(ROOM, embedded)), (Err(fault), 1));
+    assert_eq!(embedded(), Ok(Some(WIDE)));
+}

@@ -39,8 +39,8 @@ use crate::failover::zone_loop::replace::Replaced;
 use crate::storage::store::Key;
 
 use super::super::Event;
-use super::hosts::Up;
-use super::reconcile::{Aim, Ending};
+use super::hosts::{REPORT_ROUNDS, Up};
+use super::reconcile::{Aim, Ending, RESTART_ROUNDS};
 use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
 
 /// The rounds the operator's release follows the latched hold by.
@@ -109,7 +109,7 @@ impl Boundary {
 }
 
 /// On `tiny`, after the loss of s0's volume, reconciler 0 crashes in the step of `boundary`, right after that write
-/// ends as `ending`, and restarts [`RESTART_ROUNDS`](super::reconcile::RESTART_ROUNDS) rounds later. After an
+/// ends as `ending`, and restarts `down_rounds` rounds later. After an
 /// acknowledged write the step's next write, when it has one, does not commit, as when the crash precedes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct ReplaceCell {
@@ -143,6 +143,11 @@ impl ReplaceCell {
     /// Such a crash precedes the displaced volume's retirement and strands that volume.
     pub(crate) fn strands(self) -> bool {
         self.boundary == Boundary::Flip && self.ending != Ending::Lost
+    }
+
+    pub(crate) fn down_rounds(self) -> u64 {
+        let served = if self.strands() { REPORT_ROUNDS } else { 0 };
+        RESTART_ROUNDS + served
     }
 }
 
@@ -196,6 +201,8 @@ pub(crate) struct Held {
     /// member's host leaves the activation due and no tenure to restart ([`Fleet::lose_host`]).
     pub(crate) activation: bool,
     pub(crate) target: Option<Target>,
+    /// The round since the hosts started in which [`Fleet::held`] recorded the hold, and zero until then.
+    pub(crate) since: u64,
 }
 
 impl Held {
@@ -209,6 +216,7 @@ impl Held {
             attempts: 1,
             activation: false,
             target: None,
+            since: 0,
         }
     }
 
@@ -314,9 +322,6 @@ pub(crate) struct VolumeLog {
     pub(crate) crashed: Vec<String>,
     /// What the step of each crash that ran left, in the order of `crashed`.
     pub(crate) crash_points: Vec<CrashPoint>,
-    /// Status rows that named `NoCandidate` with `DeviceFailureHold`, the loop's device-hold guard, for a shard whose
-    /// restart or takeover held at a device step on two hosts.
-    pub(crate) guarded: u32,
     /// The round a receipt was first read held or a create step first refused `Held`.
     pub(crate) held_since: Option<u64>,
     /// The round of the injector's last loss or impairment of a volume.
@@ -338,7 +343,7 @@ pub(crate) struct VolumeLog {
 }
 
 /// During fresh activation, the host binds this record to the replacement volume.
-struct FreshLocal(LocalRecord);
+struct FreshLocal(LocalRecord, super::owners::Hold);
 
 impl crate::failover::restart::LocalSource for FreshLocal {
     fn local(&self) -> Result<LocalRecord, crate::failover::restart::Local> {
@@ -371,35 +376,30 @@ impl LocalRecords for FreshLocal {
 
 impl crate::failover::single_reach::HoldSource for FreshLocal {
     fn held(&self, _: &LocalRecord) -> Result<bool, crate::failover::restart::Local> {
-        unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach restart reads the hold"
-        )
+        Ok(self.1.get())
     }
 
     fn release_held(
         &self,
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
-        unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach restart releases the hold"
-        )
+        self.1.set(false);
+        Ok(())
     }
 }
 
 impl crate::failover::single_reach::HoldRecords for FreshLocal {
     fn hold(&mut self, _: &LocalRecord) -> Result<(), crate::failover::admission::AdmissionError> {
-        unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence writes the hold"
-        )
+        self.1.set(true);
+        Ok(())
     }
 
     fn release_hold(
         &mut self,
         _: &LocalRecord,
     ) -> Result<(), crate::failover::admission::AdmissionError> {
-        unreachable!(
-            "the fleet's shard records are of shared reach, and only a single-reach fresh sequence releases the hold"
-        )
+        self.1.set(false);
+        Ok(())
     }
 }
 
@@ -467,6 +467,7 @@ impl Fleet<'_> {
         self.cells[at].device = device;
         self.cells[at].lost_at = Some(self.round);
         self.volumes.faulted_at = Some(self.round);
+        self.open_fault(shard);
         match device {
             Device::Lost => {
                 self.volumes.lost.push(shard.get());
@@ -491,6 +492,10 @@ impl Fleet<'_> {
         }
         self.crashes += 1;
         let member = self.cells[at].holder;
+        // A parked holder's process stays parked through the fault.
+        if self.parked_on(at).contains(&member) {
+            return self.open_loss(live, vec![at], super::hosts::Ends::Hosts);
+        }
         let (pair, local) = self.cells[at]
             .local_of(member)
             .expect("the holder's local record");
@@ -498,7 +503,7 @@ impl Fleet<'_> {
         self.free_unparked(slots);
         let ground = slots.take(member);
         let mut client = self.client(member);
-        let mut local = super::owners::OwnerLocal(local);
+        let mut local = super::owners::OwnerLocal(local, self.cells[at].hold.clone());
         let mut plane = crate::failover::fresh::tests::plane();
         let mut refusals = Refusals::default();
         let sources = (&mut local, &mut plane, &mut refusals);
@@ -516,9 +521,9 @@ impl Fleet<'_> {
             super::owners::Incarnation::Ended(exit, refusal) => {
                 let flip = matches!(exit, crate::host::Exit::Retire(_));
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
-                if let crate::host::Exit::Held { .. } = exit {
+                if let crate::host::Exit::Held { recovery } = exit {
                     let role = role.expect("the role an ended incarnation read");
-                    self.held_as_marked(at, member, Held::of_role(role, refusal), &exit);
+                    self.held_as_marked(at, member, Held::of_role(role, refusal), recovery);
                 }
                 self.queue_rerun(at, member, &exit, true);
             }
@@ -540,7 +545,11 @@ impl Fleet<'_> {
         self.open_loss(live, vec![at], super::hosts::Ends::Hosts)
     }
 
-    fn sweep_before_loss(&mut self, live: &mut Live<'_>, at: usize) -> Result<(), Stopped> {
+    pub(super) fn sweep_before_loss(
+        &mut self,
+        live: &mut Live<'_>,
+        at: usize,
+    ) -> Result<(), Stopped> {
         let mut asked = std::collections::BTreeSet::new();
         let mut resends = SWEEP_RESENDS;
         let tenure = live[at].as_ref().map(|serving| serving.tenure);
@@ -580,6 +589,35 @@ impl Fleet<'_> {
         if let Some((_, _, until)) = open {
             *until = Some(versions);
         }
+    }
+
+    /// Opening a fault records `self.round` as its start. Reopening it preserves the original start round.
+    pub(super) fn open_fault(&mut self, shard: crate::net::ownership::Shard) {
+        let shard = shard.get();
+        let mut faults = self.volume_faults.iter();
+        if !faults.any(|&(of, _, ended)| of == shard && ended.is_none()) {
+            self.volume_faults.push((shard, self.round, None));
+        }
+    }
+
+    /// A stall's fault ends at `self.round`. The fault stays open if `self.volumes.lost` contains the shard.
+    pub(super) fn close_fault(&mut self, shard: crate::net::ownership::Shard) {
+        let (shard, round) = (shard.get(), self.round);
+        if self.volumes.lost.contains(&shard) {
+            return;
+        }
+        let faults = self.volume_faults.iter_mut();
+        for (_, _, ended) in faults.filter(|(of, _, ended)| *of == shard && ended.is_none()) {
+            *ended = Some(round);
+        }
+    }
+
+    /// Whether the fleet rounds `from..=to` overlap a fault of `shard`'s volume. A closed stall interval includes its
+    /// start and end rounds. An open fault overlaps any range whose `to` is at or after its start round.
+    pub(super) fn faulted_during(&self, shard: u32, (from, to): (u64, u64)) -> bool {
+        self.volume_faults.iter().any(|&(of, began, ended)| {
+            of == shard && began <= to && ended.is_none_or(|ended| from <= ended)
+        })
     }
 
     /// The stall of cell `at`'s volume cleared: the host the shard record names owner is due its restart.
@@ -680,7 +718,14 @@ impl Fleet<'_> {
         };
         double.volume(spare, available);
         let mut reconciler = self.recon_client(0);
-        reconciler.provision_for(shard, spare, layout).ok()?;
+        reconciler
+            .provision(
+                shard,
+                spare,
+                layout,
+                crate::failover::records::Reach::Shared,
+            )
+            .ok()?;
         let era = crate::failover::records::ERA;
         let attached = reconciler.record_attach(spare, host, era).ok()?;
         let instance = crate::failover::sim::instance_of_host(host);
@@ -720,6 +765,7 @@ impl Fleet<'_> {
         // the shard as one whose volume was replaced: by the created volume, and by the whole volume's damage in the
         // shard's history.
         self.volumes.lost.push(shard.get());
+        self.open_fault(shard);
         let spare = spare.as_str().to_owned();
         self.volumes.created.push((shard.get(), spare));
         self.cells[at].world.events.push(Event::VolumeLost);
@@ -761,8 +807,6 @@ impl Fleet<'_> {
         self.held_returns.remove(&(at, member));
         let check = recovery.status().recovery(0).check;
         let recorded = check == Some(crate::failover::report::RecoveryCheck::RecordedHolder);
-        // The member's device hold follows its latest hold, as its held entry does. The zone loop reads a held entry
-        // that names no check as a device hold, whatever the volume's state.
         let kept = recovery.refusal.is_none();
         let device_hold =
             self.repairs() && !recorded && (self.cells[at].device != Device::Up || kept);
@@ -782,6 +826,7 @@ impl Fleet<'_> {
             started_us,
             attempts,
             target: Some(target),
+            since: self.round - self.host_start,
             ..recovery
         };
         cell.held.push((member, recovery));
@@ -804,11 +849,8 @@ impl Fleet<'_> {
         at: usize,
         member: usize,
         recovery: Held,
-        exit: &crate::host::Exit,
+        target: Target,
     ) {
-        let crate::host::Exit::Held { recovery: target } = *exit else {
-            panic!("cell {at}: the incarnation of member {member} ended {exit:?} and holds nothing")
-        };
         let recovery = Held {
             target: Some(target),
             ..recovery
@@ -834,6 +876,10 @@ impl Fleet<'_> {
             "cell {at}: the hold of member {member} and the composition's marks name one recovery"
         );
         self.held(at, member, recovery);
+        let cell = &mut self.cells[at];
+        let kept = cell.held.iter().find(|(of, _)| *of == member).copied();
+        cell.handed.retain(|(of, _)| *of != member);
+        cell.handed.extend(kept);
         if let Some(rounds) = self.held_rerun_rounds {
             // The queue runs an entry from the round after the one it carries (`Fleet::refused_due`). A count
             // past the last round saturates there, and the entry never comes due.
@@ -1060,6 +1106,10 @@ impl Fleet<'_> {
         if self.hosts[member].up != Up::Running {
             return Ok(Restarted::Held);
         }
+        // A parked process is the member's running process for the shard.
+        if self.parked_on(at).contains(&member) {
+            return Ok(Restarted::Held);
+        }
         // A live tenure of the cell is another holder's, which this incarnation deposes when it ends or acquires
         // under a record that names its host. That tenure keeps serving the GETs in flight to it until each has its
         // outcome, as before a takeover (`Fleet::take_over`): the incarnation starts once they settled. A park that
@@ -1091,7 +1141,7 @@ impl Fleet<'_> {
         let ground = slots.take(member);
         let start = self.restart_start((at, member), false);
         let mut client = self.owner_client(member, at);
-        let mut local = super::owners::OwnerLocal(local);
+        let mut local = super::owners::OwnerLocal(local, self.cells[at].hold.clone());
         let mut plane = crate::failover::fresh::tests::plane();
         let mut refusals = Refusals::default();
         let sources = (&mut local, &mut plane, &mut refusals);
@@ -1216,9 +1266,9 @@ impl Fleet<'_> {
                 self.cells[at].holder = member;
                 let flip = matches!(exit, crate::host::Exit::Retire(_));
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
-                if let crate::host::Exit::Held { .. } = exit {
+                if let crate::host::Exit::Held { recovery } = exit {
                     let role = role.expect("the role an ended incarnation read");
-                    self.held_as_marked(at, member, Held::of_role(role, refusal), &exit);
+                    self.held_as_marked(at, member, Held::of_role(role, refusal), recovery);
                 }
                 return Ok(Restarted::Held);
             }
@@ -1471,6 +1521,7 @@ impl Fleet<'_> {
         // A park's view periods wait on the cell's volume (`Fleet::park_periods`), which a first activation moves to
         // the replacement, and no step of the activation ends a park. A park that stood here would wait on a volume
         // its process never parked for, and the owner's would stand beside the tenure the activation raises.
+        self.leave_displaced(at);
         let parked = self.parked_on(at);
         assert!(
             parked.is_empty(),
@@ -1496,7 +1547,14 @@ impl Fleet<'_> {
         let local = match retry {
             true => (self.cells[at].local.0.clone()).expect("the replacement's local record"),
             false => {
+                let root = self.medium_of(record.active);
+                let shard = record.shard.get();
+                let swapped = record.reach != crate::failover::records::Reach::Shared
+                    && self.volumes.lost.contains(&shard);
                 let cell = &mut self.cells[at];
+                if swapped && cell.device != Device::Lost {
+                    cell.world.events.push(Event::VolumeLost);
+                }
                 cell.placement.volume = record.active;
                 (cell.owner, cell.holder, cell.device) = (of.host, member, Device::Up);
                 (cell.seeded_standby, cell.third) = (false, None);
@@ -1511,17 +1569,21 @@ impl Fleet<'_> {
                 cell.published.get_mut().clear();
                 cell.waiting = None;
                 (cell.cold, cell.cold_start_due) = (true, true);
+                cell.hold = Default::default();
                 // The cell's queue ends with its holds.
                 self.end_displaced(at);
                 // The displaced volume's supervisors end with it: the replacement's first start reads no end.
                 self.retire_supervisors(at);
                 let cell = &mut self.cells[at];
-                let fresh = match SEEDED.get() {
-                    Some(seed) => crate::storage::volume_fixture::seeded_media(seed),
-                    None => {
+                let fresh = match (root, SEEDED.get()) {
+                    (Some(root), _) => root,
+                    (None, Some(seed)) => crate::storage::volume_fixture::seeded_media(seed),
+                    (None, None) => {
                         crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA)
                     }
                 };
+                let slotted = cell.world.a.media.clone();
+                cell.displaced = cell.recorded.take().or(Some(slotted));
                 cell.world.replace_media(fresh);
                 cell.world.reservation =
                     std::rc::Rc::new(std::cell::RefCell::new(Reservation::default()));
@@ -1539,13 +1601,17 @@ impl Fleet<'_> {
                 let local = self.local_record(at, member, key);
                 let cell = &mut self.cells[at];
                 (cell.pair, cell.local) = (local.pair(), Stored(Ok(local.clone())));
+                if cell.reach != crate::failover::records::Reach::Shared {
+                    cell.world.reservation =
+                        crate::failover::takeover::tests::holds_registered(local.pair(), &[]);
+                }
                 // The replacement's owner is found by its own member index, whichever host the seed placed as
                 // owner.
                 cell.enrolled(member, local.pair(), Stored(Ok(local.clone())));
                 local
             }
         };
-        let mut records = FreshLocal(local.clone());
+        let mut records = FreshLocal(local.clone(), self.cells[at].hold.clone());
         let mut refusals = Refusals::default();
         let mut client = self.client(member);
         let zone = self.cells[at].placement.zone;
@@ -1569,11 +1635,12 @@ impl Fleet<'_> {
             // the held process's rerun retries the activation over the installed replacement (`Fleet::queue_held`).
             // An exit that names a rerun keeps the activation due, as a failed role read does; any other exit ends
             // the replacement's activation.
-            super::owners::Incarnation::Ended(exit @ crate::host::Exit::Held { .. }, refusal) => {
+            super::owners::Incarnation::Ended(crate::host::Exit::Held { recovery }, refusal) => {
+                let exit = crate::host::Exit::Held { recovery };
                 slots.put_back(member, ground.0);
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), false);
                 let role = role.expect("the role an ended incarnation read");
-                self.held_as_marked(at, member, Held::of_activation(role, refusal), &exit);
+                self.held_as_marked(at, member, Held::of_activation(role, refusal), recovery);
                 return Ok(());
             }
             super::owners::Incarnation::Ended(exit @ crate::host::Exit::Rerun(_), refusal) => {
