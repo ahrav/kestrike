@@ -634,10 +634,10 @@ blocked for an x86-64 host that lacks a condition of its Pass.
      names, wherever it stands, with each program that script starts. The launch data: `cloud-init query userdata`
      and `cloud-init query vendordata`, with `cat /etc/cloud/cloud.cfg /etc/cloud/cloud.cfg.d/*.cfg` and
      `ls /etc/repart.d /usr/lib/repart.d`. The value that passes: each command exits 0, an `ls` of a path that
-     does not exist and the `grep` of a unit that prints no `Exec` line apart; each unit reads `LoadState=loaded`, or `not-found` or `masked` under the name as a list printed it, for which systemd starts no program; the record names each unit, each program and each item of launch data that was read;
+     does not exist and the `grep` of a unit that prints no `Exec` line apart; each unit reads `LoadState=loaded`, or `not-found` or `masked` under the name as a command of this read printed it, for which systemd starts no program; the record names each unit, each program and each item of launch data that was read;
      and none of them makes a file system, a partition table, an array, a volume group or a discard over a local
      disk, or each that does names its disks by serial and none of those is listed. A part that was not read
-     fails: a command that failed, a unit of another load state or under a name that no list printed, since a name that systemd does not know prints no command and exits 0, a unit whose programs were not read, a program that is no script and whose
+     fails: a command that failed, a unit of another load state or under a name that no command of this read printed, since a name that systemd does not know prints no command and exits 0, a unit whose programs were not read, a program that is no script and whose
      manual does not state what it writes, and a host whose launch data another program than `cloud-init`
      applies, until the record names that program and its read. A unit, a program or an item that can act on a
      listed disk fails until it is out of the host's image and its launch data. The read covers the units that the
