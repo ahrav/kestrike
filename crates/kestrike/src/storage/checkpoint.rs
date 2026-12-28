@@ -1291,11 +1291,20 @@ fn open_checked<S: Store, L: WatermarkLog, P: super::Platform>(
         if placed != Ok(true) {
             return Ok((read, false));
         }
+        // The reservation asks a step and ends at the capacity `min(floor, start) + J` where the step would pass
+        // it and the capacity leaves the least region above `start`, so the store admits it and the log opens.
+        let region = super::recovery::delta::blocks(possible.layout());
+        let capacity = (suffix_floor(read.value()).min(start)).saturating_add(region);
+        let step = start.saturating_add(bounds.step);
+        let end = match capacity.checked_sub(start) {
+            Some(left) if left >= SuffixBounds::least_region() => step.min(capacity),
+            _ => step,
+        };
         let suffix = Suffix {
             session,
             start,
             certified: start,
-            end: start.saturating_add(bounds.step).min(super::LSN_LIMIT + 1),
+            end: end.min(super::LSN_LIMIT + 1),
         };
         read = reserve_suffix(client, possible, (&read, own), suffix, None)?;
     }
