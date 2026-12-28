@@ -95,7 +95,7 @@ impl Chunk {
             version: entry.identity.version,
             deadline_ns: entry.deadline_ns,
             lifetime_ms: entry.lifetime_ms,
-            tail: entry.tail,
+            tail: entry.tail(),
             extents: extents.to_vec(),
         };
         let entries =
@@ -3004,12 +3004,17 @@ fn resealed(change: impl FnOnce(&mut [u8])) -> Vec<Box<[u8; UNIT_LEN]>> {
 /// Encodes the header of `unit`, unit `at` of capture [`CAPTURE`] by [`SESSION`], again over its payload, so the unit
 /// keeps its identity and carries the crc of its current payload.
 pub(crate) fn reseal(unit: &mut [u8; UNIT_LEN], at: usize) {
+    reseal_of(checkpoint(CAPTURE), unit, at);
+}
+
+/// `unit` keeps the identity of unit `at` of `checkpoint` and carries the crc of its current payload.
+pub(crate) fn reseal_of(checkpoint: Checkpoint, unit: &mut [u8; UNIT_LEN], at: usize) {
     use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
     let identity = RecordIdentity {
-        key: key(checkpoint(CAPTURE).shard),
-        allocation: u64::from(CAPTURE) << 32 | at as u64,
-        session: SESSION,
-        version: u64::from(CAPTURE),
+        key: key(checkpoint.shard),
+        allocation: u64::from(checkpoint.capture) << 32 | at as u64,
+        session: checkpoint.session,
+        version: u64::from(checkpoint.capture),
     };
     let (_, layout) = layout();
     encode_header(
@@ -3020,6 +3025,23 @@ pub(crate) fn reseal(unit: &mut [u8; UNIT_LEN], at: usize) {
         unit,
     )
     .unwrap();
+}
+
+pub(crate) fn unit_0_parts(unit: &[u8]) -> u64 {
+    let at = layout().1.header_bytes() + 24;
+    u64::from_le_bytes(unit[at..at + 8].try_into().expect("one whole unit"))
+}
+
+pub(crate) fn later_unit_0(shard: Shard, (session, capture): (u64, u32), unit: &mut [u8]) {
+    let unit: &mut [u8; UNIT_LEN] = unit.try_into().expect("one whole unit");
+    let at = layout().1.header_bytes() + 24;
+    unit[at] |= 0x80;
+    let checkpoint = Checkpoint {
+        shard,
+        session,
+        capture,
+    };
+    reseal_of(checkpoint, unit, 0);
 }
 
 /// Asserts that `units` report the content damage of unit [`DAMAGED`] alone and load warm exactly the entries of the
@@ -3636,4 +3658,78 @@ fn a_decode_naming_more_units_than_its_slot_holds_is_refused() {
     };
     assert!(decode(3).is_some(), "a slot holds the units it names");
     assert!(decode(4).is_none(), "one unit past the slot");
+}
+
+#[test]
+fn a_slot_decode_reads_a_hole_with_a_block_behind_it_as_the_tail_only_under_a_command_of_64_blocks()
+{
+    use super::delta::{Cause, Record, identity_of};
+    use super::delta_tests::{block, packed_at};
+    let crc = Crc32c::detect();
+    let checkpoint_entries = entries(60);
+    let removed = checkpoint_entries[3].clone();
+    let units = encode(crc, checkpoint(5), &checkpoint_entries, u32::MAX).unwrap();
+    let inserted = entry(500, 4, 64 * 500);
+    let removal = Record::Remove {
+        identity: identity_of(&removed),
+        cause: Cause::Evict,
+    };
+    let mut blocks = Vec::new();
+    blocks.extend_from_slice(&packed_at(block(0), [(0, &Record::Insert(inserted.clone()))])[0][..]);
+    blocks.extend_from_slice(&[0; UNIT_LEN]);
+    blocks.extend_from_slice(&packed_at(block(2), [(1, &removal)])[0][..]);
+    let load = |run: u64| {
+        let prefix = crate::failover::records::Layout {
+            units: crate::failover::records::FIRST_SLOT_UNIT + 3,
+            ..no_suffix()
+        };
+        let ancestry = [crate::failover::records::Suffix {
+            session: SESSION,
+            start: 0,
+            certified: 0,
+            end: 3,
+        }];
+        let mut decode = SlotDecode::new(
+            (crc, crate::storage::device::BlockWrite::Atomic),
+            checkpoint(5),
+            units.len() as u32,
+            SESSION,
+            limits(),
+            routing(4),
+            (prefix, 0, &ancestry),
+        )
+        .unwrap();
+        decode.runs(run);
+        decode.blocks(0, 3, blocks.clone());
+        let mut fed = Fed {
+            decode,
+            fed: vec![false; units.len()],
+            blocks: blocks.clone(),
+            parked: Vec::new(),
+        };
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        fed.finish()
+    };
+    let held = |load: &SlotLoad, entry: &CaptureEntry| {
+        load.shards
+            .iter()
+            .flatten()
+            .flat_map(Chunk::captured)
+            .any(|(held, _)| &held == entry)
+    };
+    let torn = load(64);
+    assert_eq!(
+        (
+            torn.suffix.tails.len(),
+            torn.suffix.damage.len(),
+            &torn.suffix.behind
+        ),
+        (1, 0, &vec![(1, 1)])
+    );
+    assert!(torn.installable() && held(&torn, &removed) && held(&torn, &inserted));
+    let one = load(1);
+    assert_eq!((one.suffix.tails.len(), one.suffix.damage.len()), (0, 1));
+    assert!(!one.installable() && one.suffix.behind.is_empty());
 }

@@ -10,7 +10,7 @@ use super::evict::{Admit, Commit};
 use super::extent::HeldPhase;
 use super::layout::record_len;
 use super::lookup::LookupError;
-use super::lookup_tests::{key, lookup, publish};
+use super::lookup_tests::{key, lookup, publish, ticks};
 use super::maintain::MaintainReport;
 use super::maintain_tests::{
     evicted_by, generous, maintain, resident, storage_arena, storage_capped, watermarks,
@@ -24,7 +24,7 @@ use super::portable::PortableExpiry;
 use super::publish_tests::{RETRIES, TRIES, index_config, storage_config};
 use super::reserve::{ReserveError, Restored};
 use super::seeded::SplitMix64;
-use super::tables::{SlotIndex, release_extent};
+use super::tables::{SlotIndex, Turn, release_extent};
 use super::test_platform::TestPlatform;
 use super::window::{PASS, REST_CALLS, ROUND, Stepped};
 use super::word;
@@ -421,6 +421,190 @@ fn a_new_object_is_given_up_behind_a_whole_round_that_found_no_position() {
     assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26]);
     assert_eq!(missing(&storage, 40..=40), [40]);
     assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
+}
+
+#[test]
+fn a_round_that_gives_new_objects_up_and_finds_no_position_rests_for_twelve_calls() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    assert_eq!(evicted_by(&storage, 60), 2, "the window at unit 8");
+    let met = storage.maintain.met_step.load(Ordering::Relaxed);
+    let mut reader = storage.register().unwrap();
+    let mut leases: Vec<_> = (1..=31u8)
+        .filter(|n| ![9, 10, 11, 12, 21, 26].contains(n))
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .collect();
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(held_units(&storage, id), (8, 2));
+    let live = storage.live_pool().unwrap();
+    let step = || {
+        let mut access = live.lock().unwrap();
+        let (stepped, scanned, named) = storage.maintain.window().step(
+            &mut access.tables(),
+            live,
+            KEPT as u32,
+            10,
+            (met, &|_| false),
+        );
+        access.release();
+        assert!(named.is_none(), "{named:?}");
+        (stepped, scanned)
+    };
+    let members = 26;
+    let round = ROUND as usize * members;
+    let spared = round.div_ceil(10);
+    assert_eq!((round, spared), (104, 11));
+    for n in 1..=spared {
+        assert_eq!(
+            step(),
+            (Stepped::Passing, 10),
+            "step {n} of the round that spares the new object"
+        );
+    }
+    leases.push(lookup(&mut reader, &key(40), RETRIES).unwrap());
+    for (what, records, stepped) in [
+        ("gives new objects up", 2 * round, spared),
+        ("spares none", round, 0),
+    ] {
+        let last = records.div_ceil(10);
+        for n in stepped + 1..=last {
+            let expected = match n == last {
+                true => (Stepped::Resting, records - 10 * (last - 1)),
+                false => (Stepped::Passing, 10),
+            };
+            assert_eq!(step(), expected, "step {n} of the round that {what}");
+        }
+        for n in 2..=REST_CALLS {
+            assert_eq!(
+                step(),
+                (Stepped::Resting, 0),
+                "call {n} of the rest behind the round that {what}, whose first is the round's last step"
+            );
+        }
+    }
+    assert_eq!(storage.maintain_totals().evicted, 2);
+    drop(leases);
+    assert_eq!(missing(&storage, 40..=40), [0u8; 0]);
+}
+
+#[test]
+fn an_object_published_behind_a_first_reading_that_is_short_is_spared() {
+    let storage = filled(&[9, 10, 11, 21, 26, 30]);
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (1..=31u8)
+        .filter(|n| ![9, 10, 11, 21, 26, 30].contains(n))
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .collect();
+    refuse_four(&storage);
+    assert_eq!(
+        evicted_by(&storage, 4),
+        0,
+        "each resident is leased while the stage first reads the run of three units as short"
+    );
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(held_units(&storage, id), (8, 2));
+    drop(leases);
+    assert_eq!(runs(&storage), (5, 1, 0), "units 10, 20, 25, 29 and 31");
+    assert_eq!(
+        evicted_by(&storage, 60),
+        3,
+        "the windows at units 7, 8 and 9 hold the new object, and the one at 10 three older residents"
+    );
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [9, 10, 11, 12, 13, 14, 21, 26, 30]
+    );
+    assert_eq!(
+        missing(&storage, 40..=40),
+        [0u8; 0],
+        "the new object is found"
+    );
+    assert_eq!(runs(&storage), (8, 4, 0), "units 10 to 13 are one run");
+}
+
+#[test]
+fn an_object_published_while_expiry_defers_the_stage_s_first_reading_is_spared() {
+    let storage = volume();
+    let expiring = [9, 10, 11, 28];
+    for n in 1..=31u8 {
+        let deadline = match expiring.contains(&n) {
+            true => 2_000_000,
+            false => u64::MAX,
+        };
+        let id = publish(&storage, key(n), deadline, &[n; 100]);
+        assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
+    }
+    free(&storage, &[16, 21, 26, 30]);
+    refuse_four(&storage);
+    ticks(&storage, &[Some(3_000_000)]);
+    let mut gone = 0;
+    while runs(&storage).1 < 3 {
+        let report = maintain(&storage);
+        assert_eq!(
+            (report.expired, report.evicted),
+            (1, 0),
+            "call {gone}: {report:?}"
+        );
+        gone += 1;
+        let _ = storage.certify(&mut generous()).unwrap();
+        storage.service(&mut generous()).unwrap();
+    }
+    assert!(
+        gone < expiring.len(),
+        "an expired member stands while units 8 to 10 are free: {gone}"
+    );
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(held_units(&storage, id), (8, 2));
+    assert_eq!(
+        evicted_by(&storage, 60),
+        3,
+        "the windows at units 7, 8 and 9 hold the new object, and the one at 10 three older residents"
+    );
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [9, 10, 11, 12, 13, 14, 16, 21, 26, 28, 30]
+    );
+    assert_eq!(
+        missing(&storage, 40..=40),
+        [0u8; 0],
+        "the new object is found"
+    );
+}
+
+#[test]
+fn an_object_published_ahead_of_a_later_reading_of_a_standing_run_goes_in_the_round_s_first_span() {
+    let storage = filled(&[11, 12, 21, 26, 30]);
+    refuse_four(&storage);
+    assert_eq!(evicted_by(&storage, 60), 2, "the window at unit 8");
+    let first = storage.maintain.met_step.load(Ordering::Relaxed);
+    let older = publish(&storage, key(40), u64::MAX, &[40; 100]);
+    assert_eq!(held_units(&storage, older), (20, 1));
+    free(&storage, &[17, 18, 19, 20]);
+    assert_eq!(evicted_by(&storage, 4), 0, "both runs of four units stand");
+    let later = storage.maintain.met_step.load(Ordering::Relaxed);
+    assert!(
+        first < later,
+        "the reading behind the publication moves the clock: {first} {later}"
+    );
+    let low = publish(&storage, key(41), u64::MAX, &resident(3));
+    let high = publish(&storage, key(42), u64::MAX, &resident(2));
+    assert_eq!(
+        (held_units(&storage, low), held_units(&storage, high)),
+        ((8, 3), (16, 2))
+    );
+    assert_eq!(runs(&storage), (6, 2, 0), "units 11, 18, 19, 25, 29 and 31");
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "the windows at units 16 and 17 hold the object published last, and the one at 18 the older object \
+         and one resident"
+    );
+    assert_eq!(missing(&storage, 40..=42), [40]);
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [9, 10, 11, 12, 17, 18, 19, 20, 21, 22, 26, 30]
+    );
+    assert_eq!(runs(&storage), (8, 4, 0), "units 18 to 21 are one run");
 }
 
 #[test]
@@ -838,8 +1022,12 @@ fn numbered(n: usize) -> [u8; 32] {
     key
 }
 
+/// The calls that an owner's hold of 60 ms gives a fill that finds no run, at one maintenance call a round of 100
+/// microseconds.
+const HOLD: u32 = 600;
+
 #[test]
-fn a_full_volume_of_four_sizes_keeps_a_run_for_each_of_four_open_fills() {
+fn a_full_volume_of_four_sizes_gives_each_of_four_open_fills_its_run_inside_the_owner_s_hold() {
     let storage = full_volume(FULL_UNITS, FULL_KEYS);
     let marks = storage.domain_report().unwrap();
     assert_eq!(
@@ -855,7 +1043,15 @@ fn a_full_volume_of_four_sizes_keeps_a_run_for_each_of_four_open_fills() {
             break;
         }
         let size = n % FOUR_SIZES.len();
-        match storage.reserve(Some(0), Some(FOUR_SIZES[size]), &mut work()) {
+        let mut claimed = storage.reserve(Some(0), Some(FOUR_SIZES[size]), &mut work());
+        let mut held = 0;
+        while matches!(claimed, Err(ReserveError::PayloadFull)) && held < HOLD {
+            let maintained = storage.maintain(&mut WorkBudget::new(least));
+            assert!(matches!(maintained, Ok(Maintained::Open(_))));
+            held += 1;
+            claimed = storage.reserve(Some(0), Some(FOUR_SIZES[size]), &mut work());
+        }
+        match claimed {
             Ok(mut claim) => {
                 claim.mark_written();
                 open.push((n, claim));
@@ -882,8 +1078,8 @@ fn a_full_volume_of_four_sizes_keeps_a_run_for_each_of_four_open_fills() {
     let (full, totals) = (storage.domain_report().unwrap(), storage.maintain_totals());
     assert_eq!(
         refused, [0; 4],
-        "refused of each size in {first} fills behind the first victim, {} victims, {} of them the \
-         window's: {full:?}",
+        "refused of each size behind a hold of {HOLD} calls in {first} fills behind the first victim, {} \
+         victims, {} of them the window's: {full:?}",
         totals.evicted, totals.placed
     );
     assert!(
@@ -896,9 +1092,9 @@ fn a_full_volume_of_four_sizes_keeps_a_run_for_each_of_four_open_fills() {
          four sizes: {} victims, {full:?}",
         totals.evicted
     );
-    assert_eq!(
-        totals.placed, 0,
-        "the policy's victims keep the runs, so no window opens"
+    assert!(
+        totals.placed > 0,
+        "the victims of this volume leave in the policy's order, so the window makes the runs"
     );
 }
 
@@ -916,6 +1112,7 @@ struct Read {
 
 fn read_with_four_fills_open(
     storage: &Storage<TestPlatform>,
+    hold: u32,
     class_and_len: impl Fn(usize) -> (usize, usize),
 ) -> Read {
     let least = storage.maintain_minimum();
@@ -940,7 +1137,15 @@ fn read_with_four_fills_open(
             Err(LookupError::Missing) => {
                 let (class, len) = class_and_len(id);
                 read.sent[class] += later;
-                match storage.reserve(Some(0), Some(len), &mut work()) {
+                let mut claimed = storage.reserve(Some(0), Some(len), &mut work());
+                let mut held = 0;
+                while matches!(claimed, Err(ReserveError::PayloadFull)) && held < hold {
+                    let maintained = storage.maintain(&mut WorkBudget::new(least));
+                    assert!(matches!(maintained, Ok(Maintained::Open(_))));
+                    held += 1;
+                    claimed = storage.reserve(Some(0), Some(len), &mut work());
+                }
+                match claimed {
                     Ok(mut claim) => {
                         claim.mark_written();
                         open.push((id, claim));
@@ -968,10 +1173,11 @@ fn read_with_four_fills_open(
 }
 
 #[test]
-fn a_full_volume_of_four_sizes_that_gets_read_keeps_a_run_for_each_of_four_open_fills() {
+fn a_full_volume_of_four_sizes_that_gets_read_gives_each_of_four_open_fills_its_run_inside_the_owner_s_hold()
+ {
     let mut storage = full_volume(FULL_UNITS, FULL_KEYS);
     storage.install_hasher(KeyHasher::with_key_pair(14, 28));
-    let read = read_with_four_fills_open(&storage, |id| (id % 4, FOUR_SIZES[id % 4]));
+    let read = read_with_four_fills_open(&storage, HOLD, |id| (id % 4, FOUR_SIZES[id % 4]));
     let (full, totals) = (storage.domain_report().unwrap(), storage.maintain_totals());
     assert!(
         read.sent.iter().all(|sent| *sent >= 30_000) && totals.evicted >= 200_000,
@@ -982,9 +1188,9 @@ fn a_full_volume_of_four_sizes_that_gets_read_keeps_a_run_for_each_of_four_open_
     );
     assert_eq!(
         read.refused, [0; 4],
-        "refused of each size among {:?} fills of the later half, {} hits, {} victims, {} of them the \
-         window's. The hits set the policy's bits, so its victims lie apart, and a mark on free units \
-         in whatever runs refuses the largest size: {full:?}",
+        "refused of each size behind a hold of {HOLD} calls among {:?} fills of the later half, {} hits, {} \
+         victims, {} of them the window's. The hits set the policy's bits, so its victims lie apart, and \
+         the window makes each run: {full:?}",
         read.sent, read.hits, totals.evicted, totals.placed
     );
     assert!(
@@ -998,7 +1204,7 @@ fn a_full_pool_of_one_unit_objects_with_one_key_in_a_hundred_at_the_cap_refuses_
  {
     let mut storage = full_volume(POOL_UNITS, FULL_KEYS);
     storage.install_hasher(KeyHasher::with_key_pair(14, 28));
-    let read = read_with_four_fills_open(&storage, |id| match id % 100 {
+    let read = read_with_four_fills_open(&storage, 0, |id| match id % 100 {
         99 => (1, 253_888),
         _ => (0, 1_024),
     });
@@ -1013,9 +1219,9 @@ fn a_full_pool_of_one_unit_objects_with_one_key_in_a_hundred_at_the_cap_refuses_
     assert_eq!(read.refused[0], 0, "one-unit fills refused: {full:?}");
     assert!(
         read.refused[1] * 100 <= large,
-        "{} of {large} fills at the cap were refused a run, {} of {} victims the window's. The members \
-         hold under an eighth of the largest charge, so the mark counts free units in whatever runs and \
-         the window makes each run of 63 units behind a refusal: {full:?}",
+        "{} of {large} fills at the cap were refused a run, {} of {} victims the window's. The mark \
+         counts free units in whatever runs and the window makes each run of 63 units behind a \
+         refusal: {full:?}",
         read.refused[1],
         totals.placed,
         totals.evicted
@@ -1076,7 +1282,8 @@ fn refuse_the_largest(storage: &Storage<TestPlatform>) {
 }
 
 #[test]
-fn a_pool_of_middle_sizes_whose_order_is_not_its_place_evicts_to_a_thirty_second_of_the_volume() {
+fn a_pool_of_middle_sizes_whose_order_is_not_its_place_evicts_none_while_its_free_units_meet_the_mark()
+ {
     let (keys, units) = (8_192, 8 * 8_192);
     let storage = full_volume(units + 1, keys);
     drawn_apart(&storage, keys, 8, 95);
@@ -1092,47 +1299,41 @@ fn a_pool_of_middle_sizes_whose_order_is_not_its_place_evicts_to_a_thirty_second
         storage.domain_report().unwrap(),
         storage.maintain_totals().evicted,
     );
-    let bound = (units as u64 + 1) / 32;
-    assert_eq!(bound, 2_048);
-    assert!(
-        evicted * 8 > bound - 761,
-        "the free units pass the bound: {evicted} victims, {rested:?}"
+    assert_eq!(
+        (evicted, rested.free_units, rested.in_flight),
+        (0, 761, 0),
+        "the free units meet the mark in whatever runs they lie, so no resident leaves with no fill; the \
+         wrong form counts whole charges on a volume whose victims leave in the policy's order and evicts \
+         161 residents or more, to a thirty-second of the volume: {rested:?}"
     );
-    assert!(
-        evicted * 8 <= bound + rest.retired_limit + 8 - 761,
-        "the free units pass the bound by one victim and the units retired at the most, and {evicted} of {} \
-         residents left with no fill: {rested:?}",
-        keys - 95
-    );
-    assert_eq!(rested.in_flight, 0, "the volume rests: {rested:?}");
 }
 
 #[test]
-fn a_build_of_the_lists_goes_on_behind_a_call_in_which_the_policy_kept_the_runs() {
+fn a_build_of_the_lists_goes_on_behind_a_victim_that_the_low_unit_mark_gives_the_policy() {
     let keys = 16 * PASS - 64;
     let storage = full_volume(8 * keys + 1, keys);
-    drawn_apart(&storage, keys, 8, 254);
+    drawn_apart(&storage, keys, 8, 95);
     refuse_the_largest(&storage);
-    let bound = (8 * keys as u64 + 1) / 32;
+    let mark = storage.domain_report().unwrap().low_units;
     let free = || storage.domain_report().unwrap().free_units;
     let cursor = || storage.live_pool().unwrap().place.cursor();
-    assert_eq!((free(), bound, cursor()), (2_033, 2_032, 0));
+    assert_eq!((free(), mark, cursor()), (761, 758, 0));
     maintain(&storage);
     assert_eq!(cursor(), PASS, "the first call lists its slots");
     place(&storage, keys, 8);
     assert_eq!(
         free(),
-        2_025,
-        "premise: one fill brings the free units under the bound"
+        753,
+        "premise: one fill brings the free units under the mark"
     );
     maintain(&storage);
     let behind = storage.maintain_totals();
     assert_eq!(
-        (behind.evicted > 0, behind.placed, cursor()),
-        (true, 0, PASS),
-        "premise: the policy takes the call"
+        (behind.evicted, behind.placed, cursor()),
+        (1, 0, 2 * PASS),
+        "the policy takes one victim for the mark, and the step behind it in the same call lists the next slots"
     );
-    for step in 2..=16 {
+    for step in 3..=16 {
         maintain(&storage);
         assert_eq!(cursor(), step * PASS, "call {step} of the build");
     }
@@ -1199,7 +1400,7 @@ fn a_call_s_report_names_a_resting_window_and_no_window_that_names_a_victim() {
 fn a_call_s_report_names_a_round_of_the_policy_that_finds_every_member_leased() {
     let storage = storage_arena(
         164,
-        Some(watermarks(5, 1)),
+        Some(watermarks(6, 1)),
         KEPT as usize * IO_UNIT - 2048,
         1,
         0,
@@ -1225,7 +1426,7 @@ fn a_call_s_report_names_a_round_of_the_policy_that_finds_every_member_leased() 
             domain.longest_run
         ),
         (5, 0, 3),
-        "premise: free runs of three and of two units meet the mark of five and hold no whole charge of four"
+        "premise: free runs of three and of two units stand a unit under the mark of six"
     );
     assert_eq!(
         (
@@ -1628,6 +1829,7 @@ fn loaded(from: &Storage<TestPlatform>, into: &Storage<TestPlatform>, n: usize) 
         expires_at_s: 1 << 30,
         locator,
         tail,
+        visited: false,
     };
     let mut access = live.lock().unwrap();
     let mut tables = access.tables();
@@ -1639,7 +1841,7 @@ fn loaded(from: &Storage<TestPlatform>, into: &Storage<TestPlatform>, n: usize) 
     let mut lane = tables.lanes(live, &capture, slots, &[1]).next().unwrap();
     lane.install(&restored, writer).unwrap();
     let folds = vec![lane.done()];
-    tables.fold_lanes(live, &capture, folds, Some(writer));
+    tables.fold_lanes(live, &capture, folds, Some(Turn { writer, hand: None }));
 }
 
 #[test]
@@ -1679,3 +1881,6 @@ fn an_object_of_the_largest_size_outlasts_a_warm_load_and_an_idle_owner_on_the_l
         assert_eq!(second.domain_report().unwrap().members, 1);
     }
 }
+
+#[path = "turned_volume_tests.rs"]
+mod turned_volume;

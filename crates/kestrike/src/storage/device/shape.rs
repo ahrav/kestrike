@@ -144,6 +144,7 @@ const TODAY: (u32, u32, u32) = (64, 8, 4);
 pub(crate) struct KindFacts {
     /// The largest transfer the kind's driver is expected to grant, in bytes.
     pub(crate) transfer: u32,
+    /// `queue` bounds the number of commands the kind's table can hold at once.
     pub(crate) queue: u32,
     pub(crate) follows: Follows,
     /// Whether the kind's fill writes may hold the read share's idle slots: the answer of
@@ -152,13 +153,16 @@ pub(crate) struct KindFacts {
     /// The work of one turn's maintenance call on the kind, in multiples of the storage's least
     /// ([`Shaped::maintain`]).
     pub(crate) maintain: u32,
+    /// When set, `reads` limits concurrent read commands at the device.
+    pub(crate) reads: Option<u32>,
+    pub(crate) write_join: u32,
+    /// When `whole_unit` is true, a read of a one-unit extent covers the full unit.
+    pub(crate) whole_unit: bool,
 }
 
 /// Where a kind's shape follows its grants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Follows {
-    /// At no grant: the kind keeps the shape of [`AttachShape::granted`].
-    Never,
     /// Where a rate is stated of the volume.
     Stated,
     /// Where a rate is stated of the volume, and at every grant of a device with no Reports.
@@ -399,12 +403,6 @@ impl AttachShape {
         write_join: 0,
     };
 
-    /// `HDD` limits each joined write command to one buffer (256 KiB).
-    pub const HDD: Self = Self {
-        write_join: EXTENT_CHARGE_LIMIT as u32,
-        ..Self::EBS
-    };
-
     /// The kind of a shard that holds no mapped entry, whose volume is a shared one: `ebs`. A start that plans
     /// ahead of its device derives that shard's shape under this kind's row.
     pub const UNMAPPED: DeviceKind = DeviceKind::Ebs;
@@ -541,6 +539,9 @@ impl AttachShape {
                 follows: Follows::Stated,
                 read_share: ReadShare::Lent,
                 maintain: 1,
+                reads: None,
+                write_join: 0,
+                whole_unit: false,
             },
             DeviceKind::Nvme => KindFacts {
                 transfer: 131_072,
@@ -548,13 +549,19 @@ impl AttachShape {
                 follows: Follows::Always,
                 read_share: ReadShare::Kept,
                 maintain: 1,
+                reads: None,
+                write_join: 0,
+                whole_unit: true,
             },
             DeviceKind::Hdd => KindFacts {
                 transfer: 262_144,
-                queue: 192,
-                follows: Follows::Never,
+                queue: 48,
+                follows: Follows::Always,
                 read_share: ReadShare::Kept,
                 maintain: 1,
+                reads: Some(8),
+                write_join: 262_144,
+                whole_unit: false,
             },
         }
     }
@@ -581,7 +588,8 @@ impl AttachShape {
     pub(crate) const fn grant_bytes(kind: DeviceKind) -> (u64, u64) {
         match kind {
             DeviceKind::Nvme => (32 << 20, 8 << 20),
-            DeviceKind::Ebs | DeviceKind::Hdd => (64 << 20, 24 << 20),
+            DeviceKind::Ebs => (64 << 20, 24 << 20),
+            DeviceKind::Hdd => (16 << 20, 24 << 20),
         }
     }
 
@@ -599,14 +607,6 @@ impl AttachShape {
         }
     }
 
-    /// The most blocks a tenure's suffix log holds above its certified end on a device of `kind`.
-    pub(crate) const fn suffix_uncertified(kind: DeviceKind) -> u64 {
-        match kind {
-            DeviceKind::Nvme => 256,
-            DeviceKind::Ebs | DeviceKind::Hdd => 64,
-        }
-    }
-
     /// The slots one walk turn of a capture pass visits on a device of `kind`: the entries of ten checkpoint units
     /// on an instance NVMe drive and of one unit on a volume and on a rotating disk.
     pub(crate) const fn walk_slots(kind: DeviceKind) -> u32 {
@@ -616,11 +616,36 @@ impl AttachShape {
         }
     }
 
+    /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
+    pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Hdd => 64,
+            DeviceKind::Nvme | DeviceKind::Ebs => 1,
+        }
+    }
+
+    /// The suffix-log writer emits run form 0.
+    pub(crate) const RUN_FORM_WRITTEN: u32 = 0;
+
+    /// The replay reads run forms 0 to 1.
+    pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 1);
+
+    pub(crate) const SHARED_PASS: (u64, u64) = Self::pass_share(DeviceKind::Ebs);
+
+    pub(crate) const fn pass_share(kind: DeviceKind) -> (u64, u64) {
+        match kind {
+            DeviceKind::Nvme => (200_000_000, 400_000_000),
+            DeviceKind::Ebs | DeviceKind::Hdd => (64 << 20, 64 << 20),
+        }
+    }
+
     pub(crate) const fn expected(kind: DeviceKind, chunk: u32) -> Self {
-        match (kind, Self::select(Self::expected_grant(kind), chunk)) {
-            (DeviceKind::Hdd, Ok(_)) => Self::HDD,
-            (_, Ok(shape)) => shape,
-            (_, Err(_)) => Self::EBS,
+        match Self::select(Self::expected_grant(kind), chunk) {
+            Ok(shape) => Self {
+                write_join: Self::facts(kind).write_join,
+                ..shape
+            },
+            Err(_) => Self::EBS,
         }
     }
 
@@ -722,11 +747,10 @@ impl AttachShape {
         let rate = host.commands_a_second(shape.buffer_bytes);
         let granted = host.read_bytes != 0 || host.write_bytes != 0;
         let follows = match facts.follows {
-            Follows::Never => false,
             Follows::Stated => rate.is_some(),
             Follows::Always => rate.is_some() || (granted && driver.report.is_none()),
         };
-        if !follows {
+        if !follows || shape.write_join != facts.write_join {
             return Ok(today);
         }
         let bound =
@@ -770,7 +794,9 @@ impl AttachShape {
         let kept = (left / 4)
             .max(u32::from(host.clients))
             .max(today.write_commands);
-        let reads = (backed.saturating_mul(1 + ahead)).min(left.saturating_sub(kept));
+        let reads = (backed.saturating_mul(1 + ahead))
+            .min(left.saturating_sub(kept))
+            .min(facts.reads.unwrap_or(u32::MAX));
         let rest = left - reads;
         let puts = PUTS_MAX.min(write_buffers / 2).min(rest);
         let writes = rest.min(write_buffers - puts);
@@ -920,6 +946,19 @@ mod tests {
     use crate::bind::{DeviceKind, identities};
 
     const CHUNK: u32 = 8192;
+
+    #[test]
+    fn a_pass_takes_200_and_400_mb_a_second_on_nvme_and_64_mib_on_ebs_and_hdd() {
+        let rows = [
+            (DeviceKind::Nvme, (200_000_000, 400_000_000)),
+            (DeviceKind::Ebs, (67_108_864, 67_108_864)),
+            (DeviceKind::Hdd, (67_108_864, 67_108_864)),
+        ];
+        for (kind, share) in rows {
+            assert_eq!(AttachShape::pass_share(kind), share, "{kind}");
+        }
+        assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 67_108_864));
+    }
 
     #[test]
     fn the_row_of_nvme_asks_two_queue_pairs_of_1024_entries_and_every_other_row_one_of_the_layer_s()

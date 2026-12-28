@@ -2207,6 +2207,7 @@ fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_change
             key: attachment_key(attach).unwrap(),
         },
         attach,
+        limits: None,
     });
     let mut writer = over(&fake);
     let mut written = writer.create(key, unenrolled.clone()).unwrap();

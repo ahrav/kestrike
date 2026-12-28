@@ -1,5 +1,6 @@
 //! The own key's form on the bound volume: one incarnation under the recorded pair, which the case's start
-//! takes through `recorded_pair`, under its owner lock and ahead of its environment's start, and which holds
+//! takes through `recorded_pair`, under its owner lock and ahead of its environment's start, from a local record
+//! that the state directory's signed assignment owns, and which holds
 //! the reservation
 //! behind the production attach case, keeps stamped writes in flight and sends the Preempt-and-Abort of its own
 //! key over the attach that carries them. No controller disable stands ahead of a fence: the case's one proven

@@ -71,6 +71,8 @@
 //!   that ALIVE veto while the last sync places the prober outside the suspect's partition and refuses it otherwise.
 //! - KEYS-WITH-PLACEMENT: an accepted sync sets the records, the placement, the peers' keys and the directory
 //!   version together.
+//! - REPORT-PER-PERIOD: the agent seals a `SCHEMA` report on its first turn and on the first turn after each `Writer` period elapses.
+//!   See `docs/DECISIONS.md` for entry selection and ordering.
 //! - HELD-RESTART-LATCH: the final status of a restart that ended held at a named check
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
 //!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
@@ -168,6 +170,7 @@ const _: () = assert!(super::duties::VIEW_US <= STALE_US);
 const _: () = assert!(crate::failover::zone_loop::config::OWNER_REPORT_US == RESTART_GRACE_US);
 const _: () = assert!(crate::failover::zone_loop::config::REPORT_PERIOD_FLOOR_US == STALE_US);
 const _: () = assert!(2 * crate::storage::page_coverage::FENCE_SPAN_US <= RESTART_GRACE_US);
+const _: () = assert!(crate::storage::page_coverage::FENCE_LIMIT_US == PROGRESS_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host
@@ -233,6 +236,7 @@ pub struct Inputs<'a> {
     /// ([`StatusCell::take`](super::link::StatusCell::take)). A heartbeat counts each status's ages
     /// from the previous turn's time. A status withheld for more turns reports a read age below its true age.
     pub statuses: &'a [Status],
+    pub other_version_statuses: u64,
     pub heartbeats: &'a [&'a [u8]],
     pub probes: &'a [&'a [u8]],
     pub sync: Option<Synced<'a>>,
@@ -245,6 +249,7 @@ pub struct Inputs<'a> {
 impl Inputs<'_> {
     pub const NONE: Inputs<'static> = Inputs {
         statuses: &[],
+        other_version_statuses: 0,
         heartbeats: &[],
         probes: &[],
         sync: None,
@@ -301,6 +306,8 @@ struct Received {
     /// from `Phase::Standby` and it supplies both an activated tenure and `report_age_us`.
     reported: Option<Reported>,
     held: bool,
+    /// The greatest count of refused capture starts that a sealed report carried for the status's volume and tenure.
+    refused_sealed: u64,
 }
 
 /// An owner status's activated tenure and Report age, and the timestamp of the agent's turn before the status
@@ -343,7 +350,7 @@ struct Kept {
     sent_at: Option<u64>,
 }
 
-/// `Left` retains an ended process's exit or final status for a later report.
+/// `Left` retains an ended process's exit or final status, or an ended tenure's last status, for a later report.
 #[derive(Debug, Clone)]
 struct Left {
     volume: VolumeId,
@@ -358,20 +365,23 @@ struct Left {
 enum Stays {
     Exit(EndedExit),
     Final(Box<Status>, u64),
+    /// The last status of a tenure, taken at the time beside it, whose count of refused capture starts stands above
+    /// the count a sealed report carried for that tenure.
+    Refused(Box<Status>, u64),
 }
 
 impl Left {
     fn exit(&self) -> Option<EndedExit> {
         match &self.kept {
             Stays::Exit(exit) => Some(*exit),
-            Stays::Final(..) => None,
+            Stays::Final(..) | Stays::Refused(..) => None,
         }
     }
 
     fn last(&self) -> Option<&Status> {
         match &self.kept {
             Stays::Exit(_) => None,
-            Stays::Final(status, _) => Some(status.as_ref()),
+            Stays::Final(status, _) | Stays::Refused(status, _) => Some(status.as_ref()),
         }
     }
 }
@@ -495,6 +505,8 @@ pub struct Agent {
     /// tenure, the first accepted status adds its full count, and a later status adds its increase above the
     /// highest accepted count.
     other_version_frames: u64,
+    /// `other_version_statuses` sums [`Inputs::other_version_statuses`] over the agent's turns.
+    other_version_statuses: u64,
     /// One baseline per volume whose process reported to this agent, replaced by a later incarnation or tenure of
     /// the volume and kept while the agent runs.
     baselines: Vec<Baseline>,
@@ -618,6 +630,7 @@ impl Agent {
             kept: Vec::new(),
             progress: (0, 0),
             other_version_frames: 0,
+            other_version_statuses: 0,
             baselines: Vec::new(),
             peer_read_at: None,
             placed_read_at: None,
@@ -658,6 +671,8 @@ impl Agent {
         }
         self.expire(now);
         self.receive(inputs.statuses, now);
+        self.other_version_statuses =
+            (self.other_version_statuses).saturating_add(inputs.other_version_statuses);
         self.turned_at = now;
         let kept_for = self.watch.reach().saturating_add(self.h);
         (self.outstanding).retain(|(sent, _, _)| sent.issued.saturating_add(kept_for) >= now);
@@ -1077,6 +1092,7 @@ impl Agent {
             instance: self.instance,
             entries_refused: Some(refused),
             other_version_frames: Some(self.other_version_frames),
+            other_version_statuses: Some(self.other_version_statuses),
         };
         match self.writer.seal(&host, &entries, inputs.wall_us, now) {
             Ok(report) => {
@@ -1086,9 +1102,20 @@ impl Agent {
                             && match &left.kept {
                                 Stays::Exit(exit) => entry.ended_exit == Some(*exit),
                                 Stays::Final(..) => true,
+                                Stays::Refused(last, _) => entry.tenure == last.tenure,
                             }
                     };
                     left.sealed = entries.iter().any(carries);
+                }
+                for kept in &mut self.statuses {
+                    let own = Self::own_entry(&kept.status).filter(|own| own.tenure.is_some());
+                    let carried = own.and_then(|own| {
+                        let same = |entry: &&VolumeEntry| {
+                            (entry.volume, entry.tenure) == (own.volume, own.tenure)
+                        };
+                        entries.iter().find(same)?.captures.refused
+                    });
+                    kept.refused_sealed = kept.refused_sealed.max(carried.unwrap_or(0));
                 }
                 (self.left).retain(|left| !(left.sealed && left.last().is_some()));
                 out.report = Some(report);
@@ -1125,7 +1152,10 @@ impl Agent {
     }
 
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
-        let entry = status.entry?;
+        let entry = VolumeEntry {
+            ended_exit: None,
+            ..status.entry?
+        };
         let tenure = match status.tenure {
             Some(tenure) => entry.tenure == Some(tenure),
             None if status.phase == Phase::Held && entry.tenure.is_some() => {
@@ -1219,7 +1249,9 @@ impl Agent {
         let grace = self.grace();
         (self.left).retain(|left| match &left.kept {
             Stays::Exit(_) => true,
-            Stays::Final(_, taken) => now.saturating_sub(*taken) <= grace,
+            Stays::Final(_, taken) | Stays::Refused(_, taken) => {
+                now.saturating_sub(*taken) <= grace
+            }
         });
         let expired: Vec<VolumeId> = (self.carried.iter())
             .filter(|&&(_, at)| now.saturating_sub(at) > grace)
@@ -1417,6 +1449,12 @@ impl Agent {
                 true => stood,
                 false => Self::holds(&taken),
             };
+            let standing = row
+                .map(|at| &self.statuses[at])
+                .filter(|kept| kept.status.shard == status.shard);
+            let continued = standing.filter(|kept| {
+                (kept.status.incarnation, kept.status.tenure) == (status.incarnation, status.tenure)
+            });
             let received = Received {
                 status: taken,
                 at: now,
@@ -1424,7 +1462,12 @@ impl Agent {
                 published_after: self.turned_at,
                 reported: own.or(last),
                 held,
+                refused_sealed: continued.map_or(0, |kept| kept.refused_sealed),
             };
+            let ended = standing.filter(|kept| continued.is_none() && Self::refused_unsealed(kept));
+            if let Some(last) = ended.map(|kept| kept.status) {
+                self.keep_refused(last, now);
+            }
             match row {
                 Some(at) => {
                     let kept = &mut self.statuses[at];
@@ -1456,6 +1499,30 @@ impl Agent {
             && Self::own_entry(status).is_some_and(|entry| entry.tenure.is_none())
     }
 
+    /// Whether the row's status names a tenure and counts more refused capture starts than a sealed report carried
+    /// for that tenure.
+    fn refused_unsealed(kept: &Received) -> bool {
+        let own = Self::own_entry(&kept.status).filter(|own| own.tenure.is_some());
+        own.and_then(|own| own.captures.refused)
+            .is_some_and(|refused| refused > kept.refused_sealed)
+    }
+
+    /// Keeps `last` for the next sealed report in place of its volume's row, as [`Agent::leave`] keeps a final
+    /// status that [`Agent::held_short`] accepts. `last` replaces a final status kept for its volume.
+    fn keep_refused(&mut self, last: Status, now: u64) {
+        (self.left).retain(|left| !(left.volume == last.volume && left.last().is_some()));
+        let own = Self::own_entry(&last);
+        if own.is_some_and(|entry| Self::stamped(&last, entry).encode().is_ok()) {
+            self.left.push(Left {
+                volume: last.volume,
+                shard: last.shard,
+                incarnation: last.incarnation,
+                kept: Stays::Refused(Box::new(last), now),
+                sealed: false,
+            });
+        }
+    }
+
     fn leave(&mut self, status: &Status, now: u64) {
         let own = Self::own_entry(status);
         let last = |left: &Left| left.volume == status.volume && left.last().is_some();
@@ -1471,7 +1538,8 @@ impl Agent {
                 });
             }
         } else if status.tenure.is_some() {
-            (self.left).retain(|left| !last(left));
+            let held = |left: &Left| last(left) && matches!(left.kept, Stays::Final(..));
+            (self.left).retain(|left| !held(left));
         }
         let Some((entry, exit)) = own.and_then(|entry| Some((entry, entry.exit?))) else {
             return;

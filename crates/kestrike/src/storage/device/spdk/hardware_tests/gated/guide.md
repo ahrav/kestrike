@@ -1820,14 +1820,15 @@ enrollment, and opens its serving window by an acknowledged read of the shard re
 read renews. Each case holds the kind's label on its thread, so the device's own answers decide the
 supply rows S1 and S2.
 
-**The shape.** The owner opens the disk with the attach shape that the cache expects of the kind. On a
+**The shape.** The owner opens the disk with the attach shape of the host plan for the kind, with no rate
+stated; the row of `hdd` below is that plan's. On a
 thread that holds the kind's label, the start's check ahead of its launch and the owner's tenure both take
 that shape for the rig's shape record:
 
 | Kind | Read operations | Read commands | Read-ahead | Buffer bytes | Table depth | Metadata commands | Write join |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `nvme` | 8 | 16 | 1 | 131,072 | 24 | 1 | 0 |
-| `hdd` | 8 | 8 | 0 | 262,144 | 16 | 1 | 0 |
+| `hdd` | 8 | 8 | 0 | 262,144 | 48 | 1 | 262,144 |
 
 The arena's pools, the storage, the table's depth and the endpoint follow the record. The layout reads no
 member of the shape, so a hold is armed by the regions that the same workload gives under the cell's
@@ -1898,8 +1899,8 @@ fill of that class takes two commands, and all ten points hold.
 One switch that only a test build sets stands under the attach of these cases. Supply row S4 is selected
 for both kinds in every build, and `serves_kind` answers for a single-reach kind only in the crate's
 tests, on a thread that holds the kind's label (`assume_label`): a shipped build's serving admission
-accepts neither kind, and of the shipped programs the soak run alone attaches one of the two under an
-authority, `nvme`, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
+accepts neither kind, and of the shipped programs the soak run alone attaches the two under an
+authority, by its own rule (`soaks_kind`). The create of a single-reach shard record takes no
 switch: the store client's create writes such a record at generation 1 in every build
 (`ShardRecord::creatable`).
 
