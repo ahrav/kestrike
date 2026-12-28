@@ -552,3 +552,79 @@ fn a_fold_behind_a_build_of_the_lists_by_place_starts_the_build_again() {
     assert_eq!(slots, 300, "the next build lists every installed binding");
     access.release();
 }
+
+/// `count` first units below `span`, each drawn once, for the slots a seeded shuffle of `0..slots` gives them, and
+/// `u64::MAX` in place of the first unit for one member in `handles`, where `handles` is above zero: a table that
+/// holds a slot's first unit, or `None` for a slot that is no member.
+fn placed_members(
+    rng: &mut SplitMix64,
+    (span, slots, count, handles): (u64, usize, usize, u64),
+) -> Vec<Option<u64>> {
+    let mut units = std::collections::BTreeSet::new();
+    while units.len() < count {
+        units.insert(rng.below(span));
+    }
+    let mut order: Vec<usize> = (0..slots).collect();
+    for at in (1..slots).rev() {
+        order.swap(at, rng.below(at as u64 + 1) as usize);
+    }
+    let mut table = vec![None; slots];
+    for (&slot, unit) in order.iter().zip(units) {
+        let handle = handles != 0 && rng.below(handles) == 0;
+        table[slot] = Some(if handle { u64::MAX } else { unit });
+    }
+    table
+}
+
+/// The order by place equals a sort of the members' pairs of first unit and slot, which the standard library's sort
+/// of tuples gives: over a payload its members fill, where a bucket of 256 units holds many of them; over two
+/// members; over members that stand in the first 4,096 units of a payload of 2^30, all in one bucket; over
+/// 2^37 - 1 units, where the bucket is at its widest and an entry keeps 32 bits of a first unit; over a member at
+/// every unit; and with one member in five, one in seven and every member a sequence handle, each of which stands
+/// behind the direct extents in slot order. An order that sorts no bucket, one that keeps fewer bits of a first unit
+/// than its bucket has, and one that reads a handle's first unit as a place each differ from the sort on these
+/// members.
+#[test]
+fn the_order_by_place_is_the_sort_of_the_members_by_first_unit_and_slot() {
+    let mut rng = SplitMix64::new(0x000b_1ace);
+    let shapes = [
+        (8192, 1024, 1000, 0),
+        (8192, 1024, 2, 0),
+        (4096, 1024, 1000, 5),
+        ((1 << 37) - 1, 512, 300, 7),
+        (300, 1024, 300, 0),
+        (4096, 64, 64, 1),
+    ];
+    for (case, shape) in shapes.into_iter().enumerate() {
+        for round in 0..8 {
+            let table = placed_members(&mut rng, shape);
+            // The third shape's members stand in the low units of a payload of 2^30 units.
+            let span = if case == 2 { 1 << 30 } else { shape.0 };
+            let mut sorted: Vec<(u64, u32)> = (table.iter().enumerate())
+                .filter_map(|(slot, unit)| Some(((*unit)?, slot as u32)))
+                .collect();
+            sorted.sort();
+            let order = super::by_place(shape.1, shape.2, span, |slot| table[slot as usize]);
+            assert_eq!(
+                order.iter().map(|&entry| entry as u32).collect::<Vec<_>>(),
+                sorted.iter().map(|&(_, slot)| slot).collect::<Vec<_>>(),
+                "case {case} round {round}"
+            );
+        }
+    }
+}
+
+/// A count of members above the slots that hold one ends the order before it returns a table with places no member
+/// was written to, which read as slot zero.
+#[test]
+#[should_panic(expected = "the linked slots are the domain's members")]
+fn the_order_by_place_refuses_a_count_its_slots_do_not_hold() {
+    super::by_place(4, 3, 64, |slot| (slot < 2).then_some(u64::from(slot)));
+}
+
+/// A first unit at the payload's end lies in no bucket.
+#[test]
+#[should_panic(expected = "a member's extent starts past the payload")]
+fn the_order_by_place_refuses_a_first_unit_past_the_payload() {
+    super::by_place(4, 2, 64, |slot| (slot < 2).then_some(63 + u64::from(slot)));
+}

@@ -21,7 +21,9 @@
 //!   [`drawn_slot`] for that session, wrapping to slot zero. The rotation keeps the list's cyclic order, so the
 //!   policy links equal the one-at-a-time install's rotated to the same tail. The search reads each slot's word at
 //!   most once.
-//! - ORDER-BY-PLACE: A warm load links a single-place volume's members in extent order.
+//! - ORDER-BY-PLACE: A warm load links a single-place volume's members in extent order. [`by_place`] gives the order
+//!   from two passes over the slots and a sort inside each stretch of the payload, with no comparison of two members
+//!   of different stretches.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -224,27 +226,26 @@ impl<'t> Tables<'t> {
     }
 
     fn link_by_place(&mut self) {
+        let payload_units = self.extents().payload_units();
         let records = self.records;
         let start = |slot: u32| match Held::decode(records[slot as usize].locator()) {
             Some(Held::Direct(extent)) => extent.start_unit(),
             Some(Held::Sequence { .. }) => u64::MAX,
             None => panic!("a linked slot's locator names neither an extent nor a sequence"),
         };
-        let mut members = Vec::with_capacity(self.domain.members as usize);
-        members.extend(
-            (0..records.len() as u32)
-                .filter(|&slot| word::checked(records[slot as usize].word()) & LINKED != 0),
+        let linked = |slot: u32| word::checked(records[slot as usize].word()) & LINKED != 0;
+        let members = by_place(
+            records.len(),
+            self.domain.members as usize,
+            payload_units,
+            |slot| linked(slot).then(|| start(slot)),
         );
-        assert_eq!(
-            members.len() as u64,
-            u64::from(self.domain.members),
-            "the linked slots are the domain's members"
-        );
-        members.sort_unstable_by_key(|&slot| start(slot));
         let cursor = self.extent_root.cursor();
-        let oldest = members.partition_point(|&slot| start(slot) < cursor) % members.len();
+        let oldest = members.partition_point(|&entry| start(entry as u32) < cursor) % members.len();
         let (low, high) = members.split_at(oldest);
-        let mut order = high.iter().chain(low).copied().peekable();
+        let mut order = (high.iter().chain(low))
+            .map(|&entry| entry as u32)
+            .peekable();
         let mut older = POLICY_NONE;
         while let Some(slot) = order.next() {
             let newer = order.peek().copied().unwrap_or(POLICY_NONE);
@@ -252,7 +253,7 @@ impl<'t> Tables<'t> {
             records[slot as usize].set_prev(newer);
             older = slot;
         }
-        (self.domain.tail, self.domain.head) = (high[0], older);
+        (self.domain.tail, self.domain.head) = (high[0] as u32, older);
         self.domain.hand = POLICY_NONE;
     }
 
@@ -277,6 +278,91 @@ fn cut<'s, T>(rest: &mut &'s mut [T], n: usize) -> &'s mut [T] {
     let (first, others) = std::mem::take(rest).split_at_mut(n);
     *rest = others;
     first
+}
+
+/// The exponent by which a bucket of [`by_place`] is wider than the narrowest that gives no more buckets than
+/// members: sixteen to thirty-two members a bucket where the members fill the payload.
+const BUCKET_SPREAD: u32 = 4;
+
+/// The widest bucket of [`by_place`], in bits of a unit's number: an entry keeps 32 bits for the bits of a first
+/// unit below its bucket.
+const BUCKET_BITS: u32 = 32;
+
+/// The `members` slots below `slots` for which `start` gives a first unit, each as an entry whose low 32 bits are the
+/// slot, in the order of the first units and, behind them, every slot whose first unit reads `u64::MAX` in slot
+/// order. `start` gives `None` for a slot that is no member.
+///
+/// A distribution sort by address (Isaac and Singleton, *Sorting by Address Calculation*, 1956): a bucket is a
+/// stretch of `2^shift` units of the payload, so the buckets stand in the order of their units and a member's
+/// bucket follows from its first unit alone. One pass counts each bucket's members, a second writes each member
+/// at the next place of its bucket's run, and each run then sorts by the bits of the first unit below the bucket,
+/// which the entry holds above the slot. A run holds no more members than the bucket has units while no two
+/// members share a first unit. The table takes eight bytes a member. The counts take four bytes a bucket: the
+/// buckets number at most a sixteenth of the members and one, or 33 where [`BUCKET_BITS`] bounds the shift of a
+/// payload of at most `2^37` units, and the counts hold two entries more.
+///
+/// # Panics
+///
+/// When a first unit other than `u64::MAX` lies at or past `payload_units`, or the slots `start` names are not
+/// `members`: each is an invariant violation of the caller's tables.
+fn by_place(
+    slots: usize,
+    members: usize,
+    payload_units: u64,
+    start: impl Fn(u32) -> Option<u64>,
+) -> Vec<u64> {
+    let mut shift = 0;
+    while payload_units >> shift > members as u64 {
+        shift += 1;
+    }
+    let shift = (shift + BUCKET_SPREAD).min(BUCKET_BITS);
+    // The run behind the last stretch of the payload holds the members with no first unit.
+    let apart = (payload_units >> shift) as usize + 1;
+    let place = |unit: u64| {
+        if unit == u64::MAX {
+            return (apart, 0);
+        }
+        assert!(
+            unit < payload_units,
+            "a member's extent starts past the payload: unit {unit} of {payload_units}"
+        );
+        ((unit >> shift) as usize, unit & ((1 << shift) - 1))
+    };
+    // Entry `b + 1` counts bucket `b`. The running sum turns entry `b` into the place where bucket `b`'s run begins,
+    // and the pass that writes the members leaves it at the place where that run ends.
+    let mut ends = vec![0_u32; apart + 2];
+    for slot in 0..slots as u32 {
+        if let Some(unit) = start(slot) {
+            ends[place(unit).0 + 1] += 1;
+        }
+    }
+    let mut sum = 0;
+    for end in &mut ends {
+        sum += u64::from(*end);
+        *end = sum as u32;
+    }
+    assert_eq!(
+        sum, members as u64,
+        "the linked slots are the domain's members"
+    );
+    let mut entries = vec![0_u64; members];
+    for slot in 0..slots as u32 {
+        if let Some(unit) = start(slot) {
+            let (bucket, below) = place(unit);
+            let at = &mut ends[bucket];
+            entries[*at as usize] = below << 32 | u64::from(slot);
+            *at += 1;
+        }
+    }
+    let mut from = 0;
+    for &end in &ends[..apart] {
+        let end = end as usize;
+        if end - from > 1 {
+            entries[from..end].sort_unstable();
+        }
+        from = end;
+    }
+    entries
 }
 
 impl Lane<'_> {
