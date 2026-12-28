@@ -2007,6 +2007,7 @@ fn fields_and_fixtures() {
                 key: token.key,
             },
             attach,
+            limits: None,
         });
         let unlisted = volume_record("vol-0a", VolumeState::Fresh);
         // The local host's attach ended in place with its pair still recorded (ENDED-GRANTS-NOTHING keeps the pair).
