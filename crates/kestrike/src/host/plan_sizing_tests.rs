@@ -449,7 +449,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "It holds every other key of an owner's configuration at the values of an owner of one client, \
          so its exit status 0 judges the three values alone.",
     );
-    let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), alone.periods);
+    let serving = plan.serving(
+        Plane(Box::new(fresh_tests::plane())),
+        alone.periods,
+        crate::host::plan::tests::hosted(&plan, &std::rc::Rc::default()),
+    );
     let headroom = serving.capture.map(|(_, headroom, _)| headroom.limit());
     assert_eq!(
         headroom,
@@ -660,6 +664,34 @@ fn the_sizing_page_states_the_plan_s_figures() {
         put.run_wait_us / 1_000,
         put.run_waiters
     ));
+    // The owner scans up to `PASS` slot records per maintenance turn.
+    const PASS: u64 = crate::storage::WINDOW_PASS as u64;
+    assert_eq!(put.run_waiters, put.puts);
+    let widest = sized(4 * GIB, most_keys(4 * GIB, 4096), 4096);
+    let slots = u64::from(widest.layout.entries);
+    let turns = u64::from(put.puts) * slots.div_ceil(PASS);
+    page.states(&format!(
+        "A put that finds no free run for its object waits for one, {} ms at the most, and each of the owner's \
+         puts, {} on `ebs` and `hdd`, may wait at once. A client's waiting puts hold places of that client's own share, so they \
+         refuse no put of another client. Once the first put that waits has waited {} ms, no put behind it \
+         takes a free run until it has its run or ends, so a put behind it can end at its own {} ms; while \
+         the owner's pass rests, having found no run to make, the puts behind it take free runs again. Where the \
+         pool's window makes the run, it does so in one pass over the slot \
+         records, {} a turn: {} turns over the {} slots of a plan with the most keys. The runs of {} puts that \
+         wait at once take {} turns, so from a turn of {} microseconds on the last of them gets no run inside \
+         its {} ms and ends `StoragePressure`.",
+        put.run_wait_us / 1_000,
+        put.puts,
+        put.run_wait_us / 2_000,
+        put.run_wait_us / 1_000,
+        grouped(PASS),
+        slots.div_ceil(PASS),
+        grouped(slots),
+        put.puts,
+        grouped(turns),
+        put.run_wait_us / turns + 1,
+        put.run_wait_us / 1_000
+    ));
     let on = |kind| {
         let mapped = crate::host::recover_reach_tests::mapped(kind);
         let plan = Plan::of(&alone, CpuSet::empty(), Some(&mapped));
@@ -686,6 +718,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         .map(|marks| marks.low_units);
     assert_eq!((ebs.0, ebs.1, Some(ebs.2)), ((4, 2), (16, 16, 16), shared));
     assert_eq!((nvme.0, nvme.1, nvme.2), ((23, 11), (16, 16, 32), 4_349));
+    let turns = u64::from(nvme.0.0) * slots.div_ceil(PASS);
+    page.states(&format!(
+        "The runs of the {} puts of an owner on `nvme` take {} turns, so there it gets none from a turn of {} microseconds on.",
+        nvme.0.0,
+        grouped(turns),
+        put.run_wait_us / turns + 1
+    ));
     assert_eq!((hdd.0, hdd.1, hdd.2), (ebs.0, ebs.1, ebs.2));
     page.states(&format!(
         "The counts are those of an owner on the device kinds `ebs` and `hdd`, which holds {} puts in all.",
@@ -858,6 +897,73 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(least),
         grouped(delta)
     ));
+    let bounds = |kind: Option<crate::bind::DeviceKind>| {
+        let entry = kind.map(crate::host::recover_reach_tests::mapped);
+        let config = configured(GIB, 1024, 4096, ENGINE_BYTES).unwrap();
+        let plan = Plan::of(&config, CpuSet::empty(), entry.as_ref()).expect("the kind plans");
+        let plane = Plane(Box::new(fresh_tests::plane()));
+        let hosted = crate::host::plan::tests::hosted(&plan, &std::rc::Rc::default());
+        plan.serving(plane, config.periods, hosted).bounds
+    };
+    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
+    assert_eq!([None, Some(Ebs), Some(Hdd)].map(bounds), [SUFFIX; 3]);
+    assert_eq!(SUFFIX.limits.flush_ns, 1);
+    page.states("On an EBS volume and a rotating disk that age is one nanosecond");
+    let nvme = bounds(Some(Nvme));
+    let wait = nvme.limits.flush_ns / 1_000;
+    page.states(&format!(
+        "On an NVMe device the age is {wait} microseconds: the records that arrive within {wait} microseconds \
+         of a block's first record share it"
+    ));
+    page.states(&format!(
+        "as the records within {wait} microseconds of a block's first do on an NVMe device"
+    ));
+    let (above, step, ahead) = (nvme.limits.uncertified, nvme.step, nvme.margin);
+    page.states(&format!(
+        "An NVMe plan whose delta region holds {} blocks or more also lets a tenure stand {above} blocks above \
+         its certified end, where every other plan lets it stand {}. It reserves {step} blocks at a step and \
+         asks its store steps {ahead} blocks ahead of each bound",
+        grouped(2 * (step + ahead) + above),
+        SUFFIX.limits.uncertified
+    ));
+    page.states(&format!(
+        "and its roll is due {ahead} blocks ahead of the last block"
+    ));
+    page.states(&format!(
+        "so such a plan can lose the records of {above} blocks that way where another can lose those of {}",
+        SUFFIX.limits.uncertified
+    ));
+    page.states(&format!(
+        "inside 20 microseconds and a store that answers at once, with fills that each record an eviction and \
+         a publication, one fill behind another: at 5,000 fills a second each fill took a block at one \
+         nanosecond, and the blocks ended the tenure behind 16,386 fills, 3.28 s behind the first. Sealed at \
+         {wait} microseconds under the NVMe plan's bounds a block carried two fills, and the blocks ended the \
+         tenure behind 32,772 fills, 6.56 s. At 25,000 fills a second a block sealed at the poll behind its \
+         first record carried 3 records, the recovery share held the log to 16,642 blocks a second, and the \
+         blocks ended the tenure behind 24,604 fills, 0.98 s. Sealed at {wait} microseconds a block carried \
+         14 records, the log wrote 3,572 blocks a second, and the records' bytes and the checkpoint slots \
+         below ended the tenure behind 87,711 fills, 3.51 s. At 95,000 fills a second the blocks ended the \
+         tenure behind 93,459 fills under the first age, and the records' bytes and the slots ended it \
+         behind 87,527 fills under the second, each inside one second. Those runs start a tenure's pass by \
+         the margin alone."
+    ));
+    page.states(&format!(
+        "with the test store holding each request 5 milliseconds and blocks sealed at {wait} microseconds, \
+         the bounds of {} blocks refused 10 percent of the fills at 5,000 fills a second, 26 percent at \
+         25,000, 28 percent at 47,500 and 30 percent at 95,000, and the NVMe plan's bounds refused none at \
+         any of the four. At an age of 100 microseconds the bounds of {} blocks refused 65 to 67 percent at \
+         25,000 fills a second and more, and the NVMe plan's bounds 3 percent at 47,500 and at 95,000.",
+        SUFFIX.limits.uncertified,
+        SUFFIX.limits.uncertified
+    ));
+    page.states(&format!(
+        "Where the device answers a block's write in 500 microseconds the ages of one nanosecond and of \
+         {wait} microseconds each wrote 1,998 to 2,001 blocks a second at each pace"
+    ));
+    page.states(&format!(
+        "Under an NVMe plan's bounds the pass is due the room of {ahead} blocks ahead, at {} bytes.",
+        grouped(suffix_payload_cap() - ahead * delta_room() as u64)
+    ));
     let (paid, cap) = (SUFFIX_PAYLOAD_BLOCKS, suffix_payload_cap());
     let margin = SUFFIX.margin;
     page.states(&format!(
@@ -923,8 +1029,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         SUFFIX.margin
     ));
     page.states(&format!(
-        "So an owner that rolls under a steady load restarts about every {warm} minutes, or sooner."
+        "So an owner that rolls under a steady load restarts about every {warm} minutes, or sooner where its \
+         changes fill the delta blocks first: about every {} seconds where no standby is named and each tenure \
+         fills its blocks.",
+        ROLL_LEAST_US / 1_000_000
     ));
+    page.states(
+        "on a simulated device and a store that both answer inside one round of 100 microseconds, for a sizing \
+         of 1,024 keys with 1,000 objects of 1 KiB cached. The roll took 4.2 ms from its start to the process's \
+         planned end, and the tenure answered its last hit 0.4 ms ahead of that end. The next start answered \
+         its first hit 11.5 ms behind its begin and acknowledged its first PUT at 11.8 ms. So no GET was \
+         answered for 11.9 ms",
+    );
     page.states(
         "for a sizing of 5,400 keys, ended the first tenure of an empty volume 240.6 s behind its open. They \
          ended a tenure that started warm 300.2 to 300.4 s behind its open, where the blocks did not end it \

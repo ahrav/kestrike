@@ -2696,6 +2696,44 @@ mod install {
         assert_eq!(exit_code(&mut child), Some(0));
         assert_eq!(log().matches(": admitted: ").count(), 1, "{}", log());
     }
+
+    #[test]
+    fn a_shard_added_under_the_default_cap_is_named_with_the_cap_that_stays() {
+        let scratch = Scratch::new("install-cap");
+        let mut child = spawn(&scratch, "directory");
+        await_line(&scratch, 0, |_| true);
+        let site = Site {
+            config: scratch.path().join("config.json"),
+            configured: scratch.path().join("directory.json"),
+            lock: scratch.write("lock", ""),
+            scratch,
+        };
+        let edited = text(&|directory| {
+            directory["version"] = json!(2);
+            let mut added = directory["shards"][1].clone();
+            added["shard"] = json!(3);
+            directory["shards"].as_array_mut().unwrap().push(added);
+        });
+        let next = site.scratch.write(NEW, &edited);
+        let digest = sha256sum(&next);
+        let installed = site.install(&next, &digest);
+        assert_eq!(installed.status.code(), Some(0), "{}", stderr(&installed));
+        let admitted = format!(
+            "directory file {}: admitted: version 1 -> 2; shard 3 added, units 64, slots 3, slot_units 3, entries \
+             64; 2 of at most 4096 hosts listed\n",
+            site.configured.display()
+        );
+        let log = || fs::read_to_string(site.scratch.path().join("stderr")).unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        while !log().contains(&admitted) {
+            assert!(Instant::now() < until && child.running(), "{}", log());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let named = "the directory lists 3 shards and the census cap stays 2";
+        assert_eq!(log().matches(named).count(), 1, "{}", log());
+    }
 }
 
 /// `run` through the binary, and over the fakes in the child process.

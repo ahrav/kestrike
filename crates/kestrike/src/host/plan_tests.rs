@@ -16,7 +16,8 @@ use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use super::{
-    BUDGET, COVERAGE_SHARE, INTERVALS, Plan, Refused, SUFFIX, TICK, coverage_ceiling, recovery_cpus,
+    BUDGET, COVERAGE_SHARE, Hosted, INTERVALS, Plan, Reader, Refused, SUFFIX, TICK,
+    coverage_ceiling, recovery_cpus,
 };
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
@@ -56,7 +57,7 @@ use crate::net::{
     Client, FRAGMENT_LEN, Keys, Outcome as Fetched, Owner, PrepareRefused, Releases, RequestId,
     Status, UploadOutcome,
 };
-use crate::storage::checkpoint::{Checkpoint, SlotReader, encode};
+use crate::storage::checkpoint::{Checkpoint, SlotReader, SuffixBounds, encode};
 use crate::storage::device::identify_fixture::{
     Fields, HDD_8061, HDD_CD02, NVME_CD01, facts_sized,
 };
@@ -1833,6 +1834,8 @@ struct Stepping {
     /// the load, counted from one, and commits that write when `commit` is true.
     lost: Option<(u64, bool)>,
     pass_run: Option<u32>,
+    /// `Some(bounds)` overrides the plan's suffix bounds for the tenure's duties.
+    bounds: Option<SuffixBounds>,
 }
 
 const LAB: Stepping = Stepping {
@@ -1844,6 +1847,7 @@ const LAB: Stepping = Stepping {
     load_after: 0,
     lost: None,
     pass_run: None,
+    bounds: None,
 };
 
 /// Each delayed read or write leaves the `store` mutex available to other callers during `hold`.
@@ -2099,6 +2103,39 @@ fn serving_clock(time: &Rc<Cell<u64>>) -> Box<dyn crate::storage::ServingClock> 
     })
 }
 
+type Judge = Box<dyn FnMut(u64) -> Result<(), String>>;
+
+pub(in crate::host) fn hosted(plan: &Plan, time: &Rc<Cell<u64>>) -> Hosted {
+    let platform = TestPlatform::heap(4096);
+    platform.ticks(&[Some(1)]);
+    let hosted = Hosted::read_at_once(
+        ScriptedClock::trusted(),
+        platform,
+        serving_clock(time),
+        EngineBudget::new(ALLOWANCE.get().unwrap_or(plan.allowance())),
+    );
+    if JUDGE.with_borrow(Option::is_none) {
+        return hosted;
+    }
+    let (hosted, reader) = hosted.rereading();
+    READER.set((READS_FROM.get() != u64::MAX).then_some(reader));
+    hosted
+}
+
+/// From the time `READS_FROM` on, answers the composition's outstanding ask with `JUDGE`'s judgment at `now` and
+/// counts the answer in `READS` beside its time.
+fn answered(now: u64) {
+    if now < READS_FROM.get() {
+        return;
+    }
+    READER.with_borrow(|reader| {
+        let judged = || JUDGE.with_borrow_mut(|judge| (judge.as_mut().expect("a judge"))(now));
+        if (reader.as_ref()).is_some_and(|reader| reader.answer(judged)) {
+            READS.set((now, READS.get().1 + 1));
+        }
+    });
+}
+
 struct Acquired<'a, 'r, 'c, D: Disk> {
     tenure: Tenure<'a, TestPlatform, D>,
     control: SimControl,
@@ -2109,12 +2146,21 @@ struct Acquired<'a, 'r, 'c, D: Disk> {
 thread_local! {
     static KEPT: Cell<Option<u32>> = const { Cell::new(None) };
     static SLOTS: Cell<Option<u32>> = const { Cell::new(None) };
+    static ALLOWANCE: Cell<Option<usize>> = const { Cell::new(None) };
+    static REFUSED: Cell<Option<crate::storage::StartRefusal>> = const { Cell::new(None) };
     static WINDOW: Cell<Option<u32>> = const { Cell::new(None) };
     /// The commands the cases' driver keeps accepted at once, where a case sets it under the queue its plan
     /// asks.
     static QUEUE: Cell<Option<u32>> = const { Cell::new(None) };
     /// The reservation limits the cases' driver states, where a case sets them in place of the fixture's.
     static LIMITS: Cell<Option<ReservationLimits>> = const { Cell::new(None) };
+    static JUDGE: RefCell<Option<Judge>> = const { RefCell::new(None) };
+    static READER: RefCell<Option<Reader>> = const { RefCell::new(None) };
+    static READS: Cell<(u64, u32)> = const { Cell::new((0, 0)) };
+    static READS_FROM: Cell<u64> = const { Cell::new(0) };
+    static WORDS: RefCell<Option<String>> = const { RefCell::new(None) };
+    static TOLD: RefCell<Option<(&'static str, Option<String>)>> = const { RefCell::new(None) };
+    static LINES: RefCell<Vec<(&'static str, Option<String>)>> = const { RefCell::new(Vec::new()) };
 }
 
 fn served<D: Disk, S: Store, L: WatermarkLog>(
@@ -2264,12 +2310,15 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 periods,
                 capture,
                 roll,
+                next_start,
                 ..
             } = plan.serving(
                 Plane(Box::new(fresh_tests::plane())),
                 periods.expect("periods the lab's bounds admit"),
+                hosted(plan, &time),
             );
             let gates = (&gate, StandbyGate::qualified());
+            let bounds = stepping.bounds.unwrap_or(bounds);
             let mut duties = Duties::new(gates, lane, records, plane, bounds, periods);
             (duties.period_only, duties.margin_only) = (stepping.period_only, stepping.margin_only);
             if stepping.store_us > 0 && !stepping.threaded {
@@ -2285,6 +2334,9 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
             }
             if let Some((cap, least_us)) = roll {
                 duties.set_rolling(cap, least_us);
+            }
+            if let Some(next) = next_start {
+                duties.set_composing(next);
             }
             duties
         });
@@ -2342,7 +2394,17 @@ fn served<D: Disk, S: Store, L: WatermarkLog>(
                 |owner, now| {
                     let duties = duties.as_mut()?;
                     if store_us == 0 {
+                        answered(now);
                         let exit = duties.turn(owner, now);
+                        REFUSED.set(duties.start_refused());
+                        WORDS.set(duties.start_words().map(str::to_owned));
+                        TOLD.with_borrow_mut(|told| {
+                            if duties.start_changed(told)
+                                && let Some(line) = told.clone()
+                            {
+                                LINES.with_borrow_mut(|lines| lines.push(line));
+                            }
+                        });
                         if held.is_some_and(|held| !held.load(Ordering::Acquire)) {
                             landed(duties.lane());
                         }
@@ -2469,7 +2531,7 @@ fn single_reach_tenure(
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
     let device = (DeviceKind::Nvme, nvme_facts(bytes));
-    single_reach_tenure_on(device, plan, bytes, volume, script)
+    single_reach_served(device, plan, bytes, (Role::Fresh, volume), None, script)
 }
 
 fn single_reach_tenure_on(
@@ -2479,8 +2541,26 @@ fn single_reach_tenure_on(
     volume: &Volume,
     script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
 ) -> Exit {
+    single_reach_served(
+        (kind, facts),
+        plan,
+        bytes,
+        (Role::Fresh, volume),
+        None,
+        script,
+    )
+}
+
+fn single_reach_served(
+    (kind, facts): (DeviceKind, AttachFacts),
+    plan: &Plan,
+    bytes: u64,
+    (role, volume): (Role, &Volume),
+    serving: Option<Stepping>,
+    script: &mut dyn for<'r, 'm> FnMut(&mut Round<'r, 'm>),
+) -> Exit {
     let _assumed = assume_label(kind);
-    let (storage, arena) = initialized(plan, Role::Fresh);
+    let (storage, arena) = initialized(plan, role);
     let sim = SimConfig {
         seed: 7,
         capacity: bytes,
@@ -2496,10 +2576,14 @@ fn single_reach_tenure_on(
     let connect = Admitted(move |_| Ok((disk, own, compared())));
     let time = Rc::new(Cell::new(0_u64));
     let log = fresh_tests::Log::default();
+    let mut local = match role {
+        Role::Fresh => fresh_tests::records(&log),
+        _ => fresh_tests::holding(&log, fresh_tests::local_record()),
+    };
     let recovered = recovered_clocked(
         &volume.store,
-        (Role::Fresh, record),
-        (&inputs(), &mut fresh_tests::records(&log)),
+        (role, record),
+        (&inputs(), &mut local),
         connect,
         (&arena, serving_clock(&time)),
     );
@@ -2515,7 +2599,7 @@ fn single_reach_tenure_on(
         plan,
         &storage,
         acquired,
-        (2, None),
+        (2, serving),
         script,
         |_, _, storage| {
             let client = StoreClient::open(volume.store.clone(), MemLog::default());
@@ -2939,7 +3023,11 @@ fn an_owner_from_the_plan_names_a_checkpoint_at_its_open_and_the_next_a_time_cei
         );
     }
     let plan = planned(&wide).expect("the configuration plans");
-    let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), wide.periods);
+    let serving = plan.serving(
+        Plane(Box::new(fresh_tests::plane())),
+        wide.periods,
+        hosted(&plan, &Rc::default()),
+    );
     let (policy, headroom, _) = serving.capture.expect("the plan gives a capture policy");
     let bounds = (
         policy.n_max,
@@ -3220,6 +3308,9 @@ fn at_its_journals_bound(keys_max: u64, by_margin: bool) {
 
 #[path = "plan_roll_tests.rs"]
 mod roll;
+
+#[path = "plan_flush_tests.rs"]
+mod flush;
 
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];
@@ -7193,7 +7284,11 @@ fn the_start_s_allowance_and_the_capture_s_headroom_stand_at_one_gib_under_the_a
         let pass = 188 * entries..=200 * entries + (1 << 20);
         assert!(pass.contains(&headroom), "{keys}: {headroom}");
         assert_eq!(plan.budgets(), engine + (allowance + headroom) as u64);
-        let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), configured().periods);
+        let serving = plan.serving(
+            Plane(Box::new(fresh_tests::plane())),
+            configured().periods,
+            hosted(&plan, &Rc::default()),
+        );
         let held = serving.capture.map(|(_, headroom, _)| headroom.limit());
         assert_eq!(held, Some(headroom), "{keys}");
     }
@@ -7465,7 +7560,11 @@ fn an_owner_from_the_plan_whose_pass_outlasts_the_cap_rolls_twice_over_one_pass(
         ..configured()
     };
     let plan = planned(&config).expect("the sizing plans");
-    let serving = plan.serving(Plane(Box::new(fresh_tests::plane())), config.periods);
+    let serving = plan.serving(
+        Plane(Box::new(fresh_tests::plane())),
+        config.periods,
+        hosted(&plan, &Rc::default()),
+    );
     let cap_us = serving.roll.map(|(cap, _)| cap.cap_us());
     assert_eq!(cap_us, Some(10_000_000));
     assert_eq!(3 * SLOW * ROUND_US, 10_200_000);
