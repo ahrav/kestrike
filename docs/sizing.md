@@ -479,10 +479,9 @@ more than its 64 spare slots free, and the count rises with them, a put for
 each 2,048 slots, to the 48 of 98,304 slots. A volume's layout is the same
 under each count: every layout holds its 64 spare slots. Where the table
 leaves the writes fewer commands than that, the commands bind. A volume of
-3,000 operations and 786,432,000 bytes a second ends 150 commands in half
-the deadline: its table is 150, with 36 commands for its writes, and it
-holds 36 puts where its volume keeps 72 slots free or more and 32 where it
-keeps 64.
+3,000 operations and 786,432,000 bytes a second holds a table of 135 commands
+by the bound below, with 33 commands for its writes, and it holds 33 puts
+where its volume keeps 66 slots free or more and 32 where it keeps 64.
 
 An owner that states its rates funds the one maintenance call of each turn
 with 4 times the storage's least work, 1,856 work steps for the plan of
@@ -495,12 +494,20 @@ over the same arena with a table of 48: 34 reads and 11 writes, 34 gets and
 11 puts. A host whose volume gives a shorter queue therefore starts with
 fewer requests in flight and the same memory.
 
-The table is at most what the volume ends in half the Report deadline at the
-lesser of its two rates, so that a reservation Report behind a full table
-returns in time. A volume of 3,000 operations and 131,072,000 bytes a second
-ends 25 commands of 262,144 bytes in half that deadline, and its table is 25.
-A rate whose bound is under the table of an owner with no stated rate is
-refused at the plan, with both numbers. The bound holds for a volume that
+The table is at most what the volume ends, at the lesser of its two rates, in
+half the Report deadline less the 5 ms that a Report takes for its own
+service, so that a reservation Report behind a full table returns inside that
+half. The 5 ms stand above the most an idle `io2` volume took for a Report in
+one night, 4.8 ms of 1,711 readings; that is a measurement of one volume
+kind, and the provider guarantees no such time. Under the deadline of 100 ms
+the table has 45 ms, and under a deadline of 10 ms or less it has none, so
+the plan refuses every stated rate there. A volume of 3,000
+operations and 131,072,000 bytes a second ends 22 commands of 262,144 bytes
+in those 45 ms, and its table is 22. A volume of 1,000 operations a second
+ends 45, and its table is 45. A rate whose bound is under the table of an
+owner with no stated rate is refused at the plan, with both numbers: under
+that deadline the least rates that plan are 356 operations and 93,323,264
+bytes a second, which end the 16 commands of that table. The bound holds for a volume that
 completes at its stated rates: a Report that returns late renews no serving
 window, so an owner whose Reports stay late serves to its window's end and
 nothing behind it until a Report certifies, and keeps its state.

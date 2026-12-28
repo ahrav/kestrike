@@ -13,7 +13,7 @@ use crate::host::config::RESERVATION_COMMANDS;
 use crate::net::Status;
 use crate::net::owner_tests::OWNER;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::{Operation, PoolKind, ReservationLimits, WorkBudget};
+use crate::storage::{Operation, PoolKind, REPORT_SERVICE_US, ReservationLimits, WorkBudget};
 
 /// The keys of a volume of 98,304 slots: the layout holds 64 slots beyond its keys.
 const KEYS: u64 = 98_240;
@@ -141,8 +141,8 @@ fn a_rated_plan_takes_48_puts_over_98_304_slots_47_over_one_slot_fewer_and_32_ov
 }
 
 /// The configuration of the cases that run a tenure of 48 PUTs: 98,240 keys of 16 KiB objects on 256 MiB,
-/// under the reservation limits the cases' driver states, a Report deadline of one round. A volume of
-/// 4,000,000 operations a second ends 200 commands in half of it, so the queue of 192 binds the table.
+/// under the Report deadline of [`rated`], which leaves the table 50 microseconds. A volume of 4,000,000
+/// operations a second ends 200 commands in them, so the queue of 192 binds the table.
 fn of_48_puts() -> Config {
     Config {
         keys_max: KEYS,
@@ -588,10 +588,12 @@ fn reports_beside_puts(config: &Config, each: usize, pace: u64) -> Beside {
     seen
 }
 
-/// A Report beside 48 open writes returns inside half its deadline, as one beside 32 does.
+/// A Report beside 48 open writes returns inside half its deadline, in the rounds its bound gives the table,
+/// as one beside 32 does.
 ///
-/// The driver states a Report deadline of 3,200 microseconds, 32 rounds. A volume of 120,000 operations a
-/// second ends 192 commands in half of it, so the queue of 192 binds the table. Over 98,304 slots the plan
+/// The driver states a Report deadline of 13,200 microseconds. Half of it less the 5,000 of a Report's own
+/// service is 1,600 microseconds, 16 rounds, in which a volume of 120,000 operations a second ends 192
+/// commands, so the queue of 192 binds the table. Over 98,304 slots the plan
 /// holds 48 PUTs in a table of 179, and over 4,160 slots 32 PUTs in a table of 192. The device ends the
 /// commands it holds every 16 rounds: an owner's poll takes 16 datagrams, so the frames of 48 PUTs reach it
 /// over some nine rounds. Under each plan the device holds a write for each PUT at once, each Report is
@@ -600,8 +602,8 @@ fn reports_beside_puts(config: &Config, each: usize, pace: u64) -> Beside {
 /// A poll that took 8 terminals would leave a Report's terminal behind the writes' and apply it polls later.
 #[test]
 fn each_report_beside_48_open_writes_returns_inside_half_its_deadline_as_beside_32() {
-    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 3_200, 100).unwrap();
-    let half = limits.report_timeout() / 2 / super::ROUND_US;
+    let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 13_200, 100).unwrap();
+    let half = (limits.report_timeout() / 2 - REPORT_SERVICE_US) / super::ROUND_US;
     assert_eq!(half, 16);
     let stating = |keys_max: u64| Config {
         limits,
