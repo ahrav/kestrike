@@ -69,8 +69,8 @@ use super::torn_write::TornWriteFields;
 use super::{SpdkAttachError, recorded_identity};
 
 use crate::bind::{
-    DeviceKind, MappingsError, NvmeBinding, SERIAL_MAX, SerialRule, format_pci, identity_row,
-    is_volume_id,
+    DeviceKind, InstanceMark, MappingsError, NvmeBinding, SERIAL_MAX, SerialRule, format_pci,
+    identity_row, is_volume_id,
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::identity::{MAX_VOLUME_LEN, is_volume};
@@ -928,7 +928,7 @@ impl fmt::Display for Word<'_> {
 
 /// A mappings entry whose serial and volume fit a device line.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Named<'r>(&'r NvmeBinding);
+pub(crate) struct Named<'r>(&'r NvmeBinding, Option<InstanceMark>);
 
 impl<'r> Named<'r> {
     /// # Errors
@@ -948,7 +948,15 @@ impl<'r> Named<'r> {
         if !(1..=SERIAL_MAX).contains(&device.serial.len()) {
             return Err(MappingsError::Format("nvme.serial"));
         }
-        Ok(Self(device))
+        Ok(Self(device, None))
+    }
+
+    pub(crate) fn marked(self, mark: Option<InstanceMark>) -> Self {
+        Self(self.0, mark)
+    }
+
+    pub(crate) fn mark(self) -> Option<InstanceMark> {
+        self.1
     }
 
     pub(crate) fn entry(self) -> &'r NvmeBinding {

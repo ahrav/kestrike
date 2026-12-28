@@ -1300,6 +1300,28 @@ impl DeviceClaim {
         })
     }
 
+    /// `acquire_marked` holds the claim's lock while it checks the instance mark at `nvme`'s address against
+    /// `mark`. A `mark` of `None` takes the claim as [`acquire`](Self::acquire) does.
+    ///
+    /// # Errors
+    ///
+    /// `acquire_marked` propagates errors from [`acquire`](Self::acquire). It returns
+    /// `Identity(IdentityPart::Instance)` and releases the lock when `mark` is `Some` and the host shows another
+    /// mark or `None`.
+    pub fn acquire_marked(
+        host: &Host,
+        nvme: &NvmeBinding,
+        mark: Option<crate::bind::InstanceMark>,
+    ) -> Result<Self, SpdkAttachError> {
+        let claim = Self::acquire(host, nvme)?;
+        match mark {
+            Some(recorded) if host.instance_mark(&nvme.bdf) != Some(recorded) => {
+                Err(SpdkAttachError::Identity(IdentityPart::Instance))
+            }
+            _ => Ok(claim),
+        }
+    }
+
     /// `share` returns another claim on the same device lock.
     pub fn share(&self) -> Result<Self, SpdkAttachError> {
         let lock = self.lock.share().map_err(SpdkAttachError::of_device_lock)?;
@@ -1336,11 +1358,7 @@ impl BoundClaim {
         mark: Option<crate::bind::InstanceMark>,
     ) -> Result<Self, SpdkAttachError> {
         let recorded = mark.ok_or(SpdkAttachError::Identity(IdentityPart::Unmarked))?;
-        let claim = DeviceClaim::acquire(host, nvme)?;
-        if host.instance_mark(&nvme.bdf) != Some(recorded) {
-            return Err(SpdkAttachError::Identity(IdentityPart::Instance));
-        }
-        Ok(Self(claim))
+        DeviceClaim::acquire_marked(host, nvme, Some(recorded)).map(Self)
     }
 }
 
