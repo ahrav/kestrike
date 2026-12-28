@@ -414,18 +414,22 @@ certificate, or full where the journal's region, its capacity below the region's
 bytes is spent. In the load and the refill a refused fill is offered again at each later turn; in the other
 phases it is a refused row. A full journal ends the run with the cut journal-full and the word region, capacity
 or room: the measured owner runs its capture passes between the phases, so a publication frees nothing while a
-phase runs. The room has no reader in this build: it is the word where the log refuses below every other bound
-and the product's own reading says that the tenure's handoff is due. The load's blocks are written out
-ahead of the steady phase. The clean stop writes the journal's blocks, publishes a last checkpoint where a
-slot is free, and the restart loads the checkpoint that the store's record names, replays the blocks above its
-cut and opens its journal again.
+phase runs. An invalidation ends its key's refused fill as an error. The room has no reader in this build: it is the word where the log refuses below every other bound
+and the product's own reading says that the tenure's handoff is due. Each phase's blocks are written out
+ahead of its reading in RECORD. The clean stop writes the journal's blocks and publishes a last checkpoint; a
+stop whose last pass publishes none ends the run with the cut journal-stop and the pass's outcome. The restart
+loads the checkpoint that the store's record names, replays the blocks above its cut and opens its journal
+again.
 RECORD states under journal the word closed or open. Beside open it states store, the word memory, since a
 slower store lowers a journal's pace; under journal_opening the region's blocks and the recovery share's bytes
 and interval of the run's last opening; and under journal_phases, for each phase of a tenure that held a
 journal, the blocks written, the records, the publications, the passes, the quarantined slots, the store
-steps with their time on the owner's thread in nanoseconds, the refusals by cause, and the bytes of the fills that the tenure staged beside the bytes of those it
-acknowledged: a refused fill has written its bytes, so the drive's work is the first and a share of the raw
-drive is formed from the second.
+steps with their time on the owner's thread in nanoseconds, the refusals by cause, and the bytes of the fills
+that reserved storage (fill_bytes_staged) beside the bytes of those it acknowledged
+(fill_bytes_acknowledged), each fill by its metadata and body, where a samples row counts the body alone. A
+fill that the journal refuses has reserved and written its bytes, and each later offer of it counts again, so
+the first figure passes the second by the refused offers, and a share of the raw drive is formed from the
+second.
 KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS, KESTRIKE_CELL_CLOCK and KESTRIKE_CELL_JOURNAL are the measure
 command's own: the composed measure and the measure of io2 read none of them, compare whole, draw each body
 ahead of its fill, run five phases, attach the cases' clock, keep the journal closed and keep the harness's
