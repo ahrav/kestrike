@@ -178,8 +178,11 @@ fn probe(args: &[OsString]) -> Result<String, Stop> {
 }
 
 /// `run` ends as [`finish`] ends the probe of `args`: 0 for a command that ended as given, 1 with
-/// one line that names each fault, 2 with the usage, and 2 with a line of [`finish`]'s own, ahead
-/// of the probe, where SIGXFSZ cannot be caught.
+/// one line that names each fault, 2 with the usage, and 120 where a line of the tool's, the usage
+/// among them, cannot be written. Where SIGXFSZ cannot be caught, [`finish`] runs no probe and
+/// writes a line of its own with the signal neither caught nor blocked: 2 behind that line, 120
+/// where its write fails, and the signal's own end where the write passes a file size limit under
+/// the signal's default action.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     finish(NAME, || probe(args))
 }
