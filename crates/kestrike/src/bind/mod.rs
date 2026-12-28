@@ -277,6 +277,9 @@
 //!   function's wait and parent check. It signals through that descriptor
 //!   alone, by no process ID, and the one signal it sends is `SIGTERM`
 //!   (`supervise`, `descriptor`).
+//! - The device lock directory holds one locked budget entry per running
+//!   owner. `owner_budgets` rejects a start if adding the owner's budget
+//!   would push the total above the host's `MemTotal`.
 
 mod aside;
 #[cfg(test)]
@@ -423,6 +426,9 @@ mod next_hop_recheck_tests;
 mod next_hop_refusal_tests;
 #[cfg(test)]
 mod other_format_tests;
+mod owner_budgets;
+#[cfg(test)]
+mod owner_budgets_tests;
 #[cfg(test)]
 mod reading_label_tests;
 #[cfg(test)]
@@ -528,6 +534,7 @@ pub(crate) use authority::{
 };
 #[cfg(test)]
 pub(crate) use authority::{authority_directory, private_read};
+pub(crate) use behind_open::Opened;
 #[cfg(test)]
 pub(crate) use behind_open::STAND_IN_READ;
 pub use binder::SESSION_SPAN;
@@ -591,6 +598,7 @@ pub(crate) use mappings::{
 pub(crate) use mappings::{Unconfirmed, Unlooked, Unsynced};
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use names::NamesRefusal;
+pub use owner_budgets::{BudgetsRefusal, OwnerBudgets};
 pub(crate) use record_create::Taken;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};

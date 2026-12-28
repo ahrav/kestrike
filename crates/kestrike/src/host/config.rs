@@ -15,7 +15,8 @@
 //! - ONE-BODY-A-RULE: each cross-field rule is its constructor's, [`ReservationLimits::new`], [`Bounds::new`],
 //!   [`ReservationLimits::agrees_with`] and [`Periods::new`], and the rule over the directories above a file is
 //!   [`private_state_dir`]'s. The loader adds the file rules, the format line, presence, repetition, each value's
-//!   type and the ceiling on the clients, [`CLIENTS_MAX`].
+//!   type and the ceiling on the clients, [`CLIENTS_MAX`]. The loader requires each key of [`FIELDS`] and uses
+//!   the documented default for each omitted key of [`DEFAULTED`].
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -61,6 +62,9 @@ const FORMAT: &str = "1";
 /// `N_resv`, the reservation command reserve of [`ReservationLimits::new`]: no key of the file, and the reserve
 /// every caller of the crate passes.
 pub const RESERVATION_COMMANDS: u32 = 2;
+
+/// The loader's `engine_bytes` for a file that omits the key: 268,435,456 bytes.
+pub const ENGINE_BYTES: u64 = 1 << 28;
 
 /// Why a file was refused before its lines were read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,6 +316,9 @@ pub struct Config {
     pub volume_bytes: u64,
     pub keys_max: u64,
     pub object_bytes: u64,
+    /// The storage's engine memory limit in bytes, from the key `engine_bytes`. The loader uses [`ENGINE_BYTES`]
+    /// when the file omits the key and accepts any `u64`.
+    pub engine_bytes: u64,
     /// The instance ID of the owner's own attachment record, which stands in for the listing a control plane
     /// gives for the volume. The loader does not compare it with the assignment's instance: the listing's check
     /// does, where the listing is read. A run under a configured listing is no evidence that a control plane
@@ -345,6 +352,9 @@ const FIELDS: [&str; 23] = [
     "object_bytes",
     "attachment",
 ];
+
+/// The keys a file may omit, in the order [`Config::parse`] reads them after [`FIELDS`].
+const DEFAULTED: [&str; 1] = ["engine_bytes"];
 
 /// The two keys [`ReservationLimits::agrees_with`] compares between the limits and the bounds.
 const AGREED: [Key; 2] = [
@@ -437,12 +447,17 @@ fn agreed(limits: ReservationLimits, bounds: &Bounds) -> Result<(), ConfigError>
 }
 
 /// The value of each field of [`FIELDS`] and of each `client.<n>` the file holds.
-type Lines<'t> = ([Option<&'t str>; FIELDS.len()], BTreeMap<u32, &'t str>);
+type Lines<'t> = (
+    [Option<&'t str>; FIELDS.len()],
+    [Option<&'t str>; DEFAULTED.len()],
+    BTreeMap<u32, &'t str>,
+);
 
 /// Where a key's value is kept: the place of a field in [`FIELDS`], or a client's number.
 #[derive(Clone, Copy)]
 enum Slot {
     Field(usize),
+    Defaulted(usize),
     Client(u32),
 }
 
@@ -453,7 +468,9 @@ fn slot(key: &[u8]) -> Option<Slot> {
     let key = std::str::from_utf8(key).ok()?;
     match key.strip_prefix("client.") {
         Some(peer) => peer.parse().ok().map(Slot::Client),
-        None => (FIELDS.iter().position(|field| *field == key)).map(Slot::Field),
+        None => (FIELDS.iter().position(|field| *field == key))
+            .map(Slot::Field)
+            .or_else(|| (DEFAULTED.iter().position(|field| *field == key)).map(Slot::Defaulted)),
     }
 }
 
@@ -472,6 +489,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
     }
     let mut fields = [None; FIELDS.len()];
     fields[0] = Some(FORMAT);
+    let mut defaulted = [None; DEFAULTED.len()];
     let mut clients = BTreeMap::new();
     for (at, line) in lines {
         let cut = line.iter().position(|byte| *byte == b'=');
@@ -479,6 +497,7 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
         let slot = slot(&line[..cut]).ok_or(ConfigError::Unknown(at + 1))?;
         let key = match slot {
             Slot::Field(index) => Key::Field(FIELDS[index]),
+            Slot::Defaulted(index) => Key::Field(DEFAULTED[index]),
             // The key is judged ahead of its value, so a client past the ceiling is refused at its own line.
             Slot::Client(peer) if peer >= u32::from(CLIENTS_MAX) => {
                 return Err(ConfigError::Clients(Key::Client(peer)));
@@ -488,13 +507,14 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
         let value = std::str::from_utf8(&line[cut + 1..]).map_err(|_| ConfigError::Value(key))?;
         let repeated = match slot {
             Slot::Field(index) => fields[index].replace(value).is_some(),
+            Slot::Defaulted(index) => defaulted[index].replace(value).is_some(),
             Slot::Client(peer) => clients.insert(peer, value).is_some(),
         };
         if repeated {
             return Err(ConfigError::Repeated(key));
         }
     }
-    Ok((fields, clients))
+    Ok((fields, defaulted, clients))
 }
 
 /// The clients in peer order: `client.0` and each next number with no gap.
@@ -529,7 +549,7 @@ impl Config {
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
-        let (fields, clients) = lines(bytes)?;
+        let (fields, [engine_bytes], clients) = lines(bytes)?;
         let [
             _,
             state,
@@ -583,6 +603,10 @@ impl Config {
         let keys_max = number(keys_max)?;
         let object_bytes = number(object_bytes)?;
         let attachment = typed(attachment, InstanceId::new)?;
+        let engine_bytes = match engine_bytes {
+            None => ENGINE_BYTES,
+            given => number((DEFAULTED[0], given))?,
+        };
         let limits = ReservationLimits::new(
             registrant_max,
             RESERVATION_COMMANDS,
@@ -618,6 +642,7 @@ impl Config {
             volume_bytes,
             keys_max,
             object_bytes,
+            engine_bytes,
             attachment,
         })
     }
