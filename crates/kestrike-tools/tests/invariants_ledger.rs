@@ -1,4 +1,4 @@
-//! Each ledger row identifies the assertion its mutant fails by its message. The test rejects `bounds` containing
+//! The test rejects `bounds` containing
 //! `line ` or `lines ` immediately followed by an ASCII digit.
 
 #![cfg(target_os = "linux")]

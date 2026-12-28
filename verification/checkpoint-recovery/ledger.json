@@ -350,12 +350,12 @@
     {
       "property": "d: A successful Preempt-and-Abort with a confirming Report ends every write attempt that a preempted registration queued (the premise END).",
       "reason": "no-lane",
-      "detail": "A premise about the volume's reservation service, which no lane of the repository can state or check. It stands as an external assumption, and each row and each entry that rests on it names it."
+      "detail": "A premise about the volume's reservation service, which no lane of the repository can state or check. It stands as an external assumption, and each row and each entry that rests on it names it. The cases holder, issuer, restart and own_key of storage::device::spdk::hardware_tests::fence_premise put the premise to a shared volume and deliver a record and its reading with no verdict on it; a cell starts them, and no lane does."
     },
     {
       "property": "d: A write that the owner issued before its kill and that lands on the volume after the kill leaves unchanged what the restarted owner's recovery reads, on the real device.",
       "reason": "no-lane",
-      "detail": "No profile of scripts/hardware-profiles.json holds a write that is outstanding at the kill: pk1-process-kill kills an owner whose checkpoint units completed before the kill, and reads pending on every platform at the commit that adds this entry. No lane runs a mutated build on a real device. An exercise on the real device with writes outstanding at the kill would carry the statement as a simulation result."
+      "detail": "No profile of scripts/hardware-profiles.json holds a write that is outstanding at the kill: pk1-process-kill kills an owner whose checkpoint units completed before the kill, and reads pending on every platform at the commit that adds this entry. No lane runs a mutated build on a real device. The cases fill, kill, reuse and check of storage::device::spdk::hardware_tests::gated::crash end an owner by SIGKILL with device writes outstanding and judge what its next start serves; a cell starts them, and no profile names them."
     },
     {
       "property": "d: At the tested exits the held extents, free runs and ledger counts pass the conservation check; the slot is free after a return, remains filling for a builder that keeps its placement, or is retired or parked with `ABANDONED` for service.",
