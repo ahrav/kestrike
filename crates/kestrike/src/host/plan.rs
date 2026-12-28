@@ -144,7 +144,9 @@
 //!   `P` counts payload units,
 //!   the floor is the low-unit mark, and `c` is the units of the largest object's first extent, which is that
 //!   object: each resident of `c` units lowers the free units by `c`, and maintenance looks for
-//!   a victim while the sum of free units and units from evictions in flight is below the low-unit mark. The lab
+//!   a victim while the sum of free units and units from evictions in flight is below the low-unit mark.
+//!   Maintenance also evicts while the longest free run and the units from evictions in flight are below the
+//!   storage's kept run, so maintenance can evict even when free units meet the low-unit mark. The lab
 //!   configuration keeps its 1,024 keys, and a volume whose units bind first keeps fewer than its
 //!   keys: `object_bytes` is one object's cap and `keys_max` the configured key count, which sizes the layout's
 //!   entries, its delta region and the free-slot floor, and the plan holds no volume to the product of the two.
@@ -345,12 +347,7 @@ fn tick_of(shaped: &Shaped, today: AttachShape) -> TickConfig {
 /// calls it with the lower shape of a driver that keeps fewer commands than the plan asked, whose table the
 /// plan's bursts would pass.
 pub(crate) fn lowered_tick(tick: TickConfig, shaped: &Shaped) -> TickConfig {
-    let depth = u32::from(shaped.shape.table_depth);
-    TickConfig {
-        submit_burst: tick.submit_burst.min(depth),
-        terminal_burst: tick.terminal_burst.min(depth),
-        ..tick
-    }
+    tick.held_to(shaped.shape.table_depth)
 }
 const BUDGET: usize = 1 << 30;
 const COVERAGE_SHARE: usize = 5;
@@ -437,13 +434,23 @@ fn refused(keys: &'static [&'static str]) -> impl Fn(String) -> Refused {
     move |refusal| Refused { keys, refusal }
 }
 
+/// Returns the calling thread's permitted CPUs other than the returned CPU, and that CPU. The returned CPU is the
+/// one the thread runs on where its number is below the native environment's core limit, and the thread's lowest
+/// permitted CPU below the limit otherwise.
+///
 /// # Errors
 ///
-/// The words of a read that failed, and of a thread that is permitted no second CPU.
+/// The words of a read that failed, of a thread that runs at or above the limit and is permitted no CPU below
+/// it, and of a thread that is permitted no second CPU.
 pub fn recovery_cpus() -> Result<(CpuSet, u32), String> {
+    recovery_cpus_below(spdk_sys::RTE_MAX_LCORE)
+}
+
+/// [`recovery_cpus`] with `limit` as the native environment's bound on a core's number.
+pub(crate) fn recovery_cpus_below(limit: u32) -> Result<(CpuSet, u32), String> {
     let mut cpus = CpuSet::current().map_err(|error| format!("recovery CPUs: {error}"))?;
     let owner =
-        crate::soak::current_cpu().ok_or("recovery CPUs: the thread's CPU does not read")?;
+        crate::soak::core_below(limit).map_err(|words| format!("recovery CPUs: {words}"))?;
     cpus.remove(owner as usize);
     if cpus.is_empty() {
         return Err(format!(
@@ -1443,25 +1450,39 @@ pub fn judged(path: &Path, recovery: CpuSet, mapped: Option<&NvmeBinding>) -> Re
     (Plan::starting(&config, recovery, mapped).map(drop)).map_err(|refused| refused.to_string())
 }
 
+/// The reader's end of a composition's asks: each ask carries its number, and the answer carries it back.
 pub struct Reader {
-    asks: Receiver<()>,
-    told: SyncSender<Result<(), String>>,
+    asks: Receiver<u64>,
+    told: SyncSender<(u64, Result<(), String>)>,
 }
 
 impl Reader {
+    const UNWOUND: &str = "the judgment of the configuration unwound";
+
+    /// Answers each ask with `judge`'s judgment until the composition is dropped. A judgment that unwinds is
+    /// answered as a refusal, and the reader takes the next ask.
     pub fn run(self, mut judge: impl FnMut() -> Result<(), String>) {
-        while self.asks.recv().is_ok() && self.told.send(judge()).is_ok() {}
+        while let Ok(ask) = self.asks.recv() {
+            let judged = crate::storage::contain(&mut judge);
+            let judged = judged.unwrap_or_else(|_| Err(Self::UNWOUND.to_owned()));
+            if self.told.send((ask, judged)).is_err() {
+                return;
+            }
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn answer(&self, judge: impl FnOnce() -> Result<(), String>) -> bool {
-        self.asks.try_recv().is_ok() && self.told.try_send(judge()).is_ok()
+        (self.asks.try_recv()).is_ok_and(|ask| self.told.try_send((ask, judge())).is_ok())
     }
 }
 
 struct Asking {
-    asks: SyncSender<()>,
-    told: Receiver<Result<(), String>>,
+    asks: SyncSender<u64>,
+    told: Receiver<(u64, Result<(), String>)>,
+    /// The number of the ask that stands. [`Asking::dropped`] raises it, and an answer to another number is no
+    /// judgment of the ask that stands.
+    ask: u64,
     outstanding: bool,
     taken: bool,
     last: Option<Result<(), String>>,
@@ -1473,7 +1494,7 @@ impl Asking {
 
     fn filed(&mut self, again: bool) -> Filed {
         let arrived = match self.told.try_recv() {
-            Ok(judged) => Some(judged),
+            Ok((ask, judged)) => (ask == self.ask).then_some(judged),
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err(Self::ENDED.to_owned())),
         };
@@ -1482,9 +1503,11 @@ impl Asking {
         }
         if again && !self.taken {
             if !self.outstanding {
-                match self.asks.try_send(()) {
-                    Ok(()) | Err(TrySendError::Full(())) => self.outstanding = true,
-                    Err(TrySendError::Disconnected(())) => {
+                match self.asks.try_send(self.ask) {
+                    Ok(()) => self.outstanding = true,
+                    // The reader has not taken an earlier ask: a later call sends this one.
+                    Err(TrySendError::Full(_)) => {}
+                    Err(TrySendError::Disconnected(_)) => {
                         return Filed::Refused(Self::ENDED.to_owned());
                     }
                 }
@@ -1497,6 +1520,13 @@ impl Asking {
             Some(Err(words)) => Filed::Refused(words.clone()),
             None => Filed::Refused(Self::UNREAD.to_owned()),
         }
+    }
+
+    /// Drops the ask that stands and the judgment held for it: the next ask takes the next number, so the
+    /// reader's answer to the dropped one is taken by no later call.
+    fn dropped(&mut self) {
+        self.ask = self.ask.wrapping_add(1);
+        (self.outstanding, self.taken, self.last) = (false, false, None);
     }
 }
 
@@ -1529,6 +1559,7 @@ impl Hosted {
         self.file = Some(Asking {
             asks,
             told: tells,
+            ask: 0,
             outstanding: false,
             taken: false,
             last: None,
@@ -1604,6 +1635,12 @@ impl Composes for Next {
 
     fn filed(&mut self, again: bool) -> Filed {
         (self.hosted.file.as_mut()).map_or(Filed::Admitted, |file| file.filed(again))
+    }
+
+    fn unasked(&mut self) {
+        if let Some(file) = self.hosted.file.as_mut() {
+            file.dropped();
+        }
     }
 }
 
