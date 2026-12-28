@@ -2101,7 +2101,19 @@ when the step's test selection or the nightly pin changes.
   kernel, `ip`
   with JSON output, `unshare`, `mount`, `umount`, the dummy and veth link
   types, IPv6 with policy routing, and user, network and mount
-  namespaces; a guest without them fails the lane. A measured run over 360
+  namespaces; a guest without them fails the lane. The image's `ip` is
+  iproute2 6.1.0 or newer. The binder refuses an older one, a bind of an ENI
+  with `Eni(Unverifiable("version"))` ahead of its first capture and a
+  release of a record that holds an ENI at its `network` step ahead of its
+  first driver write. No guest case meets that refusal: the guest's bind
+  takes no ENI, and the namespace cases of `bind::network_tests` capture
+  through `Host::net_state` and replay through `Binder::restore_net_at`,
+  which read no version, so on a guest with an older `ip` they run under a
+  tool whose listings were not read for the binder's closed form. The cases
+  of the workspace lane are scripted and run no `ip`; the read of the tool
+  below 6.10.0 rests on the upstream source at the tags `v6.1.0` and
+  `v6.10.0` and on the reader's refusals, and no distribution's package was
+  read. A measured run over 360
   seconds needs a separately reviewed
   harness-bound change. The lane step holds two 15-minute listings, the
   15-minute build, and the guest deadline plus one minute; the job adds the
