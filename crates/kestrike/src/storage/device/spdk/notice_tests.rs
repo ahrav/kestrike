@@ -271,6 +271,11 @@ fn accepted_ebs(bdf: &str, change: Option<fn(&mut Script)>, prepare: fn(&mut Scr
     let mut page = [0u8; 4096];
     let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
     let mut disk = attach(&setup, &mut registration).unwrap();
+    // A `transport_retry_count` of 0 exposes each command's first completion status to the engine.
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.connected_retries),
+        Some(0)
+    );
     assert!(names_the_connected_controller(&READS));
     assert!(names_the_connected_controller(&[Call::AllocQpair]));
     let facts = disk.attach_facts().unwrap().clone();
@@ -774,6 +779,10 @@ fn an_inspection_connects_with_the_option_and_zero_identifier_fields_and_reads_i
         )
     });
     assert_eq!(connected, (Some(1), Some([0; 8]), Some([0; 16]), vec![1]));
+    assert_eq!(
+        SCRIPT.with_borrow(|script| script.connected_retries),
+        Some(0)
+    );
     assert_eq!(
         SCRIPT.with_borrow(|script| script.allocated),
         Some((256, START_REQUESTS, true))

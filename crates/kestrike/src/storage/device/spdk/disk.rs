@@ -1005,7 +1005,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         // SAFETY: `trid` and `opts` are valid, sized structures. `registration` borrows the process's one
         // environment, which stays on the thread that initialized it, so every connect runs on that thread. The held
         // device lock and the address just inserted into the attached set keep every other cooperating attach of
-        // this address, in this process or another, from connecting to it while this driver lives. Setting one byte of
+        // this address, in this process or another, from connecting to it while this driver lives. Setting fields of
         // the options `connect_options` filled keeps `opts` a valid, fully sized structure for the connect.
         // When `N::one_controller()` returns `true`, `SOLE` reserves this address before the native connect and holds
         // it until `release`.

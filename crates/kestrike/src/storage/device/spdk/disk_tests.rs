@@ -695,7 +695,7 @@ unsafe impl Native for Scripted {
         opts.extended_host_id = [0xa5; 16];
         super::native::set_host_id(opts, exhid);
         opts.disable_read_changed_ns_list_log_page = 0;
-        opts.transport_retry_count = 4;
+        opts.transport_retry_count = DEFAULT_RETRIES;
         opts.io_queue_size = DEFAULT_QUEUE_ENTRIES;
     }
 
@@ -1480,6 +1480,8 @@ fn a_service_call_that_polls_an_outstanding_statistics_command_allocates_nothing
 }
 
 pub(super) const DEFAULT_QUEUE_ENTRIES: u32 = 256;
+/// The `transport_retry_count` that the pinned release fills by default.
+const DEFAULT_RETRIES: u8 = 4;
 
 /// A 1 GiB namespace of 512-byte sectors with a 128 KiB transfer limit.
 pub(super) fn facts() -> NamespaceFacts {
