@@ -8,8 +8,8 @@ the text names, but for the three shares of
 [Invalidated keys](#invalidated-keys), which are counts of evenly spread
 keys, and its two projections, whose rates are assumed, the two workloads
 of [How many owners a rate of changes takes](#how-many-owners-a-rate-of-changes-takes),
-which are assumed as well, the runs on a simulated device that the text
-names, and the provider's quota for one table. The case
+which are assumed as well, the runs that the text names, on a simulated
+device or on a host, and the provider's quota for one table. The case
 `host::plan::sizing::tests::the_sizing_page_states_the_plan_s_figures` of the
 test target `failover_unit` reads this page. It fails for a figure of three
 digits or more that the case does not state, and for a sentence that the
@@ -32,8 +32,8 @@ alone, and the reconciler service observes and plans with no store write and
 no mutating provider call ([the reconciler guide](agents/reconciler.md)).
 [What production use still needs](agents/hosted-client.md#what-production-use-still-needs)
 lists the gates. So this page sizes a zone that no program starts. No run on a
-device stands behind a figure here, but for the time of a restart in
-[How a tenure ends](#how-a-tenure-ends) that says so. The page states no
+device stands behind a figure here, but for the figures in
+[How a tenure ends](#how-a-tenure-ends) that say so. The page states no
 throughput and no latency of a request. The time it gives for a lost host is a
 sum of the zone loop's constants
 ([When a host or a volume is lost](#when-a-host-or-a-volume-is-lost)).
