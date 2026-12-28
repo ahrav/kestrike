@@ -2480,9 +2480,9 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
         open_lines(&ran),
         [
             "open volume=vol-0123456789abcdef0 incarnation=3 refused restart::Check::FirstReport \
-          failed=Failed(None)"
+          failed=Failed(None) deadline=passed"
         ],
-        "the open line keeps the check's field behind its code"
+        "the open line keeps the check's field behind its code, and the passed deadline behind both"
     );
     let ending = ran.ending.expect("a restart role runs its sequence");
     assert!(
@@ -2491,7 +2491,8 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
         ending.exit
     );
     let check = restart::Check::FirstReport(restart::Failed(None));
-    assert_eq!(ending.open, Opening::Refused(Cause::Restart(check)));
+    let late = Cause::Late(Box::new(Cause::Restart(check)));
+    assert_eq!(ending.open, Opening::Refused(late));
     assert_eq!(commands(&world.registry), ["report"]);
     assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
     assert_eq!(ran.custody, Some(Handed::Table));

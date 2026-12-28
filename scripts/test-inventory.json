@@ -4178,6 +4178,7 @@
             "host::agent_restart_tests::no_shard_of_three_hosts_that_declare_together_moves_where_a_record_names_their_standby_for_one_more_shard",
             "host::cause::tests::a_check_ahead_of_the_device_stands_over_an_attach_error_the_fencer_kept",
             "host::cause::tests::a_fresh_acquisition_its_sequence_refuses_ends_with_the_fresh_check_as_its_cause",
+            "host::cause::tests::a_preempt_that_passed_its_deadline_reads_deadline_passed_behind_its_check",
             "host::cause::tests::a_refused_volume_attach_is_the_bring_up_s_cause_beside_its_fault",
             "host::cause::tests::a_restart_its_sequence_refuses_ends_with_the_restart_s_check_as_its_cause",
             "host::cause::tests::an_attach_error_is_the_cause_of_the_fresh_acquisition_whose_host_id_step_it_fails",

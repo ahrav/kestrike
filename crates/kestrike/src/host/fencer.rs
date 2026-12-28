@@ -36,6 +36,8 @@
 //!   terminal, returns `Failed`, which each sequence turns into its refusal. A step that ends with its command
 //!   outstanding closes the table's admission, so every later submit refuses, and detaches a Report with
 //!   [`CommandTable::timeout_report`]; its late terminal ends custody and exposes status alone.
+//! - DEADLINE-NAMED: [`Fencer::passed_deadline`] returns true once a step's wait ended because the clock passed
+//!   the step's deadline. The table is closed from that step on, so the answer holds for the fencer's life.
 //! - DEVICE-LOSS-HOLD: a step returns `Failed` with no status when its poll leaves a device loss in the table's
 //!   record (`CommandTable::recorded_loss`), including a poll that delivered the command's successful terminal.
 //! - REPORT-JUDGED: a successful Report whose identity check gave no judgement (`ReportError::Unchecked`) fails its
@@ -109,6 +111,8 @@ pub struct Fencer<'a, P: Platform, D: Disk, C> {
     /// `unconfirmed` preserves the host-ID failure distinction so `ready()` can return `Ok(())` in
     /// `Mode::Reserving` even in `State::Unready`.
     unconfirmed: bool,
+    /// A step's wait ended because the clock passed the step's deadline (DEADLINE-NAMED).
+    late: bool,
 }
 
 /// The attach's admission a single-reach fencer runs at `Device::admit`.
@@ -254,6 +258,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             built: None,
             admitted: None,
             unconfirmed: false,
+            late: false,
         }
     }
 
@@ -322,6 +327,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
             built: Some(mapped.clone()),
             admitted: None,
             unconfirmed: false,
+            late: false,
         })
     }
 
@@ -351,6 +357,12 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// `SpdkAttachError::HostIdUnconfirmed failure=Timeout` there. A connect that attached and then failed another readiness step keeps no reason: the refusal carries
     /// its sequence's `Check::Ready`, the fresh path's `Check::HostId`, or a single-reach sequence's
     /// `SingleReachCheck::Ready`, and nothing more.
+    /// Returns true when a step's command passed its deadline (DEADLINE-NAMED). A refused submit, a terminal
+    /// without success, a device loss and a clock without a reading each fail their step and leave it false.
+    pub(super) fn passed_deadline(&self) -> bool {
+        self.late
+    }
+
     pub(super) fn refused_attach(&self) -> Option<&SpdkAttachError> {
         match &self.state {
             State::Refused(error) => Some(error),
@@ -607,6 +619,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
                 late = now - *heard.get_or_insert(now) > deadline;
                 continue;
             }
+            self.late |= late;
             let State::Ready { table, .. } = &mut self.state else {
                 unreachable!("the state stays ready while a step waits")
             };

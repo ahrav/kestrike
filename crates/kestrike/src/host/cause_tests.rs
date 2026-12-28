@@ -52,6 +52,12 @@ fn one_code(print: impl Fn(&Cause) -> String) -> Result<(), &'static str> {
             "takeover::Check::Stale",
         ),
         (
+            Cause::Late(Box::new(Cause::Restart(restart::Check::Preempt(Failed(
+                None,
+            ))))),
+            "restart::Check::Preempt failed=Failed(None) deadline=passed",
+        ),
+        (
             Cause::Open(OpenReason::Driver(SpdkAttachError::Connect)),
             "SpdkAttachError::Connect",
         ),
@@ -312,6 +318,72 @@ fn an_install_s_attach_error_is_the_cause_of_the_restart_that_refuses_behind_it(
     let sample = Cause::Restart(restart::Check::Ready(Failed(None)));
     assert_eq!(cause, Some(sample));
     assert!(refused && driver);
+}
+
+/// DEADLINE-NAMED: a restart whose self Preempt-and-Abort passes its deadline ends held with its check as the
+/// cause and ` deadline=passed` behind it, and its fencer hands back the table that still owns the command. The
+/// same check behind a submit that the fencer refused, for a connected pair of another key, reads with no such
+/// field and gives its driver back. An install whose Host Identifier command timed out reads its attach error
+/// ([`an_install_s_attach_error_is_the_cause_of_the_restart_that_refuses_behind_it`]). So the three refusals
+/// of a start read three texts. A recovery that dropped the fencer's answer prints the first two alike, and a
+/// fencer that answered for every failed step prints the field behind both.
+#[test]
+fn a_preempt_that_passed_its_deadline_reads_deadline_passed_behind_its_check() {
+    // A restart over the warm volume whose connect returns its driver ready under `pair`. With a budget the
+    // device answers that many reservation commands and none behind them.
+    let preempt = |pair: crate::failover::evidence::Pair, budget: Option<usize>| {
+        let log = fresh_tests::Log::default();
+        let mut local = fresh_tests::holding(&log, crate::failover::assignment_tests::record());
+        let (arena, clock, gate) = (arena_with(16, 9), Ticking::default(), HostGate::qualified());
+        let store = warm_volume_with(false).0;
+        let registry = own_holds();
+        registry.borrow_mut().budget = budget;
+        let (disk, control) = crate::host::fencer_tests::host(&registry, own(), 1);
+        let connect = move || -> Connected<Reserving> { Ok((disk, pair)) };
+        let fencer = Fencer::new(&gate, connect, limits(), &arena, &clock);
+        let sources = (&mut local, &[][..], &mut Refusals::default());
+        let Recovery::Ended(ended) = traced_recovery(Role::Restart, &store, fencer, sources).0
+        else {
+            panic!("the restart acquired a tenure or waits");
+        };
+        let ended = *ended;
+        let outstanding = match ended.device {
+            Release::Outstanding(table) => {
+                crate::host::fencer_tests::stop(table, &control);
+                true
+            }
+            Release::Driver(_) | Release::Unconnected => false,
+        };
+        let commands = crate::host::fencer_tests::commands(&registry);
+        (ended.exit, ended.cause, outstanding, commands)
+    };
+    let check = Cause::Restart(restart::Check::Preempt(Failed(None)));
+
+    let (exit, cause, outstanding, commands) = preempt(own(), Some(1));
+    assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+    let cause = cause.expect("a refused sequence names its cause");
+    assert_eq!(cause, Cause::Late(Box::new(check.clone())));
+    assert_eq!(
+        cause.to_string(),
+        "restart::Check::Preempt failed=Failed(None) deadline=passed"
+    );
+    assert_eq!(commands, ["report", "preempt"]);
+    assert!(outstanding, "the pending preempt keeps its table");
+
+    let other_key = crate::failover::evidence::Pair {
+        key: foreign().key,
+        ..own()
+    };
+    let (exit, cause, outstanding, commands) = preempt(other_key, None);
+    assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+    let cause = cause.expect("a refused sequence names its cause");
+    assert_eq!(cause, check);
+    assert_eq!(
+        cause.to_string(),
+        "restart::Check::Preempt failed=Failed(None)"
+    );
+    assert_eq!(commands, ["report"]);
+    assert!(!outstanding, "a refused submit leaves the table idle");
 }
 
 /// CAUSE-KEPT on the fresh path, whose host-ID step refuses behind every failed connect with no cause of its own:

@@ -1478,6 +1478,7 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
         left: None,
         cycle: Cycle::Whole,
         install: None,
+        late: None,
     };
     assert_eq!(
         read(None),
@@ -1642,6 +1643,7 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
         left,
         cycle,
         install,
+        late: None,
     };
     let told = |outcome| {
         let (end, line) = closed(outcome);
@@ -1657,6 +1659,17 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
     let uninstalled = ended(Exit::Deposed, None, Cycle::Whole, Some("Fenced".to_owned()));
     let line = "ended deposed: Deposed; the connect's install is refused: Fenced";
     assert_eq!(told(uninstalled), (5, line.to_owned()));
+    let late = "restart::Check::Preempt failed=Failed(None) deadline=passed";
+    let held = Exit::Held { recovery: target() };
+    let line = format!("ended held: {held:?}; a device command passed its deadline: {late}");
+    let timed_out = Outcome::Ended {
+        exit: held,
+        left: None,
+        cycle: Cycle::Whole,
+        install: None,
+        late: Some(late.to_owned()),
+    };
+    assert_eq!(told(timed_out), (4, line));
 
     let cycles = [
         (CycleEnd::Unknown, "cycle: a store request ended unknown"),
