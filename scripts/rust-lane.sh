@@ -1589,17 +1589,22 @@ qualified() {
 # An architecture qualification lane: the host must be the lane's declared
 # architecture and every processor record of /proc/cpuinfo must report every
 # feature the lane's inventory entry declares, in cpuinfo's names, or the lane
-# fails before it builds, leaving every row uncredited. Its rows then run as
-# any qualified lane's, each witness line naming its kernel's count and
-# detected predicate, decided by runtime detection or the build configuration.
+# fails before it builds, leaving every row uncredited. A record opens with its
+# `processor` line, and a host whose records and feature lines differ in number
+# fails too. Its rows then run as any qualified lane's, each witness line naming
+# its kernel's count and detected predicate, decided by runtime detection or the
+# build configuration.
 isa() {
   local lane=$1 arch features missing
   read -r arch features < <(bash scripts/tool.sh lane-read isa "$lane")
   [ "$(uname -m)" = "$arch" ] || fail "$lane qualifies $arch kernels; this host is $(uname -m)"
-  missing=$(awk -F': ' -v want="$features" '/^(flags|Features)[[:space:]]*:/ {
+  missing=$(awk -F': ' -v want="$features" '/^processor[[:space:]]*:/ { processors++ }
+    /^(flags|Features)[[:space:]]*:/ {
       records++; delete have; split($2, list, " "); for (i in list) have[list[i]] = 1
       for (name in have) seen[name]++ }
-    END { split(want, need, " "); for (i = 1; i in need; i++) if (seen[need[i]] != records || !records) printf " %s", need[i] }' /proc/cpuinfo)
+    END { if (records + 0 != processors + 0) { printf "%d of %d", records, processors; exit }
+      split(want, need, " "); for (i = 1; i in need; i++) if (seen[need[i]] != records || !records) printf " %s", need[i] }' /proc/cpuinfo)
+  [[ $missing != [0-9]* ]] || fail "/proc/cpuinfo states the features of $missing processors; every row stays uncredited"
   [ -z "$missing" ] || fail "this host's CPU lacks the $lane features${missing}; every row stays uncredited"
   summary "- $lane host $(uname -m) reports every declared feature on every processor: $features"
   qualified "$lane"
@@ -1910,6 +1915,7 @@ litmus() {
     printf '\n'
   } > "$EVIDENCE/replay.txt"
   step build deadline "${LITMUS_BUILD_MINUTES}m" "${build[@]}" --no-run
+  rm -f -- "$EVIDENCE/run.txt"
   code=0
   deadline "${LITMUS_RUN_MINUTES}m" "${run[@]}" > "$EVIDENCE/run.txt" 2>&1 || code=$?
   printf '%s\n' "$code" > "$EVIDENCE/exit.txt"
@@ -3214,10 +3220,10 @@ fuzz() {
   # these runs. The figures are of that aarch64 host; on the x86-64 runner classes that run the two lanes, the
   # measure is the step's `took` line in the log of a job whose fuzz target directory held no build: a built
   # directory's line of a few seconds says nothing of the cold build. The step stands behind the seeds-only
-  # fuzz.json and behind the removal of a former exit.txt, which `step` writes for a deadline's stop alone: a
+  # fuzz.json and behind the removal of a former run.txt and exit.txt, which `step` writes for a deadline's stop alone: a
   # doctest run that fails or is stopped in an evidence directory an earlier attempt filled leaves neither that
-  # attempt's runs nor its exit.
-  rm -f -- "$EVIDENCE/exit.txt"
+  # attempt's runs nor its output nor its exit.
+  rm -f -- "$EVIDENCE"/{exit,run}.txt
   step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler -p kestrike-aws
   code=0
   [ "$(uname -m)" != aarch64 ] || lse=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="-C target-feature=+lse")
