@@ -17,13 +17,12 @@
 //!   a gate pass for the own pair, and for a reservation command naming a key or
 //!   pair other than the attach authority's or carrying payload bytes that
 //!   do not encode it; a buffer outside the installed range is
-//!   `InvalidRange`. SPDK's `-ENOMEM` is `QueueFull`, `-ENXIO` latches
-//!   `DeviceGone`, any other error is `InvalidRange`; 0 is accepted custody.
+//!   `InvalidRange`.
 //! - Native callbacks write terminals into preallocated staging records. A
 //!   pick with a full sink returns before any native call. Otherwise it
 //!   delivers at most the sink's room, polls SPDK with a nonzero limit no
 //!   larger than that room, and delivers only terminals a healthy poll
-//!   observed. A pick polls only the I/O qpair. Every
+//!   observed. Every
 //!   `PICKS_PER_REMOVAL_READ`th pick calls `read_removal_flag`. A service call on a running
 //!   driver submits the EBS statistics log-page command once a
 //!   [`StatisticsHandle`] asked for it, and polls the admin queue once per

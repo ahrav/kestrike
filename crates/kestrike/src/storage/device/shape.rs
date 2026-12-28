@@ -144,6 +144,7 @@ const TODAY: (u32, u32, u32) = (64, 8, 4);
 pub(crate) struct KindFacts {
     /// The largest transfer the kind's driver is expected to grant, in bytes.
     pub(crate) transfer: u32,
+    /// The number of commands the kind's driver is expected to hold accepted at once.
     pub(crate) queue: u32,
     pub(crate) follows: Follows,
     /// Whether the kind's fill writes may hold the read share's idle slots: the answer of
@@ -253,6 +254,8 @@ impl HostGrant {
         open_writes: None,
     };
 
+    /// For a start with unstated rates, `planned` applies [`AttachShape::grant_bytes`] to [`Self::UNSTATED`] to
+    /// derive the grant for `kind`.
     pub(crate) const fn planned(kind: DeviceKind) -> Self {
         let (read_bytes, write_bytes) = AttachShape::grant_bytes(kind);
         Self {
