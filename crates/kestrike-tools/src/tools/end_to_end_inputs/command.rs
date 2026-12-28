@@ -67,6 +67,10 @@ list the root; a listed path leads to no regular file, a link loop among them; o
 crates/kestrike/src is not walked whole, at a directory that does not list or a link that
 leads to no file. Exit 2 with this text on standard error for other words.
 
+Where standard output or standard error refuses a line the tool writes, the exit status is 120
+in the place of the status above: a refusal's line, a fault's line or this text that is not
+delivered ends at 120, as with each tool that ends through the same writer.
+
 A pass prints nothing and exits 0. It shows that the compiler opened no file under
 crates/kestrike/src, and no file that is one of them, for the binary's own unit in this
 build. It does not show:
@@ -83,6 +87,15 @@ build. It does not show:
     crates/kestrike-tools/src/tools/measure_drive/. They are inputs outside both rules and no
     file that either classifier reads.
   - a file exchanged between the build and the reading of its place.
+  - a file that a procedural macro of the unit reads by itself, which no dependency record
+    lists.
+  - a source that the program selects by a variable of the environment, or of the
+    configuration's env table, that this check admits. The check judges the files this build
+    compiled under this environment.
+  - a host shaped against the check: a mount view, a path that resolves by the reading
+    process, a record or a link planted in the build's directory, or a Cargo that prints
+    other than its own messages. The check holds a developer's change of the program, and it
+    is no defence against such a host.
 The check waits for Cargo's end and sets no limit of its own. A signal that ends the tool
 leaves the build's directory below target.";
 

@@ -6,8 +6,11 @@
 //! cases more read the checkout: one runs the check on it, and one holds the set of candidates
 //! to the files that the orderings check and the atomics check list.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,7 +19,7 @@ use kestrike_tools::classify_atomics::{PRODUCTION, Store};
 use kestrike_tools::genmc::configuration::shapes_as_variable;
 use kestrike_tools::json::{self, Text, Value};
 use kestrike_tools::orderings::check::CATALOG;
-use kestrike_tools::orderings::sources::CRATE;
+use kestrike_tools::orderings::sources::{CRATE, scope_files};
 use kestrike_tools::tools::end_to_end_inputs::{SOURCES, candidates};
 
 use crate::paths::tests::Scratch;
@@ -38,11 +41,11 @@ const ROOT: &str =
     "#[path = \"mod.rs\"]\nmod end_to_end;\n\nfn main() {\n    end_to_end::main();\n}\n";
 const MODULE: &str = "pub(crate) fn main() {}\n";
 
-/// The exit status and the two streams of `end-to-end-inputs check` for the checkout at `top`,
-/// under this process's environment without each variable that shapes a build and with `set`,
-/// and with the directory of the Cargo that runs this test first on `PATH`. The profile values
-/// a test run is started with shape the test's own build and would be refused by the check.
-fn checked(top: &Path, set: &[(&str, &str)]) -> (Option<i32>, String, String) {
+/// The start of `end-to-end-inputs check` for the checkout at `top`, under this process's
+/// environment without each variable that shapes a build and with `set`, and with the
+/// directory of the Cargo that runs this test first on `PATH`. The profile values a test run
+/// is started with shape the test's own build and would be refused by the check.
+fn check(top: &Path, set: &[(&str, &str)]) -> Command {
     let mut command = Command::new(BINARY);
     command.arg(top).args(["end-to-end-inputs", "check"]);
     for (name, _) in std::env::vars_os() {
@@ -57,7 +60,12 @@ fn checked(top: &Path, set: &[(&str, &str)]) -> (Option<i32>, String, String) {
         command.env("PATH", path);
     }
     command.envs(set.iter().copied());
-    let done = command.output().expect("the tool starts");
+    command
+}
+
+/// The exit status and the two streams of the [`check`] of `top` with `set`.
+fn checked(top: &Path, set: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let done = check(top, set).output().expect("the tool starts");
     (
         done.status.code(),
         String::from_utf8_lossy(&done.stdout).into_owned(),
@@ -298,6 +306,37 @@ fn an_environment_or_a_configuration_that_shapes_the_build_is_a_fault_by_name() 
     assert_eq!(planted.checked(), fault(entry));
 }
 
+/// A line that its stream refuses ends the check at status 120, in the place of the status
+/// the line belongs to: a fault's line on a standard error that takes no byte, where the same
+/// check ends at 2 on a stream that takes it, and a refusal's line on such a standard output,
+/// where the same check ends at 1. Nothing of the undelivered line reaches the other stream.
+/// The refusing stream is `/dev/full`, which takes no byte of a write. A tool that kept the
+/// check's own status behind a line nobody received fails.
+#[test]
+fn a_line_that_its_stream_refuses_ends_the_check_at_status_120() {
+    let full = || {
+        let opened = fs::OpenOptions::new().write(true).open("/dev/full");
+        let mut full = opened.expect("premise: /dev/full opens for writing");
+        let refused = full
+            .write(b"x")
+            .expect_err("premise: /dev/full takes no byte");
+        assert_eq!(refused.kind(), std::io::ErrorKind::StorageFull);
+        full
+    };
+    let planted = Planted::new("refusing-error", "");
+    assert_eq!(planted.checked().0, Some(2));
+    let done = check(&planted.top, &[]).stderr(full()).output();
+    let done = done.expect("the tool starts");
+    assert_eq!((done.status.code(), done.stdout), (Some(120), Vec::new()));
+
+    let second = "\n[[bin]]\nname = \"kestrike-second\"\npath = \"benches/end_to_end/mod.rs\"\n";
+    let planted = Planted::new("refusing-output", &format!("{TABLE}{second}"));
+    assert_eq!(planted.checked().0, Some(1));
+    let done = check(&planted.top, &[]).stdout(full()).output();
+    let done = done.expect("the tool starts");
+    assert_eq!((done.status.code(), done.stderr), (Some(120), Vec::new()));
+}
+
 /// The checkout's top level.
 fn checkout() -> PathBuf {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -307,9 +346,13 @@ fn checkout() -> PathBuf {
 /// On the checkout, the candidates hold what the two classifiers list, so the boundary's
 /// second rule judges an input against every file either of them classifies: the directory the
 /// orderings check lists its crate sources from is the candidates' own, and the files its
-/// catalog scopes are among them; each file the atomics check's glob matches is among them, and
-/// so is each path its census names. A classifier that began to list from another directory
-/// would classify files this set lacks, and fails here.
+/// catalog scopes are among them; each file the orderings survey reads under that directory is
+/// among them, a test file among those, which no catalog and no glob lists; each file the
+/// atomics check's glob matches is among them, and so is each path its census names. The
+/// survey's files are the paths its own run asks its reader for, so no member of that set is
+/// taken from the candidates' walk. A classifier that began to list from another directory
+/// would classify files this set lacks, and fails here; so does a walk of the candidates that
+/// left out a file the survey reads.
 #[test]
 fn the_candidates_hold_the_files_that_the_orderings_check_and_the_atomics_check_list() {
     let top = checkout();
@@ -340,6 +383,26 @@ fn the_candidates_hold_the_files_that_the_orderings_check_and_the_atomics_check_
     let matched = matched.expect("the atomics check's glob lists the checkout");
     let matched: Vec<String> = matched.iter().map(ToString::to_string).collect();
     assert!(matched.len() > scoped.len(), "the glob matches the sources");
+    // Each path under the sources that the orderings survey read: the survey asks its reader
+    // for each regular Rust file it lists there.
+    let asked = RefCell::new(BTreeSet::new());
+    let recording = |path: &str| -> std::io::Result<String> {
+        let text = fs::read_to_string(top.join(path))?;
+        asked.borrow_mut().insert(path.to_owned());
+        Ok(text)
+    };
+    let unwalked = |_: &Path, _: &Path| -> std::io::Result<Vec<PathBuf>> { Ok(Vec::new()) };
+    let surveyed = scope_files(&top, &top, &recording, &top, &unwalked);
+    surveyed.expect("the orderings survey reads the checkout");
+    let under = format!("{SOURCES}/");
+    let surveyed: Vec<String> = (asked.into_inner().into_iter())
+        .filter(|path| path.starts_with(&under))
+        .collect();
+    let unmatched = |path: &String| !matched.contains(path) && !scoped.contains(path);
+    assert!(
+        surveyed.iter().any(|path| path.ends_with("_tests.rs")) && surveyed.iter().any(unmatched),
+        "the survey reads a test file, and a file that no catalog and no glob lists"
+    );
     // Each `path` member of the census, at whatever depth it stands.
     let mut named = Vec::new();
     let mut pending = vec![read("verification/atomics/census.json")];
@@ -360,6 +423,7 @@ fn the_candidates_hold_the_files_that_the_orderings_check_and_the_atomics_check_
     assert!(!named.is_empty(), "the census names a path");
     let lacking: Vec<&String> = scoped
         .iter()
+        .chain(&surveyed)
         .chain(&matched)
         .chain(&named)
         .filter(|path| !held(path))

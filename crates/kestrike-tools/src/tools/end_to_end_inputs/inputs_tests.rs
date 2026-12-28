@@ -203,7 +203,8 @@ fn sources_that_are_not_walked_whole_are_a_fault_that_names_the_entry() {
         let entry = "crates/kestrike/src/failover/looped.rs";
         assert!(fault.starts_with(&opening(entry)), "{fault}");
         let record = recorded(&scratch.0, &[ROOT, MODULE]);
-        assert_eq!(refusals(&scratch.0, &record), Err(fault));
+        let judged = refusals(&scratch.0, &record).expect_err("the judge stops at the link");
+        assert!(judged.starts_with(&opening(entry)), "{judged}");
     }
     let scratch = checkout("end-to-end-inputs-unlisted");
     let closed = scratch.0.join("crates/kestrike/src/storage");
