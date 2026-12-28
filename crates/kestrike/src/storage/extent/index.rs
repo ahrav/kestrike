@@ -220,6 +220,8 @@ pub(super) struct Found {
     tree: usize,
     leaf: u32,
     traced: bool,
+    /// Set by [`ExtentAllocator::index_turn`] alone: the key is the largest of tree 0.
+    largest: bool,
 }
 
 /// Where a key enters: its tree, and the leaf a descent reached with the path to it, [`NONE`] for an empty tree.
@@ -284,6 +286,7 @@ impl ExtentAllocator<'_> {
             tree,
             leaf,
             traced: false,
+            largest: false,
         }
     }
 
@@ -309,6 +312,81 @@ impl ExtentAllocator<'_> {
         self.long_fit(n)
     }
 
+    /// `index_part_fit` returns the first key of the lowest nonempty exact tree at or above `n`. If none qualifies, it returns [`index_turn`](Self::index_turn)'s key of tree 0, or `None` if tree 0 is empty.
+    #[inline(always)]
+    pub(super) fn index_part_fit(&mut self, n: u64) -> Option<Found> {
+        let mask = &self.root.index.mask;
+        if n < TREES as u64
+            && let Some(tree) = exact_at_or_above(mask, n as usize)
+        {
+            return Some(self.first_of(tree));
+        }
+        if mask[0] & 1 == 0 {
+            return None;
+        }
+        Some(self.index_turn())
+    }
+
+    /// The smallest key of the nonempty tree 0 at least `(SATURATED, cursor)`, else the tree's largest key.
+    ///
+    /// A key's length field holds a run's exact length below [`SATURATED`], so the largest key names the longest run while every run is shorter. Runs of at least [`SATURATED`] units share one length field and take turns in address order: [`index_turned`](Self::index_turned) moves the cursor past the run a placement took, and back to unit 0 behind the tree's largest key. A return that joins the tree's last run to units below the cursor leaves no key at or above it, so the joined run takes the next turn as the largest key and the round begins again at the lowest run.
+    /// The lookup counts at most `3h + 1` visits for a tree of `h` inner levels: the descent `h + 1`, and the walk to the next leaf `2h` when the descent's leaf holds only smaller keys and a later leaf exists.
+    fn index_turn(&mut self) -> Found {
+        let key = run_key(self.root.cursor, SATURATED);
+        let height = usize::from(self.root.index.heights[0]);
+        let (mut node, mut last) = (self.root.index.roots[0], true);
+        for step in &mut self.path[..height] {
+            let inner = &self.nodes[node as usize];
+            let child = inner.route(key);
+            last &= child + 1 == inner.children();
+            *step = Step {
+                node,
+                child: child as u32,
+            };
+            node = inner.child(child);
+        }
+        self.work += height + 1;
+        let leaf = &self.nodes[node as usize];
+        let (rank, keys) = (leaf.rank(key), leaf.len());
+        if rank == keys && !last {
+            return self
+                .next_leaf(0)
+                .expect("a leaf follows one that is not the tree's last");
+        }
+        let at = rank.min(keys - 1);
+        Found {
+            key: leaf.0[at],
+            tree: 0,
+            leaf: node,
+            traced: true,
+            largest: last && at == keys - 1,
+        }
+    }
+
+    /// Call this behind a placement that took the run `found` names, with `next` the unit after the first unit that run keeps. A run of tree 0 that held at least [`SATURATED`] units and was not the tree's largest key moves the cursor to `next`; any other run of tree 0 moves it to unit 0; a run of an exact tree leaves it.
+    pub(super) fn index_turned(&mut self, found: Found, next: u64) {
+        if found.tree != 0 {
+            return;
+        }
+        let saturated = key_run(found.key).1 == SATURATED;
+        self.root.cursor = if saturated && !found.largest { next } else { 0 };
+    }
+
+    /// `index_longest` uses tree 0's largest key when that tree is nonempty; otherwise it uses the first key of the highest-numbered nonempty exact tree. The lookup preserves the visit count.
+    pub(super) fn index_longest(&self) -> Option<(u64, u64)> {
+        let heads = &self.root.index;
+        if heads.mask[0] & 1 != 0 {
+            let mut node = &self.nodes[heads.roots[0] as usize];
+            for _ in 0..heads.heights[0] {
+                node = &self.nodes[node.child(node.children() - 1) as usize];
+            }
+            return Some(key_run(node.0[node.len() - 1]));
+        }
+        let word = (0..MASK_WORDS).rev().find(|&word| heads.mask[word] != 0)?;
+        let tree = word * 64 + 63 - heads.mask[word].leading_zeros() as usize;
+        Some(key_run(self.nodes[heads.firsts[tree] as usize].0[0]))
+    }
+
     /// [`index_best_fit`](Self::index_best_fit) for `n` of at least 256 units in tree 0, which holds a key.
     #[inline(never)]
     fn long_fit(&mut self, n: u64) -> Option<Found> {
@@ -322,6 +400,7 @@ impl ExtentAllocator<'_> {
                 tree: 0,
                 leaf,
                 traced: true,
+                largest: false,
             });
         }
         self.next_leaf(0)
@@ -353,6 +432,7 @@ impl ExtentAllocator<'_> {
                     tree,
                     leaf: below,
                     traced: true,
+                    largest: false,
                 });
             }
         }
@@ -519,6 +599,7 @@ impl ExtentAllocator<'_> {
             tree,
             leaf,
             traced,
+            ..
         } = found;
         let node = &mut self.nodes[leaf as usize];
         if traced {
@@ -705,6 +786,7 @@ impl ExtentAllocator<'_> {
                 tree,
                 leaf,
                 traced: true,
+                largest: false,
             });
         }
     }
@@ -726,6 +808,18 @@ impl ExtentAllocator<'_> {
         }
         let position = self.index_position(key);
         self.index_attach(key, position);
+    }
+
+    /// The most visits [`offer`](Self::offer) counts for the run `start..start + len` on the index as it stands: the descent and the insertion into the run's tree at its height, and for a full index the minimum's first-leaf read and its removal.
+    pub(super) fn offer_cost(&self, start: u64, len: u64) -> usize {
+        let heads = &self.root.index;
+        let height = |tree: usize| usize::from(heads.heights[tree]);
+        let insert = 3 * height(tree_of(run_key(start, len))) + 4;
+        if !self.index_full() {
+            return insert;
+        }
+        let least = exact_at_or_above(&heads.mask, 1).unwrap_or(0);
+        1 + 3 * height(least) + insert
     }
 
     /// Indexes the nonempty free run `start..start + len` under the drop rule of a full index; the caller supplies the `position` the most recent descent found for `run_key(start, len)`, with the index unchanged since.

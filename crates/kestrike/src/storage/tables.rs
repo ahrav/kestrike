@@ -607,17 +607,18 @@ impl Tables<'_> {
         restored
     }
 
-    /// Stores the longest free run as the run bound. A hold that returns
-    /// units to the allocator must call this after the return, so the run
-    /// bound covers the runs the return lengthened. Any other gate holder may
-    /// call it to lower a bound that claims left above the longest run.
+    /// Stores the allocator's [`run_bound`](super::extent::ExtentAllocator::run_bound),
+    /// the longest free run on a volume of one part, as the run bound. A hold
+    /// that returns units to the allocator must call this after the return,
+    /// so the run bound covers the runs the return lengthened. Any other gate
+    /// holder may call it to lower a bound that claims left above it.
     #[inline(always)]
     pub(crate) fn bound_runs(&mut self) {
-        let longest = self.extents().longest_free_run();
+        let longest = self.extents().run_bound();
         self.store_run_bound(longest);
     }
 
-    /// `longest` must equal the longest free run this hold observed.
+    /// `longest` must be the allocator's run bound as this hold read it.
     #[inline(always)]
     pub(crate) fn store_run_bound(&mut self, longest: u64) {
         // SAFETY: as for `PoolAccess::tables`; the record holds only atomics.
@@ -740,9 +741,14 @@ impl Tables<'_> {
         (self.extents().ledger().free / IO_UNIT) as u64
     }
 
-    #[inline(always)]
+    #[cfg(test)]
     pub(crate) fn longest_free_run(&mut self) -> u64 {
         self.extents().longest_free_run()
+    }
+
+    #[inline(always)]
+    pub(crate) fn longest_part_run(&mut self) -> u64 {
+        self.extents().longest_part_run()
     }
 
     /// Free units in whole charges of the largest admitted object's first extent, as [`ExtentAllocator::placeable`] counts them; at most [`free_units`](Self::free_units).
@@ -1056,7 +1062,8 @@ impl TableImage {
     /// Writes every table of `control` to its initial state: every slot free
     /// and in the free-slot set, cursors at zero, and the extent allocator
     /// with one free run covering the volume, address-ordered when
-    /// [`places`](Self::places) is nonzero.
+    /// [`places`](Self::places) is nonzero, and with one free run a part
+    /// when [`ValidatedConfig::payload_parts`] gives several parts.
     ///
     /// # Safety
     ///
@@ -1111,6 +1118,10 @@ impl TableImage {
             let places = Self::places(config);
             if places != 0 {
                 extents.place_in_order(places);
+            }
+            let parts = config.payload_parts();
+            if parts > 1 {
+                extents.place_in_parts(parts);
             }
             self.records.init(control, |_| Record::free());
             self.tails.init(control, |_| 0);
