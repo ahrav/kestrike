@@ -842,10 +842,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "An object whose life has ended keeps its slot and its units while the volume has room, and no read is \
          served from it. An owner short of free units or of free slots takes those objects first: it evicts \
          a living object by its policy only once its sweep has covered every slot, since the shortage began \
-         and since the last ended object it met, without meeting one. The sweep keeps the least deadline of \
-         each of {regions} regions of the slots, {} slots a region on a plan with the most keys, and covers a \
-         region whose least deadline lies ahead of the clock in one visit. So an owner none of whose objects \
-         has ended evicts behind {regions} visits or fewer, and an ended object costs the walk of its region, \
+         and since the last ended object it met, without meeting one. The sweep keeps a lower bound on the \
+         deadlines of each of {regions} regions of the slots, {} slots a region on a plan with the most keys, \
+         and covers a region whose bound lies ahead of the clock in one visit. So an owner whose bounds all \
+         lie ahead of the clock evicts behind {regions} visits or fewer, and a region whose bound the clock \
+         has passed costs its walk, \
          at five steps of the maintenance allowance a slot. Size `keys_max` for the objects that live at \
          once: the ended ones need no room beside them. The {spare} free slots carry the new keys that \
          arrive while the sweep walks to an ended object, and a PUT that finds no free slot ends \
