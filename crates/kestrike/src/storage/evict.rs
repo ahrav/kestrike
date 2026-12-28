@@ -355,6 +355,9 @@ impl<P: Platform> Storage<P> {
                 prefetch_retirement_lines(tables, live, victim.id.slot().0);
                 return Some(victim);
             }
+            if tables.places() != 0 && self.maintain.evicted_last.swap(false, Ordering::Relaxed) {
+                tables.queue().set_hand(POLICY_NONE);
+            }
             let (visits, spare) = (steps / SELECT_PER_VISIT, steps % SELECT_PER_VISIT);
             let round = &self.maintain.allowance;
             let limit = self.maintain.kept_limit.load(Ordering::Relaxed);
@@ -375,6 +378,9 @@ impl<P: Platform> Storage<P> {
             }
             chosen
         })?;
+        if matches!(framed.commit, Some(Commit::Evicted { .. })) {
+            self.maintain.evicted_last.store(true, Ordering::Relaxed);
+        }
         if report.window.is_none()
             && framed
                 .commit
@@ -696,7 +702,7 @@ fn select(
         if candidate(current) && !inside {
             let victim = Victim::read(live, slot, word::incarnation(current));
             *ahead = newer;
-            tables.queue().set_hand(rest_behind(ordered, newer));
+            tables.queue().set_hand(newer);
             prefetch_after_selection(tables, live, slot, newer);
             report.visited += 1;
             return Some(victim);
@@ -1200,7 +1206,7 @@ fn walk(
                 at = next;
             }
             Visit::Candidate(incarnation) => {
-                queue.set_hand(rest_behind(ordered, newer));
+                queue.set_hand(newer);
                 walked.found = Some((slot, incarnation, newer));
                 walked.visited = visited;
                 return walked;
@@ -1300,14 +1306,6 @@ pub(super) fn pay_visits(budget: &mut WorkBudget, visits: usize) {
 #[inline(always)]
 fn read_bits(ordered: bool) -> u64 {
     if ordered { !VISITED } else { u64::MAX }
-}
-
-/// `rest_behind` returns the hand's rest once a selection chose a victim whose head-side neighbour is `newer`: `newer`,
-/// or none on an ordered volume, where the next selection starts at the tail and revisits each member that a
-/// selection retained.
-#[inline(always)]
-fn rest_behind(ordered: bool, newer: u32) -> u32 {
-    if ordered { POLICY_NONE } else { newer }
 }
 
 #[inline(always)]

@@ -232,6 +232,7 @@ pub(super) struct MaintainCursor {
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
+    pub(super) evicted_last: std::sync::atomic::AtomicBool,
     /// `kept_limit` holds `1` until the Headroom stage's first reading, then
     /// stores each reading's `min_free_slots` capped at `u32::MAX`.
     pub(super) kept_limit: std::sync::atomic::AtomicU32,
@@ -258,6 +259,7 @@ impl MaintainCursor {
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
+            evicted_last: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
             met_step: AtomicU64::new(u64::MAX),
             evicted: AtomicU64::new(0),

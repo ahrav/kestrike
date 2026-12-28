@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 
 use super::allocation::ExtentReservation;
+use super::attempt_tests::{begin, service};
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
 use super::evict::{Commit, EvictReport, SELECT_CONTROLS, SELECT_PER_VISIT};
@@ -96,14 +97,15 @@ struct Open<'s> {
     reservation: ExtentReservation<'s, TestPlatform>,
 }
 
-/// The fills of one case: the open reservations, each member's number by slot, every placement in order and
-/// every victim in order.
+/// The fills of one case: the open reservations, each member's number by slot, every placement in order, every
+/// publication in order and every victim in order.
 struct Fills<'s> {
     storage: &'s Storage<TestPlatform>,
     rng: SplitMix64,
     open: Vec<Open<'s>>,
     members: BTreeMap<usize, u32>,
     placed: Vec<Placed>,
+    published: Vec<u32>,
     count: u64,
     evicted: Vec<u32>,
 }
@@ -116,6 +118,7 @@ impl<'s> Fills<'s> {
             open: Vec::new(),
             members: BTreeMap::new(),
             placed: Vec::new(),
+            published: Vec::new(),
             count: 0,
             evicted: Vec::new(),
         }
@@ -175,7 +178,18 @@ impl<'s> Fills<'s> {
                 .publish(TRIES, &mut generous())
                 .expect("premise: the publication");
             self.members.insert(id.slot_index(), open.number);
+            self.published.push(open.number);
         }
+    }
+
+    /// The members' slots from the oldest publication to the newest, which is the queue from its tail.
+    fn oldest(&self) -> Vec<usize> {
+        let slots: BTreeMap<u32, usize> = (self.members.iter())
+            .map(|(&slot, &number)| (number, slot))
+            .collect();
+        (self.published.iter())
+            .filter_map(|number| slots.get(number).copied())
+            .collect()
     }
 
     /// Fills until the first eviction and then one lap more, so the measured laps start on a full volume whose
@@ -335,14 +349,7 @@ fn a_step_keeps_its_allowance_past_a_hundred_leased_members() {
     let mut reader = storage.register().expect("premise: a reader");
     let mut fills = Fills::new(&storage, 1);
     fills.fill_volume();
-    let queue = {
-        let live = storage.live_pool().expect("a live storage");
-        let mut access = live.lock().expect("the pool gate");
-        let members = access.tables().queue().members();
-        access.release();
-        members
-    };
-    let oldest: Vec<usize> = queue.iter().rev().copied().collect();
+    let oldest = fills.oldest();
     let leases: Vec<ExtentLease<'_, TestPlatform>> = oldest[..100]
         .iter()
         .map(|slot| {
@@ -489,6 +496,7 @@ fn restart<'s>(mut from: Fills<'_>, into: &'s Storage<TestPlatform>) -> Fills<'s
         open: Vec::new(),
         members,
         placed: Vec::new(),
+        published: from.published,
         count: from.count,
         evicted: from.evicted,
     }
@@ -506,4 +514,33 @@ fn two_laps_behind_a_warm_restart_fill_whole_stretches() {
         let placed = fills.laps(2, |_| {});
         assert_whole(&placed, 0, &format!("seed {seed}"));
     }
+}
+
+/// The oldest member's key has an open fill attempt, so its commit is refused `Replacing` and it stays a member.
+/// The step behind the refusal takes the next member. The step behind that eviction starts at the tail and
+/// meets the refused member again, and the one behind it takes the third. With the attempt ended, the step
+/// behind the third eviction takes the oldest member.
+#[test]
+fn a_refused_commit_leaves_its_member_to_the_step_behind_the_next_eviction() {
+    let storage = storage();
+    let mut fills = Fills::new(&storage, 1);
+    fills.fill_volume();
+    let oldest = fills.oldest();
+    let attempt = begin(&storage, &key(fills.members[&oldest[0]])).expect("premise: the attempt");
+    let step = || {
+        let report = storage
+            .evict_step(&mut generous(), |_, _| true)
+            .expect("premise: an eviction step");
+        (
+            report.commit,
+            victim(&report).map(|victim| victim.slot_index()),
+        )
+    };
+    assert_eq!(step(), (Some(Commit::Replacing), None));
+    assert_eq!(step().1, Some(oldest[1]));
+    assert_eq!(step(), (Some(Commit::Replacing), None));
+    assert_eq!(step().1, Some(oldest[2]));
+    attempt.abort();
+    service(&storage);
+    assert_eq!(step().1, Some(oldest[0]));
 }
