@@ -990,7 +990,10 @@ type Short<'r> = (Stand<'r>, u8, &'r str, &'r str, &'r [&'r str], usize);
 /// `failed`, or `inactive`, while the record shows no child that serves, at the look that reads it, where
 /// no record stands yet. Over a record whose newest child is at the phase `Serving` with no `end` line and
 /// whose process does not run, a unit that reads `failed` ends the word the same way: a word that took
-/// that child by its lines would end at 0 on it (SERVES-MEANS-RUNS).
+/// that child by its lines would end at 0 on it (SERVES-MEANS-RUNS). And over a record whose one child
+/// reached `Serving` and then has its `end` line, a child that the stand-in reads as one whose process
+/// runs, the word ends the same way: a word that took a child with an end as one that serves would end at
+/// 0 on it.
 #[test]
 fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_where_its_unit_does() {
     let (files, state, config) = lab_host("exercise-unbound", None);
@@ -1131,6 +1134,21 @@ fn start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_whe
         (Some(1), "bind status=0 line=bound\n", failed.as_str())
     );
     assert_eq!((unserved.ran.len(), unserved.waits), (3, 0));
+    let ended = concat!(
+        "start volume=vol-0a incarnation=9001 at_us=900000 pid=32 started=5 command=owner run\n",
+        "status volume=vol-0a incarnation=9001 at_us=900100 phase=Serving\n",
+        "end volume=vol-0a incarnation=9001 at_us=900200 signal=9 label=none\n",
+    );
+    std::fs::write(&record, ended).expect("the record");
+    let stand = Stand {
+        states: &["failed"],
+        ..BOUND
+    };
+    let ended = stood(&files, &record, &stand, &line);
+    assert_eq!(
+        (ended.status, ended.out.as_str(), ended.err.as_str()),
+        (Some(1), "bind status=0 line=bound\n", failed.as_str())
+    );
     removed([files, state]);
 }
 
