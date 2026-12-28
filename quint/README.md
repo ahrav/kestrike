@@ -4237,13 +4237,13 @@ installs nothing, the record stays, and the fallback is the successor's step.
 That is the whole-load refusal that the ruled bound accepts. The model holds it
 for the first of the code's three damage clauses, a first hole below a suffix's
 certified end. The hole that counts there is the first block that is not valid:
-where a split record's second block is missing, the inserts stop at its first
-block and the hole stands one block past it. At or above that end the model reads
-a first hole as a tail, also where a later block of the suffix is valid, which the
-code takes for damage once it reads that block, and it has no block that passes
-its identity and crc checks and fails its content, the code's further clause. It
-also has no record that stays open at its suffix's end, which the code reads as
-damage too.
+where that block is a split record's missing second block, the inserts stop at
+its first block and the hole stands one block past it. At or above that end the
+model reads a first hole as a tail, also where a later block of the suffix is
+valid, which the code takes for damage once it reads that block, and it has no
+block that passes its identity and crc checks and fails its content, the code's
+further clause. It also has no record that stays open at its suffix's end, which
+the code reads as damage too.
 For the code, three records show that a load with an unread journal block
 installs nothing and holds:
 `warm-load-installs-its-first-reads-alone-and-holds-where-a-second-read-differs`,
@@ -4293,8 +4293,8 @@ dropped. The checkpoint is level 0 and each suffix its own later level: a
 later level's entry supersedes an earlier entry on its unit, and two entries
 of one level on a unit are both withheld. A block that is not valid from the cut
 to a suffix's certified end is damage, and such a history of a named record admits
-no recovery step. A recovery raises each suffix's certified end to that suffix's
-first block that is not valid.
+no recovery step. A recovery sets each suffix's certified end to that suffix's
+first scanned block that is not valid, or to its end if all are valid.
 
 | Property | Guarantee |
 |---|---|
@@ -4303,7 +4303,7 @@ first block that is not valid.
 | `NoResurrection` | No recovered entry has a whole tombstone on the medium (FRONTIER). |
 | `RecoveredIntact` | A recovered entry's unit holds its own payload, unless the first or last block of one of its own tombstones was damaged. Damage from the cut to its suffix's certified end refuses the load, so the exception speaks of a block at or above the certified end of an earlier tenure's suffix, behind that suffix's first hole: the model reads it as a tail, the recovery takes its step, and the removed entry can return. The model permits that return over the entry's own payload and over a later fill's payload, the state that needs the exception: searches beside the cases found the first within the root and the bound of `handoff-safety`, and the second in a recipe of fifteen steps, which none of the three searches of `safety` reaches, and no registered case pins either. The ghost `tombAt` keeps the first and last block LSNs of every tombstone of an id, so a resurrected entry that the successor removes again keeps the exception its damaged tombstone grants, and damage to another record's block grants none. The ghost `damagedLsns` keeps the LSN of every block a fault damaged, so the exception survives a later landing that replaces the damaged block. The exception records damage and not its effect: it holds for an id from the first damage to the first or last block of any of its tombstones, a split tombstone that never became whole included. It holds per id, so a payload that a later removal of the same resurrected id released before its tombstone was durable falls under it too; the hold in `evict` and `replace` rules that release out, and no invariant checks the hold apart from `RecoveredIntact`. |
 | `Retained` | Every entry that the recovery owes, the membership in `before`, recovers unless a whole tombstone on the medium excludes it or its id is both superseded and removed (R2). It speaks of each recovery that takes its step, and it judges the lost tenure's durable membership as the model keeps it: a publish replaces that membership with its checkpoint's snapshot (a pass's publish does so only while no block at or above its cut is durable), and a cold open of a record that names no checkpoint owes no entry. No damage excuses a loss, and what the drop behind a refused load gives up is the fallback's. |
-| `InstalledFollowsDamageRule` | A recovery takes its step only where no suffix that it replays holds a damaged or missing block from the cut to its certified end (R3, as the entry of 2026-12-24 of `docs/DECISIONS.md` that opens "Whole-load refusal is the accepted bound of a damaged journal history" restates it). The property reads the replay's own account of the damage and, apart from it, the blocks of the chain that the recovery kept. `installs-the-other-set`, whose recovery installs its load over the damage, breaks both readings at one step; no mutant breaks the second alone. Both readings take the chain as the recovery built it, so they would pass a recovery that left a damaged suffix out of its replay and its chain alike; that `recover` takes every suffix is read in its text. |
+| `InstalledFollowsDamageRule` | A recovery takes its step only where no suffix that it replays holds a damaged or missing block from the cut to its certified end (R3, as the entry of 2026-12-24 of `docs/DECISIONS.md` that opens "Whole-load refusal is the accepted bound of a damaged journal history" restates it). The property reads the replay's own account of the damage and, apart from it, the blocks of the chain that the recovery kept. `installs-the-other-set`, whose recovery installs its load over the damage, breaks both readings at one step; no mutant breaks the second alone. The damage flag uses the selected suffixes and the block check uses the retained chain, so omitting a damaged suffix from both can hide its damage; the warm-load rule that `recover` takes every suffix is read in its text. |
 | `DroppedNeverReturns` | A recovery behind a fallback, the cold open first, loads no entry acknowledged before that fallback, so the cold open loads none at all (G3). A drop that clears the checkpoint's entries and keeps its name, the cut and the chain with the lost tenure's suffix returns nothing, since the next open meets the same damage and is refused again; `fallback-keeps-chain`, whose drop keeps the predecessor's chain and leaves out the lost tenure's own damaged suffix, breaks the property at the next open, which meets no damage and replays X's INSERT. `fallback-keeps-base`, whose drop keeps the checkpoint with its name and clears the chain, breaks `NoResurrection` at the next open, which loads X under its whole REMOVE: a removed key hits. |
 | `UnnamedHoldsNothing` | A record that names no checkpoint holds no entry and no suffix. The shape the Rust refuses is a record with a suffix and no checkpoint, which this property excludes. `fallback-leaves-suffix`, whose drop clears the name and keeps the cut and the chain, breaks it at the fallback. |
 | `ColdOpenIsEmpty` | A cold open loads no entry and leaves none live. `cold-open-reloads-durable`, whose cold open loads the lost cold tenure's durable entries while the base and the chain stay empty, breaks it at the second cold open of `run-coldAgain`, where `DroppedNeverReturns` and `UnnamedHoldsNothing` hold. |
@@ -4337,10 +4337,10 @@ a recipe checked with `safety` and its outcome, with `BOUND` the recipe length,
 beside a reach case that shows the recipe ends in a state holding the outcome.
 Where the outcome of a run, here or in the planned exit's table, says that a load
 is refused, that state holds `refusable`, and the bound leaves the run no further
-step. That no recovery takes its step there is the guard of `recover`, which the
-three searches of `safety` check by `InstalledFollowsDamageRule` within their
-bounds. Each mutant replaces model text and must break its property first at the
-last step of its recipe.
+step. That no recovery takes its step there is the guard of `recover`, whereas
+the three searches of `safety` check the postcondition
+`InstalledFollowsDamageRule` within their bounds. Each mutant replaces model
+text and must break its property first at the last step of its recipe.
 
 | Case | Outcome |
 |---|---|
@@ -4459,14 +4459,16 @@ ahead of a landed block.
 The model's recovery replays every suffix of the
 chain from the cut. The Rust replay reads a suffix that a later session's
 recorded suffix follows below its certified end and no further, so the two
-apply the same records only where a tenure's blocks land in LSN order, no
-block lands behind a recovery, the load that raised the end installed over
-no damage, and no block that load took for a hole reads whole later.
+are credited with agreement on the applied records only where a tenure's blocks
+land in LSN order, no block lands behind a recovery, the load that raised the
+end installed over no damage, and no block that load took for a hole reads whole
+later.
 The model raises a suffix's certified end in the recovery's own step, and the
 code stores it in a later write of `open_suffix`. Where the tenure ends ahead of
 that write, a block between the two ends and at or above the cut that then fails
 its identity or crc check refuses the model's next load, and is a tail to the
-code's unless a later block of the suffix passes its checks.
+code's if it is the first hole the code reads in that suffix and nothing later
+that it reads there passes both checks.
 
 ### Replay against the suffix log and its store steps
 
@@ -4480,7 +4482,8 @@ uncertified limit its case binds (2 for `uncertifiedCap`, 4 for every other)
 and the model's SHA-256. `suffix_fixtures` writes them under the one seed
 `0x5f00`. Five recipes
 pick one of two pending blocks at a `complete`; at seven more seeds, each
-`0x10000` above the one before, those five recipes gave the same states.
+`0x10000` above the one before, those five recipes are not sampled by the
+committed traces.
 
 `crates/kestrike/src/storage/suffix_replay_tests.rs` replays the opening steps
 of each: it drives a `SuffixLog` and the store's record through each trace up
@@ -4490,7 +4493,7 @@ in twenty-seven traces. Of `handoffResumeAdmitsFill`, which opens with
 `uncertifiedCap` are driven to their last state. The other runs stop ahead of a
 `corrupt`, a `lose` or a `stopFills`, and `frontierBehindHole` ahead of its
 ninth step, a `land` of block 2 while block 1 is pending: the log hands its
-writer the front block alone. 53 later steps of the driven actions stand behind
+writer the front block alone. 52 later steps of the driven actions stand behind
 a stop.
 
 An append is `frame` and `record` with an INSERT, a REMOVE or a REPLACE. Behind
