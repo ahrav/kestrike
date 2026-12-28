@@ -89,6 +89,12 @@ bytes and one response buffer of 16,384 bytes are 18,874,368 bytes, nine
 times 2,097,152. A case of the crate reads the `ExecStart` line of this page
 and holds its pools and their nine pages.
 
+The program's window is 16 fragments, for its session and for each get, and
+its gets may hold 16 receive buffers for each of the `--slots` at once: 32
+here, 524,288 bytes of the nine pages. They come from the receive buffers
+that `--reserve` leaves, 424 of the 1,024, so these pools take 26 slots at
+the most, and a start with more is refused at its driver's stage.
+
 A pool's buffer length is a power of two of at least 4,096 bytes that divides
 the page size. A start refuses any other length ahead of its first stage.
 
@@ -162,12 +168,18 @@ device host took 0.26 to 0.27 s; that reading sizes nothing.
 
 Behind its signal guard a SIGINT or a SIGHUP stops a client as the service
 manager's SIGTERM does, each where the client was not started with that
-signal ignored. Ahead of the guard each keeps the action the client was
+signal ignored, until the client must keep its custody, as the end of this
+paragraph says. Ahead of the guard each keeps the action the client was
 started with. A client prints nothing at the signal: its next line is its
 `END` line, behind the release, and a stop ahead of ready first waits out
 the bring-up. SIGQUIT, the terminal's quit key, keeps its default action
-while no park stands: it ends the client where it stands, with the device
-in use and no `end` record.
+until then as well: it ends the client where it stands, with the device
+in use and no `end` record. A client that must keep its custody sets SIGINT,
+SIGHUP and SIGQUIT ignored ahead of its park: a client asked to contain, by
+its port behind a stop the device does not prove or by a watchdog whose
+deadline passed, sets them ahead of its write of the native log, which the
+next paragraph names, and a client that holds behind its release with its
+network function in reach sets them ahead of its attempt at its `end` record.
 
 A client parks, in place of exiting, where its custody of the device may not
 end. The parked process is that custody and does not exit by itself. The
@@ -182,13 +194,26 @@ and behind a listener that failed: the service manager runs no stop job for
 that stop, so no stop timeout ends a park inside it. A stop or a restart of
 the unit ends a park while serving, and one inside the client's own stop, the
 same way. None of these
-contains the device. As it parks, the client makes at most one attempt at a
+contains the device. A client asked to contain first writes the native log
+of its environment's initialization, the drivers' probe report, on the error
+stream, as a best effort of at most two seconds: the journal can hold that
+log whole, in part or not at all, one line of it can stand behind the park's
+lines or inside them, and the park follows in each case. As it parks, the client makes at most one attempt at a
 line that ends `custody stays held until the host is contained`, so a
-journal without that line shows nothing. The same attempt writes a second
+journal without that line shows nothing, and a client that a quit did not
+end need not have parked yet. The same attempt writes a second
 line:
 `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`.
 A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
 quit end no park, and neither does SIGTERM, which its guard holds.
+
+A start that its registration or its port's attach refuses has its network
+function shown stopped ahead of everything its release gives back. Where
+that stop is not shown, the start parks with its arena mapped and its
+registration standing where one was made, and its `end` record names
+`PortStop` as held where the record was published: the reading of the two
+records below then refuses a later start in that state directory until the
+record is removed.
 
 A client's stop is unresolved where it parked, where its process is gone
 with neither an `END` line of its run nor a refusal ahead of its first stage

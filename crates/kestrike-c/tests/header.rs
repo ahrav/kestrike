@@ -204,8 +204,7 @@ fn unbudgeted(first: &str) -> String {
 /// `first`, the text of the first program, as a caller writes a slot of an
 /// owner and its standby: a second peer at the next address, a second
 /// client as the first, both endpoints in the record's one slot, a second
-/// buffer for a put's fragments, so that each client has one to send from,
-/// and fetch boxes that both clients' share of the receive buffers holds.
+/// buffer for a put's fragments, so that each client has one to send from.
 /// Each change replaces one statement of the program, which the copy must
 /// hold, so the copy differs from the first program by its two endpoints
 /// alone.
@@ -231,7 +230,6 @@ fn paired(first: &str) -> String {
             "\tkestrike_client client;\n",
             "\tkestrike_client client;\n\tkestrike_client both[2];\n",
         ),
-        ("client.fetch_boxes = 256;", "client.fetch_boxes = 128;"),
         ("config.peers_count = 1;", "config.peers_count = 2;"),
         (
             "config.clients = &client;",
