@@ -584,8 +584,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 .then(|| self.arena.acquire(PoolKind::Maintenance).ok())
                 .flatten();
             // The block is taken only with a buffer in hand, so a missing buffer leaves it pending for the next
-            // stage; the log charges the block to the recovery I/O share at this tick and encodes its unit into the
-            // buffer's first unit, and a block the share refuses stays queued.
+            // stage; the log charges the block to the recovery I/O share at this tick, and a block the share refuses
+            // stays queued.
             let (share, tick) = (&mut self.recovery_io, self.recovery.now());
             let taken = buffer.and_then(|mut buffer| {
                 let (lsn, count) = log.take_within(share, tick, buffer.bytes_mut())?;
