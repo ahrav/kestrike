@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 173 |
+| Revision | 174 |
 | Status | DRAFT |
 | Outcome | The wave restarts its zone and color's hosts that own a shard in place under the deploy gate and reads `Done`, or it stands halted or held with no further admission, where an admitted action is released only on its evidence or by an approved `Abandon` (step 7) and an action with neither stands unreleased; or before any send step 1 cannot verify the release against its format comparison record, or a planned rollback's release against its own, or cannot read one of its two lists, or gets a verdict from no run of a comparison, or its list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the target's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the target's declared shard record read range, or step 1 reads a shard record stored in a format that lies outside that range, or either of its lists shows a build that declares writes of shard record format 5, 6 or 7 while the target's declared row for the shard record reads below 7, or its list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the target's declared recovery block read range, or a retained shard record is stored in a format that lies outside the target's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, or a stored replacement receipt's format lies outside the receipt read range of the target or of a reconciler of the zone or cannot be read, or, while a stored shard record states single reach, the target, a planned rollback's artifact or a build that a host of the zone runs or can start is not shown to carry the single-reach window rule, or the record of an active volume names no shard while `{approver}` has accepted no list that holds the volume, or cannot be read, and the procedure ends there with the current artifact in place and no start sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the release is installed, or a `Start` or a `Rollback` of the release sent earlier has no decision read and can still install one, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Start` for a later color waits for an escalation's answer past step 3's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3). For a host's crossing (step 9): the controller stands bound under the record of the build crossed to, with the services that step stopped still stopped; or the host is withheld with its record, its binding and its services as they were; or the step stopped between its items 3 and 6, with nothing released, the record in the directory, the services item 3 stopped still stopped, each mask item 5 set still set and the escalation named; or the step stopped behind its release, with the controller on `nvme`, or with its function gone from the host behind a release that printed the skip's line, no record in the directory and the escalation named. |
 | Applies to / excludes | One wave: the shards whose owners are hosts of one zone and one deployment color. One host's crossing of a mappings format step (step 9), which no wave makes: the gate refuses a `Start` and a `Rollback` across such a step, and the host crosses with its owner stopped. Excludes a rollback ([RB-rollback](RB-rollback.md)) and a stop now ([RB-emergency-stop](RB-emergency-stop.md)). |
@@ -2073,6 +2073,9 @@ Beside this step: [what the code does](#the-code-at-step-9).
     [RB-bind-volume](RB-bind-volume.md)'s section on the bind at boot, that unit reads `inactive`, or
     `failed` beside `MainPID=0`, by the read of item 5. Behind a run of this boot that exited 0 it reads
     `active`, which item 5 does not admit, so such a host is withheld here, ahead of the stops of item 3.
+  - The units' files. `systemctl show -p FragmentPath <unit>` prints a path outside `/etc/systemd/system`
+    for each unit of `{lock_units}`: `systemctl mask` sets its link at the unit's name there and refuses a
+    unit whose own file stands there, with `Failed to mask unit: File <path> already exists.` and exit 1.
   - No `reset` unfinished (item 2), and no hosted client on this boot (item 1).
   - The entry. An operator who comes by a line of the build that is installed and is not the writer, a
     refusal that names another format, has no Precondition to meet: the installed build did not write the
@@ -2130,7 +2133,8 @@ Beside this step: [what the code does](#the-code-at-step-9).
      the rule. Where a read fails, release nothing and escalate with the record and the binding as they
      were. Then the masks, on every unit of `{lock_units}` or on none, each one persistent:
      `systemctl mask <unit>`, with no `--runtime`; the read-back `systemctl is-enabled <unit>`, which prints
-     `masked`, for each; and `sync -f -- /etc/systemd/system`, which exits 0. Behind the masks, each unit's
+     `masked`, for each; and `sync -f -- /etc/systemd/system`, which exits 0. The read-back shows the mask
+     in this boot alone; the sync makes it stand across a power cut. Behind the masks, each unit's
      state is read again, by the same `systemctl show`, which prints `masked` and the state it printed
      before, and the rule's reads are made again. Where a mask, its read-back, the sync or one of these
      reads fails, the release does not run: install nothing and bind nothing, leave the masks that were
@@ -2165,7 +2169,8 @@ Beside this step: [what the code does](#the-code-at-step-9).
   each is that service's own procedure, made where the rule admits a start, and the start of an owner
   process is `TBD - BLOCKS EXECUTION`. The step runs no `reset`, removes no store entry, no local record and
   no saved state, and takes no other state directory: the directory's saved state stays byte for byte, and
-  the one change of a name is item 7's move to a `.legacy` name, which keeps the entry's bytes.
+  the one change of a name is item 7's move to a `.legacy` name, which keeps the entry's bytes; that move's
+  lock also sets the mode of `bind.lock` to `0600`, where a build of format 3 left `0644`.
 - **Timeout:** `{bind_wait}` for the release and for the bind, each from its start to its return, on the
   operator's clock.
 - **Deviation:** output that is missing or cut proves no success and no refusal, and it does not prove that no
@@ -2203,18 +2208,25 @@ Beside this step: [what the code does](#the-code-at-step-9).
   inside item 8 stops the step: move nothing further, start no process that takes the lock, keep the units
   masked and escalate. A boot in any stretch of the step asks for the reads below and an escalation, and
   for no second try, and so do missing output, an exclusion that was lost and a holder that nobody
-  explains. The reads: the boot ID against the one item 1 kept; `systemctl is-enabled <unit>` for each unit
-  this step masked; `LC_ALL=C ls -la {bind_state_dir}`; the driver link; and the rule. What a boot leaves,
-  by the stretch it falls in. Ahead of the masks' sync: a mask can be gone, and a unit of `{lock_units}`
-  can have started; where that is the unit of the bind at boot, it can have bound again over the record,
-  which the read of the driver link shows. Behind the masks' sync and ahead of the release: the masks
+  explains. The reads: the boot ID against the one item 1 kept; `systemctl is-enabled <unit>` and item 5's
+  `systemctl show` for each unit this step masked; `LC_ALL=C ls -la {bind_state_dir}` and, where it lists an
+  entry `mappings`, the Target proof's read of the record's lines; the driver link; and the rule. What a
+  boot leaves, by the stretch it falls in. Ahead of the masks' sync: each mask can be gone, one whose
+  read-back printed `masked` among them, and each unit of `{lock_units}` can have started; where that is the
+  unit of the bind at boot, it can have bound again over the record: the driver link then ends in
+  `/vfio-pci`, and the record's `boot=` line holds the ID of this boot. Behind the masks' sync and ahead of
+  the release: the masks
   stand. In both, where no such bind ran, the binding is gone with the boot: a boot between the masks and
   the release makes the record one of an earlier boot,
   which the Precondition's rule on such a record alone crosses, and this step releases none. Behind the
   release, with no move made: the masks stand, the directory holds no record, and each staging entry
   stands as the release left it. Around the move: a move that had not ended at exit 0 can stand or be
-  undone, so an entry can be back under its staging name. Behind the bind and
-  ahead of the hand-back: the masks stand, and the record is the installed build's and of an earlier boot.
+  undone, so an entry can be back under its staging name. Behind a move that ended at exit 0 and ahead of
+  the bind: the masks stand, the directory holds no record, and each moved entry stands under its `.legacy`
+  name. Behind the bind and
+  ahead of the hand-back: the masks stand, and the record is the installed build's and of an earlier boot;
+  where that build is of format 3, as behind a return, no command of it ends such a record, and the host
+  has no crossing by this step.
   An operator who takes the step up between two items makes four reads ahead of the next item: the boot ID
   equals the one item 1 kept; `systemctl is-enabled <unit>` prints `masked` for each unit this step masked;
   behind item 6, `LC_ALL=C ls -la {bind_state_dir}` lists no entry `mappings` and the driver link ends in
@@ -2255,7 +2267,7 @@ Beside this step: [what the code does](#the-code-at-step-9).
 
 ## What has been run of step 9
 
-The crossing ran once on one `ebs` host, on 26 December 2026: the bind and the release of a build of
+The crossing first ran on one `ebs` host, on 26 December 2026: the bind and the release of a build of
 format 3 and of a build of format 4, in both directions, seven commands. The build of format 3 is commit
 `a6887b8829ef`, 33 landings ahead of `fb7eb6773d`, the first parent of the merge that moved the format
 to 4; `binder.rs`, `mappings.rs` and `lock.rs` of the bind module and the tool's `kestrike-bind.rs` are
@@ -2265,8 +2277,7 @@ record and the device as they were. It was the bind and the release alone: no in
 listing, move or saved state was part of it, and no hosted client had started on that host or that boot.
 It did not show: a release under a namespace that something holds, an ENI in the record, a record of an
 earlier boot, a second owner's directory, a bind without `--allow-no-iommu`, the kinds `nvme` and `hdd`.
-The tool of format 3 was built with another commit's lock file. Step 9 as a whole is unrehearsed at every
-rung.
+The tool of format 3 was built with another commit's lock file.
 
 On one aarch64 worker with no cache device and no VFIO module, as root of a user namespace for
 `kestrike-bind` and as an unprivileged user for the other programs, the release, the bind and the soak of
@@ -2283,6 +2294,34 @@ the build of format 4 removed its record and its own empty staging file and kept
 and the staging entry its sweep keeps. The Target proof's read of the record's lines ran over one record
 of each format and printed the lines that field states. No mask was set in those runs, and no boot fell
 in one.
+
+On 28 December 2026 the masks, the release, the move, a copy in the place of the install, the bind and the
+hand-back ran in both directions on one aarch64 `ebs` host (Linux 6.12, systemd 252, `/etc` and the state
+directories on one XFS), with the build of format 3 above and a build of format 4, commit `c399a0bb0ec9`.
+Two stand-in units stood for `{lock_units}`, and in two histories the unit of the bind at boot beside them.
+It was thirteen histories, eleven of them with one boot each: behind the masks and ahead of their sync,
+behind the sync, behind the release, behind the move, and behind the bind. Each state behind a boot was one
+that the Deviation states. No release, move or bind of the sequence failed: 19 binds printed `bound`, 18 by
+hand and 1 by the unit of the bind at boot, 11 releases printed `released`, and 6 moves ended at exit 0.
+The masks that were synced stood in 8 of 8 boots, 4 of them resets behind the release or the move. Of the
+3 resets ahead of the sync, each one second behind the last read-back `masked`, 2 left no mask and the
+units had started, and in 1 of the 2 the unit of the bind at boot had bound again over the record: the
+driver link ended in `/vfio-pci` and the record was of the new boot. The resets were `reboot -f -n`, which
+made no `sync` ahead of its reboot call under `strace`; one reset more, by
+`systemctl reboot --force --force`, which made one, kept both masks and shows nothing of a power cut.
+`systemctl mask` refused, once, a unit whose own file stood in `/etc/systemd/system`, with the line the
+Precondition quotes and exit 1. Behind the orderly boot that followed the sync, the release of the build of
+format 3 kept its record of the earlier boot with `Mappings(Boot)` and exit 1, once; it was not run over
+such a record behind a return. The move of the build of format 4 set `bind.lock` from mode `0644` to
+`0600`. In both directions, in the history with no boot, `systemctl unmask` gave each unit back as
+`enabled`, the value item 5 kept, and started none. It did not show: a cut inside an act, since each reset
+fell one second behind an act's end; a rate at which a mask is lost, the count being of one host; a boot
+between the install and the bind; an `io2` volume, the volume being `gp3`, which the Precondition
+withholds; steps 1 and 2 of RB-bind-volume, or a bind without `--allow-no-iommu`; an owner process, a
+hosted client, saved state, a second owner's directory, an ENI, the kinds `nvme` and `hdd`; on the return,
+a staging entry ahead of the later build's release. The tool of format 3 was built with a lock file
+resolved on that day, since its commit holds none. Step 9 as a whole stays unrehearsed at every rung:
+items 1 to 4 and the install of item 8 had nothing to act on in that run.
 
 ## Rehearsal (game day GD-12)
 
