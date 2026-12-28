@@ -279,6 +279,7 @@ pub struct Storage<P: Platform> {
     pub(super) close: CloseCursor,
     /// Budgeted maintenance's root gate and cursors, outside every mapping.
     pub(super) maintain: super::maintain::MaintainCursor,
+    pub(super) deadlines: super::expire::DeadlineRegions,
     /// The finalization cursor, outside every mapping.
     pub(super) finalize: FinalizeCursor,
 }

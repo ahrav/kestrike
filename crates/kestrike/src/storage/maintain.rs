@@ -246,7 +246,6 @@ pub(super) struct MaintainCursor {
     pub(super) evicted_units: AtomicU64,
     pub(super) by_place: AtomicU64,
     pub(super) swept_clean: AtomicUsize,
-    pub(super) deadlines: super::expire::DeadlineRegions,
     window: std::sync::Mutex<Window>,
 }
 
@@ -268,7 +267,6 @@ impl MaintainCursor {
             evicted_units: AtomicU64::new(0),
             by_place: AtomicU64::new(0),
             swept_clean: AtomicUsize::new(usize::MAX),
-            deadlines: super::expire::DeadlineRegions::start(),
             window: std::sync::Mutex::new(Window::idle()),
         }
     }

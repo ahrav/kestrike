@@ -228,7 +228,7 @@ impl<P: Platform> Storage<P> {
             let chosen = sweep(
                 tables,
                 live,
-                &self.maintain.deadlines,
+                &self.deadlines,
                 sample,
                 visits,
                 &mut report,
