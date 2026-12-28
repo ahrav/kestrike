@@ -801,22 +801,26 @@ enum Parameter {
     Fifo,
     /// A file that holds `Y` and whose mode grants no read.
     Closed,
+    /// A link to `/proc/self/mem`, which opens as a regular file and fails its first read with `EIO`.
+    Failing,
 }
 
 /// A parameter that stands and gives no text may hold `Y`, so `vfio` is `unreadable` for it, beside
 /// an IOMMU group and beside none, and `vfio_noiommu` is null. A directory and a FIFO at the
 /// parameter's name give no user a text. A file of mode 0 gives none to a user whom its mode bits
-/// bind; a user who passes them, as root does, reads its `Y`, and the row then holds `noiommu`. The
-/// control rows hold the facts of an absent parameter and of each text. A read that waited for the
-/// FIFO's writer fails the case at the bound.
+/// bind; a user who passes them, as root does, reads its `Y`, and the row then holds `noiommu`. A
+/// link to `/proc/self/mem` opens for every user and gives none its first read. The control rows
+/// hold the facts of an absent parameter and of each text. A read that waited for the FIFO's
+/// writer fails the case at the bound.
 #[test]
 fn a_noiommu_parameter_that_stands_unread_makes_vfio_unreadable() {
-    use Parameter::{Absent, Closed, Directory, Fifo, Holds};
+    use Parameter::{Absent, Closed, Directory, Failing, Fifo, Holds};
     // What stands, `vfio` beside an IOMMU group and beside none, and `vfio_noiommu`.
-    let rows: [(Parameter, [&str; 2], Option<&str>); 7] = [
+    let rows: [(Parameter, [&str; 2], Option<&str>); 8] = [
         (Directory, ["unreadable", "unreadable"], None),
         (Fifo, ["unreadable", "unreadable"], None),
         (Closed, ["unreadable", "unreadable"], None),
+        (Failing, ["unreadable", "unreadable"], None),
         (Absent, ["iommu", "unavailable"], None),
         (Holds("N"), ["iommu", "unavailable"], Some("N")),
         (Holds("Y"), ["noiommu", "noiommu"], Some("Y")),
@@ -845,6 +849,7 @@ fn a_noiommu_parameter_that_stands_unread_makes_vfio_unreadable() {
                 Holds(text) => fs::write(&parameter, text).expect("the parameter is written"),
                 Directory => fs::create_dir(&parameter).expect("the directory is made"),
                 Fifo => fifo(&parameter),
+                Failing => symlink("/proc/self/mem", &parameter).expect("the link is made"),
                 Closed => {
                     fs::write(&parameter, "Y").expect("the parameter is written");
                     fs::set_permissions(&parameter, fs::Permissions::from_mode(0o000))
