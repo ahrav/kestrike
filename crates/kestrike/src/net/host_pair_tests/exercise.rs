@@ -747,11 +747,13 @@ const SIM_TENURE: (u64, u32) = (1, FIRST_EPOCH);
 
 /// A fill of three keys, then a fill of two keys from a first key above them, over the simulated owner.
 /// Behind each, `check` over the first three keys gives `ok` with the line's own words, the open's word
-/// and a first hit behind the load's wait. Behind both, a
-/// check of five keys passes, and one of six fails on the sixth, which no fill wrote, as a miss behind a
-/// fresh open. A second fill that wrote at the first's numbers would leave the bytes of its own pass
-/// there. The first load idles its wait behind its last PUT: the pump's clock moves by the wait and more.
-/// A line at another epoch than the session's fails as no line of the session, with no key read.
+/// and a first hit behind the load's wait. The second fill writes at another generation than the first,
+/// so one that wrote at the first's numbers would leave other bytes there and fail the second check.
+/// Behind both, keys 3 and 4 read with exact bytes at the second fill's generation and key 5, which no
+/// fill wrote, reads as a miss; a check of four keys at the first fill's generation fails on the fourth
+/// as other bytes, behind its first hit. The first load idles its wait behind its last PUT: the pump's
+/// clock moves by the wait and more. A line at another epoch than the session's fails as no line of the
+/// session, with no key read.
 #[test]
 fn a_fill_from_a_first_key_above_the_filled_keys_leaves_every_filled_key_as_the_check_reads_it() {
     over_the_simulated_owner(1, |client, pump| {
