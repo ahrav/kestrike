@@ -1213,6 +1213,28 @@ fn a_short_run_of_three_phases_gives_a_record_and_one_with_mismatched_gets_is_re
     );
 }
 
+/// A reader that takes a line of today's members alone refuses the run, and one that counts a wait as a refusal or a restart refuses its phase's counts.
+#[test]
+fn a_run_under_the_planned_turn_gives_the_record_of_the_same_run_with_no_wait_stated() {
+    let both = with_both();
+    let plain = both.recorded(RECORD).unwrap();
+    let lines = both.composed.matches("\"writes_failed\":").count();
+    assert_eq!(lines, 7, "five phases and two phases of fills");
+    let waited = Files {
+        composed: (both.composed).replace("\"writes_failed\":", "\"waits\":61,\"writes_failed\":"),
+        ..files()
+    };
+    assert_eq!(waited.recorded(RECORD), Ok(plain));
+    let other = Files {
+        composed: (both.composed).replace("\"writes_failed\":", "\"waited\":61,\"writes_failed\":"),
+        ..files()
+    };
+    assert_eq!(
+        other.recorded(RECORD),
+        Err("the composed file: line 2".to_owned())
+    );
+}
+
 const FIVE_CAUSES: &str = "\"refused\":{\"reserve CleanReserve\":40,\"reserve ObjectSlotsFull\":2,\"reserve PayloadFull\":7,\"reserve RetiredPressure\":11,\"unrepeated\":5}";
 
 #[test]
