@@ -179,7 +179,10 @@
 //!   ([`Stages::unpin`]): whole where the environment finished or its
 //!   initialization made no native call, and of the arena's range alone
 //!   behind an initialization that may have probed, whose libraries' pages
-//!   stay pinned for the life of the process. A held release ends no pin.
+//!   stay pinned for the life of the process. A release that holds ahead
+//!   of the arena's release reaches no [`Stages::unpin`], so the ring and
+//!   its pins stand; one that holds at the arena's release has ended them,
+//!   behind the devices' proven stop.
 //! - With [`MarkKeeper::Start`], `run` writes the boot mark before the arena stage maps device memory. After a successful release, `lifted` attempts removal if the report records [`ReleaseStage::PortStop`], the arena stage failed, or the environment refused the start before probing. A start that claimed the network function alone beside a recorded controller keeps its mark where the registration or the caller's attach refuses it. A retained mark blocks later starts in the same directory during the same boot.
 //!
 //! [`Stages`] binds each acquisition and release. [`Native`] binds the

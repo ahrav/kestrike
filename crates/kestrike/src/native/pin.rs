@@ -26,7 +26,9 @@
 //!   refuses is kept ([`refused`]): the EAL fails that page's allocation
 //!   and may go on with another, so the environment refuses by the kept
 //!   name once its initialization returns. The EAL decides when it frees a
-//!   page, and that page leaves the table at its unmap.
+//!   page: it unmaps the page and then calls [`released`], which takes the
+//!   page out of the table. An unmap by itself ends no pin, so the pages of
+//!   an EAL that was finalized stay pinned until [`end`].
 //! - The table pins what the process maps: the arena's range and the pages
 //!   the EAL maps. It has [`SLOTS`] slots of at most [`PIECE`] bytes each,
 //!   and [`Pins::pin`] refuses a range that finds no free slot.
