@@ -86,9 +86,10 @@ const USAGE: &str = concat!(
     "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as ",
     "behind any panic the process contained; the next start follows a reset\n",
     "  10  the mark of the boot in the state directory refused the start, with no memory of the dataplane ",
-    "taken and no device touched: a mark of this boot stands that no proven stop lifted, or the mark ",
-    "cannot be read, told stale or removed; the run's line says which refusal it is, and names the reboot ",
-    "where one is asked\n",
+    "taken and no device touched: a mark of this boot stands that no proven stop lifted, at its name or ",
+    "where a removal set it aside, or the mark cannot be read, told stale or removed, or the directory ",
+    "cannot be listed for it; the run's line says which refusal it is, and names the reboot where one is ",
+    "asked\n",
     "  11  the serving tenure ended as planned: a roll at its bound, a restart request, or a transfer that ",
     "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  behind a start or a stop that leaves a device unproven the process does not end: it keeps its ",
@@ -305,6 +306,7 @@ fn ran_in(line: &[&str], boot: Option<&str>) -> Ran {
             metadata: &Unread,
             cpus: &plan::recovery_cpus,
             memory: &|| Ok(BUDGETS),
+            entered: &|_, _| Ok(()),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -599,6 +601,7 @@ fn a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted() {
             metadata: &Unread,
             cpus: &|| sample.clone(),
             memory: &|| Ok(BUDGETS),
+            entered: &|_, _| Ok(()),
             err: &mut direct,
             lines: &handoffs,
         };
@@ -666,6 +669,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
                 metadata: &Unread,
                 cpus: &plan::recovery_cpus,
                 memory: &memory,
+                entered: &|_, _| Ok(()),
                 err: &mut direct,
                 lines: &handoffs,
             };
@@ -733,7 +737,7 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
             let mut direct = Vec::new();
             let handoffs = || patient(Kept::default(), Kept::default());
             let line = words(&line(&config, "1", "none"));
-            let status = on(&host, &line, &mut direct, &handoffs);
+            let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
             (
                 status,
                 String::from_utf8(direct).expect("the lines are text"),
@@ -762,19 +766,35 @@ fn a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_ha
         "a process's own run that reads no meminfo of its host goes on, and one that takes the kernel's \
          count for bytes names 2359295"
     );
+    let over = format!(
+        "the host reports 2415918080 bytes of memory, fewer than the 2415919104 bytes the budgets of its \
+         owners admit: this start's {} 2415919104 bytes",
+        config.display()
+    );
+    assert_eq!(
+        own(Some(
+            "MemTotal:        2359295 kB\nMemAvailable:    2359296 kB\n"
+        )),
+        (1, said(&over)),
+        "a process's own run that enters no budgets in its host's table goes on"
+    );
     removed([files, state]);
 }
 
 /// MARK-BEFORE-MEMORY through a whole run. A mark of the running boot ends the run with status 10 and the
 /// admission's line: the mark stands, no other entry changes, and the owner lock is free behind the run. So
-/// does every mark where the host's boot does not read. A mark of another boot is removed, and the run goes
+/// does every mark where the host's boot does not read, and so does a mark of the running boot that stands at
+/// a process's aside name alone, where a removal set it aside, in a line that names that entry. A mark of
+/// another boot is removed, and the run goes
 /// on to its next steps under the mark. A run whose boot does not read ends with status 1 ahead of them: on a
 /// host its configuration lists as one that may run without an IOMMU, since it can lay no mark, and on an
 /// unlisted one, since its mappings are held to no boot. So ends a run on a host whose boot is another than
 /// the one the mappings name. Behind a start that ended ahead of its dataplane the listed run leaves no mark.
-/// A run that reads no mark, one that starts a listed host with no boot id, and one that goes on, on an
-/// unlisted host, over a boot id it could not read or over another boot's mappings each fail it: the line of
-/// the assignment's read would stand where the start's does.
+/// A run that reads no mark, one that reads the mark's name alone, and one that goes on, on an unlisted
+/// host, over a boot id it could not read or over another boot's mappings each fail it: the line of the
+/// assignment's read would stand where the start's does. So does one that starts a listed host with no boot
+/// id: where it still holds the mappings to the boot, the line of the mappings held to no boot would stand
+/// where the line of the mark that is not laid does.
 #[test]
 fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up() {
     let _locks = locking();
@@ -797,6 +817,17 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
     assert_eq!(run(&config, None), (10, unread.to_owned()));
     assert_eq!(snapshot([&files, &state]), before);
     drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
+
+    let aside = state.join("cell-unstopped.4242.aside");
+    std::fs::rename(&mark, &aside).expect("the mark at a process's aside name alone");
+    let before = snapshot([&files, &state]);
+    let set_aside = "kestrike-owner: run: cell-unstopped.4242.aside holds this boot's id: a process may have \
+                     taken this state directory's device in this boot, and no stop of it was proven; reboot \
+                     the host before the next start\n";
+    assert_eq!(run(&config, Some(BOOT)), (10, set_aside.to_owned()));
+    assert_eq!(snapshot([&files, &state]), before);
+    drop(OwnerLock::acquire(&state).expect("the lock is free behind a refused run"));
+    std::fs::remove_file(&aside).expect("the entry at the aside name");
 
     std::fs::write(&mark, EARLIER).expect("a mark of another boot");
     let (status, lines) = run(&config, Some(BOOT));
@@ -850,7 +881,7 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
         let (out, err) = (Kept::default(), Kept::default());
         let handoffs = || patient(out.clone(), err.clone());
         let line = words(&line(&config, "1", "none"));
-        let status = on(&host, &line, &mut direct, &handoffs);
+        let status = on(&host, &trees.join("locks"), &line, &mut direct, &handoffs);
         let direct = String::from_utf8(direct).expect("the lines are text");
         (status, format!("{direct}{}", err.text()))
     };
@@ -2331,6 +2362,7 @@ fn termed() {
         metadata: &Unread,
         cpus: &plan::recovery_cpus,
         memory: &|| Ok(BUDGETS),
+        entered: &|_, _| Ok(()),
         err: &mut direct,
         lines: &handoffs,
     };

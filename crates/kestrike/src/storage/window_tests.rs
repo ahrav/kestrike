@@ -1,17 +1,24 @@
 //! Among candidate windows, the kept run favors the fewest residents and breaks ties by favoring the fewest read residents.
 
+use std::sync::atomic::Ordering;
+
 use super::IO_UNIT;
 use super::attempt_tests::invalidate;
+use super::evict::{Admit, Commit};
 use super::extent::HeldPhase;
 use super::lookup_tests::{key, lookup, publish};
-use super::maintain_tests::{evicted_by, generous, resident, storage_capped, watermarks};
+use super::maintain::MaintainReport;
+use super::maintain_tests::{
+    evicted_by, generous, maintain, resident, storage_arena, storage_capped, watermarks,
+};
 use super::owner::Storage;
-use super::owner_fixture::held_units;
+use super::owner_fixture::{held_units, poison_shard};
 use super::publish_tests::RETRIES;
 use super::reserve::ReserveError;
 use super::tables::release_extent;
 use super::test_platform::TestPlatform;
 use super::window::{REST_PASSES, ROUND, Stepped};
+use crate::index::ShardIndex;
 
 const UNITS: usize = 32;
 const SLOTS: usize = 40;
@@ -166,11 +173,13 @@ fn a_round_of_four_spans_with_no_position_rests_for_twelve_passes_of_steps() {
     let live = storage.live_pool().unwrap();
     let step = || {
         let mut access = live.lock().unwrap();
-        let (stepped, scanned, named) =
-            storage
-                .maintain
-                .window()
-                .step(&mut access.tables(), live, KEPT as u32, 10);
+        let (stepped, scanned, named) = storage.maintain.window().step(
+            &mut access.tables(),
+            live,
+            KEPT as u32,
+            10,
+            (u64::MAX, &|_| false),
+        );
         access.release();
         assert!(named.is_none(), "{named:?}");
         (stepped, scanned)
@@ -254,4 +263,495 @@ fn a_unit_that_no_slot_holds_keeps_the_window_clear_of_it() {
         0,
     );
     access.release();
+}
+
+#[test]
+fn a_window_spares_the_object_published_into_the_kept_run_since_the_run_last_stood() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "of the windows at units 8, 9 and 10, each two unread residents, the lowest"
+    );
+    assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11, 20, 25 and 31");
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(
+        held_units(&storage, id),
+        (8, 2),
+        "the one run of two units or more is the kept run, taken from its start"
+    );
+    assert_eq!(
+        runs(&storage),
+        (5, 2, 0),
+        "units 10 and 11 stand under the kept run of four, and five free units meet the low mark"
+    );
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "the window at unit 8 holds the new object alone, the one at 9 a unit of it, and the one at 10 two older residents"
+    );
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 13, 14, 21, 26]);
+    assert_eq!(
+        missing(&storage, 40..=40),
+        [0u8; 0],
+        "the new object is found"
+    );
+    assert_eq!(runs(&storage), (7, 4, 0), "units 10 to 13 are one run");
+}
+
+#[test]
+fn a_span_with_a_new_object_in_every_position_passes_the_round_on_and_spares_both() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    free(&storage, &[9, 10, 14, 15]);
+    assert_eq!(
+        runs(&storage),
+        (9, 4, 0),
+        "units 8 to 11, 13 and 14, 20, 25 and 31"
+    );
+    assert_eq!(evicted_by(&storage, 60), 0, "the run stands");
+    let right = publish(&storage, key(41), u64::MAX, &resident(2));
+    let left = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(
+        (held_units(&storage, right), held_units(&storage, left)),
+        ((13, 2), (8, 2)),
+        "the first takes the run of two units and the second the start of the kept run"
+    );
+    assert_eq!(runs(&storage), (5, 2, 0), "units 10 and 11, 20, 25 and 31");
+    assert_eq!(
+        evicted_by(&storage, 60),
+        4,
+        "the windows at units 8, 9 and 10 each hold a new object, so the round's second span, units 0 to 3, goes"
+    );
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [1, 2, 3, 4, 9, 10, 11, 12, 14, 15, 21, 26]
+    );
+    assert_eq!(
+        missing(&storage, 40..=41),
+        [0u8; 0],
+        "both new objects stay"
+    );
+    assert_eq!(runs(&storage), (9, 4, 0), "units 0 to 3 are one run");
+}
+
+#[test]
+fn a_lease_behind_the_new_object_passes_the_round_on_and_spares_the_object() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    assert_eq!(evicted_by(&storage, 60), 2, "the window at unit 8");
+    let mut reader = storage.register().unwrap();
+    let lease = lookup(&mut reader, &key(13), RETRIES).unwrap();
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(held_units(&storage, id), (8, 2));
+    assert_eq!(
+        evicted_by(&storage, 60),
+        4,
+        "the windows at units 8 and 9 hold the new object and the one at 10 the leased unit 12, so the round's \
+         second span, units 0 to 3, goes"
+    );
+    drop(lease);
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [1, 2, 3, 4, 9, 10, 11, 12, 21, 26]
+    );
+    assert_eq!(
+        missing(&storage, 40..=40),
+        [0u8; 0],
+        "the new object is found"
+    );
+    assert_eq!(runs(&storage), (9, 4, 0), "units 0 to 3 are one run");
+}
+
+#[test]
+fn a_new_object_is_given_up_behind_a_whole_round_that_found_no_position() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    assert_eq!(evicted_by(&storage, 60), 2, "the window at unit 8");
+    let met = storage.maintain.met_step.load(Ordering::Relaxed);
+    let mut reader = storage.register().unwrap();
+    let leases: Vec<_> = (1..=31u8)
+        .filter(|n| ![9, 10, 11, 12, 21, 26].contains(n))
+        .map(|n| lookup(&mut reader, &key(n), RETRIES).unwrap())
+        .collect();
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(held_units(&storage, id), (8, 2));
+    let live = storage.live_pool().unwrap();
+    let step = || {
+        let mut access = live.lock().unwrap();
+        let stepped = storage.maintain.window().step(
+            &mut access.tables(),
+            live,
+            KEPT as u32,
+            10,
+            (met, &|_| false),
+        );
+        access.release();
+        stepped
+    };
+    let whole = (ROUND as usize + 1) * SLOTS / 10;
+    assert_eq!(whole, 20);
+    for n in 1..whole {
+        assert!(
+            matches!(step(), (Stepped::Passing, 10, None)),
+            "step {n}: the round's four spans hold the new object or a leased unit in every position"
+        );
+    }
+    let (stepped, scanned, named) = step();
+    assert_eq!((stepped, scanned), (Stepped::Named, 10));
+    assert_eq!(
+        named.map(|(victim, units)| (victim.id, units)),
+        Some((id, 2)),
+        "behind the round the span around the free run gives up the window at unit 8, which holds the new \
+         object alone"
+    );
+    assert_eq!(evicted_by(&storage, 60), 1);
+    drop(leases);
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26]);
+    assert_eq!(missing(&storage, 40..=40), [40]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
+}
+
+#[test]
+fn an_object_stays_new_behind_sixty_five_later_binds_until_the_run_stands() {
+    let storage = filled(&[11, 12, 16, 18, 21, 26]);
+    refuse_four(&storage);
+    assert_eq!(evicted_by(&storage, 60), 2, "the window at unit 8");
+    assert_eq!(
+        runs(&storage),
+        (9, 4, 0),
+        "units 8 to 11, 15, 17, 20, 25 and 31"
+    );
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(held_units(&storage, id), (8, 2));
+    for n in 100..163u8 {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+        free(&storage, &[n]);
+    }
+    for n in [50, 51] {
+        publish(&storage, key(n), u64::MAX, &[n; 100]);
+    }
+    assert_eq!(
+        runs(&storage),
+        (5, 2, 0),
+        "63 binds left again and two stay in runs of one unit; units 10 and 11 stand"
+    );
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "the windows at units 8 and 9 hold the object, which is new by its step whatever was bound behind it"
+    );
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [9, 10, 11, 12, 13, 14, 16, 18, 21, 26]
+    );
+    assert_eq!(missing(&storage, 40..=40), [0u8; 0], "the object is found");
+    assert_eq!(missing(&storage, 50..=51), [0u8; 0]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 10 to 13 are one run");
+}
+
+#[test]
+fn a_window_s_victim_that_the_journal_refuses_leaves_the_call_with_no_more_work() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    storage.with_suffix(|log| log.hold(true)).unwrap();
+    for call in 0..3 {
+        let report = maintain(&storage);
+        assert_eq!(
+            (report.suffix_refused, report.evicted),
+            (1, 0),
+            "call {call}: the window's first victim is named again and its record refused: {report:?}"
+        );
+        assert!(
+            report.headroom.done && !report.more_work,
+            "call {call}: a refused record is no work a turn's next call can do: {report:?}"
+        );
+    }
+    assert_eq!(missing(&storage, 1..=31), [11, 12, 21, 26]);
+    storage.with_suffix(|log| log.hold(false)).unwrap();
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "the same window goes on once the journal takes its records"
+    );
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
+}
+
+#[test]
+fn a_new_object_stays_new_while_evictions_in_flight_stand_for_the_kept_run() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    assert_eq!(evicted_by(&storage, 60), 2, "the window at unit 8");
+    let singles = [50, 51].map(|n| publish(&storage, key(n), u64::MAX, &[n; 100]));
+    assert_eq!(
+        singles.map(|id| held_units(&storage, id)),
+        [(20, 1), (25, 1)],
+        "each takes the lowest run of one unit"
+    );
+    assert_eq!(runs(&storage), (5, 4, 0), "units 8 to 11 and 31");
+    assert_eq!(evicted_by(&storage, 60), 0, "both marks are met");
+    read(&storage, &[1, 2, 4]);
+    let mut pinned = storage.register().unwrap();
+    let protected = pinned.enter().unwrap();
+    let id = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(held_units(&storage, id), (8, 2));
+    assert_eq!(runs(&storage), (3, 2, 0), "two units under the low mark");
+    assert_eq!(
+        evicted_by(&storage, 200),
+        2,
+        "the hand passes the read keys 1, 2 and 4 and takes keys 3 and 5 for the low mark"
+    );
+    assert_eq!(
+        runs(&storage),
+        (3, 2, 2),
+        "the two units in flight stand for the low mark and for the kept run"
+    );
+    drop(protected);
+    drop(pinned);
+    assert_eq!(
+        evicted_by(&storage, 60),
+        2,
+        "units 2 and 4 return apart, and the window at unit 10 holds two older residents"
+    );
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [3, 5, 9, 10, 11, 12, 13, 14, 21, 26]
+    );
+    assert_eq!(
+        missing(&storage, 40..=40),
+        [0u8; 0],
+        "the new object is found"
+    );
+    assert_eq!(missing(&storage, 50..=51), [0u8; 0]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 10 to 13 are one run");
+}
+
+fn fingerprints(storage: &Storage<TestPlatform>, keys: &[u8]) -> Vec<u64> {
+    keys.iter()
+        .map(|&n| storage.route(&key(n)).unwrap().fingerprint())
+        .collect()
+}
+
+fn removed_by(storage: &Storage<TestPlatform>, calls: usize) -> Vec<u64> {
+    let mut removed = Vec::new();
+    for _ in 0..calls {
+        let mut report = MaintainReport::default();
+        let maintained = storage.maintain_into(&mut generous(), &mut report, |member| {
+            removed.push(member.fingerprint);
+        });
+        assert_eq!(maintained, Ok(None));
+    }
+    removed
+}
+
+#[test]
+fn a_window_names_its_victims_outward_from_the_free_run() {
+    let storage = filled(&[11, 21, 26, 30]);
+    read(&storage, &[8, 14]);
+    assert_eq!(runs(&storage), (5, 1, 0), "units 10, 20, 25, 29 and 31");
+    refuse_four(&storage);
+    assert_eq!(
+        removed_by(&storage, 60),
+        fingerprints(&storage, &[10, 12, 9]),
+        "the window at unit 8 holds no read resident: unit 9 lies beside the free unit, then unit 11, then unit 8"
+    );
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26, 30]);
+    assert_eq!(runs(&storage), (8, 4, 0), "units 8 to 11 are one run");
+}
+
+#[test]
+fn a_slot_reused_behind_the_pass_closes_the_positions_over_its_unit() {
+    let storage = storage_arena(
+        UNITS,
+        Some(watermarks(5, 1)),
+        KEPT as usize * IO_UNIT - 2048,
+        1,
+        0,
+        31,
+    );
+    for n in 1..=31u8 {
+        let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
+        assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
+    }
+    free(&storage, &[11, 12]);
+    let mut reader = storage.register().unwrap();
+    let old = lookup(&mut reader, &key(9), RETRIES).unwrap().id();
+    drop(reader);
+    let live = storage.live_pool().unwrap();
+    let step = || {
+        let mut access = live.lock().unwrap();
+        let stepped = storage.maintain.window().step(
+            &mut access.tables(),
+            live,
+            KEPT as u32,
+            10,
+            (u64::MAX, &|_| false),
+        );
+        access.release();
+        stepped
+    };
+    for n in 1..=3 {
+        assert!(matches!(step(), (Stepped::Passing, 10, None)), "step {n}");
+    }
+    free(&storage, &[9]);
+    let new = publish(&storage, key(60), u64::MAX, &[60; 100]);
+    assert_eq!(
+        (new.slot(), held_units(&storage, new)),
+        (old.slot(), (8, 1)),
+        "every other slot is taken and unit 8 is the one run of one unit below the reserve's"
+    );
+    assert_ne!(new.incarnation(), old.incarnation());
+    let (stepped, scanned, named) = step();
+    assert_eq!((stepped, scanned), (Stepped::Named, 1));
+    assert_eq!(
+        named.map(|(victim, units)| (victim.id.slot().0, units)),
+        Some((9, 1)),
+        "the window at unit 8 holds a unit of an incarnation the pass did not read; of those at 9 and 10, each \
+         two residents, the lower, and its unit 9 lies beside the free run"
+    );
+    let victims = [(); 2].map(|()| {
+        let stepped = storage
+            .removal_step(&mut generous(), |_, _| Admit::Place(KEPT as u32))
+            .unwrap();
+        match stepped.commit {
+            Some(Commit::Evicted { victim, .. }) => victim.slot().0,
+            other => panic!("a victim of the window at unit 9 ended {other:?}"),
+        }
+    });
+    assert_eq!(victims, [9, 12], "the slots of keys 10 and 13");
+    free(&storage, &[]);
+    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 13]);
+    assert_eq!(
+        missing(&storage, 60..=60),
+        [0u8; 0],
+        "the new holder of the slot stays"
+    );
+    assert_eq!(runs(&storage), (5, 4, 0), "units 9 to 12 are one run");
+}
+
+#[test]
+fn a_claim_into_a_window_lets_its_victims_go_and_costs_one_window_more() {
+    let storage = filled(&[11, 12, 17, 21, 26, 29]);
+    assert_eq!(
+        runs(&storage),
+        (7, 2, 0),
+        "units 10 and 11, 16, 20, 25, 28 and 31"
+    );
+    assert_eq!(
+        evicted_by(&storage, 1),
+        0,
+        "the marks are met ahead of the refusal"
+    );
+    refuse_four(&storage);
+    let first = storage
+        .removal_step(&mut generous(), |_, _| Admit::Place(KEPT as u32))
+        .unwrap();
+    assert!(
+        matches!(first.commit, Some(Commit::Evicted { victim, .. }) if victim.slot().0 == 9),
+        "unit 9 lies beside the free run: {first:?}"
+    );
+    let claim = publish(&storage, key(40), u64::MAX, &resident(2));
+    assert_eq!(
+        held_units(&storage, claim),
+        (10, 2),
+        "the free units of the window"
+    );
+    assert_eq!(
+        evicted_by(&storage, 60),
+        3,
+        "the window's second victim goes; then of the windows at units 6, 7 and 8 around units 8 and 9 the one clear of the new object"
+    );
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [7, 8, 9, 10, 11, 12, 17, 21, 26, 29]
+    );
+    assert_eq!(
+        missing(&storage, 40..=40),
+        [0u8; 0],
+        "the claim's object is found"
+    );
+    assert_eq!(runs(&storage), (9, 4, 0), "units 6 to 9 are one run");
+}
+
+fn key_of(storage: &Storage<TestPlatform>, used: &mut Vec<u8>, poisoned: bool) -> u8 {
+    let n = (1..=u8::MAX)
+        .find(|n| {
+            !used.contains(n)
+                && (storage.route(&key(*n)).unwrap().shard() == ShardIndex(0)) == poisoned
+        })
+        .unwrap();
+    used.push(n);
+    n
+}
+
+#[test]
+fn a_window_stands_clear_of_a_resident_of_a_poisoned_shard() {
+    let storage = storage_arena(
+        UNITS,
+        Some(watermarks(5, 1)),
+        KEPT as usize * IO_UNIT - 2048,
+        2,
+        0,
+        SLOTS,
+    );
+    let mut used = Vec::new();
+    let at: Vec<u8> = (0..31u64)
+        .map(|unit| {
+            let n = key_of(&storage, &mut used, unit == 9);
+            let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
+            assert_eq!(held_units(&storage, id), (unit, 1));
+            n
+        })
+        .collect();
+    free(&storage, &[at[10], at[11], at[20], at[25]]);
+    assert_eq!(runs(&storage), (5, 2, 0), "units 10 and 11, 20, 25 and 31");
+    poison_shard(&storage);
+    refuse_four(&storage);
+    let reports: Vec<MaintainReport> = (0..60).map(|_| maintain(&storage)).collect();
+    assert_eq!(
+        reports.iter().map(|report| report.contended).sum::<usize>(),
+        0,
+        "no commit meets the poisoned shard"
+    );
+    assert_eq!(
+        reports.iter().map(|report| report.evicted).sum::<usize>(),
+        2,
+        "the windows at units 8 and 9 hold unit 9, whose key the poisoned shard holds; the one at 10 goes"
+    );
+    let mut reader = storage.register().unwrap();
+    let gone: Vec<usize> = (0..31)
+        .filter(|&unit| unit != 9 && lookup(&mut reader, &key(at[unit]), RETRIES).is_err())
+        .collect();
+    assert_eq!(gone, [10, 11, 12, 13, 20, 25]);
+    assert_eq!(runs(&storage), (7, 4, 0), "units 10 to 13 are one run");
+}
+
+#[test]
+fn a_window_whose_commit_meets_a_poisoned_shard_rests_and_tries_no_resident_of_it_again() {
+    let storage = filled(&[11, 12, 21, 26]);
+    refuse_four(&storage);
+    let first = storage
+        .removal_step(&mut generous(), |_, _| Admit::Place(KEPT as u32))
+        .unwrap();
+    assert!(
+        matches!(first.commit, Some(Commit::Evicted { .. })),
+        "{first:?}"
+    );
+    poison_shard(&storage);
+    let refused = maintain(&storage);
+    assert_eq!((refused.contended, refused.evicted), (1, 0), "{refused:?}");
+    let rest = maintain(&storage);
+    assert!(
+        rest.headroom.done && rest.blocked_by_readers_or_io && rest.contended == 0,
+        "the refused window rests: {rest:?}"
+    );
+    let later: Vec<MaintainReport> = (0..60).map(|_| maintain(&storage)).collect();
+    assert_eq!(
+        later.iter().map(|report| report.contended).sum::<usize>(),
+        0,
+        "every resident is the poisoned shard's, so no later window names one"
+    );
+    assert_eq!(storage.maintain_totals().evicted, 0);
 }

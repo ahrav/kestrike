@@ -31,8 +31,9 @@
 //! A filing removes the files of its own input and leaves the file
 //! libFuzzer wrote for another, which a merge's processes can leave in
 //! their shared directory. [`Session::drained`] files such a directory
-//! once per failing input. The worker records the first failing input's
-//! claim in `first-failure.claim`.
+//! once per failing input, or once per kind where files of several
+//! [`KINDS`] hold its bytes and no kept input does. The worker records
+//! the first failing input's claim in `first-failure.claim`.
 //!
 //! A rerun's process takes paths as its arguments. The rerun keeps
 //! its output in the staged directory even when a symlink replaces
@@ -2294,8 +2295,9 @@ impl Session<'_> {
         Ok(())
     }
 
-    /// Files `failure` under the root once for each failing input while
-    /// its directory holds a failure's file, and returns the first
+    /// Files `failure` under the root while its directory holds a
+    /// failure's file, once for each failing input and once more for each
+    /// further kind of file that [`owned`] leaves, and returns the first
     /// filing. The loop ends at a filing under [`OTHER`] that left its
     /// files in place. At a directory that holds no failure's file, the
     /// loop ends once [`Failure::standing`] finds the directory at its

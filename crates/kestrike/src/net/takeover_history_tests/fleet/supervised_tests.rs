@@ -1507,7 +1507,7 @@ fn a_composition_s_hold_reaches_the_agent_as_the_status_its_incarnation_handed_o
             assert!(wire.link.status.publish(last), "the cell takes the status");
         }
         drop(wire);
-        fleet.held_as_marked(KILLED, 0, held, &exit);
+        fleet.held_as_marked(KILLED, 0, held, target);
         let first = match handed {
             true => vec![(run, Phase::Held)],
             false => Vec::new(),
