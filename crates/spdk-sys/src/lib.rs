@@ -400,11 +400,13 @@ pub const ENA_STATISTICS_MARK: &str = env!("SPDK_SYS_ENA_STATISTICS_MARK");
 /// the build read the symbols of the linked `librte_net_ena.a` for it.
 /// `false` for an install built from a patch set that lacks the mark and for
 /// a bindings-only build, which reads no install. The build refuses no install
-/// for it. A driver without the mark is one of an earlier patch set: behind
-/// a failed admin command its read of every statistic at once answers with
-/// values the device did not send, and its read by ID counts no metric,
-/// since the build refuses an install without
-/// `0004-ena-report-failed-metrics-copy.patch`. A later change of the patched reads
+/// for it. A driver without the mark that was built from a patch set of this
+/// repository is one of an earlier set: behind a failed admin command its
+/// read of every statistic at once answers with values the device did not
+/// send, and its read by ID counts no metric, since the build refuses an
+/// install without `0004-ena-report-failed-metrics-copy.patch`. That check
+/// reads the `-EINVAL` of the patch's copy and not the read by ID's test of
+/// the copy's result. A later change of the patched reads
 /// renames the mark, in the patch and in the build, so `true` is read
 /// against the patch set that defines the name this build looked for.
 pub const ENA_STATISTICS_MARKED: bool = !env!("SPDK_SYS_ENA_STATISTICS_MARKED").is_empty();
