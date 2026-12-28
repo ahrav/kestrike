@@ -96,7 +96,9 @@ use sha2::{Digest, Sha256};
 
 use super::client::{Client, ClientMemory, SessionState};
 use super::client_namespace::ClientRequests;
-use super::datagram::{Datagrams, HEADER_LEN, Outgoing, Payload, PeerId};
+use super::datagram::{
+    DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, Outgoing, Payload, PeerId,
+};
 use super::fetch::{FragmentLease, Outcome, Releases};
 use super::frame::{Header, encode_with_body_crc};
 use super::geometry::FRAGMENT_LEN;
@@ -126,8 +128,8 @@ use crate::storage::owner_fixture::{
     Device, SimControl, TestPlatform, arena_on, heap_storage_on, publish,
 };
 use crate::storage::{
-    BufferArena, BufferConfig, Crc32c, EngineBudget, HugepageSize, NodeMask, Platform, PoolKind,
-    PoolSpec,
+    Buffer, BufferArena, BufferConfig, Crc32c, EngineBudget, HugepageSize, NodeMask, Platform,
+    PoolKind, PoolSpec,
 };
 
 pub(super) const OWNER_PORT: u16 = 7000;
@@ -2512,4 +2514,566 @@ fn recover_in_place<'e>(mut burst: Burst<'_, EnaPort<'e>>) -> EnaPort<'e> {
         "service stays running after the restart"
     );
     burst.into_port()
+}
+
+/// Datagrams in one paced burst.
+const HOLD_BATCH: usize = 16;
+/// Sources the card case sends from, which bounds the references out at once.
+const HOLD_IN_FLIGHT: usize = 32;
+/// Lone datagrams sent per payload size and reclaim period.
+const HOLD_LONE: usize = 20_000;
+/// Bursts sent per paced shape and reclaim period.
+const HOLD_BURSTS: usize = 5_000;
+/// Nanoseconds a shape waits after its last send or return while a reference is out.
+const HOLD_PATIENCE_NS: u64 = 1_000_000_000;
+/// Nanoseconds between reclaims in the card case: zero runs them back to back, and 20,000 and 60,000 run one each turn.
+const HOLD_TURNS_NS: [u64; 3] = [0, 20_000, 60_000];
+
+/// When a shape sends its next burst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    /// After the device returned the source reference of every datagram the shape sent before.
+    Drained,
+    /// The shape schedules bursts at multiples of the interval in nanoseconds from its start. It sends an overdue burst at the next reclaim.
+    Every(u64),
+}
+
+/// A `turn_ns` of zero runs reclaims back to back. While a reference is outstanding, the shape ends `patience_ns` after its last send or return.
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    payload_len: usize,
+    /// Datagrams in one burst, from 1 to [`HOLD_BATCH`].
+    batch: usize,
+    bursts: usize,
+    pace: Pace,
+    turn_ns: u64,
+    patience_ns: u64,
+}
+
+/// Each time is in nanoseconds of the shape's clock.
+#[derive(Debug, Default)]
+struct Reading {
+    /// One time per returned reference: from the clock read before the datagram's send call to the clock read after the first reclaim that left its source with no device reference.
+    holds: Vec<u64>,
+    /// One time per send call that took a datagram: from the clock read before the call to the clock read after it.
+    posts: Vec<u64>,
+    taken: u64,
+    /// Datagrams the transport left with the caller.
+    untaken: u64,
+    /// Bursts skipped because fewer sources than the batch were free of device references.
+    skipped: u64,
+    /// `unreturned` counts sources with outstanding device references when `patience_ns` expires. Only returned references contribute samples to `holds`.
+    unreturned: usize,
+    /// The send error that ended the shape's sends.
+    refused: Option<DatagramError>,
+    reclaims: u64,
+    elapsed_ns: u64,
+}
+
+/// `device` receives the number of completed reclaims before each `burst.reclaim()`. `hold_times` samples hold durations after reclaim and reuses a sent source only after its device reference returns. Skipped bursts count toward `shape.bursts`. The loop ends when all scheduled bursts have been counted and all references have returned, or when a reference remains outstanding and the time since the last send or return exceeds `shape.patience_ns`.
+///
+/// # Panics
+///
+/// `hold_times` panics if `shape.batch` falls outside `1..=HOLD_BATCH.min(sources.len())` or if `shape.payload_len` exceeds the length of a source selected for a send.
+fn hold_times<'a, P: Port>(
+    burst: &mut Burst<'a, P>,
+    sources: &[Buffer<'a>],
+    shape: Shape,
+    clock: &mut impl FnMut() -> u64,
+    mut device: impl FnMut(&mut Burst<'a, P>, u64),
+) -> Reading {
+    assert!((1..=HOLD_BATCH.min(sources.len())).contains(&shape.batch));
+    let header = [0x22; HEADER_LEN];
+    let mut sent: Vec<Option<u64>> = vec![None; sources.len()];
+    let mut datagrams: Vec<Outgoing<'_, 'a>> = Vec::with_capacity(shape.batch);
+    let mut picked = [0; HOLD_BATCH];
+    let samples = shape.batch.saturating_mul(shape.bursts);
+    let mut reading = Reading {
+        holds: Vec::with_capacity(samples),
+        posts: Vec::with_capacity(samples),
+        ..Reading::default()
+    };
+    let start = clock();
+    let (mut last, mut next_turn) = (start, start);
+    let (mut out, mut bursts) = (0usize, 0usize);
+    loop {
+        device(burst, reading.reclaims);
+        burst.reclaim();
+        reading.reclaims += 1;
+        let now = clock();
+        for (ahead, source) in sent.iter_mut().zip(sources) {
+            if let Some(at) = *ahead
+                && !source.device_held()
+            {
+                reading.holds.push(now.saturating_sub(at));
+                *ahead = None;
+                out -= 1;
+                last = now;
+            }
+        }
+        reading.elapsed_ns = now.saturating_sub(start);
+        if bursts == shape.bursts && out == 0 {
+            break;
+        }
+        if out > 0 && now.saturating_sub(last) > shape.patience_ns {
+            reading.unreturned = out;
+            break;
+        }
+        let due = match shape.pace {
+            Pace::Drained => out == 0,
+            Pace::Every(gap) => now.saturating_sub(start) >= gap.saturating_mul(bursts as u64),
+        };
+        if bursts < shape.bursts && due {
+            bursts += 1;
+            let mut free = 0;
+            for (index, (ahead, source)) in sent.iter().zip(sources).enumerate() {
+                if free < shape.batch && ahead.is_none() && !source.device_held() {
+                    picked[free] = index;
+                    free += 1;
+                }
+            }
+            if free < shape.batch {
+                reading.skipped += 1;
+            } else {
+                datagrams.clear();
+                datagrams.extend(picked[..shape.batch].iter().map(|&index| {
+                    let range = sources[index].source(0..shape.payload_len);
+                    Outgoing {
+                        peer: PeerId(0),
+                        header: &header,
+                        payload: [
+                            Payload::Retained(range.expect("the payload lies inside its source")),
+                            Payload::EMPTY,
+                        ],
+                    }
+                }));
+                let mut offered = 0;
+                while offered < shape.batch {
+                    let ahead = clock();
+                    let taken = burst.send(&datagrams[offered..]);
+                    let behind = clock();
+                    match taken {
+                        Ok(taken) if taken > 0 => {
+                            let taken = taken.min(shape.batch - offered);
+                            reading.posts.push(behind.saturating_sub(ahead));
+                            for &index in &picked[offered..offered + taken] {
+                                sent[index] = Some(ahead);
+                            }
+                            offered += taken;
+                            out += taken;
+                            reading.taken += taken as u64;
+                            last = behind;
+                        }
+                        Ok(_) => break,
+                        Err(error) => {
+                            reading.refused = Some(error);
+                            bursts = shape.bursts;
+                            break;
+                        }
+                    }
+                }
+                reading.untaken += (shape.batch - offered) as u64;
+            }
+        }
+        if shape.turn_ns > 0 {
+            next_turn = next_turn.saturating_add(shape.turn_ns);
+            let mut at = clock();
+            while at < next_turn {
+                std::hint::spin_loop();
+                at = clock();
+            }
+            next_turn = at;
+        }
+    }
+    reading
+}
+
+/// Nearest-rank order statistics: the percentile of `q` per mille is the sample at rank `ceil(count * q / 1000)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Spread {
+    count: usize,
+    p50: u64,
+    p90: u64,
+    p99: u64,
+    p999: u64,
+    max: u64,
+}
+
+/// Sorts `samples` and returns their [`Spread`], or `None` for an empty slice.
+fn spread(samples: &mut [u64]) -> Option<Spread> {
+    samples.sort_unstable();
+    let max = *samples.last()?;
+    let at = |per_mille: u128| {
+        let rank = (samples.len() as u128 * per_mille).div_ceil(1000);
+        samples[rank as usize - 1]
+    };
+    Some(Spread {
+        count: samples.len(),
+        p50: at(500),
+        p90: at(900),
+        p99: at(990),
+        p999: at(999),
+        max,
+    })
+}
+
+/// `pace_gap_ns` rounds the burst interval up to whole nanoseconds at `rate_bps * tenths / 10` bits per second. Each of the `batch` datagrams contributes `payload_len + HEADER_LEN + FRAME_OVERHEAD` bytes. The function returns `None` for a zero rate, `u128` intermediate overflow, or an interval above `u64::MAX`.
+fn pace_gap_ns(rate_bps: u64, tenths: u64, batch: usize, payload_len: usize) -> Option<u64> {
+    let bytes = (FRAME_OVERHEAD as u128 + HEADER_LEN as u128).checked_add(payload_len as u128)?;
+    let bits = bytes.checked_mul(batch as u128)?.checked_mul(8)?;
+    let carried = u128::from(rate_bps) * u128::from(tenths);
+    if carried == 0 {
+        return None;
+    }
+    u64::try_from(bits.checked_mul(10_000_000_000)?.div_ceil(carried)).ok()
+}
+
+/// `hold_rate` accepts strings of ASCII decimal digits whose value is in `1..=u64::MAX`.
+fn hold_rate(text: Option<&str>) -> Option<u64> {
+    let text = text?;
+    let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let rate = digits.then(|| text.parse::<u64>().ok()).flatten()?;
+    (rate > 0).then_some(rate)
+}
+
+/// `hold_shapes` uses drained single datagrams with payload lengths of 1,000 and `FRAGMENT_LEN` bytes, then batches of `HOLD_BATCH` datagrams with `FRAGMENT_LEN`-byte payloads at 50% and 90% of `rate_bps`. It returns `None` if either `pace_gap_ns` call returns `None`.
+fn hold_shapes(rate_bps: u64, turn_ns: u64) -> Option<[Shape; 4]> {
+    let fragment = FRAGMENT_LEN as usize;
+    let lone = |payload_len| Shape {
+        payload_len,
+        batch: 1,
+        bursts: HOLD_LONE,
+        pace: Pace::Drained,
+        turn_ns,
+        patience_ns: HOLD_PATIENCE_NS,
+    };
+    let paced = |tenths| {
+        Some(Shape {
+            payload_len: fragment,
+            batch: HOLD_BATCH,
+            bursts: HOLD_BURSTS,
+            pace: Pace::Every(pace_gap_ns(rate_bps, tenths, HOLD_BATCH, fragment)?),
+            turn_ns,
+            patience_ns: HOLD_PATIENCE_NS,
+        })
+    };
+    Some([lone(1_000), lone(fragment), paced(5)?, paced(9)?])
+}
+
+fn hold_line(shape: &Shape, reading: &mut Reading) -> String {
+    let figures = |samples: &mut [u64]| match spread(samples) {
+        Some(s) => format!(
+            "count {} p50 {} p90 {} p99 {} p99.9 {} max {}",
+            s.count, s.p50, s.p90, s.p99, s.p999, s.max
+        ),
+        None => "count 0".to_owned(),
+    };
+    let (holds, posts) = (figures(&mut reading.holds), figures(&mut reading.posts));
+    format!(
+        "hold-time payload {} batch {} bursts {} pace {:?} turn_ns {}: hold_ns {holds}; send_call_ns {posts}; taken {} untaken {} skipped {} unreturned {} refused {:?} reclaims {} elapsed_ns {}",
+        shape.payload_len,
+        shape.batch,
+        shape.bursts,
+        shape.pace,
+        shape.turn_ns,
+        reading.taken,
+        reading.untaken,
+        reading.skipped,
+        reading.unreturned,
+        reading.refused,
+        reading.reclaims,
+        reading.elapsed_ns
+    )
+}
+
+/// For each reclaim period in [`HOLD_TURNS_NS`] and each shape from [`hold_shapes`], the test prints one `observe: hold-time` line: the count, p50, p90, p99, p99.9 and greatest of the hold times and of the send calls in nanoseconds, then the shape's counts, the port's allowance counts and the payload pool's ops report before and after the shape. The test passes only if every send succeeds, the device returns every accepted datagram's source reference, and `resets`, `quarantined`, and `stray` remain unchanged across each shape.
+#[test]
+#[ignore = "needs a dataplane ENI bound by kestrike-bind, named by KESTRIKE_MAPPINGS, KESTRIKE_PEER and KESTRIKE_HOLD_RATE_BPS"]
+fn the_port_returns_every_sent_source_and_its_hold_times_are_read() {
+    let rate = std::env::var("KESTRIKE_HOLD_RATE_BPS").ok();
+    let rate = hold_rate(rate.as_deref())
+        .expect("set KESTRIKE_HOLD_RATE_BPS to the port's allowance in bits a second");
+    let shapes = HOLD_TURNS_NS
+        .map(|turn_ns| hold_shapes(rate, turn_ns).expect("the rate gives each paced shape a gap"));
+    let (mappings, lock) = mappings();
+    let peers = [(peer(), OWNER_PORT)];
+    served_alone(&mappings, lock, (CLIENT_PORT, &peers), |dataplane| {
+        read_hold_times(dataplane, shapes.as_flattened())
+    });
+}
+
+fn read_hold_times<'e>(
+    dataplane: Dataplane<'_, 'e, TestPlatform>,
+    shapes: &[Shape],
+) -> EnaPort<'e> {
+    let Dataplane {
+        transport: mut burst,
+        arena,
+        pools,
+        ..
+    } = dataplane;
+    let free = arena.report(PoolKind::ReadResponse).free as usize;
+    let sources: Vec<Buffer<'_>> = (0..free.min(HOLD_IN_FLIGHT))
+        .map(|n| {
+            let mut source = arena
+                .acquire(PoolKind::ReadResponse)
+                .expect("the report counted this buffer free");
+            source.bytes_mut().fill(n as u8);
+            source
+        })
+        .collect();
+    assert!(
+        sources.len() >= HOLD_BATCH,
+        "{} read-response buffers are free where a burst needs {HOLD_BATCH}",
+        sources.len()
+    );
+    let began = Instant::now();
+    let mut clock = || u64::try_from(began.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap_or_default();
+    let cpus = status
+        .lines()
+        .find(|line| line.starts_with("Cpus_allowed_list:"))
+        .unwrap_or("Cpus_allowed_list: unread");
+    eprintln!("observe: hold-time thread {cpus}");
+    for &shape in shapes {
+        let before = (burst.report(), burst.port().counts(), pools[1].report());
+        let mut reading = hold_times(&mut burst, &sources, shape, &mut clock, |_, _| {});
+        let after = (burst.report(), burst.port().counts(), pools[1].report());
+        eprintln!(
+            "observe: {}; sources {}; allowance counts {:?} to {:?}; payload ops {:?} to {:?}",
+            hold_line(&shape, &mut reading),
+            sources.len(),
+            before.1.allowances,
+            after.1.allowances,
+            before.2,
+            after.2
+        );
+        assert_eq!(reading.refused, None, "a send failed");
+        assert_eq!(
+            (after.0.resets, after.0.quarantined, after.2.stray),
+            (before.0.resets, before.0.quarantined, before.2.stray),
+            "a recovery, an uncertain post or a stray descriptor voids the shape's times"
+        );
+        assert_eq!(
+            (reading.unreturned, reading.holds.len() as u64),
+            (0, reading.taken),
+            "the device returned the reference of every datagram it took"
+        );
+    }
+    drop(sources);
+    burst.into_port()
+}
+
+fn hold_fixture() -> (
+    Burst<'static, MockPort>,
+    Vec<Buffer<'static>>,
+    mock::MockPool,
+) {
+    let count = HOLD_IN_FLIGHT as u32;
+    let arena = mock::arena_sized([count, 8, 2 * count]);
+    let header = mock::arena_pool(arena, PoolKind::PacketHeader, Role::Header);
+    let payload = mock::payload_pool(arena, 2 * count);
+    let receive = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
+    let local = Station {
+        port: CLIENT_PORT,
+        ports: 1,
+        ..super::composed_tests::LOCAL
+    };
+    let peers: &'static [Station] = Box::leak(Box::new([Station {
+        port: OWNER_PORT,
+        ..super::composed_tests::PEER
+    }]));
+    let wire = Wire::new(local, peers, &mut EngineBudget::unlimited()).unwrap();
+    let translation = Box::leak(Box::new(Forged(iova, || true)));
+    let burst = Burst::new(
+        MockPort::open(),
+        wire,
+        [header.state, payload.state, receive.state],
+        translation,
+        recovery_watch(),
+        BATCH,
+        &mut EngineBudget::unlimited(),
+    )
+    .unwrap();
+    let sources = (0..count)
+        .map(|n| {
+            let mut source = arena.acquire(PoolKind::ReadResponse).unwrap();
+            source.bytes_mut().fill(n as u8);
+            source
+        })
+        .collect();
+    (burst, sources, payload)
+}
+
+fn stepping_clock() -> impl FnMut() -> u64 {
+    let mut now = 0;
+    move || {
+        now += 1_000;
+        now
+    }
+}
+
+/// `hold_times` records each source's hold time on the first reclaim that returns its payload descriptor, even when the header returns earlier or another chain returns first. The payload pool counts the duplicate descriptor as `stray`. The third source remains device-held past `patience_ns`, so the next run with the same sources skips its burst.
+#[test]
+fn the_hold_reading_books_a_late_a_doubled_and_a_missing_return_over_the_mock_port() {
+    let (mut burst, sources, payload) = hold_fixture();
+    let shape = Shape {
+        payload_len: 1_000,
+        batch: 3,
+        bursts: 1,
+        pace: Pace::Drained,
+        turn_ns: 0,
+        patience_ns: 20_000,
+    };
+    let mut clock = stepping_clock();
+    let script = |burst: &mut Burst<'static, MockPort>, reclaims: u64| {
+        let port = burst.port_mut();
+        port.take_accepted();
+        match reclaims {
+            1 => {
+                port.return_apart(1);
+                let descriptor = port.segment_returns[1];
+                port.segment_returns.push(descriptor);
+            }
+            4 => port.cleanup = (0, 1),
+            _ => port.cleanup = (0, 0),
+        }
+    };
+    let reading = hold_times(&mut burst, &sources[..3], shape, &mut clock, script);
+    assert_eq!(reading.holds, [3_000, 5_000]);
+    assert_eq!(reading.posts, [1_000]);
+    assert_eq!((reading.taken, reading.untaken, reading.skipped), (3, 0, 0));
+    assert_eq!(
+        (reading.unreturned, reading.refused, reading.elapsed_ns),
+        (1, None, 28_000),
+        "the shape ended at the first read more than 20,000 ns behind the last return at 8,000 ns"
+    );
+    assert_eq!(payload.state.report().stray, 1);
+    assert_eq!(
+        [0, 1, 2].map(|n| sources[n].device_held()),
+        [false, false, true]
+    );
+    let again = hold_times(&mut burst, &sources[..3], shape, &mut clock, |burst, _| {
+        burst.port_mut().take_accepted();
+    });
+    assert_eq!(
+        (
+            again.taken,
+            again.skipped,
+            again.holds.len(),
+            again.unreturned
+        ),
+        (0, 1, 0, 0)
+    );
+    burst.port_mut().stop().expect("the mock proves its stop");
+    assert!(!sources[2].device_held());
+}
+
+/// With 1,000 ns clock steps, `Pace::Drained` starts each send on an empty port. The interval from the pre-send read to the post-reclaim read is 2,000 ns. With 20,000 ns turns, `Pace::Every(100_000)` sends at the first reclaim at or after each deadline. Both `BATCH` calls share the next reclaim, giving the first call a 19,000 ns hold and the second a 17,000 ns hold.
+#[test]
+fn the_hold_shapes_read_exact_times_under_a_stepping_clock_over_the_mock_port() {
+    let (mut burst, sources, _payload) = hold_fixture();
+    burst.port_mut().cleanup = (0, usize::MAX);
+    let drain = |burst: &mut Burst<'static, MockPort>, _| {
+        let port = burst.port_mut();
+        port.take_accepted();
+        assert!(port.held.len() <= HOLD_BATCH, "{}", port.held.len());
+    };
+    let lone = Shape {
+        payload_len: 1_000,
+        batch: 1,
+        bursts: 5,
+        pace: Pace::Drained,
+        turn_ns: 0,
+        patience_ns: HOLD_PATIENCE_NS,
+    };
+    let mut reading = hold_times(&mut burst, &sources, lone, &mut stepping_clock(), drain);
+    assert_eq!(reading.holds, [2_000; 5]);
+    assert_eq!(reading.posts, [1_000; 5]);
+    assert_eq!(
+        (reading.taken, reading.reclaims, reading.elapsed_ns),
+        (5, 6, 16_000)
+    );
+    assert_eq!((burst.port().bursts, burst.port().burst_len), (5, 1));
+    assert_eq!(
+        hold_line(&lone, &mut reading),
+        "hold-time payload 1000 batch 1 bursts 5 pace Drained turn_ns 0: hold_ns count 5 p50 2000 p90 2000 p99 2000 p99.9 2000 max 2000; send_call_ns count 5 p50 1000 p90 1000 p99 1000 p99.9 1000 max 1000; taken 5 untaken 0 skipped 0 unreturned 0 refused None reclaims 6 elapsed_ns 16000"
+    );
+    let paced = Shape {
+        payload_len: FRAGMENT_LEN as usize,
+        batch: HOLD_BATCH,
+        bursts: 3,
+        pace: Pace::Every(100_000),
+        turn_ns: 20_000,
+        patience_ns: HOLD_PATIENCE_NS,
+    };
+    let mut reading = hold_times(&mut burst, &sources, paced, &mut stepping_clock(), drain);
+    assert_eq!(reading.posts, [1_000; 6]);
+    assert_eq!(
+        (reading.taken, reading.skipped, reading.unreturned),
+        (48, 0, 0)
+    );
+    assert_eq!((reading.reclaims, reading.elapsed_ns), (12, 221_000));
+    let figures = spread(&mut reading.holds).unwrap();
+    assert_eq!(reading.holds[..24], [17_000; 24]);
+    assert_eq!(reading.holds[24..], [19_000; 24]);
+    assert_eq!(
+        figures,
+        Spread {
+            count: 48,
+            p50: 17_000,
+            p90: 19_000,
+            p99: 19_000,
+            p999: 19_000,
+            max: 19_000
+        }
+    );
+}
+
+/// `spread` uses nearest-rank percentiles. `pace_gap_ns` rounds fractional nanoseconds up to keep each shape at or below its share of the rate.
+#[test]
+fn the_hold_figures_take_nearest_ranks_and_the_paced_gaps_round_up() {
+    assert_eq!(spread(&mut []), None);
+    let few = spread(&mut [5, 1, 4, 2, 3]).unwrap();
+    assert_eq!(
+        (few.count, few.p50, few.p90, few.p99, few.p999, few.max),
+        (5, 3, 5, 5, 5, 5)
+    );
+    let mut thousand: Vec<u64> = (1..=1_000).rev().collect();
+    let many = spread(&mut thousand).unwrap();
+    assert_eq!(
+        (
+            many.count, many.p50, many.p90, many.p99, many.p999, many.max
+        ),
+        (1_000, 500, 900, 990, 999, 1_000)
+    );
+    let fragment = FRAGMENT_LEN as usize;
+    assert_eq!(
+        (FRAME_OVERHEAD + HEADER_LEN + fragment) * HOLD_BATCH * 8,
+        1_078_528
+    );
+    let rate = 10_785_280_000;
+    assert_eq!(pace_gap_ns(rate, 5, HOLD_BATCH, fragment), Some(200_000));
+    assert_eq!(pace_gap_ns(rate, 9, HOLD_BATCH, fragment), Some(111_112));
+    assert_eq!(pace_gap_ns(0, 5, HOLD_BATCH, fragment), None);
+    assert_eq!(pace_gap_ns(rate, 0, HOLD_BATCH, fragment), None);
+    assert_eq!(pace_gap_ns(1, 1, usize::MAX, usize::MAX), None);
+    let shapes = hold_shapes(rate, 20_000).unwrap();
+    assert_eq!(
+        shapes.map(|shape| (shape.payload_len, shape.batch, shape.bursts, shape.pace)),
+        [
+            (1_000, 1, HOLD_LONE, Pace::Drained),
+            (fragment, 1, HOLD_LONE, Pace::Drained),
+            (fragment, HOLD_BATCH, HOLD_BURSTS, Pace::Every(200_000)),
+            (fragment, HOLD_BATCH, HOLD_BURSTS, Pace::Every(111_112)),
+        ]
+    );
+    assert!(shapes.iter().all(|shape| shape.turn_ns == 20_000));
+    assert!(hold_shapes(0, 0).is_none());
+    assert_eq!(hold_rate(Some("5000000000")), Some(5_000_000_000));
+    assert_eq!(hold_rate(Some("18446744073709551615")), Some(u64::MAX));
+    for refused in ["", "0", "+5", "5e9", " 5", "5 ", "18446744073709551616"] {
+        assert_eq!(hold_rate(Some(refused)), None, "{refused:?}");
+    }
+    assert_eq!(hold_rate(None), None);
 }
