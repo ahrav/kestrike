@@ -161,8 +161,10 @@ mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
 mod live_only;
-mod pair_histories;
-mod purge_above;
+#[cfg(test)]
+test_module! { mod pair_histories; }
+#[cfg(test)]
+test_module! { mod purge_above; }
 mod readmitted;
 mod report_match;
 mod second_load;

@@ -54,7 +54,7 @@ pub(in crate::net) mod hub;
 mod invalidates;
 mod occupied;
 #[cfg(test)]
-mod occupied_tests;
+test_module! { mod occupied_tests; }
 mod operation;
 mod policy;
 mod router;
@@ -65,7 +65,7 @@ mod table_kani;
 #[cfg(test)]
 mod table_sequences_tests;
 #[cfg(test)]
-mod table_tests;
+test_module! { mod table_tests; }
 
 #[cfg(test)]
 use super::client::Invalidated;

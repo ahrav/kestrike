@@ -111,62 +111,62 @@ pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
 #[cfg(test)]
 mod campaign_tests;
 #[cfg(test)]
-mod canonical_status_tests;
+test_module! { mod canonical_status_tests; }
 #[cfg(test)]
-mod challenge_epoch_tests;
+test_module! { mod challenge_epoch_tests; }
 #[cfg(test)]
-mod chunk_device_hold_tests;
+test_module! { mod chunk_device_hold_tests; }
 mod client;
 #[cfg(test)]
-mod client_bootstrap_resend_tests;
+test_module! { mod client_bootstrap_resend_tests; }
 #[cfg(test)]
-mod client_close_sources_tests;
+test_module! { mod client_close_sources_tests; }
 #[cfg(test)]
-mod client_due_put_data_tests;
+test_module! { mod client_due_put_data_tests; }
 #[cfg(test)]
-mod client_echo_tests;
+test_module! { mod client_echo_tests; }
 #[cfg(test)]
-mod client_high_water_tests;
+test_module! { mod client_high_water_tests; }
 mod client_namespace;
 #[cfg(kani)]
 mod client_namespace_kani;
 #[cfg(test)]
 mod client_namespace_tests;
 #[cfg(test)]
-mod client_repeated_ready_tests;
+test_module! { mod client_repeated_ready_tests; }
 #[cfg(test)]
-mod client_replacement_gets_tests;
+test_module! { mod client_replacement_gets_tests; }
 #[cfg(test)]
-mod client_response_high_water_tests;
+test_module! { mod client_response_high_water_tests; }
 #[cfg(test)]
 mod client_route_full_table_tests;
 #[cfg(test)]
-mod closed_put_drain_tests;
+test_module! { mod closed_put_drain_tests; }
 #[cfg(test)]
-mod composed_custody_tests;
+test_module! { mod composed_custody_tests; }
 #[cfg(test)]
-mod composed_down_link_tests;
+test_module! { mod composed_down_link_tests; }
 #[cfg(test)]
-mod composed_held_turn_tests;
+test_module! { mod composed_held_turn_tests; }
 #[cfg(test)]
 mod composed_tests;
 #[cfg(test)]
 mod composed_uncertain_reply_tests;
 #[cfg(test)]
-mod confirm_repeat_tests;
+test_module! { mod confirm_repeat_tests; }
 #[cfg(test)]
 mod coverage_room_tests;
 #[cfg(test)]
 mod coverage_tests;
 #[cfg(test)]
-mod covered_body_length_tests;
+test_module! { mod covered_body_length_tests; }
 mod data_hash;
 #[cfg(test)]
-mod data_past_grant_tests;
+test_module! { mod data_past_grant_tests; }
 #[cfg(test)]
-mod data_receipt_window_tests;
+test_module! { mod data_receipt_window_tests; }
 #[cfg(test)]
-mod data_tag_digest_tests;
+test_module! { mod data_tag_digest_tests; }
 mod datagram;
 pub mod driver;
 #[cfg(test)]
@@ -175,24 +175,24 @@ pub(crate) mod driver_tests;
 pub(crate) mod entropy_tests;
 pub mod envelope;
 #[cfg(test)]
-mod envelope_allowance_tests;
+test_module! { mod envelope_allowance_tests; }
 #[cfg(test)]
 mod envelope_tests;
 #[cfg(test)]
-mod error_before_serial_tests;
+test_module! { mod error_before_serial_tests; }
 #[cfg(test)]
-mod exposed_end_tests;
+test_module! { mod exposed_end_tests; }
 #[cfg(test)]
-mod failing_transport_tests;
+test_module! { mod failing_transport_tests; }
 mod fetch;
 #[cfg(test)]
-mod fetch_lease_reserve_tests;
+test_module! { mod fetch_lease_reserve_tests; }
 #[cfg(test)]
 mod fetch_tests;
 #[cfg(test)]
 mod fill_claim_tests;
 #[cfg(test)]
-mod former_core_lease_tests;
+test_module! { mod former_core_lease_tests; }
 mod frame;
 #[cfg(any(test, fuzzing))]
 mod frame_differential;
@@ -201,11 +201,11 @@ mod frame_differential_tests;
 #[cfg(test)]
 mod frame_kind_set_tests;
 #[cfg(test)]
-mod frame_put_ack_grant_tests;
+test_module! { mod frame_put_ack_grant_tests; }
 #[cfg(test)]
-mod frame_put_begin_duration_tests;
+test_module! { mod frame_put_begin_duration_tests; }
 #[cfg(test)]
-mod frame_put_result_tests;
+test_module! { mod frame_put_result_tests; }
 #[cfg(any(test, fuzzing))]
 mod frame_reference;
 #[cfg(test)]
@@ -220,28 +220,28 @@ mod get_bound_tests;
 #[cfg(test)]
 mod get_retry_wait_tests;
 #[cfg(test)]
-mod held_get_retry_tests;
+test_module! { mod held_get_retry_tests; }
 #[cfg(test)]
-mod hello_active_session_tests;
+test_module! { mod hello_active_session_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod history_tests;
+test_module! { mod history_tests; }
 #[cfg(test)]
-mod host_loss_recovery_tests;
+test_module! { mod host_loss_recovery_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hot_cold_tests;
 #[cfg(test)]
-mod left_tests;
+test_module! { mod left_tests; }
 #[cfg(test)]
-mod lifecycle_tests;
+test_module! { mod lifecycle_tests; }
 pub(crate) mod linear_probe;
 #[cfg(test)]
 pub(crate) mod link;
 #[cfg(test)]
 mod link_tests;
 #[cfg(test)]
-mod lost_link_close_tests;
+test_module! { mod lost_link_close_tests; }
 #[cfg(test)]
-mod manifest_grant_tests;
+test_module! { mod manifest_grant_tests; }
 mod memory;
 #[cfg(test)]
 mod memory_rebuild_tests;
@@ -259,15 +259,15 @@ mod namespace_tests;
 #[cfg(test)]
 mod observe;
 #[cfg(test)]
-mod orphan_lease_tests;
+test_module! { mod orphan_lease_tests; }
 #[cfg(test)]
-mod owner_purge_tests;
+test_module! { mod owner_purge_tests; }
 #[cfg(test)]
-mod owner_put_begin_unavailable_tests;
+test_module! { mod owner_put_begin_unavailable_tests; }
 #[cfg(test)]
 mod owner_repeat_tests;
 #[cfg(test)]
-mod owner_turn_write_commands_tests;
+test_module! { mod owner_turn_write_commands_tests; }
 pub mod ownership;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod read_share_tests;
@@ -276,132 +276,132 @@ pub(crate) use observe::teardowns;
 #[cfg(test)]
 mod observe_tests;
 #[cfg(test)]
-mod old_nonce_stale_tests;
+test_module! { mod old_nonce_stale_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_endpoint_tests;
 #[cfg(test)]
-mod other_nonce_floor_tests;
+test_module! { mod other_nonce_floor_tests; }
 mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
 #[cfg(test)]
 mod overload_allowance_tests;
 #[cfg(test)]
-mod owner_deep_read_tests;
+test_module! { mod owner_deep_read_tests; }
 #[cfg(test)]
-mod owner_device_return_tests;
+test_module! { mod owner_device_return_tests; }
 #[cfg(test)]
 pub(crate) mod owner_drain_tests;
 #[cfg(test)]
 mod owner_entry_tests;
 #[cfg(test)]
-mod owner_grant_bound_tests;
+test_module! { mod owner_grant_bound_tests; }
 #[cfg(test)]
-mod owner_maintain_rest_tests;
+test_module! { mod owner_maintain_rest_tests; }
 #[cfg(test)]
-mod owner_peer_queue_pressure_tests;
+test_module! { mod owner_peer_queue_pressure_tests; }
 #[cfg(test)]
 mod owner_start_maintenance_tests;
 #[cfg(test)]
-mod owner_start_refusal_budget_tests;
+test_module! { mod owner_start_refusal_budget_tests; }
 #[cfg(test)]
 pub(crate) mod owner_tests;
 mod owner_view;
 #[cfg(test)]
-mod owner_view_contradiction_tests;
+test_module! { mod owner_view_contradiction_tests; }
 #[cfg(test)]
-mod owner_window_order_tests;
+test_module! { mod owner_window_order_tests; }
 mod pace;
 #[cfg(test)]
 mod pace_model_tests;
 #[cfg(test)]
-mod paced_resend_tests;
+test_module! { mod paced_resend_tests; }
 #[cfg(test)]
-mod packed_scene_tests;
+test_module! { mod packed_scene_tests; }
 #[cfg(test)]
 mod packed_tests;
 mod packet;
 #[cfg(test)]
-mod packet_data_cap_tests;
+test_module! { mod packet_data_cap_tests; }
 #[cfg(test)]
 mod packet_tests;
 #[cfg(test)]
-mod pad_block_tests;
+test_module! { mod pad_block_tests; }
 #[cfg(test)]
-mod paid_resend_tests;
+test_module! { mod paid_resend_tests; }
 mod parked;
 #[cfg(test)]
-mod parked_joins_off_tests;
+test_module! { mod parked_joins_off_tests; }
 #[cfg(test)]
 mod parked_tests;
 #[cfg(test)]
-mod path_limit_tests;
+test_module! { mod path_limit_tests; }
 #[cfg(test)]
-mod peer_get_reserve_tests;
+test_module! { mod peer_get_reserve_tests; }
 #[cfg(test)]
-mod peer_share_tests;
+test_module! { mod peer_share_tests; }
 mod permit;
 #[cfg(test)]
-mod permit_tests;
+test_module! { mod permit_tests; }
 #[cfg(test)]
-mod poll_alternation_tests;
+test_module! { mod poll_alternation_tests; }
 #[cfg(test)]
-mod poll_time_tests;
+test_module! { mod poll_time_tests; }
 #[cfg(test)]
-mod prepare_ttl_tests;
+test_module! { mod prepare_ttl_tests; }
 mod put;
 #[cfg(test)]
-mod put_at_get_row_tests;
+test_module! { mod put_at_get_row_tests; }
 #[cfg(test)]
-mod put_attempt_serials_tests;
+test_module! { mod put_attempt_serials_tests; }
 #[cfg(test)]
 mod put_buffer_wait_tests;
 #[cfg(test)]
-mod put_command_quota_tests;
+test_module! { mod put_command_quota_tests; }
 #[cfg(test)]
 mod put_conflict_tests;
 #[cfg(test)]
-mod put_expired_clock_tests;
+test_module! { mod put_expired_clock_tests; }
 #[cfg(test)]
-mod put_fragment_length_tests;
+test_module! { mod put_fragment_length_tests; }
 #[cfg(test)]
 mod put_newest_member_tests;
 #[cfg(test)]
-mod put_permission_rekey_tests;
+test_module! { mod put_permission_rekey_tests; }
 #[cfg(test)]
-mod put_receipt_base_tests;
+test_module! { mod put_receipt_base_tests; }
 #[cfg(test)]
-mod put_replay_tests;
+test_module! { mod put_replay_tests; }
 #[cfg(test)]
 mod put_resend_key_tests;
 #[cfg(test)]
-mod put_retained_success_tests;
+test_module! { mod put_retained_success_tests; }
 #[cfg(test)]
-mod put_run_wait_end_tests;
+test_module! { mod put_run_wait_end_tests; }
 #[cfg(test)]
-mod put_saturated_page_tests;
+test_module! { mod put_saturated_page_tests; }
 #[cfg(test)]
-mod put_terminal_window_tests;
+test_module! { mod put_terminal_window_tests; }
 #[cfg(test)]
 pub(crate) mod put_tests;
 #[cfg(test)]
-mod put_waiter_bound_tests;
+test_module! { mod put_waiter_bound_tests; }
 #[cfg(test)]
 mod read_answer_tests;
 #[cfg(test)]
-mod read_grant_bound_tests;
+test_module! { mod read_grant_bound_tests; }
 #[cfg(test)]
 mod receipt_mask_tests;
 #[cfg(test)]
-mod refused_admission_slot_tests;
+test_module! { mod refused_admission_slot_tests; }
 #[cfg(test)]
-mod rekey_refusal_tests;
+test_module! { mod rekey_refusal_tests; }
 #[cfg(test)]
 mod replacement_tests;
 #[cfg(test)]
-mod replay_window_tests;
+test_module! { mod replay_window_tests; }
 #[cfg(test)]
-mod request_share_tests;
+test_module! { mod request_share_tests; }
 mod requests;
 #[cfg(test)]
 mod reserve_tests;
@@ -410,61 +410,61 @@ mod restart;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
-mod retired_upload_reply_tests;
+test_module! { mod retired_upload_reply_tests; }
 #[cfg(test)]
 pub(crate) mod rules;
 #[cfg(test)]
-mod same_ack_backoff_tests;
+test_module! { mod same_ack_backoff_tests; }
 #[cfg(test)]
-mod same_boot_replacement_tests;
+test_module! { mod same_boot_replacement_tests; }
 #[cfg(test)]
-mod serial_kind_tests;
+test_module! { mod serial_kind_tests; }
 mod serve;
 #[cfg(test)]
 mod serve_clone_tests;
 #[cfg(test)]
-mod serve_data_crc_tests;
+test_module! { mod serve_data_crc_tests; }
 #[cfg(test)]
-mod serve_linger_tests;
+test_module! { mod serve_linger_tests; }
 #[cfg(test)]
-mod serve_logical_end_tests;
+test_module! { mod serve_logical_end_tests; }
 #[cfg(test)]
 mod serve_search_tests;
 #[cfg(test)]
-mod serve_unsent_fragment_tests;
+test_module! { mod serve_unsent_fragment_tests; }
 mod served;
 pub(crate) mod serving;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod serving_sigterm_tests;
+test_module! { mod serving_sigterm_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod serving_terminal_tests;
+test_module! { mod serving_terminal_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_tests;
 mod session;
 #[cfg(test)]
-mod session_bootstrap_floor_tests;
+test_module! { mod session_bootstrap_floor_tests; }
 #[cfg(test)]
-mod session_older_boot_hello_tests;
+test_module! { mod session_older_boot_hello_tests; }
 #[cfg(test)]
-mod session_rekey_nonce_tests;
+test_module! { mod session_rekey_nonce_tests; }
 #[cfg(test)]
-mod session_rekey_tests;
+test_module! { mod session_rekey_tests; }
 #[cfg(test)]
-mod session_repeat_confirm_tests;
+test_module! { mod session_repeat_confirm_tests; }
 #[cfg(test)]
-mod settle_replay_tests;
+test_module! { mod settle_replay_tests; }
 mod sha_lanes;
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
 pub(crate) mod sha_one;
 #[cfg(test)]
-mod shaper_held_count_tests;
+test_module! { mod shaper_held_count_tests; }
 #[cfg(test)]
-mod short_request_pass_tests;
+test_module! { mod short_request_pass_tests; }
 mod slot_index;
 #[cfg(test)]
-mod sources_refusal_tests;
+test_module! { mod sources_refusal_tests; }
 #[cfg(test)]
-mod stale_session_data_tests;
+test_module! { mod stale_session_data_tests; }
 #[cfg(test)]
 mod status_literal_tests;
 #[cfg(test)]
@@ -472,58 +472,58 @@ mod tag_input_tests;
 #[cfg(test)]
 mod tag_reference;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod takeover_damaged_unit_tests;
+test_module! { mod takeover_damaged_unit_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod takeover_history_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod takeover_serve_tests;
+test_module! { mod takeover_serve_tests; }
 #[cfg(test)]
-mod terminal_censor_tests;
+test_module! { mod terminal_censor_tests; }
 #[cfg(test)]
 pub(crate) mod terminal_tests;
 #[cfg(test)]
-mod timer_last_timestamp_tests;
+test_module! { mod timer_last_timestamp_tests; }
 #[cfg(test)]
-mod transport_tests;
+test_module! { mod transport_tests; }
 #[cfg(test)]
-mod unknown_late_reply_tests;
+test_module! { mod unknown_late_reply_tests; }
 #[cfg(test)]
 mod unknown_version_tests;
 #[cfg(test)]
-mod unpublished_upload_tests;
+test_module! { mod unpublished_upload_tests; }
 mod upload;
 #[cfg(test)]
-mod upload_close_abandon_tests;
+test_module! { mod upload_close_abandon_tests; }
 #[cfg(test)]
-mod upload_early_supply_tests;
+test_module! { mod upload_early_supply_tests; }
 #[cfg(test)]
-mod upload_full_receipt_tests;
+test_module! { mod upload_full_receipt_tests; }
 #[cfg(test)]
-mod upload_grant_take_tests;
+test_module! { mod upload_grant_take_tests; }
 #[cfg(test)]
-mod upload_not_started_tests;
+test_module! { mod upload_not_started_tests; }
 #[cfg(test)]
 mod upload_outcome_tests;
 #[cfg(test)]
-mod upload_publication_tests;
+test_module! { mod upload_publication_tests; }
 #[cfg(test)]
-mod upload_read_back_tests;
+test_module! { mod upload_read_back_tests; }
 #[cfg(test)]
-mod upload_resend_count_tests;
+test_module! { mod upload_resend_count_tests; }
 #[cfg(test)]
-mod upload_retention_tests;
+test_module! { mod upload_retention_tests; }
 #[cfg(test)]
-mod upload_retire_nic_tests;
+test_module! { mod upload_retire_nic_tests; }
 #[cfg(test)]
-mod upload_sent_prefix_tests;
+test_module! { mod upload_sent_prefix_tests; }
 #[cfg(test)]
-mod upload_source_slot_tests;
+test_module! { mod upload_source_slot_tests; }
 #[cfg(test)]
 mod upload_tests;
 #[cfg(test)]
-mod upload_unknown_tests;
+test_module! { mod upload_unknown_tests; }
 #[cfg(test)]
-mod upload_untaken_begin_tests;
+test_module! { mod upload_untaken_begin_tests; }
 #[cfg(test)]
 mod window_tests;
 #[cfg(test)]
@@ -534,7 +534,7 @@ mod witness_tests;
 #[warn(clippy::disallowed_methods)]
 pub(crate) mod world_tests;
 #[cfg(test)]
-mod write_tiling_tests;
+test_module! { mod write_tiling_tests; }
 
 pub use auth::{
     AuthError, Authenticated, EntropyError, KEY_LEN, KeyEntry, KeyError, KeyRing, TAG_LEN,
