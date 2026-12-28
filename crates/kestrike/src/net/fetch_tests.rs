@@ -3,6 +3,7 @@
 //! An [`Oracle`] watches every frame each side sends and receives, every chunk the owner retains and every fragment the application takes, and checks them against the source objects directly, apart from the codec and the cores' own state: receipt ACKs within contiguous delivery, DATA within the client's sent grant, grants within application releases, chunks retained until the owner's ACK base passes them, one version's bytes in order, and success only after every fragment and a COMPLETE.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::ops::Range;
 
 use crate::sim::round::{Act, Actor, round};
@@ -1771,6 +1772,257 @@ fn gets_at_the_owner_s_share_meet_no_refusal_over_a_hundred_rounds_retired_at_on
         );
         assert_eq!(report.refused_of(Status::RequestPressure), 0, "{retire:?}");
         client.check_timers();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fate {
+    Lands,
+    Lost,
+    Doubled,
+    Passed,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Step {
+    Ask,
+    Retire(usize),
+    Poll,
+    Arrive(Fate),
+    Take(Fate, bool),
+    Lapse,
+}
+
+#[derive(Debug, PartialEq)]
+struct Replayed {
+    polls: Vec<Vec<(Kind, u64)>>,
+    taken: Vec<Option<(Outcome, Option<u8>)>>,
+    admitted: u64,
+    completed: u64,
+    superseded_whole: u64,
+    refused: u64,
+    lapsed_us: Option<u64>,
+    idle: Vec<usize>,
+}
+
+fn replayed(share: u32, steps: &[Step]) -> Replayed {
+    const POLL_US: u64 = GAP_WAIT_US / 2;
+    let crc = Crc32c::detect();
+    let session = Admitted {
+        caps: Caps {
+            slots: 2,
+            window: 8,
+        },
+        ..SESSION
+    };
+    let serve = ServeConfig {
+        retry_us: 3 * POLL_US,
+        attempts: 1,
+        ..SERVE
+    };
+    let mut budget = EngineBudget::new(1 << 26);
+    let table = RequestTable::new(4, 1, share);
+    let mut owner = Core::<Chunk>::new(serve, table, 1, 32, 0, 4, &mut budget).unwrap();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(2, &mut budget).unwrap();
+    let table = RequestTable::new(2, 1, 2);
+    let mut client = Fetcher::new(FETCH, table, &releases, &mut budget).unwrap();
+    let (mut up, mut down) = (VecDeque::new(), VecDeque::new());
+    let (mut asked, mut settled) = (Vec::new(), Vec::new());
+    let mut replayed = Replayed {
+        polls: Vec::new(),
+        taken: Vec::new(),
+        admitted: 0,
+        completed: 0,
+        superseded_whole: 0,
+        refused: 0,
+        lapsed_us: None,
+        idle: Vec::new(),
+    };
+    let (mut now, mut sequence) = (0, 0);
+    let sends = |owner: &mut Core<Chunk>, down: &mut VecDeque<(Header, Vec<u8>)>, now: u64| {
+        owner.tick(now);
+        owner.poll(now, 32, |sent| {
+            sent.map(|frame| {
+                let payload = [frame.payload[0].bytes(), frame.payload[1].bytes()].concat();
+                down.push_back((frame.header, payload));
+            })
+            .count()
+        });
+    };
+    for (at, step) in steps.iter().enumerate() {
+        match *step {
+            Step::Ask => {
+                let key = [asked.len() as u8 + 1; 32];
+                let id = client.fetch(session, key, 1 << 10, 1 << 20, now, 1_000_000);
+                asked.push(id.expect("a free wire slot"));
+                settled.push(false);
+                replayed.taken.push(None);
+            }
+            Step::Retire(request) => assert!(client.close(asked[request]), "step {at}"),
+            Step::Poll => {
+                now += POLL_US;
+                let mut frames = Vec::new();
+                client.tick(now);
+                client.poll(now, 32, |ask| {
+                    frames.push((ask.header.kind, ask.header.request >> 48));
+                    up.push_back(ask.header);
+                    true
+                });
+                replayed.polls.push(frames);
+                sends(&mut owner, &mut down, now);
+            }
+            Step::Arrive(fate) => {
+                let Some(frame): Option<Header> = up.remove(usize::from(fate == Fate::Passed))
+                else {
+                    replayed.idle.push(at);
+                    continue;
+                };
+                if fate == Fate::Lost {
+                    continue;
+                }
+                if fate == Fate::Doubled {
+                    up.push_back(frame);
+                }
+                match frame.kind {
+                    Kind::Ack => owner.ack(session, &frame, now),
+                    Kind::Get => {
+                        if let GetOutcome::Read { id, .. } = owner.take_get(session, &frame, now) {
+                            let manifest = Manifest {
+                                allocation: u64::from(frame.key[0]),
+                                metadata_len: 0,
+                                body_len: 1000,
+                            };
+                            let body = vec![frame.key[0]; 1000];
+                            owner.read_started(id);
+                            owner.chunk(id, manifest, 0..1000, body.into(), &[], now);
+                        }
+                    }
+                    other => panic!("step {at}: the client sent {other:?}"),
+                }
+                sends(&mut owner, &mut down, now);
+            }
+            Step::Take(fate, keep) => {
+                let Some((header, payload)): Option<(Header, Vec<u8>)> = down.pop_front() else {
+                    replayed.idle.push(at);
+                    continue;
+                };
+                if fate == Fate::Lost {
+                    continue;
+                }
+                if fate == Fate::Doubled {
+                    down.push_back((header, payload.clone()));
+                }
+                match header.kind {
+                    Kind::Data => {
+                        sequence += 1;
+                        let bytes = datagram(crc, header, session.epoch, sequence, [&payload, &[]]);
+                        let header = parse(crc, &bytes, false).unwrap().header();
+                        client.data(session, &header, lease_of(&pool, &bytes), now);
+                    }
+                    Kind::Error => client.error(session, &header),
+                    other => panic!("step {at}: the owner sent {other:?}"),
+                }
+                for (request, id) in asked.iter().enumerate() {
+                    let Some(outcome) = client.outcome(*id).filter(|_| !settled[request]) else {
+                        continue;
+                    };
+                    let first = client.take(*id).map(|fragment| fragment.bytes()[0]);
+                    replayed.taken[request] = Some((outcome, first));
+                    settled[request] = true;
+                    if !keep {
+                        assert!(client.close(*id), "step {at}");
+                    }
+                }
+            }
+            Step::Lapse => {
+                while owner.requests().census().live() > 0 {
+                    now += POLL_US;
+                    assert!(now < 1_000_000, "step {at}: the owner's record stands");
+                    client.tick(now);
+                    assert_eq!(client.poll(now, 32, |_| true), 0, "step {at}");
+                    owner.tick(now);
+                    owner.poll(now, 32, |sent| sent.count());
+                    owner.release_drained(|_| true);
+                }
+                replayed.lapsed_us = Some(now);
+            }
+        }
+    }
+    let report = owner.report();
+    replayed.admitted = report.requests;
+    replayed.completed = report.completed;
+    replayed.superseded_whole = report.superseded_whole;
+    replayed.refused = report.refused_of(Status::RequestPressure);
+    client.check_timers();
+    replayed
+}
+
+/// Each row checks the fetch and serve cores against a freed-slot model run, comparing frames per poll, request outcomes and first bytes taken, and the owner's GET counts. Rows with `Lapse` also check the replay clock when the owner's live request count reaches zero.
+#[test]
+fn the_runs_of_the_freed_slot_model_end_as_the_model_states_through_the_fetch_core_and_the_serve_core()
+ {
+    use Fate::{Doubled, Lands, Lost, Passed};
+    use Step::{Arrive, Ask, Lapse, Poll, Retire, Take};
+    let (land, retired, kept) = (Arrive(Lands), Take(Lands, false), Take(Lands, true));
+    let hit = |key: u8| Some((Outcome::Complete, Some(key)));
+    let pressed = Some((Outcome::Pressure(Status::RequestPressure), None));
+    let get = |slot: u64| (Kind::Get, slot);
+    let ack = |slot: u64| (Kind::Ack, slot);
+    let kept_hit = [Ask, Poll, land, kept];
+    let two_hits = [Ask, Ask, Poll, land, land, retired, retired];
+    type Row = (&'static str, u32, Vec<Step>, Replayed);
+    let row = |name,
+               share,
+               steps: &[&[Step]],
+               polls: &[&[(Kind, u64)]],
+               taken: &[_],
+               counts,
+               lapsed|
+     -> Row {
+        let (admitted, completed, superseded_whole, refused) = counts;
+        let wanted = Replayed {
+            polls: polls.iter().map(|frames| frames.to_vec()).collect(),
+            taken: taken.to_vec(),
+            admitted,
+            completed,
+            superseded_whole,
+            refused,
+            lapsed_us: lapsed,
+            idle: Vec::new(),
+        };
+        (name, share, steps.concat(), wanted)
+    };
+    #[rustfmt::skip]
+    let rows = [
+        row("stands-in", 1, &[&[Ask, Poll, land, retired, Ask, Poll, land, retired]],
+            &[&[get(0)], &[get(0)]], &[hit(1), hit(2)], (2, 0, 1, 0), None),
+        row("ack-ahead", 1, &[&kept_hit, &[Ask, Poll, land, land, retired]],
+            &[&[get(0)], &[ack(0), get(1)]], &[hit(1), hit(2)], (2, 1, 0, 0), None),
+        row("retired-between", 1, &[&kept_hit, &[Ask, Retire(0), Poll, land, land, retired]],
+            &[&[get(0)], &[ack(0), get(1)]], &[hit(1), hit(2)], (2, 1, 0, 0), None),
+        row("waiting-receipt", 1,
+            &[&kept_hit, &[Ask, Poll, land, land, retired, Retire(0), Ask, Poll, land, retired]],
+            &[&[get(0)], &[ack(0), get(1)], &[get(1)]], &[hit(1), hit(2), hit(3)], (3, 1, 1, 0), None),
+        row("passed-ack", 1,
+            &[&kept_hit, &[Ask, Poll, Arrive(Passed), land, retired, Ask, Poll, land, retired]],
+            &[&[get(0)], &[ack(0), get(1)], &[get(1)]], &[hit(1), pressed, hit(3)], (2, 1, 0, 1), None),
+        row("ladder", 1,
+            &[&kept_hit, &[Ask, Poll, Arrive(Lost), land, retired, Lapse, Ask, Poll, land, retired]],
+            &[&[get(0)], &[ack(0), get(1)], &[get(1)]], &[hit(1), pressed, hit(3)], (2, 0, 0, 1), Some(2_500)),
+        row("earliest-receipt", 2, &[&two_hits, &[Ask, Poll, land, retired, Ask, Poll]],
+            &[&[get(0), get(1)], &[get(0)], &[get(1)]], &[hit(1), hit(2), hit(3), None], (3, 0, 1, 0), None),
+        row("receipt-alone", 2, &[&two_hits, &[Ask, Poll]],
+            &[&[get(0), get(1)], &[get(0)]], &[hit(1), hit(2), None], (2, 0, 0, 0), None),
+        row("later-get", 2, &[&[Ask, Poll, Arrive(Doubled), retired, Ask, Poll, Arrive(Passed), land, retired]],
+            &[&[get(0)], &[get(0)]], &[hit(1), hit(2)], (2, 0, 1, 0), None),
+        row("other-data", 2, &[&[Ask, Poll, land, Take(Doubled, false), Ask, Poll, retired, land, retired]],
+            &[&[get(0)], &[get(0)]], &[hit(1), hit(2)], (2, 0, 1, 0), None),
+        row("lone-ack", 2, &[&[Ask, Poll, land, retired, Poll, Poll, land]],
+            &[&[get(0)], &[], &[ack(0)]], &[hit(1)], (1, 1, 0, 0), None),
+    ];
+    for (name, share, steps, wanted) in rows {
+        assert_eq!(replayed(share, &steps), wanted, "{name}");
     }
 }
 
