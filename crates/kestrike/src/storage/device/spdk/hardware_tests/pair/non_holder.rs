@@ -538,9 +538,8 @@ fn the_non_holder_hands_the_library_no_command_its_run_does_not_name() {
     let host = Host::system();
     let read = mapped();
     let function = (read.nvme.clone()).expect("the mappings record a volume");
-    // Ahead of the environment's initialization and of every open of the function: a withheld run's bound claim
-    // and, only behind it, the read of the function. An entry read from the mappings file carries no mark.
-    let (claim, found) = ahead(&host, &function, run, None)
+    // `ahead` acquires the withheld run's bound claim before reading the PCI function.
+    let (claim, found) = ahead(&host, &function, run, read.marks.nvme)
         .unwrap_or_else(|error| panic!("the run refused ahead of its environment: {error}"));
     let (mut lock, mappings) = locked();
     // The claim and `found` are of the entry the owner lock holds: mappings that changed between this case's

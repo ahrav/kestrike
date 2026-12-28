@@ -639,8 +639,7 @@ impl Start<'_> {
         let shown = identity
             .as_ref()
             .map(|(instance, boot)| (instance.as_str(), boot.as_str()));
-        let recorded = lock.mappings().ok().and_then(|record| record.marks.nvme);
-        if let Err(ended) = quiet_boot(host, &lock, shown, recorded, ahead) {
+        if let Err(ended) = quiet_boot(host, &lock, shown, ahead) {
             return (End::Marked, ended);
         }
         // The steps under the mark and the bring-up with its release, to the custody they left.

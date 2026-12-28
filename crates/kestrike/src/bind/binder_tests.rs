@@ -1436,13 +1436,9 @@ fn a_release_over_a_record_of_format_5_restores_each_recorded_device_and_removes
     let written = bind_eni(&binder, Some(VOLUME), &FakeMetadata::new()).unwrap();
     let record = mappings_path(&fixture.state_dir());
     let text = fs::read_to_string(&record).unwrap();
-    let rest = text
-        .strip_prefix("format=4\n")
-        .expect("the writer's format line");
-    let marked = format!("format=5\n{rest}nvme.mark=4711\neni.mark=4712\n");
-    fs::write(&record, marked).unwrap();
+    assert!(text.starts_with("format=5\n"), "the writer's format line");
     let read = Mappings::read(&record).unwrap();
-    assert_eq!((&read.nvme, &read.eni), (&written.nvme, &written.eni));
+    assert_eq!(read, written);
     assert!(read.marks.nvme.is_some() && read.marks.eni.is_some());
     assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("vfio-pci"));
     binder.release(&[]).unwrap();

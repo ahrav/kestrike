@@ -16,7 +16,7 @@ use std::path::Path;
 
 use super::disk::BoundClaim;
 use super::quiet::{Certificate, OnHost, Refusal, admitted};
-use crate::bind::{BOOT_MARK_NAME, Host, InstanceMark, NvmeBinding, OwnerLock, SysfsKernel};
+use crate::bind::{BOOT_MARK_NAME, Host, NvmeBinding, OwnerLock, SysfsKernel};
 
 /// Each refusal line of [`quiet_boot`] ends with these words.
 const REBOOT: &str = "reboot the host before the next start";
@@ -36,7 +36,7 @@ pub fn marked_ahead(state: &Path, shown: Option<(&str, &str)>) -> Ahead {
     Ahead(read.map_err(|error| error.to_string()))
 }
 
-/// When the mark matches the boot in `shown`, `quiet_boot` proves the volume's controller quiet before removing the mark. `shown` contains the host instance and boot read at startup; `mark` is the instance mark recorded at bind time. The caller holds `lock` and calls `quiet_boot` before starting the environment.
+/// When the mark matches the boot in `shown`, `quiet_boot` proves the volume's controller quiet before removing the mark. `shown` contains the host instance and boot read at startup. The caller holds `lock` and calls `quiet_boot` before starting the environment.
 ///
 /// # Errors
 ///
@@ -45,10 +45,9 @@ pub fn quiet_boot(
     host: &Host,
     lock: &OwnerLock,
     shown: Option<(&str, &str)>,
-    mark: Option<InstanceMark>,
     ahead: &Ahead,
 ) -> Result<(), String> {
-    under_mark(host, lock, shown, mark, ahead, |entry, lift| {
+    under_mark(host, lock, shown, ahead, |entry, lift| {
         let controller = OnHost {
             host,
             kernel: &SysfsKernel,
@@ -63,7 +62,6 @@ pub(crate) fn under_mark(
     host: &Host,
     lock: &OwnerLock,
     shown: Option<(&str, &str)>,
-    mark: Option<InstanceMark>,
     ahead: &Ahead,
     prove: impl FnOnce(&NvmeBinding, Lift<'_>) -> Result<(), Refusal>,
 ) -> Result<(), String> {
@@ -91,10 +89,6 @@ pub(crate) fn under_mark(
              this boot, and no proof of a quiet controller lifts the mark: {why}; {REBOOT}"
         )
     };
-    let Some(recorded) = mark else {
-        let unmarked = "the mapped device entry carries no mark of the instance its bind bound";
-        return Err(refused(&unmarked));
-    };
     let mappings = lock
         .mappings()
         .map_err(|error| refused(&format_args!("the mappings: {error:?}")))?;
@@ -109,6 +103,10 @@ pub(crate) fn under_mark(
     }
     let Some(entry) = mappings.nvme.as_ref() else {
         return Err(refused(&"the mappings record no volume"));
+    };
+    let Some(recorded) = mappings.marks.nvme else {
+        let unmarked = "the mapped device entry carries no mark of the instance its bind bound";
+        return Err(refused(&unmarked));
     };
     let _claim = BoundClaim::acquire(host, entry, Some(recorded))
         .map_err(|error| refused(&format_args!("the bound claim: {error:?}")))?;
