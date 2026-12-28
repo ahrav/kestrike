@@ -59,7 +59,10 @@ use super::super::device::BlockWrite;
 use super::super::record::Crc32c;
 #[cfg(test)]
 use super::delta::Record;
-use super::delta::{Block, Change, Frame, Packer, UNIT_LEN, blocks, replace_len, seal_under};
+use super::delta::{
+    Block, Change, Frame, PART_HEADER, Packer, UNIT_LEN, blocks, payload_cap, replace_len, room,
+    seal_under,
+};
 use super::durable::{LSN_LIMIT, advance, position};
 use crate::failover::records::{Layout, Suffix};
 
@@ -195,6 +198,7 @@ pub struct SuffixLog {
     durable: u64,
     /// The end the store records as certified for this tenure's suffix.
     certified: u64,
+    paid: u64,
 }
 
 impl SuffixLog {
@@ -481,7 +485,9 @@ impl SuffixLog {
     pub fn handoff_due(&self, margin: u64) -> bool {
         self.open.is_some_and(|(_, j)| {
             let bound = self.exhausted(j);
+            let ahead = margin.saturating_mul(room() as u64);
             self.head.saturating_add(margin) >= bound
+                || self.paid.saturating_add(ahead) >= payload_cap()
                 || (self.capacity.saturating_add(margin) >= bound && self.publication_due(margin))
         })
     }
@@ -564,7 +570,7 @@ impl SuffixLog {
         let (limits, j) = self.open.ok_or(SuffixRefusal::Closed)?;
         debug_assert_eq!(change.frame(&mut self.spans), Some(frame));
         let (kind, len) = frame.parts();
-        let (last, offset) = self.planned((limits, j), len)?;
+        let (last, offset, parts) = self.planned((limits, j), len)?;
         if self.sealed.len() + 1 + offset > limits.queue_blocks && !unbounded_queue() {
             return Err(SuffixRefusal::Queue);
         }
@@ -578,13 +584,15 @@ impl SuffixLog {
         self.packer
             .push(self.seq, (kind, len), |out| change.write(out));
         self.seq += 1;
+        self.paid += parts;
         self.collect(now);
         Ok(position(last, 0))
     }
 
     /// Where a record of `len` body bytes would land if appended now, under the open log's `limits` and region
-    /// `j`: its last block and that block's offset from the head. Reads the head, the open block, the tenure's
-    /// bound and the log's three ends, and changes nothing.
+    /// `j`: its last block, that block's offset from the head, and the payload bytes the record takes, its body
+    /// and its parts' headers. Reads the head, the open block, the payload the tenure's records have taken, the
+    /// tenure's bound and the log's three ends, and changes nothing.
     ///
     /// # Errors
     ///
@@ -594,18 +602,19 @@ impl SuffixLog {
         &self,
         (limits, j): (SuffixLimits, u64),
         len: usize,
-    ) -> Result<(u64, usize), SuffixRefusal> {
+    ) -> Result<(u64, usize, u64), SuffixRefusal> {
         let write = self.packer.write();
         let (span, _) = Packer::plan(write, 0, len).ok_or(SuffixRefusal::Body)?;
         if span >= limits.queue_blocks || span as u64 >= j.min(limits.uncertified) {
             return Err(SuffixRefusal::Body);
         }
-        let (offset, _) =
+        let (offset, count) =
             Packer::plan(write, self.packer.open.len(), len).ok_or(SuffixRefusal::Body)?;
+        let parts = (len as u64).saturating_add(PART_HEADER as u64 * u64::from(count));
         // When the head plus the offset exceeds `u64::MAX`, the saturated value reaches or exceeds the tenure's
         // bound, so the append returns `Exhausted` (LSN-WITHIN-LIMIT).
         let last = self.head.saturating_add(offset as u64);
-        if last >= self.exhausted(j) {
+        if last >= self.exhausted(j) || self.paid.saturating_add(parts) > payload_cap() {
             return Err(SuffixRefusal::Exhausted);
         }
         if last >= self.capacity {
@@ -617,7 +626,7 @@ impl SuffixLog {
         if last >= self.certified.saturating_add(limits.uncertified) {
             return Err(SuffixRefusal::Uncertified);
         }
-        Ok((last, offset))
+        Ok((last, offset, parts))
     }
 
     /// What the log would answer the record of a FILL of `extents` extent rows, read with no change, for a
@@ -631,7 +640,8 @@ impl SuffixLog {
     /// # Errors
     ///
     /// `Closed` for a required log that never opened. For an open log, `Body`, `Exhausted`, `Capacity`, `Reserved`
-    /// or `Uncertified`, as `record` reads the planned body and compares its last block with the tenure's bound and
+    /// or `Uncertified`, as `record` reads the planned body, compares its last block with the tenure's bound and
+    /// the payload it would bring the tenure's records to with the payload cap, and compares its last block with
     /// the log's three ends, in that order.
     pub fn admits_fill(&self, extents: usize) -> Result<(), SuffixRefusal> {
         if !self.required {

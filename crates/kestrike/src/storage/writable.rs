@@ -1173,7 +1173,12 @@ fn submit_segment<'s, 'a, P: Platform, D: Disk>(
     if end >= layout.record_len() {
         buffer.bytes_mut()[(layout.record_len() - start) as usize..(end - start) as usize].fill(0);
     }
-    if let Err((buffer, refusal)) = volume.write_at(set, buffer, (start / unit) as u32) {
+    let submitted = if layout.payload_len() == 0 {
+        volume.write_empty_record(set, buffer)
+    } else {
+        volume.write_at(set, buffer, (start / unit) as u32)
+    };
+    if let Err((buffer, refusal)) = submitted {
         return Err((buffer, ReceiveError::of_submit(refusal, volume.is_lost())));
     }
     reservation.mark_written();

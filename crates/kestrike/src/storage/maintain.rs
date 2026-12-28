@@ -225,6 +225,13 @@ pub(super) struct MaintainCursor {
     /// shorter than two passes over the domain's members.
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
+    /// `kept_limit` holds `1` until the Headroom stage's first reading, then
+    /// stores each reading's `min_free_slots` capped at `u32::MAX`.
+    pub(super) kept_limit: std::sync::atomic::AtomicU32,
+    /// `met_step` holds `u64::MAX` until the Headroom stage's first reading, then
+    /// stores the pool's insertion clock at that reading and at each later
+    /// reading that is not short while the longest free run holds the kept run.
+    pub(super) met_step: AtomicU64,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
     pub(super) expired: AtomicU64,
@@ -244,6 +251,8 @@ impl MaintainCursor {
             certify_stalled: std::sync::atomic::AtomicBool::new(false),
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
+            kept_limit: std::sync::atomic::AtomicU32::new(1),
+            met_step: AtomicU64::new(u64::MAX),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
@@ -1051,6 +1060,17 @@ impl<P: Platform> Storage<P> {
                     .expect("the stage minimum covered the predicate read");
                 let read = self.read_domain(tables, marks);
                 short = read.short();
+                let limit = u32::try_from(marks.min_free_slots).unwrap_or(u32::MAX);
+                self.maintain.kept_limit.store(limit, Ordering::Relaxed);
+                let met = !short && read.longest_run >= read.kept_run;
+                if met {
+                    tables.domain.bound_since = 0;
+                }
+                let met_step = &self.maintain.met_step;
+                if met || met_step.load(Ordering::Relaxed) == u64::MAX {
+                    let clock = self.pool.insert_step.load(Ordering::Relaxed);
+                    met_step.store(clock, Ordering::Relaxed);
+                }
                 if read.kept_run != 0 && read.longest_run >= read.kept_run {
                     self.maintain.window().end();
                 }
@@ -1238,7 +1258,12 @@ impl<P: Platform> Storage<P> {
             Stepped::Named => evicted.commit != Some(Commit::Contended),
             Stepped::Waiting | Stepped::Allowance | Stepped::Resting => true,
         };
-        report.more_work |= matches!(stepped, Stepped::Passing | Stepped::Named);
+        let refused = evicted.commit == Some(Commit::History);
+        report.more_work |= match stepped {
+            Stepped::Passing => true,
+            Stepped::Named => !refused,
+            Stepped::Waiting | Stepped::Allowance | Stepped::Resting => false,
+        };
         report.beyond_allowance |= stepped == Stepped::Allowance;
         report.blocked_by_readers_or_io |= stepped == Stepped::Resting;
     }

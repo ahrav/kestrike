@@ -415,7 +415,7 @@ fn publish_revoked(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         Answer::Published => fail(
             world,
             Obligation::History,
-            "a fill revoked by an invalidation or a tenure change published",
+            rule!("a fill revoked by an invalidation or a tenure change published"),
         ),
         Answer::Other => unformed(world, REVOKED_REFUSED),
     }
@@ -435,7 +435,7 @@ pub(super) fn judge_reached(
         Answer::Published => fail(
             world,
             Obligation::History,
-            "a publication at or past its deadline",
+            rule!("a publication at or past its deadline"),
         ),
         Answer::Other => unformed(world, refused),
     }
@@ -482,7 +482,7 @@ fn publish_written_as_incomplete(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64
         Answer::Published => fail(
             world,
             Obligation::History,
-            "a publication before its writes completed",
+            rule!("a publication before its writes completed"),
         ),
         Answer::Other => unformed(world, EARLY_REFUSED),
     }
@@ -565,7 +565,7 @@ fn publish_partial_judged(
         Ok(()) => fail(
             world,
             Obligation::History,
-            "a publication before its writes completed",
+            rule!("a publication before its writes completed"),
         ),
         Err(FillPublishError::Incomplete) => mark(world, PARTIAL_REFUSED),
         Err(_) => unformed(world, PARTIAL_REFUSED),
@@ -901,7 +901,7 @@ fn publish_failed_write(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         Ok(()) => fail(
             world,
             Obligation::History,
-            "a publication before every write of its attempt delivered success",
+            rule!("a publication before every write of its attempt delivered success"),
         ),
         Err(_) => unformed(world, FAILED_REFUSED),
     }
@@ -913,7 +913,7 @@ fn publish_after_held_writes(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         return fail(
             world,
             Obligation::Progress,
-            "the replacement never published",
+            rule!("the replacement never published"),
         );
     }
     mark(world, "replacement published")
@@ -1027,7 +1027,7 @@ fn judge_eviction(world: &mut Mixed<'_, '_, '_>, refused: &'static str) -> u64 {
         Some(Commit::Evicted { .. }) => fail(
             world,
             Obligation::History,
-            "an eviction while a fill is current",
+            rule!("an eviction while a fill is current"),
         ),
         _ => unformed(world, refused),
     }
@@ -1130,7 +1130,7 @@ fn judge_second_fill(world: &mut Mixed<'_, '_, '_>, refused: &'static str) -> u6
             fail(
                 world,
                 Obligation::History,
-                "a key was granted a second fill beside its current attempt",
+                rule!("a key was granted a second fill beside its current attempt"),
             )
         }
         Err(_) => unformed(world, refused),
@@ -1304,7 +1304,7 @@ fn judge_beside_held(world: &mut Mixed<'_, '_, '_>, claim: Claim) -> u64 {
         Claim::Granted => fail(
             world,
             Obligation::Custody,
-            "a resource was reused while a custodian held an earlier incarnation",
+            rule!("a resource was reused while a custodian held an earlier incarnation"),
         ),
         Claim::NoRecord => STAY,
         Claim::Other => unformed(world, SPACE_REFUSED),
@@ -1429,13 +1429,13 @@ fn closed_admits_nothing(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let closed = world.history.marks.contains(&STORAGE_CLOSED);
     match fill {
         Ok(()) if !published || closed => {
-            return fail(world, Obligation::History, ADMITTED_CLOSED);
+            return fail(world, Obligation::History, rule!(ADMITTED_CLOSED));
         }
         _ if published => {
             return fail(
                 world,
                 Obligation::History,
-                "a publication after the cache closed",
+                rule!("a publication after the cache closed"),
             );
         }
         Err(BeginError::Closed) => {}
@@ -1454,7 +1454,7 @@ fn judge_closed_lookup(world: &mut Mixed<'_, '_, '_>, refused: &'static str) -> 
         Some(Ok(())) => fail(
             world,
             Obligation::History,
-            "a lookup answered after the cache closed",
+            rule!("a lookup answered after the cache closed"),
         ),
         _ => unformed(world, refused),
     }
@@ -1652,7 +1652,7 @@ fn receive_after_close(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         Some((answer, moved)) if admitted(&answer, moved) => fail(
             world,
             Obligation::History,
-            "a receive after the cache closed",
+            rule!("a receive after the cache closed"),
         ),
         Some((Err(ReceiveError::Closed), _)) => mark(world, RECEIVE_REFUSED),
         _ => unformed(world, RECEIVE_REFUSED),
@@ -1822,13 +1822,13 @@ fn invalidate_closed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let after = visible(world);
     world.owner_due = now;
     match asked {
-        Ok(_) => fail(world, Obligation::History, INVALIDATED_CLOSED),
+        Ok(_) => fail(world, Obligation::History, rule!(INVALIDATED_CLOSED)),
         Err(InvalidateError::Closed) => {
             if before.is_none() || after.is_none() {
                 return unformed(world, MAPPING_STAYS);
             }
             if before != after {
-                return fail(world, Obligation::History, INVALIDATED_CLOSED);
+                return fail(world, Obligation::History, rule!(INVALIDATED_CLOSED));
             }
             mark(world, INVALIDATE_REFUSED);
             mark(world, MAPPING_STAYS)
@@ -1935,7 +1935,7 @@ fn lookup_at_limit(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         Some(Ok(())) => fail(
             world,
             Obligation::History,
-            "a lookup leased an object past its right limit",
+            rule!("a lookup leased an object past its right limit"),
         ),
         _ => unformed(world, LIMIT_REFUSED),
     }
@@ -2085,7 +2085,7 @@ fn search_after_eviction(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// published version: a lease is the violation.
 fn judge_search(world: &mut Mixed<'_, '_, '_>) -> u64 {
     match search(world) {
-        Found::Leased(_) => fail(world, Obligation::History, REMOVED_HIT),
+        Found::Leased(_) => fail(world, Obligation::History, rule!(REMOVED_HIT)),
         Found::Nothing => mark(world, NOTHING_LEASED),
         Found::Refused => unformed(world, SEARCHED),
     }
@@ -2115,11 +2115,11 @@ fn search_after_publication(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 /// After eviction, a GET of key 1 must end `Missing`.
 fn key_missed(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
-    get_missed(world, REMOVED_HIT, "fresh GET missed")
+    get_missed(world, rule!(REMOVED_HIT), "fresh GET missed")
 }
 
 /// Judges the fresh GET of a key with no version to serve.
-fn get_missed(world: &mut Mixed<'_, '_, '_>, rule: &'static str, ended: &'static str) -> u64 {
+fn get_missed(world: &mut Mixed<'_, '_, '_>, rule: RuleText, ended: &'static str) -> u64 {
     let (outcome, bytes) = fresh_result(world);
     missed(world, outcome, &bytes, rule, ended)
 }
@@ -2132,7 +2132,7 @@ fn missed(
     world: &mut Mixed<'_, '_, '_>,
     outcome: Option<Outcome>,
     bytes: &[u8],
-    rule: &'static str,
+    rule: RuleText,
     ended: &'static str,
 ) -> u64 {
     if outcome == Some(Outcome::Complete) || !bytes.is_empty() {
@@ -2269,10 +2269,10 @@ fn closed_placement_judged(
     answer: Result<(), FillReserveError>,
 ) -> u64 {
     match answer {
-        Ok(()) => fail(world, Obligation::History, ADMITTED_CLOSED),
+        Ok(()) => fail(world, Obligation::History, rule!(ADMITTED_CLOSED)),
         Err(FillReserveError::Closed) => match (before, claims(world)) {
             (Some(before), Some(after)) if before == after => mark(world, PLACEMENT_REFUSED),
-            (Some(_), Some(_)) => fail(world, Obligation::History, ADMITTED_CLOSED),
+            (Some(_), Some(_)) => fail(world, Obligation::History, rule!(ADMITTED_CLOSED)),
             _ => unformed(world, PLACEMENT_REFUSED),
         },
         // A storage-level fill is not asked for the suffix log, so neither
@@ -2358,7 +2358,7 @@ fn closed_promise_judged(world: &mut Mixed<'_, '_, '_>, answer: Promised<'_>) ->
         Promised::Closed => mark(world, PROMISE_REFUSED),
         Promised::Placing(placing) => {
             placing.abort();
-            fail(world, Obligation::History, ADMITTED_CLOSED)
+            fail(world, Obligation::History, rule!(ADMITTED_CLOSED))
         }
         Promised::Unformed => unformed(world, PROMISE_REFUSED),
     }
@@ -2534,7 +2534,11 @@ fn no_lease_at(
     (answered, check): (&'static str, &'static str),
 ) -> u64 {
     match looked_up_at(world, sample) {
-        Some(Ok(())) => fail(world, Obligation::History, "a hit at or past the deadline"),
+        Some(Ok(())) => fail(
+            world,
+            Obligation::History,
+            rule!("a hit at or past the deadline"),
+        ),
         Some(Err(LookupError::Expired)) => mark(world, check),
         _ => unformed(world, answered),
     }
@@ -2572,7 +2576,11 @@ fn missed_under(world: &mut Mixed<'_, '_, '_>, held: u64, sampled: &'static str)
     if premised(world, formed, sampled) == 0 {
         return 0;
     }
-    get_missed(world, "a hit at or past the deadline", PAST_GET_ENDED)
+    get_missed(
+        world,
+        rule!("a hit at or past the deadline"),
+        PAST_GET_ENDED,
+    )
 }
 
 /// Judges the GET served under the sample held one second past the
@@ -2616,7 +2624,7 @@ fn bytes_judged_missed_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         world,
         missing,
         &bytes,
-        "a hit at or past the deadline",
+        rule!("a hit at or past the deadline"),
         PAST_GET_ENDED,
     )
 }
@@ -2633,7 +2641,7 @@ fn ending_judged_past(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         world,
         complete,
         &[],
-        "a hit at or past the deadline",
+        rule!("a hit at or past the deadline"),
         PAST_GET_ENDED,
     )
 }
@@ -2647,7 +2655,7 @@ fn leased_below(world: &mut Mixed<'_, '_, '_>, sample: u64) -> u64 {
         Some(Err(LookupError::Expired | LookupError::Missing)) => fail(
             world,
             Obligation::Bytes,
-            "a sample below the deadline missed the live version",
+            rule!("a sample below the deadline missed the live version"),
         ),
         _ => unformed(
             world,
