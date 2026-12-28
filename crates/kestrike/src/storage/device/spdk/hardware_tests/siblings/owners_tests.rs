@@ -1,5 +1,4 @@
-//! Each owner runs the cell's phases on its own simulated device; every clock read advances the shared clock
-//! by 250 us.
+//! Each owner runs the cell's phases on its own simulated device.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};

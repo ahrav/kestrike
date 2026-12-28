@@ -107,10 +107,10 @@ impl Tally {
     /// # Errors
     ///
     /// `Tally::over` skips lines beginning with `{`, then reports the 1-based line number of the first invalid
-    /// row. A valid row matches the row format, uses recognized `op` and `outcome` values, and satisfies
-    /// `end_us >= intended_us`.
+    /// row. A valid row matches the row format, satisfies `end_us >= intended_us`, and is a `get` that ended
+    /// `hit`, `miss`, `refused`, `error` or `mismatched`, or a `fill` that ended `acked`, `refused` or `error`.
     pub(crate) fn over(text: &str, window: Window, largest: u64) -> Result<Self, String> {
-        const OPS: [Op; 3] = [Op::Get, Op::Fill, Op::Invalidate];
+        const OPS: [Op; 2] = [Op::Get, Op::Fill];
         const OUTCOMES: [Outcome; 6] = [
             Outcome::Hit,
             Outcome::Miss,
@@ -130,6 +130,20 @@ impl Tally {
             let op = word(&OPS, op, Op::word).ok_or_else(malformed)?;
             let outcome = word(&OUTCOMES, outcome, Outcome::word).ok_or_else(malformed)?;
             let latency_us = end_us.checked_sub(intended_us).ok_or_else(malformed)?;
+            let unserved = matches!(
+                (op, outcome),
+                (
+                    Op::Get,
+                    Outcome::Miss | Outcome::Refused | Outcome::Error | Outcome::Mismatched
+                ) | (Op::Fill, Outcome::Refused | Outcome::Error)
+            );
+            let served = matches!(
+                (op, outcome),
+                (Op::Get, Outcome::Hit) | (Op::Fill, Outcome::Acked)
+            );
+            if !served && !unserved {
+                return Err(malformed());
+            }
             if !window.holds(end_us) {
                 continue;
             }
