@@ -224,7 +224,10 @@ fn unasked(unit: &str, error: &io::Error) -> String {
 fn serving<'r>(runs: &'r [Run], running: &dyn Fn(&Run) -> bool) -> Option<(&'r Run, u64)> {
     let newest = runs.last()?;
     let serves = newest.end.is_none() && newest.phase == Some(Phase::Serving) && running(newest);
-    Some((newest, newest.serving_us.filter(|_| serves)?))
+    if !serves {
+        return None;
+    }
+    Some((newest, newest.serving_us?))
 }
 
 /// What `runs`, the children of a record, show of the restart behind the kill that `note` holds, as the
@@ -241,8 +244,8 @@ fn restart(
     runs: &[Run],
     running: &dyn Fn(&Run) -> bool,
 ) -> Option<Result<String, String>> {
-    let killed = note.and_then(|note| Some((note, runs.iter().rposition(|run| note.names(run))?)));
-    let Some((note, at)) = killed else {
+    let at = note.and_then(|note| runs.iter().rposition(|run| note.names(run)));
+    let Some((note, at)) = note.zip(at) else {
         let (run, _) = serving(runs, running)?;
         let (volume, serving) = (run.start.volume.as_str(), run.start.incarnation.get());
         return Some(Ok(format!("volume={volume} serving={serving}")));
