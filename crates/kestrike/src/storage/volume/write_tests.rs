@@ -927,7 +927,6 @@ impl Ended {
     }
 }
 
-/// What the scenario read after the held command's recorded attempt landed again on the reused extent.
 struct Landing {
     /// `landed_at` pairs the attempt's offset within the extent with the number of payload bytes preceding that offset.
     landed_at: (usize, usize),
