@@ -21,6 +21,7 @@
 //!   [`drawn_slot`] for that session, wrapping to slot zero. The rotation keeps the list's cyclic order, so the
 //!   policy links equal the one-at-a-time install's rotated to the same tail. The search reads each slot's word at
 //!   most once.
+//! - ORDER-BY-PLACE: A warm load links a single-place volume's members in extent order.
 
 use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -202,10 +203,14 @@ impl<'t> Tables<'t> {
         self.state.ledger.free -= installed;
         self.state.ledger.resident += installed;
         if let Some(writer) = turn.filter(|_| self.domain.head != self.domain.tail) {
-            let drawn = drawn_slot(writer, slots);
-            let linked = |&slot: &usize| word::checked(self.records[slot].word()) & LINKED != 0;
-            if let Some(member) = (drawn..slots).chain(0..drawn).find(linked) {
-                self.cut_at(member as u32);
+            if self.places() != 0 {
+                self.link_by_place();
+            } else {
+                let drawn = drawn_slot(writer, slots);
+                let linked = |&slot: &usize| word::checked(self.records[slot].word()) & LINKED != 0;
+                if let Some(member) = (drawn..slots).chain(0..drawn).find(linked) {
+                    self.cut_at(member as u32);
+                }
             }
         }
         live.insert_step.store(clock, Ordering::Relaxed);
@@ -216,6 +221,39 @@ impl<'t> Tables<'t> {
             live.place.rebuild();
         }
         installed > 0 && self.state.note_deadline(earliest)
+    }
+
+    fn link_by_place(&mut self) {
+        let records = self.records;
+        let start = |slot: u32| match Held::decode(records[slot as usize].locator()) {
+            Some(Held::Direct(extent)) => extent.start_unit(),
+            Some(Held::Sequence { .. }) => u64::MAX,
+            None => panic!("a linked slot's locator names neither an extent nor a sequence"),
+        };
+        let mut members = Vec::with_capacity(self.domain.members as usize);
+        members.extend(
+            (0..records.len() as u32)
+                .filter(|&slot| word::checked(records[slot as usize].word()) & LINKED != 0),
+        );
+        assert_eq!(
+            members.len() as u64,
+            u64::from(self.domain.members),
+            "the linked slots are the domain's members"
+        );
+        members.sort_unstable_by_key(|&slot| start(slot));
+        let cursor = self.extent_root.cursor();
+        let oldest = members.partition_point(|&slot| start(slot) < cursor) % members.len();
+        let (low, high) = members.split_at(oldest);
+        let mut order = high.iter().chain(low).copied().peekable();
+        let mut older = POLICY_NONE;
+        while let Some(slot) = order.next() {
+            let newer = order.peek().copied().unwrap_or(POLICY_NONE);
+            self.policy_next[slot as usize] = older;
+            records[slot as usize].set_prev(newer);
+            older = slot;
+        }
+        (self.domain.tail, self.domain.head) = (high[0], older);
+        self.domain.hand = POLICY_NONE;
     }
 
     /// Rotates the domain's list so that `member` is its tail and `member`'s tail-side neighbour its head, which
