@@ -12,7 +12,7 @@
 //! - OWN-DIRECTORY: Creation is exclusive and sets mode 0700. For an existing entry, the opener uses
 //!   `O_NOFOLLOW` and requires a directory on the pool's file system owned by the calling thread's user,
 //!   with mode bits for the group and other users clear.
-//! - REMOVED-BEHIND-A-STOP: [`HeldMemory::clear_released`] alone unlinks entries in the held directory.
+//! - REMOVED-BEHIND-A-STOP: [`HeldMemory::clear_released`] unlinks entries in the held directory.
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
