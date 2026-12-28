@@ -28,7 +28,11 @@ of `crates/kestrike/help/kestrike-bind.md`, of
 `crates/kestrike/help/kestrike-record.txt` and of
 `crates/kestrike/help/kestrike-soak.txt`. `kestrike-soak` takes a run's inputs
 from environment variables and reads its command line ahead of them, so with
-`--help` as its only argument it starts no run, whichever variables are set.
+`--help` or `-h` as its only argument it starts no run, whichever variables
+are set; `format-set` as its one word prints the format set its build declares,
+`clock-reading` as its one word prints one reading of the owner reader's
+clock, and every other word ends 2, except `--version` and `-V`, which answer
+the version at any place among the words.
 Run the same way, `kestrike-client`, `kestrike-inspect`, `kestrike-measure` and
 `kestrike-owner` each print one line or their usage and exit 2. The header
 `crates/kestrike-c/include/kestrike.h` states the C interface's calls, and

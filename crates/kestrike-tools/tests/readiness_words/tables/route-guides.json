@@ -2640,7 +2640,7 @@
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Revision"}],
-   "equals": "105"},
+   "equals": "106"},
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Decision authority"}],
@@ -5045,5 +5045,10 @@
   {"case": "the_committed_standby_capacity_guide_says_what_a_successor_s_designation_waits_for_beside_its_wait_entry", "document": "docs/runbooks/failover/RB-route-standby-capacity.md", "region": [{"cells": "enrolling-past-stuck-bound", "cell": 4}], "order": ["(`ZoneLoop::slots` in `failover/zone_loop/slot.rs`);", "where `gate.unreleased` of the row's document reads above zero, read that count ahead of the report: the deploy phase can hold the designation of a row in phase `Enrolled`, since it drops that step on each tick on which the owner's host is in flight for the gate, as a host is while it holds an unreleased action, the row's `host` is in flight too or is the target of another owner's unreleased transfer, and the owner does not read lost (`withhold` of the loop's deploy phase), and the row keeps its phase with no blocker while that holds: record the count with the row and its owner's host and refer the zone to the controller's owner ([RB-wave](RB-wave.md#step-3-watch-the-wave));", "A row that stays in phase `Reserved`"]},
   {"case": "the_committed_standby_capacity_guide_says_what_a_successor_s_designation_waits_for_beside_its_wait_entry", "document": "crates/kestrike/src/failover/zone_loop/deploy.rs", "region": [{"after": "pub(super) fn withhold("}, {"before": "\n}\n"}], "count": {"let standing = || deploy.gate.unreleased().chain(deploy.gate.abandoned());": 1, "(flying.contains(&host) || taking(host, owner))": 1, "&& flying.contains(&owner)": 1, "&& !lost(owner)": 1, "plan.steps.retain(|step| !paired(step));": 1}},
   {"case": "the_committed_standby_capacity_guide_says_what_a_successor_s_designation_waits_for_beside_its_wait_entry", "document": "crates/kestrike/src/failover/zone_loop/plan.rs", "region": [{"after": "fn enroll("}, {"before": "\n    }\n"}], "count": {"(EnrollPhase::Enrolled, None, Some(step))": 1}},
-  {"case": "the_committed_standby_capacity_guide_says_what_a_successor_s_designation_waits_for_beside_its_wait_entry", "document": "crates/kestrike/src/failover/zone_loop/plan.rs", "region": [{"after": "pub fn survey("}, {"before": "\n    }\n"}], "order": ["let mut plan = plan(&observation, &context);", "super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);"]}
+  {"case": "the_committed_standby_capacity_guide_says_what_a_successor_s_designation_waits_for_beside_its_wait_entry", "document": "crates/kestrike/src/failover/zone_loop/plan.rs", "region": [{"after": "pub fn survey("}, {"before": "\n    }\n"}], "order": ["let mut plan = plan(&observation, &context);", "super::deploy::withhold(self.deploy.as_ref(), &observation, &mut plan);"]},
+  {"case": "the_committed_recovery_guide_names_the_word_that_prints_an_owner_build_s_recovery_block_version",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"section": "## An owner entry that reads `entries.metadata` `unsupported`"}],
+   "in": ["ends at an escalation that carries the device's persistence unit where read and the `build.digest` of the last observed serving tenure's report, the last serving build's only behind step M1's check that the two digests are equal"],
+   "out": ["and the last serving build's `build.digest`"]}
 ]}
