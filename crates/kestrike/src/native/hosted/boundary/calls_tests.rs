@@ -514,7 +514,7 @@ fn grouped() -> Vec<ConfigError> {
         .collect()
 }
 
-/// Each enumeration a caller passes in reads back as the member its number names: every pool kind, both page sizes and both no-IOMMU stands go through the numbering and back, each number is one no other member holds, and none is zero. The word behind the last member's, and zero, read as no member.
+/// Each enumeration a caller passes in reads back as the member its number names: every pool kind, both page sizes, both no-IOMMU stands and the key function go through the numbering and back, each number is one no other member holds, and none is zero. The word behind the last member's, and zero, read as no member.
 #[test]
 fn each_member_a_caller_passes_in_reads_back_from_its_own_number() {
     use crate::storage::HugepageSize;
