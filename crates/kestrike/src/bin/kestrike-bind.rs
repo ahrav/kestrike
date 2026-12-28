@@ -1366,8 +1366,8 @@ fn other_owner_slip(
                 ),
                 format!(
                     "where the binding meant belongs to another directory, give that one as \
-                     --state-dir; otherwise that owner's release, with the directories as its \
-                     bind named them, ends that binding and removes that record, and its \
+                     --state-dir; otherwise that owner's release, with the directories that its \
+                     bind named and that stand on the host now, ends that binding and removes that record, and its \
                      operator rules on it; {kept}"
                 ),
             )
@@ -5434,8 +5434,8 @@ mod tests {
             &bound,
             first,
             &[
-                "the mappings record of an --other-state-dir holds no format= line of the format \
-                 this build writes: /run/b, /run/c",
+                "the mappings record of an --other-state-dir holds no format= line of a format \
+                 this build reads: /run/b, /run/c",
             ],
             &["leave each record in place", escalate, unnamed],
         );
@@ -6581,8 +6581,8 @@ mod tests {
             ],
             &[
                 "where the binding meant belongs to another directory, give that one as \
-                 --state-dir; otherwise that owner's release, with the directories as its bind \
-                 named them, ends that binding and removes that record",
+                 --state-dir; otherwise that owner's release, with the directories that its bind \
+                 named and that stand on the host now, ends that binding and removes that record",
                 kept,
             ],
         );

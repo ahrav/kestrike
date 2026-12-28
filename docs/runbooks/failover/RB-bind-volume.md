@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 122 |
+| Revision | 123 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and no other part of this runbook serves that bind. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. |
@@ -3300,29 +3300,54 @@ keeps running; a restart stops it, and its start then fails on `Requisite=`. The
 reboot, behind which the unit binds over the record, and the removal below, which takes the lines out.
 
 When another owner's state directory on `{bind_host}` is added, moved or taken away, change
-`KESTRIKE_BIND_OPTIONS` of `/etc/kestrike/bind.env` in the same act, once the new directory stands and ahead
+`KESTRIKE_BIND_OPTIONS` of `/etc/kestrike/bind.env`, and each `RequiresMountsFor=` of the drop-in that names it,
+in the same act, once the new directory stands and ahead
 of the next reboot. A name that is left behind refuses each run of the unit at exit 1, with no second start:
 `Mappings(Io(..))` of kind `NotFound` for a directory that is gone, and `Mappings(OtherVersion { .. })` for
 one whose record is of another format. A name that is left out lets a run bind beside a record that its
 consult does not read. The directory of an owner who left `{bind_host}` for good is taken away once a
-release has removed its record, or in a later boot than the one its record names, where each device that
-the record names is back on its kernel driver or gone. Its name leaves the operator file in the same act,
+release has removed its record, or in a later boot than the one its record names, where each device that the
+record names is back on its kernel driver or gone. Where a soak ran in it, copy its `soak-store` first, as The
+soak's inputs, refusals and verdict states: the store goes with the volume. Its name leaves the operator file in
+the same act,
 and with it each bind and each release that is typed by hand: a release that names a directory which is
 gone refuses with `Mappings(Io(..))` of kind `NotFound` and keeps its own record, with its devices as they
-stood.
+stood. Once no other owner's directory stands on `{bind_host}`, the fourth condition holds no client back, and
+each that is to start at a boot takes item 4's three lines and its enablement.
 
-Where the owner whom this unit serves leaves `{bind_host}`, his volume detached for good or bound on
-another host, take the unit off in the same boot (Taking the unit off): left as it was, it ends `failed` at
-each later boot, and no hosted client of the host takes a start, by itself or by hand. Where another owner
-stays, pass the unit to him instead, ahead of the next reboot, by neither the removal nor the install:
-write the seven lines of `/etc/kestrike/bind.env` for his bind and hold them against his record as the
-install's item 2 does, write item 4's lines into the units that start his owner and take them out of the
-units of the one who left, take out of the drop-in each `RequiresMountsFor=` that names a directory of the
-one who left, name the unit in his `{lock_units}`, and run `systemctl daemon-reload`. Each hosted client
-keeps its lines and its enablement, which the removal would take and the install's item 4 would not give
-back: it enables a unit only where it was enabled ahead of the change. The unit's state of this boot stays
-what its last run made it, as `active` or `failed` with that run in the journal, where the read-back expects
-`inactive` and no run for the boot of an install; start the unit in no way in that boot.
+A planned leaving follows the order in the Action of
+[RB-retirement step 7](RB-retirement.md#step-7-detach-a-stray-attachment-that-no-entry-binds). Where the owner
+whom this unit serves leaves `{bind_host}`, his volume detached for good or bound on another host, or to be
+released behind the next reboot by that order, take the unit off in the same boot (Taking the unit off): left as
+it was, it ends `failed` at each later boot behind the detach, and no hosted client of the host takes a start,
+by itself or by hand; while the volume stays attached, it binds it here again and starts his owner.
+
+Where another owner stays, pass the unit to him instead, ahead of the next reboot, by neither the removal nor
+the install, and only where the unit reads `active`, `failed` or `inactive` with no job listed, as for the
+removal. First `{oncall}` answers the five conditions of the install anew for his directory and his volume, his
+directory stands on storage that a reboot keeps, and item 3 holds for his mounts, his manifest and his ENI;
+where one of these is answered no, take the unit off instead. Then write the seven lines of
+`/etc/kestrike/bind.env` for his bind and hold them against his record as the install's item 2 does (over a
+record of an earlier boot the read ends `record: of another boot: no read of a device`, and the volume and the
+ENI of its `record:` line are what is compared), write item 4's lines into the units that start his owner and
+run `systemctl reenable` for each that is to start at a boot,
+take the lines out of the units of the one who left and run `systemctl disable` for each of those, take out of
+the drop-in each `Wants=` of a unit of the one who left and, once that directory is taken away, each
+`RequiresMountsFor=` that names a directory of his, name the unit in his `{lock_units}`, and run
+`systemctl daemon-reload`;
+`systemctl show kestrike-bind.service -p Wants` then names no unit of the one who left. Where the unit reads
+otherwise than `active` in this boot and his bind stands, write the lines into his units as the last act ahead
+of a planned reboot:
+from then on a unit of his that stops takes no start until a boot whose run exits 0. Each hosted client keeps
+its lines and its enablement, which the removal would take and the install's item 4 would not give back: it
+enables a unit only where it was enabled ahead of the change. The unit's state of this boot stays what its last
+run made it, as `active` or
+`failed` with that run in the journal, where the read-back expects `inactive` and no run for the boot of an
+install. Start the unit in no way in a boot in which his bind stands, since it refuses the record of this boot.
+Where the unit reads `failed` or `inactive` at a boot that followed the leaving and his record is of an earlier
+boot, bind him
+by a start of the unit by hand (A start by hand): a bind by step 3 there keeps each hosted client from a start
+until the next boot.
 
 The reads and the acts of this section that go through step 1, step 2 and step 3 serve a unit of kind `ebs`
 alone: step 1's first block looks up the serial of the volume ID, step 2's Precondition asks for `io2`, and
@@ -3580,7 +3605,8 @@ route:
   conditions' rule on a hosted client: where one ran on this boot, as a unit of `{namespace_units}` that hosts
   one and started behind this run did, or where that cannot be established, stop no unit, run no release and
   escalate to `{escalation_owner}`. Only where the rule admits the release, stop each unit of
-  `{namespace_units}` and keep it from a start until a new bind's read-back has passed. Make no stop of this
+  `{namespace_units}` and keep it from a start until a new bind's read-back has passed, or, where that owner
+  leaves the host, until the unit has passed to the one who stays. Make no stop of this
   unit for that.
 - `ActiveState=activating` and `SubState=auto-restart`: a run ended, and the unit starts again 60 seconds
   behind the end of that run, four starts in all. Read that run's end with
@@ -3654,7 +3680,9 @@ route:
     the drop-in of the install's item 3, or correct the file, and start the unit by
     hand as below. Where it prints `record: none:`, nothing licenses a bind at this boot: the directory was
     never bound, a release removed its record, or a reboot emptied the directory, as it empties each one
-    under `/run` and `/var/run`. The bind is step 3, an operator's act. Any other line: escalate to
+    under `/run` and `/var/run`. The bind is step 3, an operator's act. Where the owner of that directory left
+    `{bind_host}`, the unit passes to the owner who stays or is taken off, as this section states above. Any
+    other line: escalate to
     `{escalation_owner}` with the output.
   - `EarlierRecord(ThisBoot)`: the record is of this boot, and the run left it and the devices as they stood.
     Read the journal of every run of this boot and the escalations that stand open first. Where a run was
@@ -3720,7 +3748,9 @@ route:
   - `identity: not-found`: no controller on `nvme` carries the serial of the command, at the unit's fourth run
     as at its first. The volume was attached
     later than the unit waited, it is not attached, or a stop of the instance replaced an instance storage
-    disk, whose serial is another. Where step 1's first block names the volume's controller on `nvme`, start
+    disk, whose serial is another. Where the owner of that directory left `{bind_host}`, the unit passes to the
+    owner who stays or is taken off, as this section states above. Where step 1's first block names the volume's
+    controller on `nvme`, start
     the unit by hand as below. The unit binds no other serial than its file's, and the record of the earlier
     boot stands. For a volume that was detached and stays detached, the release of that record is the one
     of the item on `AlreadyBound` in [step 3](#step-3-bind)'s Deviation, by its reads and under its
