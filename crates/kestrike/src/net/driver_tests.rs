@@ -171,6 +171,7 @@ pub(super) enum Plant {
     PurgeSentAgain,
     QuestionEachPurge,
     HolderInTheRing,
+    LentKept,
 }
 
 thread_local! {

@@ -3588,7 +3588,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 let a = parsed[i].as_ref().expect("present");
                 let verified = self
                     .ring
-                    .authenticate_with_crc(&a.0, a.1, endpoint, inbound);
+                    .authenticate_with_crc(&a.0, a.1, endpoint, inbound, None);
                 checked[i] = Some(self.admit_put_data(verified));
             }
         }

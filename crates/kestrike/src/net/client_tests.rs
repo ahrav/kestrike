@@ -3344,6 +3344,299 @@ fn a_data_frame_sealed_over_a_wrong_body_crc_is_dropped_in_each_position_of_a_pa
     }
 }
 
+/// `Lodged` lends ranges of `bytes` as GET `id`'s destination.
+struct Lodged {
+    id: RequestId,
+    bytes: Vec<u8>,
+}
+
+impl super::client::Destinations for Lodged {
+    fn destination(&mut self, request: RequestId, offset: u64, len: usize) -> Option<&mut [u8]> {
+        let from = offset as usize;
+        (request == self.id)
+            .then(|| self.bytes.get_mut(from..from + len))
+            .flatten()
+    }
+}
+
+/// Each destination byte holds `MARK` before a poll.
+const MARK: u8 = 0xEE;
+
+/// `copies_bodies` reports whether the host's digest pass copies frame bodies.
+fn copies_bodies() -> bool {
+    cfg!(target_endian = "little")
+        && crate::isa_witness::detected!(aarch64: "neon", "aes", "sha3", "crc").present
+}
+
+/// `altered` returns `frame` with one body bit flipped, which fails the frame's tag.
+fn altered(frame: &[u8]) -> Vec<u8> {
+    let mut altered = frame.to_vec();
+    altered[HEADER_LEN + 4_000] ^= 0x10;
+    altered
+}
+
+/// `fragment_lodged` reports whether the destination's fragment `index` equals that fragment of `source`.
+fn fragment_lodged(lodged: &Lodged, source: &[u8], index: usize) -> bool {
+    const FRAGMENT: usize = FRAGMENT_LEN as usize;
+    let range = index * FRAGMENT..(index + 1) * FRAGMENT;
+    lodged.bytes[range.clone()] == source[range]
+}
+
+/// `fragment_reads` reports whether every byte of the destination's fragment `index` equals `byte`.
+fn fragment_reads(lodged: &Lodged, index: usize, byte: u8) -> bool {
+    const FRAGMENT: usize = FRAGMENT_LEN as usize;
+    lodged.bytes[index * FRAGMENT..(index + 1) * FRAGMENT]
+        .iter()
+        .all(|&at| at == byte)
+}
+
+/// After the client processes START and the first DATA frame for a three-fragment GET with a `MARK`-filled destination, `lodged_get` passes the client, all four reply frames, and the next poll time to `run`.
+fn lodged_get(
+    seed: u64,
+    run: impl for<'m> FnOnce(
+        &mut Client<'m, LinkEnd<'m>>,
+        &Rc<RefCell<Net<'m>>>,
+        &Owner,
+        (&mut Lodged, &[u8], &[Vec<u8>], u64),
+    ),
+) {
+    const FRAGMENT: usize = FRAGMENT_LEN as usize;
+    let source = object(3 * FRAGMENT, seed);
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8384, seed, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+    let mut client = client(&pool, &releases, client_end);
+    client.session(0);
+    let start = drive(
+        &mut client,
+        &mut owner,
+        &mut owner_end,
+        &net,
+        0,
+        1_000,
+        active,
+    );
+    let id = client
+        .get([1; 32], 0, 1 << 20, start * 100, 1_000_000)
+        .unwrap();
+    let queued = held_reply(&mut client, &mut owner, &mut owner_end, &net, start, 4);
+    let mut lodged = Lodged {
+        id,
+        bytes: vec![MARK; 3 * FRAGMENT],
+    };
+    let now = (start + 100) * 100;
+    net.borrow_mut().inject(0, &queued[0]);
+    net.borrow_mut().inject(0, &queued[1]);
+    let report = client.poll_into(now, &mut lodged);
+    assert_eq!(
+        (report.accepted, client.admitted(id)),
+        (2, 2),
+        "premise: the START and the first DATA frame are taken"
+    );
+    let first = client.take(id).expect("premise: the first fragment");
+    assert_eq!(first.bytes(), &source[..FRAGMENT]);
+    assert!(
+        !first.copied() && fragment_reads(&lodged, 0, MARK),
+        "premise: the session's first DATA frame derives the data key, and its pass copies nothing"
+    );
+    drop(first);
+    run(
+        &mut client,
+        &net,
+        &owner,
+        (&mut lodged, &source, &queued, now + 100),
+    );
+}
+
+/// When the client verifies two DATA frames as a pair, each body fills its fragment's destination range.
+#[test]
+fn a_pair_of_fragments_lands_each_at_its_own_offset_of_the_destination() {
+    lodged_get(89, |client, net, _, (lodged, source, queued, now)| {
+        let id = lodged.id;
+        net.borrow_mut().inject(0, &queued[2]);
+        net.borrow_mut().inject(0, &queued[3]);
+        let report = client.poll_into(now, lodged);
+        assert_eq!((report.received, report.accepted), (2, 2));
+        for index in [1, 2] {
+            let lease = client.take(id).expect("the fragment is delivered");
+            let range = index * FRAGMENT_LEN as usize..(index + 1) * FRAGMENT_LEN as usize;
+            assert_eq!(lease.bytes(), &source[range]);
+            assert_eq!(
+                (lease.copied(), fragment_lodged(lodged, source, index)),
+                (copies_bodies(), copies_bodies()),
+                "fragment {index}"
+            );
+        }
+    });
+}
+
+/// The client rejects a DATA frame whose body fails tag verification, alone or in either position of a pair. Its destination range holds zeros if `copies_bodies()` is true and `MARK` otherwise. The honest frame fills its fragment’s destination range.
+#[test]
+fn a_data_frame_whose_tag_fails_leaves_no_byte_of_its_body_at_the_destination() {
+    for position in [None, Some(true), Some(false)] {
+        lodged_get(91, |client, net, _, (lodged, source, queued, now)| {
+            let id = lodged.id;
+            let bad = altered(&queued[2]);
+            let frames: Vec<&[u8]> = match position {
+                None => vec![&bad],
+                Some(true) => vec![&bad, &queued[3]],
+                Some(false) => vec![&queued[3], &bad],
+            };
+            for frame in &frames {
+                net.borrow_mut().inject(0, frame);
+            }
+            let report = client.poll_into(now, lodged);
+            assert_eq!(
+                (report.received as usize, report.dropped),
+                (frames.len(), 1),
+                "the altered frame is dropped: {position:?}"
+            );
+            let cleared = if copies_bodies() { 0 } else { MARK };
+            assert!(
+                fragment_reads(lodged, 1, cleared),
+                "the altered body left no byte at the destination: {position:?}"
+            );
+            if position.is_some() {
+                assert_eq!(
+                    fragment_lodged(lodged, source, 2),
+                    copies_bodies(),
+                    "the honest partner stands at its offset: {position:?}"
+                );
+            }
+            assert!(client.take(id).is_none(), "the gap holds the next fragment");
+            net.borrow_mut().inject(0, &queued[2]);
+            let report = client.poll_into(now + 100, lodged);
+            assert_eq!(
+                report.accepted, 1,
+                "the honest frame is taken: {position:?}"
+            );
+            let lease = client.take(id).expect("the honest fragment is delivered");
+            assert_eq!(
+                lease.bytes(),
+                &source[FRAGMENT_LEN as usize..2 * FRAGMENT_LEN as usize]
+            );
+            assert_eq!(
+                (lease.copied(), fragment_lodged(lodged, source, 1)),
+                (copies_bodies(), copies_bodies()),
+                "the honest fragment: {position:?}"
+            );
+        });
+    }
+}
+
+/// A DATA frame sealed over a wrong body crc passes tag verification, and the client rejects it for its crc. Its destination range holds zeros if `copies_bodies()` is true and `MARK` otherwise.
+#[test]
+fn a_data_frame_sealed_over_a_wrong_body_crc_leaves_no_byte_at_the_destination() {
+    for alone in [true, false] {
+        lodged_get(93, |client, net, owner, (lodged, _, queued, now)| {
+            let crc = Crc32c::detect();
+            let honest = parse(crc, &queued[2], false).unwrap();
+            let wrong = honest.body_crc() ^ 1;
+            let sealed = sealed_over(crc, &owner.ring, &honest.header(), honest.raw_body(), wrong);
+            net.borrow_mut().inject(0, &sealed);
+            if !alone {
+                net.borrow_mut().inject(0, &queued[3]);
+            }
+            let report = client.poll_into(now, lodged);
+            assert_eq!(
+                report.dropped, 1,
+                "the sealed frame is dropped: alone {alone}"
+            );
+            let cleared = if copies_bodies() { 0 } else { MARK };
+            assert!(
+                fragment_reads(lodged, 1, cleared),
+                "the body that failed its crc left no byte at the destination: alone {alone}"
+            );
+        });
+    }
+}
+
+/// When a pair contains honest and altered frames for the same fragment, the client delivers the honest bytes in either order. If the client reports the fragment as copied, its destination range also holds the honest bytes.
+#[test]
+fn two_frames_of_one_fragment_in_a_pair_leave_the_verified_body_at_the_destination() {
+    for bad_first in [true, false] {
+        lodged_get(95, |client, net, _, (lodged, source, queued, now)| {
+            let id = lodged.id;
+            let bad = altered(&queued[2]);
+            let pair: [&[u8]; 2] = if bad_first {
+                [&bad, &queued[2]]
+            } else {
+                [&queued[2], &bad]
+            };
+            for frame in pair {
+                net.borrow_mut().inject(0, frame);
+            }
+            let report = client.poll_into(now, lodged);
+            assert_eq!(
+                (report.received, report.accepted, report.dropped),
+                (2, 1, 1),
+                "the altered frame first: {bad_first}"
+            );
+            let lease = client.take(id).expect("the honest fragment is delivered");
+            assert_eq!(
+                lease.bytes(),
+                &source[FRAGMENT_LEN as usize..2 * FRAGMENT_LEN as usize]
+            );
+            assert!(
+                !lease.copied() || fragment_lodged(lodged, source, 1),
+                "a fragment the engine reports copied stands at the destination: {bad_first}"
+            );
+            assert!(
+                fragment_lodged(lodged, source, 1)
+                    || fragment_reads(lodged, 1, 0)
+                    || fragment_reads(lodged, 1, MARK),
+                "no byte of the altered body stands at the destination: {bad_first}"
+            );
+        });
+    }
+}
+
+#[test]
+fn an_altered_frame_of_a_held_fragment_leaves_the_held_fragment_s_bytes() {
+    const FRAGMENT: usize = FRAGMENT_LEN as usize;
+    for index in [1usize, 2] {
+        lodged_get(97, |client, net, _, (lodged, source, queued, now)| {
+            let id = lodged.id;
+            net.borrow_mut().inject(0, &queued[index + 1]);
+            let report = client.poll_into(now, lodged);
+            assert_eq!(report.accepted, 1, "premise: fragment {index} is held");
+            let held = fragment_lodged(lodged, source, index);
+            assert_eq!(
+                held,
+                copies_bodies(),
+                "premise: the held fragment's bytes: {index}"
+            );
+            net.borrow_mut().inject(0, &altered(&queued[index + 1]));
+            let report = client.poll_into(now + 100, lodged);
+            assert_eq!(report.dropped, 1, "the altered frame is dropped: {index}");
+            assert_eq!(
+                fragment_lodged(lodged, source, index),
+                held,
+                "the held fragment's bytes stand as they did: {index}"
+            );
+            if index == 2 {
+                assert!(
+                    client.take(id).is_none(),
+                    "premise: fragment 2 is held above a gap"
+                );
+                net.borrow_mut().inject(0, &queued[2]);
+                let report = client.poll_into(now + 200, lodged);
+                assert_eq!(report.accepted, 1, "the gap's fragment is taken");
+            }
+            for at in 1..=index {
+                let lease = client.take(id).expect("the held fragment is delivered");
+                assert_eq!(lease.bytes(), &source[at * FRAGMENT..(at + 1) * FRAGMENT]);
+                assert_eq!(
+                    (lease.copied(), fragment_lodged(lodged, source, at)),
+                    (copies_bodies(), copies_bodies()),
+                    "fragment {at} of a run held to {index}"
+                );
+            }
+        });
+    }
+}
+
 #[test]
 fn a_wanted_fragment_under_the_kept_key_takes_no_second_crc_pass() {
     use crate::isa_witness::{Kernel, detected, runs};

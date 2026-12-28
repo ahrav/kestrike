@@ -13609,6 +13609,16 @@
           ]
         },
         {
+          "id": "aarch64-polyval-copy",
+          "kind": "isa",
+          "tests": [
+            "net::data_hash_tests::the_copying_loop_runs_and_matches_the_references"
+          ],
+          "witnesses": [
+            "^isa: polyval-copy ran [1-9][0-9]* times; aarch64 neon=true aes=true sha3=true crc=true$"
+          ]
+        },
+        {
           "id": "aarch64-hmac-quad",
           "kind": "isa",
           "tests": [

@@ -16,6 +16,8 @@ use super::frame::DATA_DIGEST_LEN;
 /// Bytes of a POLYVAL block and key.
 const BLOCK: usize = 16;
 
+pub(super) const COPIES_FROM: usize = 64 * BLOCK;
+
 /// A session's data key as a keyed POLYVAL hash.
 pub(crate) struct DataHash {
     engine: Engine,
@@ -181,6 +183,30 @@ impl DataHash {
         (self.digest([body, &[]]), None)
     }
 
+    /// The result matches [`digest_with_crc`](Self::digest_with_crc). The function copies `body` to `to` when the CRC is `Some` and leaves `to` unchanged when the CRC is `None`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `to.len() != body.len()` when the CRC is `Some`.
+    pub(super) fn digest_with_crc_into(
+        &self,
+        body: &[u8],
+        to: &mut [u8],
+    ) -> ([u8; DATA_DIGEST_LEN], Option<u32>) {
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        if let Engine::Pmull(powers) = &self.engine {
+            let mut crc = crate::storage::Crc32c::detect().start();
+            if let Some(register) = crc.instruction_register() {
+                let mut absorbed = Absorbed::default();
+                // SAFETY: `instruction_register` returned the register, so the CPU implements the CRC extension.
+                unsafe { powers.absorb_fold_copy(&mut absorbed, register, body, to) };
+                return (self.finish(&mut absorbed), Some(crc.finish()));
+            }
+        }
+        let _ = to;
+        (self.digest([body, &[]]), None)
+    }
+
     /// Whether the hash runs on the vector engine.
     #[cfg(test)]
     pub(super) fn is_wide(&self) -> bool {
@@ -283,6 +309,19 @@ mod pmull {
             bytes: &[u8],
         ) {
             unsafe { absorb_and_fold(self, absorbed, register, bytes) }
+        }
+
+        /// # Safety
+        ///
+        /// The CPU implements the CRC extension.
+        pub(super) unsafe fn absorb_fold_copy(
+            &self,
+            absorbed: &mut Absorbed,
+            register: &mut u32,
+            bytes: &[u8],
+            to: &mut [u8],
+        ) {
+            unsafe { absorb_fold_copy(self, absorbed, register, bytes, to) }
         }
     }
 
@@ -673,7 +712,69 @@ mod pmull {
             $multiply!($sums, "")
         };
     }
-    // `steps_eor3` and `steps_eor3_crc` share the loop. `$crc!` expands after each pair's loads with the slot's place in the step; `$named` supplies the named asm operands.
+    // `crc_copy_pair` copies each 16-byte input pair from `{data}` to `{to}` or from `{half}` to `{to_half}` at the same offset. At `{data} + 128`, the store uses `d24` because `{a}` holds the input word XORed with the carried CRC.
+    macro_rules! crc_copy_pair {
+        (setup) => {
+            crc_pair!(setup)
+        };
+        (first) => {
+            concat!(
+                "add {half}, {data}, #512\n",
+                "add {to_half}, {to}, #512\n",
+                "str {lo:w}, [{slot}]\n",
+                "ldr s14, [{slot}]\n",
+                "pmull v14.1q, v14.1d, v15.1d\n",
+                "ldp {a}, {b}, [{data}]\n",
+                "crc32cx {lo:w}, {hi:w}, {a}\n",
+                "crc32cx {lo:w}, {lo:w}, {b}\n",
+                "stp {a}, {b}, [{to}]\n",
+                crc_copy_pair!(half, "{data}", "{to}", "{lo:w}", "0", "+16"),
+            )
+        };
+        (front, low, "128") => {
+            concat!(
+                crc_pair!(front, low, "128"),
+                "str d24, [{to}, #128]\n",
+                "str {b}, [{to}, #136]\n",
+            )
+        };
+        (front, high, "0") => {
+            concat!(crc_pair!(front, high, "0"), "stp {a}, {b}, [{to_half}]\n")
+        };
+        (front, low, $off:literal) => {
+            crc_copy_pair!(half, "{data}", "{to}", "{lo:w}", $off, "")
+        };
+        (front, high, $off:literal) => {
+            crc_copy_pair!(half, "{half}", "{to_half}", "{hi:w}", $off, "")
+        };
+        (half, $base:literal, $to:literal, $crc:literal, $off:literal, $plus:literal) => {
+            concat!(
+                crc_pair!(half, $base, $crc, $off, $plus),
+                "stp {a}, {b}, [",
+                $to,
+                ", #",
+                $off,
+                $plus,
+                "]\n",
+            )
+        };
+        ($multiply:ident, $sums:literal, low, $off:literal) => {
+            $multiply!(
+                $sums,
+                crc_copy_pair!(half, "{data}", "{to}", "{lo:w}", $off, "+16")
+            )
+        };
+        ($multiply:ident, $sums:literal, high, $off:literal) => {
+            $multiply!(
+                $sums,
+                crc_copy_pair!(half, "{half}", "{to_half}", "{hi:w}", $off, "+16")
+            )
+        };
+        ($multiply:ident, $sums:literal) => {
+            $multiply!($sums, "add {to}, {to}, #1024\n")
+        };
+    }
+    // `steps_eor3`, `steps_eor3_crc` and `steps_eor3_crc_copy` share the loop. After each pair's loads, `$crc!` receives the slot's position within the step.
     macro_rules! steps_asm {
         ($crc:ident, $($named:tt)*) => {
             std::arch::asm!(
@@ -903,6 +1004,55 @@ mod pmull {
         RunningCrc::past_words(first, HALF_WORDS) ^ second
     }
 
+    /// The result matches [`steps_eor3_crc`]. The loop writes the `count` steps at `steps` to `to`.
+    ///
+    /// # Safety
+    ///
+    /// `count` is at least 1; `steps` points to `count` steps of 1,024 readable bytes and `to` to `count` steps of 1,024 writable bytes disjoint from them; the CPU has `neon`, `aes`, `sha3` and `crc`.
+    #[inline(never)]
+    #[target_feature(enable = "neon,aes,sha3,crc")]
+    unsafe fn steps_eor3_crc_copy(
+        entries: &[Entry; PAIRS],
+        sum: &mut [u8; BLOCK],
+        crc: u32,
+        steps: *const u8,
+        to: *mut u8,
+        count: usize,
+    ) -> u32 {
+        let before = u128::from_le_bytes(*sum);
+        let (low, high): (u64, u64);
+        let (first, second): (u32, u32);
+        let mut slot = 0u32;
+        // SAFETY: The caller supplies disjoint source and destination ranges of `count` 1,024-byte steps. The loads match those of `steps_eor3_crc`. Each pass copies 16-byte pairs at offsets 0, 16, …, 496 relative to both `to` and `to_half = to + 512`, covering one destination step before advancing `to` by 1,024. The store to `slot` writes four bytes. The assembly declares every register it writes as an output or clobber and preserves the stack pointer.
+        unsafe {
+            steps_asm!(
+                crc_copy_pair,
+                low = inout(reg) before as u64 => low,
+                high = inout(reg) (before >> 64) as u64 => high,
+                data = inout(reg) steps => _,
+                pair = out(reg) _,
+                last = in(reg) steps.wrapping_add(count * STEP_LEN - PAIR_LEN),
+                keys = in(reg) entries.as_ptr(),
+                keys_hi = in(reg) entries.as_ptr().wrapping_add(PAIRS / 2),
+                count = inout(reg) count => _,
+                p1 = in(reg) P1,
+                half = out(reg) _,
+                to = inout(reg) to => _,
+                to_half = out(reg) _,
+                lo = inout(reg) 0u32 => first,
+                hi = inout(reg) crc => second,
+                slot = in(reg) &raw mut slot,
+                k = in(reg) u64::from(RunningCrc::word_shift(HALF_WORDS + 17)),
+                a = out(reg) _,
+                b = out(reg) _,
+                options(nostack),
+                out("v14") _, out("v15") _,
+            );
+        }
+        *sum = (u128::from(low) | u128::from(high) << 64).to_le_bytes();
+        RunningCrc::past_words(first, HALF_WORDS) ^ second
+    }
+
     macro_rules! fold_pair {
         ($data:literal, $second:literal, $keys:literal, $sums:literal, $join:literal) => {
             concat!(
@@ -1095,6 +1245,49 @@ mod pmull {
                     &mut absorbed.sum,
                     crc,
                     steps.as_ptr(),
+                    count / STEP,
+                )
+            };
+        }
+        absorbed.pending = short(tail).to_le_bytes();
+        absorbed.held = tail.len();
+        *register = RunningCrc::through_instructions(crc, tail);
+    }
+
+    /// When `absorbed.held == 0` and `to.len() == bytes.len()`, `absorb_fold_copy` leaves `absorbed` and `register` in the same state as [`absorb_and_fold`] and copies `bytes` to `to`.
+    #[target_feature(enable = "neon,aes,sha3,crc")]
+    fn absorb_fold_copy(
+        powers: &Powers,
+        absorbed: &mut Absorbed,
+        register: &mut u32,
+        bytes: &[u8],
+        to: &mut [u8],
+    ) {
+        #[cfg(test)]
+        crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalCrc);
+        assert!(absorbed.held == 0 && to.len() == bytes.len());
+        let (whole, tail) = bytes.split_at(bytes.len() / BLOCK * BLOCK);
+        let count = whole.len() / BLOCK;
+        let (head, steps) = whole.split_at(count % STEP * BLOCK);
+        let (to_head, to_rest) = to.split_at_mut(head.len());
+        let (to_steps, to_tail) = to_rest.split_at_mut(steps.len());
+        to_head.copy_from_slice(head);
+        to_tail.copy_from_slice(tail);
+        let mut crc = *register;
+        if !head.is_empty() {
+            crc = fold_and_crc(&powers.entries, &mut absorbed.sum, crc, None, head);
+        }
+        if count >= STEP {
+            #[cfg(test)]
+            crate::isa_witness::ran(crate::isa_witness::Kernel::PolyvalCopy);
+            // SAFETY: `steps` holds `count / 64` readable 1,024-byte steps. `to_steps` is an exclusive slice of the same length, so it is writable and disjoint from `steps`. The caller proved the CPU features the loop enables.
+            crc = unsafe {
+                steps_eor3_crc_copy(
+                    &powers.entries,
+                    &mut absorbed.sum,
+                    crc,
+                    steps.as_ptr(),
+                    to_steps.as_mut_ptr(),
                     count / STEP,
                 )
             };
