@@ -7723,3 +7723,81 @@ fn an_upload_ended_by_a_failed_check_a_cancel_an_invalidation_or_a_withdrawal_ke
         retire_all(&storage, &[k, next_key]);
     }
 }
+
+#[test]
+fn a_byte_written_into_a_lent_packet_s_pad_while_its_command_is_out_is_the_byte_the_drive_stores() {
+    let len = BUFFER as usize + 6000;
+    let header = header_bytes(len as u64, CHUNK) as usize;
+    let at = 7;
+    for late in [false, true] {
+        let storage = wide(2, 8);
+        let buffers = arena_with(8, 4);
+        let mut dev = Device::new(&storage, &buffers);
+        dev.volume.lend_ahead(true);
+        let payload = bytes(len, 77);
+        let k = key(1);
+        let mut fill = reserve(&storage, &k, 0, len).unwrap();
+        let fragments = cut(len, fill.lends(&dev.volume).unwrap());
+        let mut packets = Vec::new();
+        for (n, range) in fragments.into_iter().enumerate() {
+            let front = if n == 0 { header } else { 0 };
+            let laid = (front, AROUND, true);
+            packets.push(lend_framed(
+                &mut dev,
+                &buffers,
+                &mut fill,
+                &payload[range],
+                laid,
+            ));
+        }
+        settle(&mut dev.volume, &dev.control);
+        let sent = write_tokens(&dev.control).len();
+        assert_eq!(fill.receive(&mut dev.volume, &[], &mut ample_io()), Ok(0));
+        let tokens = write_tokens(&dev.control);
+        assert_eq!(
+            (header, tokens.len() - sent, packets[0].device_held()),
+            (124, 1, true),
+            "premise: the empty offer sends the first segment's command alone, and the drive holds the first packet, whose pad carries the header"
+        );
+        dev.control.hold(tokens[sent]);
+        let mut out = Vec::with_capacity(4);
+        step(&mut dev.volume, &dev.control, &mut out);
+        assert!(
+            out.is_empty() && !fill.is_ready(&dev.volume),
+            "premise: the first segment's command is out"
+        );
+        let pad = IO_UNIT + at;
+        let sealed = packets[0].bytes()[pad];
+        if late {
+            let memory = packets[0].range(BUFFER).unwrap();
+            // SAFETY: the arena keeps the packet's memory mapped for the case's life, the offset lies inside the packet, and the case holds no reference to the packet's bytes across this write.
+            unsafe { memory.addr().as_ptr().add(pad).write(!sealed) };
+        }
+        dev.control.release(tokens[sent]);
+        settle(&mut dev.volume, &dev.control);
+        let session = dev.volume.session();
+        let built = record_bytes(&storage, k, fill.id(), session, &[], &payload);
+        let stored = extent(&storage, &dev.control, locator_of(&storage, &fill));
+        let differing: Vec<usize> = (0..built.len())
+            .filter(|&byte| stored[byte] != built[byte])
+            .collect();
+        assert_eq!(
+            differing,
+            if late { vec![at] } else { Vec::new() },
+            "late write {late}: the drive stores the byte the pad holds when the command executes, and every other byte of the encoder's record"
+        );
+        if late {
+            fill.abort();
+            settle(&mut dev.volume, &dev.control);
+            drop(packets);
+            retire_all(&storage, &[]);
+        } else {
+            let lease = fill
+                .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+                .unwrap();
+            assert!(dev.read(&lease) == payload);
+            drop((lease, packets));
+            retire_all(&storage, &[k]);
+        }
+    }
+}
