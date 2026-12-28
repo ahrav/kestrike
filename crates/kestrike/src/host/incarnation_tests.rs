@@ -112,6 +112,9 @@ pub(crate) mod single_reach;
 #[path = "incarnation_held_sequence_tests.rs"]
 mod held_sequence;
 
+#[path = "incarnation_refused_starts_tests.rs"]
+mod refused_starts;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
@@ -436,6 +439,12 @@ struct Drive<'d> {
     attached: Box<dyn FnMut() -> bool>,
     /// The code with which the arena's platform refuses `lock_program`.
     unlocked: Option<OsCode>,
+    /// The attach error of an install that refused on the attached driver: the connect hands the driver back
+    /// unready with it, in place of a connected pair.
+    unready: Option<SpdkAttachError>,
+    /// Makes the caller's stop prove the stop of a fencer's table that still owns a command, where it refuses
+    /// such a table otherwise.
+    stops_table: bool,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -517,6 +526,8 @@ impl Drive<'_> {
             keyed: None,
             attached: Box::new(|| true),
             unlocked: None,
+            unready: None,
+            stops_table: false,
         }
     }
 }
@@ -799,6 +810,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         keyed,
         mut attached,
         unlocked,
+        unready,
+        stops_table,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -899,9 +912,13 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let connect = move || {
         connecting();
         halting.store(stop_at_connect, Ordering::Release);
-        match refused {
-            Some(error) => Err(ConnectError::Attach(error)),
-            None => Ok((disk, pair)),
+        match (refused, unready) {
+            (Some(error), _) => Err(ConnectError::Attach(error)),
+            (None, Some(error)) => {
+                let install = crate::storage::device::connect::Unready::Install(error);
+                Err(ConnectError::Unready(Box::new(disk), install))
+            }
+            (None, None) => Ok((disk, pair)),
         }
     };
     let incarnation = Composition {
@@ -1065,6 +1082,10 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             Held::Unwound(transport) => Handed::Unwound(transport.is_some(), device.driver_calls()),
         }));
         match held {
+            Held::Table { table, .. } if stops_table => {
+                drop(crate::host::fencer_tests::stop(table, &device));
+                Ok(())
+            }
             Held::Driver { .. } | Held::Transport(_) if !unproven => Ok(()),
             Held::Driver { .. }
             | Held::Table { .. }
