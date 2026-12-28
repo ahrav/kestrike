@@ -176,9 +176,10 @@ fn absent(lock: &crate::bind::OwnerLock) -> Result<(), Unlaid> {
 ///
 /// `Directory` where the local record's directory check refuses the state directory; `Standing` where the local
 /// source reports anything but an absent record, with the directory as it stood, and where the record's
-/// publish finds an entry under the record's name, with that entry as it stood; `Unwritten` for every other
-/// error of the record's write; `Unread` where the local source, behind the writer's return, refuses the
-/// entry or reads another record than `record`.
+/// publish finds an entry under the record's name, with that entry as it stood; `Unwritten` where the
+/// directory check refuses the state directory ahead of the record's write, and for every other error of
+/// that write; `Unread` where the local source, behind the writer's return, refuses the entry or reads
+/// another record than `record`.
 pub(crate) fn laid(lock: &mut crate::bind::OwnerLock, record: &LocalRecord) -> Result<(), Unlaid> {
     absent(lock)?;
     installed(lock, record)
@@ -193,8 +194,9 @@ pub(crate) fn laid(lock: &mut crate::bind::OwnerLock, record: &LocalRecord) -> R
 ///
 /// `assigned` returns `Directory` or `Standing` before any write. `assigned` returns `Unassigned` if signing
 /// the assignment or writing `host.key` or `assignment` fails before the record writer runs. Behind those two
-/// writes, `assigned` returns `Standing` where the record's publish finds an entry under the record's name,
-/// and `Unwritten` or `Unread` from the record's write and read-back.
+/// writes, `assigned` returns `Unwritten` where the directory check refuses the state directory, with no
+/// record written, `Standing` where the record's publish finds an entry under the record's name, and
+/// `Unwritten` or `Unread` from the record's write and read-back.
 pub(crate) fn assigned(
     lock: &mut crate::bind::OwnerLock,
     record: &LocalRecord,
@@ -259,15 +261,20 @@ pub(crate) fn relaid(
 /// `installed` is the record's first install: it publishes `record` under the record's name in the directory
 /// `lock` holds, through the record writer's create-only form, and reads it back. The publish is a rename
 /// that replaces no entry, so an entry that took the name behind the caller's look stands as it stood. The
-/// caller ran the lock's directory check and that look ([`absent`]).
+/// caller ran that look ([`absent`]). `installed` runs the lock's directory check itself, ahead of the
+/// record's encoding and of the write's first step, where `OwnerLock::persist_local` runs it for the replacing
+/// write: a directory that passed at the look and that the check refuses behind the caller's other writes
+/// takes no record. The check holds the directory at its own reads and promises nothing of a change behind
+/// them.
 ///
 /// # Errors
 ///
-/// `Standing` where the publish finds an entry under the record's name. `Unwritten` for a record that does
-/// not encode and for every other error of the write, each in the words `OwnerLock::persist_local` gives it.
-/// `Unread` as [`read_back`] gives it.
+/// `Standing` where the publish finds an entry under the record's name. `Unwritten` for a directory the check
+/// refuses, for a record that does not encode and for every other error of the write, each in the words
+/// `OwnerLock::persist_local` gives it. `Unread` as [`read_back`] gives it.
 fn installed(lock: &crate::bind::OwnerLock, record: &LocalRecord) -> Result<(), Unlaid> {
     let unwritten = |error: AdmissionError| Unlaid::Unwritten(format!("{error:?}"));
+    (lock.check_authority_directory()).map_err(unwritten)?;
     let bytes =
         (record.encode()).map_err(|refused| unwritten(AdmissionError::RecordCodec(refused)))?;
     match Mappings::create_bytes_in(lock.directory(), OsStr::new(AUTHORITY_NAME), &bytes) {
