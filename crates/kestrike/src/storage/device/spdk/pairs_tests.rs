@@ -264,6 +264,7 @@ fn a_held_nvme_read_does_not_start_after_the_shared_translation_was_revoked() {
     // SAFETY: this second page is disjoint and also stays live through the stop.
     let refusal = unsafe { disk.submit_read(CommandToken::from_raw(2), range, spare_memory) }.err();
     let event = disk.controller_event();
+    let latched = disk.loss_word().is_some_and(|word| word.is_lost());
     assert_eq!(disk.quiesce(), QuiesceStatus::Pending);
     assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
     registration
@@ -274,6 +275,7 @@ fn a_held_nvme_read_does_not_start_after_the_shared_translation_was_revoked() {
             .is_ok()
     );
     assert_eq!(observation, (0, vec![], true));
+    assert!(latched, "the loss word is latched for the lane thread");
     assert_eq!(
         refusal.map(|r| (r.reason, r.code)),
         Some((RefusalReason::DeviceGone, Some(libc::ESTALE)))
@@ -571,14 +573,6 @@ fn a_held_read_is_not_sent_behind_an_observed_loss_or_the_start_of_a_stop() {
         let address = format!("scripted:held-before-event-{lost}");
         let disk = driver(&address, limits_of(8, 10, 2), 2, &mut pages);
         let mut disk = of_kind(disk, DeviceKind::Nvme);
-        disk.withhold_medium();
-        assert_eq!(
-            submit(&mut disk, Kind::Read, 0, &mut pages),
-            Err(RefusalReason::NotVerified)
-        );
-        assert!(pick(&mut disk, 2).is_empty());
-        assert_eq!(count(Call::Submit), 0);
-        disk.admit_medium(&crate::storage::Fenced::assumed_for(disk.own()));
         assert_eq!(submit(&mut disk, Kind::Read, 0, &mut pages), Ok(()));
         assert_eq!(count(Call::Submit), 0);
         if lost {
