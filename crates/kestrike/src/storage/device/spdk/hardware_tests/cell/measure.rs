@@ -17,6 +17,7 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
+use super::arrival::{self, Arrival, Turn};
 use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::clocked::{Clocks, Provider};
@@ -2844,6 +2845,8 @@ pub(crate) struct Checked {
     pub(crate) tools: Result<Tools, String>,
     pub(crate) shape: Option<serde_json::Value>,
     pub(crate) compare: Compare,
+    /// The turn and the pace of a run whose fills take their bodies in fragments.
+    pub(crate) arrival: Option<(Turn, u64)>,
     pub(crate) end: End,
     pub(crate) clock: Provider,
     pub(crate) journal: Word,
@@ -2978,7 +2981,16 @@ pub(crate) fn checked_over(
         #[cfg(test)]
         Arena::Stand => Word::Closed,
     };
+    let bodies = match arena {
+        Arena::Cell => arrival::Word::named(var)?,
+        #[cfg(test)]
+        Arena::Stand => arrival::Word::Whole,
+    };
     if inputs.class != "characterization" {
+        if bodies == arrival::Word::Fragments {
+            let (variable, word) = (arrival::Word::VARIABLE, bodies.word());
+            return Err(Reader::refused(variable, word, arrival::SEALED));
+        }
         if compare == Compare::Edges {
             let word = compare.word();
             return Err(Reader::refused(Compare::VARIABLE, word, SEALED_WHOLE));
@@ -3072,6 +3084,14 @@ pub(crate) fn checked_over(
     fills_held(&plan)?;
     let sized = plan.storing();
     super::shape::dry_checked(&sized, binding::attach_budget(&workload.kind), arena)?;
+    let arrival = match arena {
+        Arena::Cell => {
+            let turn = binding::arrival_turn(&workload.kind);
+            arrival::asked(var, bodies, compare == Compare::Edges, turn)?
+        }
+        #[cfg(test)]
+        Arena::Stand => None,
+    };
     let tools = tools_of(&inputs)?;
     let targets = (inputs.targets.as_deref())
         .map(|targets| {
@@ -3104,6 +3124,7 @@ pub(crate) fn checked_over(
         tools,
         shape,
         compare,
+        arrival,
         end,
         clock,
         journal,
@@ -3573,6 +3594,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         tools,
         shape,
         compare,
+        arrival,
         end,
         clock,
         journal,
@@ -3624,7 +3646,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
         }
     };
     let mut cycle = Some(cycle);
-    let mut pool_bytes = None;
+    let (mut pool_bytes, mut arrived) = (None, None);
     // Subsequent state-directory operations use the directory held by the admission lock.
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -3691,6 +3713,9 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                 let pool = pooled(compare, tape.header().seed, &plan, super::ops::RUN_BYTES)
                     .map_err(Untenured::refused)?;
                 pool_bytes = pool.as_ref().map(Pool::run_bytes);
+                let stride = plan.shape.values().buffer_bytes as usize;
+                let pool = arrival::over(pool, &plan.shape.classes, stride, arrival)
+                    .map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
                     admitted: claim.dir(),
@@ -3722,7 +3747,10 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                     ran
                 };
                 let last = |ran: &Ran| ran.opens.iter().filter_map(|open| open.session).max();
-                tenures(&of, &mut provenance.io, &mut custody, run, last)
+                let ran = tenures(&of, &mut provenance.io, &mut custody, run, last);
+                let arrival = pool.as_ref().and_then(|pool| pool.arrival.as_ref());
+                arrived = arrival.map(Arrival::record);
+                ran
             });
             concluded(ran, || {
                 release(&device.serial, Some(&binding), &*binder, || limit_us)
@@ -3779,6 +3807,10 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
             concurrency: Some(plan.shape.concurrency),
             fills_in_flight: Some(plan.fills.unwrap_or(plan.shape.concurrency)),
             journal,
+            bodies: (
+                arrival.map_or(arrival::Word::Whole, |_| arrival::Word::Fragments),
+                arrived,
+            ),
         },
     );
     let locked = sealing.is_some();

@@ -473,9 +473,46 @@ beside the requests in nanoseconds, the bytes that passes wrote and read back, t
 steps with their time on the owner's thread in nanoseconds, which holds the steps of the pass, the coverage page commits, the refusals by cause, and the bytes of the fills that the tenure staged beside the bytes of those it
 acknowledged: a refused fill has written its bytes, so the drive's work is the first and a share of the raw
 drive is formed from the second.
-KESTRIKE_CELL_CLOCK, KESTRIKE_CELL_JOURNAL and KESTRIKE_CELL_FILLS_IN_FLIGHT are the measure command's own: the
+Optional: KESTRIKE_CELL_BODIES, the form in which a fill's body reaches the owner: whole or fragments, and whole
+where the variable is unset. Another word, an empty one included, is refused at the input check. RECORD states
+the word under bodies. Under whole a fill hands the storage its body when it starts, as the lines above state.
+Under fragments the body stands ready as the wire brings it, in fragments of 8192 bytes and then the rest. The
+command lays the fragments once, behind the draw of the pool: each lies in a buffer of the shape's buffer_bytes
+behind 192 bytes, where a receive buffer holds a datagram's body, with the crc32c of its bytes in the buffer's
+head, in memory outside the host's shared cache; RECORD states the buffer's length and the arena's bytes.
+A fill begins at the instant at which the load offers the whole object with every fragment of it ready in
+memory: its row starts at the loop's reading ahead of that offer, and the storage has no part in the fill ahead
+of it. A turn of this run has this order, which one function of the owner gives: the storage's poll, which takes
+the drive's ends; the checks of the fragments that are ready; the hand-over of each checked fill's fragments to
+the storage, with their commands; and the end of each fill whose writes the drive has acknowledged.
+In a check the owner's thread folds a fragment's crc32c by the product's function, where the fragment lies, and
+holds it to the laid one; a fill's fragments stand ahead of a later offer's, and a turn takes at most as many
+fragments as the host's plan receives datagrams (turn_fragments). A fragment whose checksum differs ends its
+fill mismatched with no part in the storage, which cuts the run. A fill whose last fragment passed begins in
+the storage in that turn, and the storage takes its fragments in order, each whole one with the checksum the
+turn folded, within the bytes a turn of the host's plan copies (turn_copy_bytes); it is acknowledged as a whole
+body's fill is. No fill of such a run hands the storage a body in one piece: one with no checked fragments ends
+in error.
+RECORD states under bodies, beside the word: begins, the words at the offer, every fragment ready, stated only
+where no fill's first check ran at a reading below its start, and null otherwise; arrival, the words in the
+turn; pace_us and gap_ns, both 0; and the turn's two bounds. RECORD states under fragments, for each phase whose
+loop ran, the bodies that passed their checks, the fragments checked, the fills that ended mismatched, the fills
+whose first check ran below their start (ahead, which reads 0), and the sum and the longest of the times from a
+fill's start to the turn of its last check, which the fill's latency holds.
+KESTRIKE_CELL_ARRIVAL_US, a whole number from 0 to 1000000 and 0 where unset, paces the fragments for a
+diagnostic run. Above 0, a fill's first fragment lands one gap behind its offer and each later one a gap behind
+the one before it, the gap being the stated microseconds over the fragment count of the workload's longest
+record; a turn checks the fragments that landed by its reading; the row starts at the microsecond the last
+fragment landed in; and RECORD states begins as when the last fragment landed and arrival as paced, a
+diagnostic. The variable is refused beside whole bodies.
+The run leaves out the network card, the ring of a PUT's packets, the answers, and a frame's header with its
+parse, its tag and its session.
+fragments is refused at the input check beside the whole compare, whose bodies no pool holds, beside a class
+other than characterization, and beside a workload of a kind the host plans no turn for.
+KESTRIKE_CELL_CLOCK, KESTRIKE_CELL_JOURNAL, KESTRIKE_CELL_FILLS_IN_FLIGHT and KESTRIKE_CELL_BODIES are the
+measure command's own: the
 composed measure and the measure of io2 attach the cases' clock, keep the journal closed, fill at
-rates.concurrency and keep the harness's bounds where
+rates.concurrency with whole bodies and keep the harness's bounds where
 KESTRIKE_CELL_SHAPE is unset. The composed measure reads KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_ENDS as this
 text states them. The measure of io2 reads neither: it compares whole, draws each body ahead of its fill and
 runs five phases.

@@ -137,6 +137,8 @@ pub(crate) struct Attached {
     pub(crate) concurrency: Option<u32>,
     pub(crate) fills_in_flight: Option<u32>,
     pub(crate) journal: Word,
+    /// The bodies' word as the run was asked, and the `bodies` and `fragments` members of a run that laid its fragments.
+    pub(crate) bodies: (super::arrival::Word, Option<(Value, Value)>),
 }
 
 impl Attached {
@@ -155,6 +157,7 @@ impl Attached {
             concurrency: None,
             fills_in_flight: None,
             journal: Word::Closed,
+            bodies: (super::arrival::Word::Whole, None),
         }
     }
 
@@ -409,6 +412,12 @@ fn ended_with(
         record["store"] = json!("memory");
         record["journal_opening"] = json!(read.and_then(|read| read.opening).map(opening));
         record["journal_phases"] = json!(read.map_or_else(Default::default, phased));
+    }
+    let (word, laid) = &attached.bodies;
+    let (bodies, fragments) = laid.clone().unzip();
+    record["bodies"] = bodies.unwrap_or_else(|| json!({"word": word.word()}));
+    if let Some(fragments) = fragments {
+        record["fragments"] = fragments;
     }
     if let Some(serving) = attached.serving {
         record["serving"] = serving;

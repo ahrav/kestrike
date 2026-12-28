@@ -1,5 +1,6 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
+use super::arrival::{Arrival, Checked, Fragments};
 use super::binding::Journal;
 use super::journal::Refused;
 use super::owner::{Marks, Tenure};
@@ -115,6 +116,14 @@ pub(crate) trait Ops {
 
     fn start(&mut self, id: u64, request: Request) -> Option<Outcome>;
 
+    /// The instant at which operation `id` begins, which `start` accepted at the caller's reading `at_us`: that reading, unless the implementation states a later one.
+    fn begins(&mut self, _id: u64, at_us: u64) -> u64 {
+        at_us
+    }
+
+    /// Takes the caller's reading ahead of a turn's `poll`.
+    fn turn(&mut self, _at_us: u64) {}
+
     fn poll(&mut self) {}
 
     /// The timed loop calls `found` between `poll` and `settle` and counts the turn as busy where `found` returns `true`.
@@ -224,6 +233,8 @@ pub(crate) struct Pool {
     longest: usize,
     starts: usize,
     stride: usize,
+    /// With an arrival set, a fill takes its body in the arrival's fragments.
+    pub(crate) arrival: Option<Arrival>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,7 +286,17 @@ impl Pool {
             longest,
             starts,
             stride: stride % starts,
+            arrival: None,
         })
+    }
+
+    /// The bytes every slice's rest lies in.
+    pub(crate) fn run(&self) -> &[u8] {
+        &self.rests
+    }
+
+    fn arriving(&self) -> Option<(&Self, &Arrival)> {
+        Some((self, self.arrival.as_ref()?))
     }
 
     pub(crate) fn run_bytes(&self) -> u64 {
@@ -313,6 +334,11 @@ impl Pool {
 impl Slice {
     pub(crate) fn len(&self) -> usize {
         self.len
+    }
+
+    /// The byte of the pool's run at which the slice's rest starts.
+    pub(crate) fn start(&self) -> usize {
+        self.rest
     }
 
     pub(crate) fn piece<'p>(&self, pool: &'p Pool, at: usize) -> &'p [u8] {
@@ -445,6 +471,8 @@ struct Filling<'s, 'a> {
     fill: WritableFill<'s, 'a, TestPlatform>,
     body: Body,
     taken: usize,
+    /// The checked fragments of the fill's body. Under a pool with an arrival, `stage` copies from them alone and fails a fill that holds none.
+    arrived: Option<Fragments>,
 }
 
 enum Stage {
@@ -465,6 +493,17 @@ impl<'s, 'a> Filling<'s, 'a> {
         }
         if progress.is_ready() {
             return Stage::Ready;
+        }
+        if let Some((pool, arrival)) = pool.and_then(Pool::arriving) {
+            if progress.submitted_units < progress.len_units {
+                let failed = (self.arrived.as_mut())
+                    .is_none_or(|arrived| arrival.copy(pool, arrived, &mut self.fill, volume));
+                if failed {
+                    return Stage::Failed;
+                }
+                super::holds::staged(self.id, || self.fill.progress(volume));
+            }
+            return Stage::Pending;
         }
         if progress.submitted_units < progress.len_units {
             let mut io = WorkBudget::with_io(0, usize::MAX, usize::MAX);
@@ -566,6 +605,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     covering: Vec<(u64, [u8; 32], u64, bool)>,
     settling_records: u64,
     revoked: Vec<u64>,
+    through: Vec<Checked>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -638,6 +678,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             covering: Vec::new(),
             settling_records: 0,
             revoked: Vec::new(),
+            through: Vec::new(),
         })
     }
 
@@ -679,7 +720,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     }
 
     pub(crate) fn in_flight(&self) -> usize {
-        let settling = self.settling.len() + self.covering.len();
+        let arriving = self.pool.and_then(Pool::arriving);
+        let unchecked = arriving.map_or(0, |(_, arrival)| arrival.unchecked());
+        let settling = self.settling.len() + self.covering.len() + unchecked;
         self.fills.len() + self.reads.len() + self.draining.len() + settling
     }
 
@@ -785,6 +828,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     fill,
                     body: content,
                     taken: 0,
+                    arrived: None,
                 });
                 None
             }
@@ -864,8 +908,68 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         }
     }
 
-    /// `advance` stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.
+    /// A fill under a pool with an arrival is offered here: its fragments stand ready and the storage has no part in it until `checked` passed the last of them. A body the arena does not hold ends in error, and one past the staged bound is refused.
+    fn ready(
+        &mut self,
+        id: u64,
+        request: Request,
+        (pool, arrival): (&Pool, &Arrival),
+    ) -> Option<Outcome> {
+        let Request {
+            key,
+            version,
+            class,
+            ..
+        } = request;
+        let staged = self.classes.get(class).map_or(0, Class::staged);
+        if self.staged.saturating_add(staged) > self.staged_limit {
+            return Some(Outcome::Refused);
+        }
+        match arrival.offer(pool, id, (key, version, class)) {
+            true => None,
+            false => Some(Outcome::Error),
+        }
+    }
+
+    /// The turn's checks of the fragments that are ready. A fill whose last fragment passed begins in the storage with those fragments, and one whose fragment differs from its laid checksum ends `Mismatched` with no part in the storage.
+    fn checked(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let Some((pool, arrival)) = self.pool.and_then(Pool::arriving) else {
+            return;
+        };
+        let mut through = std::mem::take(&mut self.through);
+        arrival.check(pool, &mut through);
+        for Checked { id, fragments } in through.drain(..) {
+            let Some(fragments) = fragments else {
+                ended.push((id, Outcome::Mismatched));
+                continue;
+            };
+            let (key, version, class) = fragments.object();
+            let request = Request {
+                op: Op::Fill,
+                key,
+                version,
+                class,
+            };
+            let Some(&staged) = self.classes.get(class) else {
+                ended.push((id, Outcome::Error));
+                continue;
+            };
+            let body = Body::Pooled(fragments.slice());
+            match self.fill(id, request, (staged, body)) {
+                Some(outcome) => ended.push((id, outcome)),
+                None => {
+                    if let Some(filling) = self.fills.last_mut() {
+                        filling.arrived = Some(fragments);
+                    }
+                }
+            }
+        }
+        self.through = through;
+    }
+
+    /// `advance` gives the order of a turn's three acts on a fill: the checks of its fragments, the hand-over of its bytes to the storage, and its end. It stages pending fills in start order so older fills submit writes first. `Vec::remove` preserves that order among the remaining fills.
     fn advance(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        self.checked(ended);
         let (mut at, pool) = (0, self.pool);
         while at < self.fills.len() {
             let stage = self.fills[at].stage(self.volume, pool);
@@ -1119,8 +1223,22 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         match (request.op, body) {
             (Op::Get, _) => self.get(id, request.key, class),
             (Op::Fill, None) => Some(Outcome::Refused),
-            (Op::Fill, Some(body)) => self.fill(id, request, (class, body)),
+            (Op::Fill, Some(body)) => match self.pool.and_then(Pool::arriving) {
+                Some((pool, arrival)) => self.ready(id, request, (pool, arrival)),
+                None => self.fill(id, request, (class, body)),
+            },
             (Op::Invalidate, _) => self.invalidate(id, request.key, request.version),
+        }
+    }
+
+    fn begins(&mut self, id: u64, at_us: u64) -> u64 {
+        let arrival = self.pool.and_then(Pool::arriving);
+        arrival.map_or(at_us, |(_, arrival)| arrival.begins(id, at_us))
+    }
+
+    fn turn(&mut self, at_us: u64) {
+        if let Some((_, arrival)) = self.pool.and_then(Pool::arriving) {
+            arrival.turn(at_us);
         }
     }
 
