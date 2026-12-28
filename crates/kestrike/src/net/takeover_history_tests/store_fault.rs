@@ -44,9 +44,8 @@ use super::readmitted::{Sweep, Tenured, firsts, loaded, read_sweep};
 use super::*;
 use crate::failover::records::{CoveragePage, Suffix};
 use crate::oracle::{ActionKind, OpId, Row};
-use crate::storage::checkpoint::{
-    LostTries, PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused, suffix_step,
-};
+use crate::storage::checkpoint::tests::suffix_step;
+use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixDue, WriteRefused};
 use crate::storage::device::BlockWrite;
 use crate::storage::portable::scripted::TEST_EARLIEST;
 use crate::storage::store::sim::{ActorFaults, Faulted, MemLog, Sent};
@@ -127,21 +126,19 @@ impl OwnStore {
     }
 
     /// One store step of the tenure on the read C holds. Its premise: the step sampled the open log under C's own
-    /// record, so it lost no try and returned the log's signals, none of which is due.
+    /// record and returned the log's signals, none of which is due.
     fn step(&mut self, serving: &Serving<'_>) -> Result<Read<ShardRecord>, WriteRefused> {
         let tenure = (self.held.clone(), serving.owner.tenure().target());
-        let mut lost = LostTries::default();
         let (stepped, due) = suffix_step(
             &mut self.client,
             &mut self.possible,
             tenure,
             serving.storage,
             bounds(),
-            &mut lost,
         );
         assert_eq!(
-            (due, lost),
-            (Some(SuffixDue::default()), LostTries::default()),
+            due,
+            Some(SuffixDue::default()),
             "premise: the store step samples C's open log, and no handoff and no publication is due"
         );
         stepped
