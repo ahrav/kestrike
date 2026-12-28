@@ -1448,6 +1448,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         } else {
             self.report.metadata_failed += 1;
         }
+        let write = super::super::device::Operation::Write;
+        if matches!(
+            terminal,
+            Terminal::Failed { op, .. } | Terminal::Quiesced { op, .. } | Terminal::Abandoned { op, .. }
+                if op == write
+        ) {
+            self.journal_words.stray();
+        }
         let warm = self.warm_rooting();
         let cold = !warm || self.metadata.cold_reads;
         let held = warm && self.authority.label != Labeled::Shared;
@@ -2165,7 +2173,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if slot != first {
             let session = *session;
             self.open(session);
-            self.storage.pool().replaced();
+            let pool = self.storage.pool();
+            pool.replaced();
+            if let Ok(access) = pool.try_lock_quiet() {
+                pool.list_places();
+                access.release();
+            }
             let _ = self.storage.readiness.apply(Event::LoadComplete);
             return;
         }
