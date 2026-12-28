@@ -803,8 +803,9 @@ pub(super) fn served_under<C>(
 const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
 
 /// The notice of a case's thread that parks because its start ended with a
-/// device of its role's stage unstopped: the one line it attempts ahead of
-/// parking. The line is the same where the stage's stop refused, where it
+/// device of its role's stage unstopped: the line its park attempts, at
+/// once and again 60 seconds behind the return of each attempt. The line
+/// is the same where the stage's stop refused, where it
 /// unwound, and where the stage held no driver to ask.
 const HELD_UNSTOPPED: &str = "the device the hardware case's role attached beside its port may still reach memory: no stop of it is proven";
 
@@ -816,7 +817,11 @@ const HELD_UNSTOPPED: &str = "the device the hardware case's role attached besid
 /// at the undo is the lease of a stage's attach that refused and kept its
 /// device. Every other release shows the stage's leases retired, or none
 /// made: behind an attach that completed its stages hold the stage's stop,
-/// and behind one that refused the undo's own count of leases passed.
+/// and behind one that refused the undo's own count of leases passed,
+/// except where the release is held at the port's stop. That release
+/// ended ahead of the count, so it shows nothing of a lease the refused
+/// attach kept, and the runner's park then names the network function
+/// alone.
 fn unstopped<E>(release: &Release<E>) -> bool {
     release.as_ref().is_err_and(|held| {
         held.stage == ReleaseStage::CallerStop || matches!(held.cause, Cause::CallerUnstopped(_))
@@ -882,7 +887,11 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// with [`HELD_UNSTOPPED`] as its notice. Where neither stop is shown, the
 /// one park's notice holds both sentences, the device's and then the
 /// function's, each on a line of its own: a reader of one line alone would
-/// take the other function for stopped. A stage that attaches a device
+/// take the other function for stopped. The one exception is a start that
+/// its stage's attach refused and whose release is held at the port's
+/// stop: that release ended ahead of its count of the stage's leases
+/// ([`unstopped`]), so the park names the network function alone, also
+/// where the attach kept its device. A stage that attaches a device
 /// therefore keeps its driver in reach of its stop on every exit of the
 /// body, and refuses its stop where it holds none.
 ///
@@ -957,7 +966,7 @@ where
         (false, false) => {}
         (false, true) => hold(HELD_IN_REACH),
         (true, false) => hold(HELD_UNSTOPPED),
-        // One park names each function in reach: the hold's one attempt writes both sentences, each on a line of its own.
+        // One park names each function in reach: each attempt of the hold writes both sentences, each on a line of its own.
         (true, true) => hold(&format!("{HELD_UNSTOPPED}\nkestrike: {HELD_IN_REACH}")),
     }
     let Ended { body, release } = ended.unwrap_or_else(|panic| resume_unwind(panic));
