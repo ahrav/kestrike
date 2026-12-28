@@ -3534,7 +3534,9 @@ impl Cluster<'_> {
     /// clock for that driver to retire the request, and a request that
     /// stands unretired then ends the run unsuccessful; where no driver
     /// names a turn nothing can retire the request, and the run ends so at
-    /// once. No turn count and no limit of the run ends that second wait.
+    /// once. The span of that second wait is counted on the run's clock and
+    /// in no count of turns, and a limit of the run that falls inside it
+    /// ends the run `inconclusive`, as it ends any wait.
     /// A reference the links never return keeps the healthy phase and
     /// the probe read waiting, and one of the run's limits then ends the
     /// run `inconclusive`.
