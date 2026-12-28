@@ -1998,7 +1998,7 @@ fn write_when_asked(hand: &Hand, kept: &KeptLog, mut err: Stream, maker: &Thread
         std::thread::park();
     };
     if blocked && let Some(log) = kept.take() {
-        // Each line is a part of the kept log with its line feed, which the slot's fill gave the last line: no line is copied here.
+        // Each line is a part of the kept log with its line feed: the slot's fill gives the environment's last line its feed, and a noted line brings its own, so no line is copied here.
         for line in log.split_inclusive('\n') {
             if Instant::now() > until {
                 break;
