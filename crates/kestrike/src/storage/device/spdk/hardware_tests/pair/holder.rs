@@ -842,9 +842,8 @@ fn ended<N: Native>(
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the non-holder's host, whose first 32 KiB the run overwrites, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_HOLDER_SECONDS of the module documentation"]
 fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservation_each_second() {
     use super::super::super::native::Spdk;
-    use super::super::{
-        AbortOnUnwind, CONFIG, Unreachable, arena_on, held_to_entry, locked, recorded,
-    };
+    use super::super::fence_premise::start_behind;
+    use super::super::{AbortOnUnwind, CONFIG, Unreachable, arena_on, locked, recorded_as};
     use super::inputs;
     use super::station::{Started, limits, on_stderr};
     use crate::bind::{Host, Imds};
@@ -856,11 +855,10 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
     let started = Started::now();
     let (mut lock, mappings) = locked();
     reserved_entry(&mappings);
-    let env = super::super::started(&mappings);
     let host = Host::system();
-    let metadata = Imds::connect(60).unwrap();
-    recorded(&mut lock, &host, &metadata, 0);
-    held_to_entry(&lock, 0).unwrap_or_else(|why| panic!("{why}"));
+    let check = || recorded_as(&mut lock, &host, 0, || Imds::connect(60).unwrap());
+    let behind = start_behind(check, || super::super::started(&mappings));
+    let ((), env) = behind.unwrap_or_else(|why| panic!("{why}"));
     let arena = arena_on(TestPlatform::linux(), 16, 5);
     let policy = DmaPolicy {
         allow_no_iommu: true,
@@ -878,6 +876,7 @@ fn the_holder_keeps_checked_reads_and_writes_in_flight_and_prints_its_reservatio
         limits: limits(),
     };
     let (summary, dropped) = on_stderr(&started, |console| {
+        let metadata = Imds::connect(60).unwrap();
         hold::<Spdk>(station, &metadata, seconds, console)
     });
     drop(guard);

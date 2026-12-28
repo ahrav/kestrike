@@ -1045,10 +1045,10 @@ where the shell holds one of their names, `LC_ALL` among them, read-only, the
 shell's message on
 standard error names it, and the read is made again in a new shell.
 `read failed` also covers a fault of the operator's side, a profile that does
-not resolve or credentials that have expired among them, which the AWS CLI's
-message on standard error names: correct it and read again, and take a step's
+not resolve, credentials that have expired or a role that may not read the
+table among them, which the AWS CLI's message on standard error names: correct it and read again, and take a step's
 path for a failed read where the message names the store or the read's
-deadline. A step that names no path for a record it cannot read or decode
+deadline and refuses no right. A step that names no path for a record it cannot read or decode
 stops there, takes nothing from the record, and escalates to its runbook's
 escalation owner with the printed lines. A reply that holds its consumed
 capacity under the table's name and no item prints

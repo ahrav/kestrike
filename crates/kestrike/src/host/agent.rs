@@ -174,6 +174,7 @@ const _: () = assert!(
     crate::failover::fresh::SETTLE_SPAN_US + crate::storage::page_coverage::FENCE_SPAN_US
         <= RESTART_GRACE_US
 );
+const _: () = assert!(crate::storage::page_coverage::FENCE_LIMIT_US == PROGRESS_US);
 /// The detector's self-suspicion threshold, 3.
 pub const SELF_SUSPECT: usize = 3;
 /// The observer class of every indirect prober's vote. The directory names no class per host, so every host
@@ -1131,7 +1132,10 @@ impl Agent {
     }
 
     fn own_entry(status: &Status) -> Option<VolumeEntry> {
-        let entry = status.entry?;
+        let entry = VolumeEntry {
+            ended_exit: None,
+            ..status.entry?
+        };
         let tenure = match status.tenure {
             Some(tenure) => entry.tenure == Some(tenure),
             None if status.phase == Phase::Held && entry.tenure.is_some() => {

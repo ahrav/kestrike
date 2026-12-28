@@ -20,7 +20,7 @@ use super::budget::WorkBudget;
 use super::finalize::{Blockers, Finalization, FinalizeError};
 use super::init::InitPhase;
 use super::mapping::Region;
-use super::os::{HugepageSize, LinuxPlatform, OsCode, Platform};
+use super::os::{HugepageSize, LinuxPlatform, LockStep, OsCode, Platform, ProgramUnlocked};
 #[cfg(test)]
 use super::owner::Storage;
 use super::placement::{NodeMask, Topology};
@@ -60,6 +60,7 @@ pub(crate) enum Op {
     Unmap,
     ClockResolution,
     Cut(InitPhase),
+    LockProgram,
 }
 
 thread_local! {
@@ -660,6 +661,21 @@ unsafe impl Platform for TestPlatform {
 
     fn cut(&self, phase: InitPhase, region: Region) -> Result<(), OsCode> {
         self.record(Op::Cut(phase), Some(region), 0, 0)
+    }
+
+    fn lock_program(&self) -> Result<u64, ProgramUnlocked> {
+        let scripted = |code| ProgramUnlocked {
+            step: LockStep::Lock,
+            code,
+            locked: 0,
+            unlocked: None,
+            limit: None,
+        };
+        self.record(Op::LockProgram, None, 0, 0).map_err(scripted)?;
+        match self.backing {
+            Backing::Linux(linux) => linux.lock_program(),
+            Backing::Heap { .. } => Ok(0),
+        }
     }
 }
 
