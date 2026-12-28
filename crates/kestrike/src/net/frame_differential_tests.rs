@@ -5,7 +5,9 @@ use crate::storage::Crc32c;
 use super::frame::tests::{vector, vectors};
 use super::frame::{Field, FrameError, Kind, parse};
 use super::frame_differential::{Verdict, classify, judge, judge_with};
-use super::frame_reference::{BODY_START, Fields, Refusal, bitwise_crc32c, decode};
+use super::frame_reference::{
+    BODY_START, Fields, Hit, Manifest, Refusal, VERSION, bitwise_crc32c, decode, hit,
+};
 use super::frame_seed_tests::{Row as SeedRow, table};
 use super::frame_tests::{Raw, crc, goldens, reseal};
 use crate::oracle::guard_tests::{FORBIDDEN_TOKENS, attribute_names_path, tokens};
@@ -142,6 +144,18 @@ fn the_reference_names_each_fixed_field_fault() {
             Err(Refusal::Version),
         ),
         (
+            "version 4",
+            get.edited(|b| b[9] = 4),
+            false,
+            Err(Refusal::Version),
+        ),
+        (
+            "version 6",
+            get.edited(|b| b[9] = 6),
+            false,
+            Err(Refusal::Version),
+        ),
+        (
             "kind 0",
             get.edited(|b| b[10] = 0),
             false,
@@ -170,6 +184,36 @@ fn the_reference_names_each_fixed_field_fault() {
             get.edited(|b| b[10] = 30),
             false,
             Err(Refusal::Kind),
+        ),
+        (
+            "kind 6",
+            get.edited(|b| b[10] = 6),
+            false,
+            Err(Refusal::Kind),
+        ),
+        (
+            "kind 9",
+            get.edited(|b| b[10] = 9),
+            false,
+            Err(Refusal::Kind),
+        ),
+        (
+            "kind 10",
+            get.edited(|b| b[10] = 10),
+            false,
+            Ok(Fields { kind: 10, ..fields }),
+        ),
+        (
+            "kind 7 over the GET's lengths, whose sum its total is not",
+            get.edited(|b| b[10] = 7),
+            false,
+            Err(Refusal::Hit),
+        ),
+        (
+            "kind 8 over the GET's lengths, whose sum its total is not",
+            get.edited(|b| b[10] = 8),
+            false,
+            Err(Refusal::Hit),
         ),
         (
             "flags 1",
@@ -297,6 +341,188 @@ fn the_reference_names_each_fixed_field_fault() {
     for (name, bytes, truncated, expected) in rows {
         assert_eq!(decode(&bytes, truncated), expected, "{name}");
     }
+    for version in 0..=u16::MAX {
+        let recast = get.edited(|b| b[8..10].copy_from_slice(&version.to_be_bytes()));
+        let expected = if version == VERSION {
+            Ok(fields)
+        } else {
+            Err(Refusal::Version)
+        };
+        assert_eq!(decode(&recast, false), expected, "version {version}");
+    }
+}
+
+/// The final DATA fragment carries 3,626 payload bytes.
+const OBJECT: Manifest = Manifest {
+    allocation: 0x0000_0005_0000_0002,
+    total: 20_010,
+    metadata_len: 10,
+    body_len: 20_000,
+    count: 3,
+};
+
+const NOTHING: Manifest = Manifest {
+    allocation: 0x0000_0005_0000_0002,
+    total: 0,
+    metadata_len: 0,
+    body_len: 0,
+    count: 0,
+};
+
+/// Every DATA fragment yields the same manifest, so a client can bind it from any fragment. An empty object uses one DATA frame with `index = 0`, `count = 0`, and an empty payload; its ACK uses `base = 0`. ACK mask bit `i` names fragment `base + 1 + i`. At `base = 0`, bit 63 names fragment 64, which is valid at `count = 65` and out of range at `count = 64`.
+#[test]
+fn the_reference_reads_each_frame_of_a_hit_as_version_5_states_it() {
+    let data = |index: u32| Raw::data(10, 20_000, index);
+    let ack = |base: u32, mask: u64| {
+        let mut raw = Raw::manifest(8, 10, 20_000);
+        raw.index = base;
+        raw.offset = mask;
+        raw
+    };
+    let wide = |body: u32| {
+        let mut raw = Raw::manifest(8, 0, body);
+        raw.offset = u64::MAX;
+        raw
+    };
+    let edit = |mut raw: Raw, change: fn(&mut Raw)| {
+        change(&mut raw);
+        raw
+    };
+    let fragment = |index: u32| {
+        Some(Hit::Fragment {
+            manifest: OBJECT,
+            index,
+        })
+    };
+    let receipt = |manifest: Manifest, base: u32| Some(Hit::Receipt { manifest, base });
+    let of_65 = Manifest {
+        total: 524_289,
+        metadata_len: 0,
+        body_len: 524_289,
+        count: 65,
+        ..OBJECT
+    };
+    let rows: Vec<(&str, Raw, Option<Hit>)> = vec![
+        ("fragment 0", data(0), fragment(0)),
+        ("fragment 1", data(1), fragment(1)),
+        ("fragment 2, the last", data(2), fragment(2)),
+        (
+            "fragment 3 of three",
+            edit(data(2), |raw| {
+                raw.index = 3;
+                raw.offset = 24_576;
+                raw.payload.clear();
+            }),
+            None,
+        ),
+        (
+            "fragment 1 at offset 0",
+            edit(data(1), |raw| raw.offset = 0),
+            None,
+        ),
+        (
+            "the last fragment one byte short",
+            edit(data(2), |raw| raw.payload.truncate(3_625)),
+            None,
+        ),
+        (
+            "the last fragment one byte long",
+            edit(data(2), |raw| raw.payload.push(0)),
+            None,
+        ),
+        (
+            "a total one above the sum of the lengths",
+            edit(data(0), |raw| raw.total = 20_011),
+            None,
+        ),
+        (
+            "a count of four over three fragments",
+            edit(data(0), |raw| raw.count = 4),
+            None,
+        ),
+        (
+            "the one answer of an object of no bytes",
+            Raw::manifest(7, 0, 0),
+            Some(Hit::Empty { manifest: NOTHING }),
+        ),
+        (
+            "index 1 of an object of no bytes",
+            edit(Raw::manifest(7, 0, 0), |raw| raw.index = 1),
+            None,
+        ),
+        (
+            "a body byte of an object of no bytes",
+            edit(Raw::manifest(7, 0, 0), |raw| raw.payload.push(0)),
+            None,
+        ),
+        (
+            "offset 1 of an object of no bytes",
+            edit(Raw::manifest(7, 0, 0), |raw| raw.offset = 1),
+            None,
+        ),
+        (
+            "a count of 1 over no bytes",
+            edit(Raw::manifest(7, 0, 0), |raw| raw.count = 1),
+            None,
+        ),
+        ("a receipt of nothing held", ack(0, 0), receipt(OBJECT, 0)),
+        (
+            "a receipt that names fragments 1 and 2",
+            ack(0, 0b11),
+            receipt(OBJECT, 0),
+        ),
+        (
+            "a receipt that names fragment 3 of three",
+            ack(0, 0b100),
+            None,
+        ),
+        ("a receipt below fragment 2", ack(2, 0), receipt(OBJECT, 2)),
+        (
+            "a receipt below fragment 2 that names fragment 3",
+            ack(2, 1),
+            None,
+        ),
+        (
+            "the receipt that ends the hit",
+            ack(3, 0),
+            receipt(OBJECT, 3),
+        ),
+        ("the ending receipt with a mask bit", ack(3, 1), None),
+        ("a receipt base above the count", ack(4, 0), None),
+        (
+            "a receipt with a body byte",
+            edit(ack(0, 0), |raw| raw.payload.push(0)),
+            None,
+        ),
+        (
+            "the receipt an object of no bytes is owed",
+            Raw::manifest(8, 0, 0),
+            receipt(NOTHING, 0),
+        ),
+        (
+            "base 1 over an object of no bytes",
+            edit(Raw::manifest(8, 0, 0), |raw| raw.index = 1),
+            None,
+        ),
+        (
+            "64 mask bits under a count of 65",
+            wide(524_289),
+            receipt(of_65, 0),
+        ),
+        ("64 mask bits under a count of 64", wide(524_288), None),
+    ];
+    for (name, raw, expected) in rows {
+        let decoded = decode(&raw.bytes(), false);
+        match expected {
+            Some(read) => {
+                let fields = decoded.unwrap_or_else(|refusal| panic!("{name}: {refusal:?}"));
+                assert_eq!(hit(&fields), Some(read), "{name}");
+            }
+            None => assert_eq!(decoded, Err(Refusal::Hit), "{name}"),
+        }
+    }
+    let get = decode(&Raw::get().bytes(), false).expect("the golden GET");
+    assert_eq!(hit(&get), None, "a GET is no frame of a hit's answer");
 }
 
 fn names_the_crate(source: &str) -> bool {
@@ -752,6 +978,7 @@ fn classify_maps_every_refusal_of_either_decoder_to_its_verdict() {
         Refusal::Flags,
         Refusal::Reserved,
         Refusal::DatagramLen,
+        Refusal::Hit,
         Refusal::HeaderCrc,
     ];
     for (position, refusal) in refusals.into_iter().enumerate() {
@@ -766,7 +993,8 @@ fn classify_maps_every_refusal_of_either_decoder_to_its_verdict() {
             Refusal::Flags => 6,
             Refusal::Reserved => 7,
             Refusal::DatagramLen => 8,
-            Refusal::HeaderCrc => 9,
+            Refusal::Hit => 9,
+            Refusal::HeaderCrc => 10,
         };
         assert_eq!(listed, position, "{refusal:?}");
         assert_eq!(
