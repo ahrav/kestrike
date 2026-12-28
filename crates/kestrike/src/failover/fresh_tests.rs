@@ -2874,6 +2874,97 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
     );
 }
 
+/// The contract of [`LocalRecords::persist`], held as one table of calls against each implementation that the cases
+/// of the fresh and single-reach sequences run: the doubles [`Records`] and `Locals` of `failover::single_reach`'s
+/// cases, and the native writer, `bind::authority`'s `FreshRecords`. Each call gives `persist`'s answer and the
+/// record that the implementation's `LocalSource` reads behind it.
+///
+/// - A consumed attempt over no stored record answers `AttemptConsumed` and leaves no record: the attempt is judged
+///   ahead of the write (LOCAL-RECORD-ONCE of `failover::admission`).
+/// - A stored record under the handed key is returned, and stays stored.
+/// - A stored record under another full key than the handed one answers `AdmissionError::Key`, and stays stored.
+///
+/// `Records` and the native writer keep all three parts. `Locals` keeps the first two and leaves the third to its
+/// callers: it compares no key, returns the record it holds and keeps the key it was handed in `key`, so a case that
+/// runs a sequence over it seeds the record that the sequence's key admits, or reads `key`. The table states that
+/// limit in the row of `Locals`; an implementation whose row states none is held to the trait's answer.
+#[test]
+fn persist_keeps_its_contract_in_each_implementation_or_the_double_states_its_limit() {
+    use crate::bind::authority_tests::{owner_records, owner_setup};
+    use crate::failover::restart::LocalSource;
+    use crate::failover::single_reach::tests::Locals;
+    type Answers = (
+        Result<LocalRecord, AdmissionError>,
+        Result<LocalRecord, Local>,
+    );
+    type Persist<'a> = &'a dyn Fn(bool, u32, ReservationKey) -> Answers;
+    let stored = local_record();
+    let (handed, other) = (stored.pair().key, foreign().key);
+    assert_ne!(handed, other, "premise: the two keys differ");
+    // Each implementation answers one `persist` over the stored record, or over none.
+    let of_records = |held: bool, attempt, key| {
+        let log = Log::default();
+        let mut local = match held {
+            true => holding(&log, local_record()),
+            false => records(&log),
+        };
+        (local.persist(&holder(), attempt, key), local.local())
+    };
+    let of_locals = |held: bool, attempt, key| {
+        let mut local = match held {
+            true => Locals::holding(local_record(), false),
+            false => Locals::default(),
+        };
+        let answer = local.persist(&holder(), attempt, key);
+        assert_eq!(
+            local.key,
+            Some(key),
+            "`Locals` keeps the key it was handed, whatever it answers"
+        );
+        (answer, local.local())
+    };
+    let of_native = |held: bool, attempt, key| {
+        let setup = owner_setup();
+        if !held {
+            std::fs::remove_file(setup.state.join("authority")).unwrap();
+        }
+        let mut local = owner_records(&setup);
+        (local.persist(&holder(), attempt, key), local.local())
+    };
+    let kept = (Ok(stored.clone()), Ok(stored.clone()));
+    let refused = (Err(AdmissionError::Key), Ok(stored));
+    // The third member states whether the implementation compares the stored record's key with the handed one.
+    let implementations: [(&str, Persist, bool); 3] = [
+        ("Records", &of_records, true),
+        ("Locals", &of_locals, false),
+        ("FreshRecords", &of_native, true),
+    ];
+    for (name, persist, compares_key) in implementations {
+        assert_eq!(
+            persist(false, 1, handed),
+            (Err(AdmissionError::AttemptConsumed), Err(Local::Absent)),
+            "{name}: a consumed attempt, with no record stored"
+        );
+        assert_eq!(
+            persist(true, 0, handed),
+            kept,
+            "{name}: a stored record under the handed key"
+        );
+        match compares_key {
+            true => assert_eq!(
+                persist(true, 0, other),
+                refused,
+                "{name}: a stored record under another key than the handed one"
+            ),
+            false => assert_eq!(
+                persist(true, 0, other),
+                kept,
+                "{name}, which compares no key: the stored record, under another key than the handed one"
+            ),
+        }
+    }
+}
+
 /// A store that logs each committed write of the volume and shard records into the card's log.
 struct Ordered {
     inner: Shared,
