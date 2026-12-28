@@ -22463,12 +22463,18 @@ fn a_control_check_behind_an_event_check_of_one_replace_start_exits_2_and_the_fi
         session: Some(session),
         ..opened(Opened::Warm)
     };
-    let line = open_record(&cell.exercise.base, 1, &planted);
-    state::publish(&cell.held(), &record_name("open", 1), line.as_bytes()).unwrap();
+    let base = &cell.exercise.base;
+    let start = start_record(base, 2, "b1", (2_000_000, None, None), true);
+    state::publish(&cell.held(), &record_name("start", 2), start.as_bytes()).unwrap();
+    let line = open_record(base, 2, &planted);
+    state::publish(&cell.held(), &record_name("open", 2), line.as_bytes()).unwrap();
+    let entry = super::exercise::tenure_record(base, 2);
+    state::publish(&cell.held(), &record_name("tenure", 2), entry.as_bytes()).unwrap();
+    readied(base, 2, &loaded_digest()).unwrap();
     mem.session = session;
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
     assert_eq!(exit, 0, "the event arm's check: {out}");
-    let name = record_name("check", 1);
+    let name = record_name("check", 2);
     let first = state::read(cell.dir(), &name).unwrap();
     let report: Value = serde_json::from_str(first.as_deref().unwrap().trim_end()).unwrap();
     assert_eq!(report["arm"], "event", "{report}");

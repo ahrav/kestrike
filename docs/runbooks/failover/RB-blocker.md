@@ -4449,7 +4449,7 @@ That limit of one replacement a shard stands as it is for a live owner, where th
 The act's starts count with those of a silent standby's successor against one share of the attach start
 window, half of `attach_starts_per_window`.
 
-Four states stay with a person, and the row keeps the blocker of each:
+Five states stay with a person, and the row keeps the blocker of each:
 
 - **The time inside the bound.** 150 s at the default, counted anew behind each gap. Nobody serves the shard.
 - **A lost owner beside a standby whose host reads unknown.** The row reads `StandbyUnknown` with
@@ -4458,6 +4458,10 @@ Four states stay with a person, and the row keeps the blocker of each:
   of the volume. The row reads `Protected` with `StandbyStalled` and an empty plan.
 - **No free attach.** The volume holds three live attaches. The row reads the same, and the loop ends no attach
   for it: an attach leaves by the takeover's fence, or by the end of a host that reads lost or is retired.
+- **A listing that omits the standby.** The provider shows no attachment of the standby's instance and refuses
+  each new request for it. Each whole listing that omits the instance starts the bound anew, so the loop names
+  nobody, and a host that stands reserved in the standby's place takes no step. The row reads `Enrolling` with the
+  named standby and plans its `Attach` alone. Nobody serves the shard until that attach is listed.
 
 A row under QUORUM-PREMISE, a row whose `closed` reads `EntryCap` and a shard at its move bound keep their own
 blocker and get no successor.
