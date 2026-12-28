@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 101 |
+| Revision | 102 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -110,8 +110,12 @@
   [the comparison of two builds](RB-rollback.md#the-comparison-of-two-builds) (step 2's Deviation, the third cause). Each digest names the build of the process that sealed its report, and the gate's inputs hold no other
   build of a host: where the shard's owner process, or the process that waits on its volume on the target, runs
   another build than its host's report names, the gate compares by the sealing builds. The read of those two
-  processes' executables is `TBD - BLOCKS EXECUTION`. The comparison is of the two ends of this handoff alone: a
-  form that an earlier owner's build left on the volume or in the store is outside it, whether or not a host
+  processes' executables is `TBD - BLOCKS EXECUTION`. The comparison is of the two ends of this handoff alone.
+  The checkpoint slot that the target loads is the owner's own: the owner withdraws only behind a checkpoint
+  that its own drain publishes (W2 in `crates/kestrike/src/failover/planned/machine.rs`), so the slot holds a
+  version that the owner process's build writes, which the comparison covers only where that process runs the
+  build that its host's report names. A root pair, the header of a cached
+  record or a form in the store that an earlier owner's build left is outside it, whether or not a host
   still reports that build, and the list of the builds that attached the device, which
   [RB-rollback](RB-rollback.md) step 1 reads for a rollback's target, is `TBD - BLOCKS EXECUTION` for a handoff's
   target.
