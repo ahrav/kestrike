@@ -457,7 +457,7 @@ fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
         let current = read(&mut host);
         let recorded = suffix(SESSION, 0, 0, reserved_end);
         let current =
-            reserve_suffix(&mut host, &mut possible, (&current, own()), recorded).unwrap();
+            reserve_suffix(&mut host, &mut possible, (&current, own()), recorded, None).unwrap();
         let floor = settled_floor(&possible, current.value()).expect("the publish settled the set");
         let limits = SuffixLimits {
             flush_ns: 1,

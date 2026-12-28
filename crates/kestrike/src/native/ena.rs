@@ -64,8 +64,8 @@
 //!   line is offered to that writer, which takes a line whole or refuses it
 //!   without a wait, so the polling thread writes no descriptor. Where it
 //!   lent none, as a hosted client's bring-up does, the log is echoed to the
-//!   environment's stream, and the thread waits there on that stream's
-//!   reader.
+//!   stream the native libraries log to, whose write hands each line to a
+//!   bounded queue, so the thread waits on no reader there either.
 //! - At most one live port holds each PCI address: [`EnaPort::attach`] takes
 //!   the address's [`PortClaim`] before its port lookup and refuses an
 //!   address with a live claim. The claim lasts for the port's lifetime, so
@@ -927,6 +927,21 @@ impl<'e> EnaPort<'e> {
         self.state == State::Stopped
     }
 
+    /// [`Port::stop`] for a port that may already be stopped. A stopped
+    /// port returns `Ok` with no access to its function: a repeated stop
+    /// writes the command register again, and a failed write or read-back
+    /// would lose the proven stop. The proof stays with the port.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Port::stop`].
+    pub(crate) fn stop_once(&mut self) -> Result<(), Unproven> {
+        if self.state == State::Stopped {
+            return Ok(());
+        }
+        Port::stop(self)
+    }
+
     /// Unregisters the reset callback and closes the port after its registration was undone.
     ///
     /// # Errors
@@ -1231,8 +1246,8 @@ impl EnaPort<'_> {
     /// line feed goes with one added, so the writer's next line is not joined to it. The writer takes a line
     /// whole or refuses it without a wait and counts a refusal, so this thread writes to no descriptor and
     /// waits on no reader; each answer is dropped here, as the step acts on the reset's own result. Where
-    /// the bring-up lent none, the log goes to the environment's stream through [`echo`], whose write waits
-    /// on that stream's reader.
+    /// the bring-up lent none, the log goes through [`echo`] to the stream the native libraries log to,
+    /// whose write hands each line to a bounded queue and waits on no reader.
     fn replay(&self, log: &str) {
         let Some(mut lines) = self.lines else {
             return echo(log);
@@ -1398,21 +1413,6 @@ impl EnaPort<'_> {
     /// Makes the next stop run `stall` after it clears bus mastering and before it reads the clear back.
     pub(crate) fn stall_before_proof(&self, stall: impl FnOnce() + Send + 'static) {
         self.pci.stall_before_readback(stall);
-    }
-
-    /// [`Port::stop`] for a port that may already be stopped. A stopped
-    /// port returns `Ok` with no access to its function: a repeated stop
-    /// writes the command register again, and a failed write or read-back
-    /// would lose the proven stop. The proof stays with the port.
-    ///
-    /// # Errors
-    ///
-    /// As for [`Port::stop`].
-    pub(crate) fn stop_once(&mut self) -> Result<(), Unproven> {
-        if self.state == State::Stopped {
-            return Ok(());
-        }
-        Port::stop(self)
     }
 }
 

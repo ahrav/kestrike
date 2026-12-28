@@ -245,6 +245,7 @@ pub fn receipt() -> Receipt {
         released: false,
         fence: None,
         judged: None,
+        cause: kestrike::failover::loss::Cause::Loss,
     }
 }
 

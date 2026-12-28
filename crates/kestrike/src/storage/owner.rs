@@ -149,6 +149,7 @@ pub(super) struct Pool {
     /// hold when the bound says nothing can be expired; the gate-held copy
     /// in the pool state stays the one the sweep decides by.
     pub(super) deadline_bound: AtomicU32,
+    pub(super) sweep_owed: AtomicUsize,
     /// Whether a warm attempt holds the restored slots it installed. The
     /// attempt sets it under the pool gate, in the hold that precedes its
     /// first install, and clears it under the pool gate at its readiness
@@ -164,6 +165,16 @@ impl Pool {
     #[inline(always)]
     pub(super) fn publish_deadline_bound(&self, bound: u32) {
         self.deadline_bound.store(bound, Ordering::Relaxed);
+    }
+
+    pub(super) fn ask_sweep(&self) {
+        self.sweep_owed
+            .store(self.records().len(), Ordering::Relaxed);
+    }
+
+    pub(super) fn pay_sweep(&self, owed: usize, visited: usize) {
+        self.sweep_owed
+            .store(owed.saturating_sub(visited), Ordering::Relaxed);
     }
 
     /// Records that a warm attempt holds every restored slot it installs
@@ -339,6 +350,18 @@ impl<P: Platform> Storage<P> {
     /// mapping is advised `MADV_HUGEPAGE` before population, so on a node
     /// with fragmented free memory the call can stall in kernel reclaim and
     /// compaction.
+    ///
+    /// On [`LinuxPlatform`](super::LinuxPlatform) each mapping is advised `MADV_DONTDUMP` before its mapping
+    /// call returns it, ahead of any access to it and of its population, so the kernel writes no byte of the
+    /// root, the control or the index mapping into a core dump of the process.
+    /// Where the kernel refuses the advice, the mapping call makes one release of the mapping and fails with
+    /// the advice's code: the initialization ends in its mapping phase with that code, as for a failed mapping
+    /// call, and rolls back what it mapped before. A release that the kernel refuses there leaves that range
+    /// mapped, inaccessible and unpopulated, and the failure names no retained mapping for it. The advice has
+    /// three limits: it covers the mappings the platform makes through its two mapping calls, and not the
+    /// hugepage memory that the native environment maps for itself; it reaches no allocator memory, where the
+    /// key ring and the store client's credentials live; and excluding these mappings does not exclude every
+    /// copy of object bytes.
     ///
     /// # Errors
     ///

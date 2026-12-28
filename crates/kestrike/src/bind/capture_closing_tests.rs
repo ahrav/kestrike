@@ -33,6 +33,7 @@ use super::kind::DeviceRequest;
 use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::Mappings;
 use super::tool_tests::refuse;
+use super::walk::PLANTED_ENTRY;
 use crate::exact_child;
 
 /// The time a case's child has to end.
@@ -248,6 +249,7 @@ fn a_bind_whose_closing_wait_the_host_refuses_is_refused_as_unread_and_rolls_bac
         CHILD_DEADLINE,
         || {
             let fixture = Fixture::new(4096);
+            fixture.file(&format!("proc/{PLANTED_ENTRY}"), "");
             let sighted = Mutex::new(None);
             // The early check reads no count of entered tasks, so this read
             // of `stat` is the second capture's first count.

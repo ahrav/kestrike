@@ -442,7 +442,13 @@ fn claim(
                 .expect("the take's preflight covered the give-back");
             restore_slot(tables, window, slot);
             return Err(match refusal {
-                ExtentRefusal::NoFit { .. } => ReserveError::PayloadFull,
+                ExtentRefusal::NoFit { .. } => {
+                    // On `NoFit`, the pool has enough claimable units for the request, but the extent search found
+                    // no suitable run.
+                    live.telemetry().keep_run(tables, u64::from(units));
+                    tables.bound_runs();
+                    ReserveError::PayloadFull
+                }
                 ExtentRefusal::BudgetExhausted => {
                     // An unfunded search spends the remainder, as an unfunded
                     // take does.

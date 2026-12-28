@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use super::support_tests::{CONCURRENCY, Call, Case, Change, File, POPULATION, RATE, Rig, content};
+use super::support_tests::{CONCURRENCY, Call, Case, Change, File, POPULATION, Rig, due_us};
 use super::{TURN_US, planted_loop_tests};
 
 /// The turns the client holds a steady request's decision back in the held case: longer than the
@@ -15,14 +15,13 @@ const HELD_TURNS: u64 = 180;
 /// A hold of the first request that ends in the turn the sixth request's tape time falls in.
 const HELD_TO_A_TAPE_TIME: u64 = 166;
 
+/// The turns the client holds each of nine steady requests back: longer than the time from the
+/// first request to the ninth request behind it, so the tenth comes due with nine in flight.
+const NINE_HELD_TURNS: u64 = 320;
+
 /// The turns the client holds each decision back from the planted loop: with the turn that
 /// decides it, longer than the time between two steady requests.
 const LATE_TURNS: u64 = 39;
-
-/// The tape time of steady request `at` of a phase that begins at `begin_us`.
-fn due_us(begin_us: u64, at: usize) -> u64 {
-    begin_us + at as u64 * 1_000_000 / RATE
-}
 
 /// The first turn at or behind `at_us`: the stand-in's clock moves by the turn from the phase's
 /// begin, which stands on a turn.
@@ -58,10 +57,14 @@ fn follows_the_tape(case: &Case, file: &File) {
 }
 
 /// A late completion delays no send: every request whose first turn comes while request `held` is
-/// in flight is first offered and admitted in that turn, ahead of that request's end. A request
-/// whose first turn is the turn of that end is none of them.
-fn sends_ahead_of_the_late_completion(file: &File, held: usize) {
-    let (begin_us, gets) = (file.span("steady").begin_us, file.steady_gets());
+/// in flight is admitted ahead of that request's end. Every request of the phase, the one whose
+/// first turn is the turn of that end among them, is first offered and admitted in the first turn
+/// at or behind its tape time, by the row's stamps and by the rig's own record of its GET calls:
+/// the rig admitted the phase's GETs in the tape's order, each at the clock of that turn, so a
+/// driver whose rows state a send that the client saw later fails.
+fn sends_ahead_of_the_late_completion(case: &Case, rig: &Rig, file: &File, held: usize) {
+    let (steady, gets) = (file.span("steady"), file.steady_gets());
+    let begin_us = steady.begin_us;
     let late = gets[held];
     let turn_us = |at: usize| first_turn_us(begin_us, due_us(begin_us, at));
     let during: Vec<usize> = (held + 1..gets.len())
@@ -77,14 +80,25 @@ fn sends_ahead_of_the_late_completion(file: &File, held: usize) {
             "steady request {at} is sent behind the late completion it was intended ahead of: {}",
             gets[at].line
         );
-        let stamps = (gets[at].attempted_us, gets[at].start_us);
+    }
+    for (at, row) in gets.iter().enumerate() {
+        let stamps = (row.attempted_us, row.start_us);
         assert_eq!(
             stamps,
             (turn_us(at), turn_us(at)),
             "steady request {at} is sent in the turn its tape time falls in: {}",
-            gets[at].line
+            row.line
         );
     }
+    let phase_us = begin_us..steady.end_us.expect("the phase closed");
+    let admitted = rig
+        .gets
+        .iter()
+        .filter(|(at_us, _)| phase_us.contains(at_us));
+    let admitted: Vec<(u64, u64)> = admitted.copied().collect();
+    let asked = case.steady.iter().enumerate();
+    let asked: Vec<(u64, u64)> = asked.map(|(at, asked)| (turn_us(at), asked.key)).collect();
+    assert_eq!(admitted, asked, "the client's record of the phase's GETs");
 }
 
 /// A rig that holds the decision of each of the steady requests `held` back for `turns` turns.
@@ -115,8 +129,10 @@ fn a_request_offered_while_the_client_is_busy_keeps_its_intended_time_and_shows_
             false => attempted_us,
         };
         held_back.extend((start_us > attempted_us).then_some((attempted_us, row.key)));
-        let stamps = (row.attempted_us, row.start_us);
-        assert_eq!(stamps, (attempted_us, start_us), "{}", row.line);
+        // The stand-in decides a GET in the turn behind its admission, however long it waited.
+        let stamps = (row.attempted_us, row.start_us, row.end_us);
+        let waited = (attempted_us, start_us, start_us + TURN_US);
+        assert_eq!(stamps, waited, "{}", row.line);
     }
     // Four requests wait, more than the closed loops' slots. Each turn of the busy span offers
     // every request that waits, in the tape's order and also behind a call answered `busy`, and
@@ -180,11 +196,44 @@ fn a_fill_offered_while_the_client_is_busy_holds_its_first_offer_its_admission_a
     let offers: Vec<(u64, Call, u64)> = offers.copied().collect();
     let turns = (0..3).map(|turn| (miss.end_us + turn * TURN_US, Call::Put, miss.key));
     assert_eq!(offers, turns.collect::<Vec<_>>());
-    // The fill offered again behind the hit of another key still holds its own key's content.
+    // The fill offered again behind the hit of another key still holds its own key's content,
+    // cut into the metadata and the body of its tape row's sizes.
+    let asked = case.steady.iter().find(|asked| asked.key == miss.key);
+    let asked = asked.expect("the tape reads the key");
     let of_miss = |put: &&(u64, Vec<u8>, Vec<u8>)| put.0 == miss.key;
-    let (_, metadata, body) = rig.puts.iter().find(of_miss).expect("the fill is put");
-    let put = [&metadata[..], &body[..]].concat();
-    assert_eq!(put, content(miss.key, put.len()));
+    assert_eq!(rig.puts.iter().find(of_miss), Some(&asked.put()));
+}
+
+/// A fill in flight delays no GET. The client holds the decision of the first fill back for 50
+/// turns, past the tape time of the request behind the fill's miss, and that request's GET is
+/// first offered and admitted in the first turn at or behind its tape time, with the fill in
+/// flight. A driver that admits no GET while a fill is in flight sends it where the fill ends.
+#[test]
+fn a_fill_held_past_the_next_request_s_tape_time_delays_no_get() {
+    let case = Case::new();
+    let begin_us = case.closes(&mut Rig::default()).span("steady").begin_us;
+    let missed = case.steady.iter().position(|asked| asked.key >= POPULATION);
+    let missed = missed.expect("a steady request misses");
+    // The first PUT of a new key is its fill.
+    let mut rig = Rig::put(case.steady[missed].key, 0, Change::Hold(50));
+    let file = case.closes(&mut rig);
+    assert_eq!(rig.changed, 1, "the hold reached the driver");
+    follows_the_tape(&case, &file);
+    let mut fills = file.span("steady").rows.iter();
+    let fill = fills.find(|row| row.op == "fill");
+    let fill = fill.expect("the steady phase holds a fill");
+    // The next request comes due while the fill is in flight.
+    let next = file.steady_gets()[missed + 1];
+    let turn_us = first_turn_us(begin_us, due_us(begin_us, missed + 1));
+    let flight_us = fill.start_us + 1..fill.end_us - TURN_US;
+    assert!(flight_us.contains(&turn_us), "{}", next.line);
+    let stamps = (next.attempted_us, next.start_us, next.end_us);
+    assert_eq!(
+        stamps,
+        (turn_us, turn_us, turn_us + TURN_US),
+        "{}",
+        next.line
+    );
 }
 
 #[test]
@@ -199,13 +248,10 @@ fn the_steady_phase_closes_behind_a_request_that_waits_as_the_last_one_comes_due
     let file = case.closes(&mut rig);
     follows_the_tape(&case, &file);
     let last = *file.steady_gets().last().unwrap();
-    let stamps = (last.attempted_us, last.start_us);
-    assert_eq!(
-        stamps,
-        (offered_us, offered_us + 3 * TURN_US),
-        "{}",
-        last.line
-    );
+    let admitted_us = offered_us + 3 * TURN_US;
+    let stamps = (last.attempted_us, last.start_us, last.end_us);
+    let waited = (offered_us, admitted_us, admitted_us + TURN_US);
+    assert_eq!(stamps, waited, "{}", last.line);
     // Each turn of the busy span offers the request again, and nothing beside it.
     let turns = (0..3).map(|turn| (offered_us + turn * TURN_US, Call::Get, last.key));
     assert_eq!(rig.busy, turns.collect::<Vec<_>>());
@@ -256,20 +302,43 @@ fn each_request_that_comes_due_in_one_long_turn_is_offered_at_its_end_and_each_m
         let offered = (get.intended_us, decided_us, decided_us);
         assert_eq!(stamps, offered, "{}", fill.line);
     }
+    // On a clock that each offer moves by a microsecond, each GET of that pass holds the clock
+    // at its own offer. The rig admits every call of this run, so the sample clock ahead of the
+    // call that a row's `order` counts is the stand-in's clock and a microsecond for each call
+    // admitted ahead of it: the three stand a microsecond apart, and none holds the reading
+    // the pass began with.
+    let mut costly = Rig::default();
+    (costly.long_us, costly.offer_us) = (long_us.clone(), 1);
+    let file = case.closes(&mut costly);
+    for row in &file.steady_gets()[first..first + 3] {
+        let offered_us = long_us.end + row.order;
+        let stamps = (row.attempted_us, row.start_us);
+        assert_eq!(stamps, (offered_us, offered_us), "{}", row.line);
+    }
 }
 
 #[test]
 fn a_request_held_for_many_turns_delays_no_later_send_and_moves_no_intended_time() {
     let case = Case::new();
-    // The client holds one request more than a closed loop's slots, each for the same turns.
-    for turns in [HELD_TURNS, HELD_TO_A_TAPE_TIME] {
-        let mut rig = holds_requests(&case, 0..CONCURRENCY + 1, turns);
+    // The client holds one request more than a closed loop's slots, each for the same turns,
+    // and then nine requests: the request behind the held ones comes due and is admitted with
+    // each of them in flight, by the rig's own count at that admission, so a steady loop that
+    // stops offering at eight in flight sends the ninth behind the first one's late end.
+    for (held, turns) in [
+        (CONCURRENCY + 1, HELD_TURNS),
+        (CONCURRENCY + 1, HELD_TO_A_TAPE_TIME),
+        (9, NINE_HELD_TURNS),
+    ] {
+        let mut rig = holds_requests(&case, 0..held, turns);
         let file = case.closes(&mut rig);
-        assert_eq!(rig.changed, CONCURRENCY + 1, "each hold reached the driver");
+        assert_eq!(rig.changed, held, "each hold reached the driver");
         let late = file.steady_gets()[0];
         assert_eq!(late.end_us - late.start_us, (turns + 1) * TURN_US);
+        let next = file.steady_gets()[held];
+        let admitted = rig.admissions[next.order as usize];
+        assert_eq!(admitted, (Call::Get, next.key, held + 1), "{}", next.line);
         follows_the_tape(&case, &file);
-        sends_ahead_of_the_late_completion(&file, 0);
+        sends_ahead_of_the_late_completion(&case, &rig, &file, 0);
     }
 }
 
@@ -305,5 +374,5 @@ fn control_a_send_loop_that_sends_only_while_nothing_is_in_flight_fails_the_send
     let mut rig = holds_requests(&case, 0..CONCURRENCY + 1, HELD_TURNS);
     let (planted, _) = case.run(&mut rig, planted_loop_tests::drive);
     assert_eq!(rig.changed, CONCURRENCY + 1, "each hold reached the driver");
-    sends_ahead_of_the_late_completion(&planted, 0);
+    sends_ahead_of_the_late_completion(&case, &rig, &planted, 0);
 }

@@ -131,9 +131,9 @@ use super::keys::{KeysError, PrincipalKeys};
 use crate::bind::supervise::{OPEN_NAME, RECORD_NAME, emptied_in_place, reset_files};
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, Family, HOST_KEY_NAME, HeldDirectory, Host,
-    LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX,
-    Taken, UNCONFIRMED_PREFIX, check_record_name, identity_reach, private_canonical_outside_proc,
-    sweep,
+    KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings, MappingsError, OwnerLock, REFUSAL_PREFIX,
+    STAGING_SUFFIX, Taken, UNCONFIRMED_PREFIX, check_record_name, identity_reach,
+    private_canonical_outside_proc, sweep,
 };
 use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
@@ -886,7 +886,8 @@ impl Provision {
         for (path, what, optional) in files {
             let named = crate::bind::opened_path(path, libc::O_PATH, 0);
             let held = named.and_then(|file| {
-                let numbers = file.metadata()?;
+                let opened = crate::bind::Opened::Named(path.as_os_str());
+                let numbers = opened.read("fstat", || file.metadata())?;
                 Ok((file, (numbers.dev(), numbers.ino()), what))
             });
             match held {
@@ -935,6 +936,16 @@ impl Provision {
         ended
     }
 
+    #[cfg(test)]
+    fn written(
+        &self,
+        lock: &OwnerLock,
+        signs: Signs<'_>,
+        entropy: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+    ) -> Result<[bool; 3], Unprovisioned> {
+        self.written_swept(lock, signs, entropy, &mut Vec::new())
+    }
+
     /// ONLY-WHEN-ABSENT, ONE-WRITER and WHAT-STANDS under `lock`, the owner lock of the configuration's state
     /// directory, with `entropy` as the source of a new host key's 32 bytes, two draws of 16. Returns whether
     /// it wrote each of [`FILES`], in their order. The assignment names the instance and the zone of `signs`,
@@ -950,11 +961,16 @@ impl Provision {
     /// `HostKey` for one to read; `Assignment`. Then, for each file in the order written, `Taken` for a name
     /// that an entry took behind the look, or `Unwritten`, `Unconfirmed`, `Unsynced` for a kept file, or
     /// `Unread`.
-    fn written(
+    /// `Unremoved` for a host key or an assignment to write whose staging sweep failed at its listing, a
+    /// user's read, an entry's open, read or unlink, or the directory's sync. It is returned in `Staged`'s
+    /// place in the order above. A staging file that the sweep unlinked ahead of the failure stays unlinked,
+    /// a kept entry stands, and the provision writes nothing.
+    fn written_swept(
         &self,
         lock: &OwnerLock,
         signs: Signs<'_>,
         mut entropy: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+        removed: &mut Vec<KeptStaging>,
     ) -> Result<[bool; 3], Unprovisioned> {
         let instance = signs.instance;
         self.locked(lock)?;
@@ -1049,7 +1065,8 @@ impl Provision {
             if !absent {
                 continue;
             }
-            let kept = sweep(directory, &[family]);
+            let (swept, kept) = KeptStaging::parted(sweep(directory, &[family]));
+            removed.extend(swept);
             if let Some(failed) = kept.iter().find(|kept| kept.failed()) {
                 return Err(Unprovisioned::Unremoved(file, failed.to_string()));
             }
@@ -1226,10 +1243,12 @@ impl LabProvision {
         lock: &OwnerLock,
         (instance, boot): (&str, &str),
         az: &str,
-    ) -> Result<String, String> {
+    ) -> (Result<String, String>, Vec<KeptStaging>) {
         let signs = Signs { instance, boot, az };
-        let ended = self.0.written(lock, signs, crate::entropy::os_entropy);
-        line(ended, || self.0.stand(lock))
+        let mut removed = Vec::new();
+        let entropy = crate::entropy::os_entropy;
+        let ended = self.0.written_swept(lock, signs, entropy, &mut removed);
+        (line(ended, || self.0.stand(lock)), removed)
     }
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:

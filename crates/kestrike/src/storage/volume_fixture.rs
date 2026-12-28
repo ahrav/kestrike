@@ -166,7 +166,7 @@ pub(crate) fn pools_maintained<P: super::os::Platform>(
 }
 
 #[cfg(test)]
-fn arena_of<P: super::os::Platform>(platform: P, pools: &[PoolSpec]) -> BufferArena<P> {
+pub(crate) fn arena_of<P: super::os::Platform>(platform: P, pools: &[PoolSpec]) -> BufferArena<P> {
     let validated = buffer_config(pools).validate().expect("valid");
     BufferArena::initialize(&validated, platform, &mut EngineBudget::new(usize::MAX))
         .expect("arena")
@@ -252,12 +252,17 @@ pub(crate) fn facts(max_transfer: u32) -> AttachFacts {
 
 /// The attach facts of a `capacity`-byte device with 512-byte sectors, a device-wide atomic unit of [`unit`] bytes and a `max_transfer`-byte command limit.
 pub(crate) fn facts_for(capacity: u64, max_transfer: u32) -> AttachFacts {
+    facts_modelled(EBS.model, capacity, max_transfer)
+}
+
+pub(crate) fn facts_modelled(model: &'static str, capacity: u64, max_transfer: u32) -> AttachFacts {
     let one_block = ONE_BLOCK.get();
     let awupf = match one_block {
         Some(_) => 0,
         None => u16::try_from(unit() / 512 - 1).expect("a unit of at most BUFFER bytes"),
     };
     let fields = Fields {
+        model,
         awupf,
         nsfeat: 0,
         nawupf: 0,
@@ -1019,7 +1024,7 @@ pub(crate) fn probed_root(store: &Media, slot: super::recovery::Slot) -> RootPro
 }
 
 /// A tenure's fenced coverage holding version 0 of each key of `covered`.
-pub(crate) fn fenced(covered: &[[u8; 32]]) -> super::cache::coverage::Coverage {
+pub(crate) fn fenced(covered: &[[u8; 32]]) -> std::sync::Arc<super::cache::coverage::Coverage> {
     fenced_over(covered, (0, 0))
 }
 
@@ -1027,7 +1032,7 @@ pub(crate) fn fenced(covered: &[[u8; 32]]) -> super::cache::coverage::Coverage {
 pub(crate) fn fenced_over(
     covered: &[[u8; 32]],
     (low, high): (u64, u64),
-) -> super::cache::coverage::Coverage {
+) -> std::sync::Arc<super::cache::coverage::Coverage> {
     use super::cache::coverage::{Coverage, Interval, Limits, merged};
     let limits = Limits {
         intervals: 4,
@@ -1038,7 +1043,7 @@ pub(crate) fn fenced_over(
         crate::failover::records::CoveragePage::default(),
         |page, key| merged(&page, (*key, interval), limits).unwrap(),
     );
-    Coverage::of_pages(std::num::NonZeroU16::MIN, &[page])
+    std::sync::Arc::new(Coverage::of_pages(std::num::NonZeroU16::MIN, &[page]))
 }
 
 /// A layout over `storage`'s metadata units: three slots of two units, each holding one data unit's entries, the
@@ -1119,7 +1124,10 @@ pub(crate) fn settle<D: super::device::Disk>(
         out.clear();
         if control.outstanding() == 0 {
             step(volume, control, &mut out);
-            return;
+            out.clear();
+            if control.outstanding() == 0 {
+                return;
+            }
         }
     }
     panic!("the device kept a command\n{}", control.describe());

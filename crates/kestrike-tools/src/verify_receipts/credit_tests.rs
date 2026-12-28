@@ -77,16 +77,16 @@ fn put(receipt: &mut Value, path: &str, value: &str) {
     }
 }
 
-type Edits<'a> = &'a [(&'a str, &'a str)];
+pub(super) type Edits<'a> = &'a [(&'a str, &'a str)];
 
 /// A checkout's top level with the committed catalog, the Quint declaration and one lane's
 /// evidence directory.
-struct World {
+pub(super) struct World {
     top: Scratch,
 }
 
 impl World {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let top = Scratch::new(name);
         for (file, bytes) in [
             (COMMITTED, CATALOG),
@@ -110,7 +110,7 @@ impl World {
         Self { top }
     }
 
-    fn evidence(&self) -> std::path::PathBuf {
+    pub(super) fn evidence(&self) -> std::path::PathBuf {
         self.top.0.join("evidence")
     }
 }
@@ -118,7 +118,7 @@ impl World {
 /// `honest` is a completed receipt of `job` that binds each committed and evidence file by its
 /// digest, holds a credited selection under the JSON `cfg`, and executed every test and control
 /// of the catalog. `module` is JSON: a quoted name or `null`.
-fn honest(job: &str, module: &str, cfg: &str) -> Value {
+pub(super) fn honest(job: &str, module: &str, cfg: &str) -> Value {
     let digest = |bytes: &str| python::hexdigest(bytes.as_bytes());
     parsed(&format!(
         r#"{{
@@ -142,7 +142,7 @@ fn honest(job: &str, module: &str, cfg: &str) -> Value {
     ))
 }
 
-fn planted(mut receipt: Value, edits: Edits<'_>) -> Value {
+pub(super) fn planted(mut receipt: Value, edits: Edits<'_>) -> Value {
     for (path, value) in edits {
         put(&mut receipt, path, value);
     }
@@ -207,22 +207,50 @@ type Refusals = Vec<(String, String, String)>;
 /// the gap the lane's unheld rule returns, and `asked` counts that rule's calls.
 fn judge(
     world: &World,
-    (job, module): (&str, Option<&str>),
+    lane: (&str, Option<&str>),
     receipt: &Value,
     unheld: Option<&str>,
     asked: &Cell<usize>,
 ) -> Result<(Vec<String>, Refusals), Fault> {
-    judge_under(world, (job, module), receipt, unheld, asked, true)
+    judge_under(world, lane, receipt, unheld, asked, true)
 }
 
+/// `judge_under` is [`judge`] for a lane that holds the workspace lane's bounds under
+/// `bounded` and none without it.
 fn judge_under(
+    world: &World,
+    lane: (&str, Option<&str>),
+    receipt: &Value,
+    unheld: Option<&str>,
+    asked: &Cell<usize>,
+    bounded: bool,
+) -> Result<(Vec<String>, Refusals), Fault> {
+    let (records, refusals) = credited(world, lane, receipt, unheld, asked, bounded)?;
+    let id = |record: &Value| match record {
+        Value::Object(record) => python::str_of(record.get("id").unwrap()).to_string(),
+        _ => panic!("a record is an object"),
+    };
+    let row = |refusal: &super::credit::Refused| {
+        let reason = python::str_of(&refusal.reason).to_string();
+        (refusal.code.to_owned(), json::line(&refusal.record), reason)
+    };
+    Ok((
+        records.iter().map(id).collect(),
+        refusals.iter().map(row).collect(),
+    ))
+}
+
+/// `credited` is what `credit` returns for `receipt` as the lane `job` and `module` of
+/// `world`: the records judged and the refusals, as the command's judgment reads them. The
+/// lane holds the workspace lane's bounds under `bounded` and none without it.
+pub(super) fn credited(
     world: &World,
     (job, module): (&str, Option<&str>),
     receipt: &Value,
     unheld: Option<&str>,
     asked: &Cell<usize>,
     bounded: bool,
-) -> Result<(Vec<String>, Refusals), Fault> {
+) -> Result<(Vec<Value>, Vec<super::credit::Refused>), Fault> {
     let texts = |names: &[&str]| -> Vec<Text> { names.iter().map(|name| (*name).into()).collect() };
     let (job_text, revision) = (Text::from(job), Text::from(REVISION));
     let module = module.map(Text::from);
@@ -263,18 +291,7 @@ fn judge_under(
     let catalog = parsed(CATALOG);
     let mut answers = Declared::new(PROFILES, &[]);
     let (records, refusals) = credit(&catalog, receipt, &lane, &parsed(INVENTORY), &mut answers)?;
-    let id = |record: &&Value| match record {
-        Value::Object(record) => python::str_of(record.get("id").unwrap()).to_string(),
-        _ => panic!("a record is an object"),
-    };
-    let row = |refusal: &super::credit::Refused| {
-        let reason = python::str_of(&refusal.reason).to_string();
-        (refusal.code.to_owned(), json::line(&refusal.record), reason)
-    };
-    Ok((
-        records.iter().map(id).collect(),
-        refusals.iter().map(row).collect(),
-    ))
+    Ok((records.into_iter().cloned().collect(), refusals))
 }
 
 fn one(code: &str, reason: &str) -> Refusals {
@@ -1236,5 +1253,52 @@ fn a_reply_holds_one_row_for_each_code_with_its_first_refusal_and_the_count_of_t
     assert_eq!(
         quoted(&zeros(2732)),
         format!(r#""{first} (cut behind 8192 characters, 4 more)""#)
+    );
+}
+
+/// An evidence file whose read buffer finds no room is a fault of the judgment and no input
+/// that changed or is missing: the file stands with spaces behind it up to twice the thread's
+/// limit and the receipt binds its digest, so with room the credit takes it as bound. Under
+/// the limit the buffer is refused the one reservation that would take it past the limit,
+/// and the credit ends with the fault of a bounded read that found no room. The workspace's
+/// read of a bound evidence file goes through the same reader and ends with the same fault.
+/// A reader that takes every fault of the read as a file it does not hold refuses the input
+/// as `unbound-input` in the credit and returns no bytes to the workspace's rules.
+#[test]
+fn a_bound_input_whose_read_buffer_finds_no_room_is_a_fault_and_no_changed_input() {
+    use super::test_support::{BUFFER_NO_ROOM, ROOM, padded};
+    use super::workspace::bound_bytes;
+    use crate::heap::limited;
+
+    let world = World::new("credit-input-no-room");
+    let wide = padded("kept");
+    let file = world.evidence().join("extra.txt");
+    fs::write(&file, &wide).unwrap();
+    let digest = format!(r#""{}""#, python::hexdigest(wide.as_bytes()));
+    let edits: Edits<'_> = &[("inputs:extra.txt", &digest)];
+    assert_eq!(campaigns(&world, edits), []);
+    let inputs = parsed(&format!(r#"{{"extra.txt": {digest}}}"#));
+    let held = |read: Result<Option<Vec<u8>>, Fault>| {
+        let bytes = read.map(|bytes| bytes.map(|bytes| bytes.len()));
+        bytes.map_err(|fault| fault.to_string())
+    };
+    assert_eq!(
+        held(bound_bytes(&world.evidence(), &inputs, "extra.txt")),
+        Ok(Some(wide.len()))
+    );
+
+    let receipt = planted(honest("campaigns", "null", r#""qualified""#), edits);
+    let credited = limited(ROOM, || {
+        let judged = judge(&world, ("campaigns", None), &receipt, None, &Cell::new(0));
+        judged.map_err(|fault| fault.to_string())
+    });
+    let read = limited(ROOM, || {
+        held(bound_bytes(&world.evidence(), &inputs, "extra.txt"))
+    });
+    let room = format!("OSError: {}: {BUFFER_NO_ROOM}", file.display());
+    assert_eq!(
+        (credited, read),
+        (Err(room.clone()), Err(room)),
+        "the credit, then the workspace's read"
     );
 }

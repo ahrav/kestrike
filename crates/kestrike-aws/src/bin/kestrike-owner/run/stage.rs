@@ -108,6 +108,11 @@ impl<'l> Stage<'l> {
 impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
     type Error = String;
 
+    /// The stage brings the volume's controller, so its start runs over an owner's inventory.
+    fn brings_device(&self) -> bool {
+        true
+    }
+
     fn claim(&mut self) -> Result<(), String> {
         let Some(entry) = self.inventory.nvme.as_ref() else {
             return Err("the bound claim: the mappings record no device entry".to_owned());

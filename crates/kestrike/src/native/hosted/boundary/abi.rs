@@ -19,7 +19,7 @@ pub const OK: i32 = 0;
 pub const REFUSED: i32 = 1;
 /// A call whose body panicked, which the one guard caught.
 pub const PANICKED: i32 = 2;
-/// What a call returns where the hosted client answers with a value the header binds to no number: a contained start, whose error the header reserves the number 4 for and does not name, a stop that returned on a containment's notice, whose report has no member that says no release ran, and a configuration refused for its supervisor, which no record names. It is the library's one number for a failure inside it, [`PANICKED`], which tells its caller what a containment asks: the process stays alive until the host or the device is confirmed contained from outside. The call wrote nothing.
+/// What a call returns where the hosted client answers with a value the header binds to no number: a contained start, for which the header names no start error, a stop that returned on a containment's notice, whose report has no member that says no release ran, and a configuration refused for its supervisor, which no record names. It is the library's one number for a failure inside it, [`PANICKED`], which tells its caller what a containment asks: the process stays alive until the host or the device is confirmed contained from outside. The call wrote nothing.
 pub(super) const UNBOUND: i32 = PANICKED;
 /// A start that found the process's one start taken: another start is under way, or an earlier one took it, whether it came up, was stopped since, or failed behind the point that spends it. It names no runtime and no token, and it is held for one loaded image of the library: a process that links the client directly and also loads this library is outside what the boundary promises. The number 4 is reserved and names no start error.
 pub const START_STARTED: i32 = 3;
@@ -363,6 +363,8 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::Entries | Refused::EntryBytes(_) => START_CONFIG_ENTRIES, // `entries`
         Refused::EngineBytes { .. } => 123,          // `dataplane.engine_bytes`
         Refused::Slots => 124,                       // `slots`
+        // A later client's refusal has the number of its kind's field: the record has no member for the client's index.
+        Refused::Client { refusal, .. } => config_error(refusal),
         // `supervisor`: the record has no member for it and the boundary's build names the parking one, so no start through the boundary is refused for a controller's endpoint.
         Refused::Supervisor(_) => UNBOUND,
     }

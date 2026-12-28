@@ -327,7 +327,8 @@ pub(in super::super) fn restart() {
     let watchdog = last_stop(successor, failed);
     say_refused(refused);
     // A failed step that left the arena registered or the controller attached: behind the record's end the
-    // case ends by its abort, so the arena is never unmapped under a registration that may still stand.
+    // case ends by its abort, or parked where the watchdog above expired ahead of the fault's report, so the
+    // arena is never unmapped under a registration that may still stand.
     if let Some(fault) = retained {
         panic!("{fault}");
     }

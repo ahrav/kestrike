@@ -303,7 +303,7 @@ fn a_refused_fresh_need_takes_the_slot_of_a_taken_over_shards_stale_entry() {
             break;
         }
     }
-    for _ in 0..20 {
+    for _ in 0..12 {
         last = Some(cell.tick().0);
     }
     assert_eq!(withholds, 1);

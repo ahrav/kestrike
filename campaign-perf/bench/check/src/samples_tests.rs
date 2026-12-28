@@ -65,6 +65,7 @@ fn a_clean_file_counts_its_saturation_gets_and_hits() {
         hits: 2,
         errors: 0,
         first_error: None,
+        ..Saturation::default()
     };
     assert_eq!(read(&text), Ok(counted));
 }
@@ -187,6 +188,7 @@ fn the_writer_s_recorded_file_reads_with_its_saturation_counts() {
         hits: 18,
         errors: 0,
         first_error: None,
+        ..Saturation::default()
     };
     assert_eq!(saturation(std::io::BufReader::new(file)), Ok(counted));
 }
@@ -213,6 +215,7 @@ fn a_row_the_writer_never_writes_is_refused_at_its_line() {
     for row in [
         "[41,41,45,\"get\",1,8192,\"acked\"]",
         "[41,41,45,\"fill\",1,8192,\"hit\"]",
+        "[41,41,45,\"fill\",1,8192,\"mismatched\"]",
         "[41,41,45,\"invalidate\",1,8192,\"acked\"]",
         "{\"phase\":\"warmup\",\"begin_us\":41}",
         "{\"phase\":\"restart\",\"begin_us\":x}",

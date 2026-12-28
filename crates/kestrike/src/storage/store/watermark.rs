@@ -646,6 +646,47 @@ impl Watermark {
         Self::decode_slots(bytes).map(|(mark, ..)| mark)
     }
 
+    /// `FILE_MAX` exposes the watermark load limit in bytes.
+    pub const FILE_MAX: u64 = LOAD_LIMIT;
+
+    /// `listed` returns a format-version and mark-count header followed by one line per mark.
+    ///
+    /// # Errors
+    ///
+    /// `listed` accepts the same inputs as [`Watermark::decode`].
+    pub fn listed(bytes: &[u8]) -> io::Result<Vec<String>> {
+        let (Self { marks, .. }, _, _, format) =
+            Self::decode_slots(bytes).map_err(|_| undecoded(bytes))?;
+        let head = format!("format {format}, marks: {}", marks.len());
+        let lines = marks.iter().map(|(entry, mark)| {
+            let (version, (first, second)) = (mark.version.get(), mark.value);
+            let adopted = mark.adopted.map_or_else(String::new, |(generation, named)| {
+                let NamedCheckpoint {
+                    slot,
+                    session,
+                    capture,
+                    units,
+                } = named;
+                format!(
+                    ", adopted checkpoint of generation {}: slot {slot} session {session} capture {capture} \
+                     units {units}",
+                    generation.get()
+                )
+            });
+            match *entry {
+                Entry::Shard(shard) => format!(
+                    "shard {}: version {version}, (g, E) = ({first}, {second}){adopted}",
+                    shard.get()
+                ),
+                Entry::Page(shard, page) => format!(
+                    "page {}#{page}: version {version}, fence {first}",
+                    shard.get()
+                ),
+            }
+        });
+        Ok(std::iter::once(head).chain(lines).collect())
+    }
+
     /// Decodes as [`Watermark::decode`] does, and also returns the slot count, the file's format version and, for a
     /// file of [`FORMAT`], the format this build writes in place, each mark's slot index; for a file of another
     /// version it returns no index. A [`FileLog`] reload of a [`FORMAT`] file keeps the indices and the slot count
@@ -746,6 +787,9 @@ impl Watermark {
                     }
                 }
             }
+        }
+        if mark.marks.is_empty() && count > MIN_SLOTS {
+            return Err(CodecError::Length);
         }
         Ok((mark, indices, count))
     }
@@ -1033,12 +1077,17 @@ impl FileLog {
     /// After the write-back, the log's name must still link the written-back file on the directory's mount
     /// before the sweep unlinks the stage.
     /// For a stage with marks, `beside` refuses a log file that has more than one hard link, and the sweep retains the stage.
+    /// `swept` returns `(removed, kept)`: `removed` lists the staging entries the sweep unlinked, and `kept`
+    /// includes the staging entries the sweep retains.
     #[must_use]
-    pub fn swept(&self, directory: std::os::fd::BorrowedFd<'_>) -> Vec<crate::bind::KeptStaging> {
+    pub fn swept(
+        &self,
+        directory: std::os::fd::BorrowedFd<'_>,
+    ) -> (Vec<crate::bind::KeptStaging>, Vec<crate::bind::KeptStaging>) {
         use std::os::unix::ffi::OsStrExt;
         let names = |stem: &[u8]| stem == self.name.as_bytes();
         let whole = |_: &[u8], file: &File| -> io::Result<bool> {
-            match self.judged(directory, Self::staged_bytes(file, |_| true)?)? {
+            match self.judged(directory, Self::staged_bytes(file, |_| true)?, true)? {
                 None => Ok(false),
                 Some(None) => Ok(true),
                 Some(Some((live, held))) => {
@@ -1052,7 +1101,7 @@ impl FileLog {
             bound: LOAD_LIMIT,
             whole: &whole,
         };
-        crate::bind::sweep_at(directory, &[family])
+        crate::bind::KeptStaging::parted(crate::bind::sweep_at(directory, &[family]))
     }
 
     /// `judged` returns `None` when the sweep keeps the stage that holds `staged`, `Some(None)` for an empty
@@ -1063,6 +1112,7 @@ impl FileLog {
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
         staged: Vec<u8>,
+        write: bool,
     ) -> io::Result<Option<Option<Live>>> {
         let converted = match Staged::of(&staged) {
             Staged::Unproved => return Ok(None),
@@ -1081,7 +1131,7 @@ impl FileLog {
             Staged::Converted(marks, slots) => Some((marks, slots)),
         };
         drop(staged);
-        let (live, held, beside, capacity) = self.beside(directory)?;
+        let (live, held, beside, capacity) = self.beside(directory, write)?;
         match converted.is_some_and(|(marks, slots)| beside != marks || capacity != slots) {
             true => Ok(None),
             false => Ok(Some(Some((live, held)))),
@@ -1091,6 +1141,7 @@ impl FileLog {
     fn beside(
         &self,
         directory: std::os::fd::BorrowedFd<'_>,
+        write: bool,
     ) -> io::Result<(File, Vec<u8>, Watermark, usize)> {
         let refused = |error: io::Error| match crate::bind::Misplaced::of(&error) {
             Some(_) => error,
@@ -1111,7 +1162,7 @@ impl FileLog {
             )
         })?;
         let held = crate::bind::HeldDirectory::duplicate(directory)?;
-        let file = held.regular_placed(&self.name, true).map_err(refused)?;
+        let file = held.regular_placed(&self.name, write).map_err(refused)?;
         let bytes = own_bytes(&file, owner, || ()).map_err(refused)?;
         let (mark, _, slots, _) =
             Watermark::decode_slots(&bytes).map_err(|_| refused(undecoded(&bytes)))?;
@@ -1482,18 +1533,20 @@ impl FileLog {
         displaced
     }
 
-    /// `clears` reports whether a reload unlinks the entry at the log's displaced name.
-    pub(crate) fn clears(&self, live: &Watermark, owner: u32) -> bool {
+    /// `clears` returns `(device, inode)` for a regular file at the log's displaced name that passes the `owner`
+    /// check, has exactly one link, and holds a watermark that `live` covers.
+    pub(crate) fn clears(&self, live: &Watermark, owner: u32) -> Option<(u64, u64)> {
         let met = (self.dir.regular_placed(&self.displaced(), false)).and_then(|file| {
             let bytes = own_bytes(&file, owner, || ())?;
             let (mark, ..) = Watermark::decode_slots(&bytes).map_err(|_| undecoded(&bytes))?;
-            Ok(file.metadata()?.nlink() == 1 && live.covers(&mark))
+            let entry = file.metadata()?;
+            Ok((entry.nlink() == 1 && live.covers(&mark)).then_some((entry.dev(), entry.ino())))
         });
-        met.is_ok_and(|met| met)
+        met.ok().flatten()
     }
 
     fn cleared(&self, live: &Watermark, owner: u32) {
-        if self.clears(live, owner) {
+        if self.clears(live, owner).is_some() {
             let _ = step(RecordStep::Unlink, || self.dir.unlink(&self.displaced()));
         }
     }
@@ -1524,6 +1577,8 @@ impl FileLog {
             }
             false => {
                 drop((bytes, slots));
+                step(RecordStep::FileSync, || file.sync_data()).map_err(unconverted)?;
+                crate::bind::Mappings::sync_in(&self.dir).map_err(unconverted)?;
                 let over = Published::Over(&file);
                 written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?
             }

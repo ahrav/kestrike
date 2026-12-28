@@ -45,6 +45,11 @@ fn charges(storage: &Storage<TestPlatform>) -> (u64, u64, u64) {
 }
 
 fn sweep(storage: &Storage<TestPlatform>) -> (Option<Commit>, bool) {
+    storage.pool().ask_sweep();
+    step(storage)
+}
+
+fn step(storage: &Storage<TestPlatform>) -> (Option<Commit>, bool) {
     let report = storage.expire_step(&mut generous()).unwrap();
     (report.commit, report.at_bound)
 }
@@ -454,6 +459,7 @@ fn parked_expiry(serviced_first: bool) {
     doomed(storage, &mut dev, 1..=1);
     let free = charges(storage).2;
     let holder = hold_pool_gate_from_the_retirement(storage);
+    storage.pool().ask_sweep();
     let report = storage.expire_step(&mut generous()).unwrap();
     RETIREMENT_BARRIER
         .with(|cell| cell.borrow().clone().unwrap())
@@ -573,4 +579,67 @@ fn a_right_held_object_of_several_extents_moves_its_units_once_and_returns_them_
         (2, Some(&empty)),
         "one extent a visit: {returns:?}"
     );
+}
+
+#[test]
+fn an_expired_resident_stands_with_room_and_leaves_charged_apart_once_the_volume_is_short() {
+    const RESERVE: u64 = 60;
+    const MARK: u64 = RESERVE + 2;
+    let storage = storage_changed(|config| {
+        config.volume.reserve_units = RESERVE;
+        config.volume.maintenance = Some(VolumeWatermarks {
+            low_units: MARK,
+            ..marks(1, 2, 1)
+        });
+    });
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    doomed(&storage, &mut dev, 1..=3);
+    let standing = |storage: &Storage<TestPlatform>| storage.expired_in_place();
+    assert_eq!(charges(&storage), (0, 0, MARK));
+    assert_eq!(step(&storage), (None, false), "with room the three stand");
+    assert_eq!(standing(&storage), Some(3));
+    drop(publish(&storage, &mut dev, &key(4), &[4; 40]).unwrap());
+    assert!(removed(step(&storage)), "one unit short, one leaves");
+    assert_eq!(charges(&storage), (0, 1, MARK - 1), "charged apart from T");
+    assert_eq!(
+        step(&storage),
+        (None, false),
+        "its unit in flight meets the mark"
+    );
+    assert_eq!(standing(&storage), Some(2));
+    drop(publish(&storage, &mut dev, &key(5), &[5; 40]).unwrap());
+    assert!(removed(step(&storage)), "short again, a second leaves");
+    assert_eq!(
+        charges(&storage),
+        (0, 2, MARK - 2),
+        "S = 2 units is used up"
+    );
+    assert_eq!(
+        step(&storage),
+        (None, false),
+        "with room the step reads no bound"
+    );
+    assert_eq!(standing(&storage), Some(1));
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    assert_eq!(charges(&storage), (0, 0, MARK));
+    assert_eq!(
+        step(&storage),
+        (None, false),
+        "the returned units meet the mark"
+    );
+    let mut reader = storage.register().unwrap();
+    assert_eq!(standing(&storage), Some(1));
+    let refusals: Vec<_> = (1..=3)
+        .filter_map(|n| lookup(&mut reader, &key(n), 4).err())
+        .collect();
+    let expired = |refusal: &&LookupError| **refusal == LookupError::Expired;
+    assert_eq!(
+        (refusals.len(), refusals.iter().filter(expired).count()),
+        (3, 1)
+    );
+    for n in 4..=5 {
+        drop(lookup(&mut reader, &key(n), 4).unwrap());
+    }
 }

@@ -280,10 +280,19 @@ pub(crate) fn fence_among(
                     &[],
                 )
                 .unwrap();
+            let newest = || Ok(standby_rows(store, shard));
             steps
-                .release_attach(&gate, &record, &ended, &listings, timing, &[], &[], || {
-                    Ok(Vec::new())
-                })
+                .release_attach(
+                    &gate,
+                    &record,
+                    record.standby,
+                    &ended,
+                    &listings,
+                    timing,
+                    &[],
+                    &[],
+                    newest,
+                )
                 .unwrap();
         }
     }
@@ -3653,8 +3662,8 @@ fn standby_c() -> Restart<'static> {
 /// starts one takeover. At its first device call the device double reads the stored shard record naming C owner and
 /// no standby. After the run the stored shard record names C owner at `E + 1` with no standby and the same generation,
 /// active volume and spare, and the stored volume record remains unchanged. Running the same `Takeover` again
-/// returns `Check::Restart` before any device call, and `path.next` selects C's same-host restart. Only an observer
-/// that reports itself healthy and reads a trusted clock builds a takeover from the nomination.
+/// returns `Check::Restart` before any device call, and `path.next` selects C's same-host restart. An observer
+/// must read a trusted clock to build a takeover from the nomination.
 #[test]
 fn a_nominated_host_loss_takes_over_the_retained_volume_and_never_flips() {
     let store = restart_tests::store(shard_record(), with_c());
@@ -3668,10 +3677,18 @@ fn a_nominated_host_loss_takes_over_the_retained_volume_and_never_flips() {
         (nominated.shard, nominated.nomination.target),
         (shard(), Target::of(&shard_record()))
     );
-    for (observed, healthy) in [(clock(40), false), (Clock::Untrusted, true)] {
+    for healthy in [false, true] {
         assert!(
-            nominated_by(standby_c(), &watch, &nominated, 40, observed, healthy).is_none(),
-            "{observed:?} {healthy}"
+            nominated_by(
+                standby_c(),
+                &watch,
+                &nominated,
+                40,
+                Clock::Untrusted,
+                healthy
+            )
+            .is_none(),
+            "an untrusted clock, healthy {healthy}"
         );
     }
     let path = nominated_by(standby_c(), &watch, &nominated, 40, clock(40), true).unwrap();
@@ -4331,6 +4348,11 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     }
     let source = taken.warm().expect("the record names a checkpoint");
     assert_eq!(*source.layout(), with_c().layout);
+    let fenced = taken.fencing().shared().expect("every page is fenced");
+    assert!(
+        source.shares(fenced),
+        "the source reads the fencing's own table"
+    );
     // A fence of the next generation stands on page 0, above the takeover's own session, so the fencing refuses
     // behind every device step.
     let store = restart_tests::store(shard_record(), with_c());
@@ -4398,6 +4420,61 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     assert_eq!((refused.check, refused.recovery), (Check::SuffixOnly, None));
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
     assert_eq!(shard_now(&store), suffix_only, "the record is unchanged");
+}
+
+/// The owner attempts three page writes: the first is acknowledged, the second commits and its reply times out,
+/// and the third times out uncommitted. The takeover's fence writes commit each page's stored value under the
+/// takeover's session, and the fencing it returns answers `acknowledged_blocks` for exactly the two entries the
+/// stored pages hold under that session.
+#[test]
+fn a_takeovers_fencing_answers_exactly_the_entries_its_fence_writes_committed() {
+    use crate::storage::page_coverage::{Fencing, Interval, Progress, decode_entries, page_of};
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let record = shard_now(&store);
+    let owner = crate::storage::session_at(record.generation.get(), record.attempts - 1);
+    assert_eq!(owner.target().attempts, record.attempts);
+    let mut lane = client(&store);
+    let mut predecessor = Fencing::new(&record, &owner, 4).unwrap();
+    assert_eq!(predecessor.fence_all(&mut lane), Ok(Progress::Done));
+    let versions = Interval::new(
+        crate::storage::CacheVersion(3),
+        crate::storage::CacheVersion(5),
+    );
+    let [acknowledged, unanswered, lost] = [1, 2, 3].map(|n| ([n; 32], versions.unwrap()));
+    assert_eq!(
+        predecessor.cover_page(&mut lane, &[acknowledged]),
+        Ok(Progress::Done)
+    );
+    for (entry, commit) in [(unanswered, true), (lost, false)] {
+        store.schedule(Arm::Timeout { commit });
+        assert_eq!(
+            predecessor.cover_page(&mut lane, &[entry]),
+            Ok(Progress::Unresolved)
+        );
+    }
+    let taken = takeover_of(&store, c_host())
+        .run(
+            &mut client(&store),
+            &stored_c(),
+            &mut Card::new(c_pair(), &a_holds_c_registered()),
+        )
+        .unwrap();
+    assert!(taken.session().get() > owner.get());
+    let stored = |entry: &([u8; 32], Interval)| {
+        let value = crate::storage::store_tests::page(&store, page_of(&entry.0, record.pages));
+        value.fence == taken.session().get()
+            && decode_entries(&value.entries).is_some_and(|entries| entries.contains(entry))
+    };
+    assert_eq!(
+        [acknowledged, unanswered, lost].map(|entry| stored(&entry)),
+        [true, true, false],
+        "premise: the stored pages under the takeover's session"
+    );
+    assert_eq!(
+        [acknowledged, unanswered, lost].map(|entry| taken.fencing().acknowledged_blocks(entry)),
+        [true, true, false]
+    );
 }
 
 /// The passing sibling of the page cap's refusal: a cap at the encoded empty page, one byte above the refused one,
@@ -5971,6 +6048,7 @@ fn a_late_register_under_a_dropped_key_does_not_strand_the_takeover() {
                 .release_attach(
                     &gate,
                     &shard_now(&store),
+                    shard_now(&store).standby,
                     &witness,
                     &listings,
                     settle,

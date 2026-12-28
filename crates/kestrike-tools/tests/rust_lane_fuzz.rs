@@ -17,7 +17,7 @@ use crate::fis_support::member;
 use crate::pre_push_checks::push::{Run, top};
 use crate::restart::executable;
 use crate::rust_lane::{Lane, cancelled_workflow_pins};
-use crate::rust_lane_hosts::lane_copy;
+use crate::rust_lane_hosts::{lane_copy, uname};
 use crate::rust_lane_loom::{library_test_units, record_lines};
 use crate::rust_lane_text::function;
 
@@ -114,8 +114,14 @@ case " $* " in
   *" --test sim_worker "*)
     if [ -n "${{CARGO_ENCODED_RUSTFLAGS+set}}" ]; then echo "encoded=[$CARGO_ENCODED_RUSTFLAGS] RUSTFLAGS=[$RUSTFLAGS]"; else echo "encoded unset RUSTFLAGS=[$RUSTFLAGS]"; fi > "$STUB_BUILD_ENV"
     echo "units=[${{CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}}]" >> "$STUB_BUILD_ENV"
+    printf '%s\n' "$@" > "$STUB_BUILD_ENV.args"
     echo '{{"reason": "compiler-artifact", "target": {{"name": "sim_worker"}}, "executable": {path}}}'; exit {} ;;
-  *" fuzz run "*" frame "*) [ -z "${{STUB_FRAME_ARGS:-}}" ] || printf '%s\n' "$@" > "$STUB_FRAME_ARGS"; cat "$STUB_RUN"; exit {} ;;
+  *" fuzz run "*" frame "*)
+    if [ -n "${{STUB_FRAME_ARGS:-}}" ]; then
+      printf '%s\n' "$@" > "$STUB_FRAME_ARGS"
+      printf 'encoded=[%s] RUSTFLAGS=[%s]\n' "${{CARGO_ENCODED_RUSTFLAGS-unset}}" "${{RUSTFLAGS-unset}}" > "$STUB_FRAME_ARGS.env"
+    fi
+    cat "$STUB_RUN"; exit {} ;;
   *" --doc "*)
     if [ -n "${{STUB_DOCTESTS:-}}" ]; then
       printf '%s\n' "$@" > "$STUB_DOCTESTS"
@@ -467,6 +473,51 @@ fn the_instrumented_worker_builds_without_ambient_encoded_rustflags() {
         recorded.starts_with("encoded unset RUSTFLAGS=[-Zsanitizer=address "),
         "{recorded}"
     );
+}
+
+/// On aarch64, `RUSTFLAGS` overrides the `rustflags` that enable LSE in `.cargo/config.toml`.
+#[test]
+fn the_frame_run_and_the_worker_build_are_of_the_host_s_machine_and_state_lse_on_aarch64() {
+    let ambient = OsStr::new("--cfg\x1fx");
+    for (machine, frame, worker) in [
+        (
+            "x86_64",
+            "encoded=[--cfg\x1fx] RUSTFLAGS=[-Dwarnings]\n",
+            " -Cdebug-assertions]",
+        ),
+        (
+            "aarch64",
+            "encoded=[unset] RUSTFLAGS=[-C target-feature=+lse]\n",
+            " -Cdebug-assertions -Ctarget-feature=+lse -Clink-arg=-Wl,-z,start-stop-gc]",
+        ),
+    ] {
+        let lane = Lane::new();
+        uname(&lane.bin(), machine);
+        let args = lane.path("frame-args.txt");
+        let (step, recorded) = campaign(
+            &lane,
+            Answers {
+                worker_exit: 1,
+                ..Default::default()
+            },
+            &[
+                ("STUB_FRAME_ARGS", args.as_os_str()),
+                ("CARGO_ENCODED_RUSTFLAGS", ambient),
+                ("RUSTFLAGS", OsStr::new("-Dwarnings")),
+            ],
+        );
+        assert_eq!(step.code, Some(1), "{machine}: {step:?}");
+        assert_eq!(lane.read("frame-args.txt.env"), frame, "{machine}");
+        let flags = recorded.lines().next().unwrap();
+        assert!(flags.ends_with(worker), "{machine}: {recorded}");
+        let build = record_lines(lane.read("campaign-build-env.txt.args"));
+        let target = build.iter().position(|arg| arg == "--target");
+        assert_eq!(
+            target.map(|at| build[at + 1].as_str()),
+            Some(format!("{machine}-unknown-linux-gnu").as_str()),
+            "{build:?}"
+        );
+    }
 }
 
 #[test]

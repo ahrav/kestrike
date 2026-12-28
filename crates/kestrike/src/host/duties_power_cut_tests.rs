@@ -332,6 +332,7 @@ struct Shape {
     window: Option<(usize, u64)>,
     closing: bool,
     periodic: bool,
+    ahead: bool,
 }
 
 impl Shape {
@@ -352,6 +353,7 @@ const PLAIN: Shape = Shape {
     window: None,
     closing: false,
     periodic: false,
+    ahead: false,
 };
 
 const GROWN: Shape = Shape {
@@ -536,6 +538,7 @@ struct Run<'r> {
 
 thread_local! {
     static POOL: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    static AHEAD: Cell<u32> = const { Cell::new(0) };
 }
 
 fn pooled<R>(run: impl FnOnce() -> R) -> (R, (u64, u64)) {
@@ -628,7 +631,7 @@ fn tenure_or_cut(
             if let Some(flush_ns) = shape.flush_ns {
                 duties.bounds.limits.flush_ns = flush_ns;
             }
-            duties.period_only = shape.periodic;
+            (duties.period_only, duties.margin_only) = (shape.periodic, !shape.ahead);
             let published = |duties: &Duties<'_, Faulty, MemLog, TestPlatform>| {
                 duties
                     .capture
@@ -748,7 +751,16 @@ fn tenure_or_cut(
                     if dead.get() {
                         return None;
                     }
+                    let owed = |duties: &Duties<'_, Faulty, MemLog, TestPlatform>| {
+                        (duties.capture.as_ref()).is_some_and(|capture| capture.publish_due)
+                    };
+                    let room = storage.with_suffix(|log| log.headroom()).ok().flatten();
+                    let within = room.is_none_or(|(left, _)| left <= duties.bounds.margin);
+                    let owed_before = owed(&duties) || within || owner.replacing();
                     let exit = duties.turn(owner, now);
+                    if !owed_before && owed(&duties) {
+                        AHEAD.set(AHEAD.get() + 1);
+                    }
                     let exit = match (PLANTED.get(), cut) {
                         (Some(Planted::Ends(ahead)), Some((offset, _)))
                             if span.get().1 + ahead == span.get().0 + offset =>
@@ -2943,11 +2955,7 @@ fn a_cut_at_every_round_of_a_warm_restart_and_of_a_cold_open_leaves_a_volume_tha
         unmarked("warm restart", &warm);
         assert_eq!(quiet(&base, &warm), Ok(()), "{:#?}", warm.lines);
         let base = dropped_volume().unwrap_or_else(|failure| panic!("{failure}"));
-        assert_eq!(
-            writes_to_live(&base),
-            Ok(24),
-            "the 22 units of the delta region and the two roots"
-        );
+        assert_eq!(writes_to_live(&base), Ok(2), "the two roots");
         let cold = swept_open("cold", &base, &Held::new());
         unmarked("cold open", &cold);
         for root in ["root:0", "root:1"] {
@@ -3010,6 +3018,17 @@ fn chains_of_cut_tenures_restart_on_a_durable_prefix_of_each_ledger() {
             let swept = crate::host::serve::tests::inline(|| chain(seed, 8, shape, 40, Base::Warm));
             unmarked("chain", &swept);
         }
+    }
+    for ahead in [false, true] {
+        let shape = Shape { ahead, ..PLAIN };
+        AHEAD.set(0);
+        let swept = crate::host::serve::tests::inline(|| chain(1, 8, shape, 40, Base::Warm));
+        unmarked("chain", &swept);
+        assert_eq!(
+            AHEAD.get() > 0,
+            ahead,
+            "the turns of seed 1 on which a publication came due with more than the margin left to the capacity"
+        );
     }
 }
 
@@ -3918,11 +3937,11 @@ fn a_cut_at_every_round_of_an_instance_reach_tenure_over_a_sealed_area_restarts_
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 35 short of the ledger and 29 over a durable floor;",
-        " 44 that changed payload bytes under a waiting two-unit write;",
-        " 73 behind an acknowledged cover;",
+        " 32 short of the ledger and 33 over a durable floor;",
+        " 52 that changed payload bytes under a waiting two-unit write;",
+        " 70 behind an acknowledged cover;",
         " 74 ahead of the first named checkpoint and 59 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity 7ed923c473de030a",
+        " chain 8 cuts, 4 over a ledger; identity 2e49dcb986f331e4",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -3940,11 +3959,11 @@ fn a_cut_at_every_round_of_an_attached_reach_tenure_over_an_atomic_area_restarts
         assert!(cuts.plain.reached(region, region) > 0, "{region} landed");
     }
     for reached in [
-        " 18 short of the ledger and 25 over a durable floor;",
-        " 11 that changed payload bytes under a waiting two-unit write;",
-        " 47 behind an acknowledged cover;",
+        " 16 short of the ledger and 27 over a durable floor;",
+        " 13 that changed payload bytes under a waiting two-unit write;",
+        " 46 behind an acknowledged cover;",
         " 47 ahead of the first named checkpoint and 40 behind it over a served object;",
-        " chain 8 cuts, 4 over a ledger; identity 224f697156f52bc5",
+        " chain 8 cuts, 4 over a ledger; identity bbc0b51145e1b8df",
     ] {
         assert!(line.contains(reached), "{reached}: {line}");
     }
@@ -4218,6 +4237,14 @@ fn a_cold_cut_behind_a_fill_and_its_invalidate_passes_where_its_restart_serves_n
 }
 
 fn tight() -> Storage<TestPlatform> {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            crate::index::BELOW_ROOM.set(false);
+        }
+    }
+    let _cleared = Cleared;
+    crate::index::BELOW_ROOM.set(true);
     crate::storage::warm_sim::storage_of(64, [6, 6])
 }
 

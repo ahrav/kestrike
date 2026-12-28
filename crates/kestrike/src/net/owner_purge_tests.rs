@@ -2,7 +2,6 @@
 //! revokes the key's upload under the same condition.
 
 use super::frame::{Header, Kind, Status};
-use super::owner::INVALIDATIONS;
 use super::owner_drain_tests::{commits, fenced, invalidated_toward};
 use super::owner_tests::{PRINCIPALS, key, payload};
 use super::put_tests::{Scene, error, finish_named, prepare, request, scene, versions};
@@ -221,7 +220,7 @@ fn a_purge_that_saturates_its_page_ends_a_resident_and_an_upload_above_it() {
             let fits = (record().page_cap.get() as usize - page_len(0)) / ENTRY_LEN;
             let mut filled = 0;
             while filled < fits - room {
-                let batch = (fits - room - filled).min(INVALIDATIONS);
+                let batch = (fits - room - filled).min(64);
                 for name in names.by_ref().take(batch) {
                     hold(&mut scene, name, (3, 5));
                 }

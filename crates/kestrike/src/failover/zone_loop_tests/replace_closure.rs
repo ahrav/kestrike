@@ -310,7 +310,7 @@ fn abandons(store: Shared) -> Peer {
         let (spare, target) = (record.spare.unwrap().0, Target::of(&record));
         let request = Retirement::new(shard(1), spare, Role::Spare, target, Trigger::VolumeState);
         let retired = peer.retire_spare(shard(1), &request.unwrap()).unwrap();
-        let next = peer.abandon(&gate, shard(1), &observed, &retired, 0);
+        let next = peer.abandon(&gate, shard(1), &observed, &retired, 0, false);
         assert_eq!(next.unwrap().value().attempt, observed.attempt + 1);
     })
 }

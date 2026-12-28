@@ -15,7 +15,8 @@ use crate::failover::evidence::Pair;
 use crate::failover::identity::{Epoch, Exhid, Incarnation, Key as ReservationKey};
 use crate::failover::reconcile::{AttachRecorded, ReconcileError, Reconciler};
 use crate::failover::records::{
-    ERA, EventKind, Modification, RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    ERA, EventKind, Modification, Reach, RecordedPair, ShardRecord, VolumeId, VolumeRecord,
+    VolumeState,
 };
 use crate::failover::retire::Target;
 use crate::failover::sim::{host, layout};
@@ -59,7 +60,14 @@ fn world() -> Shared {
     let mut provisioner =
         Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap());
     let first = provisioner
-        .provision_first(sid(), record().active, layout(), host(OWNER), ERA)
+        .provision_first(
+            sid(),
+            record().active,
+            layout(),
+            (host(OWNER), ERA),
+            Reach::Shared,
+            None,
+        )
         .unwrap();
     provisioner.create_shard(&first, empty()).unwrap();
     reconciler(&store)

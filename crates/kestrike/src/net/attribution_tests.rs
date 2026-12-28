@@ -1,8 +1,8 @@
 //! The serve report attributes GET refusals by status and pressure cause, the PUT report attributes fresh BEGINs by cause, the owner report records clock outages during expiry and poisoned grace gates and carries the storage's totals of evictions and of expiries, and it counts each received datagram as handled or under one drop reason.
 
 use crate::storage::owner_fixture::{
-    Device, arena, expiry_cursor, poison_maintenance, poison_pool, publish, publish_until,
-    residents, set_clock, storage, with_maintenance_held,
+    Device, arena, ask_sweep, expiry_cursor, poison_maintenance, poison_pool, publish,
+    publish_until, residents, set_clock, storage, with_maintenance_held,
 };
 use crate::storage::{CertifyStall, EngineBudget, WorkBudget};
 
@@ -475,6 +475,7 @@ fn clock_outage(sample: Option<u64>) {
         2,
         "the resident outlives a sample before its deadline"
     );
+    ask_sweep(&storage);
     set_clock(&storage, &[sample]);
     let cursor = expiry_cursor(&storage);
     let (mut outage, mut rested) = (false, false);
@@ -656,6 +657,7 @@ fn the_owner_report_carries_the_storage_s_totals_of_evictions_and_expiries() {
         }
         published_put(&mut scene, request(1, 2), &object);
         set_clock(scene.storage, &[Some(120 * SECOND)]);
+        ask_sweep(scene.storage);
         let expired = (0..100).any(|_| {
             let _ = scene
                 .storage

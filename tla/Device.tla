@@ -71,7 +71,12 @@
 (* once. An enrollment's second RESET root that lands late carries the ID  *)
 (* its first root left, which a resumed enrollment writes again, so the    *)
 (* model lands the first root alone. A process that resumes with no open   *)
-(* is left out: every tenure here starts at an attach.                     *)
+(* is left out: every tenure here starts at an attach. A device has the    *)
+(* two nominal root slots alone, and a blank slot stands for zeros: the    *)
+(* code ends an open SlotUnreadable at a slot of other bytes that holds no *)
+(* root, beside no valid root of the committed label's ID. Two write-backs *)
+(* of the record have no step, the one ahead of a retirement and the one   *)
+(* ahead of a claim: each raises the version and changes no field.         *)
 EXTENDS Naturals, Sequences
 
 CONSTANTS
@@ -222,8 +227,8 @@ RefuseOther ==
     /\ own' = [own EXCEPT !.stage = "other"]
     /\ UNCHANGED <<rec, disk, mount, old, dec, born, home, served, late>>
 
-\* Two invalid roots under a committed label: the open ends held with
-\* BlankDevice and writes nothing.
+\* Two blank slots, each of zeros alone, under a committed label: the open
+\* ends held with BlankDevice and writes nothing.
 RefuseBlank ==
     /\ own.stage = "open"
     /\ rec.label = "committed" /\ Valid(own.dev) = {}

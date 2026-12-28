@@ -83,10 +83,23 @@ fn stopped(polls: usize, detached: bool) -> Vec<Call> {
 }
 
 fn refused(row: usize, bdf: &str, config: SpdkConfig, plant: impl FnOnce(&mut Script)) -> Left {
+    refused_through(row, bdf, config, plant, None)
+}
+
+fn refused_through(
+    row: usize,
+    bdf: &str,
+    config: SpdkConfig,
+    plant: impl FnOnce(&mut Script),
+    connecting: Option<Box<dyn FnOnce()>>,
+) -> Left {
     let setup = recorded_attach(row, Live::Recorded, bdf);
     let kind = setup.lock.mappings().unwrap().nvme.unwrap().kind;
     let _selected = (kind != DeviceKind::Ebs).then(|| super::super::acceptance::assume_label(kind));
     SCRIPT.with_borrow_mut(plant);
+    if let Some(hook) = connecting {
+        Scripted::on_connect(hook);
+    }
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let (before, freed) = (registration.devices(), ROLLBACK_FREED.get());
@@ -530,4 +543,11 @@ fn a_null_connect_keeps_the_address_the_lock_and_a_lease_only_where_the_library_
     assert_eq!(released, left(false), "a count that stands at 1");
     let kept = refused(0, "0000:5c:1b.1", CONFIG, counted(true));
     assert_eq!(kept, left(true), "a count that rises from 1 to 2");
+    let falling: Box<dyn FnOnce()> = Box::new(|| SCRIPT.with_borrow_mut(|script| script.kept -= 1));
+    let fell = refused_through(0, "0000:5c:1b.2", CONFIG, counted(false), Some(falling));
+    assert_eq!(
+        fell,
+        left(true),
+        "a count that falls from 1 to 0 inside the connect"
+    );
 }

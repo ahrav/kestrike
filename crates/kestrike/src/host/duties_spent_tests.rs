@@ -1073,6 +1073,7 @@ fn ended_behind_the_last_lsn(trigger: super::roll_tests::Trigger, left: u64, see
     let mut held = warm_objects();
     let (mut choices, mut reached) = (Choices::of(seed), Reached::default());
     super::roll_tests::reset();
+    super::step_tests::CYCLE_PERIOD_ONLY.with(|periodic| periodic.set(true));
     let cycled = crate::host::serve::tests::inline(|| {
         run_cycle_as(
             (
@@ -1084,6 +1085,7 @@ fn ended_behind_the_last_lsn(trigger: super::roll_tests::Trigger, left: u64, see
             Some(trigger),
         )
     });
+    super::step_tests::CYCLE_PERIOD_ONLY.with(|periodic| periodic.set(false));
     let (volume, _, _) = cycled.unwrap_or_else(|failure| panic!("{trigger:?}: {failure}"));
     let ended = shard_record(&volume.0);
     let kind = super::roll_tests::started_kind();

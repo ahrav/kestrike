@@ -8,7 +8,7 @@
 //!
 //! A state holds real buffers, which a copy of it would hold at other addresses, so the walk copies no state: it builds each one by its calls, from a new table. It covers 17,287,412 sequences in 18,541,622 calls, which [`SEQUENCES`] and [`CALLS`] pin, and shows each outcome of [`OUTCOMES`] at least once. Four negative controls each walk a table with one planted defect and fail the check of one invariant: a table that ignores the generation a ticket names fails GENERATIONS; one that leaves in use the entry of a start returned behind its request's end fails BOUNDED; one that does not hold a returning loan to the place its buffer left from fails ONE BUFFER; and one that stamps an admission only while its request is driven fails ONE TERMINAL.
 //!
-//! Bounds: the walk covers call histories of length [`DEPTH`] over concrete arguments. The Kani harness initializes the table and every caller-held entry with the same symbolic generation.
+//! Bounds: the walk covers call histories of length [`DEPTH`] over concrete arguments. It makes no call of `Table::discharge`, the stop's discharge of what the polling side owes, which the cases of `net::driver::table_tests` hold by example and no walk checks. The Kani harness initializes the table and every caller-held entry with the same symbolic generation.
 
 use std::cmp::Reverse;
 use std::mem::{replace, swap};

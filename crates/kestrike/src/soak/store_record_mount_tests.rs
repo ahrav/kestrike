@@ -28,7 +28,7 @@ const REFUSED_MOUNT: &str = "this host refuses a mount in a user and mount names
 type Answer = Result<Option<(u64, String)>, (io::ErrorKind, String)>;
 type Rows = fn(&Path) -> Result<Vec<String>, i32>;
 
-fn other_mount(dir: &Path, name: &str) -> Result<String, i32> {
+pub(super) fn other_mount(dir: &Path, name: &str) -> Result<String, i32> {
     let id = |path: &Path| {
         let mut pin = OpenOptions::new();
         let held = pin.read(true).custom_flags(libc::O_PATH).open(path).ok()?;
@@ -175,7 +175,7 @@ fn files_at_record_names(root: &Path) -> Result<Vec<String>, i32> {
     Ok(rows)
 }
 
-fn run_over(dir: &Path) -> Result<&'static str, String> {
+pub(super) fn run_over(dir: &Path) -> Result<&'static str, String> {
     let volume = VolumeId::new("vol-0a").unwrap();
     let held = HeldDir::open(dir).map_err(|error| error.to_string())?;
     open_in(held, owner(), &volume, Reach::Shared).map(|_| "opened")
@@ -1056,7 +1056,7 @@ fn stage_swept_through_a_second_view_of_the_directory(root: &Path) -> Result<Vec
     crate::storage::store::DECODED.set(Some(Box::new(move || {
         lands.set(mount_code(&source, &target, c"", libc::MS_BIND));
     })));
-    let kept = log.swept(swept.0.as_fd());
+    let kept = log.swept(swept.0.as_fd()).1;
     let ran = crate::storage::store::DECODED.take().is_none();
     landed.get()?;
     let covered = |dir: &Path| {
@@ -1158,7 +1158,7 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
         |dir: &Path, resolved: bool, recorded: &[(std::ffi::OsString, (u64, u64))]| -> Look {
             let held = HeldDir::open(dir).map_err(|_| NO_STORE)?;
             let names = held.names().map_err(|_| NO_STORE)?;
-            let file = |name: &String| {
+            let file = |name: &std::ffi::OsString| {
                 let entry = fs::symlink_metadata(held.at(name)).map_err(|_| NO_STORE)?;
                 Ok((entry.dev(), entry.ino()))
             };

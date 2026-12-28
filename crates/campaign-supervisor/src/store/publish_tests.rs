@@ -1384,10 +1384,6 @@ fn a_tree_removal_fails_where_the_status_of_a_name_it_opened_reads_as_absent() {
     );
 }
 
-/// Whether this process is the child that runs the body of the case `id`
-/// in a user and mount namespace of its own. Every other process starts
-/// that child, requires its one case to pass and returns `false`, and so
-/// does a host on which `unshare` makes no such namespace.
 pub(crate) fn in_a_mount_namespace(id: &str) -> bool {
     use std::process::{Command, Stdio};
     const MOUNTED: &str = "CAMPAIGN_STORE_MOUNT_CASE";
@@ -1407,10 +1403,10 @@ pub(crate) fn in_a_mount_namespace(id: &str) -> bool {
     match namespace_made(&probe) {
         Ok(true) => {}
         Ok(false) => {
-            println!(
-                "not run: `unshare --user --map-root-user --mount` makes no namespace on \
-                 this host: {probe:?}"
-            );
+            not_run(&format!(
+                "`unshare --user --map-root-user --mount` makes no namespace on this host: \
+                 {probe:?}"
+            ));
             return false;
         }
         Err(broken) => panic!("the namespace probe broke: {broken}: {probe:?}"),
@@ -1422,12 +1418,25 @@ pub(crate) fn in_a_mount_namespace(id: &str) -> bool {
         .env(MOUNTED, id)
         .output()
         .expect("premise: the test executable starts in the namespace");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success()
-            && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+        output.status.success() && stdout.contains("test result: ok. 1 passed;"),
         "{output:?}"
     );
+    let ran = format!("body ran {id}");
+    match stdout.contains(&ran) {
+        true => println!("{ran}"),
+        false => not_run("the case's child printed no line of its body"),
+    }
     false
+}
+
+fn not_run(reason: &str) {
+    assert!(
+        std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+    );
+    println!("not run: {reason}");
 }
 
 #[test]
@@ -1465,6 +1474,7 @@ fn a_held_directory_s_lookup_refuses_a_bind_mount_of_a_sibling_at_the_name() {
         Err(Some(libc::EXDEV)),
         "the lookup of a name that a bind mount of `corpus.old` covers"
     );
+    println!("body ran {ID}");
 }
 
 #[test]
@@ -1516,6 +1526,7 @@ fn a_name_s_status_is_read_across_no_mount_point() {
         (Err(Some(libc::EXDEV)), Ok(None)),
         "the optional identity of a name a bind mount covers, and of a vacant name"
     );
+    println!("body ran {ID}");
 }
 
 #[test]
@@ -1586,6 +1597,7 @@ fn a_tree_removal_stops_at_a_mount_and_leaves_what_stands_behind_it() {
     );
     super::remove_tree(&tree).expect("the tree is removed once no mount stands in it");
     assert!(!tree.exists());
+    println!("body ran {ID}");
 }
 
 #[test]

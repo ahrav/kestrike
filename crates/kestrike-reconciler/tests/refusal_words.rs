@@ -215,6 +215,14 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     for (member, value, name, requirement) in rows {
         assert_requirement(&scratch, member, value, name, requirement);
     }
+    let floored = scratch.config(|config| {
+        config["tick_us"] = json!(1_000_000);
+        config["report_period_us"] = json!(3_000_000);
+    });
+    assert_eq!(
+        refused(&floored, "ReportPeriod"),
+        "zone configuration refused: ReportPeriod: `report_period_us` must be above 3000000"
+    );
 }
 
 #[test]

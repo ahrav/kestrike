@@ -651,13 +651,6 @@ impl HeldDirectory {
     /// # Errors
     ///
     /// `names` propagates errors from [`readable`](Self::readable) and [`Directory::rest`].
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the soak store's reset calls it, and that function compiles in tests and in a lab build"
-        )
-    )]
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
         self.names_where(|_| true)
     }
