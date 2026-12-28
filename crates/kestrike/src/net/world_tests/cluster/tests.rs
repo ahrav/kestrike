@@ -257,7 +257,7 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
 #[test]
 fn a_pressure_run_reuses_storage_and_heals() {
     let pressure = shape("cluster-pressure").unwrap();
-    let run = run_root(pressure, 11);
+    let run = run_root(pressure, 12);
     assert!(run.puts <= pressure.upload_attempts());
     let (reached, failure, done) = (
         run.reached,
@@ -268,7 +268,7 @@ fn a_pressure_run_reuses_storage_and_heals() {
     assert!(done);
     assert!(reached.reused > 0, "{reached:?}");
     assert_eq!(reached.healthy, 2);
-    let manifest = raised(manifest("cluster-pressure", 11));
+    let manifest = raised(manifest("cluster-pressure", 12));
     let closed = traced(admit(&manifest).unwrap(), Vec::new());
     assert!(closed.terminal.counts(), "{:?}", closed.terminal);
 }
