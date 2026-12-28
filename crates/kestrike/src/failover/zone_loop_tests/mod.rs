@@ -21,6 +21,7 @@ mod moves;
 mod no_device;
 pub(crate) mod observe;
 mod over_ticks;
+mod outside_bad_build;
 mod owed;
 mod reclaim;
 mod refused;
