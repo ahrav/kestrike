@@ -3,6 +3,361 @@
   "system": "kestrike",
   "rows": [
     {
+      "id": "i1-ebs-record-of-another-identity-exposes-nothing",
+      "property": {
+        "text": "a record whose checksums all verify, but whose header names another key, allocation, session or cache version than the index entry, exposes zero bytes through the volume read",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "header-verify-order-gates-chunk-exposure",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "a valid header naming another key, allocation, session, cache version, extent index or offset, or a session of another generation or an odd, zero or later epoch than the reader's, exposes zero bytes"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/volume/read_tests.rs",
+        "text": "fn stale_attempt_over_named_unit_misses() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i1-ebs-record-of-another-identity-exposes-nothing --job workspace --package kestrike --target storage_unit --test storage::volume::read_tests::stale_attempt_over_named_unit_misses",
+      "bounds": "One exact test, storage::volume::read_tests::stale_attempt_over_named_unit_misses, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record header-verify-order-gates-chunk-exposure are no part of its credit. The text is narrower than the quoted clause, which stands word for word at the baseline commit too: it keeps the four fields of the identity and leaves the extent index, the offset and the reader's rule on a session's generation and epoch to the record's other tests. One published object of one extent, 4 metadata bytes and 150 body bytes, over the simulated disk. For each of 16 draws of a fixed seed the test writes seven records over the object's extent, each with valid checksums and one changed field: the key, the allocation, an earlier, a later and an odd session, a session of another generation, and the cache version. Each read ends with the mismatch of that field and delivers no byte. Under the mutant the test fails at the assertion that prints `the read exposed records that change this of the named identity alone`; the mutant's expected text is that assertion's left-side line, the fields whose record was exposed. The mutant plants the fault in the product, through the volume read's test-build switch UNREAD, for all four fields at once, and the line names all four: the key, the allocation, the session, by the record of an earlier session that the reader's own rule admits, and the cache version. Each record changes one field, so each name shows that this field alone was left uncompared. The record's control negative_control_a_read_that_leaves_one_identity_field_unread_exposes_that_field_s_record leaves one field uncompared at a time, for each of the four.",
+      "assumptions": [
+        "The test selects no device kind and no assumed supplies. The simulated disk and the volume read are those of every kind, and the row stands under ebs, the kind of the cell.",
+        "A stale record is written over the extent by the test; no late landing of a real attempt is run."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "The object's own record reads back whole ahead of the draws. Each of the 112 stale records verifies its checksums under the reader-free claim and names the changed field, and its read delivers no byte; behind them a record of an earlier epoch of the reader's generation, named by the slot, reads back whole.",
+        "expect": "storage::volume::read_tests::stale_attempt_over_named_unit_misses ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/read_tests.rs",
+        "old": "    let exposed = exposed_over_named_unit(None);",
+        "new": "    let exposed = exposed_over_named_unit(Some((0, |expected, found| *expected = *found)));",
+        "expect": "left: [\"key\", \"allocation\", \"earlier session\", \"cache version\"]"
+      },
+      "oracle": "The test makes each record itself, with one field changed from the identity it read ahead of the draws, and fixes the refusal of each. The bytes are delivered or not; no expected value comes from the read.",
+      "status": "open"
+    },
+    {
+      "id": "i1-ebs-later-extent-of-another-identity-exposes-nothing",
+      "property": {
+        "text": "a checksum-valid later extent naming another key, allocation, session or cache version ends the read with none of that extent's bytes and the first extent's information, behind the exact bytes of the extents ahead of it",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "sequence-reads-verify-each-extent-under-one-right",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "a checksum-valid later extent naming another key, allocation, session or cache version ends the read with none of its bytes and the first extent's information"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/sequence_read_tests.rs",
+        "text": "fn a_wrong_later_context_ends_the_read_with_none_of_its_bytes() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i1-ebs-later-extent-of-another-identity-exposes-nothing --job workspace --package kestrike --target storage_unit --test storage::sequence_read_tests::a_wrong_later_context_ends_the_read_with_none_of_its_bytes",
+      "bounds": "One exact test, storage::sequence_read_tests::a_wrong_later_context_ends_the_read_with_none_of_its_bytes, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record sequence-reads-verify-each-extent-under-one-right are no part of its credit. In the quoted clause, which stands word for word at the baseline commit too, \"its bytes\" are those of the later extent and not of the whole read: the row's text says so and names the bytes ahead of it. One object of three extents over the simulated disk, read with no command ahead and with three, with the second or the third extent sealed under one changed field of the identity, so 16 reads. Each delivers exactly the payload ahead of the changed extent, ends with the mismatch of that field, carries the first extent's information and counts no lookup false positive. Under the mutant the test fails at the assertion that prints `{read_ahead} ahead, extent {index}: the read exposed bytes of an extent that changes this of the identity`; the mutant's expected text is that assertion's left-side line, the fields whose extent was exposed, for the first of the four shapes. The mutant plants the fault in the product, through the volume read's test-build switch UNREAD, from the second extent on and for all four fields at once, and the line names all four; each extent changes one field, so each name shows that this field alone was left uncompared there. The first extent keeps its check under the mutant. The record's control negative_control_a_read_that_leaves_one_identity_field_of_a_later_extent_unread_exposes_it leaves one field uncompared at a time.",
+      "assumptions": [
+        "The test selects no device kind and no assumed supplies, and the row stands under ebs, the kind of the cell.",
+        "The object is built by storage-level placement and each extent's record is sealed by the fixture through the record codec; no FILL writes it."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "Each of the 16 reads delivers the payload up to the start of the changed extent and no byte more, and ends with the mismatch of the changed field. The reader's epoch admits each changed session, which the test asserts.",
+        "expect": "storage::sequence_read_tests::a_wrong_later_context_ends_the_read_with_none_of_its_bytes ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/sequence_read_tests.rs",
+        "old": "                exposed_at_a_later_extent(read_ahead, index, None),",
+        "new": "                exposed_at_a_later_extent(read_ahead, index, Some((1, |expected, found| *expected = *found))),",
+        "expect": "left: [\"key\", \"allocation\", \"session\", \"cache version\"]"
+      },
+      "oracle": "The fixture writes the payload and changes one field of one extent. The delivered bytes are compared with the payload up to that extent's start, and the expected mismatch is fixed for each field.",
+      "status": "open"
+    },
+    {
+      "id": "i1-ebs-hit-is-retained-and-witnessed",
+      "property": {
+        "text": "a hit is retained under protection and witnessed on a visible mapping",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "lookup-samples-before-cutoff-and-sequence-loads",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "a hit is retained under protection and witnessed on a visible mapping"
+        }
+      },
+      "kind": "harness",
+      "artifact": "model",
+      "statement": {
+        "path": "crates/kestrike/src/storage/lookup_model.rs",
+        "text": "fn a_hit_is_retained_under_protection_and_witnessed_on_a_visible_mapping() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i1-ebs-hit-is-retained-and-witnessed --job loom --module lookup_model --package kestrike --target lib --test storage::lookup_model::a_hit_is_retained_under_protection_and_witnessed_on_a_visible_mapping",
+      "bounds": "One exact test, storage::lookup_model::a_hit_is_retained_under_protection_and_witnessed_on_a_visible_mapping, of the Loom lane's module lookup_model in the library of the package kestrike. The row is held by this one test: the other tests and the controls of the record lookup-samples-before-cutoff-and-sequence-loads are no part of its credit. The clause stands word for word at the baseline commit too. One reader looks up one mapping by the object's own key while a writer removes the mapping, a maintainer certifies and releases its anchor and reuses its slot, and a closer ends admission. Loom explores every schedule with at most two preemptions, the bound that the test's builder sets; schedules with more are not explored. The row states the part of I1 that no other row of its cells states: a hit holds a counted right on the object it copied and saw its mapping visible behind its sample, so the bytes a lease reads are the object's. The clock is fixed ahead of the deadline, and the retain's loop runs without the budget's bound. Under the mutant the test fails at the assertion that prints `witness violated: a hit on a mapping removed before its sample`; the mutant's expected text is that message. The mutant arms the kernel's own fault OmitFinalValidation: under it the reader of the kernel skips the last load of the shard's sequence and trusts its copy, so the mutant changes the modelled reader and no line of the shipped lookup.",
+      "assumptions": [
+        "The kernel's reader, writer and maintainer are spelled out over Loom's atomics in the order and strength of the production steps, and call the production transitions and sequence reads that the module's comment names. That the shipped lookup takes the same steps rests on review.",
+        "The search is Loom's model of the memory order, and no processor runs the kernel. The model names no device kind, and the row stands under ebs, the kind of the cell."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The search ends with every explored schedule passing, and the lane's environment holds no LOOM_ variable that shortens it, which the row's live detail states.",
+        "expect": "storage::lookup_model::a_hit_is_retained_under_protection_and_witnessed_on_a_visible_mapping ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/lookup_model.rs",
+        "old": "    model(Fault::None, KEY_HASH);",
+        "new": "    model(Fault::OmitFinalValidation, KEY_HASH);",
+        "expect": "witness violated: a hit on a mapping removed before its sample"
+      },
+      "oracle": "The kernel's own record of whether the mapping was visible when the sample was taken, the count and the incarnation on the slot's word, and the published payload, each fixed by the kernel apart from the reader's verdict.",
+      "status": "open"
+    },
+    {
+      "id": "i1-ebs-serve-fresh",
+      "property": {
+        "text": "\\* After a crash no binding names a record whose invalidation's\n\\* acknowledgment was observed: the ghost cursor of every bound record is\n\\* above the floor, whatever the feed recovery replayed still holds.\nServeFresh == done \\in {\"crashed\", \"Recovered\", \"Withheld\"} =>\n                  \\A l \\in Labels : vol.index[l] # 0 => issued[vol.index[l]].at \\notin 1..fresh.floor",
+        "agreed": "panel",
+        "source": {
+          "kind": "tla-conjunct",
+          "ref": "ServeFresh",
+          "path": "tla/Recovery.tla",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "\\* After a crash no binding names a record whose invalidation's\n\\* acknowledgment was observed: the ghost cursor of every bound record is\n\\* above the floor, whatever the feed recovery replayed still holds.\nServeFresh == done \\in {\"crashed\", \"Recovered\", \"Withheld\"} =>\n                  \\A l \\in Labels : vol.index[l] # 0 => issued[vol.index[l]].at \\notin 1..fresh.floor"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "tla/Recovery.tla",
+        "text": "ServeFresh == done \\in {\"crashed\", \"Recovered\", \"Withheld\"} =>\n                  \\A l \\in Labels : vol.index[l] # 0 => issued[vol.index[l]].at \\notin 1..fresh.floor"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i1-ebs-serve-fresh --job tlc --module pr --record recovered-binding-is-authorized-and-fresh",
+      "bounds": "One record of the TLC lane's profile pr, recovered-binding-is-authorized-and-fresh, whose cases and controls the lane's judge credits together. TLC checks tla/RecoveryMC.tla at the constants of tla/Recovery.cfg with the invariants TypeOK and Safety, whose conjunct ServeFresh is the statement, over the whole reachable state space with no state constraint. One key with two labels over two extents, three generations and a feed of at most one invalidation, with the replacement hypothesis and the fence off and at most one crash, taken while the incarnation runs; the recovered incarnation fills and reuses, and neither publishes, invalidates nor raises the floor. The state space has 247,155 distinct states and a depth of 27. The definition stands word for word at the baseline commit too. The model holds no bytes and no hit: the row states the part of I1 by which a binding, the only thing a hit can start from, names no record whose invalidation's acknowledgment a client observed. The rows of the cell on the workspace lane read the bytes. Under the mutant the lane's control breaks the invariant `ServeFresh`: the control recover-invalidated makes the row's replacement on a copy of the model, checks TypeOK and ServeFresh alone and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. That each action of the model stands for the code its row of verification/models/links.json names rests on review; model-links check holds the anchored items to their digests and validates no trace.",
+        "The model names no device kind; its shared volume that a successor takes over is the reach of ebs."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The case recovery completes with every action of the model covered, and the witnesses NoRecovered, NoRecoveryPastFloor, NoInvalidationWithheld and NoReplayAboveFloor each reach the state they name.",
+        "expect": "recovery: ok"
+      },
+      "mutant": {
+        "path": "tla/Recovery.tla",
+        "old": "/\\ \\A e \\in fresh.feed : e.r = r => e.at > vol.replayed}",
+        "new": "/\\ TRUE}",
+        "expect": "control recover-invalidated: Error: Invariant ServeFresh is violated."
+      },
+      "oracle": "A ghost cursor that the model records when an invalidation is issued and the floor that the client's observed acknowledgment raises. Recover reads neither.",
+      "status": "open"
+    },
+    {
+      "id": "i1-nvme-hit-is-the-last-published-version",
+      "property": {
+        "text": "every GET that hits answers exactly the bytes of the version last published for its key, in the tenure that published it and behind a warm restart, and a GET answers no byte for a key whose INVALIDATE the owner acknowledged on its coverage page, for a key whose stored record another key's record replaced and for a key whose stored payload bytes changed",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "a-hit-on-each-single-host-kind-answers-its-key-s-last-published-version",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "every GET that hits answers exactly the bytes of the version last published for its key, in the tenure that published it and behind a warm restart, and a GET answers no byte for a key whose INVALIDATE the owner acknowledged on its coverage page, for a key whose stored record another key's record replaced and for a key whose stored payload bytes changed"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "text": "fn an_nvme_hit_answers_no_bytes_but_those_of_the_version_last_published_for_its_key() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i1-nvme-hit-is-the-last-published-version --job workspace --package kestrike --target storage_unit --test storage::device::spdk::reach_tests::incarnation::history::an_nvme_hit_answers_no_bytes_but_those_of_the_version_last_published_for_its_key",
+      "bounds": "One exact test, storage::device::spdk::reach_tests::incarnation::history::an_nvme_hit_answers_no_bytes_but_those_of_the_version_last_published_for_its_key, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record a-hit-on-each-single-host-kind-answers-its-key-s-last-published-version are no part of its credit. The cited commit holds the record, the test and the mutant's target; the record did not stand at the baseline commit. One disk of the kind nvme on 1d0f:cd01, at Reach::Instance, with sealed metadata blocks over an atomic unit of one 512-byte sector, and three starts of the product's incarnation over it. The first formats the blank disk, publishes four keys, replaces one and invalidates one through its coverage page; the second opens warm behind its stop; the third opens warm over a medium on which the test exchanged the records of two keys and changed the payload bytes of a third. Each of the seven answers with bytes in the first two starts is compared whole with the 44 bytes the test published last for that key, and the count of seven is asserted; the third start answers one more such hit beside the three damaged records. Every published version carries the version number 0, so the versions of a key are told apart by their bytes alone. A GET that answers no byte is read as such whatever its outcome names. Under the mutant the test fails at the assertion on the third start, which prints `{:?}: a GET answers bytes of a record that another key's or changed bytes replaced: {:?}`; the mutant's expected text is that message for nvme, up to its second value. The mutant plants the fault in the product, through the volume read's test-build switch UNREAD: under it the read takes each record's identity from the record itself, so the GET of one exchanged key answers the bytes of the other. The mutant shows nothing of the clauses on the invalidated key and on the changed bytes.",
+      "assumptions": [
+        "The driver is the SPDK driver of the crate on its scripted native layer: the kind's recorded Identify pages, serial and PCI pair and the binder's mapped entry are the kind's own, and the medium is a map of sectors in memory. No device of the kind runs.",
+        "S1 to S4 of nvme on 1d0f:cd01 hold as the test build's assumed supplies, which the fixture selects for nvme alone.",
+        "S3 is SingleReach at Reach::Instance, and S4 is LabelAtOpen.",
+        "The FILL is the owner's local one, the GET goes over the link double and the store is the double."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "The first start answers three GETs and the second four with the bytes of the last published version of their key, and a key under an acknowledged INVALIDATE misses in both; the third start answers no byte for the three damaged records and the exact bytes of an undamaged one.",
+        "expect": "storage::device::spdk::reach_tests::incarnation::history::an_nvme_hit_answers_no_bytes_but_those_of_the_version_last_published_for_its_key ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "old": "    each_hit_is_the_version_last_published(NVME, \"0000:6b:01.0\");",
+        "new": "    let _armed = Armed::with(&IDENTITY_UNREAD, (0, |expected, found| *expected = *found)); each_hit_is_the_version_last_published(NVME, \"0000:6b:01.0\");",
+        "expect": "nvme: a GET answers bytes of a record that another key's or changed bytes replaced"
+      },
+      "oracle": "The test keeps the version it published last for each key, in the order of its own steps, and removes a key at its acknowledged INVALIDATE. It places the damage itself, by the bytes it finds on the medium. No expected value is read from the product.",
+      "status": "open"
+    },
+    {
+      "id": "i1-hdd-hit-is-the-last-published-version",
+      "property": {
+        "text": "every GET that hits answers exactly the bytes of the version last published for its key, in the tenure that published it and behind a warm restart, and a GET answers no byte for a key whose INVALIDATE the owner acknowledged on its coverage page, for a key whose stored record another key's record replaced and for a key whose stored payload bytes changed",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "a-hit-on-each-single-host-kind-answers-its-key-s-last-published-version",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "every GET that hits answers exactly the bytes of the version last published for its key, in the tenure that published it and behind a warm restart, and a GET answers no byte for a key whose INVALIDATE the owner acknowledged on its coverage page, for a key whose stored record another key's record replaced and for a key whose stored payload bytes changed"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "text": "fn an_hdd_hit_answers_no_bytes_but_those_of_the_version_last_published_for_its_key() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i1-hdd-hit-is-the-last-published-version --job workspace --package kestrike --target storage_unit --test storage::device::spdk::reach_tests::incarnation::history::an_hdd_hit_answers_no_bytes_but_those_of_the_version_last_published_for_its_key",
+      "bounds": "One exact test, storage::device::spdk::reach_tests::incarnation::history::an_hdd_hit_answers_no_bytes_but_those_of_the_version_last_published_for_its_key, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record a-hit-on-each-single-host-kind-answers-its-key-s-last-published-version are no part of its credit. The cited commit holds the record, the test and the mutant's target; the record did not stand at the baseline commit. One disk of the kind hdd on 1d0f:8061, at Reach::Attached, with atomic metadata blocks over an atomic unit of 16,384 bytes, and three starts of the product's incarnation over it. The first formats the blank disk, publishes four keys, replaces one and invalidates one through its coverage page; the second opens warm behind its stop; the third opens warm over a medium on which the test exchanged the records of two keys and changed the payload bytes of a third. Each of the seven answers with bytes in the first two starts is compared whole with the 44 bytes the test published last for that key, and the count of seven is asserted; the third start answers one more such hit beside the three damaged records. Every published version carries the version number 0, so the versions of a key are told apart by their bytes alone. A GET that answers no byte is read as such whatever its outcome names. Under the mutant the test fails at the assertion on the third start, which prints `{:?}: a GET answers bytes of a record that another key's or changed bytes replaced: {:?}`; the mutant's expected text is that message for hdd, up to its second value. The mutant plants the fault in the product, through the volume read's test-build switch UNREAD: under it the read takes each record's identity from the record itself, so the GET of one exchanged key answers the bytes of the other. The mutant shows nothing of the clauses on the invalidated key and on the changed bytes.",
+      "assumptions": [
+        "The driver is the SPDK driver of the crate on its scripted native layer: the kind's recorded Identify pages, serial and PCI pair and the binder's mapped entry are the kind's own, and the medium is a map of sectors in memory. No device of the kind runs.",
+        "S1 to S4 of hdd on 1d0f:8061 hold as the test build's assumed supplies, which the fixture selects for hdd alone.",
+        "S3 is SingleReach at Reach::Attached, and S4 is LabelAtOpen.",
+        "The FILL is the owner's local one, the GET goes over the link double and the store is the double."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "The first start answers three GETs and the second four with the bytes of the last published version of their key, and a key under an acknowledged INVALIDATE misses in both; the third start answers no byte for the three damaged records and the exact bytes of an undamaged one.",
+        "expect": "storage::device::spdk::reach_tests::incarnation::history::an_hdd_hit_answers_no_bytes_but_those_of_the_version_last_published_for_its_key ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "old": "    each_hit_is_the_version_last_published(HDD, \"0000:6b:01.1\");",
+        "new": "    let _armed = Armed::with(&IDENTITY_UNREAD, (0, |expected, found| *expected = *found)); each_hit_is_the_version_last_published(HDD, \"0000:6b:01.1\");",
+        "expect": "hdd: a GET answers bytes of a record that another key's or changed bytes replaced"
+      },
+      "oracle": "The test keeps the version it published last for each key, in the order of its own steps, and removes a key at its acknowledged INVALIDATE. It places the damage itself, by the bytes it finds on the medium. No expected value is read from the product.",
+      "status": "open"
+    },
+    {
+      "id": "i2-ebs-acknowledged-across-a-crashed-successor",
+      "property": {
+        "text": "an entry the earlier tenure acknowledges on a page the crashed successor had not fenced is covered by the next tenure as well, with the entry before it, and the earlier tenure's next write then withdraws on the newer fence",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "an-acknowledged-invalidation-is-in-every-later-tenures-coverage",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "an entry the earlier tenure acknowledges on a page the crashed successor had not fenced is covered by the next tenure as well, with the entry before it, and the earlier tenure's next write then withdraws on the newer fence"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/cache/coverage/crash_tests.rs",
+        "text": "fn fence_successor_crashing_mid_fence_keeps_every_acknowledged_entry() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i2-ebs-acknowledged-across-a-crashed-successor --job workspace --package kestrike --target storage_unit --test storage::cache::coverage::crash_tests::fence_successor_crashing_mid_fence_keeps_every_acknowledged_entry",
+      "bounds": "One exact test, storage::cache::coverage::crash_tests::fence_successor_crashing_mid_fence_keeps_every_acknowledged_entry, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record an-acknowledged-invalidation-is-in-every-later-tenures-coverage are no part of its credit. The clause stands word for word at the baseline commit too. Three tenures of generation 3 over the store double, two coverage pages and one key on page 0. The first tenure acknowledges the interval [5, 9]. The second fences page 1 alone and crashes: its fencing and its client are dropped with page 0 unfenced. The first tenure then acknowledges [20, 21] on page 0. The third tenure fences both pages, and its coverage is asked for each version of the two intervals; the first tenure's write of version 30 returns NewerFence with the third tenure's fence. Under the mutant the test fails at the assertion that prints `the next tenure lost an entry acknowledged {at}`; the mutant's expected text is that message for the entry acknowledged on the page that the crashed successor had not fenced. The mutant plants the fault in the product, through the coverage's test-build switch ACK_ON_UNKNOWN, with a write of the store double that times out uncommitted: under both the first tenure returns Done for a page write whose outcome it does not know, so the entry it acknowledged behind the crash is on no page. The mutant shows nothing of the entry acknowledged ahead of the crash, which the record's other faults and the rows on another generation show.",
+      "assumptions": [
+        "The shard record of the fixture is of Reach::Shared, the reach of ebs; the test names no device kind, runs no device and selects no assumed supplies.",
+        "A crash is the drop of a tenure's fencing and client between two page fences; no process is killed."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "The second tenure's fence of page 1 returns Done and it fences no other page. Both of the first tenure's cover_page calls return Done, the second one behind the crash.",
+        "expect": "storage::cache::coverage::crash_tests::fence_successor_crashing_mid_fence_keeps_every_acknowledged_entry ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/cache/coverage/crash_tests.rs",
+        "old": "        first_tenure.cover_page(&mut first_client, &[late]),",
+        "new": "        { store.schedule(Arm::Timeout { commit: false }); super::ACK_ON_UNKNOWN.with(|plant| plant.set(true)); let covered = first_tenure.cover_page(&mut first_client, &[late]); super::ACK_ON_UNKNOWN.with(|plant| plant.set(false)); covered },",
+        "expect": "the next tenure lost an entry acknowledged on the page the crashed successor had not fenced"
+      },
+      "oracle": "The test fixes both intervals, and the first tenure's own returned Done says that they are acknowledged. The later tenure's coverage is asked for every version of both.",
+      "status": "open"
+    },
+    {
+      "id": "i2-ebs-acknowledged-invalidation-misses-after-takeover",
+      "property": {
+        "text": "an INVALIDATE the predecessor acknowledged on a coverage page excludes its entry, which misses at Live",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "warm-takeover-retains-s-across-host-loss",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "an INVALIDATE the predecessor acknowledged on a coverage page excludes its entry, which misses at Live while every other entry of S serves its exact bytes"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "text": "fn warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i2-ebs-acknowledged-invalidation-misses-after-takeover --job workspace --package kestrike --target storage_unit --test storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings",
+      "bounds": "One exact test, storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record warm-takeover-retains-s-across-host-loss are no part of its credit. The clause stands word for word at the baseline commit too. The other rows of the cell and of the kinds nvme and hdd read the coverage of a later tenure; this one reads the lookup of the invalidated key itself, on another host behind a takeover, from a checkpoint that still holds the entry. One takeover by the named standby on another host, over the simulated media that both tenures share and the store double: a checkpoint of 50 entries on three units, and one coverage page write of the first tenure that names one of the 50 entries. The rest of the test, five further takeovers over a slot with a delayed landing, is no part of this row. Under the mutant the test fails at the assertion that prints `the standby serves the entry whose INVALIDATE the predecessor acknowledged`; the mutant's expected text is that message. The mutant plants the fault in the product, through the coverage's test-build switch EXCLUDES, which it fixes at false: under it the load excludes no entry, so the standby restores the invalidated entry from the checkpoint and serves it.",
+      "assumptions": [
+        "The first tenure ends by the drop of its volume with nothing quiesced; no host and no process is stopped. The takeover runs over a scripted card and the fixture's authority.",
+        "The shard record is of Reach::Shared, the reach of ebs, and the disk is simulated: no EBS volume, no real reservation and no processor architecture is qualified by this row. The test selects no assumed supplies."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "The checkpoint that the standby loads holds the invalidated entry, the load omits exactly one entry, and the lookup of its key misses while the 49 others hit.",
+        "expect": "storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "old": "    acknowledged_invalidation(&records, invalidated);",
+        "new": "    acknowledged_invalidation(&records, invalidated); crate::storage::page_coverage::EXCLUDES.set(Some(false));",
+        "expect": "the standby serves the entry whose INVALIDATE the predecessor acknowledged"
+      },
+      "oracle": "The test names the invalidated key and writes its coverage entry through the predecessor's session. Whether the key hits is read by a lookup, apart from the load's own count of omitted entries.",
+      "status": "open"
+    },
+    {
+      "id": "i2-ebs-model-recovery-keeps-observed-invalidation",
+      "property": {
+        "text": "\\* After a crash no binding names a record whose invalidation's\n\\* acknowledgment was observed: the ghost cursor of every bound record is\n\\* above the floor, whatever the feed recovery replayed still holds.\nServeFresh == done \\in {\"crashed\", \"Recovered\", \"Withheld\"} =>\n                  \\A l \\in Labels : vol.index[l] # 0 => issued[vol.index[l]].at \\notin 1..fresh.floor",
+        "agreed": "panel",
+        "source": {
+          "kind": "tla-conjunct",
+          "ref": "ServeFresh",
+          "path": "tla/Recovery.tla",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "\\* After a crash no binding names a record whose invalidation's\n\\* acknowledgment was observed: the ghost cursor of every bound record is\n\\* above the floor, whatever the feed recovery replayed still holds.\nServeFresh == done \\in {\"crashed\", \"Recovered\", \"Withheld\"} =>\n                  \\A l \\in Labels : vol.index[l] # 0 => issued[vol.index[l]].at \\notin 1..fresh.floor"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "tla/Recovery.tla",
+        "text": "ServeFresh == done \\in {\"crashed\", \"Recovered\", \"Withheld\"} =>\n                  \\A l \\in Labels : vol.index[l] # 0 => issued[vol.index[l]].at \\notin 1..fresh.floor"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i2-ebs-model-recovery-keeps-observed-invalidation --job tlc --module pr --record recovered-binding-is-authorized-and-fresh",
+      "bounds": "One record of the TLC lane's profile pr, recovered-binding-is-authorized-and-fresh, whose cases and controls the lane's judge credits together. TLC checks tla/RecoveryMC.tla at the constants of tla/Recovery.cfg with the invariants TypeOK and Safety, whose conjunct ServeFresh is the statement, over the whole reachable state space with no state constraint. One key with two labels over two extents, three generations and a feed of at most one invalidation, with the replacement hypothesis and the fence off and at most one crash, taken while the incarnation runs; the recovered incarnation fills and reuses, and neither publishes, invalidates nor raises the floor. The state space has 247,155 distinct states and a depth of 27. The definition stands word for word at the baseline commit too. The definition is that of the row i1-ebs-serve-fresh, and the fault is another: here the acknowledgment trims the feed that a later recovery replays, so an acknowledged invalidation does not survive the crash. Under the mutant the lane's control breaks the invariant `ServeFresh`: the control feed-trims-acknowledged makes the row's replacement on a copy of the model, checks TypeOK and ServeFresh alone and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. That each action of the model stands for the code its row of verification/models/links.json names rests on review; model-links check holds the anchored items to their digests and validates no trace.",
+        "The model names no device kind; its shared volume that a successor takes over is the reach of ebs."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The case recovery completes with every action of the model covered, FreshAck and Crash among them, and the witnesses of the record each reach the state they name.",
+        "expect": "recovery: ok"
+      },
+      "mutant": {
+        "path": "tla/Recovery.tla",
+        "old": "    /\\ fresh' = [fresh EXCEPT !.floor = c]",
+        "new": "    /\\ fresh' = [fresh EXCEPT !.floor = c, !.feed = {e \\in @ : e.at > c}]",
+        "expect": "control feed-trims-acknowledged: Error: Invariant ServeFresh is violated."
+      },
+      "oracle": "A ghost cursor that the model records when an invalidation is issued and the floor that the client's observed acknowledgment raises. Recover reads neither.",
+      "status": "open"
+    },
+    {
       "id": "i2-nvme-invalidation-across-generation",
       "property": {
         "text": "after the successor fenced every page its coverage refuses the fill of every version an invalidation acknowledged at g covers, the one written between the successor write and the fence included, and admits a version no invalidation covers; the old tenure's write behind the fence returns NewerFence, is never acknowledged, and the old tenure then admits nothing",
@@ -138,7 +493,7 @@
         "text": "fn a_read_steps_refresh_only_on_a_record_that_names_all_four_fields_and_withdraws_on_each_alone() {"
       },
       "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i3-hdd-non-naming-read-withdraws --job workspace --package kestrike --target failover_unit --test host::serve::record_tests::a_read_steps_refresh_only_on_a_record_that_names_all_four_fields_and_withdraws_on_each_alone",
-      "bounds": "One exact test, host::serve::record_tests::a_read_steps_refresh_only_on_a_record_that_names_all_four_fields_and_withdraws_on_each_alone, in the target failover_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record single-reach-window-renews-on-the-record-read are no part of its credit. Nine independent fixture runs: the naming record, generation +1 and -1, attempt +1 and -1, two mixed generation and attempt orders, another active volume, and another owner. Each takes the chosen read and a final read of the restored naming record. Clock steps are 10 us with a 1,000-us serving window. Each run's fixture builds its simulated disk with the fixed seed 7. Each run reads the authority's state, its withdrawal cause, whether it requests a flip and whether its report holds a refusal; no read request is offered to the owner behind a withdrawal. Under the mutant the test fails at the assertion that prints `an owner the record no longer names admits nothing`; the mutant's expected text is that message. The mutant plants the fault in the product, through plant::NAMES_ANY.",
+      "bounds": "One exact test, host::serve::record_tests::a_read_steps_refresh_only_on_a_record_that_names_all_four_fields_and_withdraws_on_each_alone, in the target failover_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record single-reach-window-renews-on-the-record-read are no part of its credit. Nine independent fixture runs: the naming record, generation +1 and -1, attempt +1 and -1, two mixed generation and attempt orders, another active volume, and another owner. Each takes the chosen read and a final read of the restored naming record. Clock steps are 10 us with a 1,000-us serving window. Each run's fixture builds its simulated disk with the fixed seed 7. Each run reads the authority's state, its withdrawal cause, whether it requests a flip and whether its report holds a refusal; no read request is offered to the owner behind a withdrawal. Under the mutant the test fails at the assertion that prints `an owner the record no longer names admits nothing`; the mutant's expected text is that message. The mutant plants the fault in the product, through plant::NAMES_ANY. Two clauses of the record single-reach-superseded-state-never-served on this cell have no row of their own, since they are covered here and in two records: \"a live owner of g on a record of Attached reach that renewed its record window, behind the successor write and an invalidation the successor's fencing acknowledged, withdraws at its next view\" and \"withdraws likewise at a renewal read sent inside that window\" are this row's clause for a record whose generation is one higher, which is one of its nine runs, read while the window is open; the record single-reach-window-renews-on-the-record-read states the view itself: \"a view read of a later attempt withdraws with Flipped, requests no flip and ends the serving loop Deposed\". The clause on the holder that returns stands in the record single-reach-successor-write-exact-version: \"a returning holder of the superseded volume on the successor's host ends Deposed at its record read with no device command and no write\".",
       "assumptions": [
         "The crate’s gated HostGate test composition uses a simulated disk on which the fixture states single reach, the fixture gate, an exact-version store double and an ideal clock. The test selects no assumed supplies. The Instance reach exercised here stands in for the HDD row that maps to Instance; no physical HDD or separate Attached-path run is claimed."
       ],
@@ -192,6 +547,45 @@
         "expect": "a row changed under its unit's chunk crc loads with its unit"
       },
       "oracle": "The fixture starts from the captured pre-fault list and removes entries whose rows span the independently selected unit. Resealing supplies counterfeit checksum evidence for the changed row and leaves the expected pre-fault set unchanged.",
+      "status": "open"
+    },
+    {
+      "id": "i4-ebs-recovery-binds-durable-record",
+      "property": {
+        "text": "\\* A binding names a record durable on the media.\nAdmissionNeedsEvidence == \\A l \\in Labels : vol.index[l] # 0 => Durable(Bound(l))",
+        "agreed": "panel",
+        "source": {
+          "kind": "tla-conjunct",
+          "ref": "AdmissionNeedsEvidence",
+          "path": "tla/Recovery.tla",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "\\* A binding names a record durable on the media.\nAdmissionNeedsEvidence == \\A l \\in Labels : vol.index[l] # 0 => Durable(Bound(l))"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "tla/Recovery.tla",
+        "text": "AdmissionNeedsEvidence == \\A l \\in Labels : vol.index[l] # 0 => Durable(Bound(l))"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i4-ebs-recovery-binds-durable-record --job tlc --module pr --record recovered-binding-names-durable-evidence",
+      "bounds": "One record of the TLC lane's profile pr, recovered-binding-names-durable-evidence, whose cases and controls the lane's judge credits together. TLC checks tla/RecoveryMC.tla at the constants of tla/Recovery.cfg with the invariants TypeOK and Safety, whose conjunct AdmissionNeedsEvidence is the statement, over the whole reachable state space with no state constraint. One key with two labels over two extents, three generations and a feed of at most one invalidation, with the replacement hypothesis and the fence off and at most one crash, taken while the incarnation runs; the recovered incarnation fills and reuses, and neither publishes, invalidates nor raises the floor. The state space has 247,155 distinct states and a depth of 27. The definition stands word for word at the baseline commit too. The row is evidence of I4 alone, whose clause it states: \"a binding names a record durable on the media: a publication without the record's durable write binds nothing\". It states nothing of I1: the model holds no bytes, no hit and no version that a reader compares. Every admissible root stays durable in the model, so a recovery finds each one's record on the media, and the row rests on the guard of Publish and on Free's proof. Under the mutant the lane's control breaks the invariant `AdmissionNeedsEvidence`: the control publish-without-evidence makes the row's replacement on a copy of the model, checks TypeOK and AdmissionNeedsEvidence alone and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. That each action of the model stands for the code its row of verification/models/links.json names rests on review; model-links check holds the anchored items to their digests and validates no trace.",
+        "The model names no device kind; its shared volume that a successor takes over is the reach of ebs."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The case recovery completes with every action of the model covered, and the witnesses NoLiveBinding and NoRecovered show a binding made live and one made by a recovery.",
+        "expect": "recovery: ok"
+      },
+      "mutant": {
+        "path": "tla/Recovery.tla",
+        "old": "    /\\ Durable(r)",
+        "new": "    /\\ TRUE",
+        "expect": "control publish-without-evidence: Error: Invariant AdmissionNeedsEvidence is violated."
+      },
+      "oracle": "The extents' contents on the modelled media, which Land alone writes. The binding is compared with them, and no action that makes a binding writes them.",
       "status": "open"
     },
     {
@@ -271,6 +665,203 @@
       "status": "open"
     },
     {
+      "id": "i5-ebs-state-of-an-earlier-generation-is-refused",
+      "property": {
+        "text": "a reader of the next generation gets ForeignSession for each checkpoint unit decoded alone and for the delta block, and the whole slot fails every unit and loads no entry",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "recovery-corruption-classes-have-a-row-and-a-running-test",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "a reader of another generation or of an earlier epoch gets ForeignSession for each unit decoded alone and for the block, and the whole slot fails every unit and loads warm and empty"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/recovery/corruption_tests.rs",
+        "text": "fn every_matrix_case_ends_in_its_declared_refusal_and_action() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i5-ebs-state-of-an-earlier-generation-is-refused --job workspace --package kestrike --target storage_unit --test storage::recovery::corruption_tests::every_matrix_case_ends_in_its_declared_refusal_and_action",
+      "bounds": "One exact test, storage::recovery::corruption_tests::every_matrix_case_ends_in_its_declared_refusal_and_action, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record recovery-corruption-classes-have-a-row-and-a-running-test are no part of its credit. The text is narrower than the quoted clause, which stands word for word at the baseline commit too: it keeps the reader of the next generation and leaves the reader of an earlier epoch out. The test runs the 17 cases of the corruption matrix, and two are this row's: the slot and the delta block under another generation. It asserts ahead of the matrix that exactly these two cases carry an earlier generation's state, so an absent case fails it. The slot is a checkpoint of 60 entries on four units, written by session 0x300000004; its reader is of session 0x400000004. Each unit is decoded alone and then the whole slot, and the delta block of one insert is decoded by a reader of the generation behind its own. Under the mutant the test fails at the assertion that prints `unit {unit} of session {SESSION:#x} decoded alone by a reader of session {reader:#x}`; the mutant's expected text is that message for unit 0 and the two sessions. The mutant plants the fault in the product, through the metadata blocks' test-build switch AnyGeneration: under it the check of a checkpoint unit compares the epochs of the two sessions and no generation, so the unit of the earlier generation is admitted. The mutant shows nothing of the delta block. In the product a flip also clears the checkpoint's name, so this check is a second guard behind that one.",
+      "assumptions": [
+        "This row carries one half of I5 on ebs: state that one generation saved is refused in the next. On Reach::Shared a flip raises the generation together with the volume, so state of an earlier generation is state of the volume it replaced; that step is an inference from the flip, and the test names no device, no replacement and no volume.",
+        "The checkpoint decoder and the delta decoder read complete buffers in memory. The test selects no assumed supplies."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "The untouched slot and block first load whole for a reader of their own session. The two cases of another generation run, by the test's own count of their names.",
+        "expect": "storage::recovery::corruption_tests::every_matrix_case_ends_in_its_declared_refusal_and_action ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/recovery/corruption_tests.rs",
+        "old": "    let reader = reader(SESSION);",
+        "new": "    super::block::PLANT.with(|plant| plant.set(Some(super::block::Plant::AnyGeneration))); let reader = reader(SESSION);",
+        "expect": "unit 0 of session 0x300000004 decoded alone by a reader of session 0x400000004"
+      },
+      "oracle": "The refusal is a literal with both session numbers, and the loaded entries are compared with none. The slot is the one that loads its 60 entries for its own session.",
+      "status": "open"
+    },
+    {
+      "id": "i5-nvme-superseded-device-refused",
+      "property": {
+        "text": "the device that carries roots of g ends OtherDevice refused short of Live with no device write at the open before the label of g + 1 commits and at the open after it, and keeps its roots",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "single-reach-superseded-state-never-served",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "the device that carries roots of g ends OtherDevice refused short of Live with no device write at the open before the label of g + 1 commits and at the open after it, and keeps its roots"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/host/serve_generation_tests.rs",
+        "text": "fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_label_commits() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i5-nvme-superseded-device-refused --job workspace --package kestrike --target failover_unit --test host::serve::record_tests::label_tests::generation_tests::the_old_device_under_the_new_name_ends_other_device_before_and_after_the_label_commits",
+      "bounds": "One exact test, host::serve::record_tests::label_tests::generation_tests::the_old_device_under_the_new_name_ends_other_device_before_and_after_the_label_commits, in the target failover_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record single-reach-superseded-state-never-served are no part of its credit. At the baseline commit the record's clause read \"held short of Live\" where it reads \"refused short of Live\" at the cited commit, and the test asserts the refusal. The test runs Reach::Instance and Reach::Attached, the values the record says nvme and hdd stand behind, each once, over the simulated disk, which the fixture builds with the fixed seed 7, and the store double. The device of generation g holds roots and a committed label. One successor write starts g + 1. The old device is then opened under the new name twice, once with no label on the record and once behind the committed label that a blank device enrolled between the two. Each of the two opens is read for its outcome, the refusal it ends in, its count of device writes and the record's label. The record names no checkpoint, so both opens go through the cold gate alone. Under the mutant the test fails at the assertion that prints `{reach:?}: the old device at the open behind the label`; the mutant's expected text is that message for Instance. The mutant plants the fault in the product, through the root decision's test-build switch IgnoreLabel, which it sets at that one open and for Reach::Instance alone: under it the open compares no label, so it formats and serves the device that carries roots of g. The mutant run reaches its own kind, and shows nothing of the other open, which the row on hdd shows.",
+      "assumptions": [
+        "The check runs in the kestrike crate's test build, the gated host composition the record names.",
+        "On nvme, S3 is SingleReach at Reach::Instance and S4 is LabelAtOpen under the test build's assumed supplies, which the row's fixture selects for nvme at Reach::Instance and for hdd at Reach::Attached.",
+        "The first half of the record's opening clause, the fresh start of g + 1 on a device of its own, is held by another test of the record and is no part of this row."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "For each of Instance and Attached, both opens of the old device end OtherDevice in a refusal of the device with no device write, the blank device enrolls a label of its own between them, and the old device's bytes equal their copy at the end.",
+        "expect": "host::serve::record_tests::label_tests::generation_tests::the_old_device_under_the_new_name_ends_other_device_before_and_after_the_label_commits ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/host/serve_generation_tests.rs",
+        "old": "        let after = live_from(owned, &control, &lost.store);",
+        "new": "        let _ignored = (reach == Reach::Instance).then(crate::storage::LabelIgnored::plant); let after = live_from(owned, &control, &lost.store);",
+        "expect": "Instance: the old device at the open behind the label"
+      },
+      "oracle": "The test copies the old device's bytes ahead of the first open and compares them behind the last. The expected refusal is a literal, and the label it compares is the one the blank device's own start committed.",
+      "status": "open"
+    },
+    {
+      "id": "i5-nvme-served-where-written",
+      "property": {
+        "text": "\\* Every served state was written on the device that serves it and in the\n\\* record's generation at the serve. Saved state stays on the device it was\n\\* written to, so the generation is what a step can break.\nServedWhereWritten == \\A s \\in served : s.tag = [dev |-> s.dev, gen |-> s.gen]",
+        "agreed": "panel",
+        "source": {
+          "kind": "tla-conjunct",
+          "ref": "ServedWhereWritten",
+          "path": "tla/Device.tla",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "\\* Every served state was written on the device that serves it and in the\n\\* record's generation at the serve. Saved state stays on the device it was\n\\* written to, so the generation is what a step can break.\nServedWhereWritten == \\A s \\in served : s.tag = [dev |-> s.dev, gen |-> s.gen]"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "tla/Device.tla",
+        "text": "ServedWhereWritten == \\A s \\in served : s.tag = [dev |-> s.dev, gen |-> s.gen]"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i5-nvme-served-where-written --job tlc --module pr --record saved-state-is-served-only-on-its-device-in-its-generation",
+      "bounds": "One record of the TLC lane's profile pr, saved-state-is-served-only-on-its-device-in-its-generation, whose cases and controls the lane's judge credits together. TLC checks tla/DeviceMC.tla at the constants of tla/Device.cfg with the invariants TypeOK and Safety, whose conjunct ServedWhereWritten is the statement, over the whole reachable state space with no state constraint. Two devices under one name, generations 0 to 2, three format IDs and two deciders. The state space has 6,742,292 distinct states and a depth of 46. The definition stands word for word at the baseline commit too. The record states that the model is of a single-reach shard, the kinds nvme and hdd, and the model holds no constant that tells the two apart: the rows i5-nvme-served-where-written and i5-hdd-served-where-written rest on one record and one control. The row on nvme of the workspace lane reads the refusal of a superseded device; this one states that every served state was written on the device that serves it and in the record's generation, over every order of a loss, a substitution, a return and a late write that the bounds hold. Under the mutant the lane's control breaks the invariant `ServedWhereWritten`: the control kept-label-serves-old-state makes the row's replacement on a copy of the model, checks TypeOK and ServedWhereWritten alone and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. That each action of the model stands for the code its row of verification/models/links.json names rests on review; model-links check holds the anchored items to their digests and validates no trace.",
+        "The provider's statement that the predecessor's processes have ended is true (PredecessorEnded = TRUE); with it false an old tenure serves behind the successor write, which the record's control provider-statement-false shows."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The case device completes with every action of the model covered but OldServe, which the case device-old-serve covers, and the witness DevNoReplacementServed shows a replacement served.",
+        "expect": "device: ok"
+      },
+      "mutant": {
+        "path": "tla/Device.tla",
+        "old": "    /\\ rec' = [gen |-> dec[k].gen + 1, label |-> \"none\", id |-> 0, ver |-> rec.ver + 1]",
+        "new": "    /\\ rec' = [gen |-> dec[k].gen + 1, label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]",
+        "expect": "control kept-label-serves-old-state: Error: Invariant ServedWhereWritten is violated."
+      },
+      "oracle": "Each save tags its state with the device and the generation that wrote it. The invariant compares the tag with the device and the record's generation at the serve, and no action of the open reads the tag.",
+      "status": "open"
+    },
+    {
+      "id": "i5-hdd-superseded-device-refused",
+      "property": {
+        "text": "the device that carries roots of g ends OtherDevice refused short of Live with no device write at the open before the label of g + 1 commits and at the open after it, and keeps its roots",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "single-reach-superseded-state-never-served",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "the device that carries roots of g ends OtherDevice refused short of Live with no device write at the open before the label of g + 1 commits and at the open after it, and keeps its roots"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/host/serve_generation_tests.rs",
+        "text": "fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_label_commits() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i5-hdd-superseded-device-refused --job workspace --package kestrike --target failover_unit --test host::serve::record_tests::label_tests::generation_tests::the_old_device_under_the_new_name_ends_other_device_before_and_after_the_label_commits",
+      "bounds": "One exact test, host::serve::record_tests::label_tests::generation_tests::the_old_device_under_the_new_name_ends_other_device_before_and_after_the_label_commits, in the target failover_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record single-reach-superseded-state-never-served are no part of its credit. At the baseline commit the record's clause read \"held short of Live\" where it reads \"refused short of Live\" at the cited commit, and the test asserts the refusal. The test runs Reach::Instance and Reach::Attached, the values the record says nvme and hdd stand behind, each once, over the simulated disk, which the fixture builds with the fixed seed 7, and the store double. The device of generation g holds roots and a committed label. One successor write starts g + 1. The old device is then opened under the new name twice, once with no label on the record and once behind the committed label that a blank device enrolled between the two. Each of the two opens is read for its outcome, the refusal it ends in, its count of device writes and the record's label. The record names no checkpoint, so both opens go through the cold gate alone. Under the mutant the test fails at the assertion that prints `{reach:?}: the old device at the open ahead of the label`; the mutant's expected text is that message for Attached. The mutant plants the fault in the product, through the root decision's test-build switch IgnoreLabel, which it sets at that one open and for Reach::Attached alone: under it the open compares no label, so it formats and serves the device that carries roots of g. The mutant run reaches its own kind, and shows nothing of the other open, which the row on nvme shows.",
+      "assumptions": [
+        "The check runs in the kestrike crate's test build, the gated host composition the record names.",
+        "On hdd, S3 is SingleReach at Reach::Attached and S4 is LabelAtOpen under the test build's assumed supplies, which the row's fixture selects for nvme at Reach::Instance and for hdd at Reach::Attached.",
+        "The first half of the record's opening clause, the fresh start of g + 1 on a device of its own, is held by another test of the record and is no part of this row."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "For each of Instance and Attached, both opens of the old device end OtherDevice in a refusal of the device with no device write, the blank device enrolls a label of its own between them, and the old device's bytes equal their copy at the end.",
+        "expect": "host::serve::record_tests::label_tests::generation_tests::the_old_device_under_the_new_name_ends_other_device_before_and_after_the_label_commits ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/host/serve_generation_tests.rs",
+        "old": "        let before = live_from(owned, &control, &lost.store);",
+        "new": "        let _ignored = (reach == Reach::Attached).then(crate::storage::LabelIgnored::plant); let before = live_from(owned, &control, &lost.store);",
+        "expect": "Attached: the old device at the open ahead of the label"
+      },
+      "oracle": "The test copies the old device's bytes ahead of the first open and compares them behind the last. The expected refusal is a literal, and the label it compares is the one the blank device's own start committed.",
+      "status": "open"
+    },
+    {
+      "id": "i5-hdd-served-where-written",
+      "property": {
+        "text": "\\* Every served state was written on the device that serves it and in the\n\\* record's generation at the serve. Saved state stays on the device it was\n\\* written to, so the generation is what a step can break.\nServedWhereWritten == \\A s \\in served : s.tag = [dev |-> s.dev, gen |-> s.gen]",
+        "agreed": "panel",
+        "source": {
+          "kind": "tla-conjunct",
+          "ref": "ServedWhereWritten",
+          "path": "tla/Device.tla",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "\\* Every served state was written on the device that serves it and in the\n\\* record's generation at the serve. Saved state stays on the device it was\n\\* written to, so the generation is what a step can break.\nServedWhereWritten == \\A s \\in served : s.tag = [dev |-> s.dev, gen |-> s.gen]"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "tla/Device.tla",
+        "text": "ServedWhereWritten == \\A s \\in served : s.tag = [dev |-> s.dev, gen |-> s.gen]"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i5-hdd-served-where-written --job tlc --module pr --record saved-state-is-served-only-on-its-device-in-its-generation",
+      "bounds": "One record of the TLC lane's profile pr, saved-state-is-served-only-on-its-device-in-its-generation, whose cases and controls the lane's judge credits together. TLC checks tla/DeviceMC.tla at the constants of tla/Device.cfg with the invariants TypeOK and Safety, whose conjunct ServedWhereWritten is the statement, over the whole reachable state space with no state constraint. Two devices under one name, generations 0 to 2, three format IDs and two deciders. The state space has 6,742,292 distinct states and a depth of 46. The definition stands word for word at the baseline commit too. The record states that the model is of a single-reach shard, the kinds nvme and hdd, and the model holds no constant that tells the two apart: the rows i5-nvme-served-where-written and i5-hdd-served-where-written rest on one record and one control. The row on hdd of the workspace lane reads the refusal of a superseded device; this one states that every served state was written on the device that serves it and in the record's generation, over every order of a loss, a substitution, a return and a late write that the bounds hold. Under the mutant the lane's control breaks the invariant `ServedWhereWritten`: the control kept-label-serves-old-state makes the row's replacement on a copy of the model, checks TypeOK and ServedWhereWritten alone and ends in that violation; the mutant's expected text is the control's name with its declared outcome. The judge reruns nothing for the mutant: the same lane run holds the control's end.",
+      "assumptions": [
+        "The statement is about the model. That each action of the model stands for the code its row of verification/models/links.json names rests on review; model-links check holds the anchored items to their digests and validates no trace.",
+        "The provider's statement that the predecessor's processes have ended is true (PredecessorEnded = TRUE); with it false an old tenure serves behind the successor write, which the record's control provider-statement-false shows."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "The case device completes with every action of the model covered but OldServe, which the case device-old-serve covers, and the witness DevNoReplacementServed shows a replacement served.",
+        "expect": "device: ok"
+      },
+      "mutant": {
+        "path": "tla/Device.tla",
+        "old": "    /\\ rec' = [gen |-> dec[k].gen + 1, label |-> \"none\", id |-> 0, ver |-> rec.ver + 1]",
+        "new": "    /\\ rec' = [gen |-> dec[k].gen + 1, label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]",
+        "expect": "control kept-label-serves-old-state: Error: Invariant ServedWhereWritten is violated."
+      },
+      "oracle": "Each save tags its state with the device and the generation that wrote it. The invariant compares the tag with the device and the record's generation at the serve, and no action of the open reads the tag.",
+      "status": "open"
+    },
+    {
       "id": "i6-ebs-warm-after-simulated-process-death",
       "property": {
         "text": "S is the captured objects other than object 5, the object the fixture's INVALIDATE names, fixed by the workload whatever coverage copy a treatment builds; tenure two serves every member of S its exact bytes, the covered object misses, the load omits exactly one entry and installs every member of S",
@@ -307,6 +898,209 @@
         "expect": "left: Err(\"RetainedSetServed\")"
       },
       "oracle": "The object numbers independently generate S and each payload, with object 5 selected as the sole exclusion. The frozen input mutant withholds the warm source despite unchanged media, as in the adjacent control, and should fail assert_retained with RetainedSetServed.",
+      "status": "open"
+    },
+    {
+      "id": "i6-ebs-standby-opens-the-same-volume-warm",
+      "property": {
+        "text": "the successor loads S warm with no device write and the record's generation, volume, checkpoint, cut and ancestry survive, and every entry of S but the one an acknowledged INVALIDATE names serves its exact bytes at Live",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "warm-takeover-retains-s-across-host-loss",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "the successor loads S warm with no device write and the record's generation, volume, checkpoint, cut and ancestry survive; an INVALIDATE the predecessor acknowledged on a coverage page excludes its entry, which misses at Live while every other entry of S serves its exact bytes"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "text": "fn warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i6-ebs-standby-opens-the-same-volume-warm --job workspace --package kestrike --target storage_unit --test storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings",
+      "bounds": "One exact test, storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record warm-takeover-retains-s-across-host-loss are no part of its credit. The clause stands word for word at the baseline commit too. The text is the warm half of I6 alone; the entry that the INVALIDATE excludes is I2's, and the row i2-ebs-acknowledged-invalidation-misses-after-takeover states it. The cold half of I6 on ebs stands in no row. One takeover by the named standby on another host, over the simulated media that both tenures share and the store double: a checkpoint of 50 entries on three units, and one coverage page write of the first tenure that names one of the 50 entries. The rest of the test, five further takeovers over a slot with a delayed landing, is no part of this row. Under the mutant the test fails at the assertion that prints `the standby lost {} other entries of S`; the mutant's expected text is that message with 49, every entry but the invalidated one. The mutant plants the fault in the product, through the coverage's test-build switch EXCLUDES, which it fixes at true: under it the load excludes every entry of the checkpoint it reads. The volume still opens and writes nothing, so the mutant shows that a lost entry is read, and nothing of the device write or of the record's manifest.",
+      "assumptions": [
+        "The first tenure ends by the drop of its volume with nothing quiesced; no host and no process is stopped. The takeover runs over a scripted card and the fixture's authority.",
+        "The shard record is of Reach::Shared, the reach of ebs, and the disk is simulated: no EBS volume, no real reservation and no processor architecture is qualified by this row. The test selects no assumed supplies."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "The metadata outcome is Open with no accepted device write ahead of Live, 49 entries answer their exact bytes, and the five fields of the manifest and the metadata prefix equal their copies from ahead of the takeover.",
+        "expect": "storage::volume::warm::sim_tests::warm_takeover_on_the_same_volume_after_host_loss_retains_s_under_delayed_predecessor_landings ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "old": "    acknowledged_invalidation(&records, invalidated);",
+        "new": "    acknowledged_invalidation(&records, invalidated); crate::storage::page_coverage::EXCLUDES.set(Some(true));",
+        "expect": "the standby lost 49 other entries of S"
+      },
+      "oracle": "The entries and their bytes come from the first tenure's own capture and the fixture's content by object number. The manifest and the metadata prefix are copied ahead of the takeover and compared behind it.",
+      "status": "open"
+    },
+    {
+      "id": "i6-nvme-warm-behind-a-power-cut",
+      "property": {
+        "text": "with the power cut under the suffix block of an insert, the next start opens warm with no act of an operator, for each landing of that block the kind admits, and serves each object whose insert the device completed with its exact bytes, while a key whose INVALIDATE the owner acknowledged ahead of the cut and a key whose block did not land whole miss",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "a-single-host-disk-opens-warm-or-cold-behind-a-power-cut",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "with the power cut under the suffix block of an insert, the next start opens warm with no act of an operator, for each landing of that block the kind admits, and serves each object whose insert the device completed with its exact bytes, while a key whose INVALIDATE the owner acknowledged ahead of the cut and a key whose block did not land whole miss"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "text": "fn an_nvme_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i6-nvme-warm-behind-a-power-cut --job workspace --package kestrike --target storage_unit --test storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator",
+      "bounds": "One exact test, storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record a-single-host-disk-opens-warm-or-cold-behind-a-power-cut are no part of its credit. The cited commit holds the record, the test and the mutant's target; the record did not stand at the baseline commit. One disk of the kind nvme on 1d0f:cd01, at Reach::Instance, with sealed metadata blocks over an atomic unit of one 512-byte sector. The first start formats the blank disk, publishes two keys, names a checkpoint and publishes one key again. The second opens warm behind a clean stop, publishes a key, invalidates one through its coverage page and publishes another. The power is cut while the suffix block of that last insert is the one write that waits, which the test asserts by its place on the disk, and the owner is dropped in the same turn. The history runs three times, with none, the first four and all of the eight sectors of the waiting write landed. The third start opens warm each time, and four GETs are compared with what the test published: the key of the last insert is due only where its block landed whole. Nothing acts between the starts but the damage of the cut itself. Under the mutant the test fails at the assertion that prints `{arm}: the start behind the cut loses an object whose insert was durable`; the mutant's expected text is that message for nvme and the first landing. The mutant plants the fault in the product, through the replay's test-build switch DropInserts, for the start behind the cut alone: under it the replay applies no insert of the suffix, so a key whose insert was durable misses. The mutant shows nothing of the restart behind the clean stop, which the same comparison holds.",
+      "assumptions": [
+        "The driver is the SPDK driver of the crate on its scripted native layer: the kind's recorded Identify pages, serial and PCI pair and the binder's mapped entry are the kind's own, and the medium is a map of sectors in memory. No device of the kind runs.",
+        "S1 to S4 of nvme on 1d0f:cd01 hold as the test build's assumed supplies, which the fixture selects for nvme alone.",
+        "S3 is SingleReach at Reach::Instance, and S4 is LabelAtOpen.",
+        "A power cut is modelled at the turn's end: the waiting write keeps the sectors that landed and gives the others their earlier bytes, each completed write stays whole, and the process ends at once. No cut meets a write of a checkpoint, of a root or of a payload."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "Each cut meets exactly one waiting write, the suffix block of the last insert. The start behind it opens warm, two keys answer their exact bytes, the invalidated one misses, and the last one answers its bytes where its block landed whole and misses where it did not.",
+        "expect": "storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "old": "    opens_warm_behind_each_landing(NVME, \"0000:6b:01.2\", None);",
+        "new": "    opens_warm_behind_each_landing(NVME, \"0000:6b:01.2\", Some(ReplayPlant::DropInserts));",
+        "expect": "nvme, landing 0: the start behind the cut loses an object whose insert was durable"
+      },
+      "oracle": "The test keeps the version it published last for each key and takes the last key out where the landing it chose is short of the whole block. No expected value comes from the product.",
+      "status": "open"
+    },
+    {
+      "id": "i6-nvme-cold-behind-a-failed-check",
+      "property": {
+        "text": "with a block the shard record certifies failing its check behind a power cut, the next start refuses the saved state as a stale write, answers no GET, drops the checkpoint and ends its process, and the start behind it opens cold with no act of an operator, answers no GET from the saved state and serves what it publishes",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "a-single-host-disk-opens-warm-or-cold-behind-a-power-cut",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "with a block the shard record certifies failing its check behind a power cut, the next start refuses the saved state as a stale write, answers no GET, drops the checkpoint and ends its process, and the start behind it opens cold with no act of an operator, answers no GET from the saved state and serves what it publishes"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "text": "fn an_nvme_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i6-nvme-cold-behind-a-failed-check --job workspace --package kestrike --target storage_unit --test storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator",
+      "bounds": "One exact test, storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record a-single-host-disk-opens-warm-or-cold-behind-a-power-cut are no part of its credit. The cited commit holds the record, the test and the mutant's target; the record did not stand at the baseline commit. One disk of the kind nvme on 1d0f:cd01, at Reach::Instance, with sealed metadata blocks over an atomic unit of one 512-byte sector. The first start formats the blank disk, publishes two keys, names a checkpoint and publishes one key again. The second opens warm, answers a GET and publishes a key, and the power is cut while its suffix block waits. The test then damages the last block that the shard record certifies for the first start's suffix: the last four of its eight sectors read as zeros, a torn block. A disk that keeps S1 shows no such loss, so the fixture plants the state that does not verify. The third start is refused with the load refusal StaleWrite and the cause Saved, answers no GET and ends in an exit that asks for no park. The fourth opens cold, misses the three saved keys, publishes one, answers it and names a checkpoint. Under the mutant the test fails at the assertion that prints `{:?}: the start behind the refused one opens cold: {:?}`; the mutant's expected text is that message for nvme up to the opening of its second value, `Warm(`. The mutant plants the fault in the product, through the shard record's test-build switch KeepsCheckpoint: under it the fallback's clear of the refused checkpoint leaves the checkpoint named, so the fourth start opens warm from saved state that failed its check.",
+      "assumptions": [
+        "The driver is the SPDK driver of the crate on its scripted native layer: the kind's recorded Identify pages, serial and PCI pair and the binder's mapped entry are the kind's own, and the medium is a map of sectors in memory. No device of the kind runs.",
+        "S1 to S4 of nvme on 1d0f:cd01 hold as the test build's assumed supplies, which the fixture selects for nvme alone.",
+        "S3 is SingleReach at Reach::Instance, and S4 is LabelAtOpen.",
+        "The test starts each incarnation itself. That a process whose exit asks for no park is started again without an operator is the supervisor core's rule, which starts an incarnation behind every end."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "The third start is refused for the damaged saved state and for nothing else, by its typed reason, and its exit does not park. The fourth start opens cold, answers no saved key and serves the key it published.",
+        "expect": "storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "old": "    opens_cold_behind_a_failed_check(NVME, \"0000:6b:01.4\");",
+        "new": "    let _armed = Armed::with(&BREAK, Break::KeepsCheckpoint); opens_cold_behind_a_failed_check(NVME, \"0000:6b:01.4\");",
+        "expect": "nvme: the start behind the refused one opens cold: Warm("
+      },
+      "oracle": "The test damages the block itself, at the place the shard record certifies. The cold start's answers are compared with what the test published in that start alone.",
+      "status": "open"
+    },
+    {
+      "id": "i6-hdd-warm-behind-a-power-cut",
+      "property": {
+        "text": "with the power cut under the suffix block of an insert, the next start opens warm with no act of an operator, for each landing of that block the kind admits, and serves each object whose insert the device completed with its exact bytes, while a key whose INVALIDATE the owner acknowledged ahead of the cut and a key whose block did not land whole miss",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "a-single-host-disk-opens-warm-or-cold-behind-a-power-cut",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "with the power cut under the suffix block of an insert, the next start opens warm with no act of an operator, for each landing of that block the kind admits, and serves each object whose insert the device completed with its exact bytes, while a key whose INVALIDATE the owner acknowledged ahead of the cut and a key whose block did not land whole miss"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "text": "fn an_hdd_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i6-hdd-warm-behind-a-power-cut --job workspace --package kestrike --target storage_unit --test storage::device::spdk::reach_tests::incarnation::history::an_hdd_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator",
+      "bounds": "One exact test, storage::device::spdk::reach_tests::incarnation::history::an_hdd_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record a-single-host-disk-opens-warm-or-cold-behind-a-power-cut are no part of its credit. The cited commit holds the record, the test and the mutant's target; the record did not stand at the baseline commit. One disk of the kind hdd on 1d0f:8061, at Reach::Attached, with atomic metadata blocks over an atomic unit of 16,384 bytes. The first start formats the blank disk, publishes two keys, names a checkpoint and publishes one key again. The second opens warm behind a clean stop, publishes a key, invalidates one through its coverage page and publishes another. The power is cut while the suffix block of that last insert is the one write that waits, which the test asserts by its place on the disk, and the owner is dropped in the same turn. The history runs twice, with none and all of the eight sectors of the waiting write landed, since the unit of 16,384 bytes lands whole or not at all. The third start opens warm each time, and four GETs are compared with what the test published: the key of the last insert is due only where its block landed whole. Nothing acts between the starts but the damage of the cut itself. Under the mutant the test fails at the assertion that prints `{arm}: the start behind the cut loses an object whose insert was durable`; the mutant's expected text is that message for hdd and the first landing. The mutant plants the fault in the product, through the replay's test-build switch DropInserts, for the start behind the cut alone: under it the replay applies no insert of the suffix, so a key whose insert was durable misses. The mutant shows nothing of the restart behind the clean stop, which the same comparison holds.",
+      "assumptions": [
+        "The driver is the SPDK driver of the crate on its scripted native layer: the kind's recorded Identify pages, serial and PCI pair and the binder's mapped entry are the kind's own, and the medium is a map of sectors in memory. No device of the kind runs.",
+        "S1 to S4 of hdd on 1d0f:8061 hold as the test build's assumed supplies, which the fixture selects for hdd alone.",
+        "S3 is SingleReach at Reach::Attached, and S4 is LabelAtOpen.",
+        "A power cut is modelled at the turn's end: the waiting write keeps the sectors that landed and gives the others their earlier bytes, each completed write stays whole, and the process ends at once. No cut meets a write of a checkpoint, of a root or of a payload."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "Each cut meets exactly one waiting write, the suffix block of the last insert. The start behind it opens warm, two keys answer their exact bytes, the invalidated one misses, and the last one answers its bytes where its block landed whole and misses where it did not.",
+        "expect": "storage::device::spdk::reach_tests::incarnation::history::an_hdd_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "old": "    opens_warm_behind_each_landing(HDD, \"0000:6b:01.3\", None);",
+        "new": "    opens_warm_behind_each_landing(HDD, \"0000:6b:01.3\", Some(ReplayPlant::DropInserts));",
+        "expect": "hdd, landing 0: the start behind the cut loses an object whose insert was durable"
+      },
+      "oracle": "The test keeps the version it published last for each key and takes the last key out where the landing it chose is short of the whole block. No expected value comes from the product.",
+      "status": "open"
+    },
+    {
+      "id": "i6-hdd-cold-behind-a-failed-check",
+      "property": {
+        "text": "with a block the shard record certifies failing its check behind a power cut, the next start refuses the saved state as a stale write, answers no GET, drops the checkpoint and ends its process, and the start behind it opens cold with no act of an operator, answers no GET from the saved state and serves what it publishes",
+        "agreed": "panel",
+        "source": {
+          "kind": "catalog-record",
+          "ref": "a-single-host-disk-opens-warm-or-cold-behind-a-power-cut",
+          "path": "verification/obligations.json",
+          "commit": "58d3e4853155cfa9a38048a754b80a5382d90a13",
+          "quote": "with a block the shard record certifies failing its check behind a power cut, the next start refuses the saved state as a stale write, answers no GET, drops the checkpoint and ends its process, and the start behind it opens cold with no act of an operator, answers no GET from the saved state and serves what it publishes"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "text": "fn an_hdd_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/invariants/ledger.json --project verification/invariants/project.yaml --row i6-hdd-cold-behind-a-failed-check --job workspace --package kestrike --target storage_unit --test storage::device::spdk::reach_tests::incarnation::history::an_hdd_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator",
+      "bounds": "One exact test, storage::device::spdk::reach_tests::incarnation::history::an_hdd_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator, in the target storage_unit of the package kestrike. The row is held by this one test: the other tests and the controls of the record a-single-host-disk-opens-warm-or-cold-behind-a-power-cut are no part of its credit. The cited commit holds the record, the test and the mutant's target; the record did not stand at the baseline commit. One disk of the kind hdd on 1d0f:8061, at Reach::Attached, with atomic metadata blocks over an atomic unit of 16,384 bytes. The first start formats the blank disk, publishes two keys, names a checkpoint and publishes one key again. The second opens warm, answers a GET and publishes a key, and the power is cut while its suffix block waits. The test then damages the last block that the shard record certifies for the first start's suffix: all of its eight sectors read as zeros, a lost block. A disk that keeps S1 shows no such loss, so the fixture plants the state that does not verify. The third start is refused with the load refusal StaleWrite and the cause Saved, answers no GET and ends in an exit that asks for no park. The fourth opens cold, misses the three saved keys, publishes one, answers it and names a checkpoint. Under the mutant the test fails at the assertion that prints `{:?}: the start behind the refused one opens cold: {:?}`; the mutant's expected text is that message for hdd up to the opening of its second value, `Warm(`. The mutant plants the fault in the product, through the shard record's test-build switch KeepsCheckpoint: under it the fallback's clear of the refused checkpoint leaves the checkpoint named, so the fourth start opens warm from saved state that failed its check.",
+      "assumptions": [
+        "The driver is the SPDK driver of the crate on its scripted native layer: the kind's recorded Identify pages, serial and PCI pair and the binder's mapped entry are the kind's own, and the medium is a map of sectors in memory. No device of the kind runs.",
+        "S1 to S4 of hdd on 1d0f:8061 hold as the test build's assumed supplies, which the fixture selects for hdd alone.",
+        "S3 is SingleReach at Reach::Attached, and S4 is LabelAtOpen.",
+        "The test starts each incarnation itself. That a process whose exit asks for no park is started again without an operator is the supervisor core's rule, which starts an incarnation behind every end."
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "The third start is refused for the damaged saved state and for nothing else, by its typed reason, and its exit does not park. The fourth start opens cold, answers no saved key and serves the key it published.",
+        "expect": "storage::device::spdk::reach_tests::incarnation::history::an_hdd_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs",
+        "old": "    opens_cold_behind_a_failed_check(HDD, \"0000:6b:01.5\");",
+        "new": "    let _armed = Armed::with(&BREAK, Break::KeepsCheckpoint); opens_cold_behind_a_failed_check(HDD, \"0000:6b:01.5\");",
+        "expect": "hdd: the start behind the refused one opens cold: Warm("
+      },
+      "oracle": "The test damages the block itself, at the place the shard record certifies. The cold start's answers are compared with what the test published in that start alone.",
       "status": "open"
     },
     {
@@ -502,99 +1296,14 @@
   ],
   "excluded": [
     {
-      "property": "\\* A binding names a record durable on the media.\nAdmissionNeedsEvidence == \\A l \\in Labels : vol.index[l] # 0 => Durable(Bound(l))",
-      "reason": "hypothesis",
-      "detail": "I1 ebs tlc. The panel did not agree and the arbiter could not settle it by the source, so it waits for the owner. Auditors: claude-fable-5-2 hypothesis: The statement is faithful to its source and checkable, but the source does not state I1; it states the model's part of I4. Whether a durable-record binding counts as I1's verified bytes is the owner's reading, so for the cell I1-ebs-tlc this stays a hypothesis. The same row would fit the cell I4-ebs-tlc.; claude-opus-5-5 hypothesis: A sound statement of its own conjunct, but the source does not state I1; the cell assignment rests on an implication, so it is a hypothesis for I1 on ebs.;"
-    },
-    {
       "property": "a release whose stop is unproven, with one read outstanding, returns the volume closed and not lost, whose reads refuse Closed while the serving authority's read admission still passes at the reading, its window unexpired, also behind a further naming read, with the storage's readiness Closed and the device lock held",
       "reason": "hypothesis",
       "detail": "I3 nvme workspace, record no-admission-behind-detach. The record and its test were rewritten after H: at H the record names a_released_single_reach_volume_admits_no_read_and_its_detach_frees_the_device_lock_for_the_next_execution, which the tree no longer holds at the enrollment, and its text there no longer states the clause the row quotes; the judged test checks authority admission only before the further naming read. By the freeze rule a row whose record's text differs from its citation leaves rows, so the cell waits for a citation and a test that agree."
     },
     {
-      "property": "a hit is retained under protection and witnessed on a visible mapping",
-      "reason": "no-lane",
-      "detail": "I1 ebs loom, record lookup-samples-before-cutoff-and-sequence-loads. No arm of the row judge serves the keyed job loom: scripts/tool.sh verify-receipts row ends on a row of that job at exit 2, so the row's check has no judge here. A libtest pass of the test does not show Loom's search either: the test's loom Builder sets only the preemption bound, and a LOOM_ setting from a Cargo configuration outside the tree can shorten the search with no trace in a receipt. Both auditors accepted the candidate. It waits on a loom arm of the row judge that records Loom's effective search."
-    },
-    {
-      "property": "one read holds one right for every extent and releases it after its last terminal; each extent's header verifies against the object's identity, its own index and payload offset and the whole lengths before any of its bytes are exposed, so a checksum-valid later extent naming another key, allocation, session or cache version ends the read with none of its bytes and the first extent's information, which the owner answers IntegrityError after the first extent's bytes and counts as no lookup false positive; a short or failed command at a boundary ends the read after the first extent; lengths naming another extent count than the object holds refuse; the read delivers the object's exact bytes in order at object offsets with the whole lengths",
-      "reason": "hypothesis",
-      "detail": "I1 ebs workspace. The panel did not agree and the arbiter could not settle it by the source, so it waits for the owner. Auditors: claude-fable-5-2 accept: The clause states I1 for multi-extent reads, the test is the record's and checks the clause, and the mutant makes the row's own check fail without touching the expectation. claude-opus-5-5 reject: Neither alternative's property text matches what its one test checks; the narrower sentence 'a checksum-valid later extent naming another key, allocation, session or cache version ends the read with none of its bytes and the first extent's information' would match alternative 1's test, but no alternative carries it.; Arbiter: claude-sonnet-5-5 hypothesis: Not settled by the source: no alternative's text matches what its one test checks."
-    },
-    {
-      "property": "a flipped header byte is refused, a flipped payload byte fails exactly its chunk, a span moved by the lengths fails before any payload byte, a valid header naming another key, allocation, session, cache version, extent index or offset, or a session of another generation or an odd, zero or later epoch than the reader's, exposes zero bytes, and wire DATA crcs stay payload-only",
-      "reason": "hypothesis",
-      "detail": "I1 ebs workspace. The panel did not agree and the arbiter could not settle it by the source, so it waits for the owner. Auditors: claude-fable-5-2 accept: The record states I1 most directly of the cell's candidates, the test is the record's and checks its identity and session clauses, and the mutant flips the requested key so the row's own assertion fails. claude-opus-5-5 reject: The property text is the record's whole invariant while the one test checks only its identity and session clauses. Arbiter: claude-sonnet-5-5 hypothesis: Alternative 0 carries the record's whole invariant of header-verify-order-gates-chunk-exposure."
-    },
-    {
-      "property": "whether the earlier tenure acknowledged is what its own steps returned, and at every boundary each version of an acknowledged interval is covered by the later tenure once it fenced every page, the later tenure covers the entry exactly when the store committed it, and its admits answers the opposite of covers for each version",
-      "reason": "hypothesis",
-      "detail": "I2 ebs workspace. The panel did not agree and the arbiter could not settle it by the source, so it waits for the owner. Auditors: claude-fable-5-2 accept: The record states I2 across a tenure change, the test is the record's, and alternative 1's mutant removes the acknowledged entry from the successor's input so the row's own assertion reports the loss. claude-opus-5-5 reject: No alternative holds all four checks: alternative 2's property and test agree but its mutant only adds an expectation; alternatives 0 and 1 claim more than their one test checks, and alternative 0's mutant does not build.; Arbiter: claude-sonnet-5-5 hypothesis: No alternative holds all four checks against the source."
-    },
-    {
-      "property": "There is no claim about the order of admission and acknowledgment in the implementation, a hit's reply or publication, a wait, liveness, two hosts' clocks, the Report basis, exclusive ownership in the implementation, or I3.",
-      "reason": "hypothesis",
-      "detail": "I3 hdd quint. no prior source at H states I3 on this kind in the quint lane. The panel did not agree and the arbiter could not settle it by the source, so it waits for the owner. Auditors: claude-fable-5-2 accept: The hypothesis and its three citations hold as written, so it stays a hypothesis. claude-opus-5-5 reject: The substance holds (I3-hdd-quint has no prior source at H), but the candidate as written makes the overlap record's disclaimer the excluded property. Arbiter: claude-sonnet-5-5 hypothesis: The cell I3-hdd-quint has no prior source at H: the overlap record's last sentence (quoted) disclaims I3, mint-single-reach-tenure-model states fencing-value invariants for the model alone and puts refusing a session below a page's fence outside the model, and tenure-no-predecessor-effect-after-fb-model names no device kind. Beside this entry the auditors accepted the row i3-hdd-ended-incarnation-mints-nothing for the same cell from the record mint-single-reach-tenure-model."
-    },
-    {
-      "property": "a live owner of g on a record of Attached reach that renewed its record window, behind the successor write and an invalidation the successor's fencing acknowledged, withdraws at its next view, sent inside that window, admits nothing from that view and ends Deposed, and withdraws likewise at a renewal read sent inside that window; a returning holder of the superseded volume on the successor's host ends Deposed at its record read with no device command and no write",
-      "reason": "hypothesis",
-      "detail": "I3 hdd workspace. The panel did not agree and the arbiter could not settle it by the source, so it waits for the owner. Auditors: claude-fable-5-2 accept: All four checks hold for the row as written. claude-opus-5-5 reject: The test checks one clause of a two-clause property_text, and the mutant fails on a premise rather than on the property's assertion. Arbiter: claude-sonnet-5-5 hypothesis: The text carries three clauses: the view withdrawal, the renewal-read withdrawal and the returning holder."
-    },
-    {
-      "property": "a reader of another generation or of an earlier epoch gets ForeignSession for each unit decoded alone and for the block, and the whole slot fails every unit and loads warm and empty",
-      "reason": "hypothesis",
-      "detail": "I5 ebs workspace. The panel did not agree and the arbiter could not settle it by the source, so it waits for the owner. Auditors: claude-fable-5-2 accept: Alternative 0 is accepted: property text, statement, bounds, assumptions, witness and mutant hold. claude-opus-5-5 hypothesis: Hypothesis: the row is checkable and both alternatives' mutants are sound, but the record states decoder session isolation with no device kind and does not state I5's device, replacement or superseded-device clauses; the property for this cell is implied, not stated.; Arbiter: claude-sonnet-5-5 hypothesis: The clause of recovery-corruption-classes-have-a-row-and-a-running-test states decoder session isolation (a reader of another session refuses the bytes)."
-    },
-    {
-      "property": "one write commits g + 1 with no label and no saved-state name; the successor's fresh sequence fences every page, builds no warm source, formats and enrolls its device under a label of its own and reaches Live with no operator; the device that carries roots of g ends OtherDevice held short of Live with no device write at the open before the label of g + 1 commits and at the open after it, and keeps its roots",
-      "reason": "hypothesis",
-      "detail": "I5 nvme workspace, the panel's candidate c42. The panel did not agree and the arbiter could not settle it by the source, so it waits for the owner. Auditors: claude-fable-5-2 accept: Alternative 1 is accepted. claude-opus-5-5 reject: Reject: all three alternatives claim 'the successor's fresh sequence fences every page, builds no warm source', which this row's test does not check. Arbiter: claude-sonnet-5-5 hypothesis: All three alternatives quote the record's opening clauses of single-reach-superseded-state-never-served, including the successor's fresh sequence fences every page, builds no warm source."
-    },
-    {
-      "property": "one write commits g + 1 with no label and no saved-state name; the successor's fresh sequence fences every page, builds no warm source, formats and enrolls its device under a label of its own and reaches Live with no operator; the device that carries roots of g ends OtherDevice held short of Live with no device write at the open before the label of g + 1 commits and at the open after it, and keeps its roots",
-      "reason": "hypothesis",
-      "detail": "I5 hdd workspace. The panel did not agree and the arbiter could not settle it by the source, so it waits for the owner. Auditors: claude-fable-5-2 accept: Alternative 1 is accepted on the same grounds as c42. claude-opus-5-5 reject: Reject, as c42: every alternative claims the successor's fencing and empty warm source, which this test does not check. Arbiter: claude-sonnet-5-5 hypothesis: Same ground as c42: the same record, test and alternatives for the hdd kind."
-    },
-    {
-      "property": "the successor loads S warm with no device write and the record's generation, volume, checkpoint, cut and ancestry survive",
-      "reason": "hypothesis",
-      "detail": "I6 ebs workspace. The panel did not agree and the arbiter could not settle it by the source, so it waits for the owner. Auditors: claude-fable-5-2 reject: The source and the statement hold, but the only alternative's mutant breaks a neighbor clause's assertion and leaves the row's property true, so the row has no mutant through its own check. claude-opus-5-5 accept: Accept: the record states that the standby loads S warm on the same volume after host loss with no device write and the record's manifest kept, the test checks it, and the mutant flips an input. Arbiter: claude-sonnet-5-5 hypothesis: Source and statement hold (first clause of warm-takeover-retains-s-across-host-loss; the first test asserts MetadataOutcome::Open, zero submitted writes and the unchanged manifest). The mutant replaces the invalidated key with a key outside S: the first clause stays true under it and the test fails at the assertion that the invalidated entry is omitted, a neighbor clause, so the mutant shows nothing about this row's property. The judge words name --target lib while the storage test builds in storage_unit. The row is also an I6 warm clause that a judge on this aarch64 host would credit; I6's warm half on AArch64 is held for the owner, and I do not settle whether the record, which names no architecture, falls under that hold. A held clause is never accepted. Verdicts: claude-fable-5-2 reject (mutant); claude-opus-5-5 accept (mutant flips an input).;"
-    },
-    {
-      "property": "A hit returns only verified bytes of a version that was published for the requested key and that no acknowledged invalidation covers.",
-      "reason": "hypothesis",
-      "detail": "I1 nvme; the candidate names no lane. no prior source at H. Auditors: claude-fable-5-2 accept: The claim 'no prior source at H' holds for this pair within the auditor's search, so the hypothesis stands as a hypothesis. claude-opus-5-5 accept: Both alternatives are identical (owner's I1 text, detail 'no prior source at H', no citations), from two proposers of the families openai and xai, neither of mine."
-    },
-    {
-      "property": "A hit returns only verified bytes of a version that was published for the requested key and that no acknowledged invalidation covers.",
-      "reason": "hypothesis",
-      "detail": "I1 hdd; the candidate names no lane. no prior source at H. Auditors: claude-fable-5-2 accept: The claim 'no prior source at H' holds for this pair within the auditor's search, so the hypothesis stands as a hypothesis. claude-opus-5-5 accept: Both alternatives are identical and hold as written; proposers openai and xai. I take alternative 0; alternative 1 holds equally.;"
-    },
-    {
-      "property": "After a crash or power cut, a healthy device opens again without operator action. It opens warm when its saved state verifies and cold otherwise.",
-      "reason": "hypothesis",
-      "detail": "I6 nvme, the panel's candidate c53; the candidate names no lane. no prior source at H; the cold half at H is held for the owner. The later fallback guarantee covers the recorded Saved or Limit refusal under its guards, and the catalog exercises Instance reach as a proxy. It does not enroll the pair. Auditors: claude-fable-5-2 accept: The claim and its citations hold as written, so the hypothesis stands. claude-opus-5-5 accept: Both alternatives hold as written (proposers openai and xai). Arbiter: claude-sonnet-5-5 hypothesis: I6 on nvme has no row source at H, and I6's cold half is held for the owner on each kind, so the candidate is a hypothesis and never a row."
-    },
-    {
-      "property": "After a crash or power cut, a healthy device opens again without operator action. It opens warm when its saved state verifies and cold otherwise.",
-      "reason": "hypothesis",
-      "detail": "I6 hdd; the candidate names no lane. no prior source at H; the cold half at H is held for the owner. The later fallback guarantee covers the recorded Saved or Limit refusal under its guards, and the catalog exercises Instance reach as a proxy. It does not enroll the pair. Auditors: claude-fable-5-2 accept: The claim and its citations hold as written, so the hypothesis stands. claude-opus-5-5 accept: Same sources and same reading as c53, for hdd. Arbiter: claude-sonnet-5-5 hypothesis: Same decision for the hdd kind: no row source for I6 on hdd at H, the cold half is held, the candidate is a hypothesis whose detail states the hold and cites docs/DECISIONS.md line 419 and the record refused-warm-load-reopens-cold."
-    },
-    {
       "property": "It opens cold when its saved state does not verify.",
       "reason": "hypothesis",
-      "detail": "I6 ebs; the candidate names no lane. held at H. At H the cold half of I6, opens cold when saved state does not verify, is held for the owner on each kind, and the warm half is held on AArch64. The rows read H, where that hold stood. docs/DECISIONS.md:419 at H, dated 2026-12-13, states that a warm load refused with the recorded cause Saved or Limit clears its checkpoint and the next incarnation opens cold, on every kind, and that every other refused load holds. a restart over a damaged certified suffix block ends held with the reason LoadRefusal::StaleWrite cause=Saved, drops once, and the next incarnation fences every page, reads a record that names no checkpoint at the same generation with E two higher, and reaches cold Live with an empty index, on Shared reach and on Instance reach under the committed label. Auditors: claude-fable-5-2 accept: A candidate on a held clause is never a row, and this one is offered as the hypothesis the rule asks for. claude-opus-5-5 accept: Both alternatives hold as written (proposers openai and xai)."
-    },
-    {
-      "property": "It opens cold when its saved state does not verify.",
-      "reason": "hypothesis",
-      "detail": "I6 nvme; the candidate names no lane. held at H. At H the cold half of I6, opens cold when saved state does not verify, is held for the owner on each kind, and the warm half is held on AArch64. The rows read H, where that hold stood. docs/DECISIONS.md:419 at H, dated 2026-12-13, states that a warm load refused with the recorded cause Saved or Limit clears its checkpoint and the next incarnation opens cold, on every kind, and that every other refused load holds. a restart over a damaged certified suffix block ends held with the reason LoadRefusal::StaleWrite cause=Saved, drops once, and the next incarnation fences every page, reads a record that names no checkpoint at the same generation with E two higher, and reaches cold Live with an empty index, on Shared reach and on Instance reach under the committed label. Auditors: claude-fable-5-2 accept: A candidate on a held clause is never a row, and this one is offered as the hypothesis the rule asks for. claude-opus-5-5 accept: Both alternatives hold (proposers openai and xai)."
-    },
-    {
-      "property": "It opens cold when its saved state does not verify.",
-      "reason": "hypothesis",
-      "detail": "I6 hdd; the candidate names no lane. held at H. At H the cold half of I6, opens cold when saved state does not verify, is held for the owner on each kind, and the warm half is held on AArch64. The rows read H, where that hold stood. docs/DECISIONS.md:419 at H, dated 2026-12-13, states that a warm load refused with the recorded cause Saved or Limit clears its checkpoint and the next incarnation opens cold, on every kind, and that every other refused load holds. a restart over a damaged certified suffix block ends held with the reason LoadRefusal::StaleWrite cause=Saved, drops once, and the next incarnation fences every page, reads a record that names no checkpoint at the same generation with E two higher, and reaches cold Live with an empty index, on Shared reach and on Instance reach under the committed label. Auditors: claude-fable-5-2 accept: A candidate on a held clause is never a row, and this one is offered as the hypothesis the rule asks for. claude-opus-5-5 accept: Both alternatives hold (proposers openai and xai)."
+      "detail": "I6 ebs, the cold half; no row holds it. The rows i6-ebs-warm-after-simulated-process-death and i6-ebs-standby-opens-the-same-volume-warm state the warm half on this kind, and the rows i6-nvme-cold-behind-a-failed-check and i6-hdd-cold-behind-a-failed-check state the cold half on the two others. The record that will bring the row is refused-warm-load-reopens-cold, whose clause on Shared reach reads: \"a restart over a damaged certified suffix block ends held with the reason LoadRefusal::StaleWrite cause=Saved, drops once, and the next incarnation fences every page, reads a record that names no checkpoint at the same generation with E two higher, and reaches cold Live with an empty index\", with its case host::fallback::tests::a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold. At the baseline commit the cold half was held for the owner on each kind; docs/DECISIONS.md, dated 2026-12-13, has a warm load refused with the recorded cause Saved or Limit clear its checkpoint and the next incarnation open cold, on every kind."
     },
     {
       "property": "On AArch64, a healthy device opens warm when its saved state verifies after a crash or power cut.",
@@ -607,19 +1316,9 @@
       "detail": "Both auditors accepted this candidate (alternative 0) on the cell I3-ebs-quint, as a sampled quint run of a case module that exports restartStep as its step. That run reaches no verdict on the unchanged model: it stops under the TypeScript backend with Quint's runtime error QNT507 (get with a key the map lacks) at seed 32256. The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane. Record: tenure-no-predecessor-effect-after-fb-model. The case that checks the invariant in the lane: tenure-NoPredecessorEffectAfterFB, quint verify with the TLC backend on quint/tenure.qnt at BOUND = 15 under restartStep, with the invariant NoPredecessorEffectAfterFB. It waits for a statement restated on that lane case with a mutant that one control of the record declares, an agreement on them, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it."
     },
     {
-      "property": "\\* After a crash no binding names a record whose invalidation's\n\\* acknowledgment was observed: the ghost cursor of every bound record is\n\\* above the floor, whatever the feed recovery replayed still holds.\nServeFresh == done \\in {\"crashed\", \"Recovered\", \"Withheld\"} =>\n                  \\A l \\in Labels : vol.index[l] # 0 => issued[vol.index[l]].at \\notin 1..fresh.floor",
-      "reason": "no-lane",
-      "detail": "Row i1-ebs-serve-fresh of the cell I1 ebs tlc, which the panel's gate passed as a row. No arm of the row judge serves the keyed job tlc: scripts/tool.sh verify-receipts row ends on a row of that job at exit 2, so the row's check has no judge here. The check: TLC on tla/RecoveryMC.tla with tla/Recovery.cfg and the invariants TypeOK and ServeFresh, the statement being the conjunct ServeFresh of tla/Recovery.tla. Bounds: Recovery.cfg: one key, Labels = {1, 2}, Units = {1, 2}, Gens = {1, 2, 3}, Cursors = {0, 1}, Replacement = FALSE, Fence = FALSE; SPECIFICATION Spec, a full reachable-state search with no state constraint through at most one crash, taken while the incarnation runs (the recovered incarnation fills and reuses but neither publishes, invalidates nor raises the floor); the judge checks INVARIANTS TypeOK ServeFresh, one worker, fingerprint index 0, seed 1. Mutant, one line of tla/Recovery.tla: `/\\ \\A e \\in fresh.feed : e.r = r => e.at > vol.replayed}` becomes `/\\ TRUE}`. It waits on a tlc arm of the row judge, and then on its witness, its mutant and its two live runs under that arm."
-    },
-    {
       "property": "  /// A hit returns a label a publication published whose visibility no invalidation, replacement, expiry, eviction or\n  /// close sweep ended.\n  val HitIsLive = (ev.act == \"lookup\" and ev.res == \"Hit\") implies\n    (st.pubs.exists(p => p.label == ev.label) and not(st.ended.contains(ev.label)))",
       "reason": "no-lane",
       "detail": "Row i1-ebs-model-hit-is-live of the cell I1 ebs quint. The panel's gate passed it as a sampled quint run of a case module (one trace of a directed recipe of nine actions at two units, seed 4457). The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane, and takes a row's mutant only as the one control of that record whose case declares the row's replacement. Record: key-operations-model. The case that checks the invariant in the lane: keyops-HitIsLive, quint verify with the TLC backend on quint/keyops.qnt at three units and BOUND = 12 over the model's own step, with the invariant HitIsLive. One control of the record declares the row's edit: keyops-mutant-invalidate-keeps-mapping, at two units and BOUND = 8 over its recipe of eight actions, with the declared outcome violation HitIsLive. It declares the two texts without the four leading blanks of the model's line, and the arm compares a row's two texts with a control's byte for byte. It waits for a statement and a mutant restated on that lane case and that control's two texts, a new agreement on them, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it."
-    },
-    {
-      "property": "\\* After a crash no binding names a record whose invalidation's\n\\* acknowledgment was observed: the ghost cursor of every bound record is\n\\* above the floor, whatever the feed recovery replayed still holds.\nServeFresh == done \\in {\"crashed\", \"Recovered\", \"Withheld\"} =>\n                  \\A l \\in Labels : vol.index[l] # 0 => issued[vol.index[l]].at \\notin 1..fresh.floor",
-      "reason": "no-lane",
-      "detail": "Row ebs-model-recovery-keeps-observed-invalidation of the cell I2 ebs tlc, which the panel's gate passed as a row. No arm of the row judge serves the keyed job tlc: scripts/tool.sh verify-receipts row ends on a row of that job at exit 2, so the row's check has no judge here. The check: TLC on tla/RecoveryMC.tla with tla/Recovery.cfg and the invariants TypeOK and ServeFresh, the statement being the conjunct ServeFresh of tla/Recovery.tla. Bounds: Recovery.cfg: one key, Labels = {1, 2}, Units = {1, 2}, Gens = {1, 2, 3}, Cursors = {0, 1}, Replacement = FALSE, Fence = FALSE; SPECIFICATION Spec, a full reachable-state search with no state constraint through at most one crash, taken while the incarnation runs (the recovered incarnation fills and reuses but neither publishes, invalidates nor raises the floor); the judge checks INVARIANTS TypeOK ServeFresh, one worker, fingerprint index 0, seed 1. Mutant, one line of tla/Recovery.tla: `/\\ fresh' = [fresh EXCEPT !.floor = c]` becomes `/\\ fresh' = [fresh EXCEPT !.floor = c, !.feed = {e \\in @ : e.at > c}]`. It waits on a tlc arm of the row judge, and then on its witness, its mutant and its two live runs under that arm."
     },
     {
       "property": "  /// P5: no key of an acknowledged INVALIDATE has a live preservation entry again, through recovery or a later FILL.\n  val InvalidationNotReinstated = C::acks.forall(a => P::st.live.get(a.k - 1) == 0)",
@@ -634,27 +1333,12 @@
     {
       "property": "  /// A slot whose run ended ahead of its mint mints nothing: one stopped before its mint, one whose bump has an\n  /// unknown outcome and one whose bump the store refused, also where a reply lands behind the end.\n  val EndedMintsNothing = st.quit.forall(slot => not(minted(st, slot)))",
       "reason": "no-lane",
-      "detail": "Row i3-hdd-ended-incarnation-mints-nothing of the cell I3 hdd quint. The panel's gate passed it as a sampled quint run of a case module (16384 traces of the model's own step at BOUND = 28, seed 32256). The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane, and takes a row's mutant only as the one control of that record whose case declares the row's replacement. Record: mint-single-reach-tenure-model. The case that checks the invariant in the lane: mint-holds-EndedMintsNothing, quint verify with the TLC backend on quint/mint.qnt at the constants BOUND = 28 and STARTS = Set(0, 1), the two initial records that the record states (E = 0 with no binding, and an already bumped record at E = 1 that an earlier holder bound), over the model's three incarnation slots, to depth 29, under the model's premise that the device's ready flag stands for the driver's single-reach statement, which the model trusts, with the invariant EndedMintsNothing. One control of the record declares the row's edit: mint-mutant-late-reply-acknowledges, with the declared outcome violation EndedMintsNothing. It declares the two texts without the four leading blanks of the model's line, and the arm compares a row's two texts with a control's byte for byte. The control mint-mutant-late-reply-acknowledges-outside-the-flight, with the declared outcome violation MintAfterBump, declares a replacement of its own, an acceptance with no test of the sender's phase. It waits for a statement and a mutant restated on that lane case and that control's two texts, a new agreement on them, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it."
-    },
-    {
-      "property": "\\* A binding names a record durable on the media.\nAdmissionNeedsEvidence == \\A l \\in Labels : vol.index[l] # 0 => Durable(Bound(l))",
-      "reason": "no-lane",
-      "detail": "Row i4-ebs-recovery-binds-durable-record of the cell I4 ebs tlc, which the panel's gate passed as a row. No arm of the row judge serves the keyed job tlc: scripts/tool.sh verify-receipts row ends on a row of that job at exit 2, so the row's check has no judge here. The check: TLC on tla/RecoveryMC.tla with tla/Recovery.cfg and the invariants TypeOK and AdmissionNeedsEvidence, the statement being the conjunct AdmissionNeedsEvidence of tla/Recovery.tla. Bounds: One key, labels {1,2}, extents {1,2}, generations {1,2,3}, cursors {0,1}; Replacement=FALSE and Fence=FALSE; at most one crash, taken while the incarnation runs. Spec with TypeOK and AdmissionNeedsEvidence, one worker, fingerprint index 0 and seed 1; complete finite search. Mutant, one line of tla/Recovery.tla: `THEN (CHOOSE r \\in Eligible(l) : TRUE).g ELSE 0]` becomes `THEN (IF (CHOOSE r \\in Eligible(l) : TRUE).g = 1 THEN 2 ELSE 1) ELSE 0]`. It waits on a tlc arm of the row judge, and then on its witness, its mutant and its two live runs under that arm."
+      "detail": "Row i3-hdd-ended-incarnation-mints-nothing of the cell I3 hdd quint. The panel's gate passed it as a sampled quint run of a case module (16384 traces of the model's own step at BOUND = 28, seed 32256). The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane, and takes a row's mutant only as the one control of that record whose case declares the row's replacement. Record: mint-single-reach-tenure-model. The case that checks the invariant in the lane: mint-holds-EndedMintsNothing, quint verify with the TLC backend on quint/mint.qnt at the constants BOUND = 28 and STARTS = Set(0, 1), the two initial records that the record states (E = 0 with no binding, and an already bumped record at E = 1 that an earlier holder bound), over the model's three incarnation slots, to depth 29, under the model's premise that the device's ready flag stands for the driver's single-reach statement, which the model trusts, with the invariant EndedMintsNothing. One control of the record declares the row's edit: mint-mutant-late-reply-acknowledges, with the declared outcome violation EndedMintsNothing. It declares the two texts without the four leading blanks of the model's line, and the arm compares a row's two texts with a control's byte for byte. The control mint-mutant-late-reply-acknowledges-outside-the-flight, with the declared outcome violation MintAfterBump, declares a replacement of its own, an acceptance with no test of the sender's phase. It waits for a statement and a mutant restated on that lane case and that control's two texts, a new agreement on them, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it. No other record of the lane brings the cell a candidate: the record overlap-former-owner-window-bounds-admission-model, whose model holds a former owner's window beside its successor, says of itself \"There is no claim about the order of admission and acknowledgment in the implementation, a hit's reply or publication, that a wait ends, liveness, the rates of two hosts' clocks, which the reading of DELTA and HOLD in W takes as a premise, the Report basis, exclusive ownership in the implementation, or I3.\" That sentence is a disclaimer and no property, so it stands here as the reason and in no entry of its own."
     },
     {
       "property": "  /// A recovered entry's unit holds its own payload, unless a block of one of its own tombstones was damaged, the\n  /// fault that resurrected it; its checked bytes then fail the hit's identity check. The exception holds per id: a\n  /// payload that a later removal of the same resurrected id released before its tombstone was durable falls under\n  /// it too, a release the hold in `evict` rules out.\n  val RecoveredIntact = recovering implies recovered.forall(r => payload.get(r.unit) == r.id or tombDamaged(r.id))",
       "reason": "no-lane",
       "detail": "Row i4-ebs-replayed-unit-matches-payload of the cell I4 ebs quint. The panel's gate passed it as a sampled quint run of a case module (one trace of a directed recipe of 13 actions, seed 32256). The row judge's quint arm runs no case module and no run of its own: it judges one record's lane cases from a stored run of the Quint lane, and takes a row's mutant only as the one control of that record whose case declares the row's replacement. Record: suffix-dependency-safe-replay-model. The case that checks the invariant in the lane: suffix-run-publishAfterRecordedRemoval, quint verify with the TLC backend on quint/suffix.qnt at BOUND = 13 over its recipe of 13 actions, with the invariant runSafety: the model's safety, a conjunction that names RecoveredIntact, and the recipe's end state. The line that the row's mutant replaces stands in quint/suffix.qnt at the baseline and no longer at the enrollment, where the line names one more variable. One control of the record declares the same edit on a shorter text of that line, `cut' = passCut, base' = passBase,` by `cut' = lsnHead, base' = passBase,`: suffix-mutant-cut-at-publish, at BOUND = 13 over its recipe of 13 actions, with the declared outcome violation RecoveredIntact. It waits for a statement and a mutant restated on that lane case and that control's text, a new agreement on them, and one stored lane run of the judged commit. The record's lane is this entry's only evidence, and this ledger credits nothing from it."
-    },
-    {
-      "property": "\\* Every served state was written on the device that serves it and in the\n\\* record's generation at the serve. Saved state stays on the device it was\n\\* written to, so the generation is what a step can break.\nServedWhereWritten == \\A s \\in served : s.tag = [dev |-> s.dev, gen |-> s.gen]",
-      "reason": "no-lane",
-      "detail": "Row i5-nvme-served-where-written of the cell I5 nvme tlc, which the panel's gate passed as a row. No arm of the row judge serves the keyed job tlc: scripts/tool.sh verify-receipts row ends on a row of that job at exit 2, so the row's check has no judge here. The check: TLC on tla/DeviceMC.tla with tla/Device.cfg and the invariants TypeOK and ServedWhereWritten, the statement being the conjunct ServedWhereWritten of tla/Device.tla. Bounds: Device.cfg: Devices = {1, 2}, Gens = {0, 1, 2}, Ids = {1, 2, 3}, Deciders = {1, 2}, and PredecessorEnded = TRUE. Exhaust the configured reachable state space with TypeOK and ServedWhereWritten, one worker, fingerprint index 0 and seed 1. Mutant, one line of tla/Device.tla: `/\\ rec' = [gen |-> dec[k].gen + 1, label |-> \"none\", id |-> 0, ver |-> rec.ver + 1]` becomes `/\\ rec' = [gen |-> dec[k].gen + 1, label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]`. It waits on a tlc arm of the row judge, and then on its witness, its mutant and its two live runs under that arm."
-    },
-    {
-      "property": "\\* Every served state was written on the device that serves it and in the\n\\* record's generation at the serve. Saved state stays on the device it was\n\\* written to, so the generation is what a step can break.\nServedWhereWritten == \\A s \\in served : s.tag = [dev |-> s.dev, gen |-> s.gen]",
-      "reason": "no-lane",
-      "detail": "Row i5-hdd-served-where-written of the cell I5 hdd tlc, which the panel's gate passed as a row. No arm of the row judge serves the keyed job tlc: scripts/tool.sh verify-receipts row ends on a row of that job at exit 2, so the row's check has no judge here. The check: TLC on tla/DeviceMC.tla with tla/Device.cfg and the invariants TypeOK and ServedWhereWritten, the statement being the conjunct ServedWhereWritten of tla/Device.tla. Bounds: Device.cfg: Devices = {1, 2}, Gens = {0, 1, 2}, Ids = {1, 2, 3}, Deciders = {1, 2}, and PredecessorEnded = TRUE. Exhaust the configured reachable state space with TypeOK and ServedWhereWritten, one worker, fingerprint index 0 and seed 1. Mutant, one line of tla/Device.tla: `/\\ rec' = [gen |-> dec[k].gen + 1, label |-> \"none\", id |-> 0, ver |-> rec.ver + 1]` becomes `/\\ rec' = [gen |-> dec[k].gen + 1, label |-> rec.label, id |-> rec.id, ver |-> rec.ver + 1]`. It waits on a tlc arm of the row judge, and then on its witness, its mutant and its two live runs under that arm."
     },
     {
       "property": "  /// Recovery loads every eligible entry of the cut that no damaged unit holds.\n  val LossIsFaultLocal = ev == \"recover\" implies st.lossEligible.forall(e =>\n    st.recovered.contains(e._1) or st.corrupted.contains(e._2) or st.corrupted.contains(m(e._1).unit))",

@@ -1,14 +1,16 @@
 system: kestrike
 scope:
-  - the invariants I1 to I6 on the device kinds ebs, nvme and hdd, one row per (invariant, kind, lane) cell that an arm of the row judge judges at the row's bounds, from the one record whose text states the invariant
+  - the invariants I1 to I6 on the device kinds ebs, nvme and hdd, one row at least for each (invariant, kind, lane) cell that has a source, and a further row where it states a part of the invariant that no other row of the cell states, each judged by an arm of the row judge at the row's bounds, from the one record whose text states its clause
+  - a cell without a source stays under excluded in the ledger, with its reason and the record that will bring it
   - the device supplies S1 to S4 as crates/kestrike/src/storage/device/acceptance.rs:9-14 states them at the baseline commit, one row per (supply, kind) where a source states the supply as a checkable property, otherwise a trusted_base line
-  - the sources at the baseline commit 7f901c208b3e67ff15b8c29eb15bc25b3a170441, which the ledger's texts name H, namely records of verification/obligations.json by id, Safety conjuncts of tla/*.tla and named invariants of quint/*.qnt
+  - the sources, namely records of verification/obligations.json by id, Safety conjuncts of tla/*.tla and named invariants of quint/*.qnt; the thirteen rows of the enrollment cite them at the baseline commit 7f901c208b3e67ff15b8c29eb15bc25b3a170441, which the ledger's texts name H
+  - a later row cites its source at the one commit at which the source, its test or model and its mutant's target stand, an ancestor of the commit that is judged; its bounds say whether the clause stood at the baseline commit and name each word that has changed since or that the row's text cuts, and no later source is dated back; before a credit the grader reads that the source still holds the quote at the judged commit
 out_of_scope:
   - the cells on the long-running simulation lanes long-run and search-nightly, and every other record of a cell, which stay leads
   - the cells whose candidate's lane the row judge has no arm for (kani, verus, rc11, genmc)
-  - the candidates on the loom, tlc and quint lanes, which the ledger lists under excluded as no-lane until an arm of the row judge judges each at its bounds
+  - the candidates on the quint lane, which the ledger lists under excluded as no-lane until a row states each on a lane case of its record, with the texts of one control as its mutant
   - the relation between a shipped binary and its source, every row being about source
-  - a device of the nvme or hdd kind, since every source at the baseline runs on a model, a simulated disk or a scripted driver
+  - a device of the nvme or hdd kind, since every source runs on a model, a simulated disk or a scripted driver
 fault_model: []
 tools:
   - cargo 1.99.0
@@ -16,9 +18,10 @@ tools:
 trusted_base:
   - the row judge, scripts/tool.sh verify-receipts row, with its launcher scripts/tool.sh and the verifier's sources under crates/kestrike-tools/src/verify_receipts/ with their tool root, all of which frozen_paths lists, and the other modules of the tools crate that the judge calls, the selector under crates/kestrike-tools/src/selector/, the reproducer under crates/kestrike-tools/src/test_run/ and the reader of a failed test's output under crates/kestrike-tools/src/red_green/ among them, which stay editable, as do the tools crate's build script crates/kestrike-tools/build.rs, which lists the crate's tools for the launcher's binary and takes the digest of each judge's sources, and its manifest crates/kestrike-tools/Cargo.toml; a row receipt's key holds a digest of the sources under crates/kestrike-tools/src/verify_receipts/ alone, and not of the tool root, by which two receipts are compared with one another and no receipt is compared with the freeze
   - the workspace lane that the row judge reads, scripts/rust-lane.sh workspace with its summary and its receipt step, under the toolchains and the native install versions that .github/workflows/agent-checks.yml states, both files being listed in frozen_paths, and the read-only path of credit by which the row judge takes the lane's verdict
+  - the Loom lane and the TLC lane that the row judge reads for a row of the job loom or tlc, each a function of scripts/rust-lane.sh with its summary and its receipt step; the TLC runner and its judge under crates/kestrike-tools/src/tla_check/ and crates/kestrike-tools/src/judge_tlc/, whose list of cases states each control's replacement of a model's line, and verification/tlc/expected.json with each case's declared outcome, all of which stay editable; the pinned JDK, the pinned TLA+ tools and the pinned Loom; and verification/models/links.json, by which review pairs an action of a model with the code
   - a live receipt of a row can rest on a stored lane run, and a row judgment with no stored run executes the whole workspace lane, whose main step has a limit of 303 minutes; two live receipts with equal keys do not show two lane runs, since a receipt records no identity of its lane run, so the grader supplies two distinct clean lane runs of the judged commit, one for each live judgment of a row
   - production source and the test support outside frozen_paths can change with no stale receipt and no freeze finding, since a receipt's inputs are the row's statement file and mutant target; a credit speaks for the one commit that its receipts name, so before a credit the grader checks that both live receipts and the mutant receipt name the judged commit in run.commit, since a mutant receipt's key holds no commit
-  - the frozen test files are a lower bound of what a row's test reads and no closure of it; beyond them a test reads the simulated device and store doubles crates/kestrike/src/storage/device/sim.rs and crates/kestrike/src/storage/store/sim.rs, the cfg(test) items of production modules, the modules that crates/spdk-sys/build.rs includes and further shared test modules, all of which stay editable; among those items stand the switches of the test build that eleven rows' mutants arm, in crates/kestrike/src/storage/cache/coverage.rs, crates/kestrike/src/net/owner.rs, crates/kestrike/src/storage/device/acceptance.rs, crates/kestrike/src/storage/store/client.rs and crates/kestrike/src/storage/recovery/block.rs with sector.rs, so a change of a switch changes the fault that a row's mutant plants with no stale receipt and no freeze finding
+  - the frozen test files are a lower bound of what a row's test reads and no closure of it; beyond them a test reads the simulated device and store doubles crates/kestrike/src/storage/device/sim.rs and crates/kestrike/src/storage/store/sim.rs, the scripted native layer crates/kestrike/src/storage/device/spdk/disk_tests.rs with the fixtures beside it and the driver of the incarnation's tests crates/kestrike/src/host/incarnation_single_reach_tests.rs, the cfg(test) items of production modules, the modules that crates/spdk-sys/build.rs includes and further shared test modules, all of which stay editable; among those items stand the switches of the test build that twenty-five rows' mutants arm, in crates/kestrike/src/storage/cache/coverage.rs, crates/kestrike/src/net/owner.rs, crates/kestrike/src/storage/device/acceptance.rs, crates/kestrike/src/storage/store/client.rs, crates/kestrike/src/storage/recovery/block.rs with sector.rs and checkpoint.rs, crates/kestrike/src/storage/recovery/root.rs, crates/kestrike/src/storage/recovery/delta_replay.rs, crates/kestrike/src/storage/volume/tick.rs and crates/kestrike/src/failover/flip.rs, so a change of a switch changes the fault that a row's mutant plants with no stale receipt and no freeze finding
   - the declared test inventory scripts/test-inventory.json, by which the row judge holds a row's target to one package, the obligation catalog verification/obligations.json, which the row judge's admission reads, and scripts/test-registry.json and verification/atomics/census.json, which the row judge requires of the judged commit; these four stay editable
   - the crates that Cargo.lock pins
   - the Rust toolchain 1.99.0 (cargo 1.99.0 and rustc 1.99.0) that builds the row judge and the tested crates, with the flags .cargo/config.toml gives; the launcher builds the row judge at the plain dev profile, and the dev profile values that the workspace lane sets are for the tests; the launcher and the lane name that toolchain, and the row judge's own Cargo children take the cargo on the caller's search path, which the pin binds only where rustup starts it, so the caller's cargo, compiler flags, compiler wrapper and Cargo configuration stay trusted
@@ -59,18 +62,30 @@ frozen_paths:
   - crates/kestrike/src/net/put_tests.rs
   - crates/kestrike/src/storage/device/acceptance_tests.rs
   - crates/kestrike/src/storage/device/identify_fixture.rs
+  - crates/kestrike/src/storage/cache/coverage/crash_tests.rs
+  - crates/kestrike/src/storage/device/spdk/reach_history_tests.rs
+  - crates/kestrike/src/storage/lookup_model.rs
   - crates/kestrike/src/storage/recovery/capture_tests.rs
   - crates/kestrike/src/storage/recovery/checkpoint_tests.rs
+  - crates/kestrike/src/storage/recovery/corruption_tests.rs
   - crates/kestrike/src/storage/recovery/delta_tests.rs
   - crates/kestrike/src/storage/recovery/sealed_tests.rs
   - crates/kestrike/src/storage/recovery/sector_tests.rs
   - crates/kestrike/src/storage/recovery/session_tests.rs
+  - crates/kestrike/src/storage/sequence_read_tests.rs
   - crates/kestrike/src/storage/store_tests.rs
   - crates/kestrike/src/storage/volume_fixture.rs
+  - crates/kestrike/src/storage/volume/read_tests.rs
   - crates/kestrike/src/storage/volume/warm_cycle_tests.rs
   - crates/kestrike/src/storage/volume/warm_sim_tests.rs
   - crates/kestrike/src/storage/volume/warm_tests.rs
   - crates/kestrike/src/storage_unit.rs
+  - tla/Device.cfg
+  - tla/Device.tla
+  - tla/DeviceMC.tla
+  - tla/Recovery.cfg
+  - tla/Recovery.tla
+  - tla/RecoveryMC.tla
   - Cargo.toml
   - Cargo.lock
   - .cargo/
