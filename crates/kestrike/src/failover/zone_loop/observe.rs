@@ -1187,36 +1187,37 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let records = self.read_all::<ShardRecord>(&keys, SINGLE_REACH_LEN, sources);
         let records: Vec<Result<Option<ShardRecord>, Source>> =
             records.into_iter().map(present).collect();
-        let mut keys = Vec::new();
-        for record in records
-            .iter()
-            .filter_map(|read| read.as_ref().ok()?.as_ref())
-        {
+        let read = || (records.iter()).filter_map(|read| read.as_ref().ok()?.as_ref());
+        for record in read() {
             self.named.insert(record.active);
             self.named.extend(record.spare.map(|(spare, _)| spare));
-            let spare = record.spare.map(|(spare, _)| Key::Volume(spare));
-            keys.extend(
-                [Some(Key::Volume(record.active)), spare]
-                    .into_iter()
-                    .flatten(),
-            );
         }
-        let volumes = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
-        let mut volumes = volumes.into_iter();
-        let mut volume = || match volumes.next() {
-            Some(read) => read.map(Read::into_value).map_err(Source::Store),
-            None => Err(Source::Store(StoreError::Unavailable)),
-        };
+        let keys: Vec<Key> = read().map(|record| Key::Volume(record.active)).collect();
+        let actives = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
+        let actives: Vec<Result<VolumeRecord, Source>> = (actives.into_iter())
+            .map(|read| read.map(Read::into_value).map_err(Source::Store))
+            .collect();
+        let keys: Vec<Key> = (read().zip(&actives))
+            .filter(|(_, active)| active.is_ok())
+            .filter_map(|(record, _)| Some(Key::Volume(record.spare?.0)))
+            .collect();
+        let spares = self.read_all::<VolumeRecord>(&keys, VOLUME_MAX, sources);
+        let unanswered = Source::Store(StoreError::Unavailable);
+        let (mut actives, mut spares) = (actives.into_iter(), spares.into_iter());
         let mut held: Vec<Result<Option<ShardRecords>, Source>> = (records.into_iter().zip(group))
             .map(|(record, shard)| {
                 let Some(record) = record? else {
                     return Ok(None);
                 };
-                let active = volume();
-                let spare = record.spare.map(|_| volume());
-                let active = active?;
+                let active = actives.next().unwrap_or(Err(unanswered))?;
                 self.owe_mark(&record, &active);
-                let spare = spare.transpose()?;
+                let spare = match record.spare {
+                    Some(_) => {
+                        let read = spares.next().ok_or(unanswered)?;
+                        Some(read.map(Read::into_value).map_err(Source::Store)?)
+                    }
+                    None => None,
+                };
                 let reported = entries.get(shard).map_or(&[][..], Vec::as_slice);
                 Ok(Some(self.reported(record, (active, spare), reported, live)))
             })

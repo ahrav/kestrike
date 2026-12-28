@@ -1045,8 +1045,8 @@ fn the_lookups_follow_the_shard_reads_in_ascending_order() {
         if !erring {
             fixture.world.log.borrow_mut().clear();
             surveyed(&mut fixture, START + 10 * S);
-            let mut again = vec![census, second, first, actives[1], Key::Volume(spare)];
-            again.extend([actives[0], receipts[1], receipts[0]]);
+            let mut again = vec![census, second, first, actives[1], actives[0]];
+            again.extend([Key::Volume(spare), receipts[1], receipts[0]]);
             again.extend([absent, late].map(Key::Volume));
             assert_eq!(reads(&fixture.world), again, "the second call");
         }

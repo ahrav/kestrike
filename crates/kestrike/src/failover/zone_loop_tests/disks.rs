@@ -644,7 +644,8 @@ mod pass {
     }
 
     #[test]
-    fn a_pass_ends_at_its_first_failed_read_and_the_next_survey_reads_on_behind_it() {
+    fn a_pass_keeps_no_answer_behind_its_first_failed_read_and_the_next_survey_reads_on_behind_it()
+    {
         let fails = Rc::new(Flag::new(true));
         let (unread, held) = (named("vol-0d0001"), Rc::clone(&fails));
         let mut zone = listed(5, move |key, _| {

@@ -700,8 +700,9 @@ other shard of its call. Each added read has its condition (`shard_records`, `lo
 
 - A shard whose record names a spare adds the read of the spare's volume
   record, behind the read of its active volume's record and ahead of the
-  receipt's, among its group's reads of volume records. A group whose
-  volume records number more than 16 sends them in two calls.
+  receipt's. A group sends the reads of its spares' records in one call
+  behind the call of its active volumes' records, for the shards whose
+  active volume's record read.
 - A shard whose receipt is of a later generation than its record and
   names a created volume that
   is neither its active volume nor its spare adds the read of that
@@ -802,8 +803,8 @@ store's call time `c` and the two listings:
 
 The store's part is one call for the census and three for each group of 16
 listed shards. The added reads of the list above add their calls on the
-ticks that make them: one call for a group whose spares take its volume
-records past 16, one for the volumes that only a receipt of the group
+ticks that make them: one call for a group whose shards name spares, one
+for the volumes that only a receipt of the group
 names, one for the group's reads of page 0, and one for each 16 records of
 the lookups, the count of unnamed volumes, the restart read and the disk
 pass. A lost read adds its second send's call.

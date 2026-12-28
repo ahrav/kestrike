@@ -1219,6 +1219,32 @@ fn a_failed_spare_or_receipt_read_fails_its_shard_alone() {
 }
 
 #[test]
+fn a_shard_whose_active_volume_read_failed_sends_no_read_of_its_spare() {
+    let mut fixture = Fixture::new(2, 2);
+    let spare = fixture.spare();
+    for _ in 0..4 {
+        fixture.store.schedule(Arm::Pass);
+    }
+    fixture.store.schedule(Arm::Unavailable);
+    fixture.world.log.borrow_mut().clear();
+    let observation = fixture.observe(START);
+    let shards = &zone(&observation).shards;
+    let unavailable = Source::Store(StoreError::Unavailable);
+    assert_eq!(
+        shards[1].records.as_ref().err(),
+        Some(&unavailable),
+        "the fifth request is the read of shard 2's active volume, behind the census, two shard records and \
+         shard 1's active volume"
+    );
+    assert!(shards[0].records.as_ref().is_ok_and(Option::is_some));
+    let reads = fixture.world.events();
+    assert!(
+        !reads.contains(&Event::Read(Key::Volume(spare))),
+        "a call that asks for the spares beside the active volumes sends this read: {reads:?}"
+    );
+}
+
+#[test]
 fn observe_returns_the_stored_census_and_receipt() {
     let mut fixture = Fixture::new(2, 2);
     let observation = fixture.observe(START);

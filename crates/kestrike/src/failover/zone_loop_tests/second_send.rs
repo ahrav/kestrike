@@ -633,7 +633,8 @@ fn the_second_sends_of_the_lookups_of_unnamed_volumes_end_once_they_have_taken_h
             row.condition = error();
         }
         let (mut zone, script) = scripted(&fixture, 2);
-        lose_twice_at(&script, &[lookups[0], lookups[16]], 3 * S);
+        lose_twice_at(&script, &lookups[..1], 3 * S);
+        lose_twice_at(&script, &lookups[16..], S);
         let directory = Ok(fixture.directory());
         let mut sources = Clocked {
             world: &mut fixture.world,
@@ -644,14 +645,14 @@ fn the_second_sends_of_the_lookups_of_unnamed_volumes_end_once_they_have_taken_h
             sends(&script),
             edge_tick(&lookups),
             "erring {erring}: the first of the seventeen lookups takes 6 s with its second send, past half of a \
-             tick of 10 s, and the seventeenth, in the second call, is sent once; a loop that tests the sum \
-             between its passes alone sends the seventeenth twice"
+             tick of 10 s, and the seventeenth, lost in the second call at 7 s of the tick in a send of 1 s, is \
+             sent once; a loop that tests the sum between its passes alone sends the seventeenth twice"
         );
         assert_eq!(zone.resent(), 1, "erring {erring}");
         assert_eq!(
             script.borrow().spent_us,
-            9 * S,
-            "erring {erring}: two first calls and one second call, 3 s each"
+            7 * S,
+            "erring {erring}: the first call and its second call, 3 s each, and the second call of 1 s"
         );
         assert!(!observation.complete.store, "erring {erring}");
     }
@@ -662,7 +663,8 @@ fn the_second_sends_of_the_restart_pass_end_once_they_have_taken_half_a_tick() {
     let mut fixture = Fixture::new(2, 2);
     let due = listed(&mut fixture, &seventeen(), AVAILABLE, Some(layout()));
     let (mut zone, script) = scripted(&fixture, 2);
-    lose_twice_at(&script, &[due[0], due[16]], 3 * S);
+    lose_twice_at(&script, &due[..1], 3 * S);
+    lose_twice_at(&script, &due[16..], S);
     let directory = Ok(fixture.directory());
     let mut sources = Clocked {
         world: &mut fixture.world,
@@ -674,14 +676,14 @@ fn the_second_sends_of_the_restart_pass_end_once_they_have_taken_half_a_tick() {
         sends(&script),
         edge_tick(&due),
         "the first of the pass's seventeen reads takes 6 s with its second send, past half of a tick of 10 s, \
-         and the seventeenth, in the second call, is sent once; a loop that tests the sum ahead of the pass \
-         alone sends the seventeenth twice"
+         and the seventeenth, lost in the second call at 7 s of the tick in a send of 1 s, is sent once; a \
+         loop that tests the sum ahead of the pass alone sends the seventeenth twice"
     );
     assert_eq!(zone.resent(), 1);
     assert_eq!(
         script.borrow().spent_us,
-        9 * S,
-        "two first calls and one second call, 3 s each"
+        7 * S,
+        "the first call and its second call, 3 s each, and the second call of 1 s"
     );
 }
 
