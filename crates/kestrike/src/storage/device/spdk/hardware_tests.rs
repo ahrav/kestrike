@@ -2152,16 +2152,20 @@ fn reaped_to_its_end<N: Native>(
     }
 }
 
-/// Through the reaping polls of a window no completion comes of a read that a submit wrote and no ordinary poll
-/// followed, and behind one ordinary poll a reaping poll takes that read's completion whole.
+/// Through the reaping polls of a window no completion comes of a read that the driver accepted and no ordinary
+/// poll followed, and behind one ordinary poll a reaping poll takes that read's completion whole.
 ///
-/// The first read is the case's own control. Its submit writes it, one ordinary poll follows, and reaping
-/// polls alone then bring its terminal: a reaping poll hands over a completion that stands at the device. The
-/// time from that ordinary poll to the terminal gives the window, [`UNRUNG_WINDOW`]. The second read, of the
-/// same range, is written, and the case makes no ordinary poll behind its submit until the window has passed.
-/// The case counts the reaping polls it makes inside the window and fails where it made none. Each of them
-/// takes no completion from the device and hands nothing over. One ordinary poll follows, which hands over
-/// nothing, and reaping polls alone then bring the second read's terminal, with the bytes the first read gave.
+/// The first read is the case's own control. On a device of kind `ebs` its submit writes it to its queue
+/// pair. On a device of kind `nvme` the submit keeps it with the driver (`SpdkDisk::issue`), and the driver's
+/// next pick with room, ordinary or reaping, writes it (`SpdkDisk::submit_held`). One ordinary poll follows
+/// the submit and on kind `nvme` writes the read, and reaping polls alone then bring its terminal: a reaping
+/// poll hands over a completion that stands at the device. The time from that ordinary poll to the terminal
+/// gives the window, [`UNRUNG_WINDOW`]. The second read, of the same range, is submitted, and the case makes
+/// no ordinary poll behind its submit until the window has passed: on kind `ebs` the submit wrote it, and on
+/// kind `nvme` the first reaping poll of the window writes it. The case counts the reaping polls it makes
+/// inside the window and fails where it made none. Each of them takes no completion from the device and hands
+/// nothing over. One ordinary poll follows, which hands over nothing, and reaping polls alone then bring the
+/// second read's terminal, with the bytes the first read gave.
 ///
 /// The case observes completions and reads no doorbell, so a read that a poll of the window released and that
 /// the device finished behind the window's end would pass it. That no reaping poll writes the submission
