@@ -320,11 +320,19 @@ fn a_leased_member_and_an_open_reservation_each_cut_one_stretch_a_pass() {
     fills.fill_volume();
     let oldest = *fills.members.values().min().expect("premise: a member");
     let lease = lookup(&mut reader, &key(oldest), RETRIES).expect("premise: a hit");
+    let leased = held_units(&storage, lease.id());
     let open = fills.reserve(0, u64::MAX);
     let first = fills.laps(1, |_| {});
     assert!(
         fills.members.values().any(|&number| number == oldest),
         "the leased member stays through the lap"
+    );
+    let apart = |&(at, len): &Placed| {
+        at + u64::from(len) <= leased.0 || leased.0 + u64::from(leased.1) <= at
+    };
+    assert!(
+        first.iter().all(apart),
+        "no placement of the lap takes a unit of the leased member"
     );
     drop(lease);
     assert_eq!(fills.evict(), oldest, "the step behind the lease's end");

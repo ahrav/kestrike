@@ -175,8 +175,6 @@ fn history(units: u64, slots: usize, sizes: &[u32], steps: usize, seed: u64) {
     allocator.check(METADATA_UNITS);
 }
 
-/// The volumes have one, two, three and four summary levels. The index of 512 entries holds every run of the first
-/// volume; the indexes of one and of eight entries drop runs.
 #[test]
 fn ordered_histories_place_where_the_unit_scan_places() {
     let sizes = [2, 3, 4, 59];
@@ -324,4 +322,24 @@ fn a_return_of_adjoining_extents_across_the_cursor_moves_it_to_the_run_s_start()
     assert_eq!(reserve(&mut allocator, 10), Some(30));
     assert_eq!(allocator.free_set(), vec![(40, 60)]);
     allocator.check(METADATA_UNITS);
+}
+
+/// `fit_from` counts one visit per word and per sibling it reads. All 1,024 units are taken but 600..660, which
+/// lie in the words of units 576 and 640 of the second chunk. From unit 0 the search reads the first chunk's
+/// eight words, the second chunk's summary, and that chunk's words of units 512, 576 and 640: twelve visits. From
+/// unit 700 it reads the six words from unit 640 to the volume's end and finds no run.
+#[test]
+fn a_search_from_a_unit_counts_its_words_and_siblings() {
+    let mut tables = Tables::new(1024, 64);
+    let mut allocator = tables.ordered();
+    for (start, units) in [(0, 600), (600, 60), (660, 364)] {
+        assert_eq!(reserve(&mut allocator, units), Some(start));
+    }
+    release(&mut allocator, 600, 60);
+    allocator.work = 0;
+    assert_eq!(allocator.fit_from(0, 59), Some(600));
+    assert_eq!(allocator.work, 12);
+    allocator.work = 0;
+    assert_eq!(allocator.fit_from(700, 59), None);
+    assert_eq!(allocator.work, 6);
 }
